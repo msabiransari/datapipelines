@@ -1,330 +1,115 @@
 package co.datapipelines.application.registry
 
+import co.datapipelines.application.authority.AuthorityTransitionRuntime
+import co.datapipelines.application.business.BusinessRegistryAccess
 import co.datapipelines.application.registry.BusinessAuthRegistrySupport.Companion.ACTIVE
 import co.datapipelines.application.registry.BusinessAuthRegistrySupport.Companion.DISABLED
 import co.datapipelines.application.registry.BusinessAuthRegistrySupport.Companion.MAX_PAGE
-import co.datapipelines.application.registry.BusinessAuthRegistrySupport.Companion.NS
-import co.datapipelines.application.registry.BusinessAuthRegistrySupport.Companion.REVOKED
-import co.datapipelines.application.transition.RegistryFenceCloseOutcome
-import co.datapipelines.application.transition.RegistryFenceCoordinator
 import co.datapipelines.auth.AuthProviderRepository
-import co.datapipelines.auth.AuthProviderRow
 import co.datapipelines.auth.BusinessBrowserPrincipal
 import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.auth.business.BusinessAdmissionScopeRow
 import co.datapipelines.auth.business.BusinessClientAdmissionRow
-import co.datapipelines.auth.business.BusinessClientRow
 import co.datapipelines.auth.business.BusinessIdentityRepository
 import co.datapipelines.auth.business.BusinessInstallationRepository
 import co.datapipelines.auth.business.BusinessProviderBindingRow
 import co.datapipelines.auth.business.BusinessProviderRegistryRepository
-import co.datapipelines.auth.business.BusinessServiceKeyRow
-import co.datapipelines.auth.business.BusinessServiceMappingRow
-import co.datapipelines.authorization.AuthorityKind
 import co.datapipelines.authorization.BusinessClientKind
-import co.datapipelines.authorization.FenceTarget
-import co.datapipelines.authorization.WriteFenceTargets
+import co.datapipelines.authorization.BusinessScope
+import co.datapipelines.authorization.BusinessScopeKind
+import co.datapipelines.authorization.BusinessSeedPins
 import com.fasterxml.jackson.databind.ObjectMapper
+import org.springframework.dao.DataAccessException
 import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
 import java.time.Instant
 import java.util.UUID
 
-// ------------------------------------------------------------------ Commands & Views
-
-data class ProviderBindingCreateCmd(
-    val providerId: UUID,
-    val clientId: UUID,
-    val audience: String,
-    val label: String,
-    val idempotencyKey: String? = null,
-)
-
-data class ProviderBindingUpdateCmd(
-    val expectedRevision: Long,
-    val label: String? = null,
-    val state: String? = null,
-    val idempotencyKey: String? = null,
-)
-
-data class ClientCreateCmd(
-    val code: String,
-    val displayName: String,
-    val kind: String,
-    val browserOrigin: String? = null,
-    val defaultAudience: String? = null,
-    val redirects: List<String> = emptyList(),
-    val audiences: List<String> = emptyList(),
-    val idempotencyKey: String? = null,
-)
-
-data class ClientUpdateCmd(
-    val expectedRevision: Long,
-    val displayName: String? = null,
-    val state: String? = null,
-    val browserOrigin: String? = null,
-    val defaultAudience: String? = null,
-    val redirects: List<String>? = null,
-    val audiences: List<String>? = null,
-    val idempotencyKey: String? = null,
-)
-
-data class ServiceKeyPinCmd(
-    val kid: String,
-    val keySource: String,
-    val publicKeyJwkJson: String? = null,
-    val managedJwksUri: String? = null,
-    val approvedOrigins: List<String> = emptyList(),
-    val ownerPrincipalId: UUID,
-    val validFrom: Instant,
-    val validUntil: Instant,
-)
-
-data class ServiceCreateCmd(
-    val clientId: UUID,
-    val servicePrincipalId: UUID,
-    val initialKey: ServiceKeyPinCmd? = null,
-    val idempotencyKey: String? = null,
-)
-
-data class ServiceUpdateCmd(
-    val expectedRevision: Long,
-    val servicePrincipalId: UUID? = null,
-    val addKey: ServiceKeyPinCmd? = null,
-    val retireKeyId: UUID? = null,
-    val idempotencyKey: String? = null,
-)
-
-data class AdmissionCreateCmd(
-    val clientId: UUID,
-    val principalId: UUID,
-    val audience: String,
-    val idempotencyKey: String? = null,
-)
-
-data class AdmissionUpdateCmd(
-    val expectedRevision: Long,
-    val status: String,
-    val idempotencyKey: String? = null,
-)
-
-data class TenantBindingCreateCmd(
-    val admissionId: UUID,
-    val scope: String,
-    val tenantId: UUID? = null,
-    val idempotencyKey: String? = null,
-)
-
-data class TenantBindingUpdateCmd(
-    val expectedRevision: Long,
-    val state: String,
-    val idempotencyKey: String? = null,
-)
-
-data class RevokeByRevisionCmd(
-    val expectedRevision: Long,
-    val reason: String,
-    val idempotencyKey: String? = null,
-)
-
-data class ClientProfileView(
-    val client: BusinessClientRow,
-    val redirects: List<String>,
-    val audiences: List<String>,
-)
-
-data class ServiceProfileView(
-    val mapping: BusinessServiceMappingRow,
-    val keys: List<BusinessServiceKeyRow>,
-)
-
 /**
- * Business-side administration service for the five registry collections (#1293 A01b & #1325):
- * `provider-bindings`, `clients`, `services` (with `service_keys`), `admissions`, and `tenant-bindings`.
+ * Business administration of the five registry collections (#1293): provider bindings, clients, services with their
+ * keys, admissions and tenant bindings.
  *
- * Enforces deterministic lock ordering (`public.auth_providers FOR SHARE` -> `business_auth.installation
- * FOR UPDATE` -> parent rows -> child rows), strict cross-row counts before enablement, expected-revision
- * CAS, exact idempotency replay, narrow F02 closures, post-settlement reactivation under fresh epochs,
- * and append-only `business_auth.audit_events`.
+ * Every read and command re-derives the caller from stored rows (R2-D7); every command runs through the one
+ * [RegistryCommandEngine] with the installation row as its anchor, and a change that ends an authority goes through the
+ * transition service of the one [AuthorityTransitionRuntime] (R2-D2, R2-D3).
  */
 @Suppress("LongParameterList", "TooManyFunctions")
 class BusinessAuthRegistryService(
-    private val authProviderRepo: AuthProviderRepository,
+    authProviderRepo: AuthProviderRepository,
     private val installationRepo: BusinessInstallationRepository,
-    private val identityRepo: BusinessIdentityRepository,
+    identityRepo: BusinessIdentityRepository,
     private val registryRepo: BusinessProviderRegistryRepository,
     metadataHttpClient: ProviderMetadataHttpClient,
     objectMapper: ObjectMapper,
     transactionManager: PlatformTransactionManager,
-    private val fenceCoordinator: RegistryFenceCoordinator? = null,
-    private val clock: () -> Instant = Instant::now,
+    authority: AuthorityTransitionRuntime,
+    private val access: BusinessRegistryAccess,
+    private val digester: RegistryRequestDigester,
+    clock: () -> Instant = Instant::now,
 ) {
-    private val support =
-        BusinessAuthRegistrySupport(
-            installationRepo = installationRepo,
-            registryRepo = registryRepo,
-            metadataHttpClient = metadataHttpClient,
-            objectMapper = objectMapper,
-            transactionManager = transactionManager,
-            fenceCoordinator = fenceCoordinator,
-        )
-    private val serviceOps = BusinessAuthRegistryServiceOps(installationRepo, identityRepo, registryRepo, support)
-    private val admissionOps = BusinessAuthRegistryAdmissionOps(installationRepo, identityRepo, registryRepo, support)
+    private val tx = TransactionTemplate(transactionManager)
+    private val engine = RegistryCommandEngine(transactionManager, authority)
+    private val support = BusinessAuthRegistrySupport(registryRepo, metadataHttpClient, objectMapper)
+    private val clients = BusinessClientPlans(authProviderRepo, identityRepo, registryRepo, support, clock)
+    private val services = BusinessServicePlans(identityRepo, registryRepo)
+    private val admissions = BusinessAdmissionPlans(installationRepo, identityRepo, registryRepo, access)
 
     // ------------------------------------------------------------------ 1. provider-bindings
 
     fun listProviderBindings(
+        caller: BusinessBrowserPrincipal,
         limit: Int = 50,
         offset: Int = 0,
     ): RegistryCommandOutcome<List<BusinessProviderBindingRow>> =
-        support.readListGuarded { registryRepo.listProviderBindings(limit.coerceIn(1, MAX_PAGE), offset.coerceAtLeast(0)) }
+        readList(caller, PROVIDERS) { registryRepo.listProviderBindings(page(limit), offset.coerceAtLeast(0)) }
 
-    fun getProviderBinding(id: UUID): RegistryCommandOutcome<BusinessProviderBindingRow> =
-        support.readGuarded { registryRepo.findProviderBinding(id) } ?: support.notFound("provider_binding_not_found")
+    fun getProviderBinding(
+        caller: BusinessBrowserPrincipal,
+        id: UUID,
+    ): RegistryCommandOutcome<BusinessProviderBindingRow> =
+        readItem(caller, PROVIDERS, BusinessClientPlans.BINDING_NOT_FOUND) { registryRepo.findProviderBinding(id) }
 
     fun createProviderBinding(
         caller: BusinessBrowserPrincipal,
         cmd: ProviderBindingCreateCmd,
     ): RegistryCommandOutcome<BusinessProviderBindingRow> {
-        val audience = cmd.audience.trim()
-        val label = cmd.label.trim()
-        if (audience.isEmpty() || label.isEmpty()) return support.invalid("invalid_binding", "audience and label are required")
-        return support.writeGuarded {
-            val provider =
-                authProviderRepo.findProviderByIdForShare(cmd.providerId) ?: return@writeGuarded support.notFound("provider_not_found")
-            val inst = support.lockEnabledInstallation() ?: return@writeGuarded support.unavailable("business_disabled")
-            val reqDigest = support.digest("pb.create", cmd.providerId, cmd.clientId, audience, label)
-            support.replayCheck(cmd.idempotencyKey, reqDigest) { registryRepo.findProviderBinding(it) }?.let { return@writeGuarded it }
-            val client = registryRepo.findClientForShare(cmd.clientId) ?: return@writeGuarded support.notFound("client_not_found")
-            validateProviderBindingCreate(provider, client, audience)?.let { return@writeGuarded it }
-            val created = registryRepo.insertProviderBinding(UUID.randomUUID(), provider.id, client.id, audience, label, ACTIVE)
-            val newRev = installationRepo.advanceRevision().authorizationRevision
-            support.recordReceiptAndAudit(
-                caller,
-                cmd.idempotencyKey,
-                "provider_binding.create",
-                reqDigest,
-                created.id,
-                created.revision,
-                inst.authorizationRevision,
-                newRev,
-            )
-            RegistryCommandOutcome.Applied(created)
+        if (cmd.audience.isBlank() ||
+            cmd.label.isBlank()
+        ) {
+            return BusinessRegistryErrors.invalid("invalid_binding", "audience and label are required")
+        }
+        return execute(
+            caller,
+            PROVIDERS,
+            BusinessScope.BUSINESS,
+            "provider_binding.create",
+            null,
+            cmd.idempotencyKey,
+            cmd,
+            1L,
+            CREATED,
+        ) { _, locked ->
+            clients.createBinding(cmd, locked)
         }
     }
-
-    private fun validateProviderBindingCreate(
-        provider: AuthProviderRow,
-        client: BusinessClientRow,
-        audience: String,
-    ): RegistryCommandOutcome.Rejected? =
-        when {
-            !provider.isEligibleForBusiness(clock()) -> {
-                support.conflict("provider_not_eligible", "Provider must be active, non-expired OIDC")
-            }
-
-            !client.enabled || client.state != ACTIVE -> {
-                support.conflict("client_inactive", "Client must be active")
-            }
-
-            client.kind == "confidential" -> {
-                support.conflict("confidential_client_no_provider_binding", "Confidential clients do not bind human IdPs")
-            }
-
-            !registryRepo.hasApprovedAudience(client.id, audience) -> {
-                support.conflict("audience_not_approved", "Audience is not approved on this client")
-            }
-
-            else -> {
-                null
-            }
-        }
 
     fun updateProviderBinding(
         caller: BusinessBrowserPrincipal,
         id: UUID,
         cmd: ProviderBindingUpdateCmd,
     ): RegistryCommandOutcome<BusinessProviderBindingRow> {
-        if (cmd.expectedRevision < 1L) return support.invalid("invalid_revision", "expected_revision must be positive")
-        if (cmd.state != null && cmd.state !in setOf(ACTIVE, DISABLED)) {
-            return support.invalid("invalid_state", "state must be ACTIVE or DISABLED")
-        }
-        return support.writeGuarded {
-            val current = registryRepo.findProviderBinding(id) ?: return@writeGuarded support.notFound("provider_binding_not_found")
-            val bindingFence = setOf(WriteFenceTargets.providerBinding(NS, current.providerId, current.clientId, current.audience))
-            if (cmd.state == ACTIVE || cmd.state == DISABLED) fenceCoordinator?.lockFencesForUpdate(bindingFence)
-            val provider = authProviderRepo.findProviderByIdForShare(current.providerId)
-            val inst = support.lockEnabledInstallation() ?: return@writeGuarded support.unavailable("business_disabled")
-            val reqDigest = support.digest("pb.update", id, cmd.expectedRevision, cmd.label, cmd.state)
-            support.replayCheck(cmd.idempotencyKey, reqDigest) { registryRepo.findProviderBinding(it) }?.let { return@writeGuarded it }
-            val locked = registryRepo.findProviderBindingForUpdate(id) ?: return@writeGuarded support.notFound("provider_binding_not_found")
-            val targetState = cmd.state ?: locked.state
-            validateProviderBindingUpdate(locked, cmd.expectedRevision, targetState, provider, bindingFence)?.let { return@writeGuarded it }
-            val closeOutcome =
-                closeIfDisabling(
-                    caller,
-                    "provider_binding:$id",
-                    locked.state,
-                    targetState,
-                    locked.revision,
-                    AuthorityKind.BINDING,
-                    id,
-                    bindingFence,
-                )
-            if (closeOutcome is RegistryFenceCloseOutcome.Conflict) {
-                return@writeGuarded support.conflict(
-                    closeOutcome.reason,
-                    "Fence close conflict",
-                )
-            }
-            val updated =
-                requireNotNull(
-                    registryRepo.updateProviderBinding(id, cmd.label?.trim()?.ifEmpty { locked.label } ?: locked.label, targetState),
-                )
-            val newRev = installationRepo.advanceRevision().authorizationRevision
-            val pendingId = (closeOutcome as? RegistryFenceCloseOutcome.PendingSettlement)?.transitionId
-            support.recordReceiptAndAudit(
-                caller,
-                cmd.idempotencyKey,
-                "provider_binding.update",
-                reqDigest,
-                updated.id,
-                updated.revision,
-                inst.authorizationRevision,
-                newRev,
-                pendingId,
-            )
-            support.outcomeOf(updated, pendingId)
-        }
-    }
-
-    private fun validateProviderBindingUpdate(
-        locked: BusinessProviderBindingRow,
-        expectedRevision: Long,
-        targetState: String,
-        provider: AuthProviderRow?,
-        bindingFence: Set<FenceTarget>,
-    ): RegistryCommandOutcome.Rejected? {
-        val stateError =
-            when {
-                locked.state == REVOKED -> support.conflict("binding_revoked_is_terminal", "Revoked binding cannot be changed")
-                locked.revision != expectedRevision -> support.conflict("revision_mismatch", "Revision mismatch")
-                else -> null
-            }
-        if (stateError != null) return stateError
-        if (locked.state != DISABLED || targetState != ACTIVE) return null
-        val client = registryRepo.findClientForShare(locked.clientId)
-        return when {
-            provider == null || !provider.isEligibleForBusiness(clock()) -> {
-                support.conflict("provider_not_eligible", "Parent provider is not active OIDC")
-            }
-
-            client == null || !client.enabled || client.state != ACTIVE -> {
-                support.conflict("client_inactive", "Parent client is not active")
-            }
-
-            else -> {
-                support.reactivateFences(bindingFence)
-            }
+        revisionAndState(cmd.expectedRevision, cmd.state)?.let { return it }
+        return execute(
+            caller,
+            PROVIDERS,
+            BusinessScope.BUSINESS,
+            "provider_binding.update",
+            id,
+            cmd.idempotencyKey,
+            cmd,
+            cmd.expectedRevision,
+        ) { _, locked ->
+            clients.updateBinding(id, cmd, locked)
         }
     }
 
@@ -333,108 +118,50 @@ class BusinessAuthRegistryService(
         id: UUID,
         cmd: RevokeByRevisionCmd,
     ): RegistryCommandOutcome<BusinessProviderBindingRow> {
-        if (cmd.expectedRevision < 1L || cmd.reason.isBlank()) {
-            return support.invalid("invalid_revoke", "expected_revision and reason required")
-        }
-        return support.writeGuarded {
-            val current = registryRepo.findProviderBinding(id) ?: return@writeGuarded support.notFound("provider_binding_not_found")
-            val bindingFence = setOf(WriteFenceTargets.providerBinding(NS, current.providerId, current.clientId, current.audience))
-            fenceCoordinator?.lockFencesForUpdate(bindingFence)
-            val inst = support.lockEnabledInstallation() ?: return@writeGuarded support.unavailable("business_disabled")
-            val reqDigest = support.digest("pb.revoke", id, cmd.expectedRevision, cmd.reason.trim())
-            support.replayCheck(cmd.idempotencyKey, reqDigest) { registryRepo.findProviderBinding(it) }?.let { return@writeGuarded it }
-            val locked = registryRepo.findProviderBindingForUpdate(id) ?: return@writeGuarded support.notFound("provider_binding_not_found")
-            validateRevokeState(locked.state, locked.revision, cmd.expectedRevision, "Binding")?.let { return@writeGuarded it }
-            val closeOutcome =
-                support.closeBusinessFences(
-                    caller,
-                    "provider_binding:$id",
-                    locked.revision,
-                    AuthorityKind.BINDING,
-                    id.toString(),
-                    bindingFence,
-                )
-            if (closeOutcome is RegistryFenceCloseOutcome.Conflict) {
-                return@writeGuarded support.conflict(
-                    closeOutcome.reason,
-                    "Fence close conflict",
-                )
-            }
-            val revoked = requireNotNull(registryRepo.updateProviderBinding(id, locked.label, REVOKED))
-            val newRev = installationRepo.advanceRevision().authorizationRevision
-            val pendingId = (closeOutcome as? RegistryFenceCloseOutcome.PendingSettlement)?.transitionId
-            support.recordReceiptAndAudit(
-                caller,
-                cmd.idempotencyKey,
-                "provider_binding.revoke",
-                reqDigest,
-                revoked.id,
-                revoked.revision,
-                inst.authorizationRevision,
-                newRev,
-                pendingId,
-            )
-            support.outcomeOf(revoked, pendingId)
+        revokeInput(cmd)?.let { return it }
+        return execute(
+            caller,
+            PROVIDERS,
+            BusinessScope.BUSINESS,
+            "provider_binding.revoke",
+            id,
+            cmd.idempotencyKey,
+            cmd,
+            cmd.expectedRevision,
+        ) { _, locked ->
+            clients.revokeBinding(id, cmd, locked)
         }
     }
 
     // ------------------------------------------------------------------ 2. clients
 
     fun listClients(
+        caller: BusinessBrowserPrincipal,
         limit: Int = 50,
         offset: Int = 0,
     ): RegistryCommandOutcome<List<ClientProfileView>> =
-        support.readListGuarded {
-            registryRepo.listClients(limit.coerceIn(1, MAX_PAGE), offset.coerceAtLeast(0)).map(support::clientProfileOf)
-        }
+        readList(caller, CLIENTS) { registryRepo.listClients(page(limit), offset.coerceAtLeast(0)).map(support::clientProfileOf) }
 
-    fun getClient(id: UUID): RegistryCommandOutcome<ClientProfileView> =
-        support.readGuarded { registryRepo.findClient(id)?.let(support::clientProfileOf) } ?: support.notFound("client_not_found")
+    fun getClient(
+        caller: BusinessBrowserPrincipal,
+        id: UUID,
+    ): RegistryCommandOutcome<ClientProfileView> =
+        readItem(caller, CLIENTS, BusinessClientPlans.CLIENT_NOT_FOUND) { registryRepo.findClient(id)?.let(support::clientProfileOf) }
 
     fun createClient(
         caller: BusinessBrowserPrincipal,
         cmd: ClientCreateCmd,
     ): RegistryCommandOutcome<ClientProfileView> {
-        val code = cmd.code.trim()
-        val displayName = cmd.displayName.trim()
         val kind =
             runCatching { BusinessClientKind.fromWire(cmd.kind.trim()) }.getOrNull()
-                ?: return support.invalid("invalid_client_kind", "kind must be browser, native, or confidential")
-        val audiences = trimDistinct(cmd.audiences)
-        val redirects = trimDistinct(cmd.redirects)
-        support.validateClientProfile(code, displayName, kind, cmd.browserOrigin?.trim(), redirects, audiences)?.let { return it }
-        return support.writeGuarded {
-            val inst = support.lockEnabledInstallation() ?: return@writeGuarded support.unavailable("business_disabled")
-            val reqDigest = support.digest("client.create", code, kind.wire, displayName, audiences, redirects)
-            support
-                .replayCheck(cmd.idempotencyKey, reqDigest) { registryRepo.findClient(it)?.let(support::clientProfileOf) }
-                ?.let { return@writeGuarded it }
-            val created =
-                registryRepo.insertClientProfile(
-                    id = UUID.randomUUID(),
-                    code = code,
-                    displayName = displayName,
-                    kind = kind.wire,
-                    state = ACTIVE,
-                    pkceMethod = if (kind == BusinessClientKind.CONFIDENTIAL) null else "S256",
-                    tokenEndpointAuthMethod = if (kind == BusinessClientKind.CONFIDENTIAL) "private_key_jwt" else "none",
-                    browserOrigin = if (kind == BusinessClientKind.BROWSER) cmd.browserOrigin?.trim() else null,
-                    defaultAudience = cmd.defaultAudience?.trim()?.takeIf { it.isNotEmpty() } ?: audiences.firstOrNull(),
-                )
-            if (redirects.isNotEmpty()) registryRepo.replaceClientRedirects(created.id, kind.wire, redirects)
-            registryRepo.replaceClientAudiences(created.id, audiences)
-            val newRev = installationRepo.advanceRevision().authorizationRevision
-            support.recordReceiptAndAudit(
-                caller,
-                cmd.idempotencyKey,
-                "client.create",
-                reqDigest,
-                created.id,
-                created.revision,
-                inst.authorizationRevision,
-                newRev,
-            )
-            RegistryCommandOutcome.Applied(support.clientProfileOf(created))
+                ?: return BusinessRegistryErrors.invalid("invalid_client_kind", "kind must be browser, native, or confidential")
+        val redirects = BusinessClientPlans.trimDistinct(cmd.redirects)
+        val audiences = BusinessClientPlans.trimDistinct(cmd.audiences)
+        support
+            .validateClientProfile(cmd.code.trim(), cmd.displayName.trim(), kind, cmd.browserOrigin?.trim(), redirects, audiences)
+            ?.let { return it }
+        return execute(caller, CLIENTS, BusinessScope.BUSINESS, "client.create", null, cmd.idempotencyKey, cmd, 1L, CREATED) { _, locked ->
+            clients.createClient(cmd, kind, locked)
         }
     }
 
@@ -443,123 +170,19 @@ class BusinessAuthRegistryService(
         id: UUID,
         cmd: ClientUpdateCmd,
     ): RegistryCommandOutcome<ClientProfileView> {
-        if (cmd.expectedRevision < 1L) return support.invalid("invalid_revision", "expected_revision must be positive")
-        if (cmd.state != null && cmd.state !in setOf(ACTIVE, DISABLED)) {
-            return support.invalid("invalid_state", "state must be ACTIVE or DISABLED")
+        revisionAndState(cmd.expectedRevision, cmd.state)?.let { return it }
+        return execute(
+            caller,
+            CLIENTS,
+            BusinessScope.BUSINESS,
+            "client.update",
+            id,
+            cmd.idempotencyKey,
+            cmd,
+            cmd.expectedRevision,
+        ) { _, locked ->
+            clients.updateClient(id, cmd, locked)
         }
-        return support.writeGuarded {
-            val clientFence = setOf(WriteFenceTargets.client(NS, id.toString()))
-            if (cmd.state == ACTIVE || cmd.state == DISABLED) fenceCoordinator?.lockFencesForUpdate(clientFence)
-            val inst = support.lockEnabledInstallation() ?: return@writeGuarded support.unavailable("business_disabled")
-            val reqDigest =
-                support.digest("client.update", id, cmd.expectedRevision, cmd.displayName, cmd.state, cmd.audiences, cmd.redirects)
-            support
-                .replayCheck(cmd.idempotencyKey, reqDigest) { registryRepo.findClient(it)?.let(support::clientProfileOf) }
-                ?.let { return@writeGuarded it }
-            val locked = registryRepo.findClientForUpdate(id) ?: return@writeGuarded support.notFound("client_not_found")
-            val prepared = prepareClientUpdate(locked, cmd, clientFence)
-            prepared.error?.let { return@writeGuarded it }
-            val plan = requireNotNull(prepared.plan)
-            val closeOutcome =
-                closeIfDisabling(
-                    caller,
-                    "client:$id",
-                    locked.state,
-                    plan.targetState,
-                    locked.revision,
-                    AuthorityKind.CLIENT,
-                    id,
-                    clientFence,
-                )
-            if (closeOutcome is RegistryFenceCloseOutcome.Conflict) {
-                return@writeGuarded support.conflict(closeOutcome.reason, "Fence close conflict")
-            }
-            val updated = applyClientUpdate(id, locked, cmd, plan)
-            val newRev = installationRepo.advanceRevision().authorizationRevision
-            val pendingId = (closeOutcome as? RegistryFenceCloseOutcome.PendingSettlement)?.transitionId
-            support.recordReceiptAndAudit(
-                caller,
-                cmd.idempotencyKey,
-                "client.update",
-                reqDigest,
-                updated.id,
-                updated.revision,
-                inst.authorizationRevision,
-                newRev,
-                pendingId,
-            )
-            support.outcomeOf(support.clientProfileOf(updated), pendingId)
-        }
-    }
-
-    private data class ClientUpdatePlan(
-        val kind: BusinessClientKind,
-        val targetState: String,
-        val displayName: String,
-        val browserOrigin: String?,
-        val audiences: List<String>,
-        val redirects: List<String>,
-    )
-
-    private data class ClientUpdatePrep(
-        val plan: ClientUpdatePlan? = null,
-        val error: RegistryCommandOutcome.Rejected? = null,
-    )
-
-    private fun prepareClientUpdate(
-        locked: BusinessClientRow,
-        cmd: ClientUpdateCmd,
-        clientFence: Set<FenceTarget>,
-    ): ClientUpdatePrep {
-        val stateError =
-            when {
-                locked.state == REVOKED -> support.conflict("client_revoked_is_terminal", "Revoked client cannot be changed")
-                locked.revision != cmd.expectedRevision -> support.conflict("revision_mismatch", "Revision mismatch")
-                else -> null
-            }
-        if (stateError != null) return ClientUpdatePrep(error = stateError)
-        val plan = buildClientUpdatePlan(locked, cmd)
-        val validationError =
-            support.validateClientProfile(locked.code, plan.displayName, plan.kind, plan.browserOrigin, plan.redirects, plan.audiences)
-                ?: if (locked.state == DISABLED && plan.targetState == ACTIVE) support.reactivateFences(clientFence) else null
-        return if (validationError != null) ClientUpdatePrep(error = validationError) else ClientUpdatePrep(plan = plan)
-    }
-
-    private fun buildClientUpdatePlan(
-        locked: BusinessClientRow,
-        cmd: ClientUpdateCmd,
-    ): ClientUpdatePlan {
-        val kind = BusinessClientKind.fromWire(locked.kind)
-        val targetState = cmd.state ?: locked.state
-        val audiences = cmd.audiences?.let(::trimDistinct) ?: registryRepo.listActiveClientAudiences(locked.id).map { it.audience }
-        val redirects = cmd.redirects?.let(::trimDistinct) ?: registryRepo.listActiveClientRedirects(locked.id).map { it.exactUri }
-        val browserOrigin = if (kind == BusinessClientKind.BROWSER) (cmd.browserOrigin?.trim() ?: locked.browserOrigin) else null
-        val displayName = cmd.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: locked.displayName
-        return ClientUpdatePlan(kind, targetState, displayName, browserOrigin, audiences, redirects)
-    }
-
-    private fun applyClientUpdate(
-        id: UUID,
-        locked: BusinessClientRow,
-        cmd: ClientUpdateCmd,
-        plan: ClientUpdatePlan,
-    ): BusinessClientRow {
-        val updated =
-            requireNotNull(
-                registryRepo.updateClientProfile(
-                    id = id,
-                    displayName = plan.displayName,
-                    state = plan.targetState,
-                    browserOrigin = plan.browserOrigin,
-                    defaultAudience = cmd.defaultAudience?.trim()?.takeIf { it.isNotEmpty() } ?: locked.defaultAudience,
-                ),
-            )
-        if (cmd.redirects != null && plan.kind != BusinessClientKind.CONFIDENTIAL) {
-            registryRepo.replaceClientRedirects(id, plan.kind.wire, plan.redirects)
-        }
-        if (cmd.audiences != null) registryRepo.replaceClientAudiences(id, plan.audiences)
-        if (plan.targetState == DISABLED) identityRepo.endSessionsOfClient(id)
-        return updated
     }
 
     fun revokeClient(
@@ -567,163 +190,358 @@ class BusinessAuthRegistryService(
         id: UUID,
         cmd: RevokeByRevisionCmd,
     ): RegistryCommandOutcome<ClientProfileView> {
-        if (cmd.expectedRevision < 1L || cmd.reason.isBlank()) {
-            return support.invalid("invalid_revoke", "expected_revision and reason required")
-        }
-        return support.writeGuarded {
-            val clientFence = setOf(WriteFenceTargets.client(NS, id.toString()))
-            fenceCoordinator?.lockFencesForUpdate(clientFence)
-            val inst = support.lockEnabledInstallation() ?: return@writeGuarded support.unavailable("business_disabled")
-            val reqDigest = support.digest("client.revoke", id, cmd.expectedRevision, cmd.reason.trim())
-            support
-                .replayCheck(cmd.idempotencyKey, reqDigest) { registryRepo.findClient(it)?.let(support::clientProfileOf) }
-                ?.let { return@writeGuarded it }
-            val locked = registryRepo.findClientForUpdate(id) ?: return@writeGuarded support.notFound("client_not_found")
-            validateRevokeState(locked.state, locked.revision, cmd.expectedRevision, "Client")?.let { return@writeGuarded it }
-            val closeOutcome =
-                support.closeBusinessFences(
-                    caller,
-                    "client:$id",
-                    locked.revision,
-                    AuthorityKind.CLIENT,
-                    id.toString(),
-                    clientFence,
-                )
-            if (closeOutcome is RegistryFenceCloseOutcome.Conflict) {
-                return@writeGuarded support.conflict(
-                    closeOutcome.reason,
-                    "Fence close conflict",
-                )
-            }
-            val revoked =
-                requireNotNull(
-                    registryRepo.updateClientProfile(id, locked.displayName, REVOKED, locked.browserOrigin, locked.defaultAudience),
-                )
-            identityRepo.endSessionsOfClient(id)
-            val newRev = installationRepo.advanceRevision().authorizationRevision
-            val pendingId = (closeOutcome as? RegistryFenceCloseOutcome.PendingSettlement)?.transitionId
-            support.recordReceiptAndAudit(
-                caller,
-                cmd.idempotencyKey,
-                "client.revoke",
-                reqDigest,
-                revoked.id,
-                revoked.revision,
-                inst.authorizationRevision,
-                newRev,
-                pendingId,
-            )
-            support.outcomeOf(support.clientProfileOf(revoked), pendingId)
+        revokeInput(cmd)?.let { return it }
+        return execute(
+            caller,
+            CLIENTS,
+            BusinessScope.BUSINESS,
+            "client.revoke",
+            id,
+            cmd.idempotencyKey,
+            cmd,
+            cmd.expectedRevision,
+        ) { _, locked ->
+            clients.revokeClient(id, cmd, locked)
         }
     }
 
     // ------------------------------------------------------------------ 3. services & service_keys
 
     fun listServices(
+        caller: BusinessBrowserPrincipal,
         limit: Int = 50,
         offset: Int = 0,
-    ): RegistryCommandOutcome<List<ServiceProfileView>> = serviceOps.listServices(limit, offset)
+    ): RegistryCommandOutcome<List<ServiceProfileView>> =
+        readList(caller, SERVICES) {
+            registryRepo.listServiceMappings(page(limit), offset.coerceAtLeast(0)).map {
+                ServiceProfileView(it, registryRepo.listServiceKeys(it.clientId))
+            }
+        }
 
-    fun getService(clientId: UUID): RegistryCommandOutcome<ServiceProfileView> = serviceOps.getService(clientId)
+    fun getService(
+        caller: BusinessBrowserPrincipal,
+        clientId: UUID,
+    ): RegistryCommandOutcome<ServiceProfileView> =
+        readItem(caller, SERVICES, BusinessServicePlans.SERVICE_NOT_FOUND) {
+            services.load(clientId)
+        }
 
     fun createService(
         caller: BusinessBrowserPrincipal,
         cmd: ServiceCreateCmd,
-    ): RegistryCommandOutcome<ServiceProfileView> = serviceOps.createService(caller, cmd)
+    ): RegistryCommandOutcome<ServiceProfileView> {
+        cmd.initialKey?.let { pin -> support.validateServiceKeyPin(pin)?.let { return it } }
+        return execute(
+            caller,
+            SERVICES,
+            BusinessScope.BUSINESS,
+            "service.create",
+            null,
+            cmd.idempotencyKey,
+            cmd,
+            1L,
+            CREATED,
+        ) { _, locked ->
+            services.create(cmd, locked)
+        }
+    }
 
     fun updateService(
         caller: BusinessBrowserPrincipal,
         clientId: UUID,
         cmd: ServiceUpdateCmd,
-    ): RegistryCommandOutcome<ServiceProfileView> = serviceOps.updateService(caller, clientId, cmd)
+    ): RegistryCommandOutcome<ServiceProfileView> {
+        revisionAndState(cmd.expectedRevision, null)?.let { return it }
+        cmd.addKey?.let { pin -> support.validateServiceKeyPin(pin)?.let { return it } }
+        return execute(
+            caller,
+            SERVICES,
+            BusinessScope.BUSINESS,
+            "service.update",
+            clientId,
+            cmd.idempotencyKey,
+            cmd,
+            cmd.expectedRevision,
+        ) { _, locked ->
+            services.update(clientId, cmd, locked)
+        }
+    }
 
     fun revokeService(
         caller: BusinessBrowserPrincipal,
         clientId: UUID,
         cmd: RevokeByRevisionCmd,
-    ): RegistryCommandOutcome<ServiceProfileView> = serviceOps.revokeService(caller, clientId, cmd)
+    ): RegistryCommandOutcome<ServiceProfileView> {
+        revokeInput(cmd)?.let { return it }
+        return execute(
+            caller,
+            SERVICES,
+            BusinessScope.BUSINESS,
+            "service.revoke",
+            clientId,
+            cmd.idempotencyKey,
+            cmd,
+            cmd.expectedRevision,
+        ) { _, locked ->
+            services.revoke(clientId, cmd, locked)
+        }
+    }
 
-    // ------------------------------------------------------------------ 4 & 5. admissions & tenant-bindings
+    // ------------------------------------------------------------------ 4. admissions
 
     fun listAdmissions(
+        caller: BusinessBrowserPrincipal,
         limit: Int = 50,
         offset: Int = 0,
-    ): RegistryCommandOutcome<List<BusinessClientAdmissionRow>> = admissionOps.listAdmissions(limit, offset)
+    ): RegistryCommandOutcome<List<BusinessClientAdmissionRow>> =
+        readList(caller, PRINCIPALS) { registryRepo.listClientAdmissions(page(limit), offset.coerceAtLeast(0)) }
 
-    fun getAdmission(id: UUID): RegistryCommandOutcome<BusinessClientAdmissionRow> = admissionOps.getAdmission(id)
+    fun getAdmission(
+        caller: BusinessBrowserPrincipal,
+        id: UUID,
+    ): RegistryCommandOutcome<BusinessClientAdmissionRow> =
+        readItem(caller, PRINCIPALS, BusinessAdmissionPlans.ADMISSION_NOT_FOUND) { registryRepo.findClientAdmissionById(id) }
 
     fun createAdmission(
         caller: BusinessBrowserPrincipal,
         cmd: AdmissionCreateCmd,
-    ): RegistryCommandOutcome<BusinessClientAdmissionRow> = admissionOps.createAdmission(caller, cmd)
+    ): RegistryCommandOutcome<BusinessClientAdmissionRow> {
+        if (cmd.audience.isBlank()) return BusinessRegistryErrors.invalid("invalid_audience", "audience is required")
+        return execute(
+            caller,
+            PRINCIPALS,
+            BusinessScope.BUSINESS,
+            "admission.create",
+            null,
+            cmd.idempotencyKey,
+            cmd,
+            1L,
+            CREATED,
+        ) { context, locked ->
+            admissions.createAdmission(cmd, context, locked)
+        }
+    }
 
     fun updateAdmission(
         caller: BusinessBrowserPrincipal,
         id: UUID,
         cmd: AdmissionUpdateCmd,
-    ): RegistryCommandOutcome<BusinessClientAdmissionRow> = admissionOps.updateAdmission(caller, id, cmd)
+    ): RegistryCommandOutcome<BusinessClientAdmissionRow> {
+        revisionAndState(cmd.expectedRevision, cmd.status, required = true)?.let { return it }
+        return execute(
+            caller,
+            PRINCIPALS,
+            BusinessScope.BUSINESS,
+            "admission.update",
+            id,
+            cmd.idempotencyKey,
+            cmd,
+            cmd.expectedRevision,
+        ) { context, locked ->
+            admissions.updateAdmission(id, cmd, context, locked)
+        }
+    }
 
     fun revokeAdmission(
         caller: BusinessBrowserPrincipal,
         id: UUID,
         cmd: RevokeByRevisionCmd,
-    ): RegistryCommandOutcome<BusinessClientAdmissionRow> = admissionOps.revokeAdmission(caller, id, cmd)
+    ): RegistryCommandOutcome<BusinessClientAdmissionRow> {
+        revokeInput(cmd)?.let { return it }
+        return execute(
+            caller,
+            PRINCIPALS,
+            BusinessScope.BUSINESS,
+            "admission.revoke",
+            id,
+            cmd.idempotencyKey,
+            cmd,
+            cmd.expectedRevision,
+        ) { context, locked ->
+            admissions.revokeAdmission(id, cmd, context, locked)
+        }
+    }
 
+    // ------------------------------------------------------------------ 5. tenant-bindings
+
+    /** Only the bindings within the caller's stored scope; the filter is in the query (R2-D7). */
     fun listTenantBindings(
+        caller: BusinessBrowserPrincipal,
         admissionId: UUID? = null,
         limit: Int = 50,
         offset: Int = 0,
-    ): RegistryCommandOutcome<List<BusinessAdmissionScopeRow>> = admissionOps.listTenantBindings(admissionId, limit, offset)
+    ): RegistryCommandOutcome<List<BusinessAdmissionScopeRow>> =
+        read(caller, TENANTS, scope = null) { ledger ->
+            val (all, tenants) = ledger.coverage()
+            RegistryCommandOutcome.Applied(
+                registryRepo.listAdmissionScopes(admissionId, all, tenants, page(limit), offset.coerceAtLeast(0)),
+            )
+        }
 
-    fun getTenantBinding(id: UUID): RegistryCommandOutcome<BusinessAdmissionScopeRow> = admissionOps.getTenantBinding(id)
+    fun getTenantBinding(
+        caller: BusinessBrowserPrincipal,
+        id: UUID,
+    ): RegistryCommandOutcome<BusinessAdmissionScopeRow> =
+        read(caller, TENANTS, scope = null) { ledger ->
+            val row = registryRepo.findAdmissionScope(id)?.takeIf { ledger.covers(BusinessAdmissionPlans.scopeOf(it)) }
+            row?.let { RegistryCommandOutcome.Applied(it) }
+                ?: BusinessRegistryErrors.notFound(BusinessAdmissionPlans.TENANT_BINDING_NOT_FOUND)
+        }
 
     fun createTenantBinding(
         caller: BusinessBrowserPrincipal,
         cmd: TenantBindingCreateCmd,
-    ): RegistryCommandOutcome<BusinessAdmissionScopeRow> = admissionOps.createTenantBinding(caller, cmd)
+    ): RegistryCommandOutcome<BusinessAdmissionScopeRow> {
+        val kind =
+            runCatching { BusinessScopeKind.fromWire(cmd.scope.trim()) }.getOrNull()
+                ?: return BusinessRegistryErrors.invalid("invalid_scope", "scope must be tenant or business")
+        if ((kind == BusinessScopeKind.TENANT) != (cmd.tenantId != null)) {
+            return BusinessRegistryErrors.invalid("invalid_scope_tenant", "tenant_id is required iff scope is tenant")
+        }
+        val scope = cmd.tenantId?.let(BusinessScope::tenant) ?: BusinessScope.BUSINESS
+        return execute(caller, TENANTS, scope, "tenant_binding.create", null, cmd.idempotencyKey, cmd, 1L, CREATED) { context, locked ->
+            admissions.createTenantBinding(cmd, scope, context, locked)
+        }
+    }
 
     fun updateTenantBinding(
         caller: BusinessBrowserPrincipal,
         id: UUID,
         cmd: TenantBindingUpdateCmd,
-    ): RegistryCommandOutcome<BusinessAdmissionScopeRow> = admissionOps.updateTenantBinding(caller, id, cmd)
+    ): RegistryCommandOutcome<BusinessAdmissionScopeRow> {
+        revisionAndState(cmd.expectedRevision, cmd.state, required = true)?.let { return it }
+        return execute(
+            caller,
+            TENANTS,
+            null,
+            "tenant_binding.update",
+            id,
+            cmd.idempotencyKey,
+            cmd,
+            cmd.expectedRevision,
+        ) { context, locked ->
+            admissions.updateTenantBinding(id, cmd, context, locked)
+        }
+    }
 
     fun revokeTenantBinding(
         caller: BusinessBrowserPrincipal,
         id: UUID,
         cmd: RevokeByRevisionCmd,
-    ): RegistryCommandOutcome<BusinessAdmissionScopeRow> = admissionOps.revokeTenantBinding(caller, id, cmd)
+    ): RegistryCommandOutcome<BusinessAdmissionScopeRow> {
+        revokeInput(cmd)?.let { return it }
+        return execute(
+            caller,
+            TENANTS,
+            null,
+            "tenant_binding.revoke",
+            id,
+            cmd.idempotencyKey,
+            cmd,
+            cmd.expectedRevision,
+        ) { context, locked ->
+            admissions.revokeTenantBinding(id, cmd, context, locked)
+        }
+    }
 
-    // ------------------------------------------------------------------ Small private helpers
+    // ------------------------------------------------------------------ the one path
 
-    private fun trimDistinct(values: List<String>): List<String> = values.map(String::trim).filter { it.isNotEmpty() }.distinct()
-
-    private fun validateRevokeState(
-        state: String,
-        currentRevision: Long,
+    private fun <T> execute(
+        caller: BusinessBrowserPrincipal,
+        permissionCode: String,
+        scope: BusinessScope?,
+        kind: String,
+        targetId: UUID?,
+        idempotencyKey: String?,
+        body: Any,
         expectedRevision: Long,
-        label: String,
-    ): RegistryCommandOutcome.Rejected? =
-        when {
-            state == REVOKED -> support.conflict("already_revoked", "$label already revoked")
-            currentRevision != expectedRevision -> support.conflict("revision_mismatch", "Revision mismatch")
-            else -> null
+        successStatus: Int = RegistryCommandOutcome.HTTP_OK,
+        plan: (BusinessPlanContext, Boolean) -> RegistryPlan<T>,
+    ): RegistryCommandOutcome<T> {
+        val ledger = BusinessRegistryLedger(installationRepo, access, caller, permissionCode, scope)
+        val digest = digester.digest(kind, targetId?.toString(), body)
+        val context = BusinessPlanContext(ledger, digest)
+        val command =
+            RegistryCommand(
+                kind = kind,
+                targetId = targetId?.toString(),
+                idempotencyKey = idempotencyKey?.trim()?.takeIf { it.isNotEmpty() },
+                requestDigest = digest,
+                expectedRevision = expectedRevision,
+                correlationId = caller.correlationId,
+                successStatus = successStatus,
+            ) { locked -> plan(context, locked) }
+        return engine.run(ledger, command)
+    }
+
+    private fun <T> read(
+        caller: BusinessBrowserPrincipal,
+        permissionCode: String,
+        scope: BusinessScope?,
+        block: (BusinessRegistryLedger) -> RegistryCommandOutcome<T>,
+    ): RegistryCommandOutcome<T> =
+        try {
+            requireNotNull(
+                tx.execute {
+                    val ledger = BusinessRegistryLedger(installationRepo, access, caller, permissionCode, scope)
+                    ledger.readRefusal() ?: block(ledger)
+                },
+            )
+        } catch (_: DataAccessException) {
+            BusinessRegistryErrors.unavailable(PRIMARY_UNAVAILABLE)
         }
 
-    @Suppress("LongParameterList")
-    private fun closeIfDisabling(
+    private fun <T> readList(
         caller: BusinessBrowserPrincipal,
-        targetRef: String,
-        currentState: String,
-        targetState: String,
-        revision: Long,
-        kind: AuthorityKind,
-        authorityId: UUID,
-        fence: Set<FenceTarget>,
-    ): RegistryFenceCloseOutcome? =
-        if (currentState == ACTIVE && targetState == DISABLED) {
-            support.closeBusinessFences(caller, targetRef, revision, kind, authorityId.toString(), fence)
+        permissionCode: String,
+        block: () -> List<T>,
+    ): RegistryCommandOutcome<List<T>> = read(caller, permissionCode, BusinessScope.BUSINESS) { RegistryCommandOutcome.Applied(block()) }
+
+    private fun <T> readItem(
+        caller: BusinessBrowserPrincipal,
+        permissionCode: String,
+        notFoundReason: String,
+        block: () -> T?,
+    ): RegistryCommandOutcome<T> =
+        read(caller, permissionCode, BusinessScope.BUSINESS) {
+            block()?.let { RegistryCommandOutcome.Applied(it) } ?: BusinessRegistryErrors.notFound(notFoundReason)
+        }
+
+    private fun revisionAndState(
+        expectedRevision: Long,
+        state: String?,
+        required: Boolean = false,
+    ): RegistryCommandOutcome.Rejected? =
+        when {
+            expectedRevision < 1L -> {
+                BusinessRegistryErrors.invalid("invalid_revision", "expected_revision must be positive")
+            }
+
+            (required || state != null) && state !in setOf(ACTIVE, DISABLED) -> {
+                BusinessRegistryErrors.invalid("invalid_state", "state must be ACTIVE or DISABLED")
+            }
+
+            else -> {
+                null
+            }
+        }
+
+    private fun revokeInput(cmd: RevokeByRevisionCmd): RegistryCommandOutcome.Rejected? =
+        if (cmd.expectedRevision < 1L || cmd.reason.isBlank()) {
+            BusinessRegistryErrors.invalid("invalid_revoke", "expected_revision and reason required")
         } else {
             null
         }
+
+    private fun page(limit: Int) = limit.coerceIn(1, MAX_PAGE)
+
+    private companion object {
+        const val PROVIDERS = BusinessSeedPins.PROVIDERS_CONFIGURE_CODE
+        const val CLIENTS = BusinessSeedPins.CLIENTS_MANAGE_CODE
+        const val SERVICES = BusinessSeedPins.SERVICES_MANAGE_CODE
+        const val PRINCIPALS = BusinessSeedPins.PRINCIPALS_MANAGE_CODE
+        const val TENANTS = BusinessSeedPins.TENANTS_MANAGE_CODE
+        const val CREATED = RegistryCommandOutcome.HTTP_CREATED
+        const val PRIMARY_UNAVAILABLE = "primary_unavailable"
+    }
 }
