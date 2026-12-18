@@ -460,7 +460,7 @@ class BusinessAuthRegistryService(
     ): RegistryCommandOutcome<T> {
         val ledger = BusinessRegistryLedger(installationRepo, access, caller, permissionCode, scope)
         val digest = digester.digest(kind, targetId?.toString(), body)
-        val context = BusinessPlanContext(ledger, digest)
+        val context = BusinessPlanContext(ledger, digest, digester.digest(kind, targetId?.toString(), body, setOf(APPROVAL_FIELD)))
         val command =
             RegistryCommand(
                 kind = kind,
@@ -542,6 +542,9 @@ class BusinessAuthRegistryService(
         const val PRINCIPALS = BusinessSeedPins.PRINCIPALS_MANAGE_CODE
         const val TENANTS = BusinessSeedPins.TENANTS_MANAGE_CODE
         const val CREATED = RegistryCommandOutcome.HTTP_CREATED
+
+        /** The field an approval's change digest leaves out (R2-D8). */
+        const val APPROVAL_FIELD = "approvalId"
         const val PRIMARY_UNAVAILABLE = "primary_unavailable"
     }
 }

@@ -82,6 +82,8 @@ data class AdmissionUpdateCmd(
     val expectedRevision: Long,
     val status: String,
     val idempotencyKey: String? = null,
+    /** Required when the caller enables an admission of its own principal (R2-D8). */
+    val approvalId: UUID? = null,
 )
 
 data class TenantBindingCreateCmd(
@@ -97,6 +99,8 @@ data class TenantBindingUpdateCmd(
     val expectedRevision: Long,
     val state: String,
     val idempotencyKey: String? = null,
+    /** Required when the caller enables a binding on its own admission (R2-D8). */
+    val approvalId: UUID? = null,
 )
 
 data class RevokeByRevisionCmd(

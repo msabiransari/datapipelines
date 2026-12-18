@@ -37,13 +37,17 @@ class RegistryRequestDigester(
         require(key.size >= MIN_KEY_BYTES) { "The request digest key must have at least $MIN_KEY_BYTES bytes" }
     }
 
-    /** The 64-hex digest of [command] as [kind] on [targetId] (null for a create). */
+    /**
+     * The 64-hex digest of [command] as [kind] on [targetId] (null for a create). [without] names fields left out: the
+     * change an approval binds is the request without the approval's own id, as `#1292`'s change digest is.
+     */
     fun digest(
         kind: String,
         targetId: String?,
         command: Any,
+        without: Set<String> = emptySet(),
     ): String {
-        val tree = canonicalTree(kind, targetId, command)
+        val tree = canonicalTree(kind, targetId, command, without)
         return RegistryDigests.sha256Hex(CANONICAL.writeValueAsString(tree))
     }
 
@@ -52,10 +56,11 @@ class RegistryRequestDigester(
         kind: String,
         targetId: String?,
         command: Any,
+        without: Set<String> = emptySet(),
     ): JsonNode {
         val body = MAPPER.valueToTree<JsonNode>(command)
         require(body is ObjectNode) { "A registry command must be an object" }
-        EXCLUDED.forEach(body::remove)
+        (EXCLUDED + without).forEach(body::remove)
         val root = JsonNodeFactory.instance.objectNode()
         root.put("command", kind)
         root.put("target", targetId)

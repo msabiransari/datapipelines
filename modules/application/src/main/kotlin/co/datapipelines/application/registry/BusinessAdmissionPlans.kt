@@ -33,6 +33,8 @@ import java.util.UUID
 internal class BusinessPlanContext(
     val ledger: BusinessRegistryLedger,
     val requestDigest: String,
+    /** The digest an approval binds: the request without its approval id (R2-D8). */
+    val changeDigest: String,
 )
 
 /**
@@ -112,11 +114,31 @@ internal class BusinessAdmissionPlans(
         val restoring = row.status == DISABLED && cmd.status == ACTIVE
         val stale = terminalOrStale(row.status, row.revision, cmd.expectedRevision)
         return when {
-            servicesManageMissing(identityRepo.findPrincipal(row.principalId), context) -> forbidden(SERVICES_MANAGE_REQUIRED)
-            stale != null -> stale
-            cmd.status == row.status -> RegistryPlan.Unchanged(row)
-            restoring && !parentsActive(row) -> conflict("parent_inactive")
-            else -> admissionStatusWrite(row, cmd.status)
+            servicesManageMissing(identityRepo.findPrincipal(row.principalId), context) -> {
+                forbidden(SERVICES_MANAGE_REQUIRED)
+            }
+
+            stale != null -> {
+                stale
+            }
+
+            cmd.status == row.status -> {
+                RegistryPlan.Unchanged(row)
+            }
+
+            restoring && !parentsActive(row) -> {
+                conflict("parent_inactive")
+            }
+
+            restoring -> {
+                val self = row.principalId == context.ledger.callerPrincipalId
+                approvalRefusal(cmd.approvalId, self, BusinessScope.BUSINESS, context)
+                    ?: admissionStatusWrite(row, cmd.status, cmd.approvalId)
+            }
+
+            else -> {
+                admissionStatusWrite(row, cmd.status, approvalId = null)
+            }
         }
     }
 
@@ -124,6 +146,7 @@ internal class BusinessAdmissionPlans(
     private fun admissionStatusWrite(
         row: BusinessClientAdmissionRow,
         status: String,
+        approvalId: UUID?,
     ): RegistryPlan<BusinessClientAdmissionRow> {
         val authority = ClosureScope.Authority.clientAdmission(NS, row.clientId, row.principalId, row.audience)
         val closure = if (row.status == ACTIVE && status == DISABLED) BusinessClientPlans.businessClosure(authority) else null
@@ -131,6 +154,7 @@ internal class BusinessAdmissionPlans(
         val reopen =
             if (restoring) setOf(WriteFenceTargets.clientAdmission(NS, row.clientId, row.principalId, row.audience)) else emptySet()
         return RegistryPlan.Write(closure, reopen) {
+            approvalId?.let(access::consume)
             val updated = requireNotNull(registryRepo.updateClientAdmissionStatus(row.id, status))
             if (status == DISABLED) identityRepo.endSessionsOfPrincipalOnClient(row.principalId, row.clientId)
             admissionWritten(updated)
@@ -220,19 +244,35 @@ internal class BusinessAdmissionPlans(
         return when {
             stale != null -> stale
             cmd.state == row.state -> RegistryPlan.Unchanged(row)
-            restoring && registryRepo.findClientAdmissionForShare(row.admissionId)?.status != ACTIVE -> conflict("admission_inactive")
-            else -> scopeStateWrite(row, cmd.state)
+            restoring -> scopeRestoreRefusal(row, cmd.approvalId, context) ?: scopeStateWrite(row, cmd.state, cmd.approvalId)
+            else -> scopeStateWrite(row, cmd.state, approvalId = null)
         }
+    }
+
+    /** A restore meets the create's checks: an active admission, a usable tenant, and an approval on the caller's own (R2-D8). */
+    private fun scopeRestoreRefusal(
+        row: BusinessAdmissionScopeRow,
+        approvalId: UUID?,
+        context: BusinessPlanContext,
+    ): RegistryPlan.Refuse? {
+        val admission = registryRepo.findClientAdmissionForShare(row.admissionId) ?: return conflict("admission_inactive")
+        val scope = scopeOf(row)
+        return parentsRefusal(admission, scope)
+            ?: approvalRefusal(approvalId, admission.principalId == context.ledger.callerPrincipalId, scope, context)
     }
 
     private fun scopeStateWrite(
         row: BusinessAdmissionScopeRow,
         state: String,
+        approvalId: UUID?,
     ): RegistryPlan<BusinessAdmissionScopeRow> {
         val closure = if (row.state == ACTIVE && state == DISABLED) scopeClosure(row) else null
         val restoring = row.state == DISABLED && state == ACTIVE
         val reopen = if (restoring) setOf(WriteFenceTargets.admissionScope(NS, row.admissionId, scopeOf(row))) else emptySet()
-        return RegistryPlan.Write(closure, reopen) { scopeWritten(requireNotNull(registryRepo.updateAdmissionScopeState(row.id, state))) }
+        return RegistryPlan.Write(closure, reopen) {
+            approvalId?.let(access::consume)
+            scopeWritten(requireNotNull(registryRepo.updateAdmissionScopeState(row.id, state)))
+        }
     }
 
     fun revokeTenantBinding(
@@ -266,20 +306,25 @@ internal class BusinessAdmissionPlans(
     private fun scopeWritten(row: BusinessAdmissionScopeRow) =
         RegistryWrite(row, pin(BusinessReductionTarget.ADMISSION_SCOPE, row.id, row.state, row.revision))
 
+    /**
+     * An approval is decided only under the anchor lock, bound to the revision read there (R2-D8). The engine's unlocked
+     * routing pass reads only a plan's closure and reopen set and re-plans every write under the lock, so it defers here.
+     */
     private fun approvalRefusal(
         approvalId: UUID?,
         selfChange: Boolean,
         scope: BusinessScope,
         context: BusinessPlanContext,
     ): RegistryPlan.Refuse? {
+        val anchorRevision = context.ledger.anchorRevision ?: return null
         val request =
             RegistryApprovalRequest(
                 approvalId = approvalId,
                 callerPrincipalId = context.ledger.callerPrincipalId,
                 selfChange = selfChange,
                 scope = scope,
-                changeDigest = context.requestDigest,
-                authorizationRevision = requireNotNull(context.ledger.anchorRevision) { "An approval is checked under the anchor lock" },
+                changeDigest = context.changeDigest,
+                authorizationRevision = anchorRevision,
             )
         return access.approvalRefusal(request)?.let { RegistryPlan.Refuse(BusinessRegistryErrors.of(it)) }
     }
