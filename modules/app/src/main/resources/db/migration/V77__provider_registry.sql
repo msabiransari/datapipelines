@@ -188,9 +188,7 @@ CREATE TABLE public.auth_registry_commands (
     CONSTRAINT uq_auth_registry_commands_key UNIQUE (command_identity_key),
     CONSTRAINT fk_auth_registry_commands_actor FOREIGN KEY (actor_user_id)
         REFERENCES public.users (id) ON DELETE RESTRICT,
-    CONSTRAINT chk_auth_registry_commands_key CHECK (
-        btrim(command_identity_key) <> '' AND char_length(command_identity_key) <= 512
-    ),
+    CONSTRAINT chk_auth_registry_commands_key CHECK (command_identity_key ~ '^[0-9a-f]{64}$'),
     CONSTRAINT chk_auth_registry_commands_kind CHECK (
         btrim(command_kind) <> '' AND char_length(command_kind) <= 128
     ),
@@ -255,10 +253,14 @@ REVOKE ALL ON TABLE
     public.auth_registry_audit
 FROM PUBLIC, "${runtimeRole}";
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+-- No physical delete (#1293 round 2, R2-D10): no DELETE and no TRUNCATE; the audit and version tables are append-only.
+GRANT SELECT, INSERT, UPDATE ON TABLE
     public.auth_registry_state,
     public.auth_providers,
+    public.auth_registry_commands
+TO "${runtimeRole}";
+
+GRANT SELECT, INSERT ON TABLE
     public.auth_provider_versions,
-    public.auth_registry_commands,
     public.auth_registry_audit
 TO "${runtimeRole}";

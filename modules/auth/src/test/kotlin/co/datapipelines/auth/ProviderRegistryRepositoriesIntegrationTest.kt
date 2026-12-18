@@ -4,6 +4,7 @@ import co.datapipelines.auth.business.BusinessIdentityRepository
 import co.datapipelines.auth.business.BusinessInstallationRepository
 import co.datapipelines.auth.business.BusinessProviderRegistryRepository
 import com.fasterxml.jackson.databind.ObjectMapper
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.collections.shouldContain
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DriverManagerDataSource
@@ -203,7 +205,8 @@ class ProviderRegistryRepositoriesIntegrationTest {
         providerRepo.findLatestProviderVersion(providerId)?.metadataDigest shouldBe "b".repeat(64)
         providerRepo.listProviderVersions(providerId) shouldHaveSize 1
 
-        val cmd =
+        // R2-D9: the identity key is a SHA-256 hex digest; a raw caller key never reaches the table.
+        shouldThrow<DataIntegrityViolationException> {
             providerRepo.insertCommand(
                 commandIdentityKey = "cmd-1",
                 actorUserId = actorId,
@@ -215,10 +218,24 @@ class ProviderRegistryRepositoriesIntegrationTest {
                 resultRevision = 2L,
                 correlationId = UUID.randomUUID(),
             )
+        }
+        val key = "c".repeat(64)
+        val cmd =
+            providerRepo.insertCommand(
+                commandIdentityKey = key,
+                actorUserId = actorId,
+                commandKind = "provider.update",
+                requestDigest = "d".repeat(64),
+                state = "PENDING",
+                transitionId = null,
+                resultRef = providerId.toString(),
+                resultRevision = 2L,
+                correlationId = UUID.randomUUID(),
+            )
         cmd.state shouldBe "PENDING"
-        providerRepo.findCommand("cmd-1")?.state shouldBe "PENDING"
-        providerRepo.completeCommand("cmd-1", "APPLIED", null, providerId.toString(), 2L) shouldBe 1
-        providerRepo.findCommand("cmd-1")?.state shouldBe "APPLIED"
+        providerRepo.findCommand(key)?.state shouldBe "PENDING"
+        providerRepo.completeCommand(key, "APPLIED", null, providerId.toString(), 2L) shouldBe 1
+        providerRepo.findCommand(key)?.state shouldBe "APPLIED"
 
         providerRepo.appendAudit(
             correlationId = UUID.randomUUID(),
@@ -366,9 +383,14 @@ class ProviderRegistryRepositoriesIntegrationTest {
             )
         browserClient.state shouldBe "ACTIVE"
         businessRegistryRepo.listClients(10, 0) shouldHaveSize 1
-        businessRegistryRepo.replaceClientRedirects(browserClientId, "browser", listOf("https://portal.example/cb"))
+        val redirect = businessRegistryRepo.insertClientRedirect(browserClientId, "browser", "https://portal.example/cb")
         businessRegistryRepo.listActiveClientRedirects(browserClientId) shouldHaveSize 1
-        businessRegistryRepo.replaceClientAudiences(browserClientId, listOf("https://api.example/biz"))
+        // R2-D10: a dropped redirect is disabled, never deleted; the row stays with its revision advanced.
+        businessRegistryRepo.setClientRedirectState(redirect.id, "DISABLED")?.state shouldBe "DISABLED"
+        businessRegistryRepo.listActiveClientRedirects(browserClientId) shouldHaveSize 0
+        businessRegistryRepo.listClientRedirects(browserClientId) shouldHaveSize 1
+        businessRegistryRepo.setClientRedirectState(redirect.id, "ACTIVE")?.state shouldBe "ACTIVE"
+        businessRegistryRepo.insertClientAudience(browserClientId, "https://api.example/biz")
         businessRegistryRepo.listActiveClientAudiences(browserClientId) shouldHaveSize 1
         businessRegistryRepo.hasApprovedAudience(browserClientId, "https://api.example/biz").shouldBeTrue()
         businessRegistryRepo
@@ -396,8 +418,33 @@ class ProviderRegistryRepositoriesIntegrationTest {
         val scopeId = UUID.randomUUID()
         businessRegistryRepo.insertAdmissionScope(scopeId, admissionId, "tenant", defaultTenant, "ACTIVE")
         businessRegistryRepo.findAdmissionScope(scopeId).shouldNotBeNull()
-        businessRegistryRepo.listAdmissionScopes(admissionId, 10, 0) shouldHaveSize 1
-        businessRegistryRepo.listAdmissionScopes(null, 10, 0) shouldHaveSize 1
+        businessRegistryRepo.listAdmissionScopes(
+            admissionId,
+            allScopes = true,
+            tenantIds = emptyList(),
+            limit = 10,
+            offset = 0,
+        ) shouldHaveSize
+            1
+        businessRegistryRepo.listAdmissionScopes(null, allScopes = true, tenantIds = emptyList(), limit = 10, offset = 0) shouldHaveSize 1
+        // R2-D7: a tenant-scoped caller sees only its tenants; the filter is in the query.
+        businessRegistryRepo.listAdmissionScopes(
+            null,
+            allScopes = false,
+            tenantIds = listOf(defaultTenant),
+            limit = 10,
+            offset = 0,
+        ) shouldHaveSize
+            1
+        businessRegistryRepo.listAdmissionScopes(
+            null,
+            allScopes = false,
+            tenantIds = listOf(UUID.randomUUID()),
+            limit = 10,
+            offset = 0,
+        ) shouldHaveSize
+            0
+        businessRegistryRepo.listAdmissionScopes(null, allScopes = false, tenantIds = emptyList(), limit = 10, offset = 0) shouldHaveSize 0
 
         val snap =
             businessRegistryRepo.resolveClientAdmissionSnapshot(

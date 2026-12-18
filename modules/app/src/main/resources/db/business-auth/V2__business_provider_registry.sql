@@ -202,6 +202,8 @@ CREATE TABLE business_auth.client_redirects (
     exact_uri   TEXT        NOT NULL,
     state       TEXT        NOT NULL DEFAULT 'ACTIVE',
     revision    BIGINT      NOT NULL DEFAULT 1,
+    disabled_at TIMESTAMPTZ NULL,
+    revoked_at  TIMESTAMPTZ NULL,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
@@ -213,7 +215,11 @@ CREATE TABLE business_auth.client_redirects (
     CONSTRAINT chk_business_client_redirects_uri CHECK (
         btrim(exact_uri) <> '' AND char_length(exact_uri) <= 1024
     ),
-    CONSTRAINT chk_business_client_redirects_state CHECK (state IN ('ACTIVE', 'REVOKED')),
+    CONSTRAINT chk_business_client_redirects_state CHECK (state IN ('ACTIVE', 'DISABLED', 'REVOKED')),
+    CONSTRAINT chk_business_client_redirects_ended CHECK (
+        (state = 'DISABLED') = (disabled_at IS NOT NULL)
+        AND (state = 'REVOKED') = (revoked_at IS NOT NULL)
+    ),
     CONSTRAINT chk_business_client_redirects_revision CHECK (revision >= 1)
 );
 
@@ -223,10 +229,12 @@ CREATE INDEX idx_business_client_redirects_client_state
 CREATE TABLE business_auth.client_audiences (
     id         UUID        NOT NULL,
     client_id  UUID        NOT NULL,
-    audience   TEXT        NOT NULL,
-    state      TEXT        NOT NULL DEFAULT 'ACTIVE',
-    revision   BIGINT      NOT NULL DEFAULT 1,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    audience    TEXT        NOT NULL,
+    state       TEXT        NOT NULL DEFAULT 'ACTIVE',
+    revision    BIGINT      NOT NULL DEFAULT 1,
+    disabled_at TIMESTAMPTZ NULL,
+    revoked_at  TIMESTAMPTZ NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
     CONSTRAINT pk_business_client_audiences PRIMARY KEY (id),
@@ -236,7 +244,11 @@ CREATE TABLE business_auth.client_audiences (
     CONSTRAINT chk_business_client_audiences_aud CHECK (
         btrim(audience) <> '' AND char_length(audience) <= 512
     ),
-    CONSTRAINT chk_business_client_audiences_state CHECK (state IN ('ACTIVE', 'REVOKED')),
+    CONSTRAINT chk_business_client_audiences_state CHECK (state IN ('ACTIVE', 'DISABLED', 'REVOKED')),
+    CONSTRAINT chk_business_client_audiences_ended CHECK (
+        (state = 'DISABLED') = (disabled_at IS NOT NULL)
+        AND (state = 'REVOKED') = (revoked_at IS NOT NULL)
+    ),
     CONSTRAINT chk_business_client_audiences_revision CHECK (revision >= 1)
 );
 
@@ -354,7 +366,8 @@ REVOKE ALL ON TABLE
     business_auth.service_keys
 FROM PUBLIC, "${runtimeRole}";
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+-- No physical delete (#1293 round 2, R2-D10): an ended row changes state and keeps its id; no DELETE, no TRUNCATE.
+GRANT SELECT, INSERT, UPDATE ON TABLE
     business_auth.provider_bindings,
     business_auth.client_redirects,
     business_auth.client_audiences,

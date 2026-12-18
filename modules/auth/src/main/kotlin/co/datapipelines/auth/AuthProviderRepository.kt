@@ -1,5 +1,7 @@
 package co.datapipelines.auth
 
+import co.datapipelines.auth.business.BusinessReductionPin
+import co.datapipelines.auth.business.BusinessReductionTarget
 import com.fasterxml.jackson.core.type.TypeReference
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.jdbc.core.JdbcTemplate
@@ -384,6 +386,90 @@ class AuthProviderRepository(
             resultRevision,
             commandIdentityKey,
         )
+
+    /** The receipt of the registry command that recorded [transitionId] (#1293 round 2, R2-D5). */
+    fun findCommandByTransition(
+        transitionId: UUID,
+        forUpdate: Boolean = false,
+    ): AuthRegistryCommandRow? =
+        jdbc
+            .query(
+                """
+                SELECT id, command_identity_key, actor_user_id, command_kind, request_digest, state,
+                       transition_id, result_ref, result_revision, correlation_id, created_at, updated_at
+                  FROM public.auth_registry_commands
+                 WHERE transition_id = ?
+                """ + if (forUpdate) " FOR UPDATE" else "",
+                COMMAND_MAPPER,
+                transitionId,
+            ).singleOrNull()
+
+    /** Settles a pending receipt once; a settled one keeps its state. */
+    fun settleCommand(
+        id: UUID,
+        state: String,
+        resultRef: String?,
+    ): Int =
+        jdbc.update(
+            """
+            UPDATE public.auth_registry_commands
+               SET state = ?, result_ref = COALESCE(?, result_ref), updated_at = clock_timestamp()
+             WHERE id = ? AND state = 'PENDING'
+            """,
+            state,
+            resultRef,
+            id,
+        )
+
+    /** The System transition recorded under [targetRef], which names exactly one registry command. */
+    fun findTransitionId(targetRef: String): UUID? =
+        jdbc
+            .queryForList(
+                "SELECT transition_id FROM public.write_transitions WHERE namespace = 'system' AND target_ref = ?",
+                UUID::class.java,
+                targetRef,
+            ).singleOrNull()
+
+    /** Whether the transition has admitted writes it must wait for. */
+    fun transitionHasPendingWrites(transitionId: UUID): Boolean =
+        jdbc.queryForObject(
+            "SELECT EXISTS (SELECT 1 FROM public.write_transition_decisions WHERE transition_id = ?)",
+            Boolean::class.java,
+            transitionId,
+        ) == true
+
+    fun currentDbTime(): Instant = requireNotNull(jdbc.queryForObject("SELECT clock_timestamp()", Timestamp::class.java)).toInstant()
+
+    /** Holds the registry singleton against a concurrent registry command while a transition completes. */
+    fun lockRegistryStateForShare(): AuthRegistryStateRow? =
+        jdbc
+            .query(
+                """
+                SELECT singleton_key, initialized, initialized_at, config_import_digest,
+                       config_drift_detected, config_drift_summary, registry_revision, updated_at
+                  FROM public.auth_registry_state
+                 WHERE singleton_key = 1
+                   FOR SHARE
+                """,
+                STATE_MAPPER,
+            ).singleOrNull()
+
+    /** The provider row's current pin; only the System targets are readable here. */
+    fun findProviderPin(
+        target: BusinessReductionTarget,
+        id: UUID,
+    ): BusinessReductionPin? {
+        require(target.isSystem) { "Only a System row is read by the System registry" }
+        return jdbc
+            .query(
+                "SELECT ${target.stateExpression}, ${target.revisionColumn} FROM ${target.table} WHERE id = ?",
+                { rs, _ -> BusinessReductionPin(target, id, rs.getString(1), rs.getLong(2)) },
+                id,
+            ).singleOrNull()
+    }
+
+    /** Whether the provider row still has the exact state and revision a registry command wrote. */
+    fun matchesProviderPin(pin: BusinessReductionPin): Boolean = pin.target.isSystem && findProviderPin(pin.target, pin.id) == pin
 
     /** Append-only insert into `public.auth_registry_audit`. Never UPDATE or DELETE audit rows. */
     @Suppress("LongParameterList")

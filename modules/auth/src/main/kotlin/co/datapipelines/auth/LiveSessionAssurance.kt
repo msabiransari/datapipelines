@@ -29,9 +29,21 @@ object LiveSessionAssurance {
         mfaRepository: MfaRepository,
         userId: UUID,
         tokenEpoch: Int?,
+    ): LiveSessionAuthorityOutcome = decide(tokenEpoch) { mfaRepository.readLiveSessionAuthority(userId) }
+
+    /** The same rule inside a writing transaction, read under share locks (#1293 round 2, R2-D9). */
+    fun checkForShare(
+        mfaRepository: MfaRepository,
+        userId: UUID,
+        tokenEpoch: Int?,
+    ): LiveSessionAuthorityOutcome = decide(tokenEpoch) { mfaRepository.readLiveSessionAuthorityForShare(userId) }
+
+    private fun decide(
+        tokenEpoch: Int?,
+        read: () -> LiveSessionAuthority?,
     ): LiveSessionAuthorityOutcome {
         if (tokenEpoch == null || tokenEpoch < 1) return LiveSessionAuthorityOutcome.MfaInvalid
-        val authority = mfaRepository.readLiveSessionAuthority(userId) ?: return LiveSessionAuthorityOutcome.UserMissing
+        val authority = read() ?: return LiveSessionAuthorityOutcome.UserMissing
         return when {
             !authority.isHuman -> LiveSessionAuthorityOutcome.NotHuman
             !authority.isActive -> LiveSessionAuthorityOutcome.UserInactive

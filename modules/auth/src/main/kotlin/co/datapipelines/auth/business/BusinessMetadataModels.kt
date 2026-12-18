@@ -459,7 +459,24 @@ enum class BusinessReductionTarget(
     MEMBERSHIP("membership", "business_auth.memberships"),
     CLIENT_ADMISSION("client_admission", "business_auth.client_admissions"),
     CLIENT("client", "business_auth.clients", stateExpression = "CASE WHEN enabled THEN 'ENABLED' ELSE 'DISABLED' END"),
+
+    /** The rows a registry command ends (#1293 round 2, R2-D5); a provider is read through the System repository. */
+    PROVIDER("provider", "public.auth_providers", stateExpression = "state"),
+    PROVIDER_SYSTEM(
+        "provider_system",
+        "public.auth_providers",
+        stateExpression = "CASE WHEN system_enabled THEN 'SYSTEM_ENABLED' ELSE 'SYSTEM_DISABLED' END",
+    ),
+    PROVIDER_BINDING("provider_binding", "business_auth.provider_bindings", stateExpression = "state"),
+    CLIENT_PROFILE("client_profile", "business_auth.clients", stateExpression = "state"),
+    CLIENT_AUDIENCE("client_audience", "business_auth.client_audiences", stateExpression = "state"),
+    CLIENT_REDIRECT("client_redirect", "business_auth.client_redirects", stateExpression = "state"),
+    SERVICE_KEY("service_key", "business_auth.service_keys", stateExpression = "state"),
+    ADMISSION_SCOPE("admission_scope", "business_auth.admission_scopes", stateExpression = "state"),
     ;
+
+    /** Whether the row lives in the System schema, which is readable with Business off. */
+    val isSystem: Boolean get() = table.startsWith("public.")
 
     companion object {
         private val BY_WIRE = entries.associateBy(BusinessReductionTarget::wire)

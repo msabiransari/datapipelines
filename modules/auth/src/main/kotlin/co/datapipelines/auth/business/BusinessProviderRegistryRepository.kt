@@ -212,25 +212,68 @@ class BusinessProviderRegistryRepository(
             clientId,
         )
 
-    fun replaceClientRedirects(
+    /** Every redirect of the client in any state; a redirect a `PUT` drops stays as `DISABLED` (#1293 round 2, R2-D10). */
+    fun listClientRedirects(clientId: UUID): List<BusinessClientRedirectRow> =
+        jdbc.query("$SELECT_REDIRECT WHERE client_id = ? ORDER BY exact_uri", REDIRECT_MAPPER, clientId)
+
+    fun listClientRedirectsForUpdate(clientId: UUID): List<BusinessClientRedirectRow> =
+        jdbc.query("$SELECT_REDIRECT WHERE client_id = ? ORDER BY id FOR UPDATE", REDIRECT_MAPPER, clientId)
+
+    fun insertClientRedirect(
         clientId: UUID,
         clientKind: String,
-        redirectUris: Collection<String>,
-    ) {
-        jdbc.update("DELETE FROM business_auth.client_redirects WHERE client_id = ?", clientId)
-        for (uri in redirectUris.distinct().sorted()) {
-            jdbc.update(
+        exactUri: String,
+    ): BusinessClientRedirectRow =
+        requireNotNull(
+            jdbc
+                .query(
+                    """
+                    INSERT INTO business_auth.client_redirects (id, client_id, client_kind, exact_uri, state, revision)
+                    VALUES (?, ?, ?, ?, 'ACTIVE', 1)
+                    RETURNING $REDIRECT_COLUMNS
+                    """,
+                    REDIRECT_MAPPER,
+                    UUID.randomUUID(),
+                    clientId,
+                    clientKind,
+                    exactUri,
+                ).singleOrNull(),
+        )
+
+    /** Moves one redirect between `ACTIVE` and `DISABLED` under a new row revision; a revoked one never moves. */
+    fun setClientRedirectState(
+        id: UUID,
+        state: String,
+    ): BusinessClientRedirectRow? =
+        jdbc
+            .query(
                 """
-                INSERT INTO business_auth.client_redirects (id, client_id, client_kind, exact_uri, state, revision)
-                VALUES (?, ?, ?, ?, 'ACTIVE', 1)
+                UPDATE business_auth.client_redirects
+                   SET state = ?,
+                       disabled_at = CASE WHEN ? = 'DISABLED' THEN clock_timestamp() ELSE NULL END,
+                       revision = revision + 1,
+                       updated_at = clock_timestamp()
+                 WHERE id = ? AND state IN ('ACTIVE', 'DISABLED') AND state <> ?
+                RETURNING $REDIRECT_COLUMNS
                 """,
-                UUID.randomUUID(),
-                clientId,
-                clientKind,
-                uri,
-            )
-        }
-    }
+                REDIRECT_MAPPER,
+                state,
+                state,
+                id,
+                state,
+            ).singleOrNull()
+
+    /** The client's own revoke ends every redirect it has (#1293 round 2, R2-D10). */
+    fun revokeClientRedirects(clientId: UUID): Int =
+        jdbc.update(
+            """
+            UPDATE business_auth.client_redirects
+               SET state = 'REVOKED', disabled_at = NULL, revoked_at = COALESCE(revoked_at, clock_timestamp()),
+                   revision = revision + 1, updated_at = clock_timestamp()
+             WHERE client_id = ? AND state <> 'REVOKED'
+            """,
+            clientId,
+        )
 
     fun listActiveClientAudiences(clientId: UUID): List<BusinessClientAudienceRow> =
         jdbc.query(
@@ -244,23 +287,66 @@ class BusinessProviderRegistryRepository(
             clientId,
         )
 
-    fun replaceClientAudiences(
+    /** Every audience of the client in any state; an audience a `PUT` drops stays as `DISABLED` (#1293 round 2, R2-D10). */
+    fun listClientAudiences(clientId: UUID): List<BusinessClientAudienceRow> =
+        jdbc.query("$SELECT_AUDIENCE WHERE client_id = ? ORDER BY audience", AUDIENCE_MAPPER, clientId)
+
+    fun listClientAudiencesForUpdate(clientId: UUID): List<BusinessClientAudienceRow> =
+        jdbc.query("$SELECT_AUDIENCE WHERE client_id = ? ORDER BY id FOR UPDATE", AUDIENCE_MAPPER, clientId)
+
+    fun insertClientAudience(
         clientId: UUID,
-        audiences: Collection<String>,
-    ) {
-        jdbc.update("DELETE FROM business_auth.client_audiences WHERE client_id = ?", clientId)
-        for (audience in audiences.distinct().sorted()) {
-            jdbc.update(
+        audience: String,
+    ): BusinessClientAudienceRow =
+        requireNotNull(
+            jdbc
+                .query(
+                    """
+                    INSERT INTO business_auth.client_audiences (id, client_id, audience, state, revision)
+                    VALUES (?, ?, ?, 'ACTIVE', 1)
+                    RETURNING $AUDIENCE_COLUMNS
+                    """,
+                    AUDIENCE_MAPPER,
+                    UUID.randomUUID(),
+                    clientId,
+                    audience,
+                ).singleOrNull(),
+        )
+
+    /** Moves one audience between `ACTIVE` and `DISABLED` under a new row revision; a revoked one never moves. */
+    fun setClientAudienceState(
+        id: UUID,
+        state: String,
+    ): BusinessClientAudienceRow? =
+        jdbc
+            .query(
                 """
-                INSERT INTO business_auth.client_audiences (id, client_id, audience, state, revision)
-                VALUES (?, ?, ?, 'ACTIVE', 1)
+                UPDATE business_auth.client_audiences
+                   SET state = ?,
+                       disabled_at = CASE WHEN ? = 'DISABLED' THEN clock_timestamp() ELSE NULL END,
+                       revision = revision + 1,
+                       updated_at = clock_timestamp()
+                 WHERE id = ? AND state IN ('ACTIVE', 'DISABLED') AND state <> ?
+                RETURNING $AUDIENCE_COLUMNS
                 """,
-                UUID.randomUUID(),
-                clientId,
-                audience,
-            )
-        }
-    }
+                AUDIENCE_MAPPER,
+                state,
+                state,
+                id,
+                state,
+            ).singleOrNull()
+
+    /** The client's own revoke ends every audience it has (#1293 round 2, R2-D10). */
+    fun revokeClientAudiences(clientId: UUID): Int =
+        jdbc.update(
+            """
+            UPDATE business_auth.client_audiences
+               SET state = 'REVOKED', disabled_at = NULL, revoked_at = COALESCE(revoked_at, clock_timestamp()),
+                   revision = revision + 1, updated_at = clock_timestamp()
+             WHERE client_id = ? AND state <> 'REVOKED'
+            """,
+            clientId,
+        )
 
     fun hasApprovedAudience(
         clientId: UUID,
@@ -421,22 +507,34 @@ class BusinessProviderRegistryRepository(
     fun findAdmissionScopeForUpdate(id: UUID): BusinessAdmissionScopeRow? =
         jdbc.query("$SELECT_ADMISSION_SCOPE WHERE id = ? FOR UPDATE", ADMISSION_SCOPE_MAPPER, id).singleOrNull()
 
+    /**
+     * The tenant bindings a caller may see (#1293 round 2, R2-D7): every binding when [allScopes], otherwise only those
+     * scoped to one of [tenantIds]. The filter is in the query, so a page never carries a row outside the caller's scope.
+     */
     fun listAdmissionScopes(
-        admissionId: UUID? = null,
+        admissionId: UUID?,
+        allScopes: Boolean,
+        tenantIds: Collection<UUID>,
         limit: Int = 100,
         offset: Int = 0,
-    ): List<BusinessAdmissionScopeRow> =
-        if (admissionId == null) {
-            jdbc.query("$SELECT_ADMISSION_SCOPE ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?", ADMISSION_SCOPE_MAPPER, limit, offset)
-        } else {
-            jdbc.query(
-                "$SELECT_ADMISSION_SCOPE WHERE admission_id = ? ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?",
-                ADMISSION_SCOPE_MAPPER,
-                admissionId,
-                limit,
-                offset,
-            )
-        }
+    ): List<BusinessAdmissionScopeRow> {
+        val tenants = tenantIds.map(UUID::toString).toTypedArray()
+        return jdbc.query(
+            """
+            $SELECT_ADMISSION_SCOPE
+             WHERE (CAST(? AS uuid) IS NULL OR admission_id = CAST(? AS uuid))
+               AND (? OR (scope = 'tenant' AND tenant_id = ANY (CAST(? AS uuid[]))))
+             ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?
+            """.trimIndent(),
+            ADMISSION_SCOPE_MAPPER,
+            admissionId,
+            admissionId,
+            allScopes,
+            tenants,
+            limit,
+            offset,
+        )
+    }
 
     fun insertAdmissionScope(
         id: UUID,
@@ -619,6 +717,11 @@ class BusinessProviderRegistryRepository(
                     revokedAt = rs.getTimestamp("revoked_at")?.toInstant(),
                 )
             }
+
+        const val REDIRECT_COLUMNS = "id, client_id, client_kind, exact_uri, state, revision, created_at"
+        const val SELECT_REDIRECT = "SELECT $REDIRECT_COLUMNS FROM business_auth.client_redirects"
+        const val AUDIENCE_COLUMNS = "id, client_id, audience, state, revision, created_at"
+        const val SELECT_AUDIENCE = "SELECT $AUDIENCE_COLUMNS FROM business_auth.client_audiences"
 
         val REDIRECT_MAPPER =
             RowMapper { rs: ResultSet, _: Int ->

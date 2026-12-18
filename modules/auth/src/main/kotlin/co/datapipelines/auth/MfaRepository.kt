@@ -51,6 +51,21 @@ class MfaRepository(
                 AUTHORITY_MAPPER,
             ).firstOrNull()
 
+    /**
+     * [readLiveSessionAuthority] inside a writing transaction (#1293 round 2, R2-D7): the user row and then the factor row
+     * are held `FOR SHARE` first, so a demotion or a factor change still in flight is waited for and then read as committed.
+     */
+    fun readLiveSessionAuthorityForShare(userId: UUID): LiveSessionAuthority? {
+        val params = MapSqlParameterSource("userId", userId)
+        jdbc.queryForList("SELECT id FROM public.users WHERE id = :userId FOR SHARE", params, UUID::class.java)
+        jdbc.queryForList(
+            "SELECT member_id FROM public.member_authenticators WHERE member_id = :userId FOR SHARE",
+            params,
+            UUID::class.java,
+        )
+        return readLiveSessionAuthority(userId)
+    }
+
     /** Clears the pending notice flag and returns true for exactly one completing sign-in. */
     fun takeNewUserNotice(memberId: UUID): Boolean =
         jdbc.update(
