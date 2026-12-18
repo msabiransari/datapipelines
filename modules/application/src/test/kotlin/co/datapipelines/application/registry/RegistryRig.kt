@@ -48,9 +48,10 @@ internal class RegistryRig(
     val registryRepo = BusinessProviderRegistryRepository(jdbc)
     val digester = RegistryRequestDigester(ByteArray(DIGEST_KEY_BYTES) { (it + 7).toByte() })
 
-    /** When set, every issuer request answers 500; [issuerRequests] counts them either way. */
+    /** The discovery endpoint can answer 500, with discovery and key-set requests counted independently. */
     val issuerFails = AtomicBoolean(false)
     val issuerRequests = AtomicInteger(0)
+    val issuerJwksRequests = AtomicInteger(0)
 
     @Volatile var onIssuerRequest: () -> Unit = {}
     private val issuer: HttpServer = startIssuer()
@@ -107,6 +108,7 @@ internal class RegistryRig(
         bed.controlled.clear()
         issuerFails.set(false)
         issuerRequests.set(0)
+        issuerJwksRequests.set(0)
         onIssuerRequest = {}
     }
 
@@ -229,6 +231,7 @@ internal class RegistryRig(
             ex.responseBody.use { it.write(body) }
         }
         server.createContext("/corp/jwks") { ex ->
+            issuerJwksRequests.incrementAndGet()
             val body = """{"keys":[{"kty":"RSA","kid":"k1","use":"sig","alg":"RS256","n":"AQAB","e":"AQAB"}]}""".toByteArray()
             ex.responseHeaders.add("Content-Type", "application/json")
             ex.sendResponseHeaders(HTTP_OK, body.size.toLong())

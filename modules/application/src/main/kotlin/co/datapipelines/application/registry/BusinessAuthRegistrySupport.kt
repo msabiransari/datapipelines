@@ -114,8 +114,23 @@ internal class BusinessAuthRegistrySupport(
             else -> null
         }
 
-    /** Checks a key pin before its command runs: a `public_jwk` must be a usable public key; a `managed_jwks` set is fetched. */
-    fun checkServiceKeyPin(pin: ServiceKeyPinCmd): KeyPinCheck {
+    /** Prepare the key of a fresh command after authority and receipt checks, before taking any write locks. */
+    fun prepareServiceKey(
+        pin: ServiceKeyPinCmd?,
+        storeDigest: (String?) -> Unit,
+    ): (() -> RegistryCommandOutcome.Rejected?)? = pin?.let {
+        {
+            when (val check = checkServiceKeyPin(pin)) {
+                is KeyPinCheck.Refused -> check.rejected
+                is KeyPinCheck.Accepted -> {
+                    storeDigest(check.managedJwksDigest)
+                    null
+                }
+            }
+        }
+    }
+
+    private fun checkServiceKeyPin(pin: ServiceKeyPinCmd): KeyPinCheck {
         val source = runCatching { ServiceKeySource.fromWire(pin.keySource) }.getOrNull()
         val refusal =
             when {

@@ -135,12 +135,8 @@ class SystemAuthProviderService(
         // An outbound metadata fetch is made only for a caller who is a live super admin at that moment.
         preflight(actor)?.let { return it }
         plans.createInputRefusal(cmd)?.let { return it }
-        val prepared =
-            try {
-                preparer.prepareNewProvider(actor, cmd.registrationId.trim(), cmd)
-            } catch (e: ProviderMetadataException) {
-                return SystemRegistryErrors.invalid(e.reasonCode, e.message ?: e.reasonCode)
-            }
+        val ledger = ledger(actor, cmd.correlationId)
+        lateinit var prepared: PreparedCreate
         val command =
             RegistryCommand(
                 kind = KIND_CREATE,
@@ -151,7 +147,14 @@ class SystemAuthProviderService(
                 correlationId = cmd.correlationId,
                 successStatus = RegistryCommandOutcome.HTTP_CREATED,
             ) { locked -> plans.create(prepared, locked) }
-        return engine.run(ledger(actor, cmd.correlationId), command)
+        engine.storedAnswer(ledger, command)?.let { return it }
+        prepared =
+            try {
+                preparer.prepareNewProvider(actor, cmd.registrationId.trim(), cmd)
+            } catch (e: ProviderMetadataException) {
+                return SystemRegistryErrors.invalid(e.reasonCode, e.message ?: e.reasonCode)
+            }
+        return engine.run(ledger, command)
     }
 
     fun updateProvider(

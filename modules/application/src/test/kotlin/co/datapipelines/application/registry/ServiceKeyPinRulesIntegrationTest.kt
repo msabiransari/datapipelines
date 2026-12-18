@@ -4,7 +4,6 @@ import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessPrincipalKind
 import co.datapipelines.authorization.BusinessScope
 import co.datapipelines.authorization.ClientResolution
-import com.sun.net.httpserver.HttpServer
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
@@ -15,12 +14,10 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.dao.DataIntegrityViolationException
-import java.net.InetSocketAddress
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.HexFormat
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Credential pins of a confidential client (#1293 round 5, K1 and K2; R5-D5, R5-D6): a `public_jwk` pin is parsed into a
@@ -30,23 +27,20 @@ import java.util.concurrent.atomic.AtomicInteger
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ServiceKeyPinRulesIntegrationTest {
     private val rig = RegistryRig()
-    private val jwksRequests = AtomicInteger(0)
-
-    @Volatile private var jwksBody = ByteArray(0)
+    private val keyServer = RegistryKeyServer()
+    private val keyOrigin = keyServer.origin
     private var admin: UUID = UUID.randomUUID()
-    private val keyServer: HttpServer = startKeyServer()
-    private val keyOrigin = "http://127.0.0.1:${keyServer.address.port}"
 
     @BeforeEach
     fun reset() {
         rig.reset()
-        jwksRequests.set(0)
+        keyServer.requests.set(0)
         admin = rig.biz.bootstrapAdmin()
     }
 
     @AfterAll
     fun close() {
-        keyServer.stop(0)
+        keyServer.close()
         rig.close()
     }
 
@@ -84,20 +78,20 @@ class ServiceKeyPinRulesIntegrationTest {
 
     @Test
     fun `K2 a - with no approved key-set origin the pin is refused before any request reaches the key server`() {
-        jwksBody = """{"keys":[${TestJwks.rsa("mk-1")}]}""".toByteArray()
+        keyServer.body = """{"keys":[${TestJwks.rsa("mk-1")}]}""".toByteArray()
         val client = confidentialClient()
         val rejected =
             pin(rig.business, managed("$keyOrigin/jwks", "mk-1"), client).shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
         rejected.status shouldBe HTTP_BAD_REQUEST
         rejected.reason shouldBe "managed_jwks_origin_not_approved"
-        jwksRequests.get() shouldBe 0
+        keyServer.requests.get() shouldBe 0
         rig.count("business_auth.service_keys", "client_id = ?", client) shouldBe 0L
     }
 
     @Test
     fun `K2 b - a listed origin stores the digest of the served bytes and resolve returns it with the key`() {
-        jwksBody = """{"keys":[${TestJwks.rsa("mk-1")},${TestJwks.ec("mk-2")}]}""".toByteArray()
-        val expectedDigest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(jwksBody))
+        keyServer.body = """{"keys":[${TestJwks.rsa("mk-1")},${TestJwks.ec("mk-2")}]}""".toByteArray()
+        val expectedDigest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(keyServer.body))
         val registry = rig.businessOver(rig.bed.authority, BusinessTrustedOrigins(managedJwks = setOf(keyOrigin)))
         val operator = rig.callers.live(admin)
         val client = confidentialClient()
@@ -107,7 +101,7 @@ class ServiceKeyPinRulesIntegrationTest {
                 .createService(operator, ServiceCreateCmd(client, principal, initialKey = managed("$keyOrigin/jwks", "mk-1", admin)))
                 .shouldBeInstanceOf<RegistryCommandOutcome.Applied<ServiceProfileView>>()
         created.status shouldBe RegistryCommandOutcome.HTTP_CREATED
-        jwksRequests.get() shouldBe 1
+        keyServer.requests.get() shouldBe 1
         rig.text("SELECT managed_jwks_digest FROM business_auth.service_keys WHERE client_id = ?", client) shouldBe expectedDigest
         val admission =
             registry
@@ -128,14 +122,14 @@ class ServiceKeyPinRulesIntegrationTest {
 
     @Test
     fun `K2 c - a served set without the pinned kid is refused managed_jwks_kid_missing with no row`() {
-        jwksBody = """{"keys":[${TestJwks.rsa("other")}]}""".toByteArray()
+        keyServer.body = """{"keys":[${TestJwks.rsa("other")}]}""".toByteArray()
         val registry = rig.businessOver(rig.bed.authority, BusinessTrustedOrigins(managedJwks = setOf(keyOrigin)))
         val client = confidentialClient()
         val rejected =
             pin(registry, managed("$keyOrigin/jwks", "mk-1"), client).shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
         rejected.status shouldBe HTTP_BAD_REQUEST
         rejected.reason shouldBe "managed_jwks_kid_missing"
-        jwksRequests.get() shouldBe 1
+        keyServer.requests.get() shouldBe 1
         rig.count("business_auth.service_keys", "client_id = ?", client) shouldBe 0L
     }
 
@@ -243,22 +237,8 @@ class ServiceKeyPinRulesIntegrationTest {
             ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>()
             .value.client.id
 
-    private fun startKeyServer(): HttpServer {
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/jwks") { ex ->
-            jwksRequests.incrementAndGet()
-            val body = jwksBody
-            ex.responseHeaders.add("Content-Type", "application/json")
-            ex.sendResponseHeaders(HTTP_OK, body.size.toLong())
-            ex.responseBody.use { it.write(body) }
-        }
-        server.start()
-        return server
-    }
-
     private companion object {
         const val AUDIENCE = "https://api.example/keys"
-        const val HTTP_OK = 200
         const val HTTP_BAD_REQUEST = 400
         const val RSA_WEAK_BITS = 1024
         const val DIGEST_HEX = 64

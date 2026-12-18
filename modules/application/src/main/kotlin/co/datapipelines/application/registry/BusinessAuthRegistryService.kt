@@ -159,10 +159,20 @@ class BusinessAuthRegistryService(
                 ?: return BusinessRegistryErrors.invalid("invalid_client_kind", "kind must be browser, native, or confidential")
         val redirects = BusinessClientPlans.trimDistinct(cmd.redirects)
         val audiences = BusinessClientPlans.trimDistinct(cmd.audiences)
-        support
-            .validateClientProfile(cmd.code.trim(), cmd.displayName.trim(), kind, cmd.browserOrigin?.trim(), redirects, audiences)
-            ?.let { return it }
-        return execute(caller, CLIENTS, BusinessScope.BUSINESS, "client.create", null, cmd.idempotencyKey, cmd, 1L, CREATED) { _, locked ->
+        return execute(
+            caller,
+            CLIENTS,
+            BusinessScope.BUSINESS,
+            "client.create",
+            null,
+            cmd.idempotencyKey,
+            cmd,
+            1L,
+            CREATED,
+            prepareFresh = {
+                support.validateClientProfile(cmd.code.trim(), cmd.displayName.trim(), kind, cmd.browserOrigin?.trim(), redirects, audiences)
+            },
+        ) { _, locked ->
             clients.createClient(cmd, kind, locked)
         }
     }
@@ -232,9 +242,7 @@ class BusinessAuthRegistryService(
         caller: BusinessBrowserPrincipal,
         cmd: ServiceCreateCmd,
     ): RegistryCommandOutcome<ServiceProfileView> {
-        val keyCheck = cmd.initialKey?.let(support::checkServiceKeyPin)
-        if (keyCheck is BusinessAuthRegistrySupport.KeyPinCheck.Refused) return keyCheck.rejected
-        val keyDigest = (keyCheck as? BusinessAuthRegistrySupport.KeyPinCheck.Accepted)?.managedJwksDigest
+        var keyDigest: String? = null
         return execute(
             caller,
             SERVICES,
@@ -245,6 +253,7 @@ class BusinessAuthRegistryService(
             cmd,
             1L,
             CREATED,
+            prepareFresh = support.prepareServiceKey(cmd.initialKey) { keyDigest = it },
         ) { _, locked ->
             services.create(cmd, locked, keyDigest)
         }
@@ -256,9 +265,7 @@ class BusinessAuthRegistryService(
         cmd: ServiceUpdateCmd,
     ): RegistryCommandOutcome<ServiceProfileView> {
         revisionAndState(cmd.expectedRevision, null)?.let { return it }
-        val keyCheck = cmd.addKey?.let(support::checkServiceKeyPin)
-        if (keyCheck is BusinessAuthRegistrySupport.KeyPinCheck.Refused) return keyCheck.rejected
-        val keyDigest = (keyCheck as? BusinessAuthRegistrySupport.KeyPinCheck.Accepted)?.managedJwksDigest
+        var keyDigest: String? = null
         return execute(
             caller,
             SERVICES,
@@ -268,6 +275,7 @@ class BusinessAuthRegistryService(
             cmd.idempotencyKey,
             cmd,
             cmd.expectedRevision,
+            prepareFresh = support.prepareServiceKey(cmd.addKey) { keyDigest = it },
         ) { _, locked ->
             services.update(clientId, cmd, locked, keyDigest)
         }
@@ -468,6 +476,7 @@ class BusinessAuthRegistryService(
         expectedRevision: Long,
         successStatus: Int = RegistryCommandOutcome.HTTP_OK,
         authorizeTarget: (BusinessRegistryLedger) -> RegistryCommandOutcome.Rejected? = { null },
+        prepareFresh: (() -> RegistryCommandOutcome.Rejected?)? = null,
         plan: (BusinessPlanContext, Boolean) -> RegistryPlan<T>,
     ): RegistryCommandOutcome<T> {
         val ledger = BusinessRegistryLedger(installationRepo, access, caller, permissionCode, scope)
@@ -484,6 +493,10 @@ class BusinessAuthRegistryService(
                 successStatus = successStatus,
                 verifyTarget = { authorizeTarget(ledger) },
             ) { locked -> plan(context, locked) }
+        if (prepareFresh != null) {
+            engine.storedAnswer(ledger, command)?.let { return it }
+            prepareFresh()?.let { return it }
+        }
         return engine.run(ledger, command)
     }
 

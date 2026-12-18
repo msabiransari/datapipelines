@@ -34,6 +34,8 @@ internal sealed interface Guarded<out R> {
 
 /** What one locked attempt decided. */
 internal sealed interface RegistryStep<out T> {
+    data object Fresh : RegistryStep<Nothing>
+
     class Done<out T>(
         val outcome: RegistryCommandOutcome<T>,
         val late: LateAudit?,
@@ -102,13 +104,13 @@ internal class RegistryCommandEngine(
         ledger: RegistryLedger,
         command: RegistryCommand<T>,
         reopenHint: Set<FenceTarget>,
-    ): RegistryCommandOutcome<T> = executeStep(ledger, command) { decide(ledger, command, reopenHint) }
+    ): RegistryCommandOutcome<T> = requireNotNull(executeStep(ledger, command) { decide(ledger, command, reopenHint) })
 
     private fun <T> executeStep(
         ledger: RegistryLedger,
         command: RegistryCommand<T>,
         decide: () -> RegistryStep<T>,
-    ): RegistryCommandOutcome<T> {
+    ): RegistryCommandOutcome<T>? {
         val stepped =
             guarded(ledger, command) {
                 transactions.execute { status ->
@@ -124,6 +126,7 @@ internal class RegistryCommandEngine(
 
             is Guarded.Ok -> {
                 when (val step = stepped.value) {
+                    RegistryStep.Fresh -> null
                     is RegistryStep.Reroute -> reductions.reduce(ledger, command, step.closure)
                     is RegistryStep.RepeatPending -> repeatPending(ledger, command, step)
                     is RegistryStep.Done -> finish(ledger, command, step)
@@ -150,22 +153,35 @@ internal class RegistryCommandEngine(
         }
     }
 
+    /** Check live authority and return a stored answer before performing work needed only for fresh commands. */
+    fun <T> storedAnswer(
+        ledger: RegistryLedger,
+        command: RegistryCommand<T>,
+    ): RegistryCommandOutcome<T>? {
+        check(!TransactionSynchronizationManager.isActualTransactionActive()) { "Registry receipt prechecks run outside a transaction" }
+        return executeStep(ledger, command) { checkStoredAnswer(ledger, command) { RegistryStep.Fresh } }
+    }
+
     /** When begin answered before the joined write, recheck authority and the receipt without entering the plan. */
     fun <T> afterBegin(
         ledger: RegistryLedger,
         command: RegistryCommand<T>,
         missing: RegistryCommandOutcome.Rejected,
     ): RegistryCommandOutcome<T> =
-        executeStep(ledger, command) {
-            when (val check = RegistryReceiptCheck.underLock(ledger, command)) {
-                is RegistryReceiptCheck.Refused -> {
-                    refuse(check.rejection, check.anchor)
-                }
+        requireNotNull(
+            executeStep(ledger, command) {
+                checkStoredAnswer(ledger, command) { anchor -> refuse(missing, anchor) }
+            },
+        )
 
-                is RegistryReceiptCheck.Authorized -> {
-                    check.receipt?.let { replay(ledger, command, check, it) } ?: refuse(missing, check.anchor)
-                }
-            }
+    private fun checkStoredAnswer(
+        ledger: RegistryLedger,
+        command: RegistryCommand<*>,
+        onFresh: (Long) -> RegistryStep<Nothing>,
+    ): RegistryStep<Nothing> =
+        when (val check = RegistryReceiptCheck.underLock(ledger, command)) {
+            is RegistryReceiptCheck.Refused -> refuse(check.rejection, check.anchor)
+            is RegistryReceiptCheck.Authorized -> check.receipt?.let { replay(ledger, command, check, it) } ?: onFresh(check.anchor)
         }
 
     private data class Locked(
@@ -241,7 +257,7 @@ internal class RegistryCommandEngine(
         val began = guarded(ledger, command) { reductions.repeatBegin(ledger, command, pending) }
         return when (began) {
             is Guarded.Failed -> refusedLate(ledger, command, began.rejection, null)
-            is Guarded.Ok -> executeStep(ledger, command) { settleRepeat(ledger, command, pending, began.value) }
+            is Guarded.Ok -> requireNotNull(executeStep(ledger, command) { settleRepeat(ledger, command, pending, began.value) })
         }
     }
 
