@@ -31,6 +31,7 @@ class MfaLoginCompletionTest {
         every { challenge.provider } returns "original-transaction-provider"
         every { challenge.primaryAuthenticatedAt } returns Instant.EPOCH
         every { challenge.returnTo } returns "/dashboard"
+        every { challenge.providerPin } returns null
 
         val workspaces = mockk<WorkspaceService>()
         val workspace = mockk<WorkspaceContext>()
