@@ -1016,6 +1016,13 @@ class RoleVisibilityRenderTest {
                 // existence: `mcpKey` is non-null exactly when a live login-minted key is in
                 // the active workspace, and the verbs render only inside it.
                 "mcpKey",
+                // #1293 — explicit System provider admin and Business grant booleans for Admin -> Auth.
+                "canManageSystemProviders",
+                "canConfigureProviders",
+                "canManageClients",
+                "canManageServices",
+                "canManagePrincipals",
+                "canManageTenants",
             )
 
         /**

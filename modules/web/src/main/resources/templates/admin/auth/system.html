@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <div class="app-page-h">
+    <div>
+      <h1 class="ds-headline u-m0">System authentication policy</h1>
+      <p class="app-page-sub">Live database-backed System sign-in posture and recovery readiness.</p>
+    </div>
+    <div>
+      <a th:href="@{/admin/auth/providers}" class="ds-button ds-button-sm" th:if="${canManageSystemProviders == true}">
+        Identity providers
+      </a>
+    </div>
+  </div>
+
+  <div class="ds-card u-mb-md">
+    <dl class="u-gap-sm">
+      <div>
+        <dt class="u-secondary u-text-sm">Registry revision</dt>
+        <dd data-testid="system-registry-revision" th:text="${registryRevision}">1</dd>
+      </div>
+      <div>
+        <dt class="u-secondary u-text-sm">Local sign-in enabled</dt>
+        <dd data-testid="system-local-enabled" th:text="${localEnabled ? 'Enabled' : 'Disabled'}">Enabled</dd>
+      </div>
+      <div>
+        <dt class="u-secondary u-text-sm">Configured callback base URL</dt>
+        <dd th:text="${baseUrl}">https://dp.example.com</dd>
+      </div>
+      <div th:if="${configDriftDetected == true}">
+        <dt class="u-secondary u-text-sm">Startup config drift</dt>
+        <dd th:text="${configDriftSummary}">Detected</dd>
+      </div>
+    </dl>
+  </div>
+
+  <div class="dt-frame">
+    <div class="dt-viewport" tabindex="-1">
+      <table class="ds-table" data-testid="system-policy-providers-table">
+        <thead>
+          <tr>
+            <th>Registration</th>
+            <th>Display name</th>
+            <th>Protocol</th>
+            <th>State</th>
+            <th>System sign-in</th>
+            <th>Revision</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr th:each="p : ${providers}">
+            <td th:text="${p.registrationId}">corp</td>
+            <td th:text="${p.displayName}">Corp</td>
+            <td th:text="${p.protocol}">oidc</td>
+            <td th:text="${p.state}">ACTIVE</td>
+            <td th:text="${p.systemEnabled ? 'Enabled' : 'Disabled'}">Enabled</td>
+            <td th:text="${p.revision}">1</td>
+          </tr>
+          <tr th:if="${#lists.isEmpty(providers)}">
+            <td colspan="6" class="u-secondary">No identity providers registered.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</th:block>
+</html>

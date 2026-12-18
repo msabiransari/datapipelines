@@ -69,6 +69,8 @@ class EndpointCategoryRuleTest {
                 "v2" to false,
                 "v10" to false,
                 "api" to false,
+                "system" to false,
+                "business" to false,
                 "trade" to true,
                 "v" to true,
                 "v1a" to true,

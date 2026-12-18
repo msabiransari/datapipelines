@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <div class="app-page-h">
+    <div>
+      <h1 class="ds-headline u-m0" th:text="${authSide == 'business' ? 'Approved identity providers' : 'Identity providers'}">
+        Identity providers
+      </h1>
+      <p class="app-page-sub" th:if="${authSide == 'system'}">
+        Shared identity provider registry. Changes commit directly to the primary database and take effect across replicas.
+      </p>
+      <p class="app-page-sub" th:if="${authSide == 'business'}">
+        Approved OIDC providers eligible for Business client bindings. System secrets and internal endpoints are never exposed.
+      </p>
+    </div>
+  </div>
+
+  <div id="auth-admin-feedback" class="u-mb-md" role="status" aria-live="polite"></div>
+
+  <!-- System-side management surface -->
+  <th:block th:if="${authSide == 'system'}">
+    <div class="ds-card u-mb-md" th:if="${configDriftDetected == true}" data-testid="providers-drift-notice">
+      <strong>Configuration drift:</strong>
+      <span th:text="${configDriftSummary}">Startup configuration differs from database state.</span>
+    </div>
+
+    <form th:if="${canManageSystemProviders == true}"
+          id="system-provider-create-form"
+          class="ds-card u-mb-md"
+          data-api-endpoint="/api/system/v1/admin/auth/providers"
+          data-verb="auth-provider-create">
+      <h2 class="ds-title">Register identity provider</h2>
+      <div class="u-row u-gap-sm u-mb-sm">
+        <input type="text" name="registration_id" class="ds-input" placeholder="Registration ID (e.g. okta)" required>
+        <input type="text" name="display_name" class="ds-input" placeholder="Display name" required>
+        <select name="protocol" class="ds-input" aria-label="Protocol">
+          <option value="oidc">OIDC</option>
+          <option value="oauth2">OAuth 2.0</option>
+        </select>
+      </div>
+      <div class="u-row u-gap-sm u-mb-sm">
+        <input type="url" name="issuer_uri" class="ds-input" placeholder="Issuer URI (OIDC)">
+        <input type="text" name="client_id" class="ds-input" placeholder="Client ID" required>
+        <input type="password" name="client_secret" class="ds-input" placeholder="Client secret (optional)" autocomplete="new-password">
+      </div>
+      <button type="submit" class="ds-button ds-button-primary ds-button-sm" data-verb="auth-provider-create">
+        Register provider
+      </button>
+    </form>
+
+    <div class="dt-frame">
+      <div class="dt-viewport" tabindex="-1">
+        <table class="ds-table" data-testid="system-providers-table">
+          <thead>
+            <tr>
+              <th>Registration</th>
+              <th>Name</th>
+              <th>Protocol</th>
+              <th>State</th>
+              <th>System</th>
+              <th>Issuer</th>
+              <th>Revision</th>
+              <th class="num" data-sort="off">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr th:each="p : ${providers}" th:attr="data-provider-id=${p.id},data-revision=${p.revision}">
+              <td th:text="${p.registrationId}">corp</td>
+              <td th:text="${p.displayName}">Corp</td>
+              <td th:text="${p.protocol}">oidc</td>
+              <td th:text="${p.state}">ACTIVE</td>
+              <td th:text="${p.systemEnabled ? 'On' : 'Off'}">On</td>
+              <td th:text="${p.issuerUri ?: 'OAuth2'}">https://idp.example</td>
+              <td th:text="${p.revision}">1</td>
+              <td class="num">
+                <th:block th:if="${canManageSystemProviders == true and p.state != 'REVOKED'}">
+                  <button type="button"
+                          class="ds-button ds-button-sm"
+                          th:if="${p.state == 'ACTIVE'}"
+                          data-verb="auth-provider-disable"
+                          th:attr="data-provider-action='disable',data-provider-id=${p.id},data-revision=${p.revision}">
+                    Disable
+                  </button>
+                  <button type="button"
+                          class="ds-button ds-button-sm"
+                          th:if="${p.state == 'DISABLED'}"
+                          data-verb="auth-provider-enable"
+                          th:attr="data-provider-action='enable',data-provider-id=${p.id},data-revision=${p.revision}">
+                    Enable
+                  </button>
+                  <button type="button"
+                          class="ds-button ds-button-danger ds-button-sm"
+                          data-verb="auth-provider-revoke"
+                          th:attr="data-provider-action='revoke',data-provider-id=${p.id},data-revision=${p.revision}">
+                    Revoke
+                  </button>
+                </th:block>
+              </td>
+            </tr>
+            <tr th:if="${#lists.isEmpty(providers)}">
+              <td colspan="8" class="u-secondary">No identity providers registered.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </th:block>
+
+  <!-- Business-side approved-provider view (strictly separate model; zero System secrets/URLs) -->
+  <th:block th:if="${authSide == 'business'}">
+    <div class="dt-frame" th:attr="data-page-context=${pageContextDigest}">
+      <div class="dt-viewport" tabindex="-1">
+        <table class="ds-table" data-testid="business-eligible-providers-table">
+          <thead>
+            <tr>
+              <th>Provider ID</th>
+              <th>Label</th>
+              <th>Issuer</th>
+              <th>State</th>
+              <th>Revision</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr th:each="p : ${eligibleProviders}">
+              <td th:text="${p.id}">uuid</td>
+              <td th:text="${p.displayName}">Corp</td>
+              <td th:text="${p.issuerUri}">https://idp.example</td>
+              <td th:text="${p.state}">ACTIVE</td>
+              <td th:text="${p.revision}">1</td>
+            </tr>
+            <tr th:if="${#lists.isEmpty(eligibleProviders)}">
+              <td colspan="5" class="u-secondary">No approved OIDC providers are currently eligible.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </th:block>
+
+  <script defer src="/js/admin-auth.js"></script>
+</th:block>
+</html>

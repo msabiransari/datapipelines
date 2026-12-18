@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <div class="app-page-h">
+    <div>
+      <h1 class="ds-headline u-m0">Authentication administration</h1>
+      <p class="app-page-sub" th:if="${authSide == 'system'}">
+        Manage System identity providers and sign-in policy.
+      </p>
+      <p class="app-page-sub" th:if="${authSide == 'business'}">
+        Manage Business provider bindings, clients, services, admissions, and tenant bindings.
+      </p>
+    </div>
+  </div>
+
+  <div class="ds-card u-mb-md" th:if="${authSide == 'system' and configDriftDetected == true}" data-testid="config-drift-banner">
+    <strong>Configuration drift detected:</strong>
+    <span th:text="${configDriftSummary}">Startup configuration differs from the database registry.</span>
+  </div>
+
+  <div class="u-gap-md" data-testid="auth-admin-cards">
+    <section class="ds-card" th:if="${authSide == 'system' and canManageSystemProviders == true}">
+      <h2 class="ds-title">Identity providers</h2>
+      <p class="u-secondary">Register, enable, disable, refresh metadata, and revoke shared identity providers.</p>
+      <a th:href="@{/admin/auth/providers}" class="ds-button ds-button-primary ds-button-sm" data-testid="link-auth-providers">
+        Manage providers
+      </a>
+    </section>
+
+    <section class="ds-card" th:if="${authSide == 'system' and canManageSystemProviders == true}">
+      <h2 class="ds-title">System sign-in policy</h2>
+      <p class="u-secondary">Review local management sign-in status, registry revision, and active System providers.</p>
+      <a th:href="@{/admin/auth/system}" class="ds-button ds-button-sm" data-testid="link-auth-system">
+        System policy
+      </a>
+    </section>
+
+    <section class="ds-card" th:if="${authSide == 'business' and canConfigureBusinessProviders == true}">
+      <h2 class="ds-title">Approved providers</h2>
+      <p class="u-secondary">View approved OIDC identity providers eligible for Business client bindings.</p>
+      <a th:href="@{/admin/auth/providers}" class="ds-button ds-button-primary ds-button-sm" data-testid="link-auth-providers">
+        Approved providers
+      </a>
+    </section>
+
+    <section class="ds-card" th:if="${authSide == 'business' and canManageBusinessAuth == true}">
+      <h2 class="ds-title">Business registry</h2>
+      <p class="u-secondary">Manage provider bindings, OAuth clients, service keys, admissions, and tenant bindings.</p>
+      <a th:href="@{/admin/auth/business}" class="ds-button ds-button-sm" data-testid="link-auth-business">
+        Business registry
+      </a>
+    </section>
+  </div>
+</th:block>
+</html>

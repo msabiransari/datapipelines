@@ -1,11 +1,13 @@
 package co.datapipelines.web.ui
 
+import co.datapipelines.application.registry.SystemAuthProviderService
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
 import co.datapipelines.auth.UserRepository
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.http.CacheControl
 import org.springframework.http.HttpStatus
 import org.springframework.http.InvalidMediaTypeException
@@ -75,10 +77,9 @@ import java.util.concurrent.TimeUnit
 @RestController
 class AvatarController(
     private val userRepository: UserRepository,
-    hosts: AvatarHosts,
+    private val hosts: AvatarHosts,
     private val fetcher: AvatarImageFetcher,
 ) {
-    private val allowedHosts: Set<String> = hosts.names
     private val cache = AvatarCache(maxEntries = 64, ttl = CACHE_TTL)
 
     @GetMapping("/avatar")
@@ -126,7 +127,7 @@ class AvatarController(
             when {
                 uri == null -> "unparseable URL"
                 uri.userInfo != null -> "userinfo component"
-                uri.host?.lowercase() !in allowedHosts -> "host not allowlisted"
+                !hosts.allows(uri.host?.lowercase()) -> "host not allowlisted"
                 uri.port != -1 -> "port not allowed"
                 uri.scheme?.lowercase() !in SCHEMES -> "scheme not http(s)"
                 else -> null
@@ -189,7 +190,10 @@ class AvatarController(
 class AvatarConfiguration {
     /** The picture-host allowlist; typo'd entries refuse startup (see [AvatarHosts]). */
     @org.springframework.context.annotation.Bean
-    fun avatarHosts(authProperties: AuthProperties): AvatarHosts = AvatarHosts(authProperties)
+    fun avatarHosts(
+        authProperties: AuthProperties,
+        providerServiceProvider: ObjectProvider<SystemAuthProviderService>,
+    ): AvatarHosts = AvatarHosts(authProperties, providerServiceProvider.ifAvailable)
 
     /** The transport: redirects never followed, size cap on the read (see [AvatarImageFetcher]). */
     @org.springframework.context.annotation.Bean
@@ -203,6 +207,7 @@ class AvatarConfiguration {
  */
 class AvatarHosts(
     authProperties: AuthProperties,
+    private val providerService: SystemAuthProviderService? = null,
 ) {
     val names: Set<String> =
         authProperties.oidc.providers
@@ -220,6 +225,14 @@ class AvatarHosts(
                         }
                 if (provider.isEnabled) entries else emptyList()
             }.toSet()
+
+    /** Checks live active System providers in the registry when available, falling back to startup config. */
+    fun allows(hostLower: String?): Boolean {
+        if (hostLower.isNullOrBlank()) return false
+        if (hostLower in names) return true
+        val liveHosts = providerService?.activeSystemPictureHosts() ?: return false
+        return hostLower in liveHosts
+    }
 
     private fun isBareHostname(entry: String): Boolean =
         entry.length > 1 &&

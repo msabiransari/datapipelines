@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <div class="app-page-h">
+    <div>
+      <h1 class="ds-headline u-m0">Business authentication registry</h1>
+      <p class="app-page-sub">Manage Business provider bindings, OAuth clients, service keys, admissions, and tenant bindings.</p>
+    </div>
+  </div>
+
+  <div id="business-auth-root"
+       th:attr="data-page-context=${pageContextDigest}">
+    <section class="ds-card u-mb-md" th:if="${canConfigureProviders == true}" data-testid="business-provider-bindings-section">
+      <h2 class="ds-title">Provider bindings</h2>
+      <p class="u-secondary">Bind approved OIDC providers to Business public clients and eligible audiences.</p>
+      <button type="button" class="ds-button ds-button-sm" data-verb="business-provider-binding-create"
+              data-business-api="/api/business/v1/admin/auth/provider-bindings">
+        Add provider binding
+      </button>
+    </section>
+
+    <section class="ds-card u-mb-md" th:if="${canManageClients == true}" data-testid="business-clients-section">
+      <h2 class="ds-title">OAuth clients</h2>
+      <p class="u-secondary">Register and manage browser, native, and confidential clients with exact redirects and audiences.</p>
+      <button type="button" class="ds-button ds-button-sm" data-verb="business-client-create"
+              data-business-api="/api/business/v1/admin/auth/clients">
+        Register client
+      </button>
+    </section>
+
+    <section class="ds-card u-mb-md" th:if="${canManageServices == true}" data-testid="business-services-section">
+      <h2 class="ds-title">Services &amp; key pins</h2>
+      <p class="u-secondary">Map confidential clients to service principals and rotate pinned public signing keys.</p>
+      <button type="button" class="ds-button ds-button-sm" data-verb="business-service-create"
+              data-business-api="/api/business/v1/admin/auth/services">
+        Bind service
+      </button>
+    </section>
+
+    <section class="ds-card u-mb-md" th:if="${canManagePrincipals == true}" data-testid="business-admissions-section">
+      <h2 class="ds-title">Client admissions</h2>
+      <p class="u-secondary">Admit human or service principals to specific clients and audiences.</p>
+      <button type="button" class="ds-button ds-button-sm" data-verb="business-admission-create"
+              data-business-api="/api/business/v1/admin/auth/admissions">
+        Add admission
+      </button>
+    </section>
+
+    <section class="ds-card u-mb-md" th:if="${canManageTenants == true}" data-testid="business-tenant-bindings-section">
+      <h2 class="ds-title">Tenant bindings</h2>
+      <p class="u-secondary">Scope client admissions to specific tenants or explicit Business scope.</p>
+      <button type="button" class="ds-button ds-button-sm" data-verb="business-tenant-binding-create"
+              data-business-api="/api/business/v1/admin/auth/tenant-bindings">
+        Add tenant binding
+      </button>
+    </section>
+  </div>
+
+  <script defer src="/js/admin-auth.js"></script>
+</th:block>
+</html>

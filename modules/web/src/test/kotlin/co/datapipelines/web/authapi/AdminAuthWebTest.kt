@@ -1,0 +1,417 @@
+package co.datapipelines.web.authapi
+
+import co.datapipelines.application.registry.AuthRegistryFacade
+import co.datapipelines.application.registry.BusinessAuthRegistryService
+import co.datapipelines.application.registry.BusinessVisibleProviderSummary
+import co.datapipelines.application.registry.ClientProfileView
+import co.datapipelines.application.registry.ClientRegistryRuntime
+import co.datapipelines.application.registry.ProviderDetailView
+import co.datapipelines.application.registry.ProviderListView
+import co.datapipelines.application.registry.ProviderView
+import co.datapipelines.application.registry.RegistryCommandOutcome
+import co.datapipelines.application.registry.ServiceProfileView
+import co.datapipelines.application.registry.SystemAuthProviderService
+import co.datapipelines.auth.AuthMethod
+import co.datapipelines.auth.AuthProperties
+import co.datapipelines.auth.AuthProviderRepository
+import co.datapipelines.auth.AuthRegistryStateRow
+import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.BusinessBrowserPrincipal
+import co.datapipelines.auth.BusinessRequestAuthException
+import co.datapipelines.auth.BusinessRequestAuthorizer
+import co.datapipelines.auth.ClientAddressResolver
+import co.datapipelines.auth.ProviderMetadataHttpClient
+import co.datapipelines.auth.SameOriginGuard
+import co.datapipelines.auth.business.BusinessAdmissionScopeRow
+import co.datapipelines.auth.business.BusinessClientAdmissionRow
+import co.datapipelines.auth.business.BusinessClientRow
+import co.datapipelines.auth.business.BusinessGrantRepository
+import co.datapipelines.auth.business.BusinessIdentityRepository
+import co.datapipelines.auth.business.BusinessInstallationRepository
+import co.datapipelines.auth.business.BusinessProperties
+import co.datapipelines.auth.business.BusinessProviderBindingRow
+import co.datapipelines.auth.business.BusinessProviderRegistryRepository
+import co.datapipelines.auth.business.BusinessServiceMappingRow
+import co.datapipelines.web.config.BusinessAuthRegistryAutoConfiguration
+import co.datapipelines.web.config.BusinessAuthWebAutoConfiguration
+import co.datapipelines.web.ui.AbstractBusinessAuthUiController
+import co.datapipelines.web.ui.AdminAuthUiController
+import co.datapipelines.web.ui.ShellRenderFixture
+import co.datapipelines.web.ui.ThemeResolver
+import com.fasterxml.jackson.databind.ObjectMapper
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
+import io.mockk.every
+import io.mockk.mockk
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Test
+import org.springframework.boot.autoconfigure.AutoConfigurations
+import org.springframework.boot.test.context.runner.WebApplicationContextRunner
+import org.springframework.http.HttpStatus
+import org.springframework.mock.web.MockHttpServletRequest
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
+import org.springframework.security.core.context.SecurityContextHolder
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.ui.ExtendedModelMap
+import java.time.Instant
+import java.util.UUID
+
+/**
+ * Unit, render, and conditional-registration verification of the #1293 web controllers,
+ * templates, and [BusinessAuthWebAutoConfiguration].
+ */
+class AdminAuthWebTest {
+    private val mapper = ObjectMapper()
+    private val sameOriginGuard =
+        SameOriginGuard(
+            AuthProperties(baseUrl = "https://dp.example.com"),
+            ClientAddressResolver(emptyList()),
+        )
+    private val themeResolver = mockk<ThemeResolver> { every { resolve(any()) } returns "saas" }
+
+    @AfterEach
+    fun clearSecurityContext() {
+        SecurityContextHolder.clearContext()
+    }
+
+    @Test
+    fun `system providers controller enforces strict JSON, maps 200 201 202 and errors, and sets no-store`() {
+        val service = mockk<SystemAuthProviderService>()
+        val controller = SystemAuthProvidersController(service, sameOriginGuard, mapper)
+        setSystemSuperAdmin()
+
+        val id = UUID.randomUUID()
+        val now = Instant.now()
+        val view = sampleProviderView(id, now)
+        every { service.listProviders(any(), 50, 0) } returns
+            RegistryCommandOutcome.Applied(ProviderListView(1L, true, false, null, listOf(view)))
+        every { service.getProvider(any(), id) } returns
+            RegistryCommandOutcome.Applied(ProviderDetailView(1L, view, emptyList()))
+        every { service.createProvider(any(), any()) } returns RegistryCommandOutcome.Applied(view)
+        every { service.updateProvider(any(), id, any()) } returns RegistryCommandOutcome.PendingSettlement(view, UUID.randomUUID())
+        every { service.revokeProvider(any(), id, any()) } returns
+            RegistryCommandOutcome.Rejected(409, "auth.provider.conflict", "revision_mismatch", "Stale")
+
+        controller.list(50, 0).statusCode shouldBe HttpStatus.OK
+        controller.get(id).statusCode shouldBe HttpStatus.OK
+
+        val req =
+            MockHttpServletRequest("POST", "/api/system/v1/admin/auth/providers").apply {
+                scheme = "https"
+                serverName = "dp.example.com"
+                serverPort = 443
+                addHeader("Origin", "https://dp.example.com")
+            }
+        // Unknown field rejected 400
+        controller.create("""{"registration_id":"ok","unknown_field":true}""", null, req).statusCode shouldBe HttpStatus.BAD_REQUEST
+
+        val created = controller.create("""{"registration_id":"okta","display_name":"Okta","client_id":"c1"}""", "k1", req)
+        created.statusCode shouldBe HttpStatus.CREATED
+        created.headers.cacheControl shouldContain "no-store"
+
+        controller.update(id, """{"expected_revision":1,"state":"DISABLED"}""", null, req).statusCode shouldBe HttpStatus.ACCEPTED
+        controller.revoke(id, """{"expected_revision":1,"reason":"done"}""", null, req).statusCode shouldBe HttpStatus.CONFLICT
+        controller.revoke(id, null, null, req).statusCode shouldBe HttpStatus.BAD_REQUEST
+    }
+
+    @Test
+    @Suppress("LongMethod")
+    fun `business auth registry controller enforces strict JSON across all five collections`() {
+        val service = mockk<BusinessAuthRegistryService>()
+        val controller = object : AbstractBusinessAuthRegistryController(service, sameOriginGuard, mapper) {}
+        val caller = sampleBusinessCaller()
+        val req =
+            MockHttpServletRequest("POST", "/api/business/v1/admin/auth/clients").apply {
+                scheme = "https"
+                serverName = "dp.example.com"
+                serverPort = 443
+                addHeader("Origin", "https://dp.example.com")
+                setAttribute(BusinessRequestAuthorizer.BUSINESS_PRINCIPAL_ATTR, caller)
+            }
+        val id = UUID.randomUUID()
+        val pb = BusinessProviderBindingRow(id, UUID.randomUUID(), UUID.randomUUID(), "aud", "Label", "ACTIVE", 1L, null)
+        val client = BusinessClientRow(id, "spa", "browser", true, 1L, "SPA", "ACTIVE", "S256", "none", "https://spa.example", "aud", null)
+        val profile = ClientProfileView(client, listOf("https://spa.example/cb"), listOf("aud"))
+        val svcProfile =
+            ServiceProfileView(BusinessServiceMappingRow(id, UUID.randomUUID(), "spa", true, "ACTIVE", UUID.randomUUID(), 1L), emptyList())
+        val adm = BusinessClientAdmissionRow(id, id, UUID.randomUUID(), "aud", "ACTIVE", 1L)
+        val tb = BusinessAdmissionScopeRow(id, id, "business", null, "ACTIVE", 1L, null)
+
+        every { service.listProviderBindings(50, 0) } returns RegistryCommandOutcome.Applied(listOf(pb))
+        every { service.getProviderBinding(id) } returns RegistryCommandOutcome.Applied(pb)
+        every { service.createProviderBinding(caller, any()) } returns RegistryCommandOutcome.Applied(pb)
+        every { service.updateProviderBinding(caller, id, any()) } returns RegistryCommandOutcome.Applied(pb)
+        every { service.revokeProviderBinding(caller, id, any()) } returns RegistryCommandOutcome.Applied(pb)
+
+        every { service.listClients(50, 0) } returns RegistryCommandOutcome.Applied(listOf(profile))
+        every { service.getClient(id) } returns RegistryCommandOutcome.Applied(profile)
+        every { service.createClient(caller, any()) } returns RegistryCommandOutcome.Applied(profile)
+        every { service.updateClient(caller, id, any()) } returns RegistryCommandOutcome.Applied(profile)
+        every { service.revokeClient(caller, id, any()) } returns RegistryCommandOutcome.Applied(profile)
+
+        every { service.listServices(50, 0) } returns RegistryCommandOutcome.Applied(listOf(svcProfile))
+        every { service.getService(id) } returns RegistryCommandOutcome.Applied(svcProfile)
+        every { service.createService(caller, any()) } returns RegistryCommandOutcome.Applied(svcProfile)
+        every { service.updateService(caller, id, any()) } returns RegistryCommandOutcome.Applied(svcProfile)
+        every { service.revokeService(caller, id, any()) } returns RegistryCommandOutcome.Applied(svcProfile)
+
+        every { service.listAdmissions(50, 0) } returns RegistryCommandOutcome.Applied(listOf(adm))
+        every { service.getAdmission(id) } returns RegistryCommandOutcome.Applied(adm)
+        every { service.createAdmission(caller, any()) } returns RegistryCommandOutcome.Applied(adm)
+        every { service.updateAdmission(caller, id, any()) } returns RegistryCommandOutcome.Applied(adm)
+        every { service.revokeAdmission(caller, id, any()) } returns RegistryCommandOutcome.Applied(adm)
+
+        every { service.listTenantBindings(null, 50, 0) } returns RegistryCommandOutcome.Applied(listOf(tb))
+        every { service.getTenantBinding(id) } returns RegistryCommandOutcome.Applied(tb)
+        every { service.createTenantBinding(caller, any()) } returns RegistryCommandOutcome.Applied(tb)
+        every { service.updateTenantBinding(caller, id, any()) } returns RegistryCommandOutcome.Applied(tb)
+        every { service.revokeTenantBinding(caller, id, any()) } returns RegistryCommandOutcome.Applied(tb)
+
+        controller.listProviderBindings(50, 0).statusCode shouldBe HttpStatus.OK
+        controller.getProviderBinding(id).statusCode shouldBe HttpStatus.OK
+        controller
+            .createProviderBinding(
+                """{"provider_id":"$id","client_id":"$id","audience":"aud","label":"L"}""",
+                null,
+                req,
+            ).statusCode shouldBe
+            HttpStatus.CREATED
+        controller.createProviderBinding("""{"extra":1}""", null, req).statusCode shouldBe HttpStatus.BAD_REQUEST
+        controller.updateProviderBinding(id, """{"expected_revision":1,"state":"DISABLED"}""", null, req).statusCode shouldBe HttpStatus.OK
+        controller.revokeProviderBinding(id, """{"expected_revision":1,"reason":"r"}""", null, req).statusCode shouldBe HttpStatus.OK
+
+        controller.listClients(50, 0).statusCode shouldBe HttpStatus.OK
+        controller.getClient(id).statusCode shouldBe HttpStatus.OK
+        controller.createClient("""{"code":"spa","display_name":"SPA","kind":"browser"}""", null, req).statusCode shouldBe
+            HttpStatus.CREATED
+        controller.updateClient(id, """{"expected_revision":1,"state":"DISABLED"}""", null, req).statusCode shouldBe HttpStatus.OK
+        controller.revokeClient(id, """{"expected_revision":1,"reason":"r"}""", null, req).statusCode shouldBe HttpStatus.OK
+
+        controller.listServices(50, 0).statusCode shouldBe HttpStatus.OK
+        controller.getService(id).statusCode shouldBe HttpStatus.OK
+        controller.createService("""{"client_id":"$id","service_principal_id":"$id"}""", null, req).statusCode shouldBe HttpStatus.CREATED
+        controller.updateService(id, """{"expected_revision":1}""", null, req).statusCode shouldBe HttpStatus.OK
+        controller.revokeService(id, """{"expected_revision":1,"reason":"r"}""", null, req).statusCode shouldBe HttpStatus.OK
+
+        controller.listAdmissions(50, 0).statusCode shouldBe HttpStatus.OK
+        controller.getAdmission(id).statusCode shouldBe HttpStatus.OK
+        controller.createAdmission("""{"client_id":"$id","principal_id":"$id","audience":"aud"}""", null, req).statusCode shouldBe
+            HttpStatus.CREATED
+        controller.updateAdmission(id, """{"expected_revision":1,"status":"DISABLED"}""", null, req).statusCode shouldBe HttpStatus.OK
+        controller.revokeAdmission(id, """{"expected_revision":1,"reason":"r"}""", null, req).statusCode shouldBe HttpStatus.OK
+
+        controller.listTenantBindings(null, 50, 0).statusCode shouldBe HttpStatus.OK
+        controller.getTenantBinding(id).statusCode shouldBe HttpStatus.OK
+        controller.createTenantBinding("""{"admission_id":"$id","scope":"business"}""", null, req).statusCode shouldBe HttpStatus.CREATED
+        controller.updateTenantBinding(id, """{"expected_revision":1,"state":"DISABLED"}""", null, req).statusCode shouldBe HttpStatus.OK
+        controller.revokeTenantBinding(id, """{"expected_revision":1,"reason":"r"}""", null, req).statusCode shouldBe HttpStatus.OK
+    }
+
+    @Test
+    @Suppress("LongMethod")
+    fun `shared admin auth UI separates System and Business models and renders templates without secrets`() {
+        val systemService = mockk<SystemAuthProviderService>()
+        val ui = AdminAuthUiController(themeResolver, systemService, AuthProperties(baseUrl = "https://dp.example.com"))
+        val bizUi = object : AbstractBusinessAuthUiController(themeResolver, systemService) {}
+        val now = Instant.now()
+        val provider = sampleProviderView(UUID.randomUUID(), now)
+        every { systemService.readStateSummary() } returns AuthRegistryStateRow(1, true, now, null, false, null, 2L, now)
+        every { systemService.listProviders(any(), 100, 0) } returns
+            RegistryCommandOutcome.Applied(ProviderListView(2L, true, false, null, listOf(provider)))
+        every { systemService.listEligibleProvidersForBusinessView() } returns
+            listOf(
+                BusinessVisibleProviderSummary(
+                    provider.id,
+                    provider.registrationId,
+                    provider.displayName,
+                    provider.issuerUri!!,
+                    "ACTIVE",
+                    1L,
+                ),
+            )
+
+        // System side
+        setSystemSuperAdmin()
+        val sysModel = ExtendedModelMap()
+        ui.landing(sysModel, MockHttpServletRequest("GET", "/admin/auth")) shouldBe "admin/auth/index"
+        sysModel["authSide"] shouldBe "system"
+        ui.systemPolicy(ExtendedModelMap(), MockHttpServletRequest("GET", "/admin/auth/system")) shouldBe "admin/auth/system"
+        val sysProvidersModel = ExtendedModelMap()
+        ui.providers(sysProvidersModel, MockHttpServletRequest("GET", "/admin/auth/providers")) shouldBe "admin/auth/providers"
+        sysProvidersModel["authSide"] shouldBe "system"
+
+        // Render System providers template
+        val engine = ShellRenderFixture.engine()
+        val sysHtml =
+            engine.process(
+                "admin/auth/providers",
+                ShellRenderFixture.context().apply {
+                    ShellRenderFixture.fillLayoutChrome(this)
+                    sysProvidersModel.forEach { (k, v) -> setVariable(k, v) }
+                },
+            )
+        sysHtml shouldContain "data-testid=\"system-providers-table\""
+        sysHtml shouldNotContain "business-eligible-providers-table"
+
+        // Render System providers template WITHOUT canManageSystemProviders -> zero mutation controls!
+        val deniedSysHtml =
+            engine.process(
+                "admin/auth/providers",
+                ShellRenderFixture.context().apply {
+                    ShellRenderFixture.fillLayoutChrome(this)
+                    sysProvidersModel.forEach { (k, v) -> setVariable(k, v) }
+                    setVariable("canManageSystemProviders", false)
+                },
+            )
+        deniedSysHtml shouldNotContain "system-provider-create-form"
+        deniedSysHtml shouldNotContain "data-verb=\"auth-provider-create\""
+
+        // Business side on shared /admin/auth/providers — zero System secrets or create form!
+        SecurityContextHolder.clearContext()
+        val bizReq =
+            MockHttpServletRequest("GET", "/admin/auth/providers").apply {
+                setAttribute(BusinessRequestAuthorizer.BUSINESS_PRINCIPAL_ATTR, sampleBusinessCaller())
+            }
+        val bizProvidersModel = ExtendedModelMap()
+        ui.providers(bizProvidersModel, bizReq) shouldBe "admin/auth/providers"
+        bizProvidersModel["authSide"] shouldBe "business"
+        val bizHtml =
+            engine.process(
+                "admin/auth/providers",
+                ShellRenderFixture.context().apply {
+                    ShellRenderFixture.fillLayoutChrome(this)
+                    bizProvidersModel.forEach { (k, v) -> setVariable(k, v) }
+                },
+            )
+        bizHtml shouldContain "data-testid=\"business-eligible-providers-table\""
+        bizHtml shouldNotContain "system-provider-create-form"
+        bizHtml shouldNotContain "sealed:provider"
+
+        // Business caller lacking providers.configure is denied /admin/auth/providers
+        val noProvReq =
+            MockHttpServletRequest("GET", "/admin/auth/providers").apply {
+                setAttribute(
+                    BusinessRequestAuthorizer.BUSINESS_PRINCIPAL_ATTR,
+                    sampleBusinessCaller().copy(grantedPermissions = setOf(AuthRegistryFacade.CLIENTS_MANAGE_CODE)),
+                )
+            }
+        shouldThrow<BusinessRequestAuthException> { ui.providers(ExtendedModelMap(), noProvReq) }.status shouldBe 403
+
+        // Business UI page
+        val bizPageModel = ExtendedModelMap()
+        bizUi.businessRegistry(bizPageModel, bizReq) shouldBe "admin/auth/business"
+        val bizPageHtml =
+            engine.process(
+                "admin/auth/business",
+                ShellRenderFixture.context().apply {
+                    ShellRenderFixture.fillLayoutChrome(this)
+                    bizPageModel.forEach { (k, v) -> setVariable(k, v) }
+                },
+            )
+        bizPageHtml shouldContain "data-testid=\"business-clients-section\""
+    }
+
+    @Test
+    fun `business web auto-configuration registers handlers ONLY when business enabled AND caller port present`() {
+        val baseRunner =
+            WebApplicationContextRunner()
+                .withConfiguration(
+                    AutoConfigurations.of(
+                        BusinessAuthRegistryAutoConfiguration::class.java,
+                        BusinessAuthWebAutoConfiguration::class.java,
+                    ),
+                ).withBean(AuthProviderRepository::class.java, { mockk(relaxed = true) })
+                .withBean(BusinessInstallationRepository::class.java, { mockk(relaxed = true) })
+                .withBean(BusinessIdentityRepository::class.java, { mockk(relaxed = true) })
+                .withBean(BusinessGrantRepository::class.java, { mockk(relaxed = true) })
+                .withBean(BusinessProviderRegistryRepository::class.java, { mockk(relaxed = true) })
+                .withBean(ProviderMetadataHttpClient::class.java, { mockk(relaxed = true) })
+                .withBean(ObjectMapper::class.java, { mapper })
+                .withBean("metadataTransactionManager", PlatformTransactionManager::class.java, { mockk(relaxed = true) })
+                .withBean(ThemeResolver::class.java, { themeResolver })
+                .withBean(SystemAuthProviderService::class.java, { mockk(relaxed = true) })
+                .withBean(SameOriginGuard::class.java, { sameOriginGuard })
+
+        // 1. Business OFF -> zero Business registry or HTTP beans
+        baseRunner.run { ctx ->
+            ctx.getBeansOfType(ClientRegistryRuntime::class.java).size shouldBe 0
+            ctx.getBeansOfType(AbstractBusinessAuthUiController::class.java).size shouldBe 0
+            ctx.getBeansOfType(AbstractBusinessAuthRegistryController::class.java).size shouldBe 0
+        }
+
+        // 2. Business ON without BusinessBrowserCallerPort -> ClientRegistry active, ZERO Business HTTP handlers!
+        baseRunner.withPropertyValues("${BusinessProperties.ENABLED_KEY}=true").run { ctx ->
+            ctx.getBeansOfType(ClientRegistryRuntime::class.java).size shouldBe 1
+            ctx.getBeansOfType(AbstractBusinessAuthUiController::class.java).size shouldBe 0
+            ctx.getBeansOfType(AbstractBusinessAuthRegistryController::class.java).size shouldBe 0
+            ctx.getBeansOfType(BusinessRequestAuthorizer::class.java).size shouldBe 0
+        }
+    }
+
+    private fun setSystemSuperAdmin() {
+        val principal =
+            AuthenticatedPrincipal(
+                userId = UUID.randomUUID(),
+                email = "admin@example.com",
+                displayName = "Admin",
+                authMethod = AuthMethod.OIDC,
+                superAdmin = true,
+                mfaEpoch = 1,
+            )
+        SecurityContextHolder.getContext().authentication = UsernamePasswordAuthenticationToken(principal, null, emptyList())
+    }
+
+    private fun sampleBusinessCaller() =
+        BusinessBrowserPrincipal(
+            subjectPrincipalId = UUID.randomUUID(),
+            clientId = UUID.randomUUID(),
+            audience = "https://api.example/business",
+            sessionId = UUID.randomUUID(),
+            scopeKind = "business",
+            tenantId = null,
+            contextRevision = 1L,
+            sessionRevision = 1L,
+            pageContextDigestHex = "a".repeat(64),
+            correlationId = UUID.randomUUID(),
+            grantedPermissions = AuthRegistryFacade.ALL_ADMIN_PERMISSION_CODES,
+        )
+
+    private fun sampleProviderView(
+        id: UUID,
+        now: Instant,
+    ) = ProviderView(
+        id = id,
+        registrationId = "okta",
+        protocol = "oidc",
+        state = "ACTIVE",
+        systemEnabled = true,
+        displayName = "Okta",
+        issuerUri = "https://idp.example",
+        discoveryUri = "https://idp.example/.well-known/openid-configuration",
+        jwksUri = "https://idp.example/jwks",
+        authorizationUri = "https://idp.example/auth",
+        tokenUri = "https://idp.example/token",
+        userInfoUri = "https://idp.example/userinfo",
+        userNameAttribute = "sub",
+        emailsUri = null,
+        scopes = listOf("openid", "email"),
+        pictureHosts = emptyList(),
+        trustEmailWithoutVerifiedClaim = false,
+        approvedRedirects = listOf("https://dp.example.com/login/oauth2/code/okta"),
+        approvedOrigins = listOf("https://idp.example"),
+        callbackUri = "https://dp.example.com/login/oauth2/code/okta",
+        clientId = "c1",
+        credentialRef = "sealed:provider:$id:v1",
+        credentialVersion = 1,
+        encryptionKeyVersion = 1,
+        ownerId = "admin",
+        currentVersion = 1L,
+        revision = 1L,
+        metadataExpiresAt = now.plusSeconds(3600),
+        revokedAt = null,
+        createdAt = now,
+        updatedAt = now,
+    )
+}

@@ -1,5 +1,6 @@
 package co.datapipelines.web.ui
 
+import co.datapipelines.auth.RegistryClientRegistrationRepository
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository
 import org.springframework.security.oauth2.client.registration.InMemoryClientRegistrationRepository
 
@@ -14,6 +15,7 @@ class OidcRegistrations(
     fun providers(): List<Provider> {
         val registrations =
             when (repository) {
+                is RegistryClientRegistrationRepository -> repository.listActiveRegistrations()
                 is InMemoryClientRegistrationRepository -> repository.toList()
                 else -> emptyList()
             }

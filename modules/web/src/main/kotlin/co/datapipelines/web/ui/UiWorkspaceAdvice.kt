@@ -1,6 +1,8 @@
 package co.datapipelines.web.ui
 
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.BusinessBrowserPrincipal
+import co.datapipelines.auth.BusinessRequestAuthorizer
 import co.datapipelines.auth.WorkspaceMembership
 import co.datapipelines.auth.WorkspaceService
 import co.datapipelines.pipeline.SearchNeedle
@@ -8,6 +10,8 @@ import jakarta.servlet.http.HttpServletRequest
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.web.bind.annotation.ControllerAdvice
 import org.springframework.web.bind.annotation.ModelAttribute
+import org.springframework.web.context.request.RequestContextHolder
+import org.springframework.web.context.request.ServletRequestAttributes
 
 /**
  * Fills the layout's workspace switcher for every [ShellPage] screen (ui-screens.md §3):
@@ -98,6 +102,11 @@ class UiWorkspaceAdvice(
     @ModelAttribute("navAdminMembers")
     fun navAdminMembers(): Boolean = RoleModel.shell(principal()).adminMembers
 
+    /** #1293: single Admin -> Auth entry visible to System super admin or verified Business auth admin. */
+    @ModelAttribute("navAdminAuth")
+    fun navAdminAuth(): Boolean =
+        RoleModel.shell(principal()).adminAuth || (currentBusinessPrincipal()?.grantedPermissions?.isNotEmpty() == true)
+
     /** 2026-09-20 — the three rail items that follow a §7.6 row ([RoleModel.Shell]). */
     @ModelAttribute("navExecutions")
     fun navExecutions(): Boolean = RoleModel.shell(principal()).executions
@@ -117,7 +126,7 @@ class UiWorkspaceAdvice(
     fun activeTheme(request: HttpServletRequest): String = themeResolver.resolve(request)
 
     @ModelAttribute("authenticated")
-    fun authenticated(): Boolean = principal() != null
+    fun authenticated(): Boolean = principal() != null || currentBusinessPrincipal() != null
 
     @ModelAttribute("currentPath")
     fun currentPath(request: HttpServletRequest): String = request.requestURI
@@ -143,4 +152,9 @@ class UiWorkspaceAdvice(
 
     private fun principal(): AuthenticatedPrincipal? =
         SecurityContextHolder.getContext().authentication?.principal as? AuthenticatedPrincipal
+
+    private fun currentBusinessPrincipal(): BusinessBrowserPrincipal? {
+        val req = (RequestContextHolder.getRequestAttributes() as? ServletRequestAttributes)?.request ?: return null
+        return req.getAttribute(BusinessRequestAuthorizer.BUSINESS_PRINCIPAL_ATTR) as? BusinessBrowserPrincipal
+    }
 }
