@@ -51,6 +51,8 @@ internal class RegistryRig(
     /** When set, every issuer request answers 500; [issuerRequests] counts them either way. */
     val issuerFails = AtomicBoolean(false)
     val issuerRequests = AtomicInteger(0)
+
+    @Volatile var onIssuerRequest: () -> Unit = {}
     private val issuer: HttpServer = startIssuer()
     val issuerBase = "http://127.0.0.1:${issuer.address.port}"
     private val httpClient = ProviderMetadataHttpClient(objectMapper = mapper, allowLoopbackHttp = true)
@@ -101,6 +103,7 @@ internal class RegistryRig(
         bed.controlled.clear()
         issuerFails.set(false)
         issuerRequests.set(0)
+        onIssuerRequest = {}
     }
 
     override fun close() {
@@ -206,6 +209,7 @@ internal class RegistryRig(
         val base = "http://127.0.0.1:${server.address.port}"
         server.createContext("/corp/.well-known/openid-configuration") { ex ->
             issuerRequests.incrementAndGet()
+            onIssuerRequest()
             val failing = issuerFails.get()
             val body =
                 if (failing) {
