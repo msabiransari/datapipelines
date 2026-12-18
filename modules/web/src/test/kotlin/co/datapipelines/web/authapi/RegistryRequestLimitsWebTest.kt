@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.withClue
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import io.mockk.Called
 import io.mockk.mockk
 import io.mockk.verify
 import org.junit.jupiter.api.AfterEach
@@ -45,10 +46,7 @@ class RegistryRequestLimitsWebTest {
 
     @AfterEach
     fun noRegistryCommandRuns() {
-        verify {
-            systemService wasNot Called
-            businessService wasNot Called
-        }
+        verify { listOf(systemService, businessService) wasNot Called }
     }
 
     @Test
