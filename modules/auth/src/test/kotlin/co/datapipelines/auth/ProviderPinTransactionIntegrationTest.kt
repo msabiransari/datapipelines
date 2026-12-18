@@ -11,12 +11,11 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.mock.web.MockHttpServletResponse
 import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.sql.SQLException
 import java.util.UUID
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -29,6 +28,25 @@ class ProviderPinTransactionIntegrationTest {
     @AfterAll
     fun close() {
         if (fixture.isInitialized()) fx.close()
+    }
+
+    @Test
+    fun `the provider callback publishes its MFA handoff after the user and challenge commit`() {
+        val provider = fx.provider()
+        val email = "${UUID.randomUUID()}@pin.example"
+        val response =
+            object : MockHttpServletResponse() {
+                override fun sendRedirect(location: String) {
+                    fx.usersWithEmail(email) shouldBe 1
+                    fx.challengesOf(email) shouldBe 1
+                    TransactionSynchronizationManager.isActualTransactionActive() shouldBe false
+                    super.sendRedirect(location)
+                }
+            }
+
+        val result = fx.callback(provider.registrationId, email, provider.id.toString(), provider.revision.toString(), response = response)
+        result.redirectedUrl shouldBe "/auth/mfa/enroll"
+        fx.challenge(fx.rawTx(result)).providerPin shouldBe ProviderPin(provider.id, provider.revision)
     }
 
     @Test
@@ -68,13 +86,13 @@ class ProviderPinTransactionIntegrationTest {
                 }
                 row
             }
-            val responses = raceCallbacks { index -> pooled.callbackFor(provider, members[index]) }
+            val responses = raceProviderCallbacks(CALLBACKS, BOUND_SECONDS) { index -> pooled.callbackFor(provider, members[index]) }
             responses.size shouldBe CALLBACKS
             responses.forEach { response ->
                 response.redirectedUrl shouldBe "/auth/mfa/challenge"
                 pooled.challenge(pooled.rawTx(response)).providerPin shouldBe ProviderPin(provider.id, provider.revision)
             }
-            pinnedChallenges(pooled, provider) shouldBe CALLBACKS
+            pooled.pinnedChallenges(provider) shouldBe CALLBACKS
         }
     }
 
@@ -126,7 +144,7 @@ class ProviderPinTransactionIntegrationTest {
             val email = "${UUID.randomUUID()}@pin.example"
             val subject = UUID.randomUUID().toString()
             val responses =
-                raceCallbacks {
+                raceProviderCallbacks(CALLBACKS, BOUND_SECONDS) {
                     pooled.callback(provider.registrationId, email, provider.id.toString(), provider.revision.toString(), subject)
                 }
             responses.size shouldBe CALLBACKS
@@ -163,7 +181,7 @@ class ProviderPinTransactionIntegrationTest {
         val member = fx.member(provider)
         val raw = fx.rawTx(fx.callbackFor(provider, member))
         fx.owner.update("UPDATE public.users SET new_user_notice_pending = TRUE WHERE id = ?", member.id) shouldBe 1
-        val before = completionFields(member.id)
+        val before = fx.completionFields(member.id)
         every { fx.workspaces.workspaceForLogin(memberWithId(member.id), any(), LoginMethod.OIDC) } answers {
             fx.advance(provider) shouldBe 1
             null
@@ -174,7 +192,7 @@ class ProviderPinTransactionIntegrationTest {
         refused.code shouldBe AuthErrorCodes.SESSION_INVALID
         verify(exactly = 1) { fx.workspaces.workspaceForLogin(memberWithId(member.id), member.email, LoginMethod.OIDC) }
         fx.loginSuccesses(member.id) shouldBe 0
-        completionFields(member.id) shouldBe before
+        fx.completionFields(member.id) shouldBe before
     }
 
     @Test
@@ -273,38 +291,6 @@ class ProviderPinTransactionIntegrationTest {
     }
 
     private fun io.mockk.MockKMatcherScope.memberWithId(id: UUID): User = match { it.id == id }
-
-    private fun completionFields(id: UUID) =
-        fx.owner.queryForMap("SELECT last_login_at, new_user_notice_pending FROM public.users WHERE id = ?", id)
-
-    private fun pinnedChallenges(
-        fixture: ProviderPinFixture,
-        provider: AuthProviderRow,
-    ): Int? =
-        fixture.owner.queryForObject(
-            "SELECT count(*) FROM public.member_mfa_challenges WHERE provider_id = ? AND provider_revision = ?",
-            Int::class.java,
-            provider.id,
-            provider.revision,
-        )
-
-    private fun <T> raceCallbacks(callback: (Int) -> T): List<T> =
-        Executors.newFixedThreadPool(CALLBACKS).use { executor ->
-            val ready = CountDownLatch(CALLBACKS)
-            val start = CountDownLatch(1)
-            val responses =
-                List(CALLBACKS) { index ->
-                    CompletableFuture.supplyAsync({
-                        ready.countDown()
-                        check(start.await(BOUND_SECONDS, TimeUnit.SECONDS))
-                        callback(index)
-                    }, executor)
-                }
-            check(ready.await(BOUND_SECONDS, TimeUnit.SECONDS))
-            start.countDown()
-            CompletableFuture.allOf(*responses.toTypedArray()).get(BOUND_SECONDS, TimeUnit.SECONDS)
-            responses.map { it.join() }
-        }
 
     private companion object {
         const val CALLBACKS = 8

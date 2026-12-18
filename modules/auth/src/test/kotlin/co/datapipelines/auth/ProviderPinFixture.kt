@@ -27,6 +27,10 @@ import java.sql.DriverManager
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * The real sign-in stack of a System provider sign-in (#1293 round 5, section P) on its own migrated scratch database:
@@ -193,6 +197,7 @@ internal class ProviderPinFixture(
         pinRevision: String?,
         subject: String = UUID.randomUUID().toString(),
         displayName: String = "Pin Member",
+        response: MockHttpServletResponse = MockHttpServletResponse(),
     ): MockHttpServletResponse {
         val request = MockHttpServletRequest("GET", "/login/oauth2/code/$registrationId")
         pinId?.let { request.setAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_ID, it) }
@@ -201,7 +206,6 @@ internal class ProviderPinFixture(
         val idToken = OidcIdToken("id-token", Instant.now(), Instant.now().plusSeconds(HOUR_SECONDS), claims)
         val authorities = listOf(SimpleGrantedAuthority("ROLE_USER"))
         val token = OAuth2AuthenticationToken(DefaultOidcUser(authorities, idToken), authorities, registrationId)
-        val response = MockHttpServletResponse()
         handler.onAuthenticationSuccess(request, response, token)
         return response
     }
@@ -258,6 +262,16 @@ internal class ProviderPinFixture(
     fun challengesOf(email: String): Int =
         count("SELECT count(*) FROM public.member_mfa_challenges c JOIN public.users u ON u.id = c.member_id WHERE u.email = ?", email)
 
+    fun pinnedChallenges(provider: AuthProviderRow): Int =
+        count(
+            "SELECT count(*) FROM public.member_mfa_challenges WHERE provider_id = ? AND provider_revision = ?",
+            provider.id,
+            provider.revision,
+        )
+
+    fun completionFields(id: UUID): Map<String, Any> =
+        owner.queryForMap("SELECT last_login_at, new_user_notice_pending FROM public.users WHERE id = ?", id)
+
     fun oidcErrors(
         registrationId: String,
         reason: String,
@@ -285,3 +299,25 @@ internal class ProviderPinFixture(
         const val REFUSED = "/login?error=oidc_error"
     }
 }
+
+internal fun raceProviderCallbacks(
+    callbacks: Int,
+    boundSeconds: Long,
+    callback: (Int) -> MockHttpServletResponse,
+): List<MockHttpServletResponse> =
+    Executors.newFixedThreadPool(callbacks).use { executor ->
+        val ready = CountDownLatch(callbacks)
+        val start = CountDownLatch(1)
+        val responses =
+            List(callbacks) { index ->
+                CompletableFuture.supplyAsync({
+                    ready.countDown()
+                    check(start.await(boundSeconds, TimeUnit.SECONDS))
+                    callback(index)
+                }, executor)
+            }
+        check(ready.await(boundSeconds, TimeUnit.SECONDS))
+        start.countDown()
+        CompletableFuture.allOf(*responses.toTypedArray()).get(boundSeconds, TimeUnit.SECONDS)
+        responses.map { it.join() }
+    }

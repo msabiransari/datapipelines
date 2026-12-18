@@ -73,7 +73,7 @@ class OidcSuccessHandler(
         val registrationId = (authentication as OAuth2AuthenticationToken).authorizedClientRegistrationId
         val gate = signInGate
         if (gate == null) {
-            signIn(claims, registrationId, pin = null, request, response)
+            signIn(claims, registrationId, pin = null, request, response)?.let { sendMfaHandoff(it, request, response) }
             return
         }
         // The pin, provisioning and challenge creation share one transaction under the provider row's share lock.
@@ -83,8 +83,9 @@ class OidcSuccessHandler(
                 request.getAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_REVISION) as? String,
             )
         val decision = gate.underPin(pin, registrationId) { signIn(claims, registrationId, pin, request, response) }
-        if (decision is ProviderSignInGate.Decision.Refused) {
-            rejectOidc(request, response, registrationId, reason = "provider_unavailable")
+        when (decision) {
+            is ProviderSignInGate.Decision.Refused -> rejectOidc(request, response, registrationId, reason = "provider_unavailable")
+            is ProviderSignInGate.Decision.Held -> decision.value?.let { sendMfaHandoff(it, request, response) }
         }
     }
 
@@ -94,16 +95,17 @@ class OidcSuccessHandler(
         pin: ProviderPin?,
         request: HttpServletRequest,
         response: HttpServletResponse,
-    ) {
+    ): MfaService.PreSessionStarted? {
         // §4.2: lowercase at the boundary, so allowlist, audit and provisioning all
         // see the one canonical form of the address.
-        val email = validatedEmailOrReject(claims, registrationId, request, response) ?: return
+        val email = validatedEmailOrReject(claims, registrationId, request, response) ?: return null
         val displayName = claims["name"] as String? ?: email
         val pictureUrl = claims["picture"] as String?
         val providerSubject = claims["sub"] as String
 
-        val user = provisionOrRedirect(email, displayName, pictureUrl, registrationId, providerSubject, request, response)?.user ?: return
-        completePrimaryLogin(user, registrationId, pin, request, response)
+        val user =
+            provisionOrRedirect(email, displayName, pictureUrl, registrationId, providerSubject, request, response)?.user ?: return null
+        return startPrimaryLogin(user, registrationId, pin, request, response)
     }
 
     private fun validatedEmailOrReject(
@@ -246,31 +248,36 @@ class OidcSuccessHandler(
         }
 
     /**
-     * Hands off a verified primary OIDC/OAuth2 login into the bound MFA pre-session (#1237,
-     * dp-auth-spec §4): clears any stale `dp_session`, issues `dp_mfa_tx`, and defers
-     * `workspaceForLogin`, new-user notices, `last_login_at`, `auth.login.success`, and
-     * `dp_session` minting until TOTP verification succeeds.
+     * Creates the bound MFA pre-session (#1237) while the provider pin still holds. Workspace resolution,
+     * new-user notices, last login, the success audit and session minting wait for verified TOTP.
      */
-    private fun completePrimaryLogin(
+    private fun startPrimaryLogin(
         user: User,
         registrationId: String,
         pin: ProviderPin?,
         request: HttpServletRequest,
         response: HttpServletResponse,
-    ) {
+    ): MfaService.PreSessionStarted? {
         if (!user.isActive) {
             auditLogger.log("auth.login.user_inactive", userId = user.id, sourceIp = clientAddressResolver.clientAddressOf(request))
             redirectStrategy.sendRedirect(request, response, "/login?error=inactive")
-            return
+            return null
         }
+        return mfaService.beginPrimaryLogin(
+            user = user,
+            loginMethod = LoginMethod.OIDC,
+            provider = registrationId,
+            providerPin = pin,
+        )
+    }
+
+    /** The browser can follow the redirect as soon as it is sent. Publish the cookies after the challenge commits. */
+    private fun sendMfaHandoff(
+        started: MfaService.PreSessionStarted,
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+    ) {
         response.addCookie(MfaTokens.clearedSessionCookie(authProperties))
-        val started =
-            mfaService.beginPrimaryLogin(
-                user = user,
-                loginMethod = LoginMethod.OIDC,
-                provider = registrationId,
-                providerPin = pin,
-            )
         response.addCookie(MfaTokens.transactionCookie(started.rawToken, authProperties))
         redirectStrategy.sendRedirect(request, response, started.redirectPath)
     }
