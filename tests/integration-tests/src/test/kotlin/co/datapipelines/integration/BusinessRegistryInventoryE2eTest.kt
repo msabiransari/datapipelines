@@ -6,6 +6,7 @@ import co.datapipelines.authorization.BusinessBrowserCallerOutcome
 import co.datapipelines.authorization.BusinessBrowserCallerPort
 import co.datapipelines.authorization.BusinessScope
 import co.datapipelines.authorization.Digest32
+import co.datapipelines.authorization.TransitionAudience
 import co.datapipelines.authorization.VerifiedBusinessBrowserCaller
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
@@ -93,6 +94,16 @@ class BusinessRegistryInventoryE2eTest {
             val port = requireNotNull(ctx.environment.getProperty("local.server.port")).toInt()
             assertFullBusinessInventory(ctx)
             assertBusinessAndSystemBoundaryWalk(port, fixture)
+            // A1 g (R4-D3): GET on TransitionAudience.SYSTEM.statusUrl of a random id as super admin answers 404.
+            val sysJwt = E2eSession.jwt(SharedApp.jwtSecret, fixture.systemAdminId.toString(), "sysadmin@biz-inv.test", workspace = null)
+            given()
+                .port(port)
+                .redirects()
+                .follow(false)
+                .cookie(E2eSession.COOKIE, sysJwt)
+                .accept(ContentType.JSON)
+                .get(TransitionAudience.SYSTEM.statusUrl(UUID.randomUUID()))
+                .statusCode() shouldBe 404
         } finally {
             TestBusinessCallerPortHolder.clear()
             ctx.close()

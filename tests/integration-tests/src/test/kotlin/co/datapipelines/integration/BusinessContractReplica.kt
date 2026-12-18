@@ -32,10 +32,14 @@ import co.datapipelines.authorization.BusinessScope
 import co.datapipelines.authorization.CredentialIssuance
 import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.DomainOccupancyEvidence
+import co.datapipelines.authorization.FenceTarget
+import co.datapipelines.authorization.LiveAuthorityVerdict
+import co.datapipelines.authorization.LiveWriteAuthority
 import co.datapipelines.authorization.TransitionCommand
 import co.datapipelines.authorization.TransitionOutcome
 import co.datapipelines.authorization.TransitionService
 import co.datapipelines.authorization.VerifiedTransitionContext
+import co.datapipelines.authorization.WriteAdmissionCommand
 import co.datapipelines.authorization.WriterLookupOutcome
 import co.datapipelines.authorization.WriterSettlement
 import co.datapipelines.authorization.WriterSettlementOutcome
@@ -133,6 +137,9 @@ internal class BusinessContractReplica(
 
     /** The assignment each write relies on, by its operation id. */
     val selectedAssignments = ConcurrentHashMap<String, BusinessWriteAssignments>()
+
+    /** Additional registry fence targets a write relies on (#1293, supplied by #1239 in production). */
+    val extraWriteFences = ConcurrentHashMap<String, Set<FenceTarget>>()
     var afterBegin: () -> Unit = {}
     lateinit var admissionStore: WriteAdmissionStore
         private set
@@ -183,7 +190,20 @@ internal class BusinessContractReplica(
         val repository = WriteAdmissionRepository(named)
         val factory = WriteAdmissionRuntimeFactory(named, digests, repository, WriterSettlementVerifier())
         val hook = WriteRecoveryAssembly.enqueueHook(factory)
-        admissionStore = proxied(WriteAdmissionStore(repository, digests, adapters.liveAuthority, Clock.systemUTC(), hook))
+        val liveAuthority =
+            object : LiveWriteAuthority by adapters.liveAuthority {
+                override fun requireCurrent(
+                    command: WriteAdmissionCommand,
+                    lockedEpochs: Map<Digest32, Long>,
+                ): LiveAuthorityVerdict {
+                    val extra = extraWriteFences[command.authority.operationId].orEmpty()
+                    return when (val verdict = adapters.liveAuthority.requireCurrent(command, lockedEpochs)) {
+                        is LiveAuthorityVerdict.Current -> LiveAuthorityVerdict.Current(verdict.derivedFenceTargets + extra)
+                        else -> verdict
+                    }
+                }
+            }
+        admissionStore = proxied(WriteAdmissionStore(repository, digests, liveAuthority, Clock.systemUTC(), hook))
         recovery =
             WriteRecoveryAssembly.create(
                 WriteRecoverySpec(
