@@ -425,6 +425,7 @@ waived-for-cost co.datapipelines.integration.PromotionSenderIntegrationTest  sta
 waived-for-cost co.datapipelines.integration.RbacCoreMigrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.RoleWalkE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.AuthSurfaceInventoryE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.AuthorityRaceProviderRegistryContractTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.BusinessRegistryInventoryE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer, SpringApplicationBuilder
 waived-for-cost co.datapipelines.integration.ClosureMatrixProviderRegistryContractTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.PendingProviderRegistryContractTest  starts a container or context: GenericContainer, PostgreSQLContainer
