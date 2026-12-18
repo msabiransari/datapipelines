@@ -1,0 +1,264 @@
+package co.datapipelines.auth
+
+import com.fasterxml.jackson.databind.ObjectMapper
+import io.jsonwebtoken.Claims
+import io.mockk.every
+import io.mockk.mockk
+import jakarta.servlet.http.Cookie
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.jdbc.datasource.DriverManagerDataSource
+import org.springframework.mock.web.MockFilterChain
+import org.springframework.mock.web.MockHttpServletRequest
+import org.springframework.mock.web.MockHttpServletResponse
+import org.springframework.security.core.authority.SimpleGrantedAuthority
+import org.springframework.security.core.context.SecurityContextHolder
+import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken
+import org.springframework.security.oauth2.core.oidc.OidcIdToken
+import org.springframework.security.oauth2.core.oidc.user.DefaultOidcUser
+import java.security.SecureRandom
+import java.sql.Connection
+import java.sql.DriverManager
+import java.time.Instant
+import java.util.Base64
+import java.util.UUID
+
+/**
+ * The real sign-in stack of a System provider sign-in (#1293 round 5, section P) on its own migrated scratch database:
+ * [OidcSuccessHandler], [MfaService] with [MfaLoginCompletion], and [JwtAuthenticationFilter], all sharing one
+ * [ProviderSignInGate] and one [AuthProviderRepository], with the real [AuditLogger] writing `public.audit_log`.
+ */
+internal class ProviderPinFixture(
+    name: String,
+) {
+    private val ref = SharedPostgres.scratchDatabase(name)
+    val owner: JdbcTemplate
+    private val dataSource: DriverManagerDataSource
+    val providers: AuthProviderRepository
+    val mfaRepository: MfaRepository
+    val users: UserRepository
+    val jwt: JwtService
+    val mfa: MfaService
+    val handler: OidcSuccessHandler
+    val filter: JwtAuthenticationFilter
+    private val sealer = MfaSealer(TestMfaSupport.sealer)
+
+    init {
+        MetadataLogins.provision(ref.jdbcUrl, ref.username, ref.password)
+        val migrator = JdbcTemplate(DriverManagerDataSource(ref.jdbcUrl, MetadataLogins.MIGRATOR, ref.password))
+        RepoFiles.MIGRATION_PATHS.forEach { path -> migrator.execute(MetadataLogins.migration(RepoFiles.read(path))) }
+        owner = JdbcTemplate(DriverManagerDataSource(ref.jdbcUrl, ref.username, ref.password))
+        dataSource = DriverManagerDataSource(ref.jdbcUrl, MetadataLogins.RUNTIME, ref.password)
+        val jdbc = NamedParameterJdbcTemplate(dataSource)
+        val txManager = DataSourceTransactionManager(dataSource)
+        val props = AuthProperties()
+        val audit = AuditLogger(jdbc, ObjectMapper())
+        providers = AuthProviderRepository(JdbcTemplate(dataSource), ObjectMapper())
+        mfaRepository = MfaRepository(jdbc)
+        users = UserRepository(jdbc)
+        jwt = JwtService(JwtProperties(Base64.getEncoder().encodeToString(ByteArray(32).also(SecureRandom()::nextBytes))), props)
+        val gate = ProviderSignInGate(providers, txManager)
+        val userService = UserService(users, AuthCache(props), props, audit)
+        val workspaces = mockk<WorkspaceService> { every { workspaceForLogin(any(), any(), any()) } returns null }
+        val completion = MfaLoginCompletion(mfaRepository, workspaces, userService, jwt, audit, txManager, signInGate = gate)
+        mfa =
+            MfaService(
+                repository = mfaRepository,
+                userRepository = users,
+                authCache = AuthCache(props),
+                localPasswordService = mockk<LocalPasswordService>(),
+                secretHasher = mockk<SecretHasher> { every { verify(any(), any()) } returns true },
+                sealer = sealer,
+                loginCompletion = completion,
+                admissionLimiter = TestMfaSupport.permissiveLimiter,
+                auditLogger = audit,
+                authProperties = props,
+                transactionManager = txManager,
+            )
+        val addresses = ClientAddressResolver(emptyList())
+        handler = OidcSuccessHandler(userService, audit, props, addresses, mfa, providers, gate)
+        filter = JwtAuthenticationFilter(jwt, mfaRepository, props, addresses, providerRepository = providers)
+    }
+
+    /** An active, System-enabled OIDC provider at revision 1 with metadata valid for an hour; a unique registration id. */
+    fun provider(): AuthProviderRow {
+        val id = UUID.randomUUID()
+        val reg = "pin-${id.toString().take(8)}"
+        val now = Instant.now()
+        return providers.insertProvider(
+            AuthProviderRow(
+                id = id,
+                registrationId = reg,
+                protocol = AuthProviderRow.PROTOCOL_OIDC,
+                state = AuthProviderRow.STATE_ACTIVE,
+                systemEnabled = true,
+                displayName = "Pin $reg",
+                issuerUri = "https://idp.example/$reg",
+                discoveryUri = "https://idp.example/$reg/.well-known/openid-configuration",
+                jwksUri = "https://idp.example/$reg/jwks",
+                authorizationUri = "https://idp.example/$reg/auth",
+                tokenUri = "https://idp.example/$reg/token",
+                userInfoUri = "https://idp.example/$reg/userinfo",
+                userNameAttribute = "sub",
+                emailsUri = null,
+                scopes = listOf("openid"),
+                pictureHosts = emptyList(),
+                trustEmailWithoutVerifiedClaim = false,
+                approvedRedirects = listOf("https://dp.example/login/oauth2/code/$reg"),
+                approvedOrigins = listOf("https://idp.example"),
+                callbackUri = "https://dp.example/login/oauth2/code/$reg",
+                clientId = "dp-client",
+                credentialRef = "sealed:provider:$id:v1",
+                credentialVersion = 1,
+                clientSecretSealed = null,
+                encryptionKeyVersion = null,
+                ownerId = "pin-test",
+                currentVersion = 1L,
+                revision = 1L,
+                metadataExpiresAt = now.plusSeconds(HOUR_SECONDS),
+                revokedAt = null,
+                createdAt = now,
+                updatedAt = now,
+            ),
+        )
+    }
+
+    /** A new connection as the database owner, for a test that holds a row lock or observes `pg_stat_activity`. */
+    fun connection(): Connection = DriverManager.getConnection(ref.jdbcUrl, ref.username, ref.password)
+
+    fun advance(provider: AuthProviderRow) =
+        owner.update("UPDATE public.auth_providers SET revision = revision + 1 WHERE id = ?", provider.id)
+
+    fun disable(provider: AuthProviderRow) = owner.update("UPDATE public.auth_providers SET state = 'DISABLED' WHERE id = ?", provider.id)
+
+    fun expire(provider: AuthProviderRow) =
+        owner.update("UPDATE public.auth_providers SET metadata_expires_at = now() - interval '1 minute' WHERE id = ?", provider.id)
+
+    /** A member of [provider] with an active factor, so a callback opens a `LOGIN_CHALLENGE`. */
+    fun member(provider: AuthProviderRow): User {
+        val sub = UUID.randomUUID().toString()
+        val user = users.insert("$sub@pin.example", "Pin Member", null, provider.registrationId, sub, isAdmin = false)
+        TestMfaSupport.seedActiveAuthenticator(mfaRepository, sealer, user.id)
+        return user
+    }
+
+    /** A local password member with an active factor. */
+    fun localMember(): User {
+        val sub = UUID.randomUUID().toString()
+        val user = users.insert("$sub@local.example", "Local Member", null, "local", sub, isAdmin = false)
+        users.setPassword(user.id, "hash-not-read", mustChange = false)
+        TestMfaSupport.seedActiveAuthenticator(mfaRepository, sealer, user.id)
+        return user
+    }
+
+    /** A session minted directly for [user] at its live factor epoch, with whatever provider claims the case needs. */
+    fun session(
+        user: User,
+        method: LoginMethod,
+        providerId: UUID? = null,
+        providerRevision: Long? = null,
+    ): String {
+        val now = Instant.now().epochSecond
+        val epoch = checkNotNull(mfaRepository.findAuthenticator(user.id)).epoch
+        return jwt.issue(user, null, method, now, epoch, now, providerId = providerId, providerRevision = providerRevision)
+    }
+
+    /** The provider callback for [email] carrying the cookie repository's request attributes [pinId] and [pinRevision]. */
+    fun callback(
+        registrationId: String,
+        email: String,
+        pinId: String?,
+        pinRevision: String?,
+        subject: String = UUID.randomUUID().toString(),
+    ): MockHttpServletResponse {
+        val request = MockHttpServletRequest("GET", "/login/oauth2/code/$registrationId")
+        pinId?.let { request.setAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_ID, it) }
+        pinRevision?.let { request.setAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_REVISION, it) }
+        val claims = mapOf("sub" to subject, "email" to email, "name" to "Pin Member", "email_verified" to true)
+        val idToken = OidcIdToken("id-token", Instant.now(), Instant.now().plusSeconds(HOUR_SECONDS), claims)
+        val authorities = listOf(SimpleGrantedAuthority("ROLE_USER"))
+        val token = OAuth2AuthenticationToken(DefaultOidcUser(authorities, idToken), authorities, registrationId)
+        val response = MockHttpServletResponse()
+        handler.onAuthenticationSuccess(request, response, token)
+        return response
+    }
+
+    fun callbackFor(
+        provider: AuthProviderRow,
+        user: User,
+        revision: Long = provider.revision,
+    ) = callback(provider.registrationId, user.email, provider.id.toString(), revision.toString(), user.providerSubject)
+
+    fun rawTx(response: MockHttpServletResponse): String = checkNotNull(response.getCookie(MfaTokens.TRANSACTION_COOKIE)).value
+
+    fun challenge(rawTx: String): MfaChallenge = checkNotNull(mfaRepository.findChallengeByDigest(MfaTokens.sha256Hex(rawTx)))
+
+    /** The next TOTP code the member's active factor accepts. */
+    fun nextCode(userId: UUID): String {
+        val factor = checkNotNull(mfaRepository.findAuthenticator(userId))
+        val seed = sealer.open(userId, checkNotNull(factor.secretSealed), checkNotNull(factor.encryptionKeyVersion))
+        val step = Instant.now().epochSecond / TotpEngine.PERIOD_SECONDS
+        val next = maxOf(step - 1L, (factor.lastAcceptedStep ?: (step - 2L)) + 1L).coerceAtMost(step + 1L)
+        return TotpEngine.codeAt(seed, next)
+    }
+
+    fun completeChallenge(
+        rawTx: String,
+        userId: UUID,
+        principal: AuthenticatedPrincipal? = null,
+    ): MfaService.VerifyResult = mfa.verifyChallenge(rawTx, nextCode(userId), principal, "127.0.0.1", "127.0.0.1", "test")
+
+    fun claims(session: String): Claims = jwt.validate(session)
+
+    /** What the filter did with a presented session: the principal it set (null when refused), the response and the error. */
+    data class Presented(
+        val principal: AuthenticatedPrincipal?,
+        val response: MockHttpServletResponse,
+        val error: AuthException?,
+    )
+
+    /** Runs the filter over [session]. */
+    fun present(session: String): Presented {
+        SecurityContextHolder.clearContext()
+        val request =
+            MockHttpServletRequest("GET", "/api/v1/whoami").apply { setCookies(Cookie(OidcSuccessHandler.SESSION_COOKIE, session)) }
+        val response = MockHttpServletResponse()
+        val chain = MockFilterChain()
+        filter.doFilter(request, response, chain)
+        val principal = SecurityContextHolder.getContext().authentication?.principal as? AuthenticatedPrincipal
+        SecurityContextHolder.clearContext()
+        return Presented(principal, response, request.getAttribute(AuthAttributes.AUTH_ERROR) as? AuthException)
+    }
+
+    fun usersWithEmail(email: String): Int = count("SELECT count(*) FROM public.users WHERE email = ?", email)
+
+    fun challengesOf(email: String): Int =
+        count("SELECT count(*) FROM public.member_mfa_challenges c JOIN public.users u ON u.id = c.member_id WHERE u.email = ?", email)
+
+    fun oidcErrors(
+        registrationId: String,
+        reason: String,
+    ): Int =
+        count(
+            """
+            SELECT count(*) FROM public.audit_log
+             WHERE event = 'auth.login.oidc_error' AND details_json->>'provider' = ? AND details_json->>'reason' = ?
+            """.trimIndent(),
+            registrationId,
+            reason,
+        )
+
+    fun loginSuccesses(userId: UUID): Int =
+        count("SELECT count(*) FROM public.audit_log WHERE event = 'auth.login.success' AND user_id = ?", userId)
+
+    private fun count(
+        sql: String,
+        vararg args: Any,
+    ): Int = requireNotNull(owner.queryForObject(sql, Int::class.java, *args))
+
+    companion object {
+        const val HOUR_SECONDS = 3600L
+        const val REFUSED = "/login?error=oidc_error"
+    }
+}
