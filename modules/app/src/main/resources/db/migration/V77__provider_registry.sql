@@ -244,6 +244,17 @@ CREATE INDEX idx_auth_registry_audit_provider
 CREATE INDEX idx_auth_registry_audit_correlation
     ON public.auth_registry_audit (correlation_id);
 
+-- The provider pin of a sign-in travels through MFA on its challenge row (#1293 round 5, R5-D3): both columns are
+-- null for a local password challenge, both set for a provider challenge. No foreign key and no index; the challenge
+-- is short-lived and the completion reads the provider row by this id under a share lock.
+ALTER TABLE public.member_mfa_challenges
+    ADD COLUMN provider_id       UUID   NULL,
+    ADD COLUMN provider_revision BIGINT NULL,
+    ADD CONSTRAINT chk_member_mfa_challenges_provider_pin CHECK (
+        (provider_id IS NULL AND provider_revision IS NULL)
+        OR (provider_id IS NOT NULL AND provider_revision IS NOT NULL AND provider_revision >= 1)
+    );
+
 -- Explicit least-privilege DML grants for the runtime login (#1236, V70).
 REVOKE ALL ON TABLE
     public.auth_registry_state,

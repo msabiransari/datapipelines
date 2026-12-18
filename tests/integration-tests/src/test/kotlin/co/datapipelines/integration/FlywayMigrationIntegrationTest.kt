@@ -1965,6 +1965,9 @@ class FlywayMigrationIntegrationTest {
                 "expires_at",
                 "consumed_at",
                 "created_at",
+                // #1293 round 5 (V77, R5-D3) — the provider pin a provider challenge carries through MFA.
+                "provider_id",
+                "provider_revision",
             )
 
         val runtime = DriverManagerDataSource(postgres.jdbcUrl, MetadataLogins.RUNTIME, postgres.password)
@@ -3347,6 +3350,8 @@ class FlywayMigrationIntegrationTest {
                 "chk_member_mfa_challenges_expiry",
                 "chk_member_mfa_challenges_login_method",
                 "chk_member_mfa_challenges_pending_seed",
+                // #1293 round 5 (V77, R5-D3) — both pin columns null, or both set with a revision of at least 1.
+                "chk_member_mfa_challenges_provider_pin",
                 "chk_member_mfa_challenges_purpose",
                 "chk_member_mfa_enroll_auth_expiry",
                 "chk_member_mfa_enroll_auth_via",

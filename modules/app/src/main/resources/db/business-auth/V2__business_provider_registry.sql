@@ -304,6 +304,7 @@ CREATE TABLE business_auth.service_keys (
     key_source          TEXT        NOT NULL,
     public_key_jwk_json JSONB       NULL,
     managed_jwks_uri    TEXT        NULL,
+    managed_jwks_digest TEXT        NULL,
     owner_principal_id  UUID        NOT NULL,
     owner_kind          TEXT        NOT NULL DEFAULT 'human',
     state               TEXT        NOT NULL DEFAULT 'ACTIVE',
@@ -330,12 +331,15 @@ CREATE TABLE business_auth.service_keys (
             AND public_key_jwk_json IS NOT NULL
             AND jsonb_typeof(public_key_jwk_json) = 'object'
             AND managed_jwks_uri IS NULL
+            AND managed_jwks_digest IS NULL
         )
         OR (
             key_source = 'managed_jwks'
             AND managed_jwks_uri IS NOT NULL
             AND btrim(managed_jwks_uri) <> ''
             AND char_length(managed_jwks_uri) <= 1024
+            AND managed_jwks_digest IS NOT NULL
+            AND managed_jwks_digest ~ '^[0-9a-f]{64}$'
             AND public_key_jwk_json IS NULL
         )
     ),
