@@ -534,6 +534,14 @@ function serveTrickle(req, res, rec) {
   // Because no chunk k can be predicted or traverse the relay after the relay cuts, the last
   // complete authenticated chunk received by the checker establishes an unforgeable, hop-invariant
   // causal lower bound on the relay's actual cutoff time.
+  //
+  // The drip's clock starts at the request's own stamp, the origin the checker measures that bound
+  // from. Around the deadline a line goes out every 2 ms (fast) or 5 ms (full), and every wait, that
+  // one included, is a timer: between two lines this process sleeps. A line counts only once the
+  // relay and the checker have moved it across two sockets, and on a host with one or two CPUs a
+  // drip that spins through this window keeps them off the CPU they need. Measured on one CPU
+  // (#1320): spinning, the last line to arrive was written as early as 288.79 ms against a 300 ms
+  // cut, in 56 rounds; paced by timers, never before 296.36 ms.
   if (req.socket && typeof req.socket.setNoDelay === "function") req.socket.setNoDelay(true);
   if (req.socket && req.socket._parent && typeof req.socket._parent.setNoDelay === "function") {
     req.socket._parent.setNoDelay(true);
@@ -543,12 +551,12 @@ function serveTrickle(req, res, rec) {
   rec.trickleTokens = [];
   rec.trickleWriteHrs = [];
   const sent = crypto.createHash("sha256");
-  const startHr = hrMs();
+  const startHr = rec.reqHr;
   const totalMs = P.trickleMs * P.trickleCount + 50;
-  const fineStartMs = PROFILE === "fast" ? 265 : 59850;
+  const fineStartMs = PROFILE === "fast" ? 255 : 59850;
   const fineEndMs = PROFILE === "fast" ? 325 : 60050;
   const ceilingEndMs = PROFILE === "fast" ? 450 : 61050;
-  const fineStepMs = PROFILE === "fast" ? 0.5 : 2;
+  const fineStepMs = PROFILE === "fast" ? 2 : 5;
   const ceilingStepMs = 10;
   const coarseStepMs = PROFILE === "fast" ? 10 : 250;
   let stopped = false;
@@ -576,9 +584,9 @@ function serveTrickle(req, res, rec) {
   };
   res.writeHead(200, rec.answerHeaders);
   rec.headersMono = performance.now();
-  let lastDripHr = emitChunk();
+  emitChunk();
   const scheduleNext = () => {
-    if (stopped || res.destroyed || res.writableEnded || lastDripHr === false) return;
+    if (stopped || res.destroyed || res.writableEnded) return;
     const elapsed = hrMs() - startHr;
     if (elapsed >= totalMs) {
       stop();
@@ -587,30 +595,18 @@ function serveTrickle(req, res, rec) {
       rec.sentSha = sent.digest("hex");
       return;
     }
-    if (elapsed >= fineStartMs && elapsed <= fineEndMs) {
-      setImmediate(() => {
-        if (stopped || res.destroyed || res.writableEnded) return;
-        if (hrMs() - lastDripHr >= fineStepMs) {
-          const w = emitChunk();
-          if (w === false) return;
-          lastDripHr = w;
-        }
-        scheduleNext();
-      });
-    } else {
-      const waitMs = elapsed < fineStartMs
-        ? Math.max(1, Math.min(coarseStepMs, Math.ceil(fineStartMs - elapsed)))
+    const waitMs = elapsed < fineStartMs
+      ? Math.max(1, Math.min(coarseStepMs, Math.ceil(fineStartMs - elapsed)))
+      : elapsed <= fineEndMs
+        ? fineStepMs
         : elapsed <= ceilingEndMs
           ? ceilingStepMs
           : coarseStepMs;
-      timer = setTimeout(() => {
-        timer = null;
-        const w = emitChunk();
-        if (w === false) return;
-        lastDripHr = w;
-        scheduleNext();
-      }, waitMs);
-    }
+    timer = setTimeout(() => {
+      timer = null;
+      if (emitChunk() === false) return;
+      scheduleNext();
+    }, waitMs);
   };
   scheduleNext();
   res.on("close", () => {
