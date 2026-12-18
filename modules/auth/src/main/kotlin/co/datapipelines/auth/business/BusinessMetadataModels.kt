@@ -67,6 +67,7 @@ data class BusinessIdentityLinkRow(
     val revision: Long,
     val sourceRevision: Long,
     val revokedAt: Instant?,
+    val providerId: UUID? = null,
 )
 
 data class BusinessMembershipRow(
@@ -85,6 +86,89 @@ data class BusinessClientRow(
     val kind: String,
     val enabled: Boolean,
     val revision: Long,
+    val displayName: String = code,
+    val state: String = if (enabled) "ACTIVE" else "DISABLED",
+    val pkceMethod: String? = null,
+    val tokenEndpointAuthMethod: String = if (kind == "confidential") "private_key_jwt" else "none",
+    val browserOrigin: String? = null,
+    val defaultAudience: String? = null,
+    val revokedAt: Instant? = null,
+)
+
+data class BusinessProviderBindingRow(
+    val id: UUID,
+    val providerId: UUID,
+    val clientId: UUID,
+    val audience: String,
+    val label: String,
+    val state: String,
+    val revision: Long,
+    val revokedAt: Instant?,
+)
+
+data class BusinessClientRedirectRow(
+    val id: UUID,
+    val clientId: UUID,
+    val clientKind: String,
+    val exactUri: String,
+    val state: String,
+    val revision: Long,
+    val createdAt: Instant,
+)
+
+data class BusinessClientAudienceRow(
+    val id: UUID,
+    val clientId: UUID,
+    val audience: String,
+    val state: String,
+    val revision: Long,
+    val createdAt: Instant,
+)
+
+data class BusinessAdmissionScopeRow(
+    val id: UUID,
+    val admissionId: UUID,
+    val scope: String,
+    val tenantId: UUID?,
+    val state: String,
+    val revision: Long,
+    val revokedAt: Instant?,
+)
+
+data class BusinessServiceKeyRow(
+    val id: UUID,
+    val clientId: UUID,
+    val kid: String,
+    val keySource: String,
+    val publicKeyJwkJson: String?,
+    val managedJwksUri: String?,
+    val ownerPrincipalId: UUID,
+    val state: String,
+    val validFrom: Instant,
+    val validUntil: Instant,
+    val retiredAt: Instant?,
+    val revision: Long,
+)
+
+/**
+ * Single-statement primary-PostgreSQL resolution snapshot for `ClientRegistry.resolve` (#1293 §A.3).
+ * Keeps query count strictly bounded and independent of sibling client/binding/admission counts.
+ */
+data class BusinessClientResolutionRow(
+    val serviceState: String,
+    val installationRevision: Long,
+    val registryRevision: Long,
+    val client: BusinessClientRow?,
+    val audienceApproved: Boolean,
+    val principal: BusinessPrincipalRow?,
+    val serviceOwnerPrincipalId: UUID?,
+    val serviceOwnerActive: Boolean,
+    val serviceMappingRevision: Long?,
+    val admission: BusinessClientAdmissionRow?,
+    val admissionScope: BusinessAdmissionScopeRow?,
+    val tenantActive: Boolean,
+    val membershipCurrent: Boolean,
+    val evaluatedAt: Instant,
 )
 
 data class BusinessClientAdmissionRow(

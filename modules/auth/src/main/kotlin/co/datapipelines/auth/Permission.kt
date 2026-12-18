@@ -188,6 +188,17 @@ enum class Permission(
     // Both are interactive session-only (`RolePermissions.SESSION_ONLY`); recovery is also an INSTANCE permission.
     AUTH_FACTOR_OWN("auth.factor.own"),
     AUTH_FACTOR_RECOVER("auth.factor.recover"),
+
+    // #1293 (dp-auth-phase-2 A01b) — shared identity provider registry (System super-admin, session-only, instance)
+    // and explicit Business-only administration markers (`RolePermissions.BUSINESS_ONLY`, denied to all System roles,
+    // super admins, system actors, and every key role).
+    AUTH_PROVIDERS_MANAGE("auth.providers.manage"),
+    BUSINESS_AUTH_ADMIN("business.auth.admin"),
+    BUSINESS_PROVIDERS_CONFIGURE("business.providers.configure"),
+    BUSINESS_CLIENTS_MANAGE("business.clients.manage"),
+    BUSINESS_SERVICES_MANAGE("business.services.manage"),
+    BUSINESS_PRINCIPALS_MANAGE("business.principals.manage"),
+    BUSINESS_TENANTS_MANAGE("business.tenants.manage"),
     ;
 
     /** The workspace roles holding this permission — [RolePermissions]' column read as a row. A super admin is not a role (D7). */

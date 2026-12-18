@@ -28,6 +28,12 @@ class OidcDiscoveryStub : AutoCloseable {
             exchange.sendResponseHeaders(200, body.size.toLong())
             exchange.responseBody.use { it.write(body) }
         }
+        server.createContext("/protocol/openid-connect/certs") { exchange ->
+            val body = """{"keys":[{"kty":"RSA","kid":"stub-1","use":"sig","alg":"RS256","n":"AQAB","e":"AQAB"}]}""".toByteArray()
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
         server.start()
     }
 

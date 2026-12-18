@@ -114,7 +114,7 @@ class BusinessIdentityRepository(
         jdbc
             .query(
                 """
-                SELECT id, principal_id, issuer, subject, status, revision, source_revision, revoked_at
+                SELECT id, principal_id, provider_id, issuer, subject, status, revision, source_revision, revoked_at
                   FROM business_auth.identity_links
                  WHERE issuer = ? AND subject = ?
                 """,
@@ -128,7 +128,7 @@ class BusinessIdentityRepository(
         jdbc
             .query(
                 """
-                SELECT id, principal_id, issuer, subject, status, revision, source_revision, revoked_at
+                SELECT id, principal_id, provider_id, issuer, subject, status, revision, source_revision, revoked_at
                   FROM business_auth.identity_links
                  WHERE id = ?
                 """,
@@ -140,7 +140,7 @@ class BusinessIdentityRepository(
         jdbc
             .query(
                 """
-                SELECT id, principal_id, issuer, subject, status, revision, source_revision, revoked_at
+                SELECT id, principal_id, provider_id, issuer, subject, status, revision, source_revision, revoked_at
                   FROM business_auth.identity_links
                  WHERE id = ?
                    FOR UPDATE
@@ -156,25 +156,41 @@ class BusinessIdentityRepository(
         subject: String,
         status: String = "PENDING",
         sourceRevision: Long = 1L,
-    ): BusinessIdentityLinkRow =
-        requireNotNull(
+        providerId: UUID? = null,
+    ): BusinessIdentityLinkRow {
+        val resolvedProviderId =
+            providerId
+                ?: jdbc
+                    .queryForList(
+                        "SELECT id FROM public.auth_providers WHERE issuer_uri = ? AND protocol = 'oidc'",
+                        UUID::class.java,
+                        issuer,
+                    ).singleOrNull()
+                ?: throw BusinessSetupException(
+                    "provider_not_found",
+                    "No OIDC identity provider registered for issuer '$issuer'",
+                )
+        return requireNotNull(
             jdbc
                 .query(
                     """
                     INSERT INTO business_auth.identity_links
-                        (id, principal_id, principal_kind, issuer, subject, status, revision, source_revision)
-                    VALUES (?, ?, 'human', ?, ?, ?, 1, ?)
-                    RETURNING id, principal_id, issuer, subject, status, revision, source_revision, revoked_at
+                        (id, principal_id, principal_kind, provider_id, provider_protocol, issuer, subject,
+                         status, revision, source_revision)
+                    VALUES (?, ?, 'human', ?, 'oidc', ?, ?, ?, 1, ?)
+                    RETURNING id, principal_id, provider_id, issuer, subject, status, revision, source_revision, revoked_at
                     """,
                     IDENTITY_LINK_MAPPER,
                     id,
                     principalId,
+                    resolvedProviderId,
                     issuer,
                     subject,
                     status,
                     sourceRevision,
                 ).singleOrNull(),
         )
+    }
 
     fun activateIdentityLink(
         linkId: UUID,
@@ -189,7 +205,7 @@ class BusinessIdentityRepository(
                        source_revision = GREATEST(source_revision, ?),
                        updated_at = clock_timestamp()
                  WHERE id = ? AND status IN ('PENDING', 'QUARANTINED')
-                RETURNING id, principal_id, issuer, subject, status, revision, source_revision, revoked_at
+                RETURNING id, principal_id, provider_id, issuer, subject, status, revision, source_revision, revoked_at
                 """,
                 IDENTITY_LINK_MAPPER,
                 sourceRevision,
@@ -212,7 +228,7 @@ class BusinessIdentityRepository(
                        revoked_reason = ?,
                        updated_at = clock_timestamp()
                  WHERE id = ?
-                RETURNING id, principal_id, issuer, subject, status, revision, source_revision, revoked_at
+                RETURNING id, principal_id, provider_id, issuer, subject, status, revision, source_revision, revoked_at
                 """,
                 IDENTITY_LINK_MAPPER,
                 sourceRevision,
@@ -294,7 +310,23 @@ class BusinessIdentityRepository(
     fun findClient(clientId: UUID): BusinessClientRow? =
         jdbc
             .query(
-                "SELECT id, code, kind, enabled, revision FROM business_auth.clients WHERE id = ?",
+                "SELECT $CLIENT_COLUMNS FROM business_auth.clients WHERE id = ?",
+                CLIENT_MAPPER,
+                clientId,
+            ).singleOrNull()
+
+    fun findClientForUpdate(clientId: UUID): BusinessClientRow? =
+        jdbc
+            .query(
+                "SELECT $CLIENT_COLUMNS FROM business_auth.clients WHERE id = ? FOR UPDATE",
+                CLIENT_MAPPER,
+                clientId,
+            ).singleOrNull()
+
+    fun findClientForShare(clientId: UUID): BusinessClientRow? =
+        jdbc
+            .query(
+                "SELECT $CLIENT_COLUMNS FROM business_auth.clients WHERE id = ? FOR SHARE",
                 CLIENT_MAPPER,
                 clientId,
             ).singleOrNull()
@@ -304,22 +336,32 @@ class BusinessIdentityRepository(
         code: String,
         kind: String,
         enabled: Boolean = true,
-    ): BusinessClientRow =
-        requireNotNull(
+    ): BusinessClientRow {
+        val state = if (enabled) "ACTIVE" else "DISABLED"
+        val pkceMethod = if (kind == "confidential") null else "S256"
+        val authMethod = if (kind == "confidential") "private_key_jwt" else "none"
+        return requireNotNull(
             jdbc
                 .query(
                     """
-                    INSERT INTO business_auth.clients (id, code, kind, enabled, revision)
-                    VALUES (?, ?, ?, ?, 1)
-                    RETURNING id, code, kind, enabled, revision
+                    INSERT INTO business_auth.clients (
+                        id, code, display_name, kind, state, enabled, pkce_method,
+                        token_endpoint_auth_method, revision
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+                    RETURNING $CLIENT_COLUMNS
                     """,
                     CLIENT_MAPPER,
                     id,
                     code,
+                    code,
                     kind,
+                    state,
                     enabled,
+                    pkceMethod,
+                    authMethod,
                 ).singleOrNull(),
         )
+    }
 
     fun updateClientEnabled(
         clientId: UUID,
@@ -329,11 +371,15 @@ class BusinessIdentityRepository(
             .query(
                 """
                 UPDATE business_auth.clients
-                   SET enabled = ?, revision = revision + 1, updated_at = clock_timestamp()
-                 WHERE id = ?
-                RETURNING id, code, kind, enabled, revision
+                   SET enabled = ?,
+                       state = CASE WHEN ? THEN 'ACTIVE' ELSE 'DISABLED' END,
+                       revision = revision + 1,
+                       updated_at = clock_timestamp()
+                 WHERE id = ? AND state <> 'REVOKED'
+                RETURNING $CLIENT_COLUMNS
                 """,
                 CLIENT_MAPPER,
+                enabled,
                 enabled,
                 clientId,
             ).singleOrNull()
@@ -410,10 +456,13 @@ class BusinessIdentityRepository(
                 .query(
                     """
                     INSERT INTO business_auth.client_admissions
-                        (id, client_id, principal_id, audience, status, revision)
-                    VALUES (?, ?, ?, ?, ?, 1)
+                        (id, client_id, principal_id, audience, status, revoked_at, revision)
+                    VALUES (?, ?, ?, ?, ?, CASE WHEN ? = 'REVOKED' THEN clock_timestamp() ELSE NULL END, 1)
                     ON CONFLICT (client_id, principal_id, audience) DO UPDATE
                        SET status = EXCLUDED.status,
+                           revoked_at = CASE WHEN EXCLUDED.status = 'REVOKED'
+                                             THEN COALESCE(business_auth.client_admissions.revoked_at, clock_timestamp())
+                                             ELSE NULL END,
                            revision = business_auth.client_admissions.revision + 1,
                            updated_at = clock_timestamp()
                     RETURNING id, client_id, principal_id, audience, status, revision
@@ -423,6 +472,7 @@ class BusinessIdentityRepository(
                     clientId,
                     principalId,
                     audience,
+                    status,
                     status,
                 ).singleOrNull(),
         )
@@ -641,6 +691,7 @@ class BusinessIdentityRepository(
                     revision = rs.getLong("revision"),
                     sourceRevision = rs.getLong("source_revision"),
                     revokedAt = rs.getTimestamp("revoked_at")?.toInstant(),
+                    providerId = rs.getObject("provider_id", UUID::class.java),
                 )
             }
 
@@ -657,6 +708,10 @@ class BusinessIdentityRepository(
                 )
             }
 
+        const val CLIENT_COLUMNS =
+            "id, code, display_name, kind, state, enabled, pkce_method, token_endpoint_auth_method, " +
+                "browser_origin, default_audience, revision, revoked_at"
+
         val CLIENT_MAPPER =
             RowMapper { rs: ResultSet, _: Int ->
                 BusinessClientRow(
@@ -665,6 +720,13 @@ class BusinessIdentityRepository(
                     kind = rs.getString("kind"),
                     enabled = rs.getBoolean("enabled"),
                     revision = rs.getLong("revision"),
+                    displayName = rs.getString("display_name"),
+                    state = rs.getString("state"),
+                    pkceMethod = rs.getString("pkce_method"),
+                    tokenEndpointAuthMethod = rs.getString("token_endpoint_auth_method"),
+                    browserOrigin = rs.getString("browser_origin"),
+                    defaultAudience = rs.getString("default_audience"),
+                    revokedAt = rs.getTimestamp("revoked_at")?.toInstant(),
                 )
             }
 

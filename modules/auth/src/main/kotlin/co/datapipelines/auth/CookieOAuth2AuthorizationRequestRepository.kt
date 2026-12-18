@@ -11,7 +11,9 @@ import org.springframework.security.oauth2.client.web.AuthorizationRequestReposi
 import org.springframework.security.oauth2.core.AuthorizationGrantType
 import org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest
 import java.security.MessageDigest
+import java.time.Instant
 import java.util.Base64
+import java.util.UUID
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -48,6 +50,8 @@ class CookieOAuth2AuthorizationRequestRepository(
     private val objectMapper: ObjectMapper,
     /** T33: `Secure` follows the base-url scheme ([AuthProperties.secureCookies]); default secure. */
     private val secureCookies: Boolean = true,
+    private val providerRepository: AuthProviderRepository? = null,
+    private val clock: () -> Instant = Instant::now,
 ) : AuthorizationRequestRepository<OAuth2AuthorizationRequest> {
     private val log = LoggerFactory.getLogger(CookieOAuth2AuthorizationRequestRepository::class.java)
     private val macKey = SecretKeySpec(jwtService.deriveSubkey(COOKIE), HMAC_ALGORITHM)
@@ -79,8 +83,56 @@ class CookieOAuth2AuthorizationRequestRepository(
         response: HttpServletResponse,
     ): OAuth2AuthorizationRequest? {
         val loaded = loadAuthorizationRequest(request)
-        if (loaded != null) expire(response)
+        if (loaded != null) {
+            expire(response)
+            if (!isPinnedProviderStillValid(loaded, request)) {
+                return null
+            }
+        }
         return loaded
+    }
+
+    private fun isPinnedProviderStillValid(
+        authorizationRequest: OAuth2AuthorizationRequest,
+        request: HttpServletRequest,
+    ): Boolean {
+        val pinnedIdRaw = authorizationRequest.attributes[ATTR_PROVIDER_ID]?.toString()
+        val pinnedRevRaw = authorizationRequest.attributes[ATTR_PROVIDER_REVISION]?.toString()
+        if (pinnedIdRaw != null) request.setAttribute(REQUEST_ATTR_PROVIDER_ID, pinnedIdRaw)
+        if (pinnedRevRaw != null) request.setAttribute(REQUEST_ATTR_PROVIDER_REVISION, pinnedRevRaw)
+        val repo = providerRepository
+        val result =
+            if (repo == null || pinnedIdRaw == null || pinnedRevRaw == null) {
+                true
+            } else {
+                checkPinnedProviderRow(repo, pinnedIdRaw, pinnedRevRaw)
+            }
+        return result
+    }
+
+    private fun checkPinnedProviderRow(
+        repo: AuthProviderRepository,
+        pinnedIdRaw: String,
+        pinnedRevRaw: String,
+    ): Boolean {
+        val providerId = runCatching { UUID.fromString(pinnedIdRaw) }.getOrNull()
+        val pinnedRevision = pinnedRevRaw.toLongOrNull()
+        val current = providerId?.let(repo::findProviderById)
+        val stillValid =
+            current != null &&
+                pinnedRevision != null &&
+                current.isUsableForSystem(clock()) &&
+                current.revision == pinnedRevision
+        if (!stillValid && current != null) {
+            log.info(
+                "Rejecting in-flight OAuth2 callback: provider_id={} pinned_rev={} current_state={} current_rev={}",
+                providerId,
+                pinnedRevision,
+                current.state,
+                current.revision,
+            )
+        }
+        return stillValid
     }
 
     private fun readCookie(request: HttpServletRequest): String? =
@@ -208,19 +260,24 @@ class CookieOAuth2AuthorizationRequestRepository(
             }
         }
 
-    private companion object {
-        const val COOKIE = "dp_oauth2_authz"
-        const val MAX_AGE_SECONDS = 180
-        const val HMAC_ALGORITHM = "HmacSHA256"
+    companion object {
+        const val ATTR_PROVIDER_ID = "dp_provider_id"
+        const val ATTR_PROVIDER_REVISION = "dp_provider_revision"
+        const val REQUEST_ATTR_PROVIDER_ID = "co.datapipelines.auth.oauth2.provider_id"
+        const val REQUEST_ATTR_PROVIDER_REVISION = "co.datapipelines.auth.oauth2.provider_revision"
+
+        private const val COOKIE = "dp_oauth2_authz"
+        private const val MAX_AGE_SECONDS = 180
+        private const val HMAC_ALGORITHM = "HmacSHA256"
 
         /**
          * Hard cap on the cookie value before any decoding. Real payloads are ~600-900
          * chars (authorization URI + scopes + PKCE + nonce); 4 KB is the practical
          * per-cookie browser limit and far above anything we mint.
          */
-        const val MAX_COOKIE_LENGTH = 4096
+        private const val MAX_COOKIE_LENGTH = 4096
 
-        val ENCODER: Base64.Encoder = Base64.getUrlEncoder().withoutPadding()
-        val DECODER: Base64.Decoder = Base64.getUrlDecoder()
+        private val ENCODER: Base64.Encoder = Base64.getUrlEncoder().withoutPadding()
+        private val DECODER: Base64.Decoder = Base64.getUrlDecoder()
     }
 }

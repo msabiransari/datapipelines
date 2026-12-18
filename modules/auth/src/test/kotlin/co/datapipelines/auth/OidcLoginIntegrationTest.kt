@@ -80,6 +80,8 @@ class OidcLoginIntegrationTest {
 
     @BeforeEach
     fun aimOriginAtTheApp() {
+        SharedPostgres.resetProviderRegistry()
+        authProviderConfigImporter.importOnceOrCheckDrift()
         // #802: the credential filters anchor ahead of LogoutFilter, which also moves the
         // login rate limiter ahead of the OAuth2 handlers — this class's /oauth2/ and
         // /login/oauth2/code requests are now METERED, and the per-IP window is shared by
@@ -107,6 +109,8 @@ class OidcLoginIntegrationTest {
     @Autowired private lateinit var authProperties: AuthProperties
 
     @Autowired private lateinit var authFilters: AuthFilters
+
+    @Autowired private lateinit var authProviderConfigImporter: AuthProviderConfigImporter
 
     @Autowired private lateinit var mfaService: MfaService
 

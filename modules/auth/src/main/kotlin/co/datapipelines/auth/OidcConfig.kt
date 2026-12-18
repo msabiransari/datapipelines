@@ -3,6 +3,7 @@ package co.datapipelines.auth
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.http.client.SimpleClientHttpRequestFactory
@@ -52,13 +53,17 @@ class OidcConfig {
     private val log = LoggerFactory.getLogger(OidcConfig::class.java)
 
     @Bean
-    fun clientRegistrationRepository(authProperties: AuthProperties): ClientRegistrationRepository {
-        // A provider entry with a blank client-id is IGNORED with a WARN, not an
-        // error (configuration.md §7): the stock application.yml ships a `google`
-        // entry whose client-id defaults to empty, and a local-accounts deployment
-        // must start with zero OIDC providers. A typo'd env var name therefore
-        // degrades one provider to a log line — visible — while "no authentication
-        // method at all" remains a ConfigValidator startup refusal.
+    fun clientRegistrationRepository(
+        authProperties: AuthProperties,
+        providerRepository: ObjectProvider<AuthProviderRepository>? = null,
+        secretSealer: ObjectProvider<SecretSealer>? = null,
+    ): ClientRegistrationRepository {
+        val repo = providerRepository?.getIfAvailable()
+        val sealer = secretSealer?.getIfAvailable()
+        if (repo != null && sealer != null) {
+            return RegistryClientRegistrationRepository(repo, sealer)
+        }
+        // Fallback for pure auth-only unit slices without JDBC/SecretSealer beans.
         val providers =
             authProperties.oidc.providers.filter { provider ->
                 if (!provider.isEnabled) {
@@ -74,8 +79,6 @@ class OidcConfig {
         if (providers.isEmpty()) {
             if (authProperties.local.enabled) {
                 log.info("No OIDC providers configured; local password accounts are enabled (auth.md §5A)")
-                // InMemoryClientRegistrationRepository refuses an EMPTY list, and the
-                // interface is functional — a null-answer repository is the honest empty.
                 return ClientRegistrationRepository { null }
             }
             error(
@@ -88,21 +91,36 @@ class OidcConfig {
     }
 
     /**
-     * The authorization-request resolver, with **PKCE** enabled (RFC 7636,
-     * AUTH-SEC-8): `code_challenge`/`code_challenge_method` go on the authorization
-     * redirect and the `code_verifier` is carried in the request's attributes — which
-     * is why [CookieOAuth2AuthorizationRequestRepository] round-trips `attributes`.
-     *
-     * PKCE binds the authorization code to this exact login attempt, so a code
-     * intercepted at the redirect (referrer leak, hostile browser extension, a
-     * mis-registered redirect URI at the IdP) cannot be exchanged by anyone else.
+     * The authorization-request resolver, with **PKCE** enabled (RFC 7636, AUTH-SEC-8) and
+     * **provider ID + revision pinning** (#1293 A01b): pins `dp_provider_id` and `dp_provider_revision`
+     * into the HMAC-signed authorization-request cookie attributes so mid-flight disablement,
+     * revocation, or edit fails closed on callback before any token exchange or principal save.
      */
     @Bean
-    fun authorizationRequestResolver(clientRegistrationRepository: ClientRegistrationRepository): OAuth2AuthorizationRequestResolver =
+    fun authorizationRequestResolver(
+        clientRegistrationRepository: ClientRegistrationRepository,
+        providerRepository: ObjectProvider<AuthProviderRepository>? = null,
+    ): OAuth2AuthorizationRequestResolver =
         DefaultOAuth2AuthorizationRequestResolver(
             clientRegistrationRepository,
             OAuth2AuthorizationRequestRedirectFilter.DEFAULT_AUTHORIZATION_REQUEST_BASE_URI,
-        ).apply { setAuthorizationRequestCustomizer(OAuth2AuthorizationRequestCustomizers.withPkce()) }
+        ).apply {
+            val pkce = OAuth2AuthorizationRequestCustomizers.withPkce()
+            val repo = providerRepository?.getIfAvailable()
+            setAuthorizationRequestCustomizer { builder ->
+                pkce.accept(builder)
+                if (repo != null) {
+                    builder.attributes { attrs ->
+                        val regId = attrs["registration_id"] as? String
+                        val live = regId?.let(repo::findProviderByRegistrationId)
+                        if (live != null) {
+                            attrs[CookieOAuth2AuthorizationRequestRepository.ATTR_PROVIDER_ID] = live.id.toString()
+                            attrs[CookieOAuth2AuthorizationRequestRepository.ATTR_PROVIDER_REVISION] = live.revision.toString()
+                        }
+                    }
+                }
+            }
+        }
 
     /**
      * `datapipelines.auth.base-url` is mandatory once any provider is configured
@@ -134,7 +152,14 @@ class OidcConfig {
 
     /** The identity source of `protocol: oauth2` logins (#655); OIDC registrations never reach it. */
     @Bean
-    fun oauth2IdentityUserService(authProperties: AuthProperties): OAuth2IdentityUserService = OAuth2IdentityUserService(authProperties)
+    fun oauth2IdentityUserService(
+        authProperties: AuthProperties,
+        providerRepository: ObjectProvider<AuthProviderRepository>,
+    ): OAuth2IdentityUserService =
+        OAuth2IdentityUserService(
+            authProperties = authProperties,
+            providerRepository = providerRepository.getIfAvailable(),
+        )
 
     /** Code-for-token exchange for both protocols, retaining Spring's OAuth converters and errors. */
     @Bean

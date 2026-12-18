@@ -48,16 +48,41 @@ class BusinessSetupAndRepositoriesIntegrationTest {
         val root = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").isFile }
         val v72 = MetadataLogins.migration(File(root, "modules/app/src/main/resources/db/migration/V72__write_admission.sql").readText())
         val v73 = MetadataLogins.migration(File(root, "modules/app/src/main/resources/db/migration/V73__write_recovery.sql").readText())
+        val v1Users =
+            "CREATE TABLE IF NOT EXISTS public.users (id UUID PRIMARY KEY); "
+        val v77 = MetadataLogins.migration(File(root, "modules/app/src/main/resources/db/migration/V77__provider_registry.sql").readText())
         val bizV1 =
             MetadataLogins.migration(
                 File(root, "modules/app/src/main/resources/db/business-auth/V1__business_metadata.sql").readText(),
             )
+        val bizV2 =
+            MetadataLogins.migration(
+                File(root, "modules/app/src/main/resources/db/business-auth/V2__business_provider_registry.sql").readText(),
+            )
         DriverManager.getConnection(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password).use { conn ->
             conn.createStatement().use { stmt ->
                 stmt.execute("CREATE SCHEMA IF NOT EXISTS business_auth")
+                stmt.execute(v1Users)
                 stmt.execute(v72)
                 stmt.execute(v73)
+                stmt.execute(v77)
                 stmt.execute(bizV1)
+                stmt.execute(bizV2)
+                stmt.execute(
+                    """
+                    INSERT INTO public.auth_providers (
+                        id, registration_id, protocol, state, system_enabled, display_name,
+                        issuer_uri, discovery_uri, jwks_uri, authorization_uri, token_uri,
+                        callback_uri, client_id, credential_ref, owner_id
+                    ) VALUES (
+                        '00000000-0000-4000-8000-00000000a001', 'idp-example', 'oidc', 'ACTIVE', FALSE, 'Example IdP',
+                        'https://idp.example', 'https://idp.example/.well-known/openid-configuration',
+                        'https://idp.example/jwks', 'https://idp.example/authorize', 'https://idp.example/token',
+                        'https://app.example/login/oauth2/code/idp-example', 'cid-example',
+                        'sealed:provider:example:v1', 'test-seed'
+                    ) ON CONFLICT (id) DO NOTHING
+                    """.trimIndent(),
+                )
             }
         }
         val config = BusinessMetadataConfiguration()

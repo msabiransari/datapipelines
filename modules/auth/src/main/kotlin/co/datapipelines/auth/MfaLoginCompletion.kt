@@ -3,6 +3,7 @@ package co.datapipelines.auth
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 import java.time.Instant
+import java.util.UUID
 
 /**
  * Deferred post-MFA login completion and server-owned return destination resolution
@@ -12,6 +13,7 @@ import java.time.Instant
  * notices, `last_login_at`, `auth.login.success`, and `dp_session` minting are ALL deferred
  * here until TOTP verification succeeds.
  */
+@Suppress("LongParameterList")
 class MfaLoginCompletion(
     private val repository: MfaRepository,
     private val workspaceService: WorkspaceService,
@@ -21,6 +23,7 @@ class MfaLoginCompletion(
     transactionManager: PlatformTransactionManager,
     private val mailNotices: MailNotices = MailNotices.NONE,
     private val consentReturnEnabled: Boolean = false,
+    private val providerRepository: AuthProviderRepository? = null,
 ) {
     private val tx = TransactionTemplate(transactionManager)
 
@@ -50,6 +53,7 @@ class MfaLoginCompletion(
         sourceIp: String?,
         userAgent: String?,
     ): CompletedSession {
+        val pinnedProvider = resolveActiveOidcProvider(challenge, now)
         val activeWorkspace = workspaceService.workspaceForLogin(user, user.email, challenge.loginMethod)
         sendPendingNotice(user, activeWorkspace?.name)
         userService.updateLastLogin(user.id)
@@ -73,12 +77,28 @@ class MfaLoginCompletion(
                 mfaAtEpochSeconds = now.epochSecond,
                 mfaEpoch = factorEpoch,
                 primaryAtEpochSeconds = challenge.primaryAuthenticatedAt.epochSecond,
+                providerId = pinnedProvider?.id,
+                providerRevision = pinnedProvider?.revision,
             )
         return CompletedSession(
             jwt = jwt,
             activeWorkspace = activeWorkspace?.name,
             returnTo = allowlistedReturnTo(challenge.returnTo),
         )
+    }
+
+    /** #1293: recheck active System provider before minting an OIDC session after MFA completion. */
+    private fun resolveActiveOidcProvider(
+        challenge: MfaChallenge,
+        now: Instant,
+    ): AuthProviderRow? {
+        if (challenge.loginMethod != LoginMethod.OIDC) return null
+        val repo = providerRepository ?: return null
+        val live = repo.findProviderByRegistrationId(challenge.provider)
+        if (live == null || !live.isUsableForSystem(now)) {
+            throw SessionInvalidException("Identity provider '${challenge.provider}' is no longer enabled for sign-in")
+        }
+        return live
     }
 
     private fun sendPendingNotice(
@@ -93,6 +113,7 @@ class MfaLoginCompletion(
         }
     }
 
+    @Suppress("LongParameterList")
     fun rotateAssuredSession(
         user: User,
         activeWorkspace: String?,
@@ -101,6 +122,8 @@ class MfaLoginCompletion(
         primaryAuthenticatedAt: Instant,
         now: Instant,
         returnTo: String,
+        providerId: UUID? = null,
+        providerRevision: Long? = null,
     ): CompletedSession {
         val jwt =
             jwtService.issue(
@@ -110,6 +133,8 @@ class MfaLoginCompletion(
                 mfaAtEpochSeconds = now.epochSecond,
                 mfaEpoch = factorEpoch,
                 primaryAtEpochSeconds = primaryAuthenticatedAt.epochSecond,
+                providerId = providerId,
+                providerRevision = providerRevision,
             )
         return CompletedSession(
             jwt = jwt,

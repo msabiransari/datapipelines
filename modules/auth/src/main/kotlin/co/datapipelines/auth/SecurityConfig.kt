@@ -1,6 +1,7 @@
 package co.datapipelines.auth
 
 import jakarta.servlet.DispatcherType
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -10,6 +11,7 @@ import org.springframework.security.config.annotation.web.configuration.EnableWe
 import org.springframework.security.config.http.SessionCreationPolicy
 import org.springframework.security.oauth2.client.endpoint.RestClientAuthorizationCodeTokenResponseClient
 import org.springframework.security.oauth2.client.oidc.userinfo.OidcUserService
+import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository
 import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestRedirectFilter
 import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestResolver
 import org.springframework.security.oauth2.client.web.OAuth2AuthorizedClientRepository
@@ -80,6 +82,7 @@ class SecurityConfig(
     private val authorizationRequestRepository: CookieOAuth2AuthorizationRequestRepository,
     private val authorizationRequestResolver: OAuth2AuthorizationRequestResolver,
     private val authProperties: AuthProperties,
+    private val clientRegistrationRepository: ObjectProvider<ClientRegistrationRepository>,
 ) {
     @Bean
     // One line over detekt's LongMethod cap after the 027 CSRF-stability block landed
@@ -187,10 +190,10 @@ class SecurityConfig(
                 auth.anyRequest().authenticated()
             }
 
-        // OIDC login is wired ONLY when providers are configured (auth.md §5A): a
-        // local-accounts-only deployment has no ClientRegistrations, no discovery,
-        // and no /oauth2 endpoints — the filter chain below is identical either way.
-        if (authProperties.oidc.providers.any { it.clientId.isNotBlank() }) {
+        // #1293: OIDC login is wired whenever the dynamic provider registry is active OR static YAML
+        // providers are configured, so providers added at runtime work immediately on local-only starts.
+        val hasDynamicRegistry = clientRegistrationRepository.getIfAvailable() is RegistryClientRegistrationRepository
+        if (hasDynamicRegistry || authProperties.oidc.providers.any { it.clientId.isNotBlank() }) {
             configureOidcLogin(http)
         }
 

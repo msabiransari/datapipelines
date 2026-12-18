@@ -33,6 +33,7 @@ data class LocalLoginFailure(
  * caller's contract ([UserService]); this repository additionally lowercases on the
  * lookup path so a stray mixed-case argument cannot miss an existing row.
  */
+@Suppress("TooManyFunctions")
 class UserRepository(
     private val jdbc: NamedParameterJdbcTemplate,
 ) {
@@ -80,6 +81,23 @@ class UserRepository(
                 MapSqlParameterSource("id", id),
             ) { rs, _ -> rs.getBoolean("is_active") }
             .firstOrNull()
+
+    /** Count of active human super admins who have a local password credential (#1293 last-viable-admin check). */
+    fun countActiveLocalAdmins(): Long =
+        requireNotNull(
+            jdbc.queryForObject(
+                """
+                SELECT count(*)
+                  FROM public.users
+                 WHERE kind = 'human'
+                   AND is_active = TRUE
+                   AND is_admin = TRUE
+                   AND password_hash IS NOT NULL
+                """.trimIndent(),
+                emptyMap<String, Any>(),
+                Long::class.java,
+            ),
+        )
 
     /**
      * The one INSERT into `users` ([UserService]'s create path). [kind] is what the row IS (V34):

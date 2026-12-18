@@ -26,12 +26,15 @@ import java.util.UUID
  * - Primary PostgreSQL unavailability fails closed with `503 auth.authorization_unavailable`
  *   WITHOUT clearing `dp_session` so a transient DB outage does not log members out.
  */
+@Suppress("LongParameterList")
 class JwtAuthenticationFilter(
     private val jwtService: JwtService,
     private val mfaRepository: MfaRepository,
     private val authProperties: AuthProperties,
     private val clientAddressResolver: ClientAddressResolver,
     private val clock: () -> Instant = Instant::now,
+    private val providerRepository: AuthProviderRepository? = null,
+    private val businessAuthorizer: BusinessRequestAuthorizer = BusinessRequestAuthorizer.NONE,
 ) : OncePerRequestFilter() {
     private val log = LoggerFactory.getLogger(JwtAuthenticationFilter::class.java)
 
@@ -45,10 +48,76 @@ class JwtAuthenticationFilter(
     ) {
         val jwt = request.cookies?.firstOrNull { it.name == OidcSuccessHandler.SESSION_COOKIE }?.value
         val alreadyAuthenticated = SecurityContextHolder.getContext().authentication != null
+        val hadSystemCredential = !jwt.isNullOrBlank() || alreadyAuthenticated || keyWasRejected(request)
         if (!jwt.isNullOrBlank() && !alreadyAuthenticated && !keyWasRejected(request)) {
             authenticate(jwt, request, response)
         }
+        authenticateBusinessIfEligible(request, hadSystemCredential)
         filterChain.doFilter(request, response)
+    }
+
+    private fun authenticateBusinessIfEligible(
+        request: HttpServletRequest,
+        hadSystemCredential: Boolean,
+    ) {
+        val path = request.decodedAppPath()
+        if (!businessAuthorizer.isEnabled() || path == null || !BusinessAuthRoutes.isBusinessEligibleRoute(path)) return
+        when (val result = businessAuthorizer.authenticate(request)) {
+            BusinessRequestAuthResult.Absent -> Unit
+            is BusinessRequestAuthResult.Verified -> applyVerifiedBusinessCaller(request, hadSystemCredential, result.principal)
+            is BusinessRequestAuthResult.Denied -> applyDeniedBusinessCaller(request, hadSystemCredential, result)
+        }
+    }
+
+    private fun applyVerifiedBusinessCaller(
+        request: HttpServletRequest,
+        hadSystemCredential: Boolean,
+        principal: BusinessBrowserPrincipal,
+    ) {
+        if (hadSystemCredential || SecurityContextHolder.getContext().authentication != null) {
+            rejectMixedCredentials(request)
+        } else {
+            request.setAttribute(BusinessRequestAuthorizer.BUSINESS_PRINCIPAL_ATTR, principal)
+            SecurityContextHolder.getContext().authentication =
+                UsernamePasswordAuthenticationToken(principal, null, emptyList())
+        }
+    }
+
+    private fun applyDeniedBusinessCaller(
+        request: HttpServletRequest,
+        hadSystemCredential: Boolean,
+        result: BusinessRequestAuthResult.Denied,
+    ) {
+        if (hadSystemCredential || SecurityContextHolder.getContext().authentication != null) {
+            rejectMixedCredentials(request)
+        } else {
+            SecurityContextHolder.clearContext()
+            request.setAttribute(
+                AuthAttributes.AUTH_ERROR,
+                BusinessRequestAuthException(
+                    status = result.status,
+                    code = result.code,
+                    message = result.message,
+                    userMessage = result.userMessage,
+                    details = result.details,
+                ),
+            )
+        }
+    }
+
+    private fun rejectMixedCredentials(request: HttpServletRequest) {
+        SecurityContextHolder.clearContext()
+        request.removeAttribute(BusinessRequestAuthorizer.BUSINESS_PRINCIPAL_ATTR)
+        request.setAttribute(
+            AuthAttributes.AUTH_ERROR,
+            BusinessRequestAuthException(
+                status = HTTP_FORBIDDEN,
+                code = BusinessRequestAuthorizer.CODE_NOT_ALLOWED,
+                message = "Mixed System and Business credentials are not permitted",
+                userMessage = "Sign out of one authentication side before accessing this page.",
+                details = mapOf("reason" to "mixed_side_credentials"),
+            ),
+        )
     }
 
     private fun keyWasRejected(request: HttpServletRequest): Boolean = request.getAttribute(AuthAttributes.AUTH_ERROR) != null
@@ -65,6 +134,7 @@ class JwtAuthenticationFilter(
             userId = UUID.fromString(claims.subject)
             val assurance = requireAssuranceClaims(claims)
             val authority = requireLiveAuthority(userId, assurance.mfaEpoch)
+            requireLiveProviderIfBound(claims)
             val principal = buildPrincipal(userId, claims, authority, assurance)
             SecurityContextHolder.getContext().authentication =
                 UsernamePasswordAuthenticationToken(principal, null, emptyList())
@@ -126,6 +196,19 @@ class JwtAuthenticationFilter(
                 LiveSessionAuthorityOutcome.MfaInvalid -> MfaRequiredException("Session MFA assurance is no longer valid")
             }
         throw problem
+    }
+
+    /** #1293: recheck bound OIDC/OAuth2 provider liveness and revision directly on primary PostgreSQL. */
+    private fun requireLiveProviderIfBound(claims: Claims) {
+        val repo = providerRepository ?: return
+        val providerIdRaw = claims[JwtService.PROVIDER_ID_CLAIM] as? String ?: return
+        val providerRev = (claims[JwtService.PROVIDER_REV_CLAIM] as? Number)?.toLong()
+        val providerId = runCatching { UUID.fromString(providerIdRaw) }.getOrNull()
+        val live = if (providerId != null) repo.findProviderById(providerId) else null
+        val valid = live != null && providerRev != null && live.isUsableForSystem(clock()) && live.revision == providerRev
+        if (!valid) {
+            throw SessionInvalidException("Identity provider bound to this session is no longer active")
+        }
     }
 
     private fun buildPrincipal(
@@ -190,5 +273,6 @@ class JwtAuthenticationFilter(
 
     companion object {
         private const val SECONDS_PER_HOUR = 3600L
+        private const val HTTP_FORBIDDEN = 403
     }
 }

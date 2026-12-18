@@ -8,6 +8,8 @@ import org.springframework.security.oauth2.client.authentication.OAuth2Authentic
 import org.springframework.security.oauth2.core.oidc.user.OidcUser
 import org.springframework.security.oauth2.core.user.OAuth2User
 import org.springframework.security.web.authentication.SimpleUrlAuthenticationSuccessHandler
+import java.time.Instant
+import java.util.UUID
 
 /**
  * Provider login callback (auth.md §5.5, §5B). Fully provider-agnostic — reads
@@ -57,6 +59,8 @@ class OidcSuccessHandler(
     private val authProperties: AuthProperties,
     private val clientAddressResolver: ClientAddressResolver,
     private val mfaService: MfaService,
+    private val providerRepository: AuthProviderRepository? = null,
+    private val clock: () -> Instant = Instant::now,
 ) : SimpleUrlAuthenticationSuccessHandler() {
     override fun onAuthenticationSuccess(
         request: HttpServletRequest,
@@ -65,23 +69,72 @@ class OidcSuccessHandler(
     ) {
         val claims = identityClaims(authentication.principal)
         val registrationId = (authentication as OAuth2AuthenticationToken).authorizedClientRegistrationId
+        if (!verifyLiveProvider(request, response, registrationId)) return
 
         // §4.2: lowercase at the boundary, so allowlist, audit and provisioning all
         // see the one canonical form of the address.
-        val email = (claims["email"] as String?)?.trim()?.lowercase()
-        if (email.isNullOrEmpty()) {
-            rejectOidc(request, response, registrationId, reason = "missing_email")
-            return
-        }
-        if (claimsUnverifiedOrRedirect(claims, registrationId, email, request, response)) return
-        if (domainRefused(email, request, response)) return
-
+        val email = validatedEmailOrReject(claims, registrationId, request, response) ?: return
         val displayName = claims["name"] as String? ?: email
         val pictureUrl = claims["picture"] as String?
         val providerSubject = claims["sub"] as String
 
         val user = provisionOrRedirect(email, displayName, pictureUrl, registrationId, providerSubject, request, response)?.user ?: return
         completePrimaryLogin(user, registrationId, request, response)
+    }
+
+    private fun validatedEmailOrReject(
+        claims: Map<String, Any>,
+        registrationId: String,
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+    ): String? {
+        val email = (claims["email"] as String?)?.trim()?.lowercase()
+        val valid =
+            when {
+                email.isNullOrEmpty() -> {
+                    rejectOidc(request, response, registrationId, reason = "missing_email")
+                    false
+                }
+
+                claimsUnverifiedOrRedirect(claims, registrationId, email, request, response) -> {
+                    false
+                }
+
+                domainRefused(email, request, response) -> {
+                    false
+                }
+
+                else -> {
+                    true
+                }
+            }
+        return if (valid) email else null
+    }
+
+    /** #1293: recheck active System provider and pinned revision on primary PostgreSQL before saving a principal. */
+    private fun verifyLiveProvider(
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+        registrationId: String,
+    ): Boolean {
+        val repo = providerRepository ?: return true
+        val live = repo.findProviderByRegistrationId(registrationId)
+        val pinnedId =
+            (request.getAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_ID) as? String)
+                ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+        val pinnedRev =
+            (request.getAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_REVISION) as? String)
+                ?.toLongOrNull()
+        val ok =
+            live != null &&
+                live.isUsableForSystem(clock()) &&
+                (pinnedId == null || live.id == pinnedId) &&
+                (pinnedRev == null || live.revision == pinnedRev)
+        if (!ok) {
+            rejectOidc(request, response, registrationId, reason = "provider_unavailable")
+            return false
+        }
+        return true
     }
 
     /**
@@ -125,10 +178,15 @@ class OidcSuccessHandler(
         request: HttpServletRequest,
         response: HttpServletResponse,
     ): Boolean {
-        // #655: an entry with an `emails-uri` states verification itself (the primary row's own
-        // flag), so the knob that stands in for a MISSING claim has nothing to stand in for.
-        val provider = authProperties.oidcProvider(registrationId)
-        val trustWithoutClaim = provider != null && provider.emailsUri.isNullOrBlank() && provider.trustEmailWithoutVerifiedClaim
+        // #655 & #1293: check registry row first (when backed by DB), falling back to config for slice tests.
+        val registryRow = providerRepository?.findProviderByRegistrationId(registrationId)
+        val trustWithoutClaim =
+            if (registryRow != null) {
+                registryRow.emailsUri.isNullOrBlank() && registryRow.trustEmailWithoutVerifiedClaim
+            } else {
+                val provider = authProperties.oidcProvider(registrationId)
+                provider != null && provider.emailsUri.isNullOrBlank() && provider.trustEmailWithoutVerifiedClaim
+            }
         if (isEmailUnverified(claims["email_verified"], trustWithoutClaim)) {
             rejectOidc(request, response, registrationId, reason = "email_not_verified", email = email)
             return true

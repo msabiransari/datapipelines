@@ -5,10 +5,14 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import io.micrometer.core.instrument.MeterRegistry
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import org.springframework.beans.factory.ObjectProvider
+import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import org.springframework.core.env.Environment
+import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.transaction.PlatformTransactionManager
 
 /**
  * Explicit bean wiring for the auth module (015, module-structure.md §8.4): every
@@ -242,13 +246,64 @@ class AuthConfiguration {
     ): AuditLogoutHandler = AuditLogoutHandler(auditLogger, clientAddressResolver)
 
     @Bean
+    fun authProviderRepository(
+        jdbcTemplate: JdbcTemplate,
+        objectMapper: ObjectMapper,
+    ): AuthProviderRepository = AuthProviderRepository(jdbcTemplate, objectMapper)
+
+    @Bean
+    fun providerMetadataHttpClient(
+        objectMapper: ObjectMapper,
+        authProperties: AuthProperties,
+        environment: Environment,
+    ): ProviderMetadataHttpClient {
+        val posture = environment.getProperty("datapipelines.posture").orEmpty()
+        val hardened =
+            posture.equals("hardened", ignoreCase = true) ||
+                environment.activeProfiles.any { it.equals("hardened", ignoreCase = true) }
+        return ProviderMetadataHttpClient(
+            objectMapper = objectMapper,
+            timeoutSeconds = authProperties.oidc.providerReadTimeoutSeconds,
+            allowLoopbackHttp = !hardened,
+        )
+    }
+
+    @Bean
+    @Suppress("LongParameterList")
+    fun authProviderConfigImporter(
+        authProviderRepository: AuthProviderRepository,
+        authProperties: AuthProperties,
+        providerMetadataHttpClient: ProviderMetadataHttpClient,
+        secretSealer: ObjectProvider<SecretSealer>,
+        objectMapper: ObjectMapper,
+        @Qualifier("metadataTransactionManager") transactionManager: PlatformTransactionManager,
+    ): AuthProviderConfigImporter =
+        AuthProviderConfigImporter(
+            repository = authProviderRepository,
+            authProperties = authProperties,
+            metadataHttpClient = providerMetadataHttpClient,
+            secretSealer = secretSealer.getIfAvailable(),
+            objectMapper = objectMapper,
+            transactionManager = transactionManager,
+        )
+
+    @Bean
     fun oidcSuccessHandler(
         userService: UserService,
         auditLogger: AuditLogger,
         authProperties: AuthProperties,
         clientAddressResolver: ClientAddressResolver,
         mfaService: MfaService,
-    ): OidcSuccessHandler = OidcSuccessHandler(userService, auditLogger, authProperties, clientAddressResolver, mfaService)
+        providerRepository: ObjectProvider<AuthProviderRepository>,
+    ): OidcSuccessHandler =
+        OidcSuccessHandler(
+            userService = userService,
+            auditLogger = auditLogger,
+            authProperties = authProperties,
+            clientAddressResolver = clientAddressResolver,
+            mfaService = mfaService,
+            providerRepository = providerRepository.getIfAvailable(),
+        )
 
     /** The provider-login failure path (auth.md §5.5): WARN, audit, opaque redirect. */
     @Bean
@@ -262,7 +317,13 @@ class AuthConfiguration {
     fun scopeInterceptor(
         authErrorWriter: AuthErrorWriter,
         auditLogger: AuditLogger,
-    ): ScopeInterceptor = ScopeInterceptor(authErrorWriter, auditLogger)
+        businessRequestAuthorizer: ObjectProvider<BusinessRequestAuthorizer>,
+    ): ScopeInterceptor =
+        ScopeInterceptor(
+            errorWriter = authErrorWriter,
+            auditLogger = auditLogger,
+            businessAuthorizer = businessRequestAuthorizer.getIfAvailable() ?: BusinessRequestAuthorizer.NONE,
+        )
 
     @Bean
     fun forcedPasswordChangeInterceptor(
@@ -275,11 +336,13 @@ class AuthConfiguration {
         jwtService: JwtService,
         objectMapper: ObjectMapper,
         authProperties: AuthProperties,
+        providerRepository: ObjectProvider<AuthProviderRepository>,
     ): CookieOAuth2AuthorizationRequestRepository =
         CookieOAuth2AuthorizationRequestRepository(
-            jwtService,
-            objectMapper,
+            jwtService = jwtService,
+            objectMapper = objectMapper,
             secureCookies = authProperties.secureCookies(),
+            providerRepository = providerRepository.getIfAvailable(),
         )
 
     /**
@@ -302,10 +365,20 @@ class AuthConfiguration {
         clientAddressResolver: ClientAddressResolver,
         promotionProperties: PromotionProperties,
         meterRegistry: ObjectProvider<MeterRegistry>,
+        providerRepository: ObjectProvider<AuthProviderRepository>,
+        businessRequestAuthorizer: ObjectProvider<BusinessRequestAuthorizer>,
     ): AuthFilters =
         AuthFilters(
             apiKey = ApiKeyFilter(apiKeyService, apiKeyRepository, auditLogger, clientAddressResolver, authErrorWriter),
-            jwt = JwtAuthenticationFilter(jwtService, mfaRepository, authProperties, clientAddressResolver),
+            jwt =
+                JwtAuthenticationFilter(
+                    jwtService = jwtService,
+                    mfaRepository = mfaRepository,
+                    authProperties = authProperties,
+                    clientAddressResolver = clientAddressResolver,
+                    providerRepository = providerRepository.getIfAvailable(),
+                    businessAuthorizer = businessRequestAuthorizer.getIfAvailable() ?: BusinessRequestAuthorizer.NONE,
+                ),
             oidcSignedInBounce = OidcSignedInBounceFilter(jwtService, mfaRepository, authProperties),
             loginRateLimit =
                 LoginRateLimitFilter(

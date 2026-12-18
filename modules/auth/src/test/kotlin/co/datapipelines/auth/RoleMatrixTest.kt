@@ -50,14 +50,14 @@ class RoleMatrixTest {
      * the system-only rows, which are the system identity's alone (#957 D8).
      */
     @Test
-    fun `a super admin is admitted the super_admin column - everything but the fenced and the system-only rows`() {
+    fun `a super admin is admitted the super_admin column - everything but the fenced, system-only and business-only rows`() {
         val column = catalog.filter { it.cells.superAdminAllowed }.mapNotNull { it.permission }.toSet()
         val principal = superAdminSession()
         val context = WorkspaceContext.superAdminOver(workspaceId, "acme", explicitRole = null)
 
         admitted(principal, context) shouldContainExactly column
-        column shouldBe Permission.entries.toSet() - RolePermissions.FENCED - RolePermissions.SYSTEM_ONLY
-        (RolePermissions.FENCED + RolePermissions.SYSTEM_ONLY).forEach { permission ->
+        column shouldBe Permission.entries.toSet() - RolePermissions.FENCED - RolePermissions.SYSTEM_ONLY - RolePermissions.BUSINESS_ONLY
+        (RolePermissions.FENCED + RolePermissions.SYSTEM_ONLY + RolePermissions.BUSINESS_ONLY).forEach { permission ->
             (ScopeMatrix.allowed(principal, permission, context) as ScopeMatrix.Decision.Refused).code shouldBe
                 AuthErrorCodes.ROLE_REQUIRED
         }
@@ -236,6 +236,7 @@ class RoleMatrixTest {
                 Permission.EXECUTION_CAPTURE_READ,
                 Permission.AUTH_FACTOR_OWN,
                 Permission.AUTH_FACTOR_RECOVER,
+                Permission.AUTH_PROVIDERS_MANAGE,
             )
         capture.forEach { permission ->
             withClue(permission.wire) {
@@ -336,6 +337,12 @@ class RoleMatrixTest {
 
         RolePermissions.INSTANCE shouldBe RolePermissions.SUPER_ADMIN - anyRole
         RolePermissions.FENCED.filter { fenced -> WorkspaceRole.entries.any { fenced in RolePermissions.of(it) } }.shouldBeEmpty()
+        (RolePermissions.BUSINESS_ONLY intersect RolePermissions.SYSTEM_ONLY).shouldBeEmpty()
+        (RolePermissions.BUSINESS_ONLY intersect RolePermissions.SYSTEM_ACTOR).shouldBeEmpty()
+        (RolePermissions.BUSINESS_ONLY intersect RolePermissions.INSTANCE).shouldBeEmpty()
+        (RolePermissions.BUSINESS_ONLY intersect RolePermissions.SUPER_ADMIN).shouldBeEmpty()
+        (RolePermissions.BUSINESS_ONLY intersect anyRole).shouldBeEmpty()
+        KeyRole.entries.forEach { role -> (RolePermissions.BUSINESS_ONLY intersect RolePermissions.of(role)).shouldBeEmpty() }
     }
 
     @Test

@@ -51,6 +51,7 @@ class OAuth2IdentityUserService(
         DefaultOAuth2UserService().apply {
             setRestOperations(OidcConfig.boundedRestTemplate(authProperties).apply { errorHandler = OAuth2ErrorResponseErrorHandler() })
         },
+    private val providerRepository: AuthProviderRepository? = null,
 ) : OAuth2UserService<OAuth2UserRequest, OAuth2User> {
     override fun loadUser(userRequest: OAuth2UserRequest): OAuth2User {
         val registration = userRequest.clientRegistration
@@ -70,7 +71,12 @@ class OAuth2IdentityUserService(
         if (attributes["name"] == null) attributes["name"] = attributes["login"]
         if (attributes["picture"] == null) attributes["picture"] = attributes["avatar_url"]
 
-        val emailsUri = authProperties.oidcProvider(registration.registrationId)?.emailsUri?.takeIf { it.isNotBlank() }
+        val emailsUri =
+            providerRepository
+                ?.findProviderByRegistrationId(registration.registrationId)
+                ?.emailsUri
+                ?.takeIf { it.isNotBlank() }
+                ?: authProperties.oidcProvider(registration.registrationId)?.emailsUri?.takeIf { it.isNotBlank() }
         if (emailsUri != null) {
             attributes.remove("email")
             attributes.remove("email_verified")

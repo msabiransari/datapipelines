@@ -56,10 +56,14 @@ class WorkspaceInvitationOidcE2eTest {
 
     @BeforeEach
     fun aimOriginAtTheApp() {
+        SharedPostgres.resetProviderRegistry()
+        authProviderConfigImporter.importOnceOrCheckDrift()
         origin.forwardTo(appPort)
     }
 
     @Autowired private lateinit var jwtService: JwtService
+
+    @Autowired private lateinit var authProviderConfigImporter: AuthProviderConfigImporter
 
     @Autowired private lateinit var workspaceService: WorkspaceService
 

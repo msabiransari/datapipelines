@@ -1,0 +1,463 @@
+package co.datapipelines.auth
+
+import co.datapipelines.auth.business.BusinessIdentityRepository
+import co.datapipelines.auth.business.BusinessInstallationRepository
+import co.datapipelines.auth.business.BusinessProviderRegistryRepository
+import com.fasterxml.jackson.databind.ObjectMapper
+import io.kotest.matchers.booleans.shouldBeFalse
+import io.kotest.matchers.booleans.shouldBeTrue
+import io.kotest.matchers.collections.shouldContain
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.jdbc.datasource.DriverManagerDataSource
+import org.springframework.transaction.support.TransactionTemplate
+import java.io.File
+import java.sql.DriverManager
+import java.time.Instant
+import java.util.UUID
+
+/**
+ * Real PostgreSQL verification of [AuthProviderRepository], [AuthProviderConfigImporter],
+ * and [BusinessProviderRegistryRepository] (#1293) under least-privilege [MetadataLogins.RUNTIME].
+ */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class ProviderRegistryRepositoriesIntegrationTest {
+    private val scratch: SharedPostgres.DatabaseRef by lazy { SharedPostgres.scratchDatabase("provider_registry_auth") }
+    private lateinit var migratorJdbc: JdbcTemplate
+    private lateinit var runtimeDs: DriverManagerDataSource
+    private lateinit var runtimeJdbc: JdbcTemplate
+    private lateinit var tx: TransactionTemplate
+    private lateinit var providerRepo: AuthProviderRepository
+    private lateinit var installationRepo: BusinessInstallationRepository
+    private lateinit var identityRepo: BusinessIdentityRepository
+    private lateinit var businessRegistryRepo: BusinessProviderRegistryRepository
+    private val mapper = ObjectMapper()
+    private val sealer =
+        object : SecretSealer {
+            override fun seal(
+                plaintext: String,
+                aad: String,
+            ): ByteArray = "v1:$aad:$plaintext".toByteArray()
+
+            override fun open(
+                sealed: ByteArray,
+                aad: String,
+            ): String {
+                val decoded = String(sealed)
+                val prefix = "v1:$aad:"
+                require(decoded.startsWith(prefix)) { "AAD mismatch" }
+                return decoded.removePrefix(prefix)
+            }
+
+            override fun currentKeyVersion(): Int = 1
+        }
+
+    @BeforeAll
+    fun initSchema() {
+        MetadataLogins.provision(scratch.jdbcUrl, scratch.username, scratch.password)
+        migratorJdbc = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password))
+        runtimeDs = DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.RUNTIME, scratch.password)
+        runtimeJdbc = JdbcTemplate(runtimeDs)
+        tx = TransactionTemplate(DataSourceTransactionManager(runtimeDs))
+        val root = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").isFile }
+        val v72 = MetadataLogins.migration(File(root, "modules/app/src/main/resources/db/migration/V72__write_admission.sql").readText())
+        val v73 = MetadataLogins.migration(File(root, "modules/app/src/main/resources/db/migration/V73__write_recovery.sql").readText())
+        val v77 = MetadataLogins.migration(File(root, "modules/app/src/main/resources/db/migration/V77__provider_registry.sql").readText())
+        val bizV1 =
+            MetadataLogins.migration(File(root, "modules/app/src/main/resources/db/business-auth/V1__business_metadata.sql").readText())
+        val bizV2 =
+            MetadataLogins.migration(
+                File(root, "modules/app/src/main/resources/db/business-auth/V2__business_provider_registry.sql").readText(),
+            )
+        DriverManager.getConnection(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password).use { conn ->
+            conn.createStatement().use { stmt ->
+                stmt.execute("CREATE SCHEMA IF NOT EXISTS business_auth")
+                stmt.execute("CREATE TABLE IF NOT EXISTS public.users (id UUID PRIMARY KEY)")
+                stmt.execute(v72)
+                stmt.execute(v73)
+                stmt.execute(v77)
+                stmt.execute(bizV1)
+                stmt.execute(bizV2)
+            }
+        }
+        providerRepo = AuthProviderRepository(runtimeJdbc, mapper)
+        installationRepo = BusinessInstallationRepository(runtimeJdbc)
+        identityRepo = BusinessIdentityRepository(runtimeJdbc)
+        businessRegistryRepo = BusinessProviderRegistryRepository(runtimeJdbc)
+    }
+
+    @BeforeEach
+    fun clean() {
+        migratorJdbc.execute(
+            """
+            TRUNCATE business_auth.provider_bindings, business_auth.client_redirects, business_auth.client_audiences,
+                     business_auth.admission_scopes, business_auth.service_keys, business_auth.service_mappings,
+                     business_auth.client_admissions, business_auth.clients, business_auth.memberships,
+                     business_auth.identity_links, business_auth.principals, business_auth.sessions,
+                     public.auth_registry_audit, public.auth_registry_commands, public.auth_provider_versions,
+                     public.auth_providers, public.users CASCADE;
+            UPDATE public.auth_registry_state
+               SET initialized = FALSE, initialized_at = NULL, config_import_digest = NULL,
+                   config_drift_detected = FALSE, config_drift_summary = NULL, registry_revision = 1
+             WHERE singleton_key = 1;
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    @Suppress("LongMethod")
+    fun `auth provider repository round-trips state, versions, commands, audit, and filters`() {
+        val actorId = UUID.randomUUID()
+        migratorJdbc.update("INSERT INTO public.users (id) VALUES (?)", actorId)
+
+        providerRepo.ensureRegistryStateSeeded()
+        providerRepo.readRegistryState().initialized.shouldBeFalse()
+        tx.execute {
+            providerRepo.lockRegistryStateForUpdate().registryRevision shouldBe 1L
+            providerRepo.bumpRegistryRevision() shouldBe 2L
+        }
+        providerRepo.markConfigImported("a".repeat(64)).initialized.shouldBeTrue()
+        providerRepo.recordConfigDrift(true, "drift-detected").configDriftDetected.shouldBeTrue()
+
+        val now = Instant.now()
+        val providerId = UUID.randomUUID()
+        val inserted =
+            providerRepo.insertProvider(
+                AuthProviderRow(
+                    id = providerId,
+                    registrationId = "corp-oidc",
+                    protocol = AuthProviderRow.PROTOCOL_OIDC,
+                    state = AuthProviderRow.STATE_ACTIVE,
+                    systemEnabled = true,
+                    displayName = "Corp OIDC",
+                    issuerUri = "https://idp.example/corp",
+                    discoveryUri = "https://idp.example/corp/.well-known/openid-configuration",
+                    jwksUri = "https://idp.example/corp/jwks",
+                    authorizationUri = "https://idp.example/corp/auth",
+                    tokenUri = "https://idp.example/corp/token",
+                    userInfoUri = "https://idp.example/corp/userinfo",
+                    userNameAttribute = "sub",
+                    emailsUri = null,
+                    scopes = listOf("openid", "email"),
+                    pictureHosts = listOf("avatars.example"),
+                    trustEmailWithoutVerifiedClaim = false,
+                    approvedRedirects = listOf("https://dp.example/login/oauth2/code/corp-oidc"),
+                    approvedOrigins = listOf("https://idp.example"),
+                    callbackUri = "https://dp.example/login/oauth2/code/corp-oidc",
+                    clientId = "dp-client",
+                    credentialRef = "sealed:provider:$providerId:v1",
+                    credentialVersion = 1,
+                    clientSecretSealed = sealer.seal("top-secret", providerId.toString()),
+                    encryptionKeyVersion = 1,
+                    ownerId = actorId.toString(),
+                    currentVersion = 1L,
+                    revision = 1L,
+                    metadataExpiresAt = now.plusSeconds(3600),
+                    revokedAt = null,
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+            )
+        inserted.isActive.shouldBeTrue()
+        inserted.isMetadataExpired(now).shouldBeFalse()
+        inserted.isUsableForSystem(now).shouldBeTrue()
+        inserted.isEligibleForBusiness(now).shouldBeTrue()
+        inserted.toString().contains("top-secret").shouldBeFalse()
+
+        providerRepo.findProviderById(providerId).shouldNotBeNull()
+        providerRepo.findProviderByRegistrationId("corp-oidc").shouldNotBeNull()
+        providerRepo.findProviderByIssuerUri("https://idp.example/corp").shouldNotBeNull()
+        providerRepo.listProviders(10, 0) shouldHaveSize 1
+        providerRepo.listActiveSystemProviders() shouldHaveSize 1
+        providerRepo.listEligibleBusinessProviders() shouldHaveSize 1
+        providerRepo.countActiveSystemProviders() shouldBe 1L
+
+        tx.execute {
+            providerRepo.findProviderByIdForUpdate(providerId).shouldNotBeNull()
+            providerRepo.findProviderByIdForShare(providerId).shouldNotBeNull()
+        }
+
+        val updated = providerRepo.updateProvider(inserted.copy(displayName = "Corp Updated", systemEnabled = false))
+        updated.revision shouldBe 2L
+        updated.isUsableForSystem(now).shouldBeFalse()
+        updated.isEligibleForBusiness(now).shouldBeTrue()
+        providerRepo.countActiveSystemProviders() shouldBe 0L
+
+        providerRepo.insertProviderVersion(
+            providerId = providerId,
+            revision = updated.revision,
+            metadataDigest = "b".repeat(64),
+            metadataMap = mapOf("issuer" to "https://idp.example/corp"),
+            jwksDigest = "c".repeat(64),
+            validatedAt = now,
+            expiresAt = now.plusSeconds(3600),
+        )
+        providerRepo.findLatestProviderVersion(providerId)?.metadataDigest shouldBe "b".repeat(64)
+        providerRepo.listProviderVersions(providerId) shouldHaveSize 1
+
+        val cmd =
+            providerRepo.insertCommand(
+                commandIdentityKey = "cmd-1",
+                actorUserId = actorId,
+                commandKind = "provider.update",
+                requestDigest = "d".repeat(64),
+                state = "PENDING",
+                transitionId = null,
+                resultRef = providerId.toString(),
+                resultRevision = 2L,
+                correlationId = UUID.randomUUID(),
+            )
+        cmd.state shouldBe "PENDING"
+        providerRepo.findCommand("cmd-1")?.state shouldBe "PENDING"
+        providerRepo.completeCommand("cmd-1", "APPLIED", null, providerId.toString(), 2L) shouldBe 1
+        providerRepo.findCommand("cmd-1")?.state shouldBe "APPLIED"
+
+        providerRepo.appendAudit(
+            correlationId = UUID.randomUUID(),
+            actorUserId = actorId,
+            providerId = providerId,
+            action = "provider.update",
+            outcome = "ALLOWED",
+            reasonCode = "updated",
+            beforeRevision = 1L,
+            afterRevision = 2L,
+            details = mapOf("displayName" to "Corp Updated"),
+        )
+        providerRepo.listAudit(providerId = null, limit = 10) shouldHaveSize 1
+        providerRepo.listAudit(providerId = providerId, limit = 10) shouldHaveSize 1
+    }
+
+    @Test
+    @Suppress("LongMethod")
+    fun `config importer imports once, reports drift without resurrection, and supports oauth2`() {
+        OidcDiscoveryStub().use { stub ->
+            val props =
+                AuthProperties(
+                    baseUrl = "https://dp.example.com",
+                    oidc =
+                        AuthProperties.Oidc(
+                            providers =
+                                listOf(
+                                    AuthProperties.Provider(
+                                        name = "corp",
+                                        clientId = "c-1",
+                                        clientSecret = "s-1",
+                                        issuerUri = stub.issuer,
+                                    ),
+                                    AuthProperties.Provider(
+                                        name = "github",
+                                        protocol = AuthProperties.Provider.PROTOCOL_OAUTH2,
+                                        clientId = "gh-1",
+                                        clientSecret = "gh-s",
+                                        authorizationUri = "https://github.com/login/oauth/authorize",
+                                        tokenUri = "https://github.com/login/oauth/access_token",
+                                        userInfoUri = "https://api.github.com/user",
+                                        emailsUri = "https://api.github.com/user/emails",
+                                        userNameAttribute = "id",
+                                        scopes = listOf("read:user", "user:email"),
+                                    ),
+                                ),
+                        ),
+                )
+            val httpClient = ProviderMetadataHttpClient(objectMapper = mapper, allowLoopbackHttp = true)
+            val importer =
+                AuthProviderConfigImporter(providerRepo, props, httpClient, sealer, mapper, DataSourceTransactionManager(runtimeDs))
+            val first = importer.importOnceOrCheckDrift()
+            first.importedCount shouldBe 2
+            first.driftDetected.shouldBeFalse()
+
+            // Disable corp in DB, then re-run importer with modified config -> must NOT resurrect corp, reports drift!
+            val corp = providerRepo.findProviderByRegistrationId("corp")!!
+            providerRepo.updateProvider(corp.copy(state = AuthProviderRow.STATE_DISABLED))
+
+            val driftedProps =
+                props.copy(
+                    oidc =
+                        AuthProperties.Oidc(
+                            providers =
+                                listOf(
+                                    AuthProperties.Provider(
+                                        name = "corp",
+                                        clientId = "c-changed",
+                                        clientSecret = "s-1",
+                                        issuerUri = stub.issuer,
+                                    ),
+                                ),
+                        ),
+                )
+            val second =
+                AuthProviderConfigImporter(providerRepo, driftedProps, httpClient, sealer, mapper, DataSourceTransactionManager(runtimeDs))
+                    .importOnceOrCheckDrift()
+            second.importedCount shouldBe 0
+            second.driftDetected.shouldBeTrue()
+            providerRepo.findProviderByRegistrationId("corp")?.state shouldBe AuthProviderRow.STATE_DISABLED
+        }
+    }
+
+    @Test
+    @Suppress("LongMethod")
+    fun `business provider registry repository round-trips all five collections and resolution snapshot`() {
+        val now = Instant.now()
+        val providerId = UUID.randomUUID()
+        providerRepo.insertProvider(
+            AuthProviderRow(
+                id = providerId,
+                registrationId = "biz-idp",
+                protocol = AuthProviderRow.PROTOCOL_OIDC,
+                state = AuthProviderRow.STATE_ACTIVE,
+                systemEnabled = false,
+                displayName = "Biz IdP",
+                issuerUri = "https://biz-idp.example",
+                discoveryUri = "https://biz-idp.example/.well-known/openid-configuration",
+                jwksUri = "https://biz-idp.example/jwks",
+                authorizationUri = "https://biz-idp.example/auth",
+                tokenUri = "https://biz-idp.example/token",
+                userInfoUri = "https://biz-idp.example/userinfo",
+                userNameAttribute = "sub",
+                emailsUri = null,
+                scopes = listOf("openid", "email"),
+                pictureHosts = emptyList(),
+                trustEmailWithoutVerifiedClaim = false,
+                approvedRedirects = listOf("https://dp.example/login/oauth2/code/biz-idp"),
+                approvedOrigins = listOf("https://biz-idp.example"),
+                callbackUri = "https://dp.example/login/oauth2/code/biz-idp",
+                clientId = "biz-client",
+                credentialRef = "sealed:provider:$providerId:v1",
+                credentialVersion = 1,
+                clientSecretSealed = null,
+                encryptionKeyVersion = null,
+                ownerId = "system-admin",
+                currentVersion = 1L,
+                revision = 1L,
+                metadataExpiresAt = now.plusSeconds(3600),
+                revokedAt = null,
+                createdAt = now,
+                updatedAt = now,
+            ),
+        )
+
+        val humanId = UUID.randomUUID()
+        val svcId = UUID.randomUUID()
+        identityRepo.insertPrincipal(humanId, "human", null)
+        identityRepo.insertPrincipal(svcId, "service", humanId)
+        val defaultTenant = co.datapipelines.auth.business.BusinessSeedConstants.DEFAULT_TENANT_ID
+        identityRepo.upsertMembership(UUID.randomUUID(), defaultTenant, humanId, "ACTIVE", now.minusSeconds(60), null)
+
+        val browserClientId = UUID.randomUUID()
+        val browserClient =
+            businessRegistryRepo.insertClientProfile(
+                id = browserClientId,
+                code = "portal-spa",
+                displayName = "Portal SPA",
+                kind = "browser",
+                state = "ACTIVE",
+                pkceMethod = "S256",
+                tokenEndpointAuthMethod = "none",
+                browserOrigin = "https://portal.example",
+                defaultAudience = "https://api.example/biz",
+            )
+        browserClient.state shouldBe "ACTIVE"
+        businessRegistryRepo.listClients(10, 0) shouldHaveSize 1
+        businessRegistryRepo.replaceClientRedirects(browserClientId, "browser", listOf("https://portal.example/cb"))
+        businessRegistryRepo.listActiveClientRedirects(browserClientId) shouldHaveSize 1
+        businessRegistryRepo.replaceClientAudiences(browserClientId, listOf("https://api.example/biz"))
+        businessRegistryRepo.listActiveClientAudiences(browserClientId) shouldHaveSize 1
+        businessRegistryRepo.hasApprovedAudience(browserClientId, "https://api.example/biz").shouldBeTrue()
+        businessRegistryRepo
+            .updateClientProfile(
+                browserClientId,
+                "Portal Updated",
+                "ACTIVE",
+                "https://portal.example",
+                "https://api.example/biz",
+            )?.displayName shouldBe "Portal Updated"
+
+        val bindingId = UUID.randomUUID()
+        businessRegistryRepo.insertProviderBinding(bindingId, providerId, browserClientId, "https://api.example/biz", "Corp SSO", "ACTIVE")
+        businessRegistryRepo.findProviderBinding(bindingId).shouldNotBeNull()
+        businessRegistryRepo.listProviderBindings(10, 0) shouldHaveSize 1
+        businessRegistryRepo.findActiveProviderBindingIds(browserClientId, "https://api.example/biz", now) shouldContain bindingId
+        businessRegistryRepo.countActiveBindingsForProvider(providerId) shouldBe 1L
+        businessRegistryRepo.updateProviderBinding(bindingId, "Corp SSO 2", "ACTIVE")?.label shouldBe "Corp SSO 2"
+
+        val admissionId = UUID.randomUUID()
+        identityRepo.upsertClientAdmission(admissionId, browserClientId, humanId, "https://api.example/biz", "ACTIVE")
+        businessRegistryRepo.findClientAdmissionById(admissionId).shouldNotBeNull()
+        businessRegistryRepo.listClientAdmissions(10, 0) shouldHaveSize 1
+
+        val scopeId = UUID.randomUUID()
+        businessRegistryRepo.insertAdmissionScope(scopeId, admissionId, "tenant", defaultTenant, "ACTIVE")
+        businessRegistryRepo.findAdmissionScope(scopeId).shouldNotBeNull()
+        businessRegistryRepo.listAdmissionScopes(admissionId, 10, 0) shouldHaveSize 1
+        businessRegistryRepo.listAdmissionScopes(null, 10, 0) shouldHaveSize 1
+
+        val snap =
+            businessRegistryRepo.resolveClientAdmissionSnapshot(
+                clientId = browserClientId,
+                audience = "https://api.example/biz",
+                principalId = humanId,
+                scopeKind = "tenant",
+                tenantId = defaultTenant,
+            )
+        snap.serviceState shouldBe "ENABLED"
+        snap.client.shouldNotBeNull()
+        snap.audienceApproved.shouldBeTrue()
+        snap.admission.shouldNotBeNull()
+        snap.admissionScope.shouldNotBeNull()
+        snap.tenantActive.shouldBeTrue()
+        snap.membershipCurrent.shouldBeTrue()
+
+        // Confidential client + service key
+        val svcClientId = UUID.randomUUID()
+        businessRegistryRepo.insertClientProfile(
+            id = svcClientId,
+            code = "worker-svc",
+            displayName = "Worker Svc",
+            kind = "confidential",
+            state = "ACTIVE",
+            pkceMethod = null,
+            tokenEndpointAuthMethod = "private_key_jwt",
+            browserOrigin = null,
+            defaultAudience = "https://api.example/worker",
+        )
+        identityRepo.bindServiceClient(svcClientId, svcId)
+        businessRegistryRepo.listServiceMappings(10, 0) shouldHaveSize 1
+
+        val keyId = UUID.randomUUID()
+        businessRegistryRepo.insertServiceKey(
+            id = keyId,
+            clientId = svcClientId,
+            kid = "k1",
+            keySource = "public_jwk",
+            publicKeyJwkJson = """{"kty":"OKP","crv":"Ed25519","x":"abc"}""",
+            managedJwksUri = null,
+            ownerPrincipalId = humanId,
+            validFrom = now.minusSeconds(60),
+            validUntil = now.plusSeconds(3600),
+        )
+        businessRegistryRepo.listServiceKeys(svcClientId) shouldHaveSize 1
+        businessRegistryRepo.listActiveServiceKeys(svcClientId, now) shouldHaveSize 1
+        tx.execute {
+            businessRegistryRepo.findProviderBindingForUpdate(bindingId).shouldNotBeNull()
+            businessRegistryRepo.findClientForUpdate(browserClientId).shouldNotBeNull()
+            businessRegistryRepo.findClientForShare(browserClientId).shouldNotBeNull()
+            businessRegistryRepo.findServiceKeyForUpdate(keyId).shouldNotBeNull()
+            businessRegistryRepo.findServiceKeyByClientAndKidForUpdate(svcClientId, "k1").shouldNotBeNull()
+            businessRegistryRepo.findClientAdmissionForUpdate(admissionId).shouldNotBeNull()
+            businessRegistryRepo.findClientAdmissionForShare(admissionId).shouldNotBeNull()
+            businessRegistryRepo.findAdmissionScopeForUpdate(scopeId).shouldNotBeNull()
+        }
+        businessRegistryRepo.retireServiceKey(keyId)?.state shouldBe "RETIRED"
+        businessRegistryRepo.updateAdmissionScopeState(scopeId, "DISABLED")?.state shouldBe "DISABLED"
+        businessRegistryRepo.updateClientAdmissionStatus(admissionId, "DISABLED")?.status shouldBe "DISABLED"
+        businessRegistryRepo.findClient(UUID.randomUUID()).shouldBeNull()
+    }
+}

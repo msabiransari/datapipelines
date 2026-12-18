@@ -1,0 +1,129 @@
+package co.datapipelines.auth
+
+import java.time.Instant
+import java.util.UUID
+
+/** Singleton row of `public.auth_registry_state` (#1293 A01b, V77). */
+data class AuthRegistryStateRow(
+    val singletonKey: Short,
+    val initialized: Boolean,
+    val initializedAt: Instant?,
+    val configImportDigest: String?,
+    val configDriftDetected: Boolean,
+    val configDriftSummary: String?,
+    val registryRevision: Long,
+    val updatedAt: Instant,
+)
+
+/** Row of `public.auth_providers` (#1293 A01b, V77). Secret bytes are never printed in [toString]. */
+data class AuthProviderRow(
+    val id: UUID,
+    val registrationId: String,
+    val protocol: String,
+    val state: String,
+    val systemEnabled: Boolean,
+    val displayName: String,
+    val issuerUri: String?,
+    val discoveryUri: String?,
+    val jwksUri: String?,
+    val authorizationUri: String?,
+    val tokenUri: String?,
+    val userInfoUri: String?,
+    val userNameAttribute: String?,
+    val emailsUri: String?,
+    val scopes: List<String>,
+    val pictureHosts: List<String>,
+    val trustEmailWithoutVerifiedClaim: Boolean,
+    val approvedRedirects: List<String>,
+    val approvedOrigins: List<String>,
+    val callbackUri: String,
+    val clientId: String,
+    val credentialRef: String,
+    val credentialVersion: Int,
+    val clientSecretSealed: ByteArray?,
+    val encryptionKeyVersion: Int?,
+    val ownerId: String,
+    val currentVersion: Long,
+    val revision: Long,
+    val metadataExpiresAt: Instant?,
+    val revokedAt: Instant?,
+    val createdAt: Instant,
+    val updatedAt: Instant,
+) {
+    val isActive: Boolean get() = state == STATE_ACTIVE && revokedAt == null
+
+    fun isMetadataExpired(now: Instant): Boolean = metadataExpiresAt != null && !metadataExpiresAt.isAfter(now)
+
+    fun isUsableForSystem(now: Instant): Boolean = isActive && systemEnabled && !isMetadataExpired(now)
+
+    fun isEligibleForBusiness(now: Instant): Boolean =
+        isActive && protocol == PROTOCOL_OIDC && !issuerUri.isNullOrBlank() && !isMetadataExpired(now)
+
+    override fun toString(): String =
+        "AuthProviderRow(id=$id, registrationId=$registrationId, protocol=$protocol, state=$state, " +
+            "systemEnabled=$systemEnabled, revision=$revision, credentialVersion=$credentialVersion, " +
+            "clientSecretSealed=[REDACTED])"
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is AuthProviderRow) return false
+        return id == other.id &&
+            registrationId == other.registrationId &&
+            revision == other.revision &&
+            state == other.state &&
+            systemEnabled == other.systemEnabled &&
+            (clientSecretSealed contentEquals other.clientSecretSealed)
+    }
+
+    override fun hashCode(): Int = id.hashCode() * 31 + revision.hashCode()
+
+    companion object {
+        const val STATE_ACTIVE = "ACTIVE"
+        const val STATE_DISABLED = "DISABLED"
+        const val STATE_REVOKED = "REVOKED"
+        const val PROTOCOL_OIDC = "oidc"
+        const val PROTOCOL_OAUTH2 = "oauth2"
+    }
+}
+
+/** Immutable metadata snapshot row in `public.auth_provider_versions` (V77). */
+data class AuthProviderVersionRow(
+    val providerId: UUID,
+    val revision: Long,
+    val metadataDigest: String,
+    val metadataJson: String,
+    val jwksDigest: String?,
+    val validatedAt: Instant,
+    val expiresAt: Instant?,
+)
+
+/** Idempotency command receipt row in `public.auth_registry_commands` (V77). */
+data class AuthRegistryCommandRow(
+    val id: UUID,
+    val commandIdentityKey: String,
+    val actorUserId: UUID,
+    val commandKind: String,
+    val requestDigest: String,
+    val state: String,
+    val transitionId: UUID?,
+    val resultRef: String?,
+    val resultRevision: Long?,
+    val correlationId: UUID,
+    val createdAt: Instant,
+    val updatedAt: Instant,
+)
+
+/** Append-only audit row in `public.auth_registry_audit` (V77). */
+data class AuthRegistryAuditRow(
+    val id: UUID,
+    val correlationId: UUID,
+    val actorUserId: UUID?,
+    val providerId: UUID?,
+    val action: String,
+    val outcome: String,
+    val reasonCode: String,
+    val beforeRevision: Long?,
+    val afterRevision: Long?,
+    val detailsJson: String,
+    val createdAt: Instant,
+)
