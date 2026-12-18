@@ -20,7 +20,6 @@ import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
 import co.datapipelines.auth.SameOriginGuard
 import co.datapipelines.web.api.ApiErrorResponse
-import co.datapipelines.web.api.ApiResponse
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.databind.DeserializationFeature
@@ -69,13 +68,15 @@ abstract class AbstractBusinessAuthRegistryController(
     fun listProviderBindings(
         @RequestParam(defaultValue = "50") limit: Int,
         @RequestParam(defaultValue = "0") offset: Int,
-    ): ResponseEntity<Any> = respond(service.listProviderBindings(limit, offset), HttpStatus.OK)
+        request: HttpServletRequest,
+    ): ResponseEntity<Any> = respond(service.listProviderBindings(requireCaller(request), limit, offset))
 
     @GetMapping("/provider-bindings/{id}")
     @RequiredScope(Permission.BUSINESS_PROVIDERS_CONFIGURE)
     fun getProviderBinding(
         @PathVariable id: UUID,
-    ): ResponseEntity<Any> = respond(service.getProviderBinding(id), HttpStatus.OK)
+        request: HttpServletRequest,
+    ): ResponseEntity<Any> = respond(service.getProviderBinding(requireCaller(request), id))
 
     @PostMapping("/provider-bindings")
     @RequiredScope(Permission.BUSINESS_PROVIDERS_CONFIGURE)
@@ -89,7 +90,7 @@ abstract class AbstractBusinessAuthRegistryController(
         val providerId = dto.providerId ?: return badRequest("missing_provider_id")
         val clientId = dto.clientId ?: return badRequest("missing_client_id")
         val cmd = ProviderBindingCreateCmd(providerId, clientId, dto.audience.orEmpty(), dto.label.orEmpty(), idempotencyKey)
-        return respond(service.createProviderBinding(requireCaller(request), cmd), HttpStatus.CREATED)
+        return respond(service.createProviderBinding(requireCaller(request), cmd))
     }
 
     @PutMapping("/provider-bindings/{id}")
@@ -104,7 +105,7 @@ abstract class AbstractBusinessAuthRegistryController(
         val dto = parseStrict<ProviderBindingUpdateBody>(rawBody) ?: return badRequest("invalid_json")
         val rev = dto.expectedRevision ?: return badRequest("missing_expected_revision")
         val cmd = ProviderBindingUpdateCmd(rev, dto.label, dto.state, idempotencyKey)
-        return respond(service.updateProviderBinding(requireCaller(request), id, cmd), HttpStatus.OK)
+        return respond(service.updateProviderBinding(requireCaller(request), id, cmd))
     }
 
     @DeleteMapping("/provider-bindings/{id}")
@@ -117,7 +118,7 @@ abstract class AbstractBusinessAuthRegistryController(
     ): ResponseEntity<Any> {
         sameOriginGuard.requireSameOrigin(request)
         val cmd = parseRevoke(rawBody, idempotencyKey) ?: return badRequest("invalid_revoke_body")
-        return respond(service.revokeProviderBinding(requireCaller(request), id, cmd), HttpStatus.OK)
+        return respond(service.revokeProviderBinding(requireCaller(request), id, cmd))
     }
 
     // ------------------------------------------------------------------ 2. clients
@@ -127,13 +128,15 @@ abstract class AbstractBusinessAuthRegistryController(
     fun listClients(
         @RequestParam(defaultValue = "50") limit: Int,
         @RequestParam(defaultValue = "0") offset: Int,
-    ): ResponseEntity<Any> = respond(service.listClients(limit, offset), HttpStatus.OK)
+        request: HttpServletRequest,
+    ): ResponseEntity<Any> = respond(service.listClients(requireCaller(request), limit, offset))
 
     @GetMapping("/clients/{id}")
     @RequiredScope(Permission.BUSINESS_CLIENTS_MANAGE)
     fun getClient(
         @PathVariable id: UUID,
-    ): ResponseEntity<Any> = respond(service.getClient(id), HttpStatus.OK)
+        request: HttpServletRequest,
+    ): ResponseEntity<Any> = respond(service.getClient(requireCaller(request), id))
 
     @PostMapping("/clients")
     @RequiredScope(Permission.BUSINESS_CLIENTS_MANAGE)
@@ -155,7 +158,7 @@ abstract class AbstractBusinessAuthRegistryController(
                 audiences = dto.audiences ?: emptyList(),
                 idempotencyKey = idempotencyKey,
             )
-        return respond(service.createClient(requireCaller(request), cmd), HttpStatus.CREATED)
+        return respond(service.createClient(requireCaller(request), cmd))
     }
 
     @PutMapping("/clients/{id}")
@@ -180,7 +183,7 @@ abstract class AbstractBusinessAuthRegistryController(
                 audiences = dto.audiences,
                 idempotencyKey = idempotencyKey,
             )
-        return respond(service.updateClient(requireCaller(request), id, cmd), HttpStatus.OK)
+        return respond(service.updateClient(requireCaller(request), id, cmd))
     }
 
     @DeleteMapping("/clients/{id}")
@@ -193,7 +196,7 @@ abstract class AbstractBusinessAuthRegistryController(
     ): ResponseEntity<Any> {
         sameOriginGuard.requireSameOrigin(request)
         val cmd = parseRevoke(rawBody, idempotencyKey) ?: return badRequest("invalid_revoke_body")
-        return respond(service.revokeClient(requireCaller(request), id, cmd), HttpStatus.OK)
+        return respond(service.revokeClient(requireCaller(request), id, cmd))
     }
 
     // ------------------------------------------------------------------ 3. services
@@ -203,13 +206,15 @@ abstract class AbstractBusinessAuthRegistryController(
     fun listServices(
         @RequestParam(defaultValue = "50") limit: Int,
         @RequestParam(defaultValue = "0") offset: Int,
-    ): ResponseEntity<Any> = respond(service.listServices(limit, offset), HttpStatus.OK)
+        request: HttpServletRequest,
+    ): ResponseEntity<Any> = respond(service.listServices(requireCaller(request), limit, offset))
 
     @GetMapping("/services/{id}")
     @RequiredScope(Permission.BUSINESS_SERVICES_MANAGE)
     fun getService(
         @PathVariable id: UUID,
-    ): ResponseEntity<Any> = respond(service.getService(id), HttpStatus.OK)
+        request: HttpServletRequest,
+    ): ResponseEntity<Any> = respond(service.getService(requireCaller(request), id))
 
     @PostMapping("/services")
     @RequiredScope(Permission.BUSINESS_SERVICES_MANAGE)
@@ -222,7 +227,7 @@ abstract class AbstractBusinessAuthRegistryController(
         val cmdOrError = parseServiceCreateCommand(rawBody, idempotencyKey)
         return cmdOrError.fold(
             onFailure = { badRequest(it.message ?: "invalid_json") },
-            onSuccess = { respond(service.createService(requireCaller(request), it), HttpStatus.CREATED) },
+            onSuccess = { respond(service.createService(requireCaller(request), it)) },
         )
     }
 
@@ -255,7 +260,7 @@ abstract class AbstractBusinessAuthRegistryController(
         val addKey = dto.addKey?.let(::toKeyPinCmd)
         if (dto.addKey != null && addKey == null) return badRequest("invalid_service_key_pin")
         val cmd = ServiceUpdateCmd(rev, dto.servicePrincipalId, addKey, dto.retireKeyId, idempotencyKey)
-        return respond(service.updateService(requireCaller(request), id, cmd), HttpStatus.OK)
+        return respond(service.updateService(requireCaller(request), id, cmd))
     }
 
     @DeleteMapping("/services/{id}")
@@ -268,7 +273,7 @@ abstract class AbstractBusinessAuthRegistryController(
     ): ResponseEntity<Any> {
         sameOriginGuard.requireSameOrigin(request)
         val cmd = parseRevoke(rawBody, idempotencyKey) ?: return badRequest("invalid_revoke_body")
-        return respond(service.revokeService(requireCaller(request), id, cmd), HttpStatus.OK)
+        return respond(service.revokeService(requireCaller(request), id, cmd))
     }
 
     // ------------------------------------------------------------------ 4. admissions
@@ -278,13 +283,15 @@ abstract class AbstractBusinessAuthRegistryController(
     fun listAdmissions(
         @RequestParam(defaultValue = "50") limit: Int,
         @RequestParam(defaultValue = "0") offset: Int,
-    ): ResponseEntity<Any> = respond(service.listAdmissions(limit, offset), HttpStatus.OK)
+        request: HttpServletRequest,
+    ): ResponseEntity<Any> = respond(service.listAdmissions(requireCaller(request), limit, offset))
 
     @GetMapping("/admissions/{id}")
     @RequiredScope(Permission.BUSINESS_PRINCIPALS_MANAGE)
     fun getAdmission(
         @PathVariable id: UUID,
-    ): ResponseEntity<Any> = respond(service.getAdmission(id), HttpStatus.OK)
+        request: HttpServletRequest,
+    ): ResponseEntity<Any> = respond(service.getAdmission(requireCaller(request), id))
 
     @PostMapping("/admissions")
     @RequiredScope(Permission.BUSINESS_PRINCIPALS_MANAGE)
@@ -297,8 +304,8 @@ abstract class AbstractBusinessAuthRegistryController(
         val dto = parseStrict<AdmissionCreateBody>(rawBody) ?: return badRequest("invalid_json")
         val clientId = dto.clientId ?: return badRequest("missing_client_id")
         val principalId = dto.principalId ?: return badRequest("missing_principal_id")
-        val cmd = AdmissionCreateCmd(clientId, principalId, dto.audience.orEmpty(), idempotencyKey)
-        return respond(service.createAdmission(requireCaller(request), cmd), HttpStatus.CREATED)
+        val cmd = AdmissionCreateCmd(clientId, principalId, dto.audience.orEmpty(), dto.approvalId, idempotencyKey)
+        return respond(service.createAdmission(requireCaller(request), cmd))
     }
 
     @PutMapping("/admissions/{id}")
@@ -312,8 +319,8 @@ abstract class AbstractBusinessAuthRegistryController(
         sameOriginGuard.requireSameOrigin(request)
         val dto = parseStrict<AdmissionUpdateBody>(rawBody) ?: return badRequest("invalid_json")
         val rev = dto.expectedRevision ?: return badRequest("missing_expected_revision")
-        val cmd = AdmissionUpdateCmd(rev, dto.status.orEmpty(), idempotencyKey)
-        return respond(service.updateAdmission(requireCaller(request), id, cmd), HttpStatus.OK)
+        val cmd = AdmissionUpdateCmd(rev, dto.status.orEmpty(), idempotencyKey, dto.approvalId)
+        return respond(service.updateAdmission(requireCaller(request), id, cmd))
     }
 
     @DeleteMapping("/admissions/{id}")
@@ -326,7 +333,7 @@ abstract class AbstractBusinessAuthRegistryController(
     ): ResponseEntity<Any> {
         sameOriginGuard.requireSameOrigin(request)
         val cmd = parseRevoke(rawBody, idempotencyKey) ?: return badRequest("invalid_revoke_body")
-        return respond(service.revokeAdmission(requireCaller(request), id, cmd), HttpStatus.OK)
+        return respond(service.revokeAdmission(requireCaller(request), id, cmd))
     }
 
     // ------------------------------------------------------------------ 5. tenant-bindings
@@ -337,13 +344,15 @@ abstract class AbstractBusinessAuthRegistryController(
         @RequestParam(required = false) admissionId: UUID?,
         @RequestParam(defaultValue = "50") limit: Int,
         @RequestParam(defaultValue = "0") offset: Int,
-    ): ResponseEntity<Any> = respond(service.listTenantBindings(admissionId, limit, offset), HttpStatus.OK)
+        request: HttpServletRequest,
+    ): ResponseEntity<Any> = respond(service.listTenantBindings(requireCaller(request), admissionId, limit, offset))
 
     @GetMapping("/tenant-bindings/{id}")
     @RequiredScope(Permission.BUSINESS_TENANTS_MANAGE)
     fun getTenantBinding(
         @PathVariable id: UUID,
-    ): ResponseEntity<Any> = respond(service.getTenantBinding(id), HttpStatus.OK)
+        request: HttpServletRequest,
+    ): ResponseEntity<Any> = respond(service.getTenantBinding(requireCaller(request), id))
 
     @PostMapping("/tenant-bindings")
     @RequiredScope(Permission.BUSINESS_TENANTS_MANAGE)
@@ -355,8 +364,8 @@ abstract class AbstractBusinessAuthRegistryController(
         sameOriginGuard.requireSameOrigin(request)
         val dto = parseStrict<TenantBindingCreateBody>(rawBody) ?: return badRequest("invalid_json")
         val admissionId = dto.admissionId ?: return badRequest("missing_admission_id")
-        val cmd = TenantBindingCreateCmd(admissionId, dto.scope.orEmpty(), dto.tenantId, idempotencyKey)
-        return respond(service.createTenantBinding(requireCaller(request), cmd), HttpStatus.CREATED)
+        val cmd = TenantBindingCreateCmd(admissionId, dto.scope.orEmpty(), dto.tenantId, dto.approvalId, idempotencyKey)
+        return respond(service.createTenantBinding(requireCaller(request), cmd))
     }
 
     @PutMapping("/tenant-bindings/{id}")
@@ -370,8 +379,8 @@ abstract class AbstractBusinessAuthRegistryController(
         sameOriginGuard.requireSameOrigin(request)
         val dto = parseStrict<TenantBindingUpdateBody>(rawBody) ?: return badRequest("invalid_json")
         val rev = dto.expectedRevision ?: return badRequest("missing_expected_revision")
-        val cmd = TenantBindingUpdateCmd(rev, dto.state.orEmpty(), idempotencyKey)
-        return respond(service.updateTenantBinding(requireCaller(request), id, cmd), HttpStatus.OK)
+        val cmd = TenantBindingUpdateCmd(rev, dto.state.orEmpty(), idempotencyKey, dto.approvalId)
+        return respond(service.updateTenantBinding(requireCaller(request), id, cmd))
     }
 
     @DeleteMapping("/tenant-bindings/{id}")
@@ -384,7 +393,7 @@ abstract class AbstractBusinessAuthRegistryController(
     ): ResponseEntity<Any> {
         sameOriginGuard.requireSameOrigin(request)
         val cmd = parseRevoke(rawBody, idempotencyKey) ?: return badRequest("invalid_revoke_body")
-        return respond(service.revokeTenantBinding(requireCaller(request), id, cmd), HttpStatus.OK)
+        return respond(service.revokeTenantBinding(requireCaller(request), id, cmd))
     }
 
     // ------------------------------------------------------------------ Helpers
@@ -422,44 +431,8 @@ abstract class AbstractBusinessAuthRegistryController(
             null
         }
 
-    private fun <T> respond(
-        outcome: RegistryCommandOutcome<T>,
-        successStatus: HttpStatus,
-    ): ResponseEntity<Any> =
-        when (outcome) {
-            is RegistryCommandOutcome.Applied -> {
-                val status = if (outcome.replayed && successStatus == HttpStatus.CREATED) HttpStatus.OK else successStatus
-                ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(ApiResponse.of(outcome.value))
-            }
-
-            is RegistryCommandOutcome.PendingSettlement -> {
-                ResponseEntity
-                    .status(HttpStatus.ACCEPTED)
-                    .cacheControl(CacheControl.noStore())
-                    .body(
-                        ApiResponse.of(
-                            mapOf(
-                                "status" to "pending_settlement",
-                                "transition_id" to outcome.transitionId.toString(),
-                                "resource" to outcome.value,
-                            ),
-                        ),
-                    )
-            }
-
-            is RegistryCommandOutcome.Rejected -> {
-                ResponseEntity
-                    .status(outcome.status)
-                    .cacheControl(CacheControl.noStore())
-                    .body(
-                        ApiErrorResponse.of(
-                            code = outcome.code,
-                            message = outcome.message,
-                            details = mapOf("reason" to outcome.reason),
-                        ),
-                    )
-            }
-        }
+    /** The success status comes from the outcome itself (R2-D5): 201 on a first create, 200 on its replay, 202 while pending. */
+    private fun <T> respond(outcome: RegistryCommandOutcome<T>): ResponseEntity<Any> = RegistryHttpAnswers.respond(outcome) { it }
 
     private fun badRequest(reason: String): ResponseEntity<Any> =
         ResponseEntity
@@ -539,22 +512,26 @@ abstract class AbstractBusinessAuthRegistryController(
         @JsonProperty("client_id") val clientId: UUID? = null,
         @JsonProperty("principal_id") val principalId: UUID? = null,
         @JsonProperty("audience") val audience: String? = null,
+        @JsonProperty("approval_id") val approvalId: UUID? = null,
     )
 
     private data class AdmissionUpdateBody(
         @JsonProperty("expected_revision") val expectedRevision: Long? = null,
         @JsonProperty("status") val status: String? = null,
+        @JsonProperty("approval_id") val approvalId: UUID? = null,
     )
 
     private data class TenantBindingCreateBody(
         @JsonProperty("admission_id") val admissionId: UUID? = null,
         @JsonProperty("scope") val scope: String? = null,
         @JsonProperty("tenant_id") val tenantId: UUID? = null,
+        @JsonProperty("approval_id") val approvalId: UUID? = null,
     )
 
     private data class TenantBindingUpdateBody(
         @JsonProperty("expected_revision") val expectedRevision: Long? = null,
         @JsonProperty("state") val state: String? = null,
+        @JsonProperty("approval_id") val approvalId: UUID? = null,
     )
 
     private data class RevokeBody(

@@ -683,6 +683,8 @@ a transition service is assembled from `BusinessMetadataSpec`, whose `transition
 (live authority, target resolver, eligibility, applier) and returns #1286's `TransitionService` over the same data source and
 transaction manager. `BusinessOperatorFacade` is what `dp-admin` uses.
 
+**One transition façade (#1293 round 2).** `application/authority`'s `AuthorityTransitionRuntime` is the single bean every registry service and the Business runtime take the transition service and the fence gate from. Its inactive form (`AuthorityTransitionRuntime.inactive`, declared by `AuthorityTransitionAutoConfiguration` when no other bean is present) refuses every closure and every reopening with `transition_runtime_unavailable` and changes no row; creates and edits that end nothing keep working. Production declares the inactive form today: until a later lane registers a verified runtime through the same bean, a super administrator cannot disable or revoke a provider in a production build. A lane registers the active form by declaring its own `AuthorityTransitionRuntime` bean, which replaces the inactive one; there is no nullable coordinator and no second path.
+
 **Constraints:**
 - **No web or MCP types, ever.** No `HttpStatus`, no `ResponseEntity`, no `ApiResponse`, no MCP
   wire type. The mapping to a status code stays in `ApiErrorCatalog`; the mapping to an MCP error

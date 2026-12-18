@@ -2025,11 +2025,15 @@ Clears the `dp_session` cookie and redirects to `/login` ([Auth §6.5](auth.md#6
 GET    /api/system/v1/admin/auth/providers        — list shared providers + registry revision and startup drift state
 GET    /api/system/v1/admin/auth/providers/{id}   — provider detail and immutable metadata version history
 POST   /api/system/v1/admin/auth/providers        — register an OIDC or OAuth2 provider (validates discovery/JWKS and seals secret)
-PUT    /api/system/v1/admin/auth/providers/{id}   — update metadata, rotate client secret, toggle state/system_enabled (CAS via expected_revision; returns 202 when F02 settlement is pending)
-DELETE /api/system/v1/admin/auth/providers/{id}   — terminally revoke a provider (refuses last remaining System sign-in method when local recovery is unavailable; returns 202 when F02 settlement is pending)
+PUT    /api/system/v1/admin/auth/providers/{id}   — update metadata, rotate client secret, toggle state/system_enabled (CAS via expected_revision; returns 202 while a closure waits for settlement)
+DELETE /api/system/v1/admin/auth/providers/{id}   — terminally revoke a provider (refuses last remaining System sign-in method when local recovery is unavailable; returns 202 while a closure waits for settlement)
 ```
 
 Secrets are write-only and never returned in responses or audit details. All mutating routes accept `Idempotency-Key` and enforce optimistic concurrency (`expected_revision`, `409` on mismatch or revoked terminal state).
+
+**Closing and restoring authority (#1293 round 2).** A change that ends authority (a provider set `DISABLED` or revoked, `system_enabled` turned off; on the Business side every disable or revoke) runs as one F02 transition and writes the row under that transition's fence locks. It answers `200` when nothing admitted depends on the closed authority. Otherwise it answers `202` with `Retry-After` and the body `{transition_id, state: "pending", expected_revision, retry_after, status_url}`; the first `202` alone carries the launch receipt in the `X-Transition-Proof` header (never in a body), and every registry answer is `Cache-Control: no-store`. A deployment without the transition runtime refuses such a change with `503` and `reason: transition_runtime_unavailable`, and changes no row. Setting an ended row back to active reopens its fence only after its transition has settled: `409 settlement_pending` before, `409` with the row still closed for a `REVOKED` row. A change that both closes and reopens, or closes two authorities, is refused `409 one_authority_per_command`; send it as two requests.
+
+**Repeats.** A repeated mutation with the same `Idempotency-Key` from the same caller and the same body is answered from its stored receipt alone: the status class of the first answer, `replayed: true`, the receipt `state`, its `transition_id`, and `result` (`id`, `state`, `revision` of the row as the command left it); a pending one repeats the pending keys and `Retry-After` and no proof. The same key with any field changed is `409 idempotency_digest_mismatch`; a client secret enters that digest only as an HMAC. The caller is checked before any receipt is read, so a caller who has lost the permission gets the same `403` as for a new key. A `PUT` equal to the stored row answers `200` and writes nothing.
 
 #### Conditional Business authentication registry (`/api/business/v1/admin/auth/*`)
 
@@ -2042,6 +2046,8 @@ GET/POST/PUT/DELETE /api/business/v1/admin/auth/services[/{id}]           — se
 GET/POST/PUT/DELETE /api/business/v1/admin/auth/admissions[/{id}]         — principals.manage (+ services.manage for service principals)
 GET/POST/PUT/DELETE /api/business/v1/admin/auth/tenant-bindings[/{id}]    — tenants.manage (per-admission tenant or Business scope bindings)
 ```
+
+The service repeats the authorization from stored rows inside the transaction that writes (#1293 round 2): the caller's principal, client, admission and session must be live, and an assignment must confer the collection's permission at the scope of the change; otherwise `403 application.not_allowed` and no row changes. Only a Business-scope holder manages `provider-bindings`, `clients`, `services` and `admissions`. A tenant-scope holder of `tenants.manage` lists and reads only the bindings of its tenants; any other binding answers `404` exactly as an unknown id. An admission for the caller's own principal, or a tenant binding on the caller's own admission, and enabling either of them again, needs `approval_id` in the create or replace body: an approval another person holding `APPROVAL` recorded for exactly this change (its change digest is the request without `approval_id`) (`403 approval_required` without one, `403 self_approval_refused`, `409 approval_already_used`, `503 approval_authority_unconfigured`). A dropped redirect or audience is disabled, never deleted, and listing it again restores the same row.
 
 ---
 

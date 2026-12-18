@@ -1,10 +1,12 @@
 package co.datapipelines.web.config
 
+import co.datapipelines.application.authority.AuthorityTransitionRuntime
+import co.datapipelines.application.business.BusinessMetadataRuntime
 import co.datapipelines.application.registry.AuthRegistryFacade
 import co.datapipelines.application.registry.BusinessAuthRegistryService
 import co.datapipelines.application.registry.ClientRegistryRuntime
+import co.datapipelines.application.registry.RegistryRequestDigester
 import co.datapipelines.application.registry.SystemAuthProviderService
-import co.datapipelines.application.transition.RegistryFenceCoordinator
 import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.BusinessRequestAuthorizer
 import co.datapipelines.auth.ProviderMetadataHttpClient
@@ -18,7 +20,6 @@ import co.datapipelines.web.authapi.AbstractBusinessAuthRegistryController
 import co.datapipelines.web.ui.AbstractBusinessAuthUiController
 import co.datapipelines.web.ui.ThemeResolver
 import com.fasterxml.jackson.databind.ObjectMapper
-import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.boot.autoconfigure.AutoConfiguration
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean
@@ -52,7 +53,9 @@ class BusinessAuthRegistryAutoConfiguration {
         metadataHttpClient: ProviderMetadataHttpClient,
         objectMapper: ObjectMapper,
         @Qualifier("metadataTransactionManager") transactionManager: PlatformTransactionManager,
-        fenceCoordinatorProvider: ObjectProvider<RegistryFenceCoordinator>,
+        authorityTransitionRuntime: AuthorityTransitionRuntime,
+        businessMetadataRuntime: BusinessMetadataRuntime,
+        registryRequestDigester: RegistryRequestDigester,
     ): BusinessAuthRegistryService =
         BusinessAuthRegistryService(
             authProviderRepo = authProviderRepo,
@@ -62,7 +65,9 @@ class BusinessAuthRegistryAutoConfiguration {
             metadataHttpClient = metadataHttpClient,
             objectMapper = objectMapper,
             transactionManager = transactionManager,
-            fenceCoordinator = fenceCoordinatorProvider.ifAvailable,
+            authority = authorityTransitionRuntime,
+            access = businessMetadataRuntime.registryAccess,
+            digester = registryRequestDigester,
         )
 }
 

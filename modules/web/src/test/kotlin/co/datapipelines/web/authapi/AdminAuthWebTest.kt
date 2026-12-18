@@ -1,5 +1,7 @@
 package co.datapipelines.web.authapi
 
+import co.datapipelines.application.admission.WriteAdmissionDigests
+import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.registry.AuthRegistryFacade
 import co.datapipelines.application.registry.BusinessAuthRegistryService
 import co.datapipelines.application.registry.BusinessVisibleProviderSummary
@@ -8,7 +10,9 @@ import co.datapipelines.application.registry.ClientRegistryRuntime
 import co.datapipelines.application.registry.ProviderDetailView
 import co.datapipelines.application.registry.ProviderListView
 import co.datapipelines.application.registry.ProviderView
+import co.datapipelines.application.registry.ReceiptResult
 import co.datapipelines.application.registry.RegistryCommandOutcome
+import co.datapipelines.application.registry.RegistryRequestDigester
 import co.datapipelines.application.registry.ServiceProfileView
 import co.datapipelines.application.registry.SystemAuthProviderService
 import co.datapipelines.auth.AuthMethod
@@ -25,6 +29,8 @@ import co.datapipelines.auth.SameOriginGuard
 import co.datapipelines.auth.business.BusinessAdmissionScopeRow
 import co.datapipelines.auth.business.BusinessClientAdmissionRow
 import co.datapipelines.auth.business.BusinessClientRow
+import co.datapipelines.auth.business.BusinessCustomRoleRepository
+import co.datapipelines.auth.business.BusinessDefinitionRepository
 import co.datapipelines.auth.business.BusinessGrantRepository
 import co.datapipelines.auth.business.BusinessIdentityRepository
 import co.datapipelines.auth.business.BusinessInstallationRepository
@@ -32,8 +38,11 @@ import co.datapipelines.auth.business.BusinessProperties
 import co.datapipelines.auth.business.BusinessProviderBindingRow
 import co.datapipelines.auth.business.BusinessProviderRegistryRepository
 import co.datapipelines.auth.business.BusinessServiceMappingRow
+import co.datapipelines.auth.business.BusinessSetupService
+import co.datapipelines.web.config.AuthorityTransitionAutoConfiguration
 import co.datapipelines.web.config.BusinessAuthRegistryAutoConfiguration
 import co.datapipelines.web.config.BusinessAuthWebAutoConfiguration
+import co.datapipelines.web.config.BusinessWebConfiguration
 import co.datapipelines.web.ui.AbstractBusinessAuthUiController
 import co.datapipelines.web.ui.AdminAuthUiController
 import co.datapipelines.web.ui.ShellRenderFixture
@@ -89,8 +98,20 @@ class AdminAuthWebTest {
             RegistryCommandOutcome.Applied(ProviderListView(1L, true, false, null, listOf(view)))
         every { service.getProvider(any(), id) } returns
             RegistryCommandOutcome.Applied(ProviderDetailView(1L, view, emptyList()))
-        every { service.createProvider(any(), any()) } returns RegistryCommandOutcome.Applied(view)
-        every { service.updateProvider(any(), id, any()) } returns RegistryCommandOutcome.PendingSettlement(view, UUID.randomUUID())
+        every { service.createProvider(any(), any()) } returns RegistryCommandOutcome.Applied(view, RegistryCommandOutcome.HTTP_CREATED)
+        val transitionId = UUID.randomUUID()
+        val proof = "proof-${UUID.randomUUID()}"
+        every { service.updateProvider(any(), id, any()) } returnsMany
+            listOf(
+                RegistryCommandOutcome.Pending(transitionId, 2L, 5, "/api/system/v1/transitions/$transitionId", proof),
+                RegistryCommandOutcome.Replayed(
+                    state = "PENDING",
+                    status = RegistryCommandOutcome.HTTP_ACCEPTED,
+                    transitionId = transitionId,
+                    result = ReceiptResult(id, "DISABLED", 2L),
+                    pending = RegistryCommandOutcome.Pending(transitionId, 2L, 5, "/api/system/v1/transitions/$transitionId", null),
+                ),
+            )
         every { service.revokeProvider(any(), id, any()) } returns
             RegistryCommandOutcome.Rejected(409, "auth.provider.conflict", "revision_mismatch", "Stale")
 
@@ -111,7 +132,19 @@ class AdminAuthWebTest {
         created.statusCode shouldBe HttpStatus.CREATED
         created.headers.cacheControl shouldContain "no-store"
 
-        controller.update(id, """{"expected_revision":1,"state":"DISABLED"}""", null, req).statusCode shouldBe HttpStatus.ACCEPTED
+        // R2-D5: 202, Retry-After, the five keys; the proof only in the first answer's header, never in a body.
+        val pending = controller.update(id, """{"expected_revision":1,"state":"DISABLED"}""", "k2", req)
+        pending.statusCode shouldBe HttpStatus.ACCEPTED
+        pending.headers.getFirst("Retry-After") shouldBe "5"
+        pending.headers.getFirst(RegistryHttpAnswers.TRANSITION_PROOF_HEADER) shouldBe proof
+        pending.headers.cacheControl shouldContain "no-store"
+        val pendingJson = mapper.writeValueAsString(pending.body)
+        pendingJson shouldNotContain proof
+        listOf("transition_id", "state", "expected_revision", "retry_after", "status_url").forEach { pendingJson shouldContain "\"$it\"" }
+        val replay = controller.update(id, """{"expected_revision":1,"state":"DISABLED"}""", "k2", req)
+        replay.statusCode shouldBe HttpStatus.ACCEPTED
+        replay.headers.getFirst(RegistryHttpAnswers.TRANSITION_PROOF_HEADER) shouldBe null
+        mapper.writeValueAsString(replay.body) shouldContain "\"replayed\":true"
         controller.revoke(id, """{"expected_revision":1,"reason":"done"}""", null, req).statusCode shouldBe HttpStatus.CONFLICT
         controller.revoke(id, null, null, req).statusCode shouldBe HttpStatus.BAD_REQUEST
     }
@@ -139,38 +172,40 @@ class AdminAuthWebTest {
         val adm = BusinessClientAdmissionRow(id, id, UUID.randomUUID(), "aud", "ACTIVE", 1L)
         val tb = BusinessAdmissionScopeRow(id, id, "business", null, "ACTIVE", 1L, null)
 
-        every { service.listProviderBindings(50, 0) } returns RegistryCommandOutcome.Applied(listOf(pb))
-        every { service.getProviderBinding(id) } returns RegistryCommandOutcome.Applied(pb)
-        every { service.createProviderBinding(caller, any()) } returns RegistryCommandOutcome.Applied(pb)
+        every { service.listProviderBindings(caller, 50, 0) } returns RegistryCommandOutcome.Applied(listOf(pb))
+        every { service.getProviderBinding(caller, id) } returns RegistryCommandOutcome.Applied(pb)
+        every { service.createProviderBinding(caller, any()) } returns
+            RegistryCommandOutcome.Applied(pb, RegistryCommandOutcome.HTTP_CREATED)
         every { service.updateProviderBinding(caller, id, any()) } returns RegistryCommandOutcome.Applied(pb)
         every { service.revokeProviderBinding(caller, id, any()) } returns RegistryCommandOutcome.Applied(pb)
 
-        every { service.listClients(50, 0) } returns RegistryCommandOutcome.Applied(listOf(profile))
-        every { service.getClient(id) } returns RegistryCommandOutcome.Applied(profile)
-        every { service.createClient(caller, any()) } returns RegistryCommandOutcome.Applied(profile)
+        every { service.listClients(caller, 50, 0) } returns RegistryCommandOutcome.Applied(listOf(profile))
+        every { service.getClient(caller, id) } returns RegistryCommandOutcome.Applied(profile)
+        every { service.createClient(caller, any()) } returns RegistryCommandOutcome.Applied(profile, RegistryCommandOutcome.HTTP_CREATED)
         every { service.updateClient(caller, id, any()) } returns RegistryCommandOutcome.Applied(profile)
         every { service.revokeClient(caller, id, any()) } returns RegistryCommandOutcome.Applied(profile)
 
-        every { service.listServices(50, 0) } returns RegistryCommandOutcome.Applied(listOf(svcProfile))
-        every { service.getService(id) } returns RegistryCommandOutcome.Applied(svcProfile)
-        every { service.createService(caller, any()) } returns RegistryCommandOutcome.Applied(svcProfile)
+        every { service.listServices(caller, 50, 0) } returns RegistryCommandOutcome.Applied(listOf(svcProfile))
+        every { service.getService(caller, id) } returns RegistryCommandOutcome.Applied(svcProfile)
+        every { service.createService(caller, any()) } returns
+            RegistryCommandOutcome.Applied(svcProfile, RegistryCommandOutcome.HTTP_CREATED)
         every { service.updateService(caller, id, any()) } returns RegistryCommandOutcome.Applied(svcProfile)
         every { service.revokeService(caller, id, any()) } returns RegistryCommandOutcome.Applied(svcProfile)
 
-        every { service.listAdmissions(50, 0) } returns RegistryCommandOutcome.Applied(listOf(adm))
-        every { service.getAdmission(id) } returns RegistryCommandOutcome.Applied(adm)
-        every { service.createAdmission(caller, any()) } returns RegistryCommandOutcome.Applied(adm)
+        every { service.listAdmissions(caller, 50, 0) } returns RegistryCommandOutcome.Applied(listOf(adm))
+        every { service.getAdmission(caller, id) } returns RegistryCommandOutcome.Applied(adm)
+        every { service.createAdmission(caller, any()) } returns RegistryCommandOutcome.Applied(adm, RegistryCommandOutcome.HTTP_CREATED)
         every { service.updateAdmission(caller, id, any()) } returns RegistryCommandOutcome.Applied(adm)
         every { service.revokeAdmission(caller, id, any()) } returns RegistryCommandOutcome.Applied(adm)
 
-        every { service.listTenantBindings(null, 50, 0) } returns RegistryCommandOutcome.Applied(listOf(tb))
-        every { service.getTenantBinding(id) } returns RegistryCommandOutcome.Applied(tb)
-        every { service.createTenantBinding(caller, any()) } returns RegistryCommandOutcome.Applied(tb)
+        every { service.listTenantBindings(caller, null, 50, 0) } returns RegistryCommandOutcome.Applied(listOf(tb))
+        every { service.getTenantBinding(caller, id) } returns RegistryCommandOutcome.Applied(tb)
+        every { service.createTenantBinding(caller, any()) } returns RegistryCommandOutcome.Applied(tb, RegistryCommandOutcome.HTTP_CREATED)
         every { service.updateTenantBinding(caller, id, any()) } returns RegistryCommandOutcome.Applied(tb)
         every { service.revokeTenantBinding(caller, id, any()) } returns RegistryCommandOutcome.Applied(tb)
 
-        controller.listProviderBindings(50, 0).statusCode shouldBe HttpStatus.OK
-        controller.getProviderBinding(id).statusCode shouldBe HttpStatus.OK
+        controller.listProviderBindings(50, 0, req).statusCode shouldBe HttpStatus.OK
+        controller.getProviderBinding(id, req).statusCode shouldBe HttpStatus.OK
         controller
             .createProviderBinding(
                 """{"provider_id":"$id","client_id":"$id","audience":"aud","label":"L"}""",
@@ -182,28 +217,28 @@ class AdminAuthWebTest {
         controller.updateProviderBinding(id, """{"expected_revision":1,"state":"DISABLED"}""", null, req).statusCode shouldBe HttpStatus.OK
         controller.revokeProviderBinding(id, """{"expected_revision":1,"reason":"r"}""", null, req).statusCode shouldBe HttpStatus.OK
 
-        controller.listClients(50, 0).statusCode shouldBe HttpStatus.OK
-        controller.getClient(id).statusCode shouldBe HttpStatus.OK
+        controller.listClients(50, 0, req).statusCode shouldBe HttpStatus.OK
+        controller.getClient(id, req).statusCode shouldBe HttpStatus.OK
         controller.createClient("""{"code":"spa","display_name":"SPA","kind":"browser"}""", null, req).statusCode shouldBe
             HttpStatus.CREATED
         controller.updateClient(id, """{"expected_revision":1,"state":"DISABLED"}""", null, req).statusCode shouldBe HttpStatus.OK
         controller.revokeClient(id, """{"expected_revision":1,"reason":"r"}""", null, req).statusCode shouldBe HttpStatus.OK
 
-        controller.listServices(50, 0).statusCode shouldBe HttpStatus.OK
-        controller.getService(id).statusCode shouldBe HttpStatus.OK
+        controller.listServices(50, 0, req).statusCode shouldBe HttpStatus.OK
+        controller.getService(id, req).statusCode shouldBe HttpStatus.OK
         controller.createService("""{"client_id":"$id","service_principal_id":"$id"}""", null, req).statusCode shouldBe HttpStatus.CREATED
         controller.updateService(id, """{"expected_revision":1}""", null, req).statusCode shouldBe HttpStatus.OK
         controller.revokeService(id, """{"expected_revision":1,"reason":"r"}""", null, req).statusCode shouldBe HttpStatus.OK
 
-        controller.listAdmissions(50, 0).statusCode shouldBe HttpStatus.OK
-        controller.getAdmission(id).statusCode shouldBe HttpStatus.OK
+        controller.listAdmissions(50, 0, req).statusCode shouldBe HttpStatus.OK
+        controller.getAdmission(id, req).statusCode shouldBe HttpStatus.OK
         controller.createAdmission("""{"client_id":"$id","principal_id":"$id","audience":"aud"}""", null, req).statusCode shouldBe
             HttpStatus.CREATED
         controller.updateAdmission(id, """{"expected_revision":1,"status":"DISABLED"}""", null, req).statusCode shouldBe HttpStatus.OK
         controller.revokeAdmission(id, """{"expected_revision":1,"reason":"r"}""", null, req).statusCode shouldBe HttpStatus.OK
 
-        controller.listTenantBindings(null, 50, 0).statusCode shouldBe HttpStatus.OK
-        controller.getTenantBinding(id).statusCode shouldBe HttpStatus.OK
+        controller.listTenantBindings(null, 50, 0, req).statusCode shouldBe HttpStatus.OK
+        controller.getTenantBinding(id, req).statusCode shouldBe HttpStatus.OK
         controller.createTenantBinding("""{"admission_id":"$id","scope":"business"}""", null, req).statusCode shouldBe HttpStatus.CREATED
         controller.updateTenantBinding(id, """{"expected_revision":1,"state":"DISABLED"}""", null, req).statusCode shouldBe HttpStatus.OK
         controller.revokeTenantBinding(id, """{"expected_revision":1,"reason":"r"}""", null, req).statusCode shouldBe HttpStatus.OK
@@ -319,10 +354,19 @@ class AdminAuthWebTest {
             WebApplicationContextRunner()
                 .withConfiguration(
                     AutoConfigurations.of(
+                        AuthorityTransitionAutoConfiguration::class.java,
                         BusinessAuthRegistryAutoConfiguration::class.java,
                         BusinessAuthWebAutoConfiguration::class.java,
                     ),
                 ).withBean(AuthProviderRepository::class.java, { mockk(relaxed = true) })
+                .withBean(WriteAdmissionRepository::class.java, { mockk(relaxed = true) })
+                .withBean(WriteAdmissionDigests::class.java, { WriteAdmissionDigests(ByteArray(32) { 1 }) })
+                .withBean(RegistryRequestDigester::class.java, { RegistryRequestDigester(ByteArray(32) { 2 }) })
+                // As production: the Business metadata runtime the registry service takes its caller check from (R2-D7).
+                .withUserConfiguration(BusinessWebConfiguration::class.java)
+                .withBean(BusinessSetupService::class.java, { mockk(relaxed = true) })
+                .withBean(BusinessCustomRoleRepository::class.java, { mockk(relaxed = true) })
+                .withBean(BusinessDefinitionRepository::class.java, { mockk(relaxed = true) })
                 .withBean(BusinessInstallationRepository::class.java, { mockk(relaxed = true) })
                 .withBean(BusinessIdentityRepository::class.java, { mockk(relaxed = true) })
                 .withBean(BusinessGrantRepository::class.java, { mockk(relaxed = true) })

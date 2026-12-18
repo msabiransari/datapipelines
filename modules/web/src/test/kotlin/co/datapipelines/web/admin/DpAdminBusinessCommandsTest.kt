@@ -1,5 +1,7 @@
 package co.datapipelines.web.admin
 
+import co.datapipelines.application.admission.WriteAdmissionDigests
+import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.business.BusinessMetadataRuntime
 import co.datapipelines.application.business.BusinessOperatorFacade
 import co.datapipelines.auth.business.BusinessMetadataConfiguration
@@ -7,6 +9,7 @@ import co.datapipelines.datasources.Datasource
 import co.datapipelines.datasources.MetadataTargetPolicy
 import co.datapipelines.datasources.MetadataTargetReason
 import co.datapipelines.typesystem.Dialect
+import co.datapipelines.web.config.AuthorityTransitionAutoConfiguration
 import co.datapipelines.web.config.BusinessWebConfiguration
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.nulls.shouldBeNull
@@ -16,6 +19,7 @@ import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.mockk.mockk
 import org.junit.jupiter.api.Test
+import org.springframework.boot.autoconfigure.AutoConfigurations
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
@@ -103,6 +107,9 @@ class DpAdminBusinessCommandsTest {
     fun `the façades exist exactly while Business metadata is switched on`() {
         val runner =
             ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(AuthorityTransitionAutoConfiguration::class.java))
+                .withBean(WriteAdmissionRepository::class.java, { mockk(relaxed = true) })
+                .withBean(WriteAdmissionDigests::class.java, { WriteAdmissionDigests(ByteArray(32) { 1 }) })
                 .withBean(JdbcTemplate::class.java, { mockk<JdbcTemplate>(relaxed = true) })
                 .withBean("metadataTransactionManager", PlatformTransactionManager::class.java, { mockk(relaxed = true) })
                 .withUserConfiguration(BusinessMetadataConfiguration::class.java, BusinessWebConfiguration::class.java)

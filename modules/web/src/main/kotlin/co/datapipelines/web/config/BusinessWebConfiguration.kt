@@ -1,6 +1,8 @@
 package co.datapipelines.web.config
 
+import co.datapipelines.application.authority.AuthorityTransitionRuntime
 import co.datapipelines.application.business.BusinessMetadataRuntime
+import co.datapipelines.application.business.BusinessMetadataSpec
 import co.datapipelines.application.business.BusinessOperatorFacade
 import co.datapipelines.application.business.BusinessRepositories
 import co.datapipelines.auth.business.BusinessCustomRoleRepository
@@ -41,15 +43,20 @@ class BusinessWebConfiguration {
         definitionRepository: BusinessDefinitionRepository,
         grantRepository: BusinessGrantRepository,
         @Qualifier("metadataTransactionManager") transactionManager: PlatformTransactionManager,
+        authorityTransitionRuntime: AuthorityTransitionRuntime,
     ): BusinessMetadataRuntime =
         BusinessMetadataRuntime.create(
-            BusinessRepositories(
-                installationRepository,
-                identityRepository,
-                customRoleRepository,
-                definitionRepository,
-                grantRepository,
+            BusinessMetadataSpec.over(
+                repositories =
+                    BusinessRepositories(
+                        installationRepository,
+                        identityRepository,
+                        customRoleRepository,
+                        definitionRepository,
+                        grantRepository,
+                    ),
+                metadataTransactionManager = transactionManager,
+                authority = authorityTransitionRuntime,
             ),
-            transactionManager,
         )
 }

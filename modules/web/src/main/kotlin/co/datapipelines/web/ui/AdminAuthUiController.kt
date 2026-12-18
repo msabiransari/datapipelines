@@ -144,8 +144,8 @@ class AdminAuthUiController(
                 outcome.value
             }
 
-            is RegistryCommandOutcome.PendingSettlement -> {
-                outcome.value
+            is RegistryCommandOutcome.Pending, is RegistryCommandOutcome.Replayed -> {
+                error("A registry read never answers ${outcome::class.simpleName}")
             }
 
             is RegistryCommandOutcome.Rejected -> {

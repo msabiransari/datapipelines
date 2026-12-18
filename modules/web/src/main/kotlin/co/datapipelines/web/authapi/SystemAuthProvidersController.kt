@@ -13,7 +13,6 @@ import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
 import co.datapipelines.auth.SameOriginGuard
 import co.datapipelines.web.api.ApiErrorResponse
-import co.datapipelines.web.api.ApiResponse
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.databind.DeserializationFeature
@@ -58,13 +57,13 @@ class SystemAuthProvidersController(
     fun list(
         @RequestParam(defaultValue = "50") limit: Int,
         @RequestParam(defaultValue = "0") offset: Int,
-    ): ResponseEntity<Any> = respond(service.listProviders(requirePrincipal(), limit, offset), HttpStatus.OK)
+    ): ResponseEntity<Any> = respond(service.listProviders(requirePrincipal(), limit, offset))
 
     @GetMapping("/{id}")
     @RequiredScope(Permission.AUTH_PROVIDERS_MANAGE)
     fun get(
         @PathVariable id: UUID,
-    ): ResponseEntity<Any> = respond(service.getProvider(requirePrincipal(), id), HttpStatus.OK)
+    ): ResponseEntity<Any> = respond(service.getProvider(requirePrincipal(), id))
 
     @PostMapping
     @RequiredScope(Permission.AUTH_PROVIDERS_MANAGE)
@@ -97,7 +96,7 @@ class SystemAuthProvidersController(
                 trustEmailWithoutVerifiedClaim = dto.trustEmailWithoutVerifiedClaim ?: false,
                 idempotencyKey = idempotencyKey,
             )
-        return respond(service.createProvider(requirePrincipal(), cmd), HttpStatus.CREATED)
+        return respond(service.createProvider(requirePrincipal(), cmd))
     }
 
     @PutMapping("/{id}")
@@ -126,7 +125,7 @@ class SystemAuthProvidersController(
                 refreshMetadata = dto.refreshMetadata ?: false,
                 idempotencyKey = idempotencyKey,
             )
-        return respond(service.updateProvider(requirePrincipal(), id, cmd), HttpStatus.OK)
+        return respond(service.updateProvider(requirePrincipal(), id, cmd))
     }
 
     @DeleteMapping("/{id}")
@@ -142,7 +141,7 @@ class SystemAuthProvidersController(
         val dto = parseStrict<RevokeProviderBody>(body) ?: return badRequest("invalid_json", "Invalid or unknown fields in request body")
         val rev = dto.expectedRevision ?: return badRequest("missing_expected_revision", "expected_revision is required")
         val cmd = ProviderRevokeCommand(expectedRevision = rev, reason = dto.reason.orEmpty(), idempotencyKey = idempotencyKey)
-        return respond(service.revokeProvider(requirePrincipal(), id, cmd), HttpStatus.OK)
+        return respond(service.revokeProvider(requirePrincipal(), id, cmd))
     }
 
     private inline fun <reified T> parseStrict(raw: String): T? =
@@ -152,47 +151,8 @@ class SystemAuthProvidersController(
             null
         }
 
-    private fun <T> respond(
-        outcome: RegistryCommandOutcome<T>,
-        successStatus: HttpStatus,
-    ): ResponseEntity<Any> =
-        when (outcome) {
-            is RegistryCommandOutcome.Applied -> {
-                val status = if (outcome.replayed && successStatus == HttpStatus.CREATED) HttpStatus.OK else successStatus
-                ResponseEntity
-                    .status(status)
-                    .cacheControl(CacheControl.noStore())
-                    .body(ApiResponse.of(serialize(outcome.value)))
-            }
-
-            is RegistryCommandOutcome.PendingSettlement -> {
-                ResponseEntity
-                    .status(HttpStatus.ACCEPTED)
-                    .cacheControl(CacheControl.noStore())
-                    .body(
-                        ApiResponse.of(
-                            mapOf(
-                                "status" to "pending_settlement",
-                                "transition_id" to outcome.transitionId.toString(),
-                                "resource" to serialize(outcome.value),
-                            ),
-                        ),
-                    )
-            }
-
-            is RegistryCommandOutcome.Rejected -> {
-                ResponseEntity
-                    .status(outcome.status)
-                    .cacheControl(CacheControl.noStore())
-                    .body(
-                        ApiErrorResponse.of(
-                            code = outcome.code,
-                            message = outcome.message,
-                            details = mapOf("reason" to outcome.reason),
-                        ),
-                    )
-            }
-        }
+    /** The success status comes from the outcome itself (R2-D5): 201 on a first create, 200 on its replay, 202 while pending. */
+    private fun <T> respond(outcome: RegistryCommandOutcome<T>): ResponseEntity<Any> = RegistryHttpAnswers.respond(outcome, ::serialize)
 
     private fun serialize(value: Any?): Any? =
         when (value) {
