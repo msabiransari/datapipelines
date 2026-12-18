@@ -178,6 +178,10 @@ const T = PROFILE === "fast"
   ? {
     // relay timers of the fast profile: connect 100, headers/total/idle 300; tolerance 10/100
     connectMs: 100, headersMs: 300, answerMs: 300, silenceMs: 300, early: 10, late: 100,
+    // R10.non-stream-total's own early tolerance. The other timers are judged on a close; this
+    // one's lower bound is the write stamp of the last drip line that reached the check, which can only
+    // under-read the cut, by however far delivery ran behind it on a busy host (#1320).
+    answerEarly: 25,
     frameDeadline: 150,          // R14: a frame must land within 150 ms of its send stamp
     headersFirst: 150,           // R14: the browser must see headers within 150 ms
     bodyDelay: 250,              // stand-in's first body byte after headers (fast profile)
@@ -196,6 +200,7 @@ const T = PROFILE === "fast"
   }
   : {
     connectMs: 5000, headersMs: 60000, answerMs: 60000, silenceMs: 60000, early: 100, late: 1000,
+    answerEarly: 100,            // R10.non-stream-total (see the fast profile); here the same as early
     frameDeadline: 150,
     headersFirst: 300,
     bodyDelay: 500,
@@ -1368,7 +1373,7 @@ async function main() {
         : clientCut !== null && closeUpper !== null
           ? Math.max(clientCut, closeUpper)
           : closeUpper ?? clientCut;
-    const floor = T.answerMs - T.early;
+    const floor = T.answerMs - T.answerEarly;
     const ceiling = T.answerMs + T.late;
     const upperCut =
       standInCut !== null && clientCut !== null
@@ -1407,18 +1412,18 @@ async function main() {
       const ceilingUncertified = upperCut > ceiling;
       const shownWitness = provenOpenCut === null ? "none" : `${provenOpenCut} ms`;
       if (floorUncertified && ceilingUncertified) {
-        detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with last authenticated drip witness at ${shownWitness} (< ${floor} ms floor) and close upper bound ${upperCut} ms (> ${ceiling} ms ceiling) against ${T.answerMs} ± ${T.early}/${T.late}, leaving both bounds uncertified; ${a.bytes} bytes arrived`;
+        detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with last authenticated drip witness at ${shownWitness} (< ${floor} ms floor) and close upper bound ${upperCut} ms (> ${ceiling} ms ceiling) against ${T.answerMs} ± ${T.answerEarly}/${T.late}, leaving both bounds uncertified; ${a.bytes} bytes arrived`;
       } else if (floorUncertified) {
         detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with dial-inclusive close upper bound ${dialCloseUpper} ms and close ceiling ${upperCut} ms (<= ${ceiling} ms ceiling), but the last authenticated drip witness was written at ${shownWitness} (< ${floor} ms floor), leaving the lower bound uncertified; ${a.bytes} bytes arrived`;
       } else {
         detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with authenticated drip witness at ${provenOpenCut} ms (>= ${floor} ms floor, <= ${ceiling} ms ceiling), but the close upper bound reached ${upperCut} ms (> ${ceiling} ms ceiling) without a post-ceiling drip witness, leaving the upper bound uncertified; ${a.bytes} bytes arrived`;
       }
     } else if (a.ended === "error" && (a.status !== 200 || !(a.bytes > 0))) {
-      detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with status ${a.status} and ${a.bytes} bytes before any authenticated drip witness arrived (expected 200 cut at ${T.answerMs} ± ${T.early}/${T.late})`;
+      detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with status ${a.status} and ${a.bytes} bytes before any authenticated drip witness arrived (expected 200 cut at ${T.answerMs} ± ${T.answerEarly}/${T.late})`;
     } else if (a.ended === "error" && (!hasWitnessTable || !witnessIntact)) {
       detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with missing or corrupted authenticated drip witness; ${a.bytes} bytes arrived`;
     } else {
-      detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} at ${cutAt === null ? "?" : cutAt} ms (expected ${T.answerMs} ± ${T.early}/${T.late}); ${a.bytes} bytes arrived`;
+      detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} at ${cutAt === null ? "?" : cutAt} ms (expected ${T.answerMs} ± ${T.answerEarly}/${T.late}); ${a.bytes} bytes arrived`;
     }
     sub("R10", "R10.non-stream-total", status, detail);
   }
