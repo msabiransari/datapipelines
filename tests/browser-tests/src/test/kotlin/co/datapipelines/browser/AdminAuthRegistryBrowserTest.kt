@@ -1,5 +1,7 @@
 package co.datapipelines.browser
 
+import com.microsoft.playwright.Page
+import com.microsoft.playwright.Request
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -156,6 +158,71 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         providerColumns(registration, "state", "revision", "display_name") shouldBe after
     }
 
+    @Test
+    fun `W8 - one provider registration after returning through the Auth index`() {
+        signInAsSuperAdmin()
+        BrowserDiscoveryStub().use { stub ->
+            val registration = "w8-create-${suffix()}"
+            page.walkAuthRegistry(baseUrl, "providers")
+            val requests = page.recordRegistryRequests(PROVIDERS_API, "POST")
+            fillOidcForm(registration, stub.issuer(registration))
+            page.assertAuthDocument()
+
+            submitProviderForm(HTTP_CREATED)
+            page.locator(cell(registration)).waitFor()
+
+            println("W8 System create POST count=${requests.size}")
+            requests.size shouldBe 1
+            requests.single().headerValue("DP-CSRF-Token").orEmpty().isNotBlank() shouldBe true
+            countRegistrations(registration) shouldBe 1
+            page.locator("#auth-admin-feedback.ds-alert-danger").count() shouldBe 0
+        }
+    }
+
+    @Test
+    fun `W8 - one provider disable after returning through the Auth index and browser history`() {
+        signInAsSuperAdmin()
+        BrowserDiscoveryStub().use { stub ->
+            val registration = "w8-disable-${suffix()}"
+            page.navigate("$baseUrl/admin/auth/providers")
+            fillOidcForm(registration, stub.issuer(registration))
+            submitProviderForm(HTTP_CREATED)
+            page.locator(cell(registration)).waitFor()
+
+            page.walkAuthRegistry(baseUrl, "providers")
+            page.goBack()
+            page.getByTestId("link-auth-providers").waitFor()
+            page.goForward()
+            val disable = page.locator("tr:has(td:text-is(\"$registration\")) [data-provider-action=disable]")
+            disable.waitFor()
+            val path = "$PROVIDERS_API/${requireNotNull(disable.getAttribute("data-provider-id"))}"
+            val requests = page.recordRegistryRequests(path, "PUT")
+            page.assertAuthDocument()
+            page.waitForResponse({ it.url() == "$baseUrl$path" && it.request().method() == "PUT" }) { disable.click() }
+
+            println("W8 System disable PUT count=${requests.size}")
+            requests.size shouldBe 1
+        }
+    }
+
+    private fun fillOidcForm(registration: String, issuer: String) {
+        page.fill("#system-provider-create-form [name=registration_id]", registration)
+        page.fill("#system-provider-create-form [name=display_name]", "W8 OIDC")
+        page.fill("#system-provider-create-form [name=issuer_uri]", issuer)
+        page.fill("#system-provider-create-form [name=client_id]", "w8-client")
+    }
+
+    private fun countRegistrations(registration: String): Int =
+        db { statement ->
+            statement.connection.prepareStatement("SELECT count(*) FROM public.auth_providers WHERE registration_id = ?").use { query ->
+                query.setString(1, registration)
+                query.executeQuery().use { rows ->
+                    check(rows.next())
+                    rows.getInt(1)
+                }
+            }
+        }
+
     private fun signInAsSuperAdmin() {
         val email = "w3-super-${suffix()}@browser.test"
         val password = generatedPassword("pw")
@@ -229,6 +296,7 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         const val HTTP_FORBIDDEN = 403
         const val HTTP_CONFLICT = 409
         const val SUFFIX = 8
+        const val PROVIDERS_API = "/api/system/v1/admin/auth/providers"
         val OAUTH2_VALUES =
             linkedMapOf(
                 "authorization_uri" to "https://w3-oauth.example/authorize",
@@ -237,4 +305,26 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
                 "user_name_attribute" to "login",
             )
     }
+}
+
+internal fun Page.walkAuthRegistry(baseUrl: String, registry: String) {
+    navigate("$baseUrl/admin/auth")
+    evaluate("() => { window.authRegistryTestDocument = true; }")
+    val indexLink = getByTestId("link-auth-$registry")
+    indexLink.click()
+    waitForURL("**/admin/auth/$registry")
+    locator("[data-nav-sub=admin-auth]").click()
+    waitForURL("**/admin/auth")
+    indexLink.click()
+    waitForURL("**/admin/auth/$registry")
+}
+
+internal fun Page.assertAuthDocument() {
+    evaluate("() => window.authRegistryTestDocument") shouldBe true
+}
+
+internal fun Page.recordRegistryRequests(path: String, method: String): List<Request> {
+    val requests = mutableListOf<Request>()
+    onRequest { if (it.method() == method && it.url().endsWith(path)) requests += it }
+    return requests
 }

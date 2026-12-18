@@ -15,7 +15,7 @@
     el.className = isError ? 'ds-alert ds-alert-danger u-mb-md' : 'ds-alert u-mb-md';
   }
 
-  document.addEventListener('submit', function (event) {
+  function registerProvider(event) {
     var form = event.target;
     if (!form || form.id !== 'system-provider-create-form') return;
     event.preventDefault();
@@ -64,7 +64,7 @@
       .catch(function () {
         showFeedback('Network error while contacting provider registry API', true);
       });
-  });
+  }
 
   function showProtocolFields(form) {
     var select = form.querySelector('select[name="protocol"]');
@@ -74,13 +74,10 @@
     });
   }
 
-  document.addEventListener('change', function (event) {
+  function updateProtocolFields(event) {
     var form = event.target.closest && event.target.closest('#system-provider-create-form');
     if (form) showProtocolFields(form);
-  });
-
-  var systemForm = document.getElementById('system-provider-create-form');
-  if (systemForm) showProtocolFields(systemForm);
+  }
 
   /** One Business create form as its POST body: lists split by line, the key fields nested as initial_key, blanks left out. */
   function businessPayload(form) {
@@ -101,7 +98,7 @@
     return payload;
   }
 
-  document.addEventListener('submit', function (event) {
+  function submitBusinessForm(event) {
     var form = event.target;
     if (!form || !form.hasAttribute('data-business-form')) return;
     event.preventDefault();
@@ -134,9 +131,9 @@
       .catch(function () {
         showFeedback('Network error while contacting the Business registry API', true);
       });
-  });
+  }
 
-  document.addEventListener('click', function (event) {
+  function manageProvider(event) {
     var btn = event.target.closest('[data-provider-action]');
     if (!btn) return;
     var action = btn.getAttribute('data-provider-action');
@@ -173,5 +170,16 @@
       .catch(function () {
         showFeedback('Network error while updating provider', true);
       });
-  });
+  }
+
+  if (!window.__dpAdminAuthArmed) {
+    window.__dpAdminAuthArmed = true;
+    document.addEventListener('submit', registerProvider);
+    document.addEventListener('change', updateProtocolFields);
+    document.addEventListener('submit', submitBusinessForm);
+    document.addEventListener('click', manageProvider);
+  }
+
+  var systemForm = document.getElementById('system-provider-create-form');
+  if (systemForm) showProtocolFields(systemForm);
 })();
