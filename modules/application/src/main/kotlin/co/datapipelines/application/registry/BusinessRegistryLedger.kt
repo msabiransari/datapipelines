@@ -86,8 +86,7 @@ internal class BusinessRegistryLedger(
         return row.authorizationRevision
     }
 
-    override fun callerRefusal(underAnchor: Boolean): RegistryCommandOutcome.Rejected? =
-        if (underAnchor) verifyCaller() else readRefusal()
+    override fun callerRefusal(underAnchor: Boolean): RegistryCommandOutcome.Rejected? = if (underAnchor) verifyCaller() else readRefusal()
 
     /** For a read: the same live caller check, without the anchor lock. */
     fun readRefusal(): RegistryCommandOutcome.Rejected? {
