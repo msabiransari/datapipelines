@@ -36,7 +36,7 @@ internal sealed interface Guarded<out R> {
 
 /** What one locked attempt decided. */
 internal sealed interface RegistryStep<out T> {
-    class Done<T>(
+    class Done<out T>(
         val outcome: RegistryCommandOutcome<T>,
         val late: LateAudit?,
         val commit: Boolean,
@@ -116,14 +116,41 @@ internal class RegistryCommandEngine(
         reopenHint: Set<FenceTarget>,
     ): RegistryStep<T> {
         if (reopenHint.isNotEmpty()) authority.fences.lock(reopenHint)
-        val anchor = ledger.lockAnchor() ?: return refuse(ledger.errors.unavailable(ledger.unavailableReason), null)
-        ledger.verifyCaller()?.let { return refuse(it, anchor) }
-        val identity = command.idempotencyKey?.let { ledger.identityKey(command.kind, command.targetId, it) }
-        identity?.let(ledger::findReceipt)?.let { return replay(ledger, command, it, anchor) }
+        val checked = RegistryReceiptCheck.underLock(ledger, command)
+        if (checked is RegistryReceiptCheck.Refused) return refuse(checked.rejection, checked.anchor)
+        check(checked is RegistryReceiptCheck.Authorized)
+        val anchor = checked.anchor
+        checked.receipt?.let { return replay(ledger, command, it, anchor) }
         return when (val plan = command.plan(true)) {
             is RegistryPlan.Refuse -> refuse(plan.rejection, anchor)
             is RegistryPlan.Unchanged -> RegistryStep.Done(RegistryCommandOutcome.Applied(plan.value), late = null, commit = true)
-            is RegistryPlan.Write -> write(ledger, command, plan, Locked(anchor, identity, reopenHint))
+            is RegistryPlan.Write -> write(ledger, command, plan, Locked(anchor, checked.identity, reopenHint))
+        }
+    }
+
+    /** When begin answered before the joined write, recheck authority and the receipt without entering the plan. */
+    fun <T> afterBegin(
+        ledger: RegistryLedger,
+        command: RegistryCommand<T>,
+        missing: RegistryCommandOutcome.Rejected,
+    ): RegistryCommandOutcome<T> {
+        val stepped =
+            guarded(ledger, command) {
+                transactions.execute { status ->
+                    val step =
+                        when (val check = RegistryReceiptCheck.underLock(ledger, command)) {
+                            is RegistryReceiptCheck.Refused -> refuse(check.rejection, check.anchor)
+                            is RegistryReceiptCheck.Authorized -> {
+                                check.receipt?.let { replay(ledger, command, it, check.anchor) } ?: refuse(missing, check.anchor)
+                            }
+                        }
+                    if (!step.commit) status.setRollbackOnly()
+                    step
+                }
+            }
+        return when (stepped) {
+            is Guarded.Failed -> refusedLate(ledger, command, stepped.rejection, null)
+            is Guarded.Ok -> finish(ledger, command, stepped.value)
         }
     }
 
@@ -186,8 +213,7 @@ internal class RegistryCommandEngine(
         command: RegistryCommand<T>,
         receipt: StoredReceipt,
         anchor: Long,
-    ): RegistryStep<T> {
-        if (receipt.requestDigest != command.requestDigest) return refuse(ledger.errors.conflict(DIGEST_MISMATCH), anchor)
+    ): RegistryStep.Done<T> {
         val repeated = LateAudit(RegistryAuditOutcome.REPEATED, command.kind, anchor)
         val answer =
             when (receipt.state) {
@@ -203,7 +229,7 @@ internal class RegistryCommandEngine(
         command: RegistryCommand<T>,
         receipt: StoredReceipt,
         repeated: LateAudit,
-    ): RegistryStep<T> {
+    ): RegistryStep.Done<T> {
         val transitionId = receipt.transitionId
         val row = (authority.transitions as? AuthorityTransitions.Active)?.rows?.let { rows -> transitionId?.let { rows.findById(it) } }
         return when (row?.state) {
@@ -253,7 +279,8 @@ internal class RegistryCommandEngine(
     private fun refuse(
         rejection: RegistryCommandOutcome.Rejected,
         anchor: Long?,
-    ): RegistryStep<Nothing> = RegistryStep.Done(rejection, LateAudit(auditOutcomeOf(rejection), rejection.reason, anchor), commit = false)
+    ): RegistryStep.Done<Nothing> =
+        RegistryStep.Done(rejection, LateAudit(auditOutcomeOf(rejection), rejection.reason, anchor), commit = false)
 
     fun <T> finish(
         ledger: RegistryLedger,

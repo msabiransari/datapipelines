@@ -176,5 +176,38 @@ internal class RegistryCommand<T>(
     val expectedRevision: Long,
     val correlationId: UUID,
     val successStatus: Int = RegistryCommandOutcome.HTTP_OK,
+    val verifyTarget: () -> RegistryCommandOutcome.Rejected? = { null },
     val plan: (locked: Boolean) -> RegistryPlan<T>,
 )
+
+/** The authorization and receipt check shared by direct commands, closures, and retries. */
+internal sealed interface RegistryReceiptCheck {
+    data class Refused(
+        val rejection: RegistryCommandOutcome.Rejected,
+        val anchor: Long?,
+    ) : RegistryReceiptCheck
+
+    data class Authorized(
+        val anchor: Long,
+        val identity: String?,
+        val receipt: StoredReceipt?,
+    ) : RegistryReceiptCheck
+
+    companion object {
+        fun underLock(
+            ledger: RegistryLedger,
+            command: RegistryCommand<*>,
+        ): RegistryReceiptCheck {
+            val anchor = ledger.lockAnchor() ?: return Refused(ledger.errors.unavailable(ledger.unavailableReason), null)
+            val refusal = ledger.verifyCaller() ?: command.verifyTarget()
+            if (refusal != null) return Refused(refusal, anchor)
+            val identity = command.idempotencyKey?.let { ledger.identityKey(command.kind, command.targetId, it) }
+            val receipt = identity?.let(ledger::findReceipt)
+            return if (receipt != null && receipt.requestDigest != command.requestDigest) {
+                Refused(ledger.errors.conflict(RegistryCommandEngine.DIGEST_MISMATCH), anchor)
+            } else {
+                Authorized(anchor, identity, receipt)
+            }
+        }
+    }
+}

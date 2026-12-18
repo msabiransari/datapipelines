@@ -53,6 +53,7 @@ class BusinessAuthRegistryService(
     private val clients = BusinessClientPlans(authProviderRepo, identityRepo, registryRepo, support, clock)
     private val services = BusinessServicePlans(identityRepo, registryRepo)
     private val admissions = BusinessAdmissionPlans(installationRepo, identityRepo, registryRepo, access)
+    private val targetAccess = BusinessRegistryTargetAccess(identityRepo, registryRepo)
 
     // ------------------------------------------------------------------ 1. provider-bindings
 
@@ -317,6 +318,7 @@ class BusinessAuthRegistryService(
             cmd,
             1L,
             CREATED,
+            authorizeTarget = { targetAccess.admissionSubject(it, cmd.principalId) },
         ) { context, locked ->
             admissions.createAdmission(cmd, context, locked)
         }
@@ -337,6 +339,7 @@ class BusinessAuthRegistryService(
             cmd.idempotencyKey,
             cmd,
             cmd.expectedRevision,
+            authorizeTarget = { targetAccess.admission(it, id) },
         ) { context, locked ->
             admissions.updateAdmission(id, cmd, context, locked)
         }
@@ -357,8 +360,9 @@ class BusinessAuthRegistryService(
             cmd.idempotencyKey,
             cmd,
             cmd.expectedRevision,
-        ) { context, locked ->
-            admissions.revokeAdmission(id, cmd, context, locked)
+            authorizeTarget = { targetAccess.admission(it, id) },
+        ) { _, locked ->
+            admissions.revokeAdmission(id, cmd, locked)
         }
     }
 
@@ -419,6 +423,7 @@ class BusinessAuthRegistryService(
             cmd.idempotencyKey,
             cmd,
             cmd.expectedRevision,
+            authorizeTarget = { targetAccess.tenantBinding(it, id) },
         ) { context, locked ->
             admissions.updateTenantBinding(id, cmd, context, locked)
         }
@@ -439,8 +444,9 @@ class BusinessAuthRegistryService(
             cmd.idempotencyKey,
             cmd,
             cmd.expectedRevision,
-        ) { context, locked ->
-            admissions.revokeTenantBinding(id, cmd, context, locked)
+            authorizeTarget = { targetAccess.tenantBinding(it, id) },
+        ) { _, locked ->
+            admissions.revokeTenantBinding(id, cmd, locked)
         }
     }
 
@@ -456,6 +462,7 @@ class BusinessAuthRegistryService(
         body: Any,
         expectedRevision: Long,
         successStatus: Int = RegistryCommandOutcome.HTTP_OK,
+        authorizeTarget: (BusinessRegistryLedger) -> RegistryCommandOutcome.Rejected? = { null },
         plan: (BusinessPlanContext, Boolean) -> RegistryPlan<T>,
     ): RegistryCommandOutcome<T> {
         val ledger = BusinessRegistryLedger(installationRepo, access, caller, permissionCode, scope)
@@ -470,6 +477,7 @@ class BusinessAuthRegistryService(
                 expectedRevision = expectedRevision,
                 correlationId = caller.correlationId,
                 successStatus = successStatus,
+                verifyTarget = { authorizeTarget(ledger) },
             ) { locked -> plan(context, locked) }
         return engine.run(ledger, command)
     }

@@ -57,14 +57,9 @@ internal class RegistryReductions(
 
             unchanged != null -> RegistryCommandOutcome.Applied(unchanged.value)
 
-            work.repeated -> engine.direct(ledger, command, emptySet())
-
             pending.committed && written != null -> committed(command, written, outcome)
 
-            outcome is TransitionOutcome.Rejected -> engine.refusedLate(ledger, command, rejectionOf(ledger, outcome), work.anchor)
-
-            // begin answered a transition it already holds for this retry id: the receipt answers the repeat.
-            else -> engine.direct(ledger, command, emptySet())
+            else -> engine.afterBegin(ledger, command, rejectionOf(ledger, outcome))
         }
     }
 
@@ -113,14 +108,22 @@ internal class RegistryReductions(
 
     private fun rejectionOf(
         ledger: RegistryLedger,
-        rejected: TransitionOutcome.Rejected,
-    ): RegistryCommandOutcome.Rejected =
-        when (rejected.error) {
-            TransitionError.INVALID_INPUT -> ledger.errors.invalid(rejected.reason, rejected.reason)
-            TransitionError.INVALID_TOKEN, TransitionError.NOT_ALLOWED -> ledger.errors.forbidden(rejected.reason)
-            TransitionError.NOT_FOUND -> ledger.errors.notFound(rejected.reason)
-            TransitionError.CONFLICT, TransitionError.CONTEXT_CHANGED -> ledger.errors.conflict(rejected.reason)
-            TransitionError.UNAVAILABLE -> ledger.errors.unavailable(rejected.reason)
+        outcome: TransitionOutcome,
+    ): RegistryCommandOutcome.Rejected {
+        if (outcome !is TransitionOutcome.Rejected) return ledger.errors.conflict(RegistryCommandEngine.TRANSITION_FAILED)
+        return when (outcome.error) {
+            TransitionError.INVALID_INPUT -> ledger.errors.invalid(outcome.reason, outcome.reason)
+            TransitionError.INVALID_TOKEN, TransitionError.NOT_ALLOWED -> ledger.errors.forbidden(outcome.reason)
+            TransitionError.NOT_FOUND -> ledger.errors.notFound(outcome.reason)
+            TransitionError.CONFLICT, TransitionError.CONTEXT_CHANGED -> ledger.errors.conflict(publicConflict(outcome.reason))
+            TransitionError.UNAVAILABLE -> ledger.errors.unavailable(outcome.reason)
+        }
+    }
+
+    private fun publicConflict(reason: String): String =
+        when (reason) {
+            "command_digest_mismatch", "binding_mismatch", "caller_binding_mismatch" -> RegistryCommandEngine.DIGEST_MISMATCH
+            else -> reason
         }
 
     /** The locked work, run by the registry target resolver inside `begin`'s transaction. */
@@ -134,17 +137,20 @@ internal class RegistryReductions(
         var anchor: Long? = null
         var refusal: RegistryCommandOutcome.Rejected? = null
         var unchanged: RegistryPlan.Unchanged<T>? = null
-        var repeated = false
         var written: RegistryWrite<T>? = null
         private var afterRevision: Long? = null
 
         override fun writeUnderLocks(): Boolean {
-            val locked = ledger.lockAnchor() ?: return refuse(ledger.errors.unavailable(ledger.unavailableReason))
-            anchor = locked
-            ledger.verifyCaller()?.let { return refuse(it) }
-            if (ledger.findReceipt(retryId) != null) {
-                repeated = true
-                return false
+            when (val check = RegistryReceiptCheck.underLock(ledger, command)) {
+                is RegistryReceiptCheck.Refused -> {
+                    anchor = check.anchor
+                    return refuse(check.rejection)
+                }
+
+                is RegistryReceiptCheck.Authorized -> {
+                    anchor = check.anchor
+                    if (check.receipt != null) return false
+                }
             }
             return when (val plan = command.plan(true)) {
                 is RegistryPlan.Refuse -> {

@@ -23,7 +23,6 @@ import co.datapipelines.auth.business.BusinessProviderRegistryRepository
 import co.datapipelines.auth.business.BusinessReductionTarget
 import co.datapipelines.authorization.BusinessScope
 import co.datapipelines.authorization.BusinessScopeKind
-import co.datapipelines.authorization.BusinessSeedPins
 import co.datapipelines.authorization.ClosureScope
 import co.datapipelines.authorization.ResolvedTargetScope
 import co.datapipelines.authorization.WriteFenceTargets
@@ -39,8 +38,8 @@ internal class BusinessPlanContext(
 
 /**
  * The Business `admissions` and `tenant-bindings` commands (#1293 round 2, R2-D4, R2-D7, R2-D8). A change to the caller's
- * own access needs an approval another eligible person recorded for exactly this change. A service principal's admission
- * also needs `services.manage`, read from stored assignments. A tenant binding outside the caller's scope is not found.
+ * own access needs an approval another eligible person recorded for exactly this change. The engine checks authority
+ * over the command's target before asking a locked plan.
  */
 internal class BusinessAdmissionPlans(
     private val installationRepo: BusinessInstallationRepository,
@@ -87,7 +86,6 @@ internal class BusinessAdmissionPlans(
             principal.status != ACTIVE -> conflict("principal_inactive")
             client.kind == CONFIDENTIAL && principal.kind != SERVICE -> conflict("confidential_requires_service")
             client.kind != CONFIDENTIAL && principal.kind != HUMAN -> conflict("public_requires_human")
-            servicesManageMissing(principal, context) -> forbidden(SERVICES_MANAGE_REQUIRED)
             identityRepo.findClientAdmission(client.id, principal.id, audience) != null -> conflict("admission_exists")
             else -> approvalRefusal(cmd.approvalId, principal.id == context.ledger.callerPrincipalId, BusinessScope.BUSINESS, context)
         }
@@ -114,10 +112,6 @@ internal class BusinessAdmissionPlans(
         val restoring = row.status == DISABLED && cmd.status == ACTIVE
         val stale = terminalOrStale(row.status, row.revision, cmd.expectedRevision)
         return when {
-            servicesManageMissing(identityRepo.findPrincipal(row.principalId), context) -> {
-                forbidden(SERVICES_MANAGE_REQUIRED)
-            }
-
             stale != null -> {
                 stale
             }
@@ -164,11 +158,9 @@ internal class BusinessAdmissionPlans(
     fun revokeAdmission(
         id: UUID,
         cmd: RevokeByRevisionCmd,
-        context: BusinessPlanContext,
         locked: Boolean,
     ): RegistryPlan<BusinessClientAdmissionRow> {
         val row = findAdmission(id, locked) ?: return notFound(ADMISSION_NOT_FOUND)
-        if (servicesManageMissing(identityRepo.findPrincipal(row.principalId), context)) return forbidden(SERVICES_MANAGE_REQUIRED)
         terminalOrStale(row.status, row.revision, cmd.expectedRevision, ALREADY_REVOKED)?.let { return it }
         val authority = ClosureScope.Authority.clientAdmission(NS, row.clientId, row.principalId, row.audience)
         val closure = if (row.status == ACTIVE) BusinessClientPlans.businessClosure(authority) else null
@@ -184,11 +176,6 @@ internal class BusinessAdmissionPlans(
         val principal = identityRepo.findPrincipal(row.principalId)
         return client != null && client.enabled && client.state == ACTIVE && principal != null && principal.status == ACTIVE
     }
-
-    private fun servicesManageMissing(
-        principal: BusinessPrincipalRow?,
-        context: BusinessPlanContext,
-    ): Boolean = principal?.kind == SERVICE && !context.ledger.covers(BusinessScope.BUSINESS, BusinessSeedPins.SERVICES_MANAGE_CODE)
 
     private fun findAdmission(
         id: UUID,
@@ -238,7 +225,7 @@ internal class BusinessAdmissionPlans(
         context: BusinessPlanContext,
         locked: Boolean,
     ): RegistryPlan<BusinessAdmissionScopeRow> {
-        val row = findScopeInReach(id, context, locked) ?: return notFound(TENANT_BINDING_NOT_FOUND)
+        val row = findScope(id, locked) ?: return notFound(TENANT_BINDING_NOT_FOUND)
         val stale = terminalOrStale(row.state, row.revision, cmd.expectedRevision)
         val restoring = row.state == DISABLED && cmd.state == ACTIVE
         return when {
@@ -278,24 +265,18 @@ internal class BusinessAdmissionPlans(
     fun revokeTenantBinding(
         id: UUID,
         cmd: RevokeByRevisionCmd,
-        context: BusinessPlanContext,
         locked: Boolean,
     ): RegistryPlan<BusinessAdmissionScopeRow> {
-        val row = findScopeInReach(id, context, locked) ?: return notFound(TENANT_BINDING_NOT_FOUND)
+        val row = findScope(id, locked) ?: return notFound(TENANT_BINDING_NOT_FOUND)
         terminalOrStale(row.state, row.revision, cmd.expectedRevision, ALREADY_REVOKED)?.let { return it }
         val closure = if (row.state == ACTIVE) scopeClosure(row) else null
         return RegistryPlan.Write(closure) { scopeWritten(requireNotNull(registryRepo.updateAdmissionScopeState(id, REVOKED))) }
     }
 
-    /** A binding outside the caller's stored scope reads exactly like one that does not exist (R2-D7). */
-    private fun findScopeInReach(
+    private fun findScope(
         id: UUID,
-        context: BusinessPlanContext,
         locked: Boolean,
-    ): BusinessAdmissionScopeRow? {
-        val row = if (locked) registryRepo.findAdmissionScopeForUpdate(id) else registryRepo.findAdmissionScope(id)
-        return row?.takeIf { context.ledger.covers(scopeOf(it)) }
-    }
+    ): BusinessAdmissionScopeRow? = if (locked) registryRepo.findAdmissionScopeForUpdate(id) else registryRepo.findAdmissionScope(id)
 
     private fun scopeClosure(row: BusinessAdmissionScopeRow): RegistryClosure {
         val scope = scopeOf(row)
@@ -329,12 +310,9 @@ internal class BusinessAdmissionPlans(
         return access.approvalRefusal(request)?.let { RegistryPlan.Refuse(BusinessRegistryErrors.of(it)) }
     }
 
-    private fun forbidden(reason: String) = RegistryPlan.Refuse(BusinessRegistryErrors.forbidden(reason))
-
     companion object {
         const val ADMISSION_NOT_FOUND = "admission_not_found"
         const val TENANT_BINDING_NOT_FOUND = "tenant_binding_not_found"
-        const val SERVICES_MANAGE_REQUIRED = "services_manage_required"
         private const val CONFIDENTIAL = "confidential"
         private const val SERVICE = "service"
         private const val HUMAN = "human"

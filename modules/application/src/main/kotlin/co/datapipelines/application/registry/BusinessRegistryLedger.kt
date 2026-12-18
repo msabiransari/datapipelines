@@ -64,7 +64,7 @@ internal class BusinessRegistryLedger(
     private val access: BusinessRegistryAccess,
     private val caller: BusinessBrowserPrincipal,
     private val permissionCode: String,
-    /** The scope the caller must cover; null for any scope (the plan then checks the row's own scope). */
+    /** The scope the caller must cover; null for any scope before authorizing the specific target. */
     private val scope: BusinessScope?,
 ) : RegistryLedger {
     override val errors: RegistryErrors = BusinessRegistryErrors
