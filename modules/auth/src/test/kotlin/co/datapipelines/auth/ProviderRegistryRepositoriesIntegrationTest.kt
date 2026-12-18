@@ -3,6 +3,8 @@ package co.datapipelines.auth
 import co.datapipelines.auth.business.BusinessIdentityRepository
 import co.datapipelines.auth.business.BusinessInstallationRepository
 import co.datapipelines.auth.business.BusinessProviderRegistryRepository
+import co.datapipelines.auth.business.BusinessReductionPin
+import co.datapipelines.auth.business.BusinessReductionTarget
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.booleans.shouldBeFalse
@@ -250,6 +252,89 @@ class ProviderRegistryRepositoriesIntegrationTest {
         )
         providerRepo.listAudit(providerId = null, limit = 10) shouldHaveSize 1
         providerRepo.listAudit(providerId = providerId, limit = 10) shouldHaveSize 1
+    }
+
+    @Test
+    fun `round-2 reads find a receipt by its transition, settle it once, and pin only System rows`() {
+        val actorId = UUID.randomUUID()
+        migratorJdbc.update("INSERT INTO public.users (id) VALUES (?)", actorId)
+        providerRepo.ensureRegistryStateSeeded()
+        val provider = insertSampleProvider(actorId)
+        val transitionId = UUID.randomUUID()
+        val receipt =
+            providerRepo.insertCommand(
+                "e".repeat(64),
+                actorId,
+                "provider.update",
+                "d".repeat(64),
+                "PENDING",
+                transitionId,
+                null,
+                null,
+                UUID.randomUUID(),
+            )
+        tx.execute {
+            providerRepo.findCommandByTransition(transitionId, forUpdate = true)?.id shouldBe receipt.id
+            providerRepo.lockRegistryStateForShare()?.registryRevision shouldBe 1L
+        }
+        providerRepo.findCommandByTransition(UUID.randomUUID()).shouldBeNull()
+        providerRepo.settleCommand(receipt.id, "APPLIED", "provider:${provider.id}:DISABLED:2") shouldBe 1
+        providerRepo.settleCommand(receipt.id, "REJECTED", null) shouldBe 0
+        providerRepo.findCommand("e".repeat(64))?.state shouldBe "APPLIED"
+        providerRepo.findCommand("e".repeat(64))?.resultRef shouldBe "provider:${provider.id}:DISABLED:2"
+        // No transition row exists under this name: nothing is found and nothing waits.
+        providerRepo.findTransitionId("registry:provider:none").shouldBeNull()
+        providerRepo.transitionHasPendingWrites(transitionId).shouldBeFalse()
+        (providerRepo.currentDbTime() > Instant.EPOCH).shouldBeTrue()
+
+        val pin = providerRepo.findProviderPin(BusinessReductionTarget.PROVIDER, provider.id).shouldNotBeNull()
+        pin shouldBe BusinessReductionPin(BusinessReductionTarget.PROVIDER, provider.id, AuthProviderRow.STATE_ACTIVE, 1L)
+        providerRepo.matchesProviderPin(pin).shouldBeTrue()
+        providerRepo.updateProvider(provider.copy(displayName = "Moved"))
+        providerRepo.matchesProviderPin(pin).shouldBeFalse()
+        providerRepo.matchesProviderPin(BusinessReductionPin(BusinessReductionTarget.CLIENT, provider.id, "ENABLED", 1L)).shouldBeFalse()
+        shouldThrow<IllegalArgumentException> { providerRepo.findProviderPin(BusinessReductionTarget.CLIENT, provider.id) }
+    }
+
+    private fun insertSampleProvider(actorId: UUID): AuthProviderRow {
+        val now = Instant.now()
+        val id = UUID.randomUUID()
+        return providerRepo.insertProvider(
+            AuthProviderRow(
+                id = id,
+                registrationId = "pin-oidc",
+                protocol = AuthProviderRow.PROTOCOL_OIDC,
+                state = AuthProviderRow.STATE_ACTIVE,
+                systemEnabled = true,
+                displayName = "Pin OIDC",
+                issuerUri = "https://idp.example/pin",
+                discoveryUri = "https://idp.example/pin/.well-known/openid-configuration",
+                jwksUri = "https://idp.example/pin/jwks",
+                authorizationUri = "https://idp.example/pin/auth",
+                tokenUri = "https://idp.example/pin/token",
+                userInfoUri = "https://idp.example/pin/userinfo",
+                userNameAttribute = "sub",
+                emailsUri = null,
+                scopes = listOf("openid"),
+                pictureHosts = emptyList(),
+                trustEmailWithoutVerifiedClaim = false,
+                approvedRedirects = listOf("https://dp.example/login/oauth2/code/pin-oidc"),
+                approvedOrigins = listOf("https://idp.example"),
+                callbackUri = "https://dp.example/login/oauth2/code/pin-oidc",
+                clientId = "dp-client",
+                credentialRef = "sealed:provider:$id:v1",
+                credentialVersion = 1,
+                clientSecretSealed = sealer.seal("pin-secret", id.toString()),
+                encryptionKeyVersion = 1,
+                ownerId = actorId.toString(),
+                currentVersion = 1L,
+                revision = 1L,
+                metadataExpiresAt = now.plusSeconds(3600),
+                revokedAt = null,
+                createdAt = now,
+                updatedAt = now,
+            ),
+        )
     }
 
     @Test
