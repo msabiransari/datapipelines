@@ -1,0 +1,385 @@
+package co.datapipelines.auth.business
+
+import java.time.Instant
+import java.util.UUID
+
+/** Immutable V1 seed identifiers shared inside `modules/auth` (mirrors `V1__business_metadata.sql`). */
+object BusinessSeedConstants {
+    val DEFAULT_TENANT_ID: UUID = UUID.fromString("00000000-0000-4000-8000-00000000b001")
+    const val DEFAULT_TENANT_CODE: String = "default"
+    val ADMIN_ROLE_ID: UUID = UUID.fromString("00000000-0000-4000-8000-00000000b100")
+    const val ADMIN_ROLE_CODE: String = "business.admin"
+    const val ADMIN_ROLE_VERSION: Int = 1
+    val BUILTIN_OWNER_WORKSPACE_ID: UUID = UUID.fromString("00000000-0000-4000-8000-00000000b000")
+    const val INSTALLATION_SINGLETON_KEY: Short = 1
+    const val PROOF_TTL_MINUTES: Long = 10L
+    const val RESERVED_IMPERSONATE_PERMISSION: String = "principal.impersonate"
+
+    /** The version of the built-in role and of each of its six permissions; no other version of them is ever selected. */
+    const val BUILT_IN_VERSION: Int = 1
+    val BUILT_IN_PERMISSION_IDS: Set<UUID> =
+        setOf(
+            UUID.fromString("00000000-0000-4000-8000-00000000b201"),
+            UUID.fromString("00000000-0000-4000-8000-00000000b202"),
+            UUID.fromString("00000000-0000-4000-8000-00000000b203"),
+            UUID.fromString("00000000-0000-4000-8000-00000000b204"),
+            UUID.fromString("00000000-0000-4000-8000-00000000b205"),
+            UUID.fromString("00000000-0000-4000-8000-00000000b206"),
+        )
+}
+
+data class BusinessInstallationRow(
+    val singletonKey: Short,
+    val installationId: UUID,
+    val restoreEpoch: Long,
+    val authorizationRevision: Long,
+    val multiTenantEnabled: Boolean,
+    val defaultTenantId: UUID,
+    val setupCompleted: Boolean,
+    val setupCompletedAt: Instant?,
+    val serviceState: String,
+    val updatedAt: Instant,
+)
+
+data class BusinessTenantRow(
+    val id: UUID,
+    val code: String,
+    val displayName: String,
+    val isDefault: Boolean,
+    val status: String,
+    val revision: Long,
+)
+
+data class BusinessPrincipalRow(
+    val id: UUID,
+    val kind: String,
+    val status: String,
+    val ownerPrincipalId: UUID?,
+    val revision: Long,
+)
+
+data class BusinessIdentityLinkRow(
+    val id: UUID,
+    val principalId: UUID,
+    val issuer: String,
+    val subject: String,
+    val status: String,
+    val revision: Long,
+    val sourceRevision: Long,
+    val revokedAt: Instant?,
+)
+
+data class BusinessMembershipRow(
+    val id: UUID,
+    val tenantId: UUID,
+    val principalId: UUID,
+    val status: String,
+    val validFrom: Instant,
+    val validUntil: Instant?,
+    val revision: Long,
+)
+
+data class BusinessClientRow(
+    val id: UUID,
+    val code: String,
+    val kind: String,
+    val enabled: Boolean,
+    val revision: Long,
+)
+
+data class BusinessClientAdmissionRow(
+    val id: UUID,
+    val clientId: UUID,
+    val principalId: UUID,
+    val audience: String,
+    val status: String,
+    val revision: Long,
+)
+
+data class BusinessServiceMappingRow(
+    val clientId: UUID,
+    val servicePrincipalId: UUID,
+    val clientCode: String,
+    val clientEnabled: Boolean,
+    val principalStatus: String,
+    val ownerPrincipalId: UUID?,
+    val revision: Long,
+)
+
+data class BusinessDatasourceBindingRow(
+    val id: UUID,
+    val workspaceId: UUID,
+    val logicalName: String,
+    val physicalDatasourceName: String,
+    val status: String,
+    val revision: Long,
+)
+
+data class BusinessDefinitionVersionRow(
+    val kind: String,
+    val definitionId: UUID,
+    val code: String,
+    val ownerWorkspaceId: UUID,
+    val version: Int,
+    val status: String,
+    val contentJson: String,
+    val contentDigest: String,
+    val delegable: Boolean,
+    val privileged: Boolean,
+    val retired: Boolean,
+    val permissionPins: Set<Pair<UUID, Int>>,
+)
+
+data class BusinessActiveManifestRow(
+    val kind: String,
+    val definitionId: UUID,
+    val selectedVersion: Int,
+    val authorizationRevision: Long,
+)
+
+data class BusinessRoleGenerationRow(
+    val roleNamespace: String,
+    val roleId: UUID,
+    val perRoleGeneration: Long,
+    val evictionGeneration: Long,
+)
+
+data class BusinessCustomRoleRow(
+    val id: UUID,
+    val code: String,
+    val status: String,
+    val activeVersion: Int?,
+    val revision: Long,
+)
+
+data class BusinessCustomRoleVersionRow(
+    val customRoleId: UUID,
+    val version: Int,
+    val status: String,
+    val contentJson: String,
+    val contentDigest: String,
+    val permissionPins: Set<Pair<UUID, Int>>,
+)
+
+data class BusinessAssignmentRow(
+    val id: UUID,
+    val principalId: UUID,
+    val roleNamespace: String,
+    val roleId: UUID,
+    val customRoleVersion: Int?,
+    val scope: String,
+    val tenantId: UUID?,
+    val status: String,
+    val provenance: String,
+    val grantRevision: Long,
+    val sourceRevision: Long,
+    val validFrom: Instant,
+    val validUntil: Instant?,
+    val revokedAt: Instant?,
+)
+
+data class BusinessApprovalRow(
+    val id: UUID,
+    val initiatorPrincipalId: UUID,
+    val approverPrincipalId: UUID,
+    val scope: String,
+    val tenantId: UUID?,
+    val changeDigest: String,
+    val expectedRevisionsJson: String,
+    val status: String,
+    val expiresAt: Instant,
+    val consumedAt: Instant?,
+)
+
+data class BusinessSessionRow(
+    val sid: UUID,
+    val clientId: UUID,
+    val subjectPrincipalId: UUID,
+    val actorPrincipalId: UUID?,
+    val selectedAssignmentId: UUID?,
+    val sessionRevision: Long,
+    val contextRevision: Long,
+    val restoreEpoch: Long,
+    val state: String,
+    val expiresAt: Instant,
+)
+
+data class BusinessCommandReceiptRow(
+    val id: UUID,
+    val commandIdentityKey: String,
+    val callerPrincipalId: UUID,
+    val clientId: UUID?,
+    val actorPrincipalId: UUID?,
+    val scope: String,
+    val tenantId: UUID?,
+    val commandKind: String,
+    val requestDigest: String,
+    val state: String,
+    val transitionId: UUID?,
+    val resultRef: String?,
+    val resultRevision: Long?,
+    val correlationId: UUID,
+)
+
+data class BusinessSetupProofRow(
+    val id: UUID,
+    val proofDigest: String,
+    val purpose: String,
+    val targetPrincipalId: UUID,
+    val operatorId: String,
+    val reviewerId: String?,
+    val evidenceRef: String,
+    val reasonCode: String,
+    val expectedRevision: Long,
+    val restoreEpoch: Long,
+    val status: String,
+    val expiresAt: Instant,
+    val consumedAt: Instant?,
+)
+
+/** One released permission version as a role pins it; [selected] says whether the active manifest selects that version. */
+data class BusinessPermissionPinDetail(
+    val permissionId: UUID,
+    val permissionVersion: Int,
+    val code: String,
+    val delegable: Boolean,
+    val privileged: Boolean,
+    val retired: Boolean,
+    val selected: Boolean,
+)
+
+/** One assignment with what the primary says now about everything it depends on. */
+data class BusinessAssignmentUsabilityRow(
+    val assignment: BusinessAssignmentRow,
+    val started: Boolean,
+    val ended: Boolean,
+    val tenantActive: Boolean,
+    val membershipCurrent: Boolean,
+    val roleUsable: Boolean,
+)
+
+/** Who holds a code, in any definition kind or as a custom role. */
+data class BusinessCodeOwnerRow(
+    val kind: String,
+    val ownerId: UUID,
+)
+
+/** The version-independent facts of one definition: they are fixed by its first version. */
+data class BusinessDefinitionHeadRow(
+    val code: String,
+    val ownerWorkspaceId: UUID,
+    val retired: Boolean,
+)
+
+data class BusinessReverseRefsRow(
+    val permissionId: UUID,
+    val permissionVersion: Int?,
+    val standardRoles: Set<Pair<UUID, Int>>,
+    val policies: Set<Pair<UUID, Int>>,
+    val customRoles: Set<Pair<UUID, Int>>,
+)
+
+/**
+ * One grant resolution as one statement read it. The `…Current`, `…Usable` and `…Active` flags were decided by the primary at
+ * [evaluatedAt]; [assignment] is null both for an unknown id and for an assignment of another principal.
+ */
+data class BusinessGrantLookupRow(
+    val serviceState: String,
+    val restoreEpoch: Long,
+    val authorizationRevision: Long,
+    val principal: BusinessPrincipalRow?,
+    val ownerActive: Boolean,
+    val actor: BusinessPrincipalRow?,
+    val actorAssignmentUsable: Boolean,
+    val clientEnabled: Boolean,
+    val admission: BusinessClientAdmissionRow?,
+    val assignment: BusinessAssignmentRow?,
+    val assignmentCurrent: Boolean,
+    val tenantActive: Boolean,
+    val membership: BusinessMembershipRow?,
+    val membershipCurrent: Boolean,
+    val usableRoleVersion: Int?,
+    val perRoleGeneration: Long?,
+    val evictionGeneration: Long?,
+    val evaluatedAt: Instant,
+)
+
+data class BusinessSetupIssueRequest(
+    val targetPrincipalId: UUID,
+    val operatorId: String,
+    val reviewerId: String? = null,
+    val evidenceRef: String,
+    val reasonCode: String,
+    val expectedRevision: Long? = null,
+    val correlationId: UUID = UUID.randomUUID(),
+)
+
+data class BusinessSetupIssueResult(
+    val proofId: UUID,
+    val purpose: String,
+    val targetPrincipalId: UUID,
+    val proofToken: String,
+    val expectedRevision: Long,
+    val restoreEpoch: Long,
+    val expiresAt: Instant,
+    val correlationId: UUID,
+) {
+    /** Never print the one-time proof token in logs or exceptions. */
+    override fun toString(): String =
+        "BusinessSetupIssueResult(proofId=$proofId, purpose=$purpose, targetPrincipalId=$targetPrincipalId, " +
+            "proofToken=<redacted>, expectedRevision=$expectedRevision, restoreEpoch=$restoreEpoch, " +
+            "expiresAt=$expiresAt, correlationId=$correlationId)"
+}
+
+data class BusinessSetupConfirmRequest(
+    val proofToken: String,
+    val targetPrincipalId: UUID,
+    val issuer: String? = null,
+    val subject: String? = null,
+    val operatorId: String? = null,
+    val evidenceRef: String? = null,
+    val expectedRevision: Long? = null,
+    val correlationId: UUID = UUID.randomUUID(),
+) {
+    override fun toString(): String =
+        "BusinessSetupConfirmRequest(proofToken=<redacted>, targetPrincipalId=$targetPrincipalId, " +
+            "expectedRevision=$expectedRevision, operatorId=$operatorId, correlationId=$correlationId)"
+}
+
+data class BusinessSetupConfirmResult(
+    val purpose: String,
+    val principalId: UUID,
+    val identityLinkId: UUID?,
+    val assignmentId: UUID,
+    val resultingRevision: Long,
+    val correlationId: UUID,
+)
+
+/** Typed failure thrown by [BusinessSetupService] with safe reason codes and never containing raw proofs. */
+class BusinessSetupException(
+    val code: String,
+    message: String,
+    cause: Throwable? = null,
+) : RuntimeException(message, cause)
+
+/** The rows a Business reduction ends, with fixed SQL expressions for reading their state and revision. */
+enum class BusinessReductionTarget(
+    val wire: String,
+    internal val table: String,
+    internal val stateExpression: String = "status",
+    internal val revisionColumn: String = "revision",
+) {
+    ASSIGNMENT("assignment", "business_auth.assignments", revisionColumn = "grant_revision"),
+    PRINCIPAL("principal", "business_auth.principals"),
+    IDENTITY_LINK("identity_link", "business_auth.identity_links"),
+    MEMBERSHIP("membership", "business_auth.memberships"),
+    CLIENT_ADMISSION("client_admission", "business_auth.client_admissions"),
+    CLIENT("client", "business_auth.clients", stateExpression = "CASE WHEN enabled THEN 'ENABLED' ELSE 'DISABLED' END"),
+    ;
+
+    companion object {
+        private val BY_WIRE = entries.associateBy(BusinessReductionTarget::wire)
+
+        fun fromWireOrNull(value: String): BusinessReductionTarget? = BY_WIRE[value]
+    }
+}

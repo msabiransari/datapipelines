@@ -876,6 +876,18 @@ The audit log captures **who did what when** for compliance / forensic purposes.
 
 **What the audit log records, and what it does not (#164).** It records authentication, administration, lifecycle verbs and MCP tool calls (`mcp.tool.called`, and `mcp.tool.write` for the mutating ones). REST reads — `GET` on `/api/v1/*` and on published endpoints — produce NO audit row, by design: an MCP key is refused on every REST route (`endpoint.key_kind_refused`, [Auth §7.7](auth.md#77-key-kinds-and-published-endpoint-bindings)), so an agent's reads travel over MCP, where every tool call is a row. "What did the agent see" is answered by the `mcp.tool.called` rows, not by REST. The one write an agent performs over REST, the visualization test screenshot upload (credentialed by the single-use `DP-Upload-Token`, never a key), is audited as `visualization.test.screenshot_uploaded` ([Auth §10.1](auth.md#101-events)), with the run's starter as the actor.
 
+**Optional Business metadata audit log (`business_auth.audit_events`, #1292).** While `datapipelines.business.enabled=true`, every attempt to change Business metadata leaves exactly one append-only row (guarded by `BusinessAuditAppendOnlyTest`): the typed `BusinessAdminCommand.commandKind`, the setup actions (`business.bootstrap.issued`, `business.bootstrap.confirmed`, `business.recovery.issued`, `business.recovery.confirmed`, and for a refusal `business.bootstrap.issue`, `business.recovery.issue`, `business.setup.confirm`), and `business.disabled`, `business.reenabled`, `business.fences.closed`. `outcome` says how it ended:
+
+| `outcome` | When | Written |
+|---|---|---|
+| `ALLOWED` | The change is stored | In the transaction of the change |
+| `PENDING` | The reduction is stored and its fence is closed; admitted writes are still settling | In the transaction of the change |
+| `DENIED` | Denied, concealed, conflict or invalid input; `reason_code` names the rule | In its own transaction, after the command's ended |
+| `IMPAIRED` | The service is disabled, or an authority, the occupancy check, the transition service or the database can not answer | In its own transaction, after the command's ended |
+| `REPEATED` | The same command was sent again, whatever it returned | In its own transaction, after the command's ended |
+
+A row carries `correlation_id`, `before_revision`, `after_revision`, `reason_code` ([Enums §64.1](enums.md#641-why-a-business-command-resolution-or-setup-attempt-was-refused)) and, for setup, the operator and reviewer. It never carries a setup proof, its digest, or a credential. When the row of a refusal can not be written, the caller gets `IMPAIRED`, `audit_unavailable`, and one ERROR line, `Business audit row not stored`, carries the action, the correlation id and the exception class; a refusal never turns into a success. With no `business_auth` schema there is nowhere to write, and `dp-admin` reports on stderr only.
+
 ---
 
 ## 8. Error Reporting

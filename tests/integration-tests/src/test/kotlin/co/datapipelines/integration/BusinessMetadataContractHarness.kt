@@ -1,0 +1,280 @@
+package co.datapipelines.integration
+
+import co.datapipelines.application.admission.WriteAdmissionDigests
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.datasource.DriverManagerDataSource
+import java.io.File
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.sql.Connection
+import java.sql.DriverManager
+import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+
+/**
+ * The database side of the Business contract suites (#1292): PostgreSQL 16 with separate `dp_migrator` and `dp_runtime`
+ * logins, the shipped migrations, replicas with a pool of their own, races held open by a row lock, and the packaged
+ * `dp-admin` as a child process. No `@SpringBootTest`.
+ */
+internal class BusinessMetadataContractHarness(
+    private val contractDb: SharedE2e.SharedPostgresRef,
+) {
+    val root: File = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").isFile }
+    val digests = WriteAdmissionDigests(ByteArray(DIGEST_KEY_BYTES) { (it + 31).toByte() })
+
+    /** Owns the schema: for reading rows and for planting states no port can produce. */
+    val migrator = JdbcTemplate(DriverManagerDataSource(contractDb.jdbcUrl, MetadataLogins.MIGRATOR, contractDb.password))
+
+    /** Autocommit, and the administrator's: it sees the wait state of every login. */
+    private val observer = JdbcTemplate(DriverManagerDataSource(contractDb.jdbcUrl, contractDb.username, contractDb.password))
+
+    fun provisionAndMigrate() {
+        DpAdminCli.migrateWithSplitLogins(contractDb)
+        migrateBusiness(contractDb)
+    }
+
+    fun migrateBusiness(targetDb: SharedE2e.SharedPostgresRef) {
+        val flywayClass = Class.forName("org.flywaydb.core.Flyway")
+        val cfg = flywayClass.getMethod("configure").invoke(null)
+        cfg.javaClass
+            .getMethod("dataSource", String::class.java, String::class.java, String::class.java)
+            .invoke(cfg, targetDb.jdbcUrl, MetadataLogins.MIGRATOR, targetDb.password)
+        cfg.javaClass
+            .getMethod("locations", Array<String>::class.java)
+            .invoke(cfg, arrayOf("classpath:db/business-auth"))
+        cfg.javaClass
+            .getMethod("schemas", Array<String>::class.java)
+            .invoke(cfg, arrayOf("business_auth"))
+        cfg.javaClass
+            .getMethod("defaultSchema", String::class.java)
+            .invoke(cfg, "business_auth")
+        cfg.javaClass
+            .getMethod("createSchemas", Boolean::class.javaPrimitiveType)
+            .invoke(cfg, true)
+        cfg.javaClass
+            .getMethod("table", String::class.java)
+            .invoke(cfg, "flyway_schema_history")
+        cfg.javaClass
+            .getMethod("placeholders", Map::class.java)
+            .invoke(cfg, mapOf("runtimeRole" to MetadataLogins.RUNTIME))
+        cfg.javaClass
+            .getMethod("cleanDisabled", Boolean::class.javaPrimitiveType)
+            .invoke(cfg, true)
+        val flyway = cfg.javaClass.getMethod("load").invoke(cfg)
+        flyway.javaClass.getMethod("migrate").invoke(flyway)
+    }
+
+    /** Back to the state right after the migration. */
+    fun reset() {
+        migrator.execute(BUSINESS_RESET_SQL)
+    }
+
+    /** [controlled] is one per deployment: every replica of it asks the same later service. */
+    fun openReplica(
+        poolSize: Int = 4,
+        controlled: ContractControlledAuthority = ContractControlledAuthority(),
+    ): BusinessContractReplica = BusinessContractReplica(contractDb, digests, poolSize, controlled)
+
+    /** Runs [block] with two independent replicas of one deployment. */
+    fun <T> onTwoReplicas(block: (BusinessContractReplica, BusinessContractReplica) -> T): T {
+        val controlled = ContractControlledAuthority()
+        return openReplica(controlled = controlled).use { first ->
+            openReplica(controlled = controlled).use { second -> block(first, second) }
+        }
+    }
+
+    /**
+     * [first] is held inside its transaction by a row that a connection of the test locks with [holdSql]; [second] starts
+     * after that and is seen waiting for [first]. Then the row is released, so [second] decides on what [first] committed.
+     */
+    fun <A, B> race(
+        holdSql: String,
+        first: () -> A,
+        second: () -> B,
+    ): Pair<A, B> =
+        DriverManager.getConnection(contractDb.jdbcUrl, MetadataLogins.MIGRATOR, contractDb.password).use { holder ->
+            holder.autoCommit = false
+            check(firstText(holder, holdSql) != null) { "Nothing to hold: $holdSql" }
+            val holderPid = checkNotNull(firstText(holder, "SELECT pg_backend_pid()")).toInt()
+            val leader = CompletableFuture.supplyAsync(first)
+            val leaderPid = awaitBlockedBy(holderPid, leader)
+            val follower = CompletableFuture.supplyAsync(second)
+            awaitBlockedBy(leaderPid, follower)
+            holder.rollback()
+            leader.get(RACE_SECONDS, TimeUnit.SECONDS) to follower.get(RACE_SECONDS, TimeUnit.SECONDS)
+        }
+
+    private fun firstText(
+        connection: Connection,
+        sql: String,
+    ): String? =
+        connection.prepareStatement(sql).use { statement ->
+            statement.executeQuery().use { if (it.next()) it.getString(1) else null }
+        }
+
+    /** The backend that waits for a lock of [blockerPid], once the autocommit observer sees one. */
+    private fun awaitBlockedBy(
+        blockerPid: Int,
+        task: CompletableFuture<*>,
+    ): Int {
+        val deadline = System.nanoTime() + Duration.ofSeconds(RACE_SECONDS).toNanos()
+        while (true) {
+            val wait = observer.queryForList(BLOCKED_BY, blockerPid).firstOrNull()
+            if (wait != null) {
+                println("waiting pid=${wait["pid"]} wait_event_type=${wait["wait_event_type"]} blocking pids=${wait["blockers"]}")
+                return (wait.getValue("pid") as Number).toInt()
+            }
+            if (task.isDone) error("Backend completed before waiting for $blockerPid with outcome ${task.join()}")
+            check(System.nanoTime() < deadline) { "No backend waits for $blockerPid" }
+            Thread.sleep(OBSERVER_PAUSE_MS)
+        }
+    }
+
+    fun runPackagedDpAdmin(
+        targetDb: SharedE2e.SharedPostgresRef,
+        businessEnabled: Boolean,
+        stdinText: String? = null,
+        vararg args: String,
+    ): DpAdminCli.Result {
+        val javaBin = File(System.getProperty("java.home"), "bin/java").absolutePath
+        val scriptArgs = wrapperArguments(jarFile().absolutePath)
+        val childTmp = Files.createTempDirectory("dp-admin-biz-tmp")
+        val stdout = Files.createTempFile(childTmp, "dp-admin-biz", ".out").toFile()
+        val stderr = Files.createTempFile(childTmp, "dp-admin-biz", ".err").toFile()
+        val builder =
+            ProcessBuilder(
+                listOf(javaBin, "-Djava.io.tmpdir=${childTmp.toAbsolutePath()}") + scriptArgs + args.toList(),
+            ).redirectOutput(stdout).redirectError(stderr)
+        builder.environment().putAll(
+            mapOf(
+                "SPRING_DATASOURCE_URL" to targetDb.jdbcUrl,
+                "SPRING_DATASOURCE_USERNAME" to MetadataLogins.RUNTIME,
+                "SPRING_DATASOURCE_PASSWORD" to targetDb.password,
+                "DATAPIPELINES_DB_ENCRYPTION_KEY" to E2eSession.newSecret(),
+                "DATAPIPELINES_BUSINESS_ENABLED" to businessEnabled.toString(),
+            ),
+        )
+        val child = builder.start()
+        try {
+            child.outputStream.use { os ->
+                if (stdinText != null) {
+                    os.write(stdinText.toByteArray(StandardCharsets.UTF_8))
+                    os.flush()
+                }
+            }
+            check(child.waitFor(CHILD_TIMEOUT_SECONDS, TimeUnit.SECONDS)) { "dp-admin child timed out" }
+            return DpAdminCli.Result(
+                child.exitValue(),
+                stdout.readText(StandardCharsets.UTF_8),
+                stderr.readText(StandardCharsets.UTF_8),
+            )
+        } finally {
+            child.destroyForcibly()
+            childTmp.toFile().deleteRecursively()
+        }
+    }
+
+    /** Writes the whole database to a file inside the PostgreSQL container, as an operator's backup would. */
+    fun checkpoint(): String {
+        val file = "/tmp/${databaseName()}.dump"
+        inContainer("pg_dump", "-U", contractDb.username, "-Fc", "-f", file, databaseName())
+        return file
+    }
+
+    /** Drops the database and creates it again from [checkpoint]. Every replica must be closed. */
+    fun restore(checkpoint: String) {
+        inContainer("pg_restore", "-U", contractDb.username, "--clean", "--if-exists", "--create", "-d", "postgres", checkpoint)
+    }
+
+    private fun databaseName(): String = contractDb.jdbcUrl.substringAfterLast('/').substringBefore('?')
+
+    private fun inContainer(vararg command: String) {
+        val result = SharedE2e.postgres.execInContainer(*command)
+        check(result.exitCode == 0) { "${command.first()} failed with ${result.exitCode}: ${result.stderr.take(ERROR_CHARS)}" }
+    }
+
+    private fun jarFile(): File {
+        val libsDir = File(root, "modules/app/build/libs")
+        val jars =
+            libsDir
+                .listFiles { _, name -> name.endsWith(".jar") && !name.endsWith("-plain.jar") }
+                ?.sortedByDescending { it.lastModified() }
+                .orEmpty()
+        check(jars.isNotEmpty()) { "Packaged bootJar not found under ${libsDir.absolutePath}; run :modules:app:bootJar first." }
+        return jars.first()
+    }
+
+    private fun wrapperArguments(jarPath: String): List<String> {
+        val script = File(root, "scripts/dp-admin").readLines()
+        val start = script.indexOfFirst { it.trimStart().startsWith("exec java") }
+        check(start >= 0) { "scripts/dp-admin has no 'exec java' line" }
+        val lines = mutableListOf<String>()
+        var i = start
+        while (true) {
+            val line = script[i].trimEnd()
+            lines += line.removeSuffix("\\").trim()
+            if (!line.endsWith("\\")) break
+            i++
+        }
+        val tokens =
+            lines
+                .joinToString(" ")
+                .split(Regex("\\s+"))
+                .filter { it.isNotEmpty() }
+                .drop(1)
+        return tokens.drop(1).dropLast(1).map { if (it == "/app/datapipelines.jar") jarPath else it }
+    }
+
+    private companion object {
+        const val DIGEST_KEY_BYTES = 32
+        const val CHILD_TIMEOUT_SECONDS = 60L
+        const val ERROR_CHARS = 2_000
+        const val RACE_SECONDS = 20L
+        const val OBSERVER_PAUSE_MS = 10L
+        const val BLOCKED_BY =
+            "SELECT pid, wait_event_type, pg_blocking_pids(pid)::text AS blockers FROM pg_stat_activity " +
+                "WHERE wait_event_type = 'Lock' AND ? = ANY (pg_blocking_pids(pid))"
+    }
+}
+
+private const val SEEDED_ROLE = "'00000000-0000-4000-8000-00000000b100'"
+private const val SEEDED_PERMISSIONS = "(SELECT permission_id FROM business_auth.role_permissions WHERE role_id = $SEEDED_ROLE)"
+
+/** The seeded manifest stays: a `TRUNCATE … CASCADE` from a definition table would empty it. */
+private const val BUSINESS_RESET_SQL =
+    """
+    TRUNCATE public.write_hold_permits, public.write_restore_holds, public.write_recovery_work,
+             public.write_transition_decisions, public.write_transition_fences, public.write_transitions,
+             public.write_admission_fences, public.write_admissions, public.write_fences,
+             business_auth.audit_events, business_auth.command_receipts, business_auth.setup_proofs,
+             business_auth.approvals, business_auth.sessions, business_auth.assignments,
+             business_auth.service_mappings, business_auth.client_admissions, business_auth.clients,
+             business_auth.memberships, business_auth.identity_links, business_auth.principals,
+             business_auth.datasource_bindings, business_auth.custom_role_permissions,
+             business_auth.custom_role_versions, business_auth.custom_roles CASCADE;
+    DELETE FROM business_auth.tenants WHERE NOT is_default;
+    DELETE FROM business_auth.active_manifest
+     WHERE kind = 'policy' OR (definition_id <> $SEEDED_ROLE AND definition_id NOT IN $SEEDED_PERMISSIONS);
+    DELETE FROM business_auth.role_generations WHERE role_id <> $SEEDED_ROLE;
+    UPDATE business_auth.role_generations SET per_role_generation = 1, eviction_generation = 1;
+    DELETE FROM business_auth.role_permissions WHERE role_id <> $SEEDED_ROLE;
+    DELETE FROM business_auth.standard_role_versions WHERE role_id <> $SEEDED_ROLE;
+    DELETE FROM business_auth.standard_roles WHERE id <> $SEEDED_ROLE;
+    DELETE FROM business_auth.permission_versions WHERE permission_id NOT IN $SEEDED_PERMISSIONS;
+    DELETE FROM business_auth.permissions WHERE id NOT IN $SEEDED_PERMISSIONS;
+    DELETE FROM business_auth.role_codes WHERE code <> 'business.admin';
+    UPDATE business_auth.installation
+       SET restore_epoch = 1, authorization_revision = 1, multi_tenant_enabled = FALSE,
+           setup_completed = FALSE, setup_completed_at = NULL, service_state = 'ENABLED';
+    """
+
+internal fun queryList(
+    conn: Connection,
+    sql: String,
+): List<String> =
+    conn.createStatement().use { st ->
+        st.executeQuery(sql).use { rs ->
+            generateSequence { if (rs.next()) rs.getString(1) else null }.toList()
+        }
+    }

@@ -1,0 +1,201 @@
+package co.datapipelines.integration
+
+import co.datapipelines.application.admission.WriteAdmissionDigests
+import co.datapipelines.application.admission.WriteAdmissionRepository
+import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
+import co.datapipelines.application.admission.WriteAdmissionStore
+import co.datapipelines.application.admission.WriterSettlementVerifier
+import co.datapipelines.application.business.BusinessMetadataRuntime
+import co.datapipelines.application.business.BusinessMetadataSpec
+import co.datapipelines.application.business.BusinessOperatorFacade
+import co.datapipelines.application.business.BusinessRepositories
+import co.datapipelines.application.business.BusinessTransitionAdapters
+import co.datapipelines.application.business.BusinessWriteAssignments
+import co.datapipelines.application.transition.WriteRecoveryAssembly
+import co.datapipelines.application.transition.WriteRecoverySpec
+import co.datapipelines.auth.business.BusinessCustomRoleRepository
+import co.datapipelines.auth.business.BusinessDefinitionRepository
+import co.datapipelines.auth.business.BusinessGrantRepository
+import co.datapipelines.auth.business.BusinessIdentityRepository
+import co.datapipelines.auth.business.BusinessInstallationRepository
+import co.datapipelines.auth.business.BusinessSetupService
+import co.datapipelines.authorization.BusinessControlledAuthority
+import co.datapipelines.authorization.BusinessControlledAuthorityAnswer
+import co.datapipelines.authorization.BusinessControlledAuthorityKind
+import co.datapipelines.authorization.BusinessDomainOccupancy
+import co.datapipelines.authorization.BusinessScope
+import co.datapipelines.authorization.CredentialIssuance
+import co.datapipelines.authorization.Digest32
+import co.datapipelines.authorization.DomainOccupancyEvidence
+import co.datapipelines.authorization.TransitionCommand
+import co.datapipelines.authorization.TransitionOutcome
+import co.datapipelines.authorization.TransitionService
+import co.datapipelines.authorization.VerifiedTransitionContext
+import co.datapipelines.authorization.WriterLookupOutcome
+import co.datapipelines.authorization.WriterSettlement
+import co.datapipelines.authorization.WriterSettlementOutcome
+import com.zaxxer.hikari.HikariConfig
+import com.zaxxer.hikari.HikariDataSource
+import org.springframework.aop.framework.ProxyFactory
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.transaction.TransactionManager
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource
+import org.springframework.transaction.interceptor.TransactionInterceptor
+import java.time.Clock
+import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import javax.sql.DataSource
+
+/**
+ * The controlled authority later lanes own: a kind nobody was given answers unavailable, as in production; once given it
+ * is held by exactly those principals.
+ */
+internal class ContractControlledAuthority : BusinessControlledAuthority {
+    private val holders = ConcurrentHashMap<BusinessControlledAuthorityKind, Set<UUID>>()
+
+    fun give(
+        kind: BusinessControlledAuthorityKind,
+        principal: UUID,
+    ) {
+        holders.merge(kind, setOf(principal)) { held, more -> held + more }
+    }
+
+    override fun check(
+        kind: BusinessControlledAuthorityKind,
+        principalId: UUID,
+        scope: BusinessScope,
+    ): BusinessControlledAuthorityAnswer {
+        val held = holders[kind] ?: return BusinessControlledAuthority.FAIL_CLOSED.check(kind, principalId, scope)
+        return if (principalId in held) BusinessControlledAuthorityAnswer.Held else BusinessControlledAuthorityAnswer.NotHeld
+    }
+}
+
+/** A writer that never saw the decisions it is asked about: the sweep settles each of them as cancelled, for good. */
+private object UntouchedWriter : WriterSettlement {
+    override fun settle(
+        decisionId: UUID,
+        commandDigest: Digest32,
+        datasourceId: String,
+        deadline: Instant,
+    ): WriterSettlementOutcome = WriterSettlementOutcome.Cancelled
+
+    override fun lookup(
+        decisionId: UUID,
+        commandDigest: Digest32,
+        datasourceId: String,
+        deadline: Instant,
+    ): WriterLookupOutcome = WriterLookupOutcome.NotFound
+}
+
+/**
+ * One replica: its own pool under the runtime login, its own façade, and the real admission store and transition service
+ * behind Spring's transaction proxy, all on one transaction manager (#1292).
+ */
+internal class BusinessContractReplica(
+    db: SharedE2e.SharedPostgresRef,
+    private val digests: WriteAdmissionDigests,
+    poolSize: Int,
+    val controlled: ContractControlledAuthority,
+) : AutoCloseable {
+    private val pool =
+        HikariDataSource(
+            HikariConfig().apply {
+                jdbcUrl = db.jdbcUrl
+                username = MetadataLogins.RUNTIME
+                password = db.password
+                maximumPoolSize = poolSize
+                minimumIdle = 0
+                connectionTimeout = CONNECTION_TIMEOUT_MS
+            },
+        )
+    val statements = StatementCountingDataSource(pool)
+    private val dataSource: DataSource = statements
+    private val transactionManager = DataSourceTransactionManager(dataSource)
+    private val jdbc = JdbcTemplate(dataSource)
+    private val customRoles = BusinessCustomRoleRepository(jdbc)
+    val repositories =
+        BusinessRepositories(
+            installation = BusinessInstallationRepository(jdbc),
+            identity = BusinessIdentityRepository(jdbc),
+            customRoles = customRoles,
+            definitions = BusinessDefinitionRepository(jdbc, customRoles),
+            grants = BusinessGrantRepository(jdbc),
+        )
+
+    /** The assignment each write relies on, by its operation id. */
+    val selectedAssignments = ConcurrentHashMap<String, BusinessWriteAssignments>()
+    var afterBegin: () -> Unit = {}
+    lateinit var admissionStore: WriteAdmissionStore
+        private set
+    lateinit var recovery: WriteRecoveryAssembly
+        private set
+    val runtime: BusinessMetadataRuntime =
+        BusinessMetadataRuntime.create(
+            BusinessMetadataSpec(
+                repositories = repositories,
+                metadataTransactionManager = transactionManager,
+                domainOccupancy = BusinessDomainOccupancy { DomainOccupancyEvidence.Empty },
+                controlledAuthority = controlled,
+                assignments = { selectedAssignments[it.operationId] },
+                transitions = ::transitionsOver,
+            ),
+        )
+
+    /** What production has today: no transition service, no controlled authority, no occupancy. */
+    val production: BusinessMetadataRuntime = BusinessMetadataRuntime.create(repositories, transactionManager)
+
+    val operators =
+        BusinessOperatorFacade(
+            BusinessSetupService(repositories.installation, repositories.identity, repositories.grants),
+            repositories.installation,
+            transactionManager,
+        )
+
+    private fun transitionsOver(adapters: BusinessTransitionAdapters): TransitionService {
+        val named = NamedParameterJdbcTemplate(dataSource)
+        val repository = WriteAdmissionRepository(named)
+        val factory = WriteAdmissionRuntimeFactory(named, digests, repository, WriterSettlementVerifier())
+        val hook = WriteRecoveryAssembly.enqueueHook(factory)
+        admissionStore = proxied(WriteAdmissionStore(repository, digests, adapters.liveAuthority, Clock.systemUTC(), hook))
+        recovery =
+            WriteRecoveryAssembly.create(
+                WriteRecoverySpec(
+                    runtimeFactory = factory,
+                    admissionStore = admissionStore,
+                    metadataTransactionManager = transactionManager,
+                    settlement = UntouchedWriter,
+                    eligibility = adapters.eligibility,
+                    targetResolver = adapters.targetResolver,
+                    applier = adapters.applier,
+                    issuance = CredentialIssuance { error("No Business reduction issues a credential") },
+                ),
+            )
+        return object : TransitionService by recovery.transitions {
+            override fun begin(
+                command: TransitionCommand,
+                verifiedContext: VerifiedTransitionContext,
+            ): TransitionOutcome =
+                recovery.transitions.begin(command, verifiedContext).also {
+                    statements.markBeginReturned()
+                    afterBegin()
+                }
+        }
+    }
+
+    private fun proxied(store: WriteAdmissionStore): WriteAdmissionStore {
+        val manager: TransactionManager = transactionManager
+        val factory = ProxyFactory(store)
+        factory.isProxyTargetClass = true
+        factory.addAdvice(TransactionInterceptor(manager, AnnotationTransactionAttributeSource()))
+        return factory.proxy as WriteAdmissionStore
+    }
+
+    override fun close() = pool.close()
+
+    private companion object {
+        const val CONNECTION_TIMEOUT_MS = 10_000L
+    }
+}

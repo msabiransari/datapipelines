@@ -1,0 +1,724 @@
+package co.datapipelines.auth.business
+
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.core.PreparedStatementSetter
+import org.springframework.jdbc.core.RowMapper
+import java.sql.ResultSet
+import java.sql.Timestamp
+import java.time.Instant
+import java.util.UUID
+
+/**
+ * JDBC repository for `business_auth` principals, identity links, memberships, clients,
+ * client admissions, service mappings, datasource bindings, and sessions (#1292).
+ */
+@Suppress("TooManyFunctions")
+class BusinessIdentityRepository(
+    private val jdbc: JdbcTemplate,
+) {
+    /** Locks principals in deterministic ascending UUID order to preserve §A.3 lock order. */
+    fun lockPrincipalsForUpdate(principalIds: Collection<UUID>): List<BusinessPrincipalRow> {
+        val sorted = principalIds.distinct().sortedBy { it.toString() }
+        if (sorted.isEmpty()) return emptyList()
+        val placeholders = sorted.joinToString(",") { "?" }
+        return jdbc.query(
+            """
+            SELECT id, kind, status, owner_principal_id, revision
+              FROM business_auth.principals
+             WHERE id IN ($placeholders)
+             ORDER BY id
+               FOR UPDATE
+            """,
+            PreparedStatementSetter { ps -> sorted.forEachIndexed { idx, id -> ps.setObject(idx + 1, id) } },
+            PRINCIPAL_MAPPER,
+        )
+    }
+
+    fun findPrincipal(principalId: UUID): BusinessPrincipalRow? =
+        jdbc
+            .query(
+                "SELECT id, kind, status, owner_principal_id, revision FROM business_auth.principals WHERE id = ?",
+                PRINCIPAL_MAPPER,
+                principalId,
+            ).singleOrNull()
+
+    /** The owners of the service principals among [principalIds]; a service never changes its owner. */
+    fun findOwnerIds(principalIds: Collection<UUID>): Set<UUID> {
+        val ids = principalIds.distinct()
+        if (ids.isEmpty()) return emptySet()
+        return jdbc
+            .query(
+                "SELECT owner_principal_id FROM business_auth.principals " +
+                    "WHERE owner_principal_id IS NOT NULL AND id IN (${ids.joinToString(",") { "?" }})",
+                PreparedStatementSetter { ps -> ids.forEachIndexed { idx, id -> ps.setObject(idx + 1, id) } },
+                RowMapper { rs, _ -> rs.getObject("owner_principal_id", UUID::class.java) },
+            ).toSet()
+    }
+
+    fun findOwnedServicePrincipals(ownerPrincipalId: UUID): List<BusinessPrincipalRow> =
+        jdbc.query(
+            """
+            SELECT id, kind, status, owner_principal_id, revision
+              FROM business_auth.principals
+             WHERE owner_principal_id = ?
+             ORDER BY id
+            """,
+            PRINCIPAL_MAPPER,
+            ownerPrincipalId,
+        )
+
+    fun insertPrincipal(
+        id: UUID,
+        kind: String,
+        ownerPrincipalId: UUID? = null,
+    ): BusinessPrincipalRow {
+        val ownerKind = "human".takeIf { kind == "service" }
+        return requireNotNull(
+            jdbc
+                .query(
+                    """
+                    INSERT INTO business_auth.principals (id, kind, status, owner_principal_id, owner_kind, revision)
+                    VALUES (?, ?, 'ACTIVE', ?, ?, 1)
+                    RETURNING id, kind, status, owner_principal_id, revision
+                    """,
+                    PRINCIPAL_MAPPER,
+                    id,
+                    kind,
+                    ownerPrincipalId,
+                    ownerKind,
+                ).singleOrNull(),
+        )
+    }
+
+    fun updatePrincipalStatus(
+        principalId: UUID,
+        status: String,
+    ): BusinessPrincipalRow? =
+        jdbc
+            .query(
+                """
+                UPDATE business_auth.principals
+                   SET status = ?, revision = revision + 1, updated_at = clock_timestamp()
+                 WHERE id = ?
+                RETURNING id, kind, status, owner_principal_id, revision
+                """,
+                PRINCIPAL_MAPPER,
+                status,
+                principalId,
+            ).singleOrNull()
+
+    fun findIdentityLinkByIssuerSubject(
+        issuer: String,
+        subject: String,
+    ): BusinessIdentityLinkRow? =
+        jdbc
+            .query(
+                """
+                SELECT id, principal_id, issuer, subject, status, revision, source_revision, revoked_at
+                  FROM business_auth.identity_links
+                 WHERE issuer = ? AND subject = ?
+                """,
+                IDENTITY_LINK_MAPPER,
+                issuer,
+                subject,
+            ).singleOrNull()
+
+    /** Reads a link without locking it, to learn which principal must be locked before the link row is. */
+    fun findIdentityLink(linkId: UUID): BusinessIdentityLinkRow? =
+        jdbc
+            .query(
+                """
+                SELECT id, principal_id, issuer, subject, status, revision, source_revision, revoked_at
+                  FROM business_auth.identity_links
+                 WHERE id = ?
+                """,
+                IDENTITY_LINK_MAPPER,
+                linkId,
+            ).singleOrNull()
+
+    fun findIdentityLinkForUpdate(linkId: UUID): BusinessIdentityLinkRow? =
+        jdbc
+            .query(
+                """
+                SELECT id, principal_id, issuer, subject, status, revision, source_revision, revoked_at
+                  FROM business_auth.identity_links
+                 WHERE id = ?
+                   FOR UPDATE
+                """,
+                IDENTITY_LINK_MAPPER,
+                linkId,
+            ).singleOrNull()
+
+    fun insertIdentityLink(
+        id: UUID,
+        principalId: UUID,
+        issuer: String,
+        subject: String,
+        status: String = "PENDING",
+        sourceRevision: Long = 1L,
+    ): BusinessIdentityLinkRow =
+        requireNotNull(
+            jdbc
+                .query(
+                    """
+                    INSERT INTO business_auth.identity_links
+                        (id, principal_id, principal_kind, issuer, subject, status, revision, source_revision)
+                    VALUES (?, ?, 'human', ?, ?, ?, 1, ?)
+                    RETURNING id, principal_id, issuer, subject, status, revision, source_revision, revoked_at
+                    """,
+                    IDENTITY_LINK_MAPPER,
+                    id,
+                    principalId,
+                    issuer,
+                    subject,
+                    status,
+                    sourceRevision,
+                ).singleOrNull(),
+        )
+
+    fun activateIdentityLink(
+        linkId: UUID,
+        sourceRevision: Long,
+    ): BusinessIdentityLinkRow? =
+        jdbc
+            .query(
+                """
+                UPDATE business_auth.identity_links
+                   SET status = 'ACTIVE',
+                       revision = revision + 1,
+                       source_revision = GREATEST(source_revision, ?),
+                       updated_at = clock_timestamp()
+                 WHERE id = ? AND status IN ('PENDING', 'QUARANTINED')
+                RETURNING id, principal_id, issuer, subject, status, revision, source_revision, revoked_at
+                """,
+                IDENTITY_LINK_MAPPER,
+                sourceRevision,
+                linkId,
+            ).singleOrNull()
+
+    fun revokeIdentityLink(
+        linkId: UUID,
+        sourceRevision: Long,
+        reason: String,
+    ): BusinessIdentityLinkRow? =
+        jdbc
+            .query(
+                """
+                UPDATE business_auth.identity_links
+                   SET status = 'REVOKED',
+                       revision = revision + 1,
+                       source_revision = GREATEST(source_revision, ?),
+                       revoked_at = COALESCE(revoked_at, clock_timestamp()),
+                       revoked_reason = ?,
+                       updated_at = clock_timestamp()
+                 WHERE id = ?
+                RETURNING id, principal_id, issuer, subject, status, revision, source_revision, revoked_at
+                """,
+                IDENTITY_LINK_MAPPER,
+                sourceRevision,
+                reason,
+                linkId,
+            ).singleOrNull()
+
+    fun quarantinePendingLinks(): Int =
+        jdbc.update(
+            """
+            UPDATE business_auth.identity_links
+               SET status = 'QUARANTINED', revision = revision + 1, updated_at = clock_timestamp()
+             WHERE status = 'PENDING'
+            """,
+        )
+
+    fun findMembership(
+        tenantId: UUID,
+        principalId: UUID,
+    ): BusinessMembershipRow? =
+        jdbc
+            .query(
+                """
+                SELECT id, tenant_id, principal_id, status, valid_from, valid_until, revision
+                  FROM business_auth.memberships
+                 WHERE tenant_id = ? AND principal_id = ?
+                """,
+                MEMBERSHIP_MAPPER,
+                tenantId,
+                principalId,
+            ).singleOrNull()
+
+    fun upsertMembership(
+        id: UUID,
+        tenantId: UUID,
+        principalId: UUID,
+        status: String,
+        validFrom: Instant,
+        validUntil: Instant?,
+    ): BusinessMembershipRow =
+        requireNotNull(
+            jdbc
+                .query(
+                    """
+                    INSERT INTO business_auth.memberships
+                        (id, tenant_id, principal_id, status, valid_from, valid_until, revision)
+                    VALUES (?, ?, ?, ?, ?, ?, 1)
+                    ON CONFLICT (tenant_id, principal_id) DO UPDATE
+                       SET status = EXCLUDED.status,
+                           valid_from = EXCLUDED.valid_from,
+                           valid_until = EXCLUDED.valid_until,
+                           revision = business_auth.memberships.revision + 1,
+                           updated_at = clock_timestamp()
+                    RETURNING id, tenant_id, principal_id, status, valid_from, valid_until, revision
+                    """,
+                    MEMBERSHIP_MAPPER,
+                    id,
+                    tenantId,
+                    principalId,
+                    status,
+                    Timestamp.from(validFrom),
+                    validUntil?.let(Timestamp::from),
+                ).singleOrNull(),
+        )
+
+    fun countActiveMembershipsInNonDefaultTenants(): Long =
+        requireNotNull(
+            jdbc.queryForObject(
+                """
+                SELECT count(*)
+                  FROM business_auth.memberships m
+                  JOIN business_auth.tenants t ON t.id = m.tenant_id
+                 WHERE NOT t.is_default AND m.status = 'ACTIVE'
+                """,
+                Long::class.java,
+            ),
+        )
+
+    fun findClient(clientId: UUID): BusinessClientRow? =
+        jdbc
+            .query(
+                "SELECT id, code, kind, enabled, revision FROM business_auth.clients WHERE id = ?",
+                CLIENT_MAPPER,
+                clientId,
+            ).singleOrNull()
+
+    fun insertClient(
+        id: UUID,
+        code: String,
+        kind: String,
+        enabled: Boolean = true,
+    ): BusinessClientRow =
+        requireNotNull(
+            jdbc
+                .query(
+                    """
+                    INSERT INTO business_auth.clients (id, code, kind, enabled, revision)
+                    VALUES (?, ?, ?, ?, 1)
+                    RETURNING id, code, kind, enabled, revision
+                    """,
+                    CLIENT_MAPPER,
+                    id,
+                    code,
+                    kind,
+                    enabled,
+                ).singleOrNull(),
+        )
+
+    fun updateClientEnabled(
+        clientId: UUID,
+        enabled: Boolean,
+    ): BusinessClientRow? =
+        jdbc
+            .query(
+                """
+                UPDATE business_auth.clients
+                   SET enabled = ?, revision = revision + 1, updated_at = clock_timestamp()
+                 WHERE id = ?
+                RETURNING id, code, kind, enabled, revision
+                """,
+                CLIENT_MAPPER,
+                enabled,
+                clientId,
+            ).singleOrNull()
+
+    fun findClientAdmission(
+        clientId: UUID,
+        principalId: UUID,
+        audience: String,
+    ): BusinessClientAdmissionRow? =
+        jdbc
+            .query(
+                """
+                SELECT id, client_id, principal_id, audience, status, revision
+                  FROM business_auth.client_admissions
+                 WHERE client_id = ? AND principal_id = ? AND audience = ?
+                """,
+                CLIENT_ADMISSION_MAPPER,
+                clientId,
+                principalId,
+                audience,
+            ).singleOrNull()
+
+    /** Whether the principal is admitted on the client, for any audience. */
+    fun hasActiveClientAdmission(
+        clientId: UUID,
+        principalId: UUID,
+    ): Boolean =
+        jdbc.queryForObject(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM business_auth.client_admissions
+                 WHERE client_id = ? AND principal_id = ? AND status = 'ACTIVE'
+            )
+            """,
+            Boolean::class.java,
+            clientId,
+            principalId,
+        ) == true
+
+    /** Reads the version just written by a reduction on the same transaction's connection. */
+    fun findReductionPin(
+        target: BusinessReductionTarget,
+        id: UUID,
+    ): BusinessReductionPin? =
+        jdbc
+            .query(
+                "SELECT ${target.stateExpression}, ${target.revisionColumn} FROM ${target.table} WHERE id = ?",
+                { rs, _ -> BusinessReductionPin(target, id, rs.getString(1), rs.getLong(2)) },
+                id,
+            ).singleOrNull()
+
+    /** Whether the stored row still has the exact state and revision written by the reduction. */
+    fun matchesReductionPin(pin: BusinessReductionPin): Boolean {
+        val target = pin.target
+        return jdbc
+            .queryForList(
+                "SELECT ${target.stateExpression} = ? AND ${target.revisionColumn} = ? FROM ${target.table} WHERE id = ?",
+                Boolean::class.javaObjectType,
+                pin.state,
+                pin.revision,
+                pin.id,
+            ).singleOrNull() == true
+    }
+
+    fun upsertClientAdmission(
+        id: UUID,
+        clientId: UUID,
+        principalId: UUID,
+        audience: String,
+        status: String,
+    ): BusinessClientAdmissionRow =
+        requireNotNull(
+            jdbc
+                .query(
+                    """
+                    INSERT INTO business_auth.client_admissions
+                        (id, client_id, principal_id, audience, status, revision)
+                    VALUES (?, ?, ?, ?, ?, 1)
+                    ON CONFLICT (client_id, principal_id, audience) DO UPDATE
+                       SET status = EXCLUDED.status,
+                           revision = business_auth.client_admissions.revision + 1,
+                           updated_at = clock_timestamp()
+                    RETURNING id, client_id, principal_id, audience, status, revision
+                    """,
+                    CLIENT_ADMISSION_MAPPER,
+                    id,
+                    clientId,
+                    principalId,
+                    audience,
+                    status,
+                ).singleOrNull(),
+        )
+
+    fun findServiceMappingByClient(clientId: UUID): BusinessServiceMappingRow? =
+        jdbc
+            .query(
+                """
+                SELECT sm.client_id, sm.service_principal_id, c.code AS client_code,
+                       c.enabled AS client_enabled, p.status AS principal_status, p.owner_principal_id, sm.revision
+                  FROM business_auth.service_mappings sm
+                  JOIN business_auth.clients c ON c.id = sm.client_id
+                  JOIN business_auth.principals p ON p.id = sm.service_principal_id
+                 WHERE sm.client_id = ?
+                """,
+                SERVICE_MAPPING_MAPPER,
+                clientId,
+            ).singleOrNull()
+
+    fun bindServiceClient(
+        clientId: UUID,
+        servicePrincipalId: UUID,
+    ): Int =
+        jdbc.update(
+            """
+            INSERT INTO business_auth.service_mappings
+                (client_id, client_kind, service_principal_id, principal_kind, revision)
+            VALUES (?, 'confidential', ?, 'service', 1)
+            ON CONFLICT (client_id) DO UPDATE
+               SET service_principal_id = EXCLUDED.service_principal_id,
+                   revision = business_auth.service_mappings.revision + 1,
+                   updated_at = clock_timestamp()
+            """,
+            clientId,
+            servicePrincipalId,
+        )
+
+    fun upsertDatasourceBinding(
+        id: UUID,
+        workspaceId: UUID,
+        logicalName: String,
+        physicalDatasourceName: String,
+        status: String = "ACTIVE",
+    ): BusinessDatasourceBindingRow =
+        requireNotNull(
+            jdbc
+                .query(
+                    """
+                    INSERT INTO business_auth.datasource_bindings
+                        (id, workspace_id, logical_name, physical_datasource_name, status, revision)
+                    VALUES (?, ?, ?, ?, ?, 1)
+                    ON CONFLICT (workspace_id, logical_name) DO UPDATE
+                       SET physical_datasource_name = EXCLUDED.physical_datasource_name,
+                           status = EXCLUDED.status,
+                           revision = business_auth.datasource_bindings.revision + 1,
+                           updated_at = clock_timestamp()
+                    RETURNING id, workspace_id, logical_name, physical_datasource_name, status, revision
+                    """,
+                    DATASOURCE_BINDING_MAPPER,
+                    id,
+                    workspaceId,
+                    logicalName,
+                    physicalDatasourceName,
+                    status,
+                ).singleOrNull(),
+        )
+
+    @Suppress("LongParameterList")
+    fun insertSession(
+        sid: UUID,
+        clientId: UUID,
+        subjectPrincipalId: UUID,
+        actorPrincipalId: UUID?,
+        selectedAssignmentId: UUID?,
+        restoreEpoch: Long,
+        expiresAt: Instant,
+    ): BusinessSessionRow {
+        val actorKind = "human".takeIf { actorPrincipalId != null }
+        return requireNotNull(
+            jdbc
+                .query(
+                    """
+                    INSERT INTO business_auth.sessions
+                        (sid, client_id, subject_principal_id, subject_kind, actor_principal_id, actor_kind,
+                         selected_assignment_id, session_revision, context_revision, restore_epoch, state, expires_at)
+                    VALUES (?, ?, ?, 'human', ?, ?, ?, 1, 1, ?, 'ACTIVE', ?)
+                    RETURNING sid, client_id, subject_principal_id, actor_principal_id, selected_assignment_id,
+                              session_revision, context_revision, restore_epoch, state, expires_at
+                    """,
+                    SESSION_MAPPER,
+                    sid,
+                    clientId,
+                    subjectPrincipalId,
+                    actorPrincipalId,
+                    actorKind,
+                    selectedAssignmentId,
+                    restoreEpoch,
+                    Timestamp.from(expiresAt),
+                ).singleOrNull(),
+        )
+    }
+
+    fun findSession(sid: UUID): BusinessSessionRow? =
+        jdbc
+            .query(
+                """
+                SELECT sid, client_id, subject_principal_id, actor_principal_id, selected_assignment_id,
+                       session_revision, context_revision, restore_epoch, state, expires_at
+                  FROM business_auth.sessions
+                 WHERE sid = ?
+                """,
+                SESSION_MAPPER,
+                sid,
+            ).singleOrNull()
+
+    /** Ends every active session in which the principal is the subject or the actor. */
+    fun endSessionsOfPrincipal(principalId: UUID): Int =
+        endSessions("(s.subject_principal_id = ? OR s.actor_principal_id = ?)", principalId, principalId)
+
+    /** Ends every active session that selects the assignment. */
+    fun endSessionsOfAssignment(assignmentId: UUID): Int = endSessions("s.selected_assignment_id = ?", assignmentId)
+
+    /** Ends every active session on the client. */
+    fun endSessionsOfClient(clientId: UUID): Int = endSessions("s.client_id = ?", clientId)
+
+    /** Ends the principal's active sessions on one client. */
+    fun endSessionsOfPrincipalOnClient(
+        principalId: UUID,
+        clientId: UUID,
+    ): Int =
+        endSessions(
+            "(s.subject_principal_id = ? OR s.actor_principal_id = ?) AND s.client_id = ?",
+            principalId,
+            principalId,
+            clientId,
+        )
+
+    /** Ends the principal's active sessions whose selected assignment is scoped to the tenant. */
+    fun endSessionsOfPrincipalInTenant(
+        principalId: UUID,
+        tenantId: UUID,
+    ): Int =
+        endSessions(
+            "(s.subject_principal_id = ? OR s.actor_principal_id = ?) AND $SELECTED_IN_TENANT",
+            principalId,
+            principalId,
+            tenantId,
+        )
+
+    /** Ends every active session whose selected assignment is scoped to the tenant. */
+    fun endSessionsInTenant(tenantId: UUID): Int = endSessions(SELECTED_IN_TENANT, tenantId)
+
+    /** Ends every active session whose selected assignment is of the role. */
+    fun endSessionsOfRole(
+        roleNamespace: String,
+        roleId: UUID,
+    ): Int =
+        endSessions(
+            "EXISTS (SELECT 1 FROM business_auth.assignments a WHERE a.id = s.selected_assignment_id " +
+                "AND a.role_namespace = ? AND a.role_id = ?)",
+            roleNamespace,
+            roleId,
+        )
+
+    /** Locks the matching sessions in id order, then ends them; [condition] is one of this class's fixed fragments. */
+    private fun endSessions(
+        condition: String,
+        vararg arguments: Any,
+    ): Int =
+        jdbc.update(
+            """
+            UPDATE business_auth.sessions
+               SET state = 'REVOKED', session_revision = session_revision + 1, updated_at = clock_timestamp()
+             WHERE sid IN (
+                   SELECT s.sid FROM business_auth.sessions s
+                    WHERE s.state IN ('ACTIVE', 'PENDING_TRANSITION') AND $condition
+                    ORDER BY s.sid
+                      FOR UPDATE
+             )
+            """,
+            *arguments,
+        )
+
+    fun revokeAllActiveSessions(): Int =
+        jdbc.update(
+            """
+            UPDATE business_auth.sessions
+               SET state = 'REVOKED', session_revision = session_revision + 1, updated_at = clock_timestamp()
+             WHERE state IN ('ACTIVE', 'PENDING_TRANSITION')
+            """,
+        )
+
+    private companion object {
+        const val SELECTED_IN_TENANT =
+            "EXISTS (SELECT 1 FROM business_auth.assignments a WHERE a.id = s.selected_assignment_id AND a.tenant_id = ?)"
+
+        val PRINCIPAL_MAPPER =
+            RowMapper { rs: ResultSet, _: Int ->
+                BusinessPrincipalRow(
+                    id = rs.getObject("id", UUID::class.java),
+                    kind = rs.getString("kind"),
+                    status = rs.getString("status"),
+                    ownerPrincipalId = rs.getObject("owner_principal_id", UUID::class.java),
+                    revision = rs.getLong("revision"),
+                )
+            }
+
+        val IDENTITY_LINK_MAPPER =
+            RowMapper { rs: ResultSet, _: Int ->
+                BusinessIdentityLinkRow(
+                    id = rs.getObject("id", UUID::class.java),
+                    principalId = rs.getObject("principal_id", UUID::class.java),
+                    issuer = rs.getString("issuer"),
+                    subject = rs.getString("subject"),
+                    status = rs.getString("status"),
+                    revision = rs.getLong("revision"),
+                    sourceRevision = rs.getLong("source_revision"),
+                    revokedAt = rs.getTimestamp("revoked_at")?.toInstant(),
+                )
+            }
+
+        val MEMBERSHIP_MAPPER =
+            RowMapper { rs: ResultSet, _: Int ->
+                BusinessMembershipRow(
+                    id = rs.getObject("id", UUID::class.java),
+                    tenantId = rs.getObject("tenant_id", UUID::class.java),
+                    principalId = rs.getObject("principal_id", UUID::class.java),
+                    status = rs.getString("status"),
+                    validFrom = rs.getTimestamp("valid_from").toInstant(),
+                    validUntil = rs.getTimestamp("valid_until")?.toInstant(),
+                    revision = rs.getLong("revision"),
+                )
+            }
+
+        val CLIENT_MAPPER =
+            RowMapper { rs: ResultSet, _: Int ->
+                BusinessClientRow(
+                    id = rs.getObject("id", UUID::class.java),
+                    code = rs.getString("code"),
+                    kind = rs.getString("kind"),
+                    enabled = rs.getBoolean("enabled"),
+                    revision = rs.getLong("revision"),
+                )
+            }
+
+        val CLIENT_ADMISSION_MAPPER =
+            RowMapper { rs: ResultSet, _: Int ->
+                BusinessClientAdmissionRow(
+                    id = rs.getObject("id", UUID::class.java),
+                    clientId = rs.getObject("client_id", UUID::class.java),
+                    principalId = rs.getObject("principal_id", UUID::class.java),
+                    audience = rs.getString("audience"),
+                    status = rs.getString("status"),
+                    revision = rs.getLong("revision"),
+                )
+            }
+
+        val SERVICE_MAPPING_MAPPER =
+            RowMapper { rs: ResultSet, _: Int ->
+                BusinessServiceMappingRow(
+                    clientId = rs.getObject("client_id", UUID::class.java),
+                    servicePrincipalId = rs.getObject("service_principal_id", UUID::class.java),
+                    clientCode = rs.getString("client_code"),
+                    clientEnabled = rs.getBoolean("client_enabled"),
+                    principalStatus = rs.getString("principal_status"),
+                    ownerPrincipalId = rs.getObject("owner_principal_id", UUID::class.java),
+                    revision = rs.getLong("revision"),
+                )
+            }
+
+        val DATASOURCE_BINDING_MAPPER =
+            RowMapper { rs: ResultSet, _: Int ->
+                BusinessDatasourceBindingRow(
+                    id = rs.getObject("id", UUID::class.java),
+                    workspaceId = rs.getObject("workspace_id", UUID::class.java),
+                    logicalName = rs.getString("logical_name"),
+                    physicalDatasourceName = rs.getString("physical_datasource_name"),
+                    status = rs.getString("status"),
+                    revision = rs.getLong("revision"),
+                )
+            }
+
+        val SESSION_MAPPER =
+            RowMapper { rs: ResultSet, _: Int ->
+                BusinessSessionRow(
+                    sid = rs.getObject("sid", UUID::class.java),
+                    clientId = rs.getObject("client_id", UUID::class.java),
+                    subjectPrincipalId = rs.getObject("subject_principal_id", UUID::class.java),
+                    actorPrincipalId = rs.getObject("actor_principal_id", UUID::class.java),
+                    selectedAssignmentId = rs.getObject("selected_assignment_id", UUID::class.java),
+                    sessionRevision = rs.getLong("session_revision"),
+                    contextRevision = rs.getLong("context_revision"),
+                    restoreEpoch = rs.getLong("restore_epoch"),
+                    state = rs.getString("state"),
+                    expiresAt = rs.getTimestamp("expires_at").toInstant(),
+                )
+            }
+    }
+}

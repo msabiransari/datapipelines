@@ -758,6 +758,10 @@ datapipelines:
     retention:
       protection-days: ${DATAPIPELINES_LAKE_RETENTION_PROTECTION_DAYS:7}
       orphan-grace-hours: ${DATAPIPELINES_LAKE_RETENTION_ORPHAN_GRACE_HOURS:72}
+  # §3.37 (#1292) — optional Business identities and authorization metadata; off by default.
+  # When false, no business_auth schema or Flyway history is created and no Business beans load.
+  business:
+    enabled: ${DATAPIPELINES_BUSINESS_ENABLED:false}
 
 # db-scheduler's starter reads its OWN prefix; every value is a datapipelines.scheduler.* key above
 # (configuration.md §3.29 is the one definition — D8), so the library's defaults (10 threads, a

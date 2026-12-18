@@ -22,10 +22,12 @@ own-module      co.datapipelines.application.dependencies.ReleaseGoldenGenerator
 own-module      co.datapipelines.application.dependencies.ReleaseGoldenParityTest  reaches the root (marker,user.dir) to read only its own module: modules/application/src/test/resources/dependencies/release-goldens (ReleaseGoldens.DIR)
 own-module      co.datapipelines.application.transition.WriteTransitionSqlAppendOnlyTest  reaches the root (marker,user.dir) to read only its own module: modules/application/src/main/kotlin
 own-module      co.datapipelines.auth.AuthBoundaryTest  reaches the root (marker,user.dir) to read only its own module: modules/auth/src/main/kotlin
+own-module      co.datapipelines.auth.business.BusinessAuditAppendOnlyTest  reaches the root (marker) to read only its own module: modules/auth/src/main/kotlin
 own-module      co.datapipelines.auth.PromotionServerKeysTest  reaches the root (marker,user.dir) to read only its own module: modules/auth/src/main/kotlin/co/datapipelines/auth/PromotionProperties.kt
 own-module      co.datapipelines.calculators.CalculatorPurityTest  reaches the root (marker) to read only its own module: modules/calculators/build.gradle.kts modules/calculators/src/main/kotlin
 own-module      co.datapipelines.config.AuthOAuthRulesTest  reaches the root (cwd,marker) through ConfigSnapshots.lakeDefaults to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.AuthProviderRulesTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
+own-module      co.datapipelines.config.BusinessConfigValidatorTest  reaches the root (cwd,marker) through ConfigSnapshots.lakeDefaults to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.ConfigValidatorDemoApiTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.ConfigValidatorEndpointsTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.ConfigValidatorExecutorTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
@@ -95,6 +97,7 @@ waived-for-cost ProbeVerificationTest  starts a nested build: GradleRunner (1.3 
 # waived-for-cost by time: a class measured over 120 s by itself in a stage-3 run (no container).
 waived-for-cost co.datapipelines.config.DriverVersionSpecDriftTest  measured 271 s alone (276 s in the full stage-3 run, 2026-11-15; its bump rehearsals walk the tree per case)
 waived-for-cost co.datapipelines.config.MetadataDefaultPrivilegeUpgradeStartupTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.config.BusinessMetadataStartupIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.config.MetadataLoginGuardIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.config.MetadataLoginsStartupTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.config.MetadataPrivilegeSplitIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -105,6 +108,9 @@ waived-for-cost co.datapipelines.config.SampleRoleProvisioningIntegrationTest  s
 # the migrations under modules/app. The merge gate and CI run them; follow-up issue named in #995.
 waived-for-cost co.datapipelines.ApplicationSmokeTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.application.admission.WriteAdmissionStoreIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.business.BusinessAuditIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.business.BusinessSetupAndRepositoriesIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.web.admin.DpAdminBusinessAuditIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.checks.PipelineCheckRunRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.compatibility.LocalWriteCompatibilityCliIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.datasources.LakeTableRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -420,6 +426,7 @@ waived-for-cost co.datapipelines.integration.AuthSurfaceInventoryE2eTest  starts
 waived-for-cost co.datapipelines.integration.ScriptNodeMigrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.WorkspaceRolesMigrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.WriteAdmissionContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.PackagingBusinessMetadataContractTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.WorkspacesRekeyMigrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.PickerInventoryProcedureTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.MetadataTargetUpgradeE2eTest  starts a container or context: PostgreSQLContainer

@@ -1,6 +1,7 @@
--- Makes one login the owner of the database it is run in (#1236, docs/deployment.md §4.1.1): the database itself, the
--- schemas `public` and `customer_auth`, and every table, view, sequence, routine and type in them. Data is not
--- touched, and the grants each object already carries stay. Repeatable: what the login owns already is left alone.
+-- Makes one login the owner of the database it is run in (#1236, #1292, docs/deployment.md §4.1.1): the database
+-- itself, any existing schemas among `public`, `customer_auth`, and `business_auth`, and every table, view, sequence,
+-- routine and type in them. Data is not touched, and the grants each object already carries stay. Repeatable: what the
+-- login owns already is left alone.
 --
 -- REASSIGN OWNED would be one line and does not work here: PostgreSQL refuses it for the login that initialised the
 -- cluster, which is exactly the login a pre-split installation ran as. Objects an extension created are the
@@ -28,7 +29,7 @@ BEGIN
     FOR target IN
         SELECT 1 AS step, 'SCHEMA' AS kind, quote_ident(n.nspname) AS name
           FROM pg_catalog.pg_namespace n
-         WHERE n.nspname IN ('public', 'customer_auth')
+         WHERE n.nspname IN ('public', 'customer_auth', 'business_auth')
            -- The modern default owner of `public` IS "whoever owns the database".
            AND pg_catalog.pg_get_userbyid(n.nspowner) NOT IN (new_owner, 'pg_database_owner')
         UNION ALL
@@ -36,7 +37,7 @@ BEGIN
                                  WHEN 'f' THEN 'FOREIGN TABLE' ELSE 'TABLE' END,
                c.oid::regclass::text
           FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-         WHERE n.nspname IN ('public', 'customer_auth') AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+         WHERE n.nspname IN ('public', 'customer_auth', 'business_auth') AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
            AND pg_catalog.pg_get_userbyid(c.relowner) <> new_owner
            -- 'e' an extension's; 'a' and 'i' a column's own sequence, which follows its table.
            AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
@@ -45,7 +46,7 @@ BEGIN
         UNION ALL
         SELECT 3, 'ROUTINE', p.oid::regprocedure::text
           FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-         WHERE n.nspname IN ('public', 'customer_auth')
+         WHERE n.nspname IN ('public', 'customer_auth', 'business_auth')
            AND pg_catalog.pg_get_userbyid(p.proowner) <> new_owner
            AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
                             WHERE d.classid = 'pg_catalog.pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
@@ -53,7 +54,7 @@ BEGIN
         SELECT 4, 'TYPE', t.oid::regtype::text
           FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
           LEFT JOIN pg_catalog.pg_class c ON c.oid = t.typrelid
-         WHERE n.nspname IN ('public', 'customer_auth')
+         WHERE n.nspname IN ('public', 'customer_auth', 'business_auth')
            -- A table's row type and an array type follow what they belong to.
            AND (t.typtype IN ('e', 'd', 'r') OR c.relkind = 'c')
            AND pg_catalog.pg_get_userbyid(t.typowner) <> new_owner

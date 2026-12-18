@@ -140,8 +140,8 @@ class PromotionFamilyCompletenessTest {
     fun `an unclassified version table is reported in any schema and any db directory`() {
         val ddl = "CREATE TABLE rogue_versions (widget_id UUID, version INT NOT NULL, PRIMARY KEY (widget_id, version));"
         problems(plantSql("migration/V999__rogue.sql", ddl)) shouldHaveProblem "version table 'rogue_versions'"
-        problems(plantSql("business-auth/V1__roles.sql", ddl.replace("rogue_versions", "business_auth.permission_versions")))
-            .shouldHaveProblem("version table 'business_auth.permission_versions'")
+        problems(plantSql("business-auth/V99__rogue.sql", ddl.replace("rogue_versions", "business_auth.rogue_role_versions")))
+            .shouldHaveProblem("version table 'business_auth.rogue_role_versions'")
         // An ALTER makes a version table of one that was none: environment-local `users`, then with a release state.
         val evolved = "ALTER TABLE users ADD COLUMN version INT, ADD COLUMN state TEXT CHECK (state IN ('DRAFT', 'RELEASED'));"
         problems(plantSql("migration/V999__late.sql", evolved)) shouldHaveProblem "authored version table 'users'"
@@ -151,7 +151,10 @@ class PromotionFamilyCompletenessTest {
         val local = documented("role_versions", "environment-local")
         val planted = plantSql("migration/V999__roles.sql", authored, local)
         problems(planted) shouldHaveProblem "authored version table 'role_versions'"
-        val declared = CLASSIFICATIONS.copy(localTables = listOf(LocalOnlyTableDeclaration("Role", "role_versions", "roles stay local")))
+        val declared =
+            CLASSIFICATIONS.copy(
+                localTables = LOCAL_ONLY_METADATA_TABLES + LocalOnlyTableDeclaration("Role", "role_versions", "roles stay local"),
+            )
         problems(planted, declared).shouldBeEmpty()
         problems(classifications = declared) shouldHaveProblem "stale LOCAL_ONLY table 'role_versions'"
         problems(plantSql("migration/V999__roles.sql", authored, documented("role_versions", "promotable"))) shouldHaveProblem
@@ -166,7 +169,7 @@ class PromotionFamilyCompletenessTest {
         omitted shouldHaveProblem "version table 'lake_table_definition_versions' (resource=LakeTableDefinition"
         omitted shouldHaveProblem "release lifecycle source 'LakeDefinitionService'"
 
-        val entry = DEFERRED_PORTABLE.single()
+        val entry = DEFERRED_PORTABLE.single { it.familyKey == LAKE }
         val mention = "-- CREATE TABLE ${entry.versionTable} (table_id UUID, version INT);\nSELECT '${entry.versionTable}';"
         problems(SOURCES.with(entry.migrationPath, mention)) shouldHaveProblem "has no CREATE TABLE ${entry.versionTable}"
         deferral(entry.copy(migrationPath = "${RepositorySources.DB_RESOURCES}/migration/V999__missing.sql")) shouldHaveProblem
@@ -190,14 +193,16 @@ class PromotionFamilyCompletenessTest {
     @Test
     fun `a deferral whose family is already registered is stale`() {
         val spi = ServiceLoader.load(PromotableExtensionTestSpi::class.java).single()
-        val claimed = DEFERRED_PORTABLE.single().copy(familyKey = spi.declaration().key)
+        val claimed = DEFERRED_PORTABLE.single { it.familyKey == LAKE }.copy(familyKey = spi.declaration().key)
         PromotionProductionWiring.context().withExtension(spi).run { context ->
             val problems =
                 PromotionCompletenessReconciler(
                     SOURCES,
                     context.getBean(PromotableFamilyRegistry::class.java),
                     context.getBean(FamilyRegistry::class.java),
-                    CLASSIFICATIONS.copy(deferred = listOf(claimed)),
+                    CLASSIFICATIONS.copy(
+                        deferred = DEFERRED_PORTABLE.map { if (it.familyKey == LAKE) claimed else it },
+                    ),
                 ).problems()
             problems shouldHaveProblem
                 "stale deferral: 'LakeTableDefinition' (${claimed.familyKey}) is registered in PromotableFamilyRegistry"
@@ -239,6 +244,46 @@ class PromotionFamilyCompletenessTest {
         // The separate lake reference-scan path (#778/#791/#792) is its own and stays.
         val names = SOURCES.kotlin.values.flatMap { file -> file.types.map { it.name } }
         names shouldContainAll listOf("LakePromotionCheck", "PromotionLakeReferences", "PromotionLakeTablesQuestion")
+    }
+
+    @Test
+    fun `business P02 deferrals and local-only custom roles are enforced and refused from promotion export`() {
+        val businessKeys = listOf(BUSINESS_PERMISSION, BUSINESS_STANDARD_ROLE, BUSINESS_POLICY, BUSINESS_CUSTOM_ROLE)
+        val planner = PromotionPlanner(maxPlanVersions = 100, planDeadlineSeconds = 30, registry = registry)
+        val target =
+            PromotionIdentities.fromProjection(
+                deployment = "uat",
+                authoringEnabled = false,
+                workspace = "acme",
+                datasources = emptyList(),
+                byFamily = emptyMap(),
+                supportedFamilies = registry.portableKeys.toSet(),
+            )
+        businessKeys.forEach { key ->
+            registry[key].shouldBeNull()
+            assembled.second[key].shouldBeNull()
+            val input =
+                PromotionPlanner.Input(
+                    workspaceId = UUID.randomUUID(),
+                    lensed = false,
+                    selection = mapOf(key to listOf("item.one")),
+                    rows = emptyMap(),
+                    projection = emptyMap(),
+                    target = target,
+                    source = mockk(relaxed = true),
+                    deadline = Deadline.none(),
+                )
+            shouldThrow<ApiException> { planner.plan(input) }.message shouldContain key.wire
+        }
+        val missingBusinessDeferred =
+            problems(classifications = CLASSIFICATIONS.copy(deferred = DEFERRED_PORTABLE.filter { it.familyKey == LAKE }))
+        missingBusinessDeferred shouldHaveProblem "business_auth.permission_versions"
+        missingBusinessDeferred shouldHaveProblem "business_auth.standard_role_versions"
+        missingBusinessDeferred shouldHaveProblem "business_auth.policy_versions"
+        missingBusinessDeferred shouldHaveProblem "BusinessDefinitionService"
+
+        val missingLocalCustom = problems(classifications = CLASSIFICATIONS.copy(localTables = emptyList()))
+        missingLocalCustom shouldHaveProblem "business_auth.custom_role_versions"
     }
 
     @Test
@@ -285,7 +330,13 @@ class PromotionFamilyCompletenessTest {
         classifications: CompletenessClassifications = CLASSIFICATIONS,
     ): List<String> = PromotionCompletenessReconciler(sources, registry, assembled.second, classifications).problems()
 
-    private fun deferral(entry: DeferredPortableDeclaration) = problems(classifications = CLASSIFICATIONS.copy(deferred = listOf(entry)))
+    private fun deferral(entry: DeferredPortableDeclaration) =
+        problems(
+            classifications =
+                CLASSIFICATIONS.copy(
+                    deferred = DEFERRED_PORTABLE.map { if (it.versionTable == entry.versionTable) entry else it },
+                ),
+        )
 
     private fun plant(
         name: String,
@@ -325,6 +376,10 @@ class PromotionFamilyCompletenessTest {
 
     companion object {
         private val LAKE = FamilyKey("lake_table_definition")
+        private val BUSINESS_PERMISSION = FamilyKey("business_permission")
+        private val BUSINESS_STANDARD_ROLE = FamilyKey("business_standard_role")
+        private val BUSINESS_POLICY = FamilyKey("business_policy")
+        private val BUSINESS_CUSTOM_ROLE = FamilyKey("business_custom_role")
         private val PORTABLE =
             listOf(
                 FamilyKey.TEMPLATE,
@@ -364,10 +419,47 @@ class PromotionFamilyCompletenessTest {
                     releaseSourcePath = "modules/lake/src/main/kotlin/co/datapipelines/lake/definitions/LakeDefinitionService.kt",
                     metadataDocAnchor = "| `lake_table_definition_versions` | promotable | LakeTableDefinition |",
                 ),
+                DeferredPortableDeclaration(
+                    resourceName = "BusinessPermission",
+                    familyKey = BUSINESS_PERMISSION,
+                    versionTable = "business_auth.permission_versions",
+                    owningPackage = "P02",
+                    migrationPath = "modules/app/src/main/resources/db/business-auth/V1__business_metadata.sql",
+                    releaseSourcePath =
+                        "modules/application/src/main/kotlin/co/datapipelines/application/business/BusinessDefinitionService.kt",
+                    metadataDocAnchor = "| `business_auth.permission_versions` | promotable | BusinessPermission |",
+                ),
+                DeferredPortableDeclaration(
+                    resourceName = "BusinessStandardRole",
+                    familyKey = BUSINESS_STANDARD_ROLE,
+                    versionTable = "business_auth.standard_role_versions",
+                    owningPackage = "P02",
+                    migrationPath = "modules/app/src/main/resources/db/business-auth/V1__business_metadata.sql",
+                    releaseSourcePath =
+                        "modules/application/src/main/kotlin/co/datapipelines/application/business/BusinessDefinitionService.kt",
+                    metadataDocAnchor = "| `business_auth.standard_role_versions` | promotable | BusinessStandardRole |",
+                ),
+                DeferredPortableDeclaration(
+                    resourceName = "BusinessPolicy",
+                    familyKey = BUSINESS_POLICY,
+                    versionTable = "business_auth.policy_versions",
+                    owningPackage = "P02",
+                    migrationPath = "modules/app/src/main/resources/db/business-auth/V1__business_metadata.sql",
+                    releaseSourcePath =
+                        "modules/application/src/main/kotlin/co/datapipelines/application/business/BusinessDefinitionService.kt",
+                    metadataDocAnchor = "| `business_auth.policy_versions` | promotable | BusinessPolicy |",
+                ),
             )
 
         /** Authored version tables that never leave their deployment; `#1292` adds `business_auth.custom_role_versions`. */
-        internal val LOCAL_ONLY_METADATA_TABLES: List<LocalOnlyTableDeclaration> = emptyList()
+        internal val LOCAL_ONLY_METADATA_TABLES: List<LocalOnlyTableDeclaration> =
+            listOf(
+                LocalOnlyTableDeclaration(
+                    resourceName = "BusinessCustomRole",
+                    versionTable = "business_auth.custom_role_versions",
+                    reason = "Custom role definitions stay local to one deployment and never promote (#1292)",
+                ),
+            )
 
         private fun serves(
             family: FamilyKey,

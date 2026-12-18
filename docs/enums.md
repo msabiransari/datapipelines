@@ -1443,6 +1443,62 @@ The `floor` of a cleanup part's `parts_json` entry and of `lake.cleanup.stopped`
 
 ---
 
+## 64. Business Metadata Enumerations (#1292)
+
+**Source:** [Metadata DB §4B](metadata-db.md#4b-optional-business-schema-business_auth-1292); Kotlin enums live in `modules/authorization` (`BusinessContracts.kt`), matched by `V1__business_metadata.sql` CHECK constraints.
+
+| Enum | Wire values | Meaning |
+|---|---|---|
+| `BusinessServiceState` | `ENABLED`, `DISABLED` | Optional `business_auth.installation.service_state` lifecycle state |
+| `BusinessPrincipalKind` | `human`, `service` | Business principal category (`service` requires a human `owner_principal_id`) |
+| `BusinessPrincipalStatus` | `ACTIVE`, `DISABLED`, `REVOKED` | Lifecycle status of a Business principal (`REVOKED` is terminal) |
+| `BusinessIdentityLinkStatus` | `PENDING`, `ACTIVE`, `REVOKED`, `QUARANTINED` | Lifecycle status of an `(issuer, subject)` link (`REVOKED` is a terminal tombstone; `QUARANTINED` holds pending links across restore/re-enable) |
+| `BusinessMembershipStatus` | `ACTIVE`, `DISABLED`, `REVOKED` | Lifecycle status of a tenant membership |
+| `BusinessClientKind` | `browser`, `native`, `confidential` | Registered Business OAuth/OIDC client category (`service_mappings` requires `confidential`) |
+| `BusinessClientAdmissionStatus` | `ACTIVE`, `REVOKED` | Per-client principal audience admission status |
+| `BusinessScopeKind` | `tenant`, `business` | Authorization scope of a Business grant or command |
+| `BusinessRoleNamespace` | `standard`, `custom` | Role namespace distinguishing P02-portable standard roles from deployment-local custom roles |
+| `BusinessDefinitionKind` | `permission`, `standard_role`, `policy` | Portable Business definition family kind |
+| `BusinessDefinitionStatus` | `DRAFT`, `RELEASED`, `DISCARDED` | Immutable version lifecycle status for portable and custom role definitions |
+| `BusinessAssignmentStatus` | `ACTIVE`, `DISABLED`, `REVOKED` | Lifecycle status of a Business role assignment |
+| `BusinessCustomRoleStatus` | `ACTIVE`, `DISABLED`, `RETIRED` | Lifecycle status of a local custom role |
+| `BusinessSessionState` | `ACTIVE`, `PENDING_TRANSITION`, `REVOKED`, `EXPIRED` | Lifecycle status of a Business session row |
+| `BusinessTenantStatus` | `ACTIVE`, `DISABLED` | Lifecycle status of a Business tenant (built-in default tenant cannot be disabled) |
+| `BusinessControlledAuthorityKind` | `approval`, `definition`, `acting`, `cache_eviction` | A power the built-in role does not include and that no stored permission grants. Until the lane that owns it supplies an implementation, the answer is unavailable and the command ends `IMPAIRED` with `<kind>_authority_unconfigured` |
+| `AuditOutcome` (`business_auth.audit_events.outcome`) | `ALLOWED`, `DENIED`, `IMPAIRED`, `REPEATED`, `PENDING` | How one attempt ended ([Observability §7](observability.md#7-audit-log)). Every attempt leaves exactly one row |
+
+### 64.1 Why a Business command, resolution or setup attempt was refused
+
+A refusal is a `BusinessError` and one reason code. The code is what the audit row stores. `DENIED` and `CONCEALED` never tell "does not exist" from "exists but is not yours": an administration command answers both with one code.
+
+`ActivateIdentityLink` and `CreateSession` require independent approval for a principal with an active, unexpired
+assignment whose resolved role pins a privileged or non-delegable permission. Future-dated assignments count.
+The caller, proof actor, and principal receiving the login or session cannot approve it.
+
+| `BusinessError` | Reason codes |
+|---|---|
+| `DENIED`, the caller | `caller_not_authorized` (unknown, disabled, expired and not permitted alike), `reduction_requires_human_caller` |
+| `DENIED`, approval and delegation | `approval_required`, `approval_initiator_mismatch`, `self_approval_refused`, `approver_not_eligible`, `scope_escalation_refused`, `grant_exceeds_caller_validity`, `permission_not_delegable` |
+| `CONFLICT`, approval | `approval_already_used`, `approval_expired`, `approval_scope_mismatch`, `approval_digest_mismatch`, `approval_revision_mismatch` |
+| `INVALID_INPUT`, approval | `approval_digest_invalid`, `approval_expiry_in_past`, `approval_revisions_invalid` |
+| `CONCEALED` or not found | `assignment_not_found`, `principal_not_found`, `subject_not_found`, `actor_not_found`, `service_owner_not_found`, `service_principal_not_found`, `tenant_not_found`, `client_not_found`, `client_admission_not_found`, `identity_link_not_found`, `membership_not_found`, `custom_role_not_found`, `custom_role_version_not_found`, `role_not_found`, `definition_not_found`, `definition_version_not_found`, `reduction_target_not_found` |
+| `CONFLICT`, revision and repeat | `authorization_revision_mismatch`, `idempotency_digest_mismatch`, `lock_set_drift` (a row changed hands before it was locked), `stale_source_revision`, `reduction_already_applied`, `constraint_conflict` |
+| `CONFLICT`, people | `last_admin_required`, `principal_not_active`, `revoked_principal_is_terminal`, `service_owner_inactive_or_non_human`, `identity_link_already_claimed`, `identity_link_already_active`, `principal_ineligible_for_link`, `revoked_link_cannot_be_reactivated` |
+| `CONFLICT`, tenants and mode | `single_tenant_mode_active`, `tenant_disabled`, `default_tenant_cannot_be_disabled`, `non_default_tenants_have_active_access`, `non_default_tenants_occupied`, `membership_inactive` |
+| `CONFLICT`, clients and services | `client_disabled`, `client_not_admitted`, `service_client_must_be_confidential`, `service_principal_ineligible` |
+| `CONFLICT`, grants | `assignment_id_taken`, `overlapping_active_assignment`, `revoked_assignment_is_terminal`, `role_inactive`, `role_version_not_assignable` |
+| Sessions, at creation | `session_expiry_in_past`, `session_actor_is_subject`, `session_principal_ineligible`, `assignment_revoked`, `assignment_disabled`, `assignment_not_started`, `assignment_expired` |
+| Definitions and custom roles | `built_in_definition_immutable`, `definition_code_immutable`, `definition_code_taken`, `definition_retired`, `definition_not_releasable`, `release_requires_released_status`, `version_digest_conflict`, `owner_workspace_mismatch`, `permission_pin_unresolved`, `role_code_already_reserved`, `custom_role_code_invalid`, `custom_role_code_wildcard_or_space`, `custom_role_code_reserved_prefix`, `custom_role_empty_permissions`, `custom_role_not_active`, `custom_role_retired`, `custom_role_version_not_released` |
+| `INVALID_INPUT`, the command itself | `human_owner_forbidden`, `service_owner_required`, `content_json_invalid`, `content_digest_mismatch`, `text_out_of_bounds`, `source_revision_invalid`, `transition_proof_required` |
+| Grant resolution | `principal_inactive`, `service_owner_inactive`, `actor_inactive`, `actor_assignment_inactive`, `acting_not_allowed`, `assignment_inactive` (somebody else's and an unknown one alike), and the tenant, client, membership and role codes above |
+| Live authority of a write | `invalid_subject_id`, `invalid_client_id`, `invalid_actor_id`, `unsupported_scope_for_business_authority`, `assignment_unresolved`, `role_mismatch`, `scope_not_allowed`, `grant_revision_stale`, `context_revision_stale`, `session_not_found`, `session_not_active`, `session_expired`, `session_binding_mismatch`, `session_revision_stale`, `session_restore_epoch_stale`, and the codes of grant resolution |
+| Transition of a reduction | `non_business_authority_namespace`, `authority_not_found`, `authority_revision_stale`, `business_command_required`, `business_command_refused`, `business_reduction_changed`, `evidence_not_ready`, `transition_failed` |
+| `IMPAIRED` | `business_disabled`, `business_not_installed`, `metadata_unavailable`, `audit_unavailable`, `role_generation_missing`, `domain_occupancy_unconfigured`, `transition_runtime_unavailable`, `approval_authority_unconfigured`, `definition_authority_unconfigured`, `acting_authority_unconfigured`, `cache_eviction_authority_unconfigured` |
+| Disabling the installation | `unsettled_business_work` |
+| `dp-admin` setup (`BusinessSetupException.code`) | `already_bootstrapped`, `recovery_not_eligible`, `principal_ineligible`, `principal_conflict`, `proof_invalid`, `proof_expired_or_used`, `proof_consumed`, `proof_binding_mismatch`, `admin_predicate_failed`, `identity_link_conflict`, `evidence_conflict`, `revision_mismatch`, `invalid_reviewer`, `invalid_input`, `service_disabled`, `audit_unavailable` |
+
+---
+
 ## Appendix A: Change Log
 
 | Date | Version | Author | Change |
