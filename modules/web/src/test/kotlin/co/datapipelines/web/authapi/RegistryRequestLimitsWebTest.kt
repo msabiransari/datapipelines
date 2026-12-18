@@ -90,6 +90,7 @@ class RegistryRequestLimitsWebTest {
             mutation.missingBodyFailure?.let { reason ->
                 expectBadRequest(mutation, null, reason)
                 expectBadRequest(mutation, "", reason)
+                expectBadRequest(mutation, "", reason, MediaType.TEXT_PLAIN)
             }
         }
     }

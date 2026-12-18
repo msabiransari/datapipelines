@@ -145,7 +145,8 @@ class SystemAuthProvidersController(
     ): ResponseEntity<Any> {
         sameOriginGuard.requireSameOrigin(request)
         if (body == null || body.isNull || body.isMissingNode) {
-            return badRequest("missing_body", "expected_revision and reason are required")
+            return RegistryHttpAnswers.unsupportedDeleteBody(request, "auth.provider.invalid_input")
+                ?: badRequest("missing_body", "expected_revision and reason are required")
         }
         val dto = parseStrict<RevokeProviderBody>(body) ?: return badRequest("invalid_json", "Invalid or unknown fields in request body")
         val rev = dto.expectedRevision ?: return badRequest("missing_expected_revision", "expected_revision is required")

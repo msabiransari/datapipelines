@@ -4,11 +4,13 @@ import co.datapipelines.application.registry.RegistryCommandOutcome
 import co.datapipelines.web.api.ApiErrorResponse
 import co.datapipelines.web.api.ApiResponse
 import com.fasterxml.jackson.core.exc.StreamConstraintsException
+import jakarta.servlet.http.HttpServletRequest
 import org.springframework.http.CacheControl
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
+import org.springframework.http.server.ServletServerHttpRequest
 
 /**
  * How both registry APIs answer a command (#1293 round 2, R2-D5, R2-D9). A pending closure answers `202` with
@@ -19,6 +21,8 @@ internal object RegistryHttpAnswers {
     const val TRANSITION_PROOF_HEADER = "X-Transition-Proof"
 
     private const val MAX_CAUSE_DEPTH = 8
+    private const val INVALID_JSON_MESSAGE = "Request body could not be read. Use valid JSON with the declared field types."
+    private val STRUCTURED_JSON = MediaType.parseMediaType("application/*+json")
 
     fun unreadableBody(
         error: Exception,
@@ -29,14 +33,36 @@ internal object RegistryHttpAnswers {
             if (exceededLimits) {
                 "Request body could not be read: JSON exceeds a nesting depth, string length or number length limit."
             } else {
-                "Request body could not be read. Use valid JSON with the declared field types."
+                INVALID_JSON_MESSAGE
             }
-        return ResponseEntity
+        return malformedBody(code, message)
+    }
+
+    /** Spring MVC can resolve an unsupported optional DELETE body as absent. Keep the registry error for a supplied body. */
+    fun unsupportedDeleteBody(
+        request: HttpServletRequest,
+        code: String,
+    ): ResponseEntity<Any>? {
+        val contentLength = request.contentLengthLong
+        if (contentLength == 0L) return null
+        val type = ServletServerHttpRequest(request).headers.contentType
+        if (type == null && contentLength < 0 && request.getHeader(HttpHeaders.TRANSFER_ENCODING) == null) return null
+        return if (type != null && (MediaType.APPLICATION_JSON.includes(type) || STRUCTURED_JSON.includes(type))) {
+            null
+        } else {
+            malformedBody(code, INVALID_JSON_MESSAGE)
+        }
+    }
+
+    private fun malformedBody(
+        code: String,
+        message: String,
+    ): ResponseEntity<Any> =
+        ResponseEntity
             .status(HttpStatus.BAD_REQUEST)
             .contentType(MediaType.APPLICATION_JSON)
             .cacheControl(CacheControl.noStore())
             .body(ApiErrorResponse.of(code = code, message = message, details = mapOf("reason" to "malformed_json")))
-    }
 
     fun <T> respond(
         outcome: RegistryCommandOutcome<T>,

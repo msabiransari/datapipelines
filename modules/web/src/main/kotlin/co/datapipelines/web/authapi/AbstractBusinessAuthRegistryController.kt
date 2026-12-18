@@ -124,7 +124,7 @@ abstract class AbstractBusinessAuthRegistryController(
         request: HttpServletRequest,
     ): ResponseEntity<Any> {
         sameOriginGuard.requireSameOrigin(request)
-        val cmd = parseRevoke(body, idempotencyKey) ?: return badRequest("invalid_revoke_body")
+        val cmd = parseRevoke(body, idempotencyKey) ?: return invalidRevokeBody(request)
         return respond(service.revokeProviderBinding(requireCaller(request), id, cmd))
     }
 
@@ -202,7 +202,7 @@ abstract class AbstractBusinessAuthRegistryController(
         request: HttpServletRequest,
     ): ResponseEntity<Any> {
         sameOriginGuard.requireSameOrigin(request)
-        val cmd = parseRevoke(body, idempotencyKey) ?: return badRequest("invalid_revoke_body")
+        val cmd = parseRevoke(body, idempotencyKey) ?: return invalidRevokeBody(request)
         return respond(service.revokeClient(requireCaller(request), id, cmd))
     }
 
@@ -279,7 +279,7 @@ abstract class AbstractBusinessAuthRegistryController(
         request: HttpServletRequest,
     ): ResponseEntity<Any> {
         sameOriginGuard.requireSameOrigin(request)
-        val cmd = parseRevoke(body, idempotencyKey) ?: return badRequest("invalid_revoke_body")
+        val cmd = parseRevoke(body, idempotencyKey) ?: return invalidRevokeBody(request)
         return respond(service.revokeService(requireCaller(request), id, cmd))
     }
 
@@ -339,7 +339,7 @@ abstract class AbstractBusinessAuthRegistryController(
         request: HttpServletRequest,
     ): ResponseEntity<Any> {
         sameOriginGuard.requireSameOrigin(request)
-        val cmd = parseRevoke(body, idempotencyKey) ?: return badRequest("invalid_revoke_body")
+        val cmd = parseRevoke(body, idempotencyKey) ?: return invalidRevokeBody(request)
         return respond(service.revokeAdmission(requireCaller(request), id, cmd))
     }
 
@@ -399,11 +399,15 @@ abstract class AbstractBusinessAuthRegistryController(
         request: HttpServletRequest,
     ): ResponseEntity<Any> {
         sameOriginGuard.requireSameOrigin(request)
-        val cmd = parseRevoke(body, idempotencyKey) ?: return badRequest("invalid_revoke_body")
+        val cmd = parseRevoke(body, idempotencyKey) ?: return invalidRevokeBody(request)
         return respond(service.revokeTenantBinding(requireCaller(request), id, cmd))
     }
 
     // ------------------------------------------------------------------ Helpers
+
+    private fun invalidRevokeBody(request: HttpServletRequest): ResponseEntity<Any> =
+        RegistryHttpAnswers.unsupportedDeleteBody(request, BusinessRequestAuthorizer.CODE_INVALID_INPUT)
+            ?: badRequest("invalid_revoke_body")
 
     private fun parseRevoke(
         body: JsonNode?,
