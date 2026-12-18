@@ -81,6 +81,20 @@ object WriteFenceTargets {
         scope: BusinessScope,
     ): FenceTarget = operationBinding(namespace, "admission_scope", admissionId.toString(), scopeKey(scope))
 
+    /** Narrow fence for one client's approved audience (#1293 round 2, R2-D4). */
+    fun clientAudience(
+        namespace: String,
+        clientId: UUID,
+        audience: String,
+    ): FenceTarget = operationBinding(namespace, "client_audience:$clientId", clientId.toString(), audience)
+
+    /** Narrow fence for one client's approved redirect, named by the SHA-256 hex of the exact URI (#1293 round 2, R2-D4). */
+    fun clientRedirect(
+        namespace: String,
+        clientId: UUID,
+        uriSha256Hex: String,
+    ): FenceTarget = operationBinding(namespace, "client_redirect:$clientId", clientId.toString(), uriSha256Hex)
+
     /** Narrow fence for one `(principal, tenant)` membership (#1293, #1325). */
     fun membership(
         namespace: String,

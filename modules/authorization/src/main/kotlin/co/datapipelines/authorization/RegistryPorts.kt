@@ -217,6 +217,11 @@ data class ResolvedClientAdmission(
     val revisions: RegistryRevisionVector,
     val fenceTargets: Set<FenceTarget>,
     val evaluatedAt: Instant,
+    /**
+     * The `clientRedirect` fence of each approved redirect, by exact URI (#1293 round 2, R2-D4). A sign-in that uses a
+     * redirect adds that redirect's fence to its own dependencies (#1239); nothing in #1293 is admitted under one.
+     */
+    val redirectFenceTargets: Map<String, FenceTarget> = emptyMap(),
 ) {
     init {
         require(clientCode.isNotBlank() && displayName.isNotBlank() && audience.isNotBlank()) {

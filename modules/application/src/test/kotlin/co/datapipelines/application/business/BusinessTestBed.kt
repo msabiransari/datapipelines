@@ -8,8 +8,15 @@ import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
 import co.datapipelines.application.admission.WriteAdmissionStore
 import co.datapipelines.application.admission.WriterSettlementVerifier
+import co.datapipelines.application.authority.AssembledAuthority
+import co.datapipelines.application.authority.AuthorityFenceGate
+import co.datapipelines.application.authority.AuthorityTransitionAdapters
+import co.datapipelines.application.authority.AuthorityTransitionRuntime
+import co.datapipelines.application.authority.AuthorityTransitionSpec
+import co.datapipelines.application.authority.BusinessRegistryRepositories
 import co.datapipelines.application.transition.WriteRecoveryAssembly
 import co.datapipelines.application.transition.WriteRecoverySpec
+import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.business.BusinessCustomRoleRepository
 import co.datapipelines.auth.business.BusinessDefinitionRepository
 import co.datapipelines.auth.business.BusinessGrantRepository
@@ -30,6 +37,7 @@ import co.datapipelines.authorization.WriteAdmissionOutcome
 import co.datapipelines.authorization.WriterLookupOutcome
 import co.datapipelines.authorization.WriterSettlement
 import co.datapipelines.authorization.WriterSettlementOutcome
+import com.fasterxml.jackson.databind.ObjectMapper
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import org.springframework.aop.framework.ProxyFactory
@@ -135,10 +143,24 @@ internal class BusinessTestBed private constructor(
         private set
     lateinit var recovery: WriteRecoveryAssembly
         private set
-    val runtime: BusinessMetadataRuntime = BusinessMetadataRuntime.create(spec(::transitionsOver))
+    private val named = NamedParameterJdbcTemplate(dataSource)
 
-    /** The same rows behind the form production has today: no transition service. */
-    val withoutTransitions: BusinessMetadataRuntime = BusinessMetadataRuntime.create(spec(null))
+    /** The one transition façade, in the form a verified runtime supplies (#1293 R2-D3). */
+    val authority: AuthorityTransitionRuntime =
+        AuthorityTransitionRuntime.active(
+            AuthorityTransitionSpec(
+                systemRepository = AuthProviderRepository(jdbc, ObjectMapper()),
+                business = BusinessRegistryRepositories(repositories.installation, repositories.identity),
+                metadataJdbc = named,
+                digests = digests,
+                assemble = ::transitionsOver,
+            ),
+        )
+    val runtime: BusinessMetadataRuntime = BusinessMetadataRuntime.create(spec(authority.fences, authority::businessTransitions))
+
+    /** The same rows behind the form production has today: no transition service, fences read and never opened. */
+    val withoutTransitions: BusinessMetadataRuntime =
+        BusinessMetadataRuntime.create(spec(AuthorityTransitionRuntime.inactive(WriteAdmissionRepository(named), digests).fences, null))
 
     val operators =
         BusinessOperatorFacade(
@@ -153,20 +175,20 @@ internal class BusinessTestBed private constructor(
         return admissionStore.admit(command)
     }
 
-    private fun spec(transitions: ((BusinessTransitionAdapters) -> TransitionService)?) =
-        BusinessMetadataSpec(
-            repositories = repositories,
-            metadataTransactionManager = transactionManager,
-            domainOccupancy = { occupancy.checkNonDefaultTenants(it) },
-            controlledAuthority = controlled,
-            assignments = { selectedAssignments[it.operationId] },
-            transitions = transitions,
-            writeAdmissionStore = { if (::admissionStore.isInitialized) admissionStore else null },
-            writeAdmissionDigests = digests,
-        )
+    private fun spec(
+        fences: AuthorityFenceGate,
+        transitions: ((BusinessTransitionAdapters) -> TransitionService)?,
+    ) = BusinessMetadataSpec(
+        repositories = repositories,
+        metadataTransactionManager = transactionManager,
+        fences = fences,
+        domainOccupancy = { occupancy.checkNonDefaultTenants(it) },
+        controlledAuthority = controlled,
+        assignments = { selectedAssignments[it.operationId] },
+        transitions = transitions,
+    )
 
-    private fun transitionsOver(adapters: BusinessTransitionAdapters): TransitionService {
-        val named = NamedParameterJdbcTemplate(dataSource)
+    private fun transitionsOver(adapters: AuthorityTransitionAdapters): AssembledAuthority {
         val repository = WriteAdmissionRepository(named)
         val factory = WriteAdmissionRuntimeFactory(named, digests, repository, WriterSettlementVerifier())
         val hook = WriteRecoveryAssembly.enqueueHook(factory)
@@ -184,7 +206,7 @@ internal class BusinessTestBed private constructor(
                     issuance = CredentialIssuance { error("No Business reduction issues a credential") },
                 ),
             )
-        return recovery.transitions
+        return AssembledAuthority(recovery.transitions, admissionStore)
     }
 
     /** Spring's own class proxy with its transaction interceptor, as `@EnableTransactionManagement` would make it. */

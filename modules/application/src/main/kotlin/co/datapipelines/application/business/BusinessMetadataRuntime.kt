@@ -1,7 +1,7 @@
 package co.datapipelines.application.business
 
-import co.datapipelines.application.admission.WriteAdmissionDigests
-import co.datapipelines.application.admission.WriteAdmissionStore
+import co.datapipelines.application.authority.AuthorityFenceGate
+import co.datapipelines.application.authority.AuthorityTransitionRuntime
 import co.datapipelines.authorization.BusinessAdministration
 import co.datapipelines.authorization.BusinessControlledAuthority
 import co.datapipelines.authorization.BusinessDefinitions
@@ -16,6 +16,8 @@ class BusinessMetadataSpec(
     val repositories: BusinessRepositories,
     /** Must be the transaction manager of the write admission store and the transition service. */
     val metadataTransactionManager: PlatformTransactionManager,
+    /** Locks and reopens the fences a restore touches; take it from the one `AuthorityTransitionRuntime` (#1293 R2-D3). */
+    val fences: AuthorityFenceGate,
     val domainOccupancy: BusinessDomainOccupancy = BusinessDomainOccupancy.FAIL_CLOSED,
     val controlledAuthority: BusinessControlledAuthority = BusinessControlledAuthority.FAIL_CLOSED,
     val assignments: BusinessAssignmentResolver = BusinessAssignmentResolver.FAIL_CLOSED,
@@ -24,10 +26,25 @@ class BusinessMetadataSpec(
      * null leaves every command that ends an authority refused as impaired.
      */
     val transitions: ((BusinessTransitionAdapters) -> TransitionService)? = null,
-    /** Optional admission store supplier for post-settlement fence reactivation (#1325, #1293). */
-    val writeAdmissionStore: (() -> WriteAdmissionStore?)? = null,
-    val writeAdmissionDigests: WriteAdmissionDigests? = null,
-)
+) {
+    companion object {
+        /**
+         * The production spec over the one authority façade: its fences, and its transition service when the façade is active.
+         * `modules/web` calls this so it never names an authorization type (#1293 R2-D3).
+         */
+        fun over(
+            repositories: BusinessRepositories,
+            metadataTransactionManager: PlatformTransactionManager,
+            authority: AuthorityTransitionRuntime,
+        ): BusinessMetadataSpec =
+            BusinessMetadataSpec(
+                repositories = repositories,
+                metadataTransactionManager = metadataTransactionManager,
+                fences = authority.fences,
+                transitions = authority.takeIf { it.isActive }?.let { it::businessTransitions },
+            )
+    }
+}
 
 /**
  * The one façade over the Business metadata ports (#1292). `modules/web` declares it by application and auth types only;
@@ -42,6 +59,7 @@ class BusinessMetadataRuntime private constructor(
         val definitions: BusinessDefinitions,
         val administration: BusinessAdministration,
         val transitionAdapters: BusinessTransitionAdapters,
+        val registryAccess: BusinessRegistryAccess,
     )
 
     val isActive: Boolean get() = ports != null
@@ -57,6 +75,9 @@ class BusinessMetadataRuntime private constructor(
     /** For the assembly of a write admission store over these same rows. */
     val transitionAdapters: BusinessTransitionAdapters get() = active().transitionAdapters
 
+    /** The live caller, scope and approval checks the Business registry shares with these ports (#1293 R2-D7, R2-D8). */
+    val registryAccess: BusinessRegistryAccess get() = active().registryAccess
+
     private fun active(): Ports = checkNotNull(ports) { "The Business metadata runtime is inactive" }
 
     companion object {
@@ -69,7 +90,8 @@ class BusinessMetadataRuntime private constructor(
         fun create(
             repositories: BusinessRepositories,
             metadataTransactionManager: PlatformTransactionManager,
-        ): BusinessMetadataRuntime = create(BusinessMetadataSpec(repositories, metadataTransactionManager))
+            fences: AuthorityFenceGate,
+        ): BusinessMetadataRuntime = create(BusinessMetadataSpec(repositories, metadataTransactionManager, fences))
 
         fun create(spec: BusinessMetadataSpec): BusinessMetadataRuntime {
             val repos = spec.repositories
@@ -97,10 +119,10 @@ class BusinessMetadataRuntime private constructor(
                             reductions = reductions,
                             audit = audit,
                             transactions = transactions,
-                            writeAdmissionStoreProvider = spec.writeAdmissionStore,
-                            writeAdmissionDigests = spec.writeAdmissionDigests,
+                            fences = spec.fences,
                         ),
                     transitionAdapters = adapters,
+                    registryAccess = BusinessRegistryAccess(repos, BusinessCallerAuthority(repos.grants, spec.controlledAuthority)),
                 ),
             )
         }

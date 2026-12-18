@@ -3,6 +3,7 @@ package co.datapipelines.application.registry
 import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.AuthProviderRow
 import co.datapipelines.authorization.BusinessError
+import co.datapipelines.authorization.FenceTarget
 import co.datapipelines.authorization.ProviderProtocol
 import co.datapipelines.authorization.ProviderRegistry
 import co.datapipelines.authorization.ProviderResolution
@@ -48,7 +49,6 @@ class JdbcProviderRegistry(
         val refusal = refusalReason(row, side, now)
         if (refusal != null) return ProviderResolution.Denied(BusinessError.DENIED, refusal)
         val latestVersion = repository.findLatestProviderVersion(row.id)
-        val namespace = if (side == RegistrySide.SYSTEM) SYSTEM_NAMESPACE else BUSINESS_NAMESPACE
         val channels =
             if (side == RegistrySide.SYSTEM) {
                 setOf(WriteChannel.SCREEN)
@@ -88,7 +88,7 @@ class JdbcProviderRegistry(
                         providerRevision = row.revision,
                         providerVersion = row.currentVersion,
                     ),
-                fenceTargets = setOf(WriteFenceTargets.upstreamAuthority(namespace, row.id.toString())),
+                fenceTargets = fenceTargetsOf(side, row.id),
                 evaluatedAt = now,
             ),
         )
@@ -112,5 +112,22 @@ class JdbcProviderRegistry(
     companion object {
         const val SYSTEM_NAMESPACE = "system"
         const val BUSINESS_NAMESPACE = "business"
+        const val SHARED_NAMESPACE = "shared"
+
+        /**
+         * The fences a use of [providerId] depends on (#1293 round 2, R2-D4): the `shared` upstream fence on both sides,
+         * which provider trust closes, and on the System side also the `system` upstream fence, which System policy closes.
+         */
+        fun fenceTargetsOf(
+            side: RegistrySide,
+            providerId: UUID,
+        ): Set<FenceTarget> {
+            val shared = WriteFenceTargets.upstreamAuthority(SHARED_NAMESPACE, providerId.toString())
+            return if (side == RegistrySide.SYSTEM) {
+                setOf(shared, WriteFenceTargets.upstreamAuthority(SYSTEM_NAMESPACE, providerId.toString()))
+            } else {
+                setOf(shared)
+            }
+        }
     }
 }

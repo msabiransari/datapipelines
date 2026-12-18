@@ -10,6 +10,7 @@ import co.datapipelines.authorization.BusinessScope
 import co.datapipelines.authorization.BusinessScopeKind
 import co.datapipelines.authorization.ClientRegistry
 import co.datapipelines.authorization.ClientResolution
+import co.datapipelines.authorization.FenceTarget
 import co.datapipelines.authorization.RegistryRevisionVector
 import co.datapipelines.authorization.ResolvedClientAdmission
 import co.datapipelines.authorization.ResolvedServiceKey
@@ -155,6 +156,7 @@ class JdbcClientRegistry(
                 add(WriteFenceTargets.client(ns, client.id.toString()))
                 add(WriteFenceTargets.principal(ns, principal.id.toString()))
                 add(WriteFenceTargets.clientAdmission(ns, client.id, principal.id, audience))
+                add(WriteFenceTargets.clientAudience(ns, client.id, audience))
                 add(WriteFenceTargets.admissionScope(ns, admission.id, scope))
                 if (scope.kind == BusinessScopeKind.TENANT) {
                     add(WriteFenceTargets.membership(ns, principal.id, requireNotNull(scope.tenantId)))
@@ -199,6 +201,7 @@ class JdbcClientRegistry(
                 ),
             fenceTargets = fenceTargets,
             evaluatedAt = snap.evaluatedAt,
+            redirectFenceTargets = approvedRedirects.associateWith { redirectFenceOf(client.id, it) },
         )
     }
 
@@ -311,4 +314,13 @@ class JdbcClientRegistry(
                 }
             }
         }
+
+    internal companion object {
+        /** The `clientRedirect` fence of one exact redirect URI (#1293 round 2, R2-D4). */
+        fun redirectFenceOf(
+            clientId: UUID,
+            exactUri: String,
+        ): FenceTarget =
+            WriteFenceTargets.clientRedirect(BusinessReductions.BUSINESS_NAMESPACE, clientId, RegistryDigests.sha256Hex(exactUri))
+    }
 }

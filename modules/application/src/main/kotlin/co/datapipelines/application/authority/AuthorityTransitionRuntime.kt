@@ -1,0 +1,115 @@
+package co.datapipelines.application.authority
+
+import co.datapipelines.application.admission.WriteAdmissionDigests
+import co.datapipelines.application.admission.WriteAdmissionRepository
+import co.datapipelines.application.admission.WriteAdmissionStore
+import co.datapipelines.application.business.BusinessTransitionAdapters
+import co.datapipelines.application.registry.BusinessReceiptBook
+import co.datapipelines.application.registry.RegistryCommandJoin
+import co.datapipelines.application.registry.RegistryReceiptBook
+import co.datapipelines.application.registry.RegistryTransitionApplier
+import co.datapipelines.application.registry.RegistryTransitionEligibility
+import co.datapipelines.application.registry.RegistryTransitionTargetResolver
+import co.datapipelines.application.registry.SystemReceiptBook
+import co.datapipelines.application.transition.TransitionRepository
+import co.datapipelines.auth.AuthProviderRepository
+import co.datapipelines.auth.business.BusinessIdentityRepository
+import co.datapipelines.auth.business.BusinessInstallationRepository
+import co.datapipelines.authorization.TransitionService
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+
+/** What a verified transition runtime is assembled around (#1293 round 2, R2-D3). */
+class AuthorityTransitionSpec(
+    /** The System registry repository; null keeps the System registry out of the runtime (a Business-only test bed). */
+    val systemRepository: AuthProviderRepository?,
+    /** The Business repositories when Business is on; null keeps every Business table out of the runtime. */
+    val business: BusinessRegistryRepositories?,
+    /** The metadata template of the transition tables, read to repeat a pending command. */
+    val metadataJdbc: NamedParameterJdbcTemplate,
+    val digests: WriteAdmissionDigests,
+    /** Builds the one transition service and its admission store around the composite adapters. */
+    val assemble: (AuthorityTransitionAdapters) -> AssembledAuthority,
+)
+
+class BusinessRegistryRepositories(
+    val installation: BusinessInstallationRepository,
+    val identity: BusinessIdentityRepository,
+)
+
+class AssembledAuthority(
+    val transitions: TransitionService,
+    val admissionStore: WriteAdmissionStore,
+)
+
+/** The transition service as the registry and `#1292` see it: absent in production until a lane registers it. */
+internal sealed interface AuthorityTransitions {
+    data object Inactive : AuthorityTransitions
+
+    class Active(
+        val service: TransitionService,
+        val rows: TransitionRepository,
+    ) : AuthorityTransitions
+}
+
+/**
+ * The ONE application-level façade over the transition service for the provider and client registries and for
+ * `#1292`'s Business runtime (#1293 round 2, R2-D3; exemplars `WriteRecoveryRuntime.inactive()` and
+ * `BusinessMetadataRuntime`). `modules/web` declares it by application and auth types only.
+ *
+ * Production declares [inactive]: every command that ends an authority, and every restore, is refused with
+ * `transition_runtime_unavailable` and changes nothing. A test configuration, and later the lane that registers the verified
+ * runtime, supplies [active] through the same bean, so the path the tests prove is the path production runs.
+ */
+class AuthorityTransitionRuntime private constructor(
+    /** Fence locking and reopening for restores (#1325). */
+    val fences: AuthorityFenceGate,
+    internal val transitions: AuthorityTransitions,
+    internal val join: RegistryCommandJoin,
+    private val adapters: AuthorityTransitionAdapters?,
+) {
+    val isActive: Boolean get() = transitions is AuthorityTransitions.Active
+
+    /**
+     * For `BusinessMetadataSpec.transitions`: binds `#1292`'s adapters into the one composite and answers the one service.
+     * Only the active form has a service to give.
+     */
+    fun businessTransitions(businessAdapters: BusinessTransitionAdapters): TransitionService {
+        val active = checkNotNull(transitions as? AuthorityTransitions.Active) { "The transition runtime is inactive" }
+        checkNotNull(adapters).bindBusiness(businessAdapters)
+        return active.service
+    }
+
+    companion object {
+        /** Production's form: no transition service; fences are read, never opened. */
+        fun inactive(
+            repository: WriteAdmissionRepository,
+            digests: WriteAdmissionDigests,
+        ): AuthorityTransitionRuntime =
+            AuthorityTransitionRuntime(ReadOnlyFenceGate(repository, digests), AuthorityTransitions.Inactive, RegistryCommandJoin(), null)
+
+        fun active(spec: AuthorityTransitionSpec): AuthorityTransitionRuntime {
+            val join = RegistryCommandJoin()
+            val books =
+                buildMap<String, RegistryReceiptBook> {
+                    spec.systemRepository?.let { put(SYSTEM_NAMESPACE, SystemReceiptBook(it)) }
+                    spec.business?.let { put(BUSINESS_NAMESPACE, BusinessReceiptBook(it.installation, it.identity)) }
+                }
+            val adapters =
+                AuthorityTransitionAdapters(
+                    RegistryTransitionTargetResolver(join),
+                    RegistryTransitionEligibility(books),
+                    RegistryTransitionApplier(books),
+                )
+            val assembled = spec.assemble(adapters)
+            return AuthorityTransitionRuntime(
+                StoreFenceGate(assembled.admissionStore, spec.digests),
+                AuthorityTransitions.Active(assembled.transitions, TransitionRepository(spec.metadataJdbc)),
+                join,
+                adapters,
+            )
+        }
+
+        const val SYSTEM_NAMESPACE = "system"
+        const val BUSINESS_NAMESPACE = "business"
+    }
+}

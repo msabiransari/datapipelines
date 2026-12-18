@@ -168,6 +168,18 @@ sealed interface ClosureScope {
                 scope: BusinessScope,
             ): Authority = binding(namespace, "admission_scope", admissionId.toString(), WriteFenceTargets.scopeKey(scope))
 
+            fun clientAudience(
+                namespace: String,
+                clientId: UUID,
+                audience: String,
+            ): Authority = binding(namespace, "client_audience:$clientId", clientId.toString(), audience)
+
+            fun clientRedirect(
+                namespace: String,
+                clientId: UUID,
+                uriSha256Hex: String,
+            ): Authority = binding(namespace, "client_redirect:$clientId", clientId.toString(), uriSha256Hex)
+
             fun membership(
                 namespace: String,
                 principalId: UUID,

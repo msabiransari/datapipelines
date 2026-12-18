@@ -1,8 +1,7 @@
 package co.datapipelines.application.business
 
 import co.datapipelines.application.admission.FenceReactivationOutcome
-import co.datapipelines.application.admission.WriteAdmissionDigests
-import co.datapipelines.application.admission.WriteAdmissionStore
+import co.datapipelines.application.authority.AuthorityFenceGate
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessAdminOutcome
 import co.datapipelines.authorization.BusinessAdminProof
@@ -30,8 +29,7 @@ internal class BusinessAdminExecutor(
     private val reductions: BusinessReductions,
     private val audit: BusinessAuditTrail,
     private val transactions: BusinessTransactions,
-    private val writeAdmissionStoreProvider: (() -> WriteAdmissionStore?)? = null,
-    private val writeAdmissionDigests: WriteAdmissionDigests? = null,
+    private val fences: AuthorityFenceGate,
 ) : BusinessAdministration {
     override fun apply(
         command: BusinessAdminCommand,
@@ -95,12 +93,8 @@ internal class BusinessAdminExecutor(
     }
 
     private fun lockPotentialReactivationFences(command: BusinessAdminCommand) {
-        val store = writeAdmissionStoreProvider?.invoke() ?: return
-        val digests = writeAdmissionDigests ?: return
         val targets = potentialReactivationTargets(command)
-        if (targets.isNotEmpty()) {
-            store.lockFencesForUpdateInCurrentTransaction(targets.map(digests::fenceKey))
-        }
+        if (targets.isNotEmpty()) fences.lock(targets)
     }
 
     private fun potentialReactivationTargets(command: BusinessAdminCommand): Set<FenceTarget> {
@@ -146,9 +140,7 @@ internal class BusinessAdminExecutor(
 
     private fun reactivateSettledFences(targets: Set<FenceTarget>): OpResult.Fail? {
         if (targets.isEmpty()) return null
-        val store = writeAdmissionStoreProvider?.invoke() ?: return null
-        val digests = writeAdmissionDigests ?: return null
-        return when (val outcome = store.reactivateSettledFencesInCurrentTransaction(targets.map(digests::fenceKey))) {
+        return when (val outcome = fences.reopen(targets)) {
             is FenceReactivationOutcome.Reactivated -> null
             is FenceReactivationOutcome.PendingSettlement -> OpResult.Fail(BusinessError.CONFLICT, "settlement_pending")
             is FenceReactivationOutcome.Unavailable -> OpResult.Fail(BusinessError.IMPAIRED, outcome.reason)
