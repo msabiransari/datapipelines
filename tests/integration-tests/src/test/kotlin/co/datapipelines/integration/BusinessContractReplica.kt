@@ -27,7 +27,10 @@ import co.datapipelines.authorization.BusinessScope
 import co.datapipelines.authorization.CredentialIssuance
 import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.DomainOccupancyEvidence
+import co.datapipelines.authorization.TransitionCommand
+import co.datapipelines.authorization.TransitionOutcome
 import co.datapipelines.authorization.TransitionService
+import co.datapipelines.authorization.VerifiedTransitionContext
 import co.datapipelines.authorization.WriterLookupOutcome
 import co.datapipelines.authorization.WriterSettlement
 import co.datapipelines.authorization.WriterSettlementOutcome
@@ -124,6 +127,7 @@ internal class BusinessContractReplica(
 
     /** The assignment each write relies on, by its operation id. */
     val selectedAssignments = ConcurrentHashMap<String, BusinessWriteAssignments>()
+    var afterBegin: () -> Unit = {}
     lateinit var admissionStore: WriteAdmissionStore
         private set
     lateinit var recovery: WriteRecoveryAssembly
@@ -169,7 +173,16 @@ internal class BusinessContractReplica(
                     issuance = CredentialIssuance { error("No Business reduction issues a credential") },
                 ),
             )
-        return recovery.transitions
+        return object : TransitionService by recovery.transitions {
+            override fun begin(
+                command: TransitionCommand,
+                verifiedContext: VerifiedTransitionContext,
+            ): TransitionOutcome =
+                recovery.transitions.begin(command, verifiedContext).also {
+                    statements.markBeginReturned()
+                    afterBegin()
+                }
+        }
     }
 
     private fun proxied(store: WriteAdmissionStore): WriteAdmissionStore {

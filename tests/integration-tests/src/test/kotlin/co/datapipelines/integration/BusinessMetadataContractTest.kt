@@ -20,6 +20,7 @@ import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.TransitionAction
 import co.datapipelines.authorization.TransitionAudience
 import co.datapipelines.authorization.TransitionCommand
+import co.datapipelines.authorization.TransitionError
 import co.datapipelines.authorization.TransitionOutcome
 import co.datapipelines.authorization.TransitionPins
 import co.datapipelines.authorization.VerifiedTransitionContext
@@ -284,9 +285,12 @@ class BusinessMetadataContractTest {
             biz.refused(revoke(unknown), ContractSender(admin)) shouldBe
                 ContractRefusal(BusinessError.CONCEALED, "assignment_not_found")
             listOf(unknown to biz.revision(), person.assignmentId to biz.revision() - 1).forEach { (id, pinned) ->
-                first.recovery.transitions
-                    .begin(grantRemoval(id, pinned), contextOf(admin, pinned))
-                    .shouldBeInstanceOf<TransitionOutcome.Rejected>()
+                val refused =
+                    first.recovery.transitions
+                        .begin(grantRemoval(id, pinned), contextOf(admin, pinned))
+                        .shouldBeInstanceOf<TransitionOutcome.Rejected>()
+                refused.error shouldBe TransitionError.NOT_ALLOWED
+                refused.reason shouldBe "target_out_of_scope"
             }
 
             biz.grantFence(unknown) shouldBe null

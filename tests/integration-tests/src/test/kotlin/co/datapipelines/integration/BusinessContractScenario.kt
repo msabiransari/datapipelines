@@ -52,6 +52,7 @@ internal data class ContractSender(
     val revision: Long? = null,
     val retryId: String = "retry-${UUID.randomUUID()}",
     val approvalId: UUID? = null,
+    val correlationId: UUID? = null,
 )
 
 /** A person with one grant, one client admission and one session that selects the grant. */
@@ -90,6 +91,7 @@ internal class BusinessContractScenario(
                 callerPrincipalId = sender.caller,
                 clientId = OPERATOR_CLIENT,
                 retryId = sender.retryId,
+                correlationId = sender.correlationId ?: UUID.randomUUID(),
                 approvalId = sender.approvalId,
                 verifiedProofDigest = Digest32.of(MessageDigest.getInstance("SHA-256").digest(sender.retryId.toByteArray())),
             )
@@ -227,10 +229,11 @@ internal class BusinessContractScenario(
         roleId: UUID,
         scope: BusinessScope = BusinessScope.BUSINESS,
         namespace: BusinessRoleNamespace = BusinessRoleNamespace.STANDARD,
+        sourceRevision: Long = 1L,
     ): ContractHolder {
         val id = human(admin)
         scope.tenantId?.let { applied(membership(it, id), admin) }
-        val grant = grant(id, roleId, scope, namespace)
+        val grant = grant(id, roleId, scope, namespace).copy(sourceRevision = sourceRevision)
         applied(grant, admin)
         admitted(admin, clientId, id)
         return ContractHolder(id, roleId, grant.assignmentId, clientId, session(admin, clientId, id, grant.assignmentId), scope)

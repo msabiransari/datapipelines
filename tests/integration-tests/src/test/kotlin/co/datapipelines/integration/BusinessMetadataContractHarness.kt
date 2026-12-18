@@ -98,9 +98,9 @@ internal class BusinessMetadataContractHarness(
             check(firstText(holder, holdSql) != null) { "Nothing to hold: $holdSql" }
             val holderPid = checkNotNull(firstText(holder, "SELECT pg_backend_pid()")).toInt()
             val leader = CompletableFuture.supplyAsync(first)
-            val leaderPid = awaitBlockedBy(holderPid)
+            val leaderPid = awaitBlockedBy(holderPid, leader)
             val follower = CompletableFuture.supplyAsync(second)
-            awaitBlockedBy(leaderPid)
+            awaitBlockedBy(leaderPid, follower)
             holder.rollback()
             leader.get(RACE_SECONDS, TimeUnit.SECONDS) to follower.get(RACE_SECONDS, TimeUnit.SECONDS)
         }
@@ -114,10 +114,18 @@ internal class BusinessMetadataContractHarness(
         }
 
     /** The backend that waits for a lock of [blockerPid], once the autocommit observer sees one. */
-    private fun awaitBlockedBy(blockerPid: Int): Int {
+    private fun awaitBlockedBy(
+        blockerPid: Int,
+        task: CompletableFuture<*>,
+    ): Int {
         val deadline = System.nanoTime() + Duration.ofSeconds(RACE_SECONDS).toNanos()
         while (true) {
-            observer.queryForList(BLOCKED_BY, Int::class.java, blockerPid).firstOrNull()?.let { return it }
+            val wait = observer.queryForList(BLOCKED_BY, blockerPid).firstOrNull()
+            if (wait != null) {
+                println("waiting pid=${wait["pid"]} wait_event_type=${wait["wait_event_type"]} blocking pids=${wait["blockers"]}")
+                return (wait.getValue("pid") as Number).toInt()
+            }
+            if (task.isDone) error("Backend completed before waiting for $blockerPid with outcome ${task.join()}")
             check(System.nanoTime() < deadline) { "No backend waits for $blockerPid" }
             Thread.sleep(OBSERVER_PAUSE_MS)
         }
@@ -224,7 +232,9 @@ internal class BusinessMetadataContractHarness(
         const val ERROR_CHARS = 2_000
         const val RACE_SECONDS = 20L
         const val OBSERVER_PAUSE_MS = 10L
-        const val BLOCKED_BY = "SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND ? = ANY (pg_blocking_pids(pid))"
+        const val BLOCKED_BY =
+            "SELECT pid, wait_event_type, pg_blocking_pids(pid)::text AS blockers FROM pg_stat_activity " +
+                "WHERE wait_event_type = 'Lock' AND ? = ANY (pg_blocking_pids(pid))"
     }
 }
 
