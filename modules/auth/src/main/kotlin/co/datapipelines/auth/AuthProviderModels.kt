@@ -64,18 +64,52 @@ data class AuthProviderRow(
             "systemEnabled=$systemEnabled, revision=$revision, credentialVersion=$credentialVersion, " +
             "clientSecretSealed=[REDACTED])"
 
+    /**
+     * Every column takes part, the sealed secret by content: a registry update decides "nothing changed" by this
+     * equality, so a field left out here is an edit silently answered 200 and never written.
+     */
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is AuthProviderRow) return false
-        return id == other.id &&
-            registrationId == other.registrationId &&
-            revision == other.revision &&
-            state == other.state &&
-            systemEnabled == other.systemEnabled &&
-            (clientSecretSealed contentEquals other.clientSecretSealed)
+        return plainColumns() == other.plainColumns() && (clientSecretSealed contentEquals other.clientSecretSealed)
     }
 
     override fun hashCode(): Int = id.hashCode() * 31 + revision.hashCode()
+
+    private fun plainColumns(): List<Any?> =
+        listOf(
+            id,
+            registrationId,
+            protocol,
+            state,
+            systemEnabled,
+            displayName,
+            issuerUri,
+            discoveryUri,
+            jwksUri,
+            authorizationUri,
+            tokenUri,
+            userInfoUri,
+            userNameAttribute,
+            emailsUri,
+            scopes,
+            pictureHosts,
+            trustEmailWithoutVerifiedClaim,
+            approvedRedirects,
+            approvedOrigins,
+            callbackUri,
+            clientId,
+            credentialRef,
+            credentialVersion,
+            encryptionKeyVersion,
+            ownerId,
+            currentVersion,
+            revision,
+            metadataExpiresAt,
+            revokedAt,
+            createdAt,
+            updatedAt,
+        )
 
     companion object {
         const val STATE_ACTIVE = "ACTIVE"
