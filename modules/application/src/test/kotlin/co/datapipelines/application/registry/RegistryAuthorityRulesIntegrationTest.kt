@@ -40,16 +40,18 @@ class RegistryAuthorityRulesIntegrationTest {
         val admin = biz.bootstrapAdmin()
         val fx = a2eFixture(admin)
         val scope = BusinessScope.tenant(biz.tenant(admin))
-        val holders = listOf(
-            BusinessSeedPins.PROVIDERS_CONFIGURE_ID,
-            BusinessSeedPins.SERVICES_MANAGE_ID,
-            BusinessSeedPins.PRINCIPALS_MANAGE_ID,
-        ).map { rig.callers.holder(admin, it, scope = scope) }
-        val commands = A2eCommands(
-            ProviderBindingCreateCmd(RegistryRig.SEEDED_PROVIDER, fx.browser, "aud-a2e-new", "New"),
-            ServiceCreateCmd(fx.otherConf, fx.otherSp),
-            AdmissionCreateCmd(fx.browser, biz.human(admin), "aud-a2e-web"),
-        )
+        val holders =
+            listOf(
+                BusinessSeedPins.PROVIDERS_CONFIGURE_ID,
+                BusinessSeedPins.SERVICES_MANAGE_ID,
+                BusinessSeedPins.PRINCIPALS_MANAGE_ID,
+            ).map { rig.callers.holder(admin, it, scope = scope) }
+        val commands =
+            A2eCommands(
+                ProviderBindingCreateCmd(RegistryRig.SEEDED_PROVIDER, fx.browser, "aud-a2e-new", "New"),
+                ServiceCreateCmd(fx.otherConf, fx.otherSp),
+                AdmissionCreateCmd(fx.browser, biz.human(admin), "aud-a2e-web"),
+            )
         val tenantCallers = holders.map { it.caller }
         val deniedChecks = a2eChecks(fx, commands, tenantCallers)
         val before = A2E_TABLES.associateWith { rig.count(it) }
@@ -90,7 +92,11 @@ class RegistryAuthorityRulesIntegrationTest {
         rig.count(A2E_TABLES[0], "client_id = ? AND audience = ?", binding.clientId, binding.audience) shouldBe 1L
         rig.count(A2E_TABLES[1], "client_id = ? AND service_principal_id = ?", service.clientId, service.servicePrincipalId) shouldBe 1L
         rig.count(
-            A2E_TABLES[2], "client_id = ? AND principal_id = ? AND audience = ?", admission.clientId, admission.principalId, admission.audience,
+            A2E_TABLES[2],
+            "client_id = ? AND principal_id = ? AND audience = ?",
+            admission.clientId,
+            admission.principalId,
+            admission.audience,
         ) shouldBe 1L
     }
 

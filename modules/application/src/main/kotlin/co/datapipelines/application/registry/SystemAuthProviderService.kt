@@ -133,8 +133,7 @@ class SystemAuthProviderService(
         cmd: ProviderCreateCommand,
     ): RegistryCommandOutcome<ProviderView> {
         // An outbound metadata fetch is made only for a caller who is a live super admin at that moment.
-        preflight(actor)?.let { return it }
-        plans.createInputRefusal(cmd)?.let { return it }
+        (preflight(actor) ?: plans.createInputRefusal(cmd))?.let { return it }
         val ledger = ledger(actor, cmd.correlationId)
         lateinit var prepared: PreparedCreate
         val command =

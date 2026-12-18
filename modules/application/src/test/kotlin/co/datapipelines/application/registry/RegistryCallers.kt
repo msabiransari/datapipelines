@@ -59,7 +59,10 @@ internal class RegistryCallers(
         scope: BusinessScope = BusinessScope.BUSINESS,
     ): BusinessBrowserPrincipal = holder(admin, *permissionIds, scope = scope).caller
 
-    data class Holder(val caller: BusinessBrowserPrincipal, val role: UUID)
+    data class Holder(
+        val caller: BusinessBrowserPrincipal,
+        val role: UUID,
+    )
 
     fun holder(
         admin: UUID,
@@ -74,7 +77,10 @@ internal class RegistryCallers(
         return Holder(live(admin, person, scope), role)
     }
 
-    fun grantAtBusinessScope(admin: UUID, holder: Holder): BusinessBrowserPrincipal {
+    fun grantAtBusinessScope(
+        admin: UUID,
+        holder: Holder,
+    ): BusinessBrowserPrincipal {
         biz.appliedWithApproval(biz.grant(holder.caller.subjectPrincipalId, holder.role), admin)
         return holder.caller
     }

@@ -7,8 +7,11 @@ import java.util.concurrent.atomic.AtomicInteger
 /** Loopback key set for the credential pin and replay tests. */
 internal class RegistryKeyServer : AutoCloseable {
     val requests = AtomicInteger()
+
     @Volatile var body = ByteArray(0)
+
     @Volatile var status = 200
+
     @Volatile var beforeReply: () -> Unit = {}
 
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)

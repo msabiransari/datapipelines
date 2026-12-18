@@ -92,12 +92,17 @@ class AdminAuthBusinessBrowserTest : BrowserSuite() {
         requests.size shouldBe 1
         response.status() shouldBe HTTP_CREATED
         requests.single().headerValue("X-Page-Context") shouldBe pageContext
-        requests.single().headerValue("DP-CSRF-Token").orEmpty().isNotBlank() shouldBe true
-        val stored = host.query(
-            "SELECT count(*) FROM business_auth.provider_bindings WHERE client_id = ?::uuid AND audience = ?",
-            client.toString(),
-            BusinessCallerPortStub.AUDIENCE,
-        )
+        requests
+            .single()
+            .headerValue("DP-CSRF-Token")
+            .orEmpty()
+            .isNotBlank() shouldBe true
+        val stored =
+            host.query(
+                "SELECT count(*) FROM business_auth.provider_bindings WHERE client_id = ?::uuid AND audience = ?",
+                client.toString(),
+                BusinessCallerPortStub.AUDIENCE,
+            )
         stored.single() shouldBe "1"
         page.waitForCondition { page.locator(FEEDBACK).textContent() == "Saved." }
         page.locator("$FEEDBACK.ds-alert-danger").count() shouldBe 0

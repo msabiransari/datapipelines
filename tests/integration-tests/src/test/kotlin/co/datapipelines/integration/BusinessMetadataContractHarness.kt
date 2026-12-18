@@ -108,11 +108,12 @@ internal class BusinessMetadataContractHarness(
             val leaderPid = awaitBlockedBy(holderPid, leader)
             val follower = CompletableFuture.supplyAsync(second)
             awaitBlockedBy(leaderPid, follower)
-            val observation = try {
-                runCatching(whileWaiting)
-            } finally {
-                holder.rollback()
-            }
+            val observation =
+                try {
+                    runCatching(whileWaiting)
+                } finally {
+                    holder.rollback()
+                }
             val result = leader.get(RACE_SECONDS, TimeUnit.SECONDS) to follower.get(RACE_SECONDS, TimeUnit.SECONDS)
             observation.getOrThrow()
             result

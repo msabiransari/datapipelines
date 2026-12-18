@@ -173,7 +173,11 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
 
             println("W8 System create POST count=${requests.size}")
             requests.size shouldBe 1
-            requests.single().headerValue("DP-CSRF-Token").orEmpty().isNotBlank() shouldBe true
+            requests
+                .single()
+                .headerValue("DP-CSRF-Token")
+                .orEmpty()
+                .isNotBlank() shouldBe true
             countRegistrations(registration) shouldBe 1
             page.locator("#auth-admin-feedback.ds-alert-danger").count() shouldBe 0
         }
@@ -211,7 +215,10 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         page.waitForCondition { page.locator("#app-main.htmx-settling, #app-main .htmx-added").count() == 0 }
     }
 
-    private fun fillOidcForm(registration: String, issuer: String) {
+    private fun fillOidcForm(
+        registration: String,
+        issuer: String,
+    ) {
         page.fill("#system-provider-create-form [name=registration_id]", registration)
         page.fill("#system-provider-create-form [name=display_name]", "W8 OIDC")
         page.fill("#system-provider-create-form [name=issuer_uri]", issuer)
@@ -313,7 +320,10 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
     }
 }
 
-internal fun Page.walkAuthRegistry(baseUrl: String, registry: String) {
+internal fun Page.walkAuthRegistry(
+    baseUrl: String,
+    registry: String,
+) {
     navigate("$baseUrl/admin/auth")
     evaluate("() => { window.authRegistryTestDocument = true; }")
     val indexLink = getByTestId("link-auth-$registry")
@@ -329,7 +339,10 @@ internal fun Page.assertAuthDocument() {
     evaluate("() => window.authRegistryTestDocument") shouldBe true
 }
 
-internal fun Page.recordRegistryRequests(path: String, method: String): List<Request> {
+internal fun Page.recordRegistryRequests(
+    path: String,
+    method: String,
+): List<Request> {
     val requests = mutableListOf<Request>()
     onRequest { if (it.method() == method && it.url().endsWith(path)) requests += it }
     return requests

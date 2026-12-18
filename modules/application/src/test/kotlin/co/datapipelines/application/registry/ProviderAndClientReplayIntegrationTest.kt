@@ -88,7 +88,10 @@ class ProviderAndClientReplayIntegrationTest {
     fun `K11 - a changed System provider command is a digest mismatch before discovery`() {
         val admin = rig.superAdmin()
         val cmd = providerCommand()
-        rig.system.createProvider(admin, cmd).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>().status shouldBe 201
+        rig.system
+            .createProvider(admin, cmd)
+            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+            .status shouldBe 201
         rig.issuerFails.set(true)
         rig.system.createProvider(admin, cmd.copy(displayName = "New name")).assertRefusal(409, RegistryCommandEngine.DIGEST_MISMATCH)
         rig.issuerRequests.get() shouldBe 1
@@ -107,34 +110,62 @@ class ProviderAndClientReplayIntegrationTest {
 
     private fun nativeCommand() =
         ClientCreateCmd(
-            "native-retry", "Native retry", "native", redirects = listOf("$NATIVE_ORIGIN/cb"), audiences = listOf("aud"),
+            "native-retry",
+            "Native retry",
+            "native",
+            redirects = listOf("$NATIVE_ORIGIN/cb"),
+            audiences = listOf("aud"),
             idempotencyKey = KEY,
         )
 
     private fun providerCommand() =
         ProviderCreateCommand(
-            registrationId = "provider-retry", protocol = AuthProviderRow.PROTOCOL_OIDC, displayName = "Provider retry",
-            issuerUri = "${rig.issuerBase}/corp", clientId = "test-client", idempotencyKey = KEY,
+            registrationId = "provider-retry",
+            protocol = AuthProviderRow.PROTOCOL_OIDC,
+            displayName = "Provider retry",
+            issuerUri = "${rig.issuerBase}/corp",
+            clientId = "test-client",
+            idempotencyKey = KEY,
         )
 
-    private fun nativeIdentity(caller: BusinessBrowserPrincipal, key: String): String =
-        RegistryIdentityKeys.business(caller.subjectPrincipalId, caller.clientId, caller.scopeKind, caller.tenantId, "client.create", null, key)
+    private fun nativeIdentity(
+        caller: BusinessBrowserPrincipal,
+        key: String,
+    ): String =
+        RegistryIdentityKeys.business(
+            caller.subjectPrincipalId,
+            caller.clientId,
+            caller.scopeKind,
+            caller.tenantId,
+            "client.create",
+            null,
+            key,
+        )
 
-    private fun auditOutcomes(table: String, kind: String, id: UUID): List<String> =
+    private fun auditOutcomes(
+        table: String,
+        kind: String,
+        id: UUID,
+    ): List<String> =
         rig.bed.migrator.queryForList(
-            "SELECT outcome FROM $table WHERE correlation_id = ? AND action = ? ORDER BY outcome", String::class.java, id, kind,
+            "SELECT outcome FROM $table WHERE correlation_id = ? AND action = ? ORDER BY outcome",
+            String::class.java,
+            id,
+            kind,
         )
 
     private fun redirectRows(client: UUID): List<String> =
         rig.bed.migrator.queryForList(
             "SELECT md5(row_to_json(r)::text) FROM business_auth.client_redirects r WHERE client_id = ? ORDER BY id",
-            String::class.java, client,
+            String::class.java,
+            client,
         )
 
     private fun providerVersions(provider: UUID): List<String> =
         rig.bed.migrator.queryForList(
             "SELECT md5(row_to_json(v)::text) FROM public.auth_provider_versions v WHERE provider_id = ? ORDER BY revision",
-            String::class.java, provider,
+            String::class.java,
+            provider,
         )
 
     private companion object {

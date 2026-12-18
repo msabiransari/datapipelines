@@ -170,7 +170,14 @@ class BusinessAuthRegistryService(
             1L,
             CREATED,
             prepareFresh = {
-                support.validateClientProfile(cmd.code.trim(), cmd.displayName.trim(), kind, cmd.browserOrigin?.trim(), redirects, audiences)
+                support.validateClientProfile(
+                    cmd.code.trim(),
+                    cmd.displayName.trim(),
+                    kind,
+                    cmd.browserOrigin?.trim(),
+                    redirects,
+                    audiences,
+                )
             },
         ) { _, locked ->
             clients.createClient(cmd, kind, locked)

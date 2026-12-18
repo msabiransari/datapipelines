@@ -54,8 +54,10 @@ class ManagedKeyReplayIntegrationTest {
     @EnumSource(Drift::class)
     fun `K8 - an exact managed service update retry replays across credential drift`(drift: Drift) {
         val (caller, create) = serviceCreate()
-        trusted.createService(caller, create.copy(initialKey = null, idempotencyKey = null))
-            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>().status shouldBe 201
+        trusted
+            .createService(caller, create.copy(initialKey = null, idempotencyKey = null))
+            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+            .status shouldBe 201
         val revision = requireNotNull(rig.registryRepo.findClient(create.clientId)).revision
         val cmd = ServiceUpdateCmd(revision, addKey = create.initialKey, idempotencyKey = KEY)
         trusted.updateService(caller, create.clientId, cmd).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>().status shouldBe 200
@@ -79,7 +81,11 @@ class ManagedKeyReplayIntegrationTest {
         val (caller, cmd) = serviceCreate()
         trusted.createService(caller, cmd).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>().status shouldBe 201
         val identity = identity(caller, "service.create", null)
-        val receipt = requireNotNull(rig.bed.repositories.installation.findCommandReceipt(identity))
+        val receipt =
+            requireNotNull(
+                rig.bed.repositories.installation
+                    .findCommandReceipt(identity),
+            )
         rig.bed.migrator.update(
             "UPDATE business_auth.assignments SET status = 'REVOKED', revoked_at = clock_timestamp() WHERE principal_id = ?",
             caller.subjectPrincipalId,
@@ -89,7 +95,8 @@ class ManagedKeyReplayIntegrationTest {
         stored.status shouldBe 403
         stored.code shouldBe BusinessRequestAuthorizer.CODE_NOT_ALLOWED
         Triple(stored.status, stored.code, stored.reason) shouldBe Triple(fresh.status, fresh.code, fresh.reason)
-        rig.bed.repositories.installation.findCommandReceipt(identity) shouldBe receipt
+        rig.bed.repositories.installation
+            .findCommandReceipt(identity) shouldBe receipt
         keys.requests.get() shouldBe 1
     }
 
@@ -112,9 +119,13 @@ class ManagedKeyReplayIntegrationTest {
         val (caller, cmd) = serviceCreate()
         val lockCount = AtomicInteger()
         keys.beforeReply = {
-            lockCount.set(runCatching {
-                rig.bed.migrator.queryForList("SELECT singleton_key FROM business_auth.installation FOR UPDATE NOWAIT").size
-            }.getOrDefault(-1))
+            lockCount.set(
+                runCatching {
+                    rig.bed.migrator
+                        .queryForList("SELECT singleton_key FROM business_auth.installation FOR UPDATE NOWAIT")
+                        .size
+                }.getOrDefault(-1),
+            )
         }
         trusted.createService(caller, cmd).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>().status shouldBe 201
         keys.requests.get() shouldBe 1
@@ -139,10 +150,13 @@ class ManagedKeyReplayIntegrationTest {
         keys.requests.get() shouldBe 1
         val identity = identity(caller, kind, targetId)
         rig.count("business_auth.command_receipts", "command_identity_key = ?", identity) shouldBe 1L
-        rig.bed.migrator.queryForList(
-            "SELECT outcome FROM business_auth.audit_events WHERE correlation_id = ? AND action = ? ORDER BY outcome",
-            String::class.java, caller.correlationId, kind,
-        ).shouldContainExactly("ALLOWED", "REPEATED")
+        rig.bed.migrator
+            .queryForList(
+                "SELECT outcome FROM business_auth.audit_events WHERE correlation_id = ? AND action = ? ORDER BY outcome",
+                String::class.java,
+                caller.correlationId,
+                kind,
+            ).shouldContainExactly("ALLOWED", "REPEATED")
         requireNotNull(rig.registryRepo.findClient(clientId)) shouldBe client
         serviceKey(clientId) shouldBe storedKey
         serviceRows(clientId) shouldBe rows
@@ -152,14 +166,22 @@ class ManagedKeyReplayIntegrationTest {
     private fun serviceCreate(): Pair<BusinessBrowserPrincipal, ServiceCreateCmd> {
         val admin = rig.biz.bootstrapAdmin()
         val operator = rig.callers.live(admin)
-        val client = rig.business.createClient(operator, ClientCreateCmd("keys", "Keys", "confidential", audiences = listOf("aud")))
-            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>().value.client
+        val client =
+            rig.business
+                .createClient(operator, ClientCreateCmd("keys", "Keys", "confidential", audiences = listOf("aud")))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>()
+                .value.client
         val principal = UUID.randomUUID()
         rig.biz.applied(BusinessAdminCommand.CreatePrincipal(principal, BusinessPrincipalKind.SERVICE, admin), admin)
-        val key = ServiceKeyPinCmd(
-            kid = KID, keySource = "managed_jwks", managedJwksUri = "${keys.origin}/jwks", ownerPrincipalId = admin,
-            validFrom = rig.biz.now().minusSeconds(60), validUntil = rig.biz.now().plusSeconds(3600),
-        )
+        val key =
+            ServiceKeyPinCmd(
+                kid = KID,
+                keySource = "managed_jwks",
+                managedJwksUri = "${keys.origin}/jwks",
+                ownerPrincipalId = admin,
+                validFrom = rig.biz.now().minusSeconds(60),
+                validUntil = rig.biz.now().plusSeconds(3600),
+            )
         val holder = rig.callers.holding(admin, BusinessSeedPins.SERVICES_MANAGE_ID)
         return holder to ServiceCreateCmd(client.id, principal, initialKey = key, idempotencyKey = KEY)
     }
@@ -186,14 +208,22 @@ class ManagedKeyReplayIntegrationTest {
             rig.text("SELECT md5(row_to_json(k)::text) FROM business_auth.service_keys k WHERE client_id = ?", client),
         )
 
-    private fun assertNoServiceWrite(caller: BusinessBrowserPrincipal, cmd: ServiceCreateCmd) {
+    private fun assertNoServiceWrite(
+        caller: BusinessBrowserPrincipal,
+        cmd: ServiceCreateCmd,
+    ) {
         rig.count("business_auth.service_keys", "client_id = ?", cmd.clientId) shouldBe 0L
         rig.count("business_auth.service_mappings", "client_id = ?", cmd.clientId) shouldBe 0L
         val identity = identity(caller, "service.create", null, requireNotNull(cmd.idempotencyKey))
         rig.count("business_auth.command_receipts", "command_identity_key = ?", identity) shouldBe 0L
     }
 
-    private fun identity(caller: BusinessBrowserPrincipal, action: String, target: String?, key: String = KEY): String =
+    private fun identity(
+        caller: BusinessBrowserPrincipal,
+        action: String,
+        target: String?,
+        key: String = KEY,
+    ): String =
         RegistryIdentityKeys.business(caller.subjectPrincipalId, caller.clientId, caller.scopeKind, caller.tenantId, action, target, key)
 
     private companion object {
@@ -202,14 +232,20 @@ class ManagedKeyReplayIntegrationTest {
     }
 }
 
-internal fun RegistryCommandOutcome<*>.assertRegistryReplay(status: Int, pin: ReceiptResult) {
+internal fun RegistryCommandOutcome<*>.assertRegistryReplay(
+    status: Int,
+    pin: ReceiptResult,
+) {
     val replay = shouldBeInstanceOf<RegistryCommandOutcome.Replayed>()
     replay.status shouldBe status
     replay.state shouldBe "APPLIED"
     replay.result shouldBe pin
 }
 
-internal fun RegistryCommandOutcome<*>.assertRefusal(status: Int, reason: String) {
+internal fun RegistryCommandOutcome<*>.assertRefusal(
+    status: Int,
+    reason: String,
+) {
     val refused = shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
     refused.status shouldBe status
     refused.reason shouldBe reason

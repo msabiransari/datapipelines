@@ -118,17 +118,21 @@ internal class BusinessAuthRegistrySupport(
     fun prepareServiceKey(
         pin: ServiceKeyPinCmd?,
         storeDigest: (String?) -> Unit,
-    ): (() -> RegistryCommandOutcome.Rejected?)? = pin?.let {
-        {
-            when (val check = checkServiceKeyPin(pin)) {
-                is KeyPinCheck.Refused -> check.rejected
-                is KeyPinCheck.Accepted -> {
-                    storeDigest(check.managedJwksDigest)
-                    null
+    ): (() -> RegistryCommandOutcome.Rejected?)? =
+        pin?.let {
+            {
+                when (val check = checkServiceKeyPin(pin)) {
+                    is KeyPinCheck.Refused -> {
+                        check.rejected
+                    }
+
+                    is KeyPinCheck.Accepted -> {
+                        storeDigest(check.managedJwksDigest)
+                        null
+                    }
                 }
             }
         }
-    }
 
     private fun checkServiceKeyPin(pin: ServiceKeyPinCmd): KeyPinCheck {
         val source = runCatching { ServiceKeySource.fromWire(pin.keySource) }.getOrNull()
