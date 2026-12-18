@@ -298,6 +298,28 @@ class ProviderRegistryRepositoriesIntegrationTest {
         shouldThrow<IllegalArgumentException> { providerRepo.findProviderPin(BusinessReductionTarget.CLIENT, provider.id) }
     }
 
+    @Test
+    fun `round-5 reads count only the other usable providers and pair a provider with the version its row names`() {
+        val provider = insertSampleProvider(UUID.randomUUID())
+        val now = Instant.now()
+
+        // R5-D12: the changing provider is left out, and a provider whose metadata has expired is not usable.
+        providerRepo.countOtherUsableSystemProviders(provider.id, now) shouldBe 0L
+        providerRepo.countOtherUsableSystemProviders(UUID.randomUUID(), now) shouldBe 1L
+        providerRepo.countOtherUsableSystemProviders(UUID.randomUUID(), now.plusSeconds(EXPIRED_AFTER_SECONDS)) shouldBe 0L
+
+        // R5-D8: one statement; no version row yet for current_version 1, then the named row's digests.
+        val bare = providerRepo.findProviderSnapshot(provider.id).shouldNotBeNull()
+        (bare.provider.id to bare.registryRevision) shouldBe (provider.id to 1L)
+        (bare.versionPresent to bare.metadataDigest) shouldBe (false to null)
+        val metadata = mapOf("issuer" to provider.issuerUri)
+        providerRepo.insertProviderVersion(provider.id, 1L, "d".repeat(64), metadata, "e".repeat(64), now, null)
+        providerRepo.insertProviderVersion(provider.id, 2L, "f".repeat(64), metadata, null, now, null)
+        val named = providerRepo.findProviderSnapshot(provider.id).shouldNotBeNull()
+        listOf(named.versionPresent, named.metadataDigest, named.jwksDigest) shouldBe listOf(true, "d".repeat(64), "e".repeat(64))
+        providerRepo.findProviderSnapshot(UUID.randomUUID()).shouldBeNull()
+    }
+
     private fun insertSampleProvider(actorId: UUID): AuthProviderRow {
         val now = Instant.now()
         val id = UUID.randomUUID()
@@ -593,5 +615,10 @@ class ProviderRegistryRepositoriesIntegrationTest {
         businessRegistryRepo.updateAdmissionScopeState(scopeId, "DISABLED")?.state shouldBe "DISABLED"
         businessRegistryRepo.updateClientAdmissionStatus(admissionId, "DISABLED")?.status shouldBe "DISABLED"
         businessRegistryRepo.findClient(UUID.randomUUID()).shouldBeNull()
+    }
+
+    private companion object {
+        /** Past the sample provider's metadata expiry (one hour after it is written). */
+        const val EXPIRED_AFTER_SECONDS = 7200L
     }
 }
