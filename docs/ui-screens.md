@@ -1,6 +1,6 @@
 # UI Screens Inventory
 
-**Status:** v1.256
+**Status:** v1.257
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
 **Last updated:** 2026-12-17
@@ -3218,8 +3218,8 @@ served (inventory only) and its menu item still links the catalog.
 - **Routes:**
   - `GET /admin/auth` — shared authentication overview; renders System Auth & Shared Providers cards for System super admins and Business Auth card only when Business is enabled and the caller holds a verified Business auth admin grant.
   - `GET /admin/auth/system` — System super-admin view (`auth.providers.manage`) for System sign-in posture, startup configuration drift summary, and provider registration/management via `/static/js/admin-auth.js` (CSP-clean external script, inline `DP-CSRF-Token`).
-  - `GET /admin/auth/providers` — shared identity provider inventory; System super admins see System provider actions (`create`, `disable`, `enable`, `revoke`), while Business callers see read-only eligible OIDC providers with zero System mutation controls.
-  - `GET /admin/auth/business` — conditional Business authentication administration workspace (`business.auth.admin`), registered ONLY when `datapipelines.business.enabled=true` and a verified `BusinessBrowserCallerPort` is wired; renders provider bindings, clients, confidential services, admissions, and tenant bindings with zero System controls.
+  - `GET /admin/auth/providers` — shared identity provider inventory; System super admins see System provider actions (`create`, `disable`, `enable`, `revoke`), while Business callers see read-only eligible OIDC providers with zero System mutation controls. The register form (#1293 round 5) has `registration_id`, `display_name`, `protocol`, `issuer_uri`, `client_id` and `client_secret`; choosing OAuth 2.0 shows the six OAuth 2.0 inputs `authorization_uri`, `token_uri`, `user_info_uri`, `user_name_attribute`, `scopes` (separated by spaces) and the optional `emails_uri`. A stale disable, enable or revoke shows the `409` message in the feedback line and changes nothing.
+  - `GET /admin/auth/business` — conditional Business authentication administration workspace (`business.auth.admin`), registered ONLY when `datapipelines.business.enabled=true` and a verified `BusinessBrowserCallerPort` is wired; renders provider bindings, clients, confidential services, admissions, and tenant bindings with zero System controls. Each of the five sections (#1293 round 5) renders its create form only for a holder of that collection's permission: provider bindings (`provider_id`, `client_id`, `audience`, `label`), clients (`code`, `display_name`, `kind`, `browser_origin`, `redirects` and `audiences` one per line, optional `default_audience`), services (`client_id`, `service_principal_id` and the initial key `kid`, `key_source`, `public_key_jwk_json` or `managed_jwks_uri`, `owner_principal_id`, `valid_from`, `valid_until`), admissions (`client_id`, `principal_id`, `audience`) and tenant bindings (`admission_id`, `scope`, `tenant_id` for tenant scope). `admin-auth.js` posts each as JSON with `DP-CSRF-Token` and `X-Page-Context` from `#business-auth-root`; a refusal's message (for example the `409` `page_context_stale` after the page's proof went stale) is shown in the feedback line. Lists and per-row state changes are not on this page yet.
 
 ## 5. htmx Usage Pattern
 
@@ -3388,6 +3388,7 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-18 | v1.257 | 1293 (#1293, provider registry, round 5) | **§4.26:** the System register form gains the OAuth 2.0 inputs; the Business page's five create buttons become forms posted by `admin-auth.js` with the page proof. |
 | 2026-12-17 | v1.256 | 1291 (#1291, P01b promotion transport) | **§4.17:** the line about a target without API promotion and the sentences about which keys can call a created API are retired: a target speaks envelope v1 or is refused whole, and a new API arrives staged. The table per registered family, the resume banner and the staged outcomes are the #1291 block. |
 | 2026-12-05 | v1.255 | #1190 one inventory read for a cold-cache press — renumbered at final sync after #1137's v1.248 | **§3.4 Counts:** the promoter lens behind a lensed principal's counts is asked when a view first reads a count, so a redirect asks no lens and a cold Promote press reads the target's inventory once. A lens that fails mid-render omits every count. The shell-model guard list names the redirect arm. |
 | 2026-12-05 | v1.254 | #1191 promotion refusal toasts — renumbered at final sync after #1137's v1.248 | **§4.17:** the full refusal code selects the danger toast. Family absences share one sentence. Promotion owns its flash, so layout toasts cannot duplicate it. |

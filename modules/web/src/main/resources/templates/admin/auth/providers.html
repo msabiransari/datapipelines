@@ -44,6 +44,19 @@
         <input type="text" name="client_id" class="ds-input" placeholder="Client ID" required>
         <input type="password" name="client_secret" class="ds-input" placeholder="Client secret (optional)" autocomplete="new-password">
       </div>
+      <div class="u-mb-sm" data-protocol-fields="oauth2" data-testid="system-provider-oauth2-fields" hidden>
+        <div class="u-row u-wrap u-gap-sm u-mb-sm">
+          <input type="url" name="authorization_uri" class="ds-input" placeholder="Authorization URI" aria-label="Authorization URI">
+          <input type="url" name="token_uri" class="ds-input" placeholder="Token URI" aria-label="Token URI">
+          <input type="url" name="user_info_uri" class="ds-input" placeholder="User info URI" aria-label="User info URI">
+        </div>
+        <div class="u-row u-wrap u-gap-sm">
+          <input type="text" name="user_name_attribute" class="ds-input" placeholder="User name attribute (e.g. login)"
+                 aria-label="User name attribute">
+          <input type="text" name="scopes" class="ds-input" placeholder="Scopes, separated by spaces" aria-label="Scopes">
+          <input type="url" name="emails_uri" class="ds-input" placeholder="Emails URI (optional)" aria-label="Emails URI">
+        </div>
+      </div>
       <button type="submit" class="ds-button ds-button-primary ds-button-sm" data-verb="auth-provider-create">
         Register provider
       </button>
@@ -138,6 +151,7 @@
     </div>
   </th:block>
 
+  <script defer src="/js/csrf.js"></script>
   <script defer src="/js/admin-auth.js"></script>
 </th:block>
 </html>
