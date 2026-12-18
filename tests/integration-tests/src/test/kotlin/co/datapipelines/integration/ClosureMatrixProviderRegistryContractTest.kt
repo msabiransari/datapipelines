@@ -128,7 +128,8 @@ class ClosureMatrixProviderRegistryContractTest {
         inMatrix("client") {
             val (c1, c2) = createBrowserClient("m-c1") to createBrowserClient("m-c2")
             val dep = humanDependant(c1.client.id, "aud-m-c1").second
-            val ctrl = humanDependant(c2.client.id, "aud-m-c2").second
+            val ctrl = samePrincipalElsewhere(dep, c2.client.id, "aud-m-c2")
+            ctrl.principalId shouldBe dep.principalId
             val ctrlBefore = epochsOf(ctrl)
             r1.businessService
                 .updateClient(caller, c1.client.id, ClientUpdateCmd(c1.client.revision, state = "DISABLED"))
@@ -140,7 +141,8 @@ class ClosureMatrixProviderRegistryContractTest {
         inMatrix("client_audience") {
             val c = createBrowserClient("m-aud", audiences = listOf("aud-drop", "aud-keep"))
             val dep = humanDependant(c.client.id, "aud-drop").second
-            val ctrl = humanDependant(c.client.id, "aud-keep").second
+            val ctrl = samePrincipalElsewhere(dep, c.client.id, "aud-keep")
+            ctrl.principalId shouldBe dep.principalId
             val ctrlBefore = epochsOf(ctrl)
             r1.businessService
                 .updateClient(caller, c.client.id, ClientUpdateCmd(c.client.revision, audiences = listOf("aud-keep")))
@@ -212,7 +214,8 @@ class ClosureMatrixProviderRegistryContractTest {
         inMatrix("client_admission") {
             val c = createBrowserClient("m-adm", audiences = listOf("aud-a", "aud-b"))
             val (adm1, dep) = humanDependant(c.client.id, "aud-a")
-            val ctrl = humanDependant(c.client.id, "aud-b").second
+            val ctrl = samePrincipalElsewhere(dep, c.client.id, "aud-b")
+            ctrl.principalId shouldBe dep.principalId
             val ctrlBefore = epochsOf(ctrl)
             r1.businessService
                 .updateAdmission(caller, adm1.id, AdmissionUpdateCmd(adm1.revision, "DISABLED"))
@@ -262,10 +265,11 @@ class ClosureMatrixProviderRegistryContractTest {
         ctrl: RegistryDependant,
         ctrlBefore: Map<FenceTarget, Long?>,
     ) {
-        latestTransitionAuthority() shouldBe tripleOf(expected)
-        admit(dep, r2) shouldBe WriteAdmissionOutcome.Denied(reason = "fence_closed")
+        // The control is asserted first, so a closure that ends more than its triple fails on the control (r5 F1).
         admit(ctrl, r2).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
         ctrlBefore.keys.associateWith { fence(it).epoch } shouldBe ctrlBefore
+        admit(dep, r2) shouldBe WriteAdmissionOutcome.Denied(reason = "fence_closed")
+        latestTransitionAuthority() shouldBe tripleOf(expected)
     }
 
     private fun shared(id: UUID) = WriteFenceTargets.upstreamAuthority("shared", id.toString())

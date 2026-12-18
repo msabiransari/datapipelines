@@ -55,6 +55,15 @@ internal data class ContractFenceRead(
 )
 
 /** A write identity (human or service) ready to be admitted on either replica with registry fences attached. */
+/** A refusal pinned by its exact status and reason, never by its type alone (#1293 r5 F2 b). */
+internal fun RegistryCommandOutcome<*>.shouldBeRefused(
+    status: Int,
+    reason: String,
+) {
+    val refused = shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+    (refused.status to refused.reason) shouldBe (status to reason)
+}
+
 internal data class RegistryDependant(
     val principalId: UUID,
     val clientId: UUID,
@@ -229,6 +238,26 @@ internal class RegistryDeployment(
                     WriteFenceTargets.admissionScope(NS, admission.id, scope),
                 )
         return admission to RegistryDependant(person, clientId, audience, role, grant.assignmentId, sid, scope, false, fences)
+    }
+
+    /**
+     * The same person as [dep], admitted to [clientId] under [audience] with a session there: the control R2-D4 names as
+     * "another client of the same principal", "a second audience" or "another admission" of that principal (#1293 r5 F1).
+     */
+    fun samePrincipalElsewhere(
+        dep: RegistryDependant,
+        clientId: UUID,
+        audience: String,
+    ): RegistryDependant {
+        val admission = createAdmission(clientId, dep.principalId, audience)
+        createScope(admission.id, dep.scope)
+        val sid = biz.session(admin, clientId, dep.principalId, dep.assignmentId)
+        val fences =
+            setOf(
+                WriteFenceTargets.clientAudience(NS, clientId, audience),
+                WriteFenceTargets.admissionScope(NS, admission.id, dep.scope),
+            )
+        return dep.copy(clientId = clientId, audience = audience, sid = sid, extraFences = fences)
     }
 
     fun serviceDependant(

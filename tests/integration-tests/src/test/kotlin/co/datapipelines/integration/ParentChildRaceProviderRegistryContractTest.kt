@@ -48,7 +48,7 @@ class ParentChildRaceProviderRegistryContractTest {
                 )
 
             disabled.shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
-            bound.shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+            bound.shouldBeRefused(409, "provider_not_eligible")
             count("business_auth.provider_bindings", "provider_id = ?", provider.id) shouldBe 0L
             assertControlBindingOnR2("a5a-p-ctrl")
         }
@@ -148,7 +148,7 @@ class ParentChildRaceProviderRegistryContractTest {
                 )
 
             disabled.shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
-            bound.shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+            bound.shouldBeRefused(409, "client_inactive")
             count("business_auth.provider_bindings", "client_id = ?", client.id) shouldBe 0L
             assertControlBindingOnR2("a5c-bind-p-ctrl")
         }
@@ -195,7 +195,7 @@ class ParentChildRaceProviderRegistryContractTest {
                 )
 
             disabled.shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
-            added.shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+            added.shouldBeRefused(409, "client_inactive")
             count("business_auth.service_keys", "client_id = ? AND kid = ?", client.id, "k-raced-p") shouldBe 0L
             assertControlBindingOnR2("a5c-key-p-ctrl")
         }
@@ -243,7 +243,7 @@ class ParentChildRaceProviderRegistryContractTest {
                 )
 
             disabled.shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
-            created.shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+            created.shouldBeRefused(409, "client_inactive")
             count("business_auth.client_admissions", "client_id = ? AND principal_id = ?", client.id, person) shouldBe 0L
             assertControlBindingOnR2("a5c-adm-p-ctrl")
         }

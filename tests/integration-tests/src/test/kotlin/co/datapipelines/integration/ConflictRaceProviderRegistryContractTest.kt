@@ -51,7 +51,7 @@ class ConflictRaceProviderRegistryContractTest {
                 )
 
             disabled.shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
-            bound.shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+            bound.shouldBeRefused(409, "admission_inactive")
             count("business_auth.admission_scopes", "admission_id = ? AND tenant_id = ?", adm.id, t1) shouldBe 0L
             assertControlClientOnR2("a5d-p-ctrl")
         }

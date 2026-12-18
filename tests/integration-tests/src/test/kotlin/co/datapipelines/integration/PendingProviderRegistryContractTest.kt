@@ -172,7 +172,7 @@ class PendingProviderRegistryContractTest {
                     .shouldBeInstanceOf<RegistryCommandOutcome.Replayed>()
             whilePending.status shouldBe RegistryCommandOutcome.HTTP_ACCEPTED
             whilePending.transitionId shouldBe pending.transitionId
-            whilePending.pending?.proof shouldBe null
+            whilePending.pending.shouldNotBeNull().proof shouldBe null
             count("public.write_transitions") shouldBe transitionsBefore
 
             biz.sweep(r2.baseReplica)
