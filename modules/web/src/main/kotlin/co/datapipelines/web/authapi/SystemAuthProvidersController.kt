@@ -12,17 +12,22 @@ import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
 import co.datapipelines.auth.SameOriginGuard
+import co.datapipelines.pipeline.RequestLimits
 import co.datapipelines.web.api.ApiErrorResponse
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.databind.DeserializationFeature
+import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import jakarta.servlet.http.HttpServletRequest
 import org.springframework.http.CacheControl
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
+import org.springframework.http.converter.HttpMessageNotReadableException
 import org.springframework.security.core.context.SecurityContextHolder
+import org.springframework.web.HttpMediaTypeNotSupportedException
 import org.springframework.web.bind.annotation.DeleteMapping
+import org.springframework.web.bind.annotation.ExceptionHandler
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
@@ -50,7 +55,9 @@ class SystemAuthProvidersController(
     objectMapper: ObjectMapper,
 ) {
     private val strictMapper: ObjectMapper =
-        objectMapper.copy().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, true)
+        RequestLimits.requestMapper(
+            objectMapper.copy().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, true),
+        )
 
     @GetMapping
     @RequiredScope(Permission.AUTH_PROVIDERS_MANAGE)
@@ -68,12 +75,12 @@ class SystemAuthProvidersController(
     @PostMapping
     @RequiredScope(Permission.AUTH_PROVIDERS_MANAGE)
     fun create(
-        @RequestBody rawBody: String,
+        @RequestBody body: JsonNode,
         @RequestHeader(value = "Idempotency-Key", required = false) idempotencyKey: String?,
         request: HttpServletRequest,
     ): ResponseEntity<Any> {
         sameOriginGuard.requireSameOrigin(request)
-        val dto = parseStrict<CreateProviderBody>(rawBody) ?: return badRequest("invalid_json", "Invalid or unknown fields in request body")
+        val dto = parseStrict<CreateProviderBody>(body) ?: return badRequest("invalid_json", "Invalid or unknown fields in request body")
         val cmd =
             ProviderCreateCommand(
                 registrationId = dto.registrationId.orEmpty(),
@@ -103,12 +110,12 @@ class SystemAuthProvidersController(
     @RequiredScope(Permission.AUTH_PROVIDERS_MANAGE)
     fun update(
         @PathVariable id: UUID,
-        @RequestBody rawBody: String,
+        @RequestBody body: JsonNode,
         @RequestHeader(value = "Idempotency-Key", required = false) idempotencyKey: String?,
         request: HttpServletRequest,
     ): ResponseEntity<Any> {
         sameOriginGuard.requireSameOrigin(request)
-        val dto = parseStrict<UpdateProviderBody>(rawBody) ?: return badRequest("invalid_json", "Invalid or unknown fields in request body")
+        val dto = parseStrict<UpdateProviderBody>(body) ?: return badRequest("invalid_json", "Invalid or unknown fields in request body")
         val rev = dto.expectedRevision ?: return badRequest("missing_expected_revision", "expected_revision is required")
         val cmd =
             ProviderUpdateCommand(
@@ -132,24 +139,32 @@ class SystemAuthProvidersController(
     @RequiredScope(Permission.AUTH_PROVIDERS_MANAGE)
     fun revoke(
         @PathVariable id: UUID,
-        @RequestBody(required = false) rawBody: String?,
+        @RequestBody(required = false) body: JsonNode?,
         @RequestHeader(value = "Idempotency-Key", required = false) idempotencyKey: String?,
         request: HttpServletRequest,
     ): ResponseEntity<Any> {
         sameOriginGuard.requireSameOrigin(request)
-        val body = rawBody?.takeIf { it.isNotBlank() } ?: return badRequest("missing_body", "expected_revision and reason are required")
+        if (body == null || body.isNull || body.isMissingNode) {
+            return badRequest("missing_body", "expected_revision and reason are required")
+        }
         val dto = parseStrict<RevokeProviderBody>(body) ?: return badRequest("invalid_json", "Invalid or unknown fields in request body")
         val rev = dto.expectedRevision ?: return badRequest("missing_expected_revision", "expected_revision is required")
         val cmd = ProviderRevokeCommand(expectedRevision = rev, reason = dto.reason.orEmpty(), idempotencyKey = idempotencyKey)
         return respond(service.revokeProvider(requirePrincipal(), id, cmd))
     }
 
-    private inline fun <reified T> parseStrict(raw: String): T? =
-        try {
-            strictMapper.readValue(raw, T::class.java)
+    /** Returns this registry's error envelope when Spring cannot convert a request body. */
+    @ExceptionHandler(HttpMessageNotReadableException::class, HttpMediaTypeNotSupportedException::class)
+    fun onUnreadableBody(error: Exception): ResponseEntity<Any> = RegistryHttpAnswers.unreadableBody(error, "auth.provider.invalid_input")
+
+    private inline fun <reified T> parseStrict(body: JsonNode): T? {
+        if (!body.isObject) return null
+        return try {
+            strictMapper.treeToValue(body, T::class.java)
         } catch (_: JsonProcessingException) {
             null
         }
+    }
 
     /** The success status comes from the outcome itself (R2-D5): 201 on a first create, 200 on its replay, 202 while pending. */
     private fun <T> respond(outcome: RegistryCommandOutcome<T>): ResponseEntity<Any> = RegistryHttpAnswers.respond(outcome, ::serialize)

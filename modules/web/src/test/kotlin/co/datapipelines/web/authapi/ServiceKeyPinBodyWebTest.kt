@@ -30,7 +30,8 @@ import java.util.UUID
 class ServiceKeyPinBodyWebTest {
     private val service = mockk<BusinessAuthRegistryService>()
     private val guard = SameOriginGuard(AuthProperties(baseUrl = "https://dp.example.com"), ClientAddressResolver(emptyList()))
-    private val controller = object : AbstractBusinessAuthRegistryController(service, guard, ObjectMapper()) {}
+    private val mapper = ObjectMapper()
+    private val controller = object : AbstractBusinessAuthRegistryController(service, guard, mapper) {}
     private val caller =
         BusinessBrowserPrincipal(
             subjectPrincipalId = UUID.randomUUID(),
@@ -73,11 +74,13 @@ class ServiceKeyPinBodyWebTest {
     private fun body(
         id: UUID,
         extra: String,
-    ) = """
+    ) = mapper.readTree(
+        """
         {"client_id":"$id","service_principal_id":"$id","initial_key":{"kid":"mk-1","key_source":"managed_jwks",
          "managed_jwks_uri":"https://keys.example.test/jwks","owner_principal_id":"$id",
          "valid_from":"2026-01-01T00:00:00Z","valid_until":"2027-01-01T00:00:00Z"$extra}}
-        """.trimIndent()
+        """.trimIndent(),
+    )
 
     private companion object {
         const val DIGEST_HEX = 64

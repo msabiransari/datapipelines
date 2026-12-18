@@ -48,6 +48,7 @@ import co.datapipelines.web.ui.AdminAuthUiController
 import co.datapipelines.web.ui.ShellRenderFixture
 import co.datapipelines.web.ui.ThemeResolver
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.node.NullNode
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -61,6 +62,7 @@ import org.junit.jupiter.api.Test
 import org.springframework.boot.autoconfigure.AutoConfigurations
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner
 import org.springframework.http.HttpStatus
+import org.springframework.http.ResponseEntity
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
 import org.springframework.security.core.context.SecurityContextHolder
@@ -128,27 +130,25 @@ class AdminAuthWebTest {
                 addHeader("Origin", "https://dp.example.com")
             }
         // Unknown field rejected 400
-        controller.create("""{"registration_id":"ok","unknown_field":true}""", null, req).statusCode shouldBe HttpStatus.BAD_REQUEST
+        val unknownField = mapper.readTree("""{"registration_id":"ok","unknown_field":true}""")
+        controller.create(unknownField, null, req).statusCode shouldBe HttpStatus.BAD_REQUEST
 
-        val created = controller.create("""{"registration_id":"okta","display_name":"Okta","client_id":"c1"}""", "k1", req)
+        val createBody = mapper.readTree("""{"registration_id":"okta","display_name":"Okta","client_id":"c1"}""")
+        val created = controller.create(createBody, "k1", req)
         created.statusCode shouldBe HttpStatus.CREATED
         created.headers.cacheControl shouldContain "no-store"
 
         // R2-D5: 202, Retry-After, the five keys; the proof only in the first answer's header, never in a body.
-        val pending = controller.update(id, """{"expected_revision":1,"state":"DISABLED"}""", "k2", req)
-        pending.statusCode shouldBe HttpStatus.ACCEPTED
-        pending.headers.getFirst("Retry-After") shouldBe "5"
-        pending.headers.getFirst(RegistryHttpAnswers.TRANSITION_PROOF_HEADER) shouldBe proof
-        pending.headers.cacheControl shouldContain "no-store"
-        val pendingJson = mapper.writeValueAsString(pending.body)
-        pendingJson shouldNotContain proof
-        listOf("transition_id", "state", "expected_revision", "retry_after", "status_url").forEach { pendingJson shouldContain "\"$it\"" }
-        val replay = controller.update(id, """{"expected_revision":1,"state":"DISABLED"}""", "k2", req)
+        val disableBody = mapper.readTree("""{"expected_revision":1,"state":"DISABLED"}""")
+        assertPendingUpdate(controller.update(id, disableBody, "k2", req), proof)
+        val replay = controller.update(id, disableBody, "k2", req)
         replay.statusCode shouldBe HttpStatus.ACCEPTED
         replay.headers.getFirst(RegistryHttpAnswers.TRANSITION_PROOF_HEADER) shouldBe null
         mapper.writeValueAsString(replay.body) shouldContain "\"replayed\":true"
-        controller.revoke(id, """{"expected_revision":1,"reason":"done"}""", null, req).statusCode shouldBe HttpStatus.CONFLICT
+        val revokeBody = mapper.readTree("""{"expected_revision":1,"reason":"done"}""")
+        controller.revoke(id, revokeBody, null, req).statusCode shouldBe HttpStatus.CONFLICT
         controller.revoke(id, null, null, req).statusCode shouldBe HttpStatus.BAD_REQUEST
+        controller.revoke(id, NullNode.instance, null, req).statusCode shouldBe HttpStatus.BAD_REQUEST
     }
 
     @Test
@@ -206,44 +206,71 @@ class AdminAuthWebTest {
         every { service.updateTenantBinding(caller, id, any()) } returns RegistryCommandOutcome.Applied(tb)
         every { service.revokeTenantBinding(caller, id, any()) } returns RegistryCommandOutcome.Applied(tb)
 
+        val disableBody = mapper.readTree("""{"expected_revision":1,"state":"DISABLED"}""")
+        val revokeBody = mapper.readTree("""{"expected_revision":1,"reason":"r"}""")
+
         controller.listProviderBindings(50, 0, req).statusCode shouldBe HttpStatus.OK
         controller.getProviderBinding(id, req).statusCode shouldBe HttpStatus.OK
         controller
             .createProviderBinding(
-                """{"provider_id":"$id","client_id":"$id","audience":"aud","label":"L"}""",
+                mapper.readTree("""{"provider_id":"$id","client_id":"$id","audience":"aud","label":"L"}"""),
                 null,
                 req,
             ).statusCode shouldBe
             HttpStatus.CREATED
-        controller.createProviderBinding("""{"extra":1}""", null, req).statusCode shouldBe HttpStatus.BAD_REQUEST
-        controller.updateProviderBinding(id, """{"expected_revision":1,"state":"DISABLED"}""", null, req).statusCode shouldBe HttpStatus.OK
-        controller.revokeProviderBinding(id, """{"expected_revision":1,"reason":"r"}""", null, req).statusCode shouldBe HttpStatus.OK
+        controller.createProviderBinding(mapper.readTree("""{"extra":1}"""), null, req).statusCode shouldBe HttpStatus.BAD_REQUEST
+        controller.updateProviderBinding(id, disableBody, null, req).statusCode shouldBe HttpStatus.OK
+        controller.revokeProviderBinding(id, revokeBody, null, req).statusCode shouldBe HttpStatus.OK
 
         controller.listClients(50, 0, req).statusCode shouldBe HttpStatus.OK
         controller.getClient(id, req).statusCode shouldBe HttpStatus.OK
-        controller.createClient("""{"code":"spa","display_name":"SPA","kind":"browser"}""", null, req).statusCode shouldBe
-            HttpStatus.CREATED
-        controller.updateClient(id, """{"expected_revision":1,"state":"DISABLED"}""", null, req).statusCode shouldBe HttpStatus.OK
-        controller.revokeClient(id, """{"expected_revision":1,"reason":"r"}""", null, req).statusCode shouldBe HttpStatus.OK
+        controller
+            .createClient(
+                mapper.readTree("""{"code":"spa","display_name":"SPA","kind":"browser"}"""),
+                null,
+                req,
+            ).statusCode shouldBe HttpStatus.CREATED
+        controller.updateClient(id, disableBody, null, req).statusCode shouldBe HttpStatus.OK
+        controller.revokeClient(id, revokeBody, null, req).statusCode shouldBe HttpStatus.OK
 
         controller.listServices(50, 0, req).statusCode shouldBe HttpStatus.OK
         controller.getService(id, req).statusCode shouldBe HttpStatus.OK
-        controller.createService("""{"client_id":"$id","service_principal_id":"$id"}""", null, req).statusCode shouldBe HttpStatus.CREATED
-        controller.updateService(id, """{"expected_revision":1}""", null, req).statusCode shouldBe HttpStatus.OK
-        controller.revokeService(id, """{"expected_revision":1,"reason":"r"}""", null, req).statusCode shouldBe HttpStatus.OK
+        controller
+            .createService(
+                mapper.readTree("""{"client_id":"$id","service_principal_id":"$id"}"""),
+                null,
+                req,
+            ).statusCode shouldBe HttpStatus.CREATED
+        controller.updateService(id, mapper.readTree("""{"expected_revision":1}"""), null, req).statusCode shouldBe HttpStatus.OK
+        controller.revokeService(id, revokeBody, null, req).statusCode shouldBe HttpStatus.OK
 
         controller.listAdmissions(50, 0, req).statusCode shouldBe HttpStatus.OK
         controller.getAdmission(id, req).statusCode shouldBe HttpStatus.OK
-        controller.createAdmission("""{"client_id":"$id","principal_id":"$id","audience":"aud"}""", null, req).statusCode shouldBe
-            HttpStatus.CREATED
-        controller.updateAdmission(id, """{"expected_revision":1,"status":"DISABLED"}""", null, req).statusCode shouldBe HttpStatus.OK
-        controller.revokeAdmission(id, """{"expected_revision":1,"reason":"r"}""", null, req).statusCode shouldBe HttpStatus.OK
+        controller
+            .createAdmission(
+                mapper.readTree("""{"client_id":"$id","principal_id":"$id","audience":"aud"}"""),
+                null,
+                req,
+            ).statusCode shouldBe HttpStatus.CREATED
+        controller
+            .updateAdmission(
+                id,
+                mapper.readTree("""{"expected_revision":1,"status":"DISABLED"}"""),
+                null,
+                req,
+            ).statusCode shouldBe HttpStatus.OK
+        controller.revokeAdmission(id, revokeBody, null, req).statusCode shouldBe HttpStatus.OK
 
         controller.listTenantBindings(null, 50, 0, req).statusCode shouldBe HttpStatus.OK
         controller.getTenantBinding(id, req).statusCode shouldBe HttpStatus.OK
-        controller.createTenantBinding("""{"admission_id":"$id","scope":"business"}""", null, req).statusCode shouldBe HttpStatus.CREATED
-        controller.updateTenantBinding(id, """{"expected_revision":1,"state":"DISABLED"}""", null, req).statusCode shouldBe HttpStatus.OK
-        controller.revokeTenantBinding(id, """{"expected_revision":1,"reason":"r"}""", null, req).statusCode shouldBe HttpStatus.OK
+        controller
+            .createTenantBinding(
+                mapper.readTree("""{"admission_id":"$id","scope":"business"}"""),
+                null,
+                req,
+            ).statusCode shouldBe HttpStatus.CREATED
+        controller.updateTenantBinding(id, disableBody, null, req).statusCode shouldBe HttpStatus.OK
+        controller.revokeTenantBinding(id, revokeBody, null, req).statusCode shouldBe HttpStatus.OK
     }
 
     @Test
@@ -456,6 +483,19 @@ class AdminAuthWebTest {
     /** The Business page with only [flag] granted (none when null). */
     private fun businessPageModel(flag: String?): Map<String, Any?> =
         BUSINESS_FORMS.associate { it.first to (it.first == flag) } + ("pageContextDigest" to "a".repeat(PAGE_DIGEST_HEX))
+
+    private fun assertPendingUpdate(
+        pending: ResponseEntity<Any>,
+        proof: String,
+    ) {
+        pending.statusCode shouldBe HttpStatus.ACCEPTED
+        pending.headers.getFirst("Retry-After") shouldBe "5"
+        pending.headers.getFirst(RegistryHttpAnswers.TRANSITION_PROOF_HEADER) shouldBe proof
+        pending.headers.cacheControl shouldContain "no-store"
+        val pendingJson = mapper.writeValueAsString(pending.body)
+        pendingJson shouldNotContain proof
+        listOf("transition_id", "state", "expected_revision", "retry_after", "status_url").forEach { pendingJson shouldContain "\"$it\"" }
+    }
 
     private fun setSystemSuperAdmin() {
         val principal =

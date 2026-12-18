@@ -3,8 +3,11 @@ package co.datapipelines.web.authapi
 import co.datapipelines.application.registry.RegistryCommandOutcome
 import co.datapipelines.web.api.ApiErrorResponse
 import co.datapipelines.web.api.ApiResponse
+import com.fasterxml.jackson.core.exc.StreamConstraintsException
 import org.springframework.http.CacheControl
 import org.springframework.http.HttpHeaders
+import org.springframework.http.HttpStatus
+import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 
 /**
@@ -14,6 +17,26 @@ import org.springframework.http.ResponseEntity
  */
 internal object RegistryHttpAnswers {
     const val TRANSITION_PROOF_HEADER = "X-Transition-Proof"
+
+    private const val MAX_CAUSE_DEPTH = 8
+
+    fun unreadableBody(
+        error: Exception,
+        code: String,
+    ): ResponseEntity<Any> {
+        val exceededLimits = generateSequence<Throwable>(error) { it.cause }.take(MAX_CAUSE_DEPTH).any { it is StreamConstraintsException }
+        val message =
+            if (exceededLimits) {
+                "Request body could not be read: JSON exceeds a nesting depth, string length or number length limit."
+            } else {
+                "Request body could not be read. Use valid JSON with the declared field types."
+            }
+        return ResponseEntity
+            .status(HttpStatus.BAD_REQUEST)
+            .contentType(MediaType.APPLICATION_JSON)
+            .cacheControl(CacheControl.noStore())
+            .body(ApiErrorResponse.of(code = code, message = message, details = mapOf("reason" to "malformed_json")))
+    }
 
     fun <T> respond(
         outcome: RegistryCommandOutcome<T>,
