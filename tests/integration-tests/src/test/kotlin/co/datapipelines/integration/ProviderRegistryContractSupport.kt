@@ -6,6 +6,7 @@ import co.datapipelines.application.registry.ClientRegistryRuntime
 import co.datapipelines.application.registry.ProviderRegistryRuntime
 import co.datapipelines.application.registry.RegistryRequestDigester
 import co.datapipelines.application.registry.SystemAuthProviderService
+import co.datapipelines.application.registry.SystemProviderMetadataDeps
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderConfigImporter
@@ -69,10 +70,7 @@ internal class RegistryContractReplica(
             repository = providerRepo,
             userRepository = userRepo,
             mfaRepository = mfaRepo,
-            authProperties = authProperties,
-            metadataHttpClient = metadataClient,
-            secretSealer = sealer,
-            objectMapper = mapper,
+            metadata = SystemProviderMetadataDeps(authProperties, metadataClient, sealer, mapper),
             transactionManager = txManager,
             authority = baseReplica.authority,
             digester = digester,

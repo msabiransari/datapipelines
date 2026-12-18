@@ -17,6 +17,14 @@ import org.springframework.transaction.PlatformTransactionManager
 import java.time.Instant
 import java.util.UUID
 
+/** Collaborators used to prepare and refresh provider metadata for [SystemAuthProviderService]. */
+class SystemProviderMetadataDeps(
+    val authProperties: AuthProperties,
+    val metadataHttpClient: ProviderMetadataHttpClient,
+    val secretSealer: SecretSealer,
+    val objectMapper: ObjectMapper,
+)
+
 /**
  * System-side administration of the shared identity provider registry (#1293).
  *
@@ -26,23 +34,36 @@ import java.util.UUID
  * `transition_runtime_unavailable` (R2-D3). Metadata is fetched before the transaction and applied only if the locked row's
  * revision is the one it was fetched for (R2-D6).
  */
-@Suppress("LongParameterList")
 class SystemAuthProviderService(
     private val repository: AuthProviderRepository,
     userRepository: UserRepository,
     private val mfaRepository: MfaRepository,
-    authProperties: AuthProperties,
-    private val metadataHttpClient: ProviderMetadataHttpClient,
-    secretSealer: SecretSealer,
-    objectMapper: ObjectMapper,
+    metadata: SystemProviderMetadataDeps,
     transactionManager: PlatformTransactionManager,
     authority: AuthorityTransitionRuntime,
     private val digester: RegistryRequestDigester,
     private val clock: () -> Instant = Instant::now,
 ) {
+    private val metadataHttpClient = metadata.metadataHttpClient
     private val engine = RegistryCommandEngine(transactionManager, authority)
-    private val preparer = SystemAuthProviderPreparer(authProperties, metadataHttpClient, secretSealer, objectMapper, clock)
-    private val plans = SystemProviderPlans(repository, userRepository, authProperties, metadataHttpClient, secretSealer, preparer, clock)
+    private val preparer =
+        SystemAuthProviderPreparer(
+            metadata.authProperties,
+            metadata.metadataHttpClient,
+            metadata.secretSealer,
+            metadata.objectMapper,
+            clock,
+        )
+    private val plans =
+        SystemProviderPlans(
+            repository,
+            userRepository,
+            metadata.authProperties,
+            metadata.metadataHttpClient,
+            metadata.secretSealer,
+            preparer,
+            clock,
+        )
 
     fun listProviders(
         actor: AuthenticatedPrincipal,

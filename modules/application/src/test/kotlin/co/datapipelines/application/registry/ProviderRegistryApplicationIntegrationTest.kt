@@ -116,10 +116,13 @@ class ProviderRegistryApplicationIntegrationTest {
                 repository = providerRepo,
                 userRepository = userRepo,
                 mfaRepository = mfaRepo,
-                authProperties = AuthProperties(baseUrl = "https://dp.example.com", local = AuthProperties.Local(enabled = true)),
-                metadataHttpClient = httpClient,
-                secretSealer = sealer,
-                objectMapper = mapper,
+                metadata =
+                    SystemProviderMetadataDeps(
+                        authProperties = AuthProperties(baseUrl = "https://dp.example.com", local = AuthProperties.Local(enabled = true)),
+                        metadataHttpClient = httpClient,
+                        secretSealer = sealer,
+                        objectMapper = mapper,
+                    ),
                 transactionManager = bed.transactionManager,
                 authority = bed.authority,
                 digester = digester,

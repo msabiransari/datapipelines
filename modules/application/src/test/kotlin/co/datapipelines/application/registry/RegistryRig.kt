@@ -69,10 +69,13 @@ internal class RegistryRig(
             repository = providerRepo,
             userRepository = UserRepository(named),
             mfaRepository = MfaRepository(named),
-            authProperties = AuthProperties(baseUrl = "https://dp.example.com", local = AuthProperties.Local(enabled = true)),
-            metadataHttpClient = httpClient,
-            secretSealer = SEALER,
-            objectMapper = mapper,
+            metadata =
+                SystemProviderMetadataDeps(
+                    authProperties = AuthProperties(baseUrl = "https://dp.example.com", local = AuthProperties.Local(enabled = true)),
+                    metadataHttpClient = httpClient,
+                    secretSealer = SEALER,
+                    objectMapper = mapper,
+                ),
             transactionManager = bed.transactionManager,
             authority = authority,
             digester = digester,

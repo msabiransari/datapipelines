@@ -4,6 +4,7 @@ import co.datapipelines.application.authority.AuthorityTransitionRuntime
 import co.datapipelines.application.registry.ProviderRegistryRuntime
 import co.datapipelines.application.registry.RegistryRequestDigester
 import co.datapipelines.application.registry.SystemAuthProviderService
+import co.datapipelines.application.registry.SystemProviderMetadataDeps
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.JwtService
@@ -51,10 +52,7 @@ class AuthRegistryConfiguration {
             repository = repository,
             userRepository = userRepository,
             mfaRepository = mfaRepository,
-            authProperties = authProperties,
-            metadataHttpClient = metadataHttpClient,
-            secretSealer = secretSealer,
-            objectMapper = objectMapper,
+            metadata = SystemProviderMetadataDeps(authProperties, metadataHttpClient, secretSealer, objectMapper),
             transactionManager = transactionManager,
             authority = authorityTransitionRuntime,
             digester = registryRequestDigester,
