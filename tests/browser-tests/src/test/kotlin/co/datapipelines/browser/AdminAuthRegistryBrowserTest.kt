@@ -1,8 +1,15 @@
 package co.datapipelines.browser
 
+import com.microsoft.playwright.Page
+import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
+import java.sql.DriverManager
+import java.sql.Statement
+import java.util.regex.Pattern
 
 /**
  * Focused browser verification for #1293 (A01b) authentication administration navigation,
@@ -66,5 +73,162 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         }
         val bizResp = page.navigate("$baseUrl/admin/auth/business")
         bizResp.status() shouldBe 404
+    }
+
+    @Test
+    fun `W3 - a super admin registers an OIDC provider and an OAuth 2_0 provider through the form`() {
+        signInAsSuperAdmin()
+        BrowserDiscoveryStub().use { stub ->
+            val oidc = "w3-oidc-${suffix()}"
+            page.navigate("$baseUrl/admin/auth/providers")
+            page.fill("#system-provider-create-form [name=registration_id]", oidc)
+            page.fill("#system-provider-create-form [name=display_name]", "W3 OIDC")
+            page.fill("#system-provider-create-form [name=issuer_uri]", stub.issuer(oidc))
+            page.fill("#system-provider-create-form [name=client_id]", "w3-client")
+            submitProviderForm(HTTP_CREATED)
+            page.locator("[data-testid=system-providers-table] td", Page.LocatorOptions().setHasText(exactly(oidc))).waitFor()
+            providerColumns(oidc, "protocol") shouldBe listOf("oidc")
+        }
+
+        val oauth2 = "w3-oauth2-${suffix()}"
+        page.navigate("$baseUrl/admin/auth/providers")
+        page.locator("[data-protocol-fields=oauth2]").isVisible shouldBe false
+        page.selectOption("#system-provider-create-form [name=protocol]", "oauth2")
+        page.locator("[data-protocol-fields=oauth2]").isVisible shouldBe true
+        page.fill("#system-provider-create-form [name=registration_id]", oauth2)
+        page.fill("#system-provider-create-form [name=display_name]", "W3 OAuth")
+        page.fill("#system-provider-create-form [name=client_id]", "w3-oauth-client")
+        OAUTH2_VALUES.forEach { (name, value) -> page.fill("#system-provider-create-form [name=$name]", value) }
+        page.fill("#system-provider-create-form [name=scopes]", "read:user user:email")
+        submitProviderForm(HTTP_CREATED)
+        page.locator("[data-testid=system-providers-table] td", Page.LocatorOptions().setHasText(exactly(oauth2))).waitFor()
+        providerColumns(oauth2, "protocol", *OAUTH2_VALUES.keys.toTypedArray()) shouldBe listOf("oauth2") + OAUTH2_VALUES.values
+    }
+
+    @Test
+    fun `W3 - a workspace administrator sees no form and a create sent from a page is refused 403 with no row`() {
+        val email = "w3-ws-${suffix()}@browser.test"
+        val password = generatedPassword("pw")
+        seedLocalUser(email = email, password = password, mustChange = false, isAdmin = false, role = "workspace_admin")
+        login(email, password)
+        landOnDashboard()
+        val registration = "w3-denied-${suffix()}"
+
+        val (status, _) = postFromPage("/api/system/v1/admin/auth/providers", """{"registration_id":"$registration","protocol":"oidc"}""")
+
+        status shouldBe HTTP_FORBIDDEN
+        providerColumns(registration, "protocol") shouldBe emptyList()
+        page.navigate("$baseUrl/admin/auth/providers").status() shouldBe HTTP_FORBIDDEN
+        page.locator("#system-provider-create-form").count() shouldBe 0
+    }
+
+    @Test
+    fun `W3 - a disable pressed after an out-of-band change shows the 409 message and keeps the row's change`() {
+        signInAsSuperAdmin()
+        val registration = "w3-stale-${suffix()}"
+        page.navigate("$baseUrl/admin/auth/providers")
+        val body =
+            """{"registration_id":"$registration","display_name":"Stale","protocol":"oauth2","client_id":"c",""" +
+                OAUTH2_VALUES.entries.joinToString(",") { (k, v) -> "\"$k\":\"$v\"" } + ""","scopes":["read:user"]}"""
+        val (created, reply) = postFromPage("/api/system/v1/admin/auth/providers", body)
+        withClue(reply) { created shouldBe HTTP_CREATED }
+        page.navigate("$baseUrl/admin/auth/providers")
+        db {
+            it.executeUpdate(
+                "UPDATE public.auth_providers SET revision = revision + 1, display_name = 'Changed elsewhere' " +
+                    "WHERE registration_id = '$registration'",
+            )
+        }
+        val after = providerColumns(registration, "state", "revision", "display_name")
+
+        val answer =
+            page.waitForResponse({ it.url().contains("/api/system/v1/admin/auth/providers/") && it.request().method() == "PUT" }) {
+                page.locator("tr:has-text('$registration') [data-provider-action=disable]").click()
+            }
+
+        answer.status() shouldBe HTTP_CONFLICT
+        val message = jsonText(answer.text(), "error", "message")
+        message.isNotBlank() shouldBe true
+        page.locator("#auth-admin-feedback").textContent() shouldBe message
+        providerColumns(registration, "state", "revision", "display_name") shouldBe after
+    }
+
+    private fun signInAsSuperAdmin() {
+        val email = "w3-super-${suffix()}@browser.test"
+        val password = generatedPassword("pw")
+        seedLocalUser(email = email, password = password, mustChange = false, isAdmin = true)
+        login(email, password)
+        landOnDashboard()
+    }
+
+    /** Submits the System create form and asserts its answer, with the answer's body as the clue. */
+    private fun submitProviderForm(expected: Int) {
+        val response =
+            page.waitForResponse({ it.url().endsWith("/api/system/v1/admin/auth/providers") && it.request().method() == "POST" }) {
+                page.click("#system-provider-create-form button[type=submit]")
+            }
+        // A created provider reloads the page, which discards the body; it is read only for an unexpected answer.
+        val status = response.status()
+        val clue = if (status == expected) "" else runCatching { response.text() }.getOrDefault("<body unavailable>")
+        withClue(clue) { status shouldBe expected }
+    }
+
+    /** POSTs [json] from the current page with the double-submit token, as a person sending the request directly would. */
+    private fun postFromPage(
+        path: String,
+        json: String,
+    ): Pair<Int, String> {
+        val reply =
+            page.evaluate(
+                """([path, body]) => fetch(path, {method: 'POST', credentials: 'same-origin',
+                  headers: {'Content-Type': 'application/json', 'DP-CSRF-Token': window.DpCsrf ? window.DpCsrf.token() :
+                    decodeURIComponent((document.cookie.match(/(?:^|; )dp_csrf=([^;]*)/) || [, ''])[1])},
+                  body}).then(async r => [r.status, await r.text()])""",
+                listOf(path, json),
+            ) as List<*>
+        return (reply[0] as Number).toInt() to (reply[1] as String)
+    }
+
+    private fun providerColumns(
+        registration: String,
+        vararg columns: String,
+    ): List<String> =
+        db { statement ->
+            statement
+                .executeQuery(
+                    "SELECT ${columns.joinToString(", ") { "$it::text" }} FROM public.auth_providers " +
+                        "WHERE registration_id = '$registration'",
+                ).use { rs -> if (rs.next()) columns.indices.map { rs.getString(it + 1) } else emptyList() }
+        }
+
+    private fun <T> db(block: (Statement) -> T): T =
+        DriverManager.getConnection(SharedBrowserE2e.jdbcUrl, SharedBrowserE2e.username, SharedBrowserE2e.password).use { c ->
+            c.createStatement().use(block)
+        }
+
+    /** The cell whose whole text is [text]: the callback URI cell also contains the registration id. */
+    private fun exactly(text: String): Pattern = Pattern.compile("^\\s*${Pattern.quote(text)}\\s*$")
+
+    private fun suffix(): String = generatedPassword("s").take(SUFFIX).lowercase().filter { it.isLetterOrDigit() }
+
+    private companion object {
+        /** The System create form derives a provider's callback from the base URL, as an installation configures it (W3). */
+        @JvmStatic
+        @DynamicPropertySource
+        fun authBaseUrl(registry: DynamicPropertyRegistry) {
+            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
+        }
+
+        const val HTTP_CREATED = 201
+        const val HTTP_FORBIDDEN = 403
+        const val HTTP_CONFLICT = 409
+        const val SUFFIX = 8
+        val OAUTH2_VALUES =
+            linkedMapOf(
+                "authorization_uri" to "https://w3-oauth.example/authorize",
+                "token_uri" to "https://w3-oauth.example/token",
+                "user_info_uri" to "https://w3-oauth.example/user",
+                "user_name_attribute" to "login",
+            )
     }
 }
