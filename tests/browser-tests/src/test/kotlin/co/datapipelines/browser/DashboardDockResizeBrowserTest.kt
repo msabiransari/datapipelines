@@ -481,6 +481,48 @@ class DashboardDockResizeBrowserTest : DashboardBrowserSuite() {
         withClue("cumulative layout shift $cls") { cls shouldBeLessThan CLS_BUDGET }
     }
 
+    /**
+     * The browser may paint between two parser steps, so one frame can hold the dock's bar without its body: the bar
+     * sat at the bottom of the page and jumped up when the body arrived. The body is taken out for a frame and put
+     * back, which is that gap on demand.
+     */
+    @Test
+    fun `a frame painted before the dock's body is parsed shows no dock and shifts nothing when the body arrives`() {
+        startTrace()
+        openBoard(remembered = REMEMBERED)
+
+        val seen =
+            page.evaluate(
+                """
+                async () => {
+                  const frames = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                  const dock = document.getElementById('dp-board-dock');
+                  const body = dock.querySelector('.dp-board-dock-body');
+                  const after = body.nextSibling;
+                  body.remove();
+                  await frames();
+                  const partial = getComputedStyle(dock).visibility;
+                  let shift = 0;
+                  const add = l => { for (const e of l) shift += e.value; };
+                  const seen = new PerformanceObserver(l => add(l.getEntries()));
+                  seen.observe({type: 'layout-shift'});
+                  dock.insertBefore(body, after);
+                  await frames();
+                  await frames();
+                  add(seen.takeRecords());
+                  return {partial, whole: getComputedStyle(dock).visibility, shift};
+                }
+                """.trimIndent(),
+            ) as Map<*, *>
+        println("dock-partial-frame $seen")
+
+        withClue("$seen") {
+            (seen["shift"] as Number).toDouble() shouldBeLessThan CLS_BUDGET
+            seen["partial"] shouldBe "hidden"
+            seen["whole"] shouldBe "visible"
+        }
+    }
+
     @Test
     fun `collapse hides the grip and its pane, and expand restores the dragged height`() {
         startTrace()

@@ -926,6 +926,12 @@ fieldset.dp-dashboard-parameter > .dp-dashboard-parameter-error {
   position: relative;
 }
 
+/* The browser may paint before it has parsed the pane. The bar alone would sit at the bottom of the page and jump up
+   when the pane arrives, so the dock is shown once its pane exists. */
+.dp-board-dock:not(:has(> .dp-board-dock-body)) {
+  visibility: hidden;
+}
+
 .dp-board-dock-body {
   height: var(--dp-dock-pane-h);
   overflow-y: auto;
