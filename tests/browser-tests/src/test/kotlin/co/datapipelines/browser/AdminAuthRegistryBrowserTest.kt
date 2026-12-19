@@ -1,0 +1,349 @@
+package co.datapipelines.browser
+
+import com.microsoft.playwright.Page
+import com.microsoft.playwright.Request
+import io.kotest.assertions.withClue
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import org.junit.jupiter.api.Test
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
+import java.sql.DriverManager
+import java.sql.Statement
+
+/**
+ * Focused browser verification for #1293 (A01b) authentication administration navigation,
+ * rendered visibility, and CSP-clean interaction in real Chromium.
+ *
+ * - A System super admin sees ONE `Admin -> Auth` rail link (`[data-nav-sub="admin-auth"]`),
+ *   navigates to `/admin/auth`, `/admin/auth/system`, and `/admin/auth/providers`, and sees
+ *   System provider administration controls with ZERO Business UI controls while Business is off.
+ * - A non-super-admin workspace administrator sees NO `Admin -> Auth` rail link and is refused
+ *   on direct navigation to `/admin/auth`, `/admin/auth/system`, `/admin/auth/providers`, and
+ *   `/admin/auth/business`.
+ */
+class AdminAuthRegistryBrowserTest : BrowserSuite() {
+    @Test
+    fun `super admin navigates Admin to Auth and sees System provider actions with Business absent when off`() {
+        val email = "auth-admin-${generatedPassword("u").take(8).lowercase()}@browser.test"
+        val password = generatedPassword("pw")
+        seedLocalUser(email = email, password = password, mustChange = false, isAdmin = true)
+        login(email, password)
+        landOnDashboard()
+
+        val authNav = page.locator("""[data-nav-sub="admin-auth"]""")
+        authNav.count() shouldBe 1
+        authNav.first().isVisible shouldBe true
+        authNav.first().click()
+        page.waitForURL("**/admin/auth")
+
+        // Overview page shows System Auth & Shared Providers cards, and NO Business link when off.
+        page.content() shouldContain "/admin/auth/system"
+        page.content() shouldContain "/admin/auth/providers"
+        page.locator("""a[href="/admin/auth/business"]""").count() shouldBe 0
+
+        // System auth administration page renders cleanly with ZERO CSP errors.
+        page.navigate("$baseUrl/admin/auth/system")
+        page.locator("main").isVisible shouldBe true
+
+        // Shared providers page renders provider creation form and System controls with ZERO CSP errors.
+        page.navigate("$baseUrl/admin/auth/providers")
+        page.locator("#system-provider-create-form").count() shouldBe 1
+        page.locator("#system-provider-create-form").isVisible shouldBe true
+
+        // Business auth page is absent (404) when datapipelines.business.enabled=false.
+        val bizResp = page.navigate("$baseUrl/admin/auth/business")
+        bizResp.status() shouldBe 404
+    }
+
+    @Test
+    fun `non-admin workspace administrator sees no Admin Auth nav link and is refused on direct navigation`() {
+        val email = "ws-admin-${generatedPassword("u").take(8).lowercase()}@browser.test"
+        val password = generatedPassword("pw")
+        seedLocalUser(email = email, password = password, mustChange = false, isAdmin = false, role = "workspace_admin")
+        login(email, password)
+        landOnDashboard()
+
+        page.locator("""[data-nav-sub="admin-auth"]""").count() shouldBe 0
+
+        listOf("/admin/auth", "/admin/auth/system", "/admin/auth/providers").forEach { path ->
+            val resp = page.navigate("$baseUrl$path")
+            resp.status() shouldBe 403
+            page.locator("#system-provider-create-form").count() shouldBe 0
+        }
+        val bizResp = page.navigate("$baseUrl/admin/auth/business")
+        bizResp.status() shouldBe 404
+    }
+
+    @Test
+    fun `W3 - a super admin registers an OIDC provider and an OAuth 2_0 provider through the form`() {
+        signInAsSuperAdmin()
+        // Every request URL of the walk: a boosted GET of the form would put its fields, the secret included, in one.
+        val urls = mutableListOf<String>()
+        page.onRequest { urls += it.url() }
+        BrowserDiscoveryStub().use { stub ->
+            val oidc = "w3-oidc-${suffix()}"
+            page.navigate("$baseUrl/admin/auth/providers")
+            page.fill("#system-provider-create-form [name=registration_id]", oidc)
+            page.fill("#system-provider-create-form [name=display_name]", "W3 OIDC")
+            page.fill("#system-provider-create-form [name=issuer_uri]", stub.issuer(oidc))
+            page.fill("#system-provider-create-form [name=client_id]", "w3-client")
+            submitProviderForm(HTTP_CREATED)
+            page.locator(cell(oidc)).waitFor()
+            providerColumns(oidc, "protocol") shouldBe listOf("oidc")
+        }
+
+        val oauth2 = "w3-oauth2-${suffix()}"
+        page.navigate("$baseUrl/admin/auth/providers")
+        page.locator("[data-protocol-fields=oauth2]").isVisible shouldBe false
+        page.selectOption("#system-provider-create-form [name=protocol]", "oauth2")
+        page.locator("[data-protocol-fields=oauth2]").isVisible shouldBe true
+        page.fill("#system-provider-create-form [name=registration_id]", oauth2)
+        page.fill("#system-provider-create-form [name=display_name]", "W3 OAuth")
+        page.fill("#system-provider-create-form [name=client_id]", "w3-oauth-client")
+        OAUTH2_VALUES.forEach { (name, value) -> page.fill("#system-provider-create-form [name=$name]", value) }
+        page.fill("#system-provider-create-form [name=scopes]", "read:user user:email")
+        submitProviderForm(HTTP_CREATED)
+        page.locator(cell(oauth2)).waitFor()
+        providerColumns(oauth2, "protocol", *OAUTH2_VALUES.keys.toTypedArray()) shouldBe listOf("oauth2") + OAUTH2_VALUES.values
+        urls.filter { "registration_id=" in it || "client_id=" in it } shouldBe emptyList()
+        page.url() shouldBe "$baseUrl/admin/auth/providers"
+    }
+
+    @Test
+    fun `W3 - a workspace administrator sees no form and a create sent from a page is refused 403 with no row`() {
+        val email = "w3-ws-${suffix()}@browser.test"
+        val password = generatedPassword("pw")
+        seedLocalUser(email = email, password = password, mustChange = false, isAdmin = false, role = "workspace_admin")
+        login(email, password)
+        landOnDashboard()
+        val registration = "w3-denied-${suffix()}"
+
+        val (status, _) = postFromPage("/api/system/v1/admin/auth/providers", """{"registration_id":"$registration","protocol":"oidc"}""")
+
+        status shouldBe HTTP_FORBIDDEN
+        providerColumns(registration, "protocol") shouldBe emptyList()
+        page.navigate("$baseUrl/admin/auth/providers").status() shouldBe HTTP_FORBIDDEN
+        page.locator("#system-provider-create-form").count() shouldBe 0
+    }
+
+    @Test
+    fun `W3 - a disable pressed after an out-of-band change shows the 409 message and keeps the row's change`() {
+        signInAsSuperAdmin()
+        val registration = "w3-stale-${suffix()}"
+        page.navigate("$baseUrl/admin/auth/providers")
+        val body =
+            """{"registration_id":"$registration","display_name":"Stale","protocol":"oauth2","client_id":"c",""" +
+                OAUTH2_VALUES.entries.joinToString(",") { (k, v) -> "\"$k\":\"$v\"" } + ""","scopes":["read:user"]}"""
+        val (created, reply) = postFromPage("/api/system/v1/admin/auth/providers", body)
+        withClue(reply) { created shouldBe HTTP_CREATED }
+        page.navigate("$baseUrl/admin/auth/providers")
+        db {
+            it.executeUpdate(
+                "UPDATE public.auth_providers SET revision = revision + 1, display_name = 'Changed elsewhere' " +
+                    "WHERE registration_id = '$registration'",
+            )
+        }
+        val after = providerColumns(registration, "state", "revision", "display_name")
+
+        val answer =
+            page.waitForResponse({ it.url().contains("/api/system/v1/admin/auth/providers/") && it.request().method() == "PUT" }) {
+                page.locator("tr:has-text('$registration') [data-provider-action=disable]").click()
+            }
+
+        answer.status() shouldBe HTTP_CONFLICT
+        val message = jsonText(answer.text(), "error", "message")
+        message.isNotBlank() shouldBe true
+        page.locator("#auth-admin-feedback").textContent() shouldBe message
+        providerColumns(registration, "state", "revision", "display_name") shouldBe after
+    }
+
+    @Test
+    fun `W8 - one provider registration after returning through the Auth index`() {
+        signInAsSuperAdmin()
+        BrowserDiscoveryStub().use { stub ->
+            val registration = "w8-create-${suffix()}"
+            page.walkAuthRegistry(baseUrl, "providers")
+            val requests = page.recordRegistryRequests(PROVIDERS_API, "POST")
+            fillOidcForm(registration, stub.issuer(registration))
+            page.assertAuthDocument()
+
+            submitProviderForm(HTTP_CREATED)
+            page.locator(cell(registration)).waitFor()
+
+            println("W8 System create POST count=${requests.size}")
+            requests.size shouldBe 1
+            requests
+                .single()
+                .headerValue("DP-CSRF-Token")
+                .orEmpty()
+                .isNotBlank() shouldBe true
+            countRegistrations(registration) shouldBe 1
+            page.locator("#auth-admin-feedback.ds-alert-danger").count() shouldBe 0
+        }
+    }
+
+    @Test
+    fun `W8 - one provider disable after returning through the Auth index and browser history`() {
+        signInAsSuperAdmin()
+        BrowserDiscoveryStub().use { stub ->
+            val registration = "w8-disable-${suffix()}"
+            page.navigate("$baseUrl/admin/auth/providers")
+            fillOidcForm(registration, stub.issuer(registration))
+            submitProviderForm(HTTP_CREATED)
+            page.locator(cell(registration)).waitFor()
+
+            page.walkAuthRegistry(baseUrl, "providers")
+            awaitAuthSwap()
+            page.goBack()
+            page.getByTestId("link-auth-providers").waitFor()
+            awaitAuthSwap()
+            page.goForward()
+            val disable = page.locator("tr:has(td:text-is(\"$registration\")) [data-provider-action=disable]")
+            disable.waitFor()
+            val path = "$PROVIDERS_API/${requireNotNull(disable.getAttribute("data-provider-id"))}"
+            val requests = page.recordRegistryRequests(path, "PUT")
+            page.assertAuthDocument()
+            page.waitForResponse({ it.url() == "$baseUrl$path" && it.request().method() == "PUT" }) { disable.click() }
+
+            println("W8 System disable PUT count=${requests.size}")
+            requests.size shouldBe 1
+        }
+    }
+
+    private fun awaitAuthSwap() {
+        page.waitForCondition { page.locator("#app-main.htmx-settling, #app-main .htmx-added").count() == 0 }
+    }
+
+    private fun fillOidcForm(
+        registration: String,
+        issuer: String,
+    ) {
+        page.fill("#system-provider-create-form [name=registration_id]", registration)
+        page.fill("#system-provider-create-form [name=display_name]", "W8 OIDC")
+        page.fill("#system-provider-create-form [name=issuer_uri]", issuer)
+        page.fill("#system-provider-create-form [name=client_id]", "w8-client")
+    }
+
+    private fun countRegistrations(registration: String): Int =
+        db { statement ->
+            statement.connection.prepareStatement("SELECT count(*) FROM public.auth_providers WHERE registration_id = ?").use { query ->
+                query.setString(1, registration)
+                query.executeQuery().use { rows ->
+                    check(rows.next())
+                    rows.getInt(1)
+                }
+            }
+        }
+
+    private fun signInAsSuperAdmin() {
+        val email = "w3-super-${suffix()}@browser.test"
+        val password = generatedPassword("pw")
+        seedLocalUser(email = email, password = password, mustChange = false, isAdmin = true)
+        login(email, password)
+        landOnDashboard()
+    }
+
+    /** Submits the System create form and asserts its answer, with the answer's body as the clue. */
+    private fun submitProviderForm(expected: Int) {
+        val response =
+            page.waitForResponse({ it.url().endsWith("/api/system/v1/admin/auth/providers") && it.request().method() == "POST" }) {
+                page.click("#system-provider-create-form button[type=submit]")
+            }
+        // A created provider reloads the page, which discards the body; it is read only for an unexpected answer.
+        val status = response.status()
+        val clue = if (status == expected) "" else runCatching { response.text() }.getOrDefault("<body unavailable>")
+        withClue(clue) { status shouldBe expected }
+    }
+
+    /** POSTs [json] from the current page with the double-submit token, as a person sending the request directly would. */
+    private fun postFromPage(
+        path: String,
+        json: String,
+    ): Pair<Int, String> {
+        val reply =
+            page.evaluate(
+                """([path, body]) => fetch(path, {method: 'POST', credentials: 'same-origin',
+                  headers: {'Content-Type': 'application/json', 'DP-CSRF-Token': window.DpCsrf ? window.DpCsrf.token() :
+                    decodeURIComponent((document.cookie.match(/(?:^|; )dp_csrf=([^;]*)/) || [, ''])[1])},
+                  body}).then(async r => [r.status, await r.text()])""",
+                listOf(path, json),
+            ) as List<*>
+        return (reply[0] as Number).toInt() to (reply[1] as String)
+    }
+
+    private fun providerColumns(
+        registration: String,
+        vararg columns: String,
+    ): List<String> =
+        db { statement ->
+            statement
+                .executeQuery(
+                    "SELECT ${columns.joinToString(", ") { "$it::text" }} FROM public.auth_providers " +
+                        "WHERE registration_id = '$registration'",
+                ).use { rs -> if (rs.next()) columns.indices.map { rs.getString(it + 1) } else emptyList() }
+        }
+
+    private fun <T> db(block: (Statement) -> T): T =
+        DriverManager.getConnection(SharedBrowserE2e.jdbcUrl, SharedBrowserE2e.username, SharedBrowserE2e.password).use { c ->
+            c.createStatement().use(block)
+        }
+
+    /**
+     * The table cell whose whole text is [registration] (`:text-is`): the issuer cell also contains it. A Java
+     * `Pattern` would not do: Playwright runs it as a JavaScript regex, where the `Q`/`E` quoting does not exist.
+     */
+    private fun cell(registration: String): String = "[data-testid=system-providers-table] td:text-is(\"$registration\")"
+
+    private fun suffix(): String = generatedPassword("s").take(SUFFIX).lowercase().filter { it.isLetterOrDigit() }
+
+    private companion object {
+        /** The System create form derives a provider's callback from the base URL, as an installation configures it (W3). */
+        @JvmStatic
+        @DynamicPropertySource
+        fun authBaseUrl(registry: DynamicPropertyRegistry) {
+            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
+        }
+
+        const val HTTP_CREATED = 201
+        const val HTTP_FORBIDDEN = 403
+        const val HTTP_CONFLICT = 409
+        const val SUFFIX = 8
+        const val PROVIDERS_API = "/api/system/v1/admin/auth/providers"
+        val OAUTH2_VALUES =
+            linkedMapOf(
+                "authorization_uri" to "https://w3-oauth.example/authorize",
+                "token_uri" to "https://w3-oauth.example/token",
+                "user_info_uri" to "https://w3-oauth.example/user",
+                "user_name_attribute" to "login",
+            )
+    }
+}
+
+internal fun Page.walkAuthRegistry(
+    baseUrl: String,
+    registry: String,
+) {
+    navigate("$baseUrl/admin/auth")
+    evaluate("() => { window.authRegistryTestDocument = true; }")
+    val indexLink = getByTestId("link-auth-$registry")
+    indexLink.click()
+    waitForURL("**/admin/auth/$registry")
+    locator("[data-nav-sub=admin-auth]").click()
+    waitForURL("**/admin/auth")
+    indexLink.click()
+    waitForURL("**/admin/auth/$registry")
+}
+
+internal fun Page.assertAuthDocument() {
+    evaluate("() => window.authRegistryTestDocument") shouldBe true
+}
+
+internal fun Page.recordRegistryRequests(
+    path: String,
+    method: String,
+): List<Request> {
+    val requests = mutableListOf<Request>()
+    onRequest { if (it.method() == method && it.url().endsWith(path)) requests += it }
+    return requests
+}

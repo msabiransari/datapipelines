@@ -24,6 +24,8 @@ internal class MetadataLoginGuard(
     private val runtimeLogin: String,
     private val applicationPool: DataSource,
     private val businessEnabled: Boolean = false,
+    /** Runs after the public migration and before the Business one, only with Business enabled (#1293 R5-D9). */
+    private val beforeBusinessMigration: () -> Unit = {},
 ) : FlywayMigrationStrategy {
     private val log = LoggerFactory.getLogger(MetadataLoginGuard::class.java)
 
@@ -35,6 +37,7 @@ internal class MetadataLoginGuard(
         refuseIfAny(applicationPool.connection.use(::poolLoginProblem))
         flyway.migrate()
         if (businessEnabled) {
+            beforeBusinessMigration()
             migrateBusinessMetadata(migrationDataSource)
         } else {
             reconcileDisabledBusinessMetadata(migrationDataSource)

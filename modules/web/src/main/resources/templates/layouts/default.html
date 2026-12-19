@@ -418,6 +418,9 @@
              th:attr="aria-current=${activeSection == '/admin'} ? 'page' : null"><svg class="ds-icon ds-icon-sm" aria-hidden="true" focusable="false"><use href="/vendor/icons/lucide-sprite.svg#users"></use></svg><span class="app-rail-label">Admin</span></a>
           <a th:if="${navAdminMembers == true}" th:href="@{/workspaces} + '#workspace-members'" class="app-nav-link" data-nav-section="/admin"
              data-nav-group="Organisation" data-nav-label="Admin" data-nav-admin="members" hx-boost="false"><svg class="ds-icon ds-icon-sm" aria-hidden="true" focusable="false"><use href="/vendor/icons/lucide-sprite.svg#users"></use></svg><span class="app-rail-label">Admin</span></a>
+          <a th:if="${navAdminAuth == true}" th:href="@{/admin/auth}" class="app-nav-link" data-nav-sub="admin-auth"
+             th:classappend="${currentPath != null and #strings.startsWith(currentPath, '/admin/auth')} ? 'active' : null"
+             th:attr="aria-current=${currentPath != null and #strings.startsWith(currentPath, '/admin/auth')} ? 'page' : null"><svg class="ds-icon ds-icon-sm" aria-hidden="true" focusable="false"><use href="/vendor/icons/lucide-sprite.svg#key"></use></svg><span class="app-rail-label">Auth</span></a>
           <a th:href="@{/docs}" class="app-nav-link" data-nav-section="/docs"
              data-nav-group="Organisation" data-nav-label="Docs"
              th:classappend="${activeSection == '/docs'} ? 'active' : null"

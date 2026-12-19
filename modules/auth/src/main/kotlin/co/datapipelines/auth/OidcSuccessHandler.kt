@@ -57,7 +57,13 @@ class OidcSuccessHandler(
     private val authProperties: AuthProperties,
     private val clientAddressResolver: ClientAddressResolver,
     private val mfaService: MfaService,
+    private val providerRepository: AuthProviderRepository? = null,
+    private val signInGate: ProviderSignInGate? = null,
 ) : SimpleUrlAuthenticationSuccessHandler() {
+    init {
+        require(providerRepository == null || signInGate != null) { "A provider registry needs the sign-in gate (R5-D2)" }
+    }
+
     override fun onAuthenticationSuccess(
         request: HttpServletRequest,
         response: HttpServletResponse,
@@ -65,23 +71,68 @@ class OidcSuccessHandler(
     ) {
         val claims = identityClaims(authentication.principal)
         val registrationId = (authentication as OAuth2AuthenticationToken).authorizedClientRegistrationId
-
-        // §4.2: lowercase at the boundary, so allowlist, audit and provisioning all
-        // see the one canonical form of the address.
-        val email = (claims["email"] as String?)?.trim()?.lowercase()
-        if (email.isNullOrEmpty()) {
-            rejectOidc(request, response, registrationId, reason = "missing_email")
+        val gate = signInGate
+        if (gate == null) {
+            signIn(claims, registrationId, pin = null, request, response)
             return
         }
-        if (claimsUnverifiedOrRedirect(claims, registrationId, email, request, response)) return
-        if (domainRefused(email, request, response)) return
+        // The pin, provisioning and challenge creation share one transaction under the provider row's share lock.
+        val pin =
+            ProviderPin.parse(
+                request.getAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_ID) as? String,
+                request.getAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_REVISION) as? String,
+            )
+        val decision = gate.underPin(pin, registrationId) { signIn(claims, registrationId, pin, request, response) }
+        if (decision is ProviderSignInGate.Decision.Refused) {
+            rejectOidc(request, response, registrationId, reason = "provider_unavailable")
+        }
+    }
 
+    private fun signIn(
+        claims: Map<String, Any>,
+        registrationId: String,
+        pin: ProviderPin?,
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+    ) {
+        // §4.2: lowercase at the boundary, so allowlist, audit and provisioning all
+        // see the one canonical form of the address.
+        val email = validatedEmailOrReject(claims, registrationId, request, response) ?: return
         val displayName = claims["name"] as String? ?: email
         val pictureUrl = claims["picture"] as String?
         val providerSubject = claims["sub"] as String
 
         val user = provisionOrRedirect(email, displayName, pictureUrl, registrationId, providerSubject, request, response)?.user ?: return
-        completePrimaryLogin(user, registrationId, request, response)
+        completePrimaryLogin(user, registrationId, pin, request, response)
+    }
+
+    private fun validatedEmailOrReject(
+        claims: Map<String, Any>,
+        registrationId: String,
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+    ): String? {
+        val email = (claims["email"] as String?)?.trim()?.lowercase()
+        val valid =
+            when {
+                email.isNullOrEmpty() -> {
+                    rejectOidc(request, response, registrationId, reason = "missing_email")
+                    false
+                }
+
+                claimsUnverifiedOrRedirect(claims, registrationId, email, request, response) -> {
+                    false
+                }
+
+                domainRefused(email, request, response) -> {
+                    false
+                }
+
+                else -> {
+                    true
+                }
+            }
+        return if (valid) email else null
     }
 
     /**
@@ -125,10 +176,15 @@ class OidcSuccessHandler(
         request: HttpServletRequest,
         response: HttpServletResponse,
     ): Boolean {
-        // #655: an entry with an `emails-uri` states verification itself (the primary row's own
-        // flag), so the knob that stands in for a MISSING claim has nothing to stand in for.
-        val provider = authProperties.oidcProvider(registrationId)
-        val trustWithoutClaim = provider != null && provider.emailsUri.isNullOrBlank() && provider.trustEmailWithoutVerifiedClaim
+        // #655 & #1293: check registry row first (when backed by DB), falling back to config for slice tests.
+        val registryRow = providerRepository?.findProviderByRegistrationId(registrationId)
+        val trustWithoutClaim =
+            if (registryRow != null) {
+                registryRow.emailsUri.isNullOrBlank() && registryRow.trustEmailWithoutVerifiedClaim
+            } else {
+                val provider = authProperties.oidcProvider(registrationId)
+                provider != null && provider.emailsUri.isNullOrBlank() && provider.trustEmailWithoutVerifiedClaim
+            }
         if (isEmailUnverified(claims["email_verified"], trustWithoutClaim)) {
             rejectOidc(request, response, registrationId, reason = "email_not_verified", email = email)
             return true
@@ -198,6 +254,7 @@ class OidcSuccessHandler(
     private fun completePrimaryLogin(
         user: User,
         registrationId: String,
+        pin: ProviderPin?,
         request: HttpServletRequest,
         response: HttpServletResponse,
     ) {
@@ -212,6 +269,7 @@ class OidcSuccessHandler(
                 user = user,
                 loginMethod = LoginMethod.OIDC,
                 provider = registrationId,
+                providerPin = pin,
             )
         response.addCookie(MfaTokens.transactionCookie(started.rawToken, authProperties))
         redirectStrategy.sendRedirect(request, response, started.redirectPath)

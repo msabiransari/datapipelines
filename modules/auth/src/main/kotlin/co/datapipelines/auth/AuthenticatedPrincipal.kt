@@ -135,6 +135,11 @@ data class AuthenticatedPrincipal(
      * (`primary_at`), used to enforce freshness on OIDC factor replacement.
      */
     val primaryAtEpochSeconds: Long? = null,
+    /**
+     * #1293 round 5 (R5-D4): the provider pin a provider session carries (`provider_id`, `provider_rev`), checked on every
+     * request; null for a local password session and for every non-session principal. A reissue copies it unchanged.
+     */
+    val providerPin: ProviderPin? = null,
 ) {
     /**
      * True when this principal is an `endpoint` key (§7.7): its authority is [KeyRole.API_CALLER]

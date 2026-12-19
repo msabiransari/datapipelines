@@ -11,6 +11,7 @@ import co.datapipelines.authorization.BusinessPrincipalStatus
 import co.datapipelines.authorization.BusinessScope
 import co.datapipelines.authorization.ClosureScope
 import co.datapipelines.authorization.WriteAdmissionOutcome
+import co.datapipelines.authorization.WriteFenceTargets
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.BeforeAll
@@ -41,7 +42,10 @@ class ReductionPinBusinessMetadataContractTest {
     )
 
     @ParameterizedTest
-    @EnumSource(BusinessReductionTarget::class)
+    @EnumSource(
+        BusinessReductionTarget::class,
+        names = ["ASSIGNMENT", "PRINCIPAL", "IDENTITY_LINK", "MEMBERSHIP", "CLIENT_ADMISSION", "CLIENT"],
+    )
     fun `each reduction stores the state and revision from its own row`(kind: BusinessReductionTarget) {
         harness.inReductionDeployment {
             val target = target(kind)
@@ -111,6 +115,14 @@ class ReductionPinBusinessMetadataContractTest {
                     "clients",
                     state = "CASE WHEN enabled THEN 'ENABLED' ELSE 'DISABLED' END",
                 )
+            }
+
+            // A registry command's pin (#1293 R2-D5) is asserted by the registry contract suite, not by a #1292 command.
+            BusinessReductionTarget.PROVIDER, BusinessReductionTarget.PROVIDER_SYSTEM, BusinessReductionTarget.PROVIDER_BINDING,
+            BusinessReductionTarget.CLIENT_PROFILE, BusinessReductionTarget.CLIENT_AUDIENCE, BusinessReductionTarget.CLIENT_REDIRECT,
+            BusinessReductionTarget.SERVICE_KEY, BusinessReductionTarget.ADMISSION_SCOPE,
+            -> {
+                error("$kind is a registry target")
             }
         }
     }
@@ -209,7 +221,7 @@ class ReductionPinBusinessMetadataContractTest {
                 person.id,
             ) shouldBe 1
 
-            assertFailedPin(command, sender, pending, person, AuthorityKind.PRINCIPAL)
+            assertFailedPin(command, sender, pending, person, AuthorityKind.BINDING)
         }
     }
 
@@ -270,8 +282,12 @@ class ReductionPinBusinessMetadataContractTest {
         biz.refusal(biz.send(command, sender, second)) shouldBe ContractRefusal(BusinessError.CONTEXT_CHANGED, "transition_failed")
         biz.receiptState(id) shouldBe "REJECTED"
 
-        val target = if (kind == AuthorityKind.GRANT) person.assignmentId else person.id
-        val fences = ClosureScope.Authority("business", kind, target.toString()).fenceTargets("business")
+        val fences =
+            when (kind) {
+                AuthorityKind.BINDING -> setOf(WriteFenceTargets.membership("business", person.id, requireNotNull(person.scope.tenantId)))
+                AuthorityKind.GRANT -> ClosureScope.Authority("business", kind, person.assignmentId.toString()).fenceTargets("business")
+                else -> ClosureScope.Authority("business", kind, person.id.toString()).fenceTargets("business")
+            }
         fences.forEach { fence ->
             val key = harness.digests.fenceKey(fence).bytes()
             harness.migrator.queryForObject("SELECT closed FROM public.write_fences WHERE fence_key = ?", Boolean::class.java, key) shouldBe

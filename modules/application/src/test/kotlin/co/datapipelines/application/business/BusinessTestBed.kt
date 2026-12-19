@@ -8,8 +8,15 @@ import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
 import co.datapipelines.application.admission.WriteAdmissionStore
 import co.datapipelines.application.admission.WriterSettlementVerifier
+import co.datapipelines.application.authority.AssembledAuthority
+import co.datapipelines.application.authority.AuthorityFenceGate
+import co.datapipelines.application.authority.AuthorityTransitionAdapters
+import co.datapipelines.application.authority.AuthorityTransitionRuntime
+import co.datapipelines.application.authority.AuthorityTransitionSpec
+import co.datapipelines.application.authority.BusinessRegistryRepositories
 import co.datapipelines.application.transition.WriteRecoveryAssembly
 import co.datapipelines.application.transition.WriteRecoverySpec
+import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.business.BusinessCustomRoleRepository
 import co.datapipelines.auth.business.BusinessDefinitionRepository
 import co.datapipelines.auth.business.BusinessGrantRepository
@@ -24,12 +31,14 @@ import co.datapipelines.authorization.BusinessDomainOccupancy
 import co.datapipelines.authorization.BusinessScope
 import co.datapipelines.authorization.CredentialIssuance
 import co.datapipelines.authorization.Digest32
+import co.datapipelines.authorization.TransitionEligibility
 import co.datapipelines.authorization.TransitionService
 import co.datapipelines.authorization.WriteAdmissionCommand
 import co.datapipelines.authorization.WriteAdmissionOutcome
 import co.datapipelines.authorization.WriterLookupOutcome
 import co.datapipelines.authorization.WriterSettlement
 import co.datapipelines.authorization.WriterSettlementOutcome
+import com.fasterxml.jackson.databind.ObjectMapper
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import org.springframework.aop.framework.ProxyFactory
@@ -130,15 +139,31 @@ internal class BusinessTestBed private constructor(
     /** The assignment each write relies on, by its operation id. */
     val selectedAssignments = ConcurrentHashMap<String, BusinessWriteAssignments>()
 
-    private val digests = WriteAdmissionDigests(ByteArray(Digest32.BYTE_LENGTH) { (it + 1).toByte() })
+    val digests = WriteAdmissionDigests(ByteArray(Digest32.BYTE_LENGTH) { (it + 1).toByte() })
     lateinit var admissionStore: WriteAdmissionStore
         private set
     lateinit var recovery: WriteRecoveryAssembly
         private set
-    val runtime: BusinessMetadataRuntime = BusinessMetadataRuntime.create(spec(::transitionsOver))
+    private val named = NamedParameterJdbcTemplate(dataSource)
 
-    /** The same rows behind the form production has today: no transition service. */
-    val withoutTransitions: BusinessMetadataRuntime = BusinessMetadataRuntime.create(spec(null))
+    /** The one transition façade, in the form a verified runtime supplies (#1293 R2-D3). */
+    val authority: AuthorityTransitionRuntime =
+        AuthorityTransitionRuntime.active(
+            AuthorityTransitionSpec(
+                systemRepository = AuthProviderRepository(jdbc, ObjectMapper()),
+                business = BusinessRegistryRepositories(repositories.installation, repositories.identity),
+                metadataJdbc = named,
+                digests = digests,
+                assemble = ::transitionsOver,
+            ),
+        )
+    val runtime: BusinessMetadataRuntime = BusinessMetadataRuntime.create(spec(authority.fences, authority::businessTransitions))
+
+    /** The façade in the form production declares today: no transition service, fences read and never opened. */
+    val inactiveAuthority: AuthorityTransitionRuntime = AuthorityTransitionRuntime.inactive(WriteAdmissionRepository(named), digests)
+
+    /** The same rows behind the form production has today. */
+    val withoutTransitions: BusinessMetadataRuntime = BusinessMetadataRuntime.create(spec(inactiveAuthority.fences, null))
 
     val operators =
         BusinessOperatorFacade(
@@ -153,36 +178,66 @@ internal class BusinessTestBed private constructor(
         return admissionStore.admit(command)
     }
 
-    private fun spec(transitions: ((BusinessTransitionAdapters) -> TransitionService)?) =
-        BusinessMetadataSpec(
-            repositories = repositories,
-            metadataTransactionManager = transactionManager,
-            domainOccupancy = { occupancy.checkNonDefaultTenants(it) },
-            controlledAuthority = controlled,
-            assignments = { selectedAssignments[it.operationId] },
-            transitions = transitions,
-        )
+    private fun spec(
+        fences: AuthorityFenceGate,
+        transitions: ((BusinessTransitionAdapters) -> TransitionService)?,
+    ) = BusinessMetadataSpec(
+        repositories = repositories,
+        metadataTransactionManager = transactionManager,
+        fences = fences,
+        domainOccupancy = { occupancy.checkNonDefaultTenants(it) },
+        controlledAuthority = controlled,
+        assignments = { selectedAssignments[it.operationId] },
+        transitions = transitions,
+    )
 
-    private fun transitionsOver(adapters: BusinessTransitionAdapters): TransitionService {
-        val named = NamedParameterJdbcTemplate(dataSource)
+    private fun transitionsOver(adapters: AuthorityTransitionAdapters): AssembledAuthority {
+        val (assembled, store) = recoveryOver(adapters, adapters.eligibility)
+        admissionStore = store
+        recovery = assembled
+        return AssembledAuthority(assembled.transitions, store)
+    }
+
+    /** A separate System-only assembly for exercising the transition service's terminal answers. */
+    fun withSystemAuthority(
+        eligibility: (TransitionEligibility) -> TransitionEligibility,
+        decorate: (TransitionService) -> TransitionService = { it },
+        block: (AuthorityTransitionRuntime) -> Unit,
+    ) {
+        lateinit var assembly: WriteRecoveryAssembly
+        val runtime =
+            AuthorityTransitionRuntime.active(
+                AuthorityTransitionSpec(AuthProviderRepository(jdbc, ObjectMapper()), null, named, digests) { adapters ->
+                    val (built, store) = recoveryOver(adapters, eligibility(adapters.eligibility))
+                    assembly = built
+                    AssembledAuthority(decorate(built.transitions), store)
+                },
+            )
+        assembly.use { block(runtime) }
+    }
+
+    private fun recoveryOver(
+        adapters: AuthorityTransitionAdapters,
+        eligibility: TransitionEligibility,
+    ): Pair<WriteRecoveryAssembly, WriteAdmissionStore> {
         val repository = WriteAdmissionRepository(named)
         val factory = WriteAdmissionRuntimeFactory(named, digests, repository, WriterSettlementVerifier())
         val hook = WriteRecoveryAssembly.enqueueHook(factory)
-        admissionStore = proxied(WriteAdmissionStore(repository, digests, adapters.liveAuthority, Clock.systemUTC(), hook))
-        recovery =
+        val store = proxied(WriteAdmissionStore(repository, digests, adapters.liveAuthority, Clock.systemUTC(), hook))
+        val assembly =
             WriteRecoveryAssembly.create(
                 WriteRecoverySpec(
                     runtimeFactory = factory,
-                    admissionStore = admissionStore,
+                    admissionStore = store,
                     metadataTransactionManager = transactionManager,
                     settlement = EmptyWriter,
-                    eligibility = adapters.eligibility,
+                    eligibility = eligibility,
                     targetResolver = adapters.targetResolver,
                     applier = adapters.applier,
                     issuance = CredentialIssuance { error("No Business reduction issues a credential") },
                 ),
             )
-        return recovery.transitions
+        return assembly to store
     }
 
     /** Spring's own class proxy with its transaction interceptor, as `@EnableTransactionManagement` would make it. */
@@ -252,10 +307,15 @@ internal class BusinessTestBed private constructor(
             MetadataLogins.provision(scratch.jdbcUrl, scratch.username, scratch.password)
             val owner = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password))
             owner.execute("CREATE SCHEMA IF NOT EXISTS business_auth")
+            owner.execute("CREATE TABLE IF NOT EXISTS public.users (id UUID PRIMARY KEY)")
+            // V77 adds the provider pin to the MFA challenge rows (#1293 round 5); V71 owns the real table.
+            owner.execute("CREATE TABLE IF NOT EXISTS public.member_mfa_challenges (id UUID PRIMARY KEY)")
             listOf(
                 "db/migration/V72__write_admission.sql",
                 "db/migration/V73__write_recovery.sql",
+                "db/migration/V77__provider_registry.sql",
                 "db/business-auth/V1__business_metadata.sql",
+                "db/business-auth/V2__business_provider_registry.sql",
             ).forEach { owner.execute(MetadataLogins.migration(TestRepoFiles.read("modules/app/src/main/resources/$it"))) }
             return BusinessTestBed(scratch)
         }
@@ -265,12 +325,36 @@ internal class BusinessTestBed private constructor(
             TRUNCATE public.write_hold_permits, public.write_restore_holds, public.write_recovery_work,
                      public.write_transition_decisions, public.write_transition_fences, public.write_transitions,
                      public.write_admission_fences, public.write_admissions, public.write_fences,
+                     public.auth_registry_audit, public.auth_registry_commands, public.auth_provider_versions,
+                     public.auth_providers,
+                     business_auth.provider_bindings, business_auth.client_redirects, business_auth.client_audiences,
+                     business_auth.admission_scopes, business_auth.service_keys,
                      business_auth.audit_events, business_auth.command_receipts, business_auth.setup_proofs,
                      business_auth.approvals, business_auth.sessions, business_auth.assignments,
                      business_auth.service_mappings, business_auth.client_admissions, business_auth.clients,
                      business_auth.memberships, business_auth.identity_links, business_auth.principals,
                      business_auth.datasource_bindings, business_auth.custom_role_permissions,
                      business_auth.custom_role_versions, business_auth.custom_roles CASCADE;
+            INSERT INTO public.auth_providers (
+                id, registration_id, protocol, state, system_enabled, display_name,
+                issuer_uri, discovery_uri, jwks_uri, authorization_uri, token_uri, user_info_uri,
+                user_name_attribute, scopes_json, picture_hosts_json, approved_redirects_json, approved_origins_json,
+                callback_uri, client_id, credential_ref, owner_id
+            ) VALUES (
+                '00000000-0000-4000-8000-00000000a001', 'idp-example', 'oidc', 'ACTIVE', TRUE, 'IdP Example',
+                'https://idp.example', 'https://idp.example/.well-known/openid-configuration',
+                'https://idp.example/jwks', 'https://idp.example/auth', 'https://idp.example/token', 'https://idp.example/userinfo',
+                'sub', '["openid","email","profile"]'::jsonb, '[]'::jsonb,
+                '["https://dp.example/login/oauth2/code/idp-example"]'::jsonb, '["https://idp.example"]'::jsonb,
+                'https://dp.example/login/oauth2/code/idp-example', 'dp-client', 'sealed:seed:v1', 'system-seed'
+            );
+            -- #1293 round 5 (R5-D8): resolve reads the version row the provider names; a provider without one is Unavailable.
+            INSERT INTO public.auth_provider_versions (provider_id, revision, metadata_digest, metadata_json)
+            VALUES ('00000000-0000-4000-8000-00000000a001', 1, repeat('a', 64), '{}'::jsonb);
+            UPDATE public.auth_registry_state
+               SET initialized = TRUE, initialized_at = NOW(), config_drift_detected = FALSE,
+                   config_drift_summary = NULL, registry_revision = 1
+             WHERE singleton_key = 1;
             DELETE FROM business_auth.active_manifest WHERE kind = 'policy';
             DELETE FROM business_auth.policy_permissions;
             DELETE FROM business_auth.policy_versions;

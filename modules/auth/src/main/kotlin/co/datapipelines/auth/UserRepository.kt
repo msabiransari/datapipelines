@@ -33,6 +33,7 @@ data class LocalLoginFailure(
  * caller's contract ([UserService]); this repository additionally lowercases on the
  * lookup path so a stray mixed-case argument cannot miss an existing row.
  */
+@Suppress("TooManyFunctions")
 class UserRepository(
     private val jdbc: NamedParameterJdbcTemplate,
 ) {
@@ -81,6 +82,23 @@ class UserRepository(
             ) { rs, _ -> rs.getBoolean("is_active") }
             .firstOrNull()
 
+    /** Count of active human super admins who have a local password credential (#1293 last-viable-admin check). */
+    fun countActiveLocalAdmins(): Long =
+        requireNotNull(
+            jdbc.queryForObject(
+                """
+                SELECT count(*)
+                  FROM public.users
+                 WHERE kind = 'human'
+                   AND is_active = TRUE
+                   AND is_admin = TRUE
+                   AND password_hash IS NOT NULL
+                """.trimIndent(),
+                emptyMap<String, Any>(),
+                Long::class.java,
+            ),
+        )
+
     /**
      * The one INSERT into `users` ([UserService]'s create path). [kind] is what the row IS (V34):
      * a person, a key's identity, or the System actor — decided by the caller, never defaulted
@@ -97,17 +115,54 @@ class UserRepository(
         isAdmin: Boolean,
         kind: UserKind = UserKind.HUMAN,
         newUserNoticePending: Boolean = false,
-    ): User {
+    ): User =
+        requireNotNull(
+            insertUser(
+                NewUser(email, displayName, profilePictureUrl, provider, providerSubject, isAdmin, kind, newUserNoticePending),
+                ignoreEmailConflict = false,
+            ),
+        )
+
+    /** An email race returns no row and leaves the caller's transaction usable. Other unique violations still propagate. */
+    fun insertFirstLogin(
+        email: String,
+        displayName: String,
+        profilePictureUrl: String?,
+        provider: String,
+        providerSubject: String,
+        isAdmin: Boolean,
+    ): User? =
+        insertUser(
+            NewUser(email, displayName, profilePictureUrl, provider, providerSubject, isAdmin, UserKind.HUMAN, newUserNoticePending = true),
+            ignoreEmailConflict = true,
+        )
+
+    private data class NewUser(
+        val email: String,
+        val displayName: String,
+        val profilePictureUrl: String?,
+        val provider: String,
+        val providerSubject: String,
+        val isAdmin: Boolean,
+        val kind: UserKind,
+        val newUserNoticePending: Boolean,
+    )
+
+    private fun insertUser(
+        user: NewUser,
+        ignoreEmailConflict: Boolean,
+    ): User? {
         val params =
             MapSqlParameterSource()
-                .addValue("email", email.trim().lowercase())
-                .addValue("display_name", displayName)
-                .addValue("profile_picture_url", profilePictureUrl)
-                .addValue("provider", provider)
-                .addValue("provider_subject", providerSubject)
-                .addValue("is_admin", isAdmin)
-                .addValue("kind", kind.wire)
-                .addValue("newUserNoticePending", newUserNoticePending)
+                .addValue("email", user.email.trim().lowercase())
+                .addValue("display_name", user.displayName)
+                .addValue("profile_picture_url", user.profilePictureUrl)
+                .addValue("provider", user.provider)
+                .addValue("provider_subject", user.providerSubject)
+                .addValue("is_admin", user.isAdmin)
+                .addValue("kind", user.kind.wire)
+                .addValue("newUserNoticePending", user.newUserNoticePending)
+        val conflictClause = if (ignoreEmailConflict) "ON CONFLICT (email) DO NOTHING" else ""
         return jdbc
             .query(
                 """
@@ -115,11 +170,12 @@ class UserRepository(
                     email, display_name, profile_picture_url, provider, provider_subject, is_admin, kind, new_user_notice_pending
                 )
                 VALUES (:email, :display_name, :profile_picture_url, :provider, :provider_subject, :is_admin, :kind, :newUserNoticePending)
+                $conflictClause
                 RETURNING *
                 """.trimIndent(),
                 params,
                 ::map,
-            ).first()
+            ).firstOrNull()
     }
 
     /**

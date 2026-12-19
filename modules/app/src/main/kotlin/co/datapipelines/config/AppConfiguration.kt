@@ -1,7 +1,9 @@
 package co.datapipelines.config
 
+import co.datapipelines.web.config.BusinessPreMigrationImport
 import co.datapipelines.web.endpoints.ConversionLocks
 import co.datapipelines.web.endpoints.StartupConversion
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory
 import org.springframework.boot.autoconfigure.flyway.FlywayMigrationStrategy
@@ -37,16 +39,22 @@ class AppConfiguration {
     /**
      * #1236 — Flyway migrates only after the database's own answer about the two metadata logins. Boot hands its one
      * `Flyway` to this strategy instead of calling `migrate()` itself.
+     *
+     * #1293 R5-D9: with Business enabled the provider configuration import runs on the application pool between the
+     * public and the Business migration. It is fetched lazily from an [ObjectProvider] and builds what it needs from
+     * that pool, because the container's JDBC beans wait for Flyway.
      */
     @Bean
     internal fun metadataLoginGuard(
         environment: Environment,
         dataSource: DataSource,
+        preMigrationImport: ObjectProvider<BusinessPreMigrationImport>,
     ): FlywayMigrationStrategy =
         MetadataLoginGuard(
             runtimeLogin = environment.getRequiredProperty("spring.datasource.username"),
             applicationPool = dataSource,
             businessEnabled = BusinessRules.isBusinessEnabled(environment.getProperty(BusinessRules.ENABLED_KEY)),
+            beforeBusinessMigration = { preMigrationImport.ifAvailable { it.importProviders(dataSource) } },
         )
 
     companion object {

@@ -7,6 +7,7 @@ import io.jsonwebtoken.Jwts
 import io.jsonwebtoken.security.Keys
 import java.util.Base64
 import java.util.Date
+import java.util.UUID
 import javax.crypto.Mac
 import javax.crypto.SecretKey
 import javax.crypto.spec.SecretKeySpec
@@ -71,6 +72,7 @@ class JwtService(
      * `DP-Workspace` carries. Null = principal with zero memberships; resolution then
      * falls back per-request.
      */
+    @Suppress("LongParameterList")
     fun issue(
         user: User,
         activeWorkspace: String? = null,
@@ -81,6 +83,8 @@ class JwtService(
         mfaEpoch: Int? = null,
         primaryAtEpochSeconds: Long? = null,
         expiresAtMillis: Long? = null,
+        providerId: UUID? = null,
+        providerRevision: Long? = null,
     ): String {
         val now = System.currentTimeMillis()
         val exp = expiresAtMillis ?: (now + ttlMillis)
@@ -94,6 +98,8 @@ class JwtService(
                 if (mfaAtEpochSeconds != null) claim(MFA_AT_CLAIM, mfaAtEpochSeconds)
                 if (mfaEpoch != null) claim(MFA_EPOCH_CLAIM, mfaEpoch)
                 if (primaryAtEpochSeconds != null) claim(PRIMARY_AT_CLAIM, primaryAtEpochSeconds)
+                if (providerId != null) claim(PROVIDER_ID_CLAIM, providerId.toString())
+                if (providerRevision != null) claim(PROVIDER_REV_CLAIM, providerRevision)
             }
             // RFC 8176 `amr`: which credential opened this session. The forced password
             // change gate (§5A.4) reads it — a session Google opened owes no password change.
@@ -181,5 +187,11 @@ class JwtService(
 
         /** #1237: epoch seconds when primary authentication (password or OIDC) succeeded. */
         const val PRIMARY_AT_CLAIM = "primary_at"
+
+        /** #1293: shared identity provider UUID bound into an OIDC/OAuth2 management session. */
+        const val PROVIDER_ID_CLAIM = "provider_id"
+
+        /** #1293: shared identity provider revision bound into an OIDC/OAuth2 management session. */
+        const val PROVIDER_REV_CLAIM = "provider_rev"
     }
 }

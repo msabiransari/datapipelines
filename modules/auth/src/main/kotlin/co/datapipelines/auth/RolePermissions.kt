@@ -6,6 +6,13 @@ import co.datapipelines.auth.Permission.API_KEY_READ
 import co.datapipelines.auth.Permission.API_KEY_REVOKE
 import co.datapipelines.auth.Permission.AUTH_FACTOR_OWN
 import co.datapipelines.auth.Permission.AUTH_FACTOR_RECOVER
+import co.datapipelines.auth.Permission.AUTH_PROVIDERS_MANAGE
+import co.datapipelines.auth.Permission.BUSINESS_AUTH_ADMIN
+import co.datapipelines.auth.Permission.BUSINESS_CLIENTS_MANAGE
+import co.datapipelines.auth.Permission.BUSINESS_PRINCIPALS_MANAGE
+import co.datapipelines.auth.Permission.BUSINESS_PROVIDERS_CONFIGURE
+import co.datapipelines.auth.Permission.BUSINESS_SERVICES_MANAGE
+import co.datapipelines.auth.Permission.BUSINESS_TENANTS_MANAGE
 import co.datapipelines.auth.Permission.CALCULATOR_READ
 import co.datapipelines.auth.Permission.DASHBOARD_CREATE
 import co.datapipelines.auth.Permission.DASHBOARD_DELETE
@@ -367,13 +374,30 @@ object RolePermissions {
             EXECUTION_CAPTURE_READ,
             AUTH_FACTOR_OWN,
             AUTH_FACTOR_RECOVER,
+            AUTH_PROVIDERS_MANAGE,
         )
 
     /**
-     * D7: a super admin holds every permission in every workspace — except the [FENCED] ones, which are nobody's, and the
-     * [SYSTEM_ONLY] ones, which are the system identity's alone (#957).
+     * #1293 (A01b) — explicit Business-only authorization markers for Business-side HTTP handlers.
+     * Disjoint from [SYSTEM_ONLY], [SYSTEM_ACTOR], and [INSTANCE], and subtracted from [SUPER_ADMIN]
+     * so every System member role, System super admin, system actor, and key role is denied;
+     * authorization is delegated exclusively to the Business side via [BusinessRequestAuthorizer].
      */
-    val SUPER_ADMIN: Set<Permission> = Permission.entries.toSet() - FENCED - SYSTEM_ONLY
+    val BUSINESS_ONLY: Set<Permission> =
+        setOf(
+            BUSINESS_AUTH_ADMIN,
+            BUSINESS_PROVIDERS_CONFIGURE,
+            BUSINESS_CLIENTS_MANAGE,
+            BUSINESS_SERVICES_MANAGE,
+            BUSINESS_PRINCIPALS_MANAGE,
+            BUSINESS_TENANTS_MANAGE,
+        )
+
+    /**
+     * D7: a super admin holds every permission in every workspace — except the [FENCED] ones, which are nobody's, the
+     * [SYSTEM_ONLY] ones, which are the system identity's alone (#957), and the [BUSINESS_ONLY] markers (#1293).
+     */
+    val SUPER_ADMIN: Set<Permission> = Permission.entries.toSet() - FENCED - SYSTEM_ONLY - BUSINESS_ONLY
 
     /**
      * The INSTANCE permissions: held by a super admin and by no workspace role, because none of
@@ -392,6 +416,7 @@ object RolePermissions {
             USER_MANAGE,
             USER_IDENTITY_RESET,
             AUTH_FACTOR_RECOVER,
+            AUTH_PROVIDERS_MANAGE,
         )
 
     /** Every permission [role] holds — one column of the table. */

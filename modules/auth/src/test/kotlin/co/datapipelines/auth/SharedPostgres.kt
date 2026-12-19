@@ -100,6 +100,25 @@ internal object SharedPostgres {
         JdbcTemplate(DriverManagerDataSource(postgres.jdbcUrl, postgres.username, postgres.password))
     }
 
+    /** Resets shared provider registry tables before a test context imports its own test providers (#1293). */
+    fun resetProviderRegistry() {
+        ownerJdbc.execute(
+            """
+            TRUNCATE public.auth_registry_audit, public.auth_registry_commands,
+                     public.auth_provider_versions, public.auth_providers CASCADE;
+            UPDATE public.auth_registry_state
+               SET initialized = FALSE,
+                   initialized_at = NULL,
+                   config_import_digest = NULL,
+                   config_drift_detected = FALSE,
+                   config_drift_summary = NULL,
+                   registry_revision = 1,
+                   updated_at = NOW()
+             WHERE singleton_key = 1;
+            """.trimIndent(),
+        )
+    }
+
     private fun boot(container: PostgreSQLContainer<*>) {
         container.start()
         // Drop every database this container may still hold (its own first-boot default

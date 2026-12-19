@@ -117,14 +117,13 @@ class UserServiceIdentityLinkingTest {
     fun `a first login still creates the row`() {
         every { userRepository.findByEmail(email) } returns null
         every {
-            userRepository.insert(
+            userRepository.insertFirstLogin(
                 email = email,
                 displayName = "Alice",
                 profilePictureUrl = null,
                 provider = "keycloak",
                 providerSubject = subject,
                 isAdmin = false,
-                newUserNoticePending = true,
             )
         } returns stored(provider = "keycloak", subject = subject)
 

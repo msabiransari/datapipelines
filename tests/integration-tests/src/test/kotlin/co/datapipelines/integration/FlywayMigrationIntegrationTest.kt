@@ -246,6 +246,9 @@ class FlywayMigrationIntegrationTest {
                 // #1291 (V76) — durable promotion transport, receipts and inert staged versions:
                 // promotion_send, promotion_receive, promotion_receipt, promotion_staged_version.
                 "76|promotion transport|true",
+                // #1293 (V77) — shared identity provider registry, versions, commands and audit:
+                // auth_registry_state, auth_providers, auth_provider_versions, auth_registry_commands, auth_registry_audit.
+                "77|provider registry|true",
                 // #1035 — the repeatable downgrade barrier of V66 (repeatables run in description order, so it precedes
                 // #1037's): a binary that does not resolve it refuses to start on V66 metadata (metadata-db §7.5;
                 // ExecutionCommitOutcomeDowngradeBarrierIntegrationTest).
@@ -1962,6 +1965,9 @@ class FlywayMigrationIntegrationTest {
                 "expires_at",
                 "consumed_at",
                 "created_at",
+                // #1293 round 5 (V77, R5-D3) — the provider pin a provider challenge carries through MFA.
+                "provider_id",
+                "provider_revision",
             )
 
         val runtime = DriverManagerDataSource(postgres.jdbcUrl, MetadataLogins.RUNTIME, postgres.password)
@@ -2660,6 +2666,12 @@ class FlywayMigrationIntegrationTest {
             listOf(
                 "api_keys",
                 "audit_log",
+                // #1293 (V77) — shared identity provider registry, versions, commands and audit (metadata-db §4.85–§4.89).
+                "auth_provider_versions",
+                "auth_providers",
+                "auth_registry_audit",
+                "auth_registry_commands",
+                "auth_registry_state",
                 "datasource_workspaces",
                 "datasources",
                 // 074 (V11) — the published-endpoint registry and its key bindings.
@@ -2819,6 +2831,25 @@ class FlywayMigrationIntegrationTest {
                 "audit_log.idx_audit_event",
                 "audit_log.idx_audit_timestamp",
                 "audit_log.idx_audit_user",
+                // #1293 (V77) — shared identity provider registry indexes and unique constraints (metadata-db §5).
+                "auth_provider_versions.pk_auth_provider_versions",
+                "auth_providers.idx_auth_providers_state",
+                "auth_providers.idx_auth_providers_system_enabled",
+                "auth_providers.pk_auth_providers",
+                "auth_providers.uq_auth_providers_id_issuer",
+                "auth_providers.uq_auth_providers_id_issuer_protocol",
+                "auth_providers.uq_auth_providers_id_protocol",
+                "auth_providers.uq_auth_providers_oidc_issuer",
+                "auth_providers.uq_auth_providers_registration_id",
+                "auth_registry_audit.idx_auth_registry_audit_correlation",
+                "auth_registry_audit.idx_auth_registry_audit_created",
+                "auth_registry_audit.idx_auth_registry_audit_provider",
+                "auth_registry_audit.pk_auth_registry_audit",
+                "auth_registry_commands.idx_auth_registry_commands_actor",
+                "auth_registry_commands.idx_auth_registry_commands_transition",
+                "auth_registry_commands.pk_auth_registry_commands",
+                "auth_registry_commands.uq_auth_registry_commands_key",
+                "auth_registry_state.pk_auth_registry_state",
                 "datasource_workspaces.datasource_workspaces_pkey",
                 "datasource_workspaces.idx_datasource_workspaces_workspace",
                 "datasources.datasources_pkey",
@@ -3126,6 +3157,40 @@ class FlywayMigrationIntegrationTest {
                 // 215b (V34) — a key's role follows its kind (api_caller | promotion_receiver | NULL),
                 // each non-null arm spelled `role IS NOT NULL AND …` (a NULL role would pass otherwise).
                 "chk_api_keys_role",
+                // #1293 (V77) — shared identity provider registry CHECK constraints (metadata-db §4.85–§4.89).
+                "chk_auth_provider_versions_digest",
+                "chk_auth_provider_versions_expiry",
+                "chk_auth_provider_versions_jwks",
+                "chk_auth_provider_versions_meta",
+                "chk_auth_provider_versions_rev",
+                "chk_auth_providers_callback",
+                "chk_auth_providers_client_id",
+                "chk_auth_providers_credential_ref",
+                "chk_auth_providers_credential_ver",
+                "chk_auth_providers_display_name",
+                "chk_auth_providers_json_arrays",
+                "chk_auth_providers_owner",
+                "chk_auth_providers_protocol",
+                "chk_auth_providers_protocol_fields",
+                "chk_auth_providers_registration_id",
+                "chk_auth_providers_revoked",
+                "chk_auth_providers_secret_seal",
+                "chk_auth_providers_state",
+                "chk_auth_providers_versions",
+                "chk_auth_registry_audit_action",
+                "chk_auth_registry_audit_details",
+                "chk_auth_registry_audit_outcome",
+                "chk_auth_registry_audit_reason",
+                "chk_auth_registry_commands_digest",
+                "chk_auth_registry_commands_key",
+                "chk_auth_registry_commands_kind",
+                "chk_auth_registry_commands_rev",
+                "chk_auth_registry_commands_state",
+                "chk_auth_registry_state_digest",
+                "chk_auth_registry_state_drift",
+                "chk_auth_registry_state_init",
+                "chk_auth_registry_state_rev",
+                "chk_auth_registry_state_singleton",
                 // #10 L1a (V42) — dashboard_versions' body shape, stamps, status, version floor and write surface,
                 // then dashboards' pointer floor: pg_constraint's collation sorts `dashboard_versions` first.
                 // #10 L2 (V43) — a refresh's principal (a person XOR a key), scope, status, the 64 KiB selections cap and
@@ -3285,6 +3350,8 @@ class FlywayMigrationIntegrationTest {
                 "chk_member_mfa_challenges_expiry",
                 "chk_member_mfa_challenges_login_method",
                 "chk_member_mfa_challenges_pending_seed",
+                // #1293 round 5 (V77, R5-D3) — both pin columns null, or both set with a revision of at least 1.
+                "chk_member_mfa_challenges_provider_pin",
                 "chk_member_mfa_challenges_purpose",
                 "chk_member_mfa_enroll_auth_expiry",
                 "chk_member_mfa_enroll_auth_via",
@@ -4052,7 +4119,7 @@ class FlywayMigrationIntegrationTest {
                 registry.add("datapipelines.auth.oidc.providers[$index].name") { name }
                 registry.add("datapipelines.auth.oidc.providers[$index].client-id") { "test-$name-client-id" }
                 registry.add("datapipelines.auth.oidc.providers[$index].client-secret") { "test-$name-client-secret" }
-                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuer }
+                registry.add("datapipelines.auth.oidc.providers[$index].issuer-uri") { oidc.issuerFor(name) }
                 registry.add("datapipelines.auth.oidc.providers[$index].display-name") { "Test $name" }
             }
             registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }

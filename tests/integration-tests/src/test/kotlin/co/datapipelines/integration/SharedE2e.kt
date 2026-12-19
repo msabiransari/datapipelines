@@ -294,6 +294,11 @@ internal object E2eClean {
     /** V53's required singleton must exist before the next managed-lake context's startup check. */
     private const val LAKE_CONTROL = "INSERT INTO lake_control (id, mode) VALUES (1, 'normal')"
 
+    /** V77's required auth-registry singleton row (#1293). */
+    private const val AUTH_REGISTRY_STATE =
+        "INSERT INTO auth_registry_state (singleton_key, initialized, registry_revision) " +
+            "VALUES (1, FALSE, 1) ON CONFLICT (singleton_key) DO NOTHING"
+
     /**
      * V61's two built-in profiles, exactly as the migration inserts them (`production` the default, with its seed mark;
      * `development` with the whole-day window). `lake_profiles.created_by` references `users`, so the CASCADE
@@ -352,6 +357,7 @@ internal object E2eClean {
                 statement.execute(DEFAULT_WORKSPACE)
                 if ("lake_control" in tables) statement.execute(LAKE_CONTROL)
                 if ("lake_profiles" in tables) statement.execute(LAKE_PROFILES)
+                if ("auth_registry_state" in tables) statement.execute(AUTH_REGISTRY_STATE)
             }
         }
         synchronized(this) {

@@ -60,6 +60,7 @@ import org.springframework.web.util.pattern.PathPatternParser
 class ScopeInterceptor(
     private val errorWriter: AuthErrorWriter,
     private val auditLogger: AuditLogger,
+    private val businessAuthorizer: BusinessRequestAuthorizer = BusinessRequestAuthorizer.NONE,
 ) : HandlerInterceptor {
     private val log = LoggerFactory.getLogger(ScopeInterceptor::class.java)
 
@@ -69,10 +70,21 @@ class ScopeInterceptor(
         handler: Any,
     ): Boolean {
         // #404 — the REQUEST dispatch judged this request; an ASYNC dispatch only renders its result.
-        if (request.dispatcherType == DispatcherType.ASYNC) return true
-        if (handler !is HandlerMethod) return true
-        val principal = SecurityContextHolder.getContext().authentication?.principal as? AuthenticatedPrincipal
+        if (request.dispatcherType == DispatcherType.ASYNC || handler !is HandlerMethod) return true
+        val rawPrincipal = SecurityContextHolder.getContext().authentication?.principal
+        return if (rawPrincipal is BusinessBrowserPrincipal) {
+            handleBusinessCaller(request, response, handler, rawPrincipal)
+        } else {
+            evaluateSystemRequest(request, response, handler, rawPrincipal as? AuthenticatedPrincipal)
+        }
+    }
 
+    private fun evaluateSystemRequest(
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+        handler: HandlerMethod,
+        principal: AuthenticatedPrincipal?,
+    ): Boolean {
         // §7.7 — the KIND confinement is decided FIRST, before the annotation is even read.
         // A key's reach is a route family before it is an operation, so the question "may this
         // credential be here at all?" is not the annotation's to answer — and asking it second
@@ -83,12 +95,21 @@ class ScopeInterceptor(
         // this is the second line, so a handler reached some other way still refuses it. The rule reads the request
         // path as routing reads it, decoded once (`decodedAppPath()`); a path that cannot be read is off every surface.
         val kind = principal?.keyKind
-        if (principal != null && kind != null && request.decodedAppPath()?.let { reachableBy(kind, it) } != true) {
-            return denyKind(request, response, principal, kind)
+        return if (principal != null && kind != null && request.decodedAppPath()?.let { reachableBy(kind, it) } != true) {
+            denyKind(request, response, principal, kind)
+        } else {
+            evaluateSystemPermission(request, response, handler, principal, declaredPermission(handler))
         }
+    }
 
-        val permission = declaredPermission(handler)
-        return when {
+    private fun evaluateSystemPermission(
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+        handler: HandlerMethod,
+        principal: AuthenticatedPrincipal?,
+        permission: Permission?,
+    ): Boolean =
+        when {
             // No declared permission: allowed off the governed prefixes (the login page, static
             // assets, health probes are gated by the chain's `permitAll`), default-denied on them.
             permission == null -> {
@@ -99,8 +120,13 @@ class ScopeInterceptor(
             // principal means no credentials were presented (§9 auth.api_key.missing). #1146: the
             // same rule as the entry point decides whether the 401 also carries HX-Redirect.
             principal == null -> {
-                SessionEndedRedirect.writeRefusal(request, response, ApiKeyMissingException(), errorWriter)
+                writeUnauthenticated(request, response)
                 false
+            }
+
+            // #1293: Business-only API routes always answer F01 application.not_allowed to System principals.
+            permission in RolePermissions.BUSINESS_ONLY && BusinessAuthRoutes.isBusinessApiRoute(request.appPath()) -> {
+                denyBusinessApiForSystem(request, response, principal, permission)
             }
 
             // Every principal is judged — an `endpoint` key and the promotion peer by their key
@@ -119,6 +145,122 @@ class ScopeInterceptor(
                 }
             }
         }
+
+    private fun handleBusinessCaller(
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+        handler: HandlerMethod,
+        principal: BusinessBrowserPrincipal,
+    ): Boolean {
+        val path = request.decodedAppPath()
+        val permission = declaredPermission(handler)
+        val eligible =
+            path != null &&
+                permission != null &&
+                businessAuthorizer.isEnabled() &&
+                (
+                    (BusinessAuthRoutes.isSharedAuthPage(path) && request.method == "GET") ||
+                        (BusinessAuthRoutes.isBusinessOnlyRoute(path) && permission in RolePermissions.BUSINESS_ONLY)
+                )
+        if (!eligible) {
+            return writeBusinessDenial(
+                request,
+                response,
+                BusinessRequestAuthResult.Denied(
+                    status = HTTP_FORBIDDEN,
+                    code = BusinessRequestAuthorizer.CODE_NOT_ALLOWED,
+                    message = "Business caller may not access this route",
+                    userMessage = "You do not have permission to perform this action.",
+                    details = mapOf("reason" to "business_off_surface"),
+                ),
+            )
+        }
+        return when (val decision = businessAuthorizer.authorize(principal, permission, request)) {
+            is BusinessRequestAuthResult.Verified -> {
+                request.setAttribute(BusinessRequestAuthorizer.BUSINESS_PRINCIPAL_ATTR, decision.principal)
+                true
+            }
+
+            is BusinessRequestAuthResult.Denied -> {
+                writeBusinessDenial(request, response, decision)
+            }
+
+            BusinessRequestAuthResult.Absent -> {
+                writeBusinessDenial(
+                    request,
+                    response,
+                    BusinessRequestAuthResult.Denied(
+                        status = HTTP_UNAUTHORIZED,
+                        code = BusinessRequestAuthorizer.CODE_INVALID_TOKEN,
+                        message = "Business authentication required",
+                        userMessage = "Please sign in to continue.",
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun writeUnauthenticated(
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+    ) {
+        if (BusinessAuthRoutes.isBusinessApiRoute(request.appPath())) {
+            errorWriter.write(
+                request = request,
+                response = response,
+                status = HTTP_UNAUTHORIZED,
+                code = BusinessRequestAuthorizer.CODE_INVALID_TOKEN,
+                message = "Authentication required",
+                userMessage = "Please sign in to continue.",
+            )
+            return
+        }
+        SessionEndedRedirect.writeRefusal(request, response, ApiKeyMissingException(), errorWriter)
+    }
+
+    private fun denyBusinessApiForSystem(
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+        principal: AuthenticatedPrincipal,
+        permission: Permission,
+    ): Boolean {
+        auditLogger.log(
+            event = "auth.scope.denied",
+            userId = principal.userId,
+            keyId = principal.keyId,
+            details = mapOf("operation" to permission.wire, "code" to BusinessRequestAuthorizer.CODE_NOT_ALLOWED),
+        )
+        errorWriter.write(
+            request = request,
+            response = response,
+            status = HTTP_FORBIDDEN,
+            code = BusinessRequestAuthorizer.CODE_NOT_ALLOWED,
+            message = "System credentials cannot access Business administration routes",
+            userMessage = "You do not have permission to perform this action.",
+            details = mapOf("reason" to "system_caller_denied"),
+        )
+        return false
+    }
+
+    private fun writeBusinessDenial(
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+        denial: BusinessRequestAuthResult.Denied,
+    ): Boolean {
+        auditLogger.log(
+            event = "auth.scope.denied",
+            details = mapOf("code" to denial.code, "path" to request.requestURI) + denial.details,
+        )
+        errorWriter.write(
+            request = request,
+            response = response,
+            status = denial.status,
+            code = denial.code,
+            message = denial.message,
+            userMessage = denial.userMessage,
+            details = denial.details,
+        )
+        return false
     }
 
     /**
@@ -352,7 +494,7 @@ class ScopeInterceptor(
         }
 
         /** The reserved-category test, mirrored from `EndpointPath.RESERVED_CATEGORY` (see above). */
-        private val RESERVED_ENDPOINT_CATEGORY = Regex("^v[0-9]+$|^api$")
+        private val RESERVED_ENDPOINT_CATEGORY = Regex("^v[0-9]+$|^api$|^system$|^business$")
 
         /** §13.14's code, spelled here because `auth` does not depend on `pipeline-contract`. */
         const val ENDPOINT_KEY_KIND_REFUSED = "endpoint.key_kind_refused"
@@ -431,6 +573,7 @@ class ScopeInterceptor(
                     "a dashboard with no binding on any ancestor of its name is served to no one.",
             )
 
+        private const val HTTP_UNAUTHORIZED = 401
         private const val HTTP_FORBIDDEN = 403
         private const val HTTP_NOT_FOUND = 404
 

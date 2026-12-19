@@ -1,6 +1,6 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.89 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.91 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
 **Last updated:** 2026-12-17
@@ -3124,6 +3124,32 @@ CREATE INDEX idx_promotion_staged_operation
     ON public.promotion_staged_version (workspace_id, source_operation_id, source_step_id);
 ```
 
+### 4.85 `auth_registry_state` (#1293, V77)
+
+Singleton environment-local registry state row (`singleton_key = 1`) controlling the one-time startup import from `datapipelines.auth.oidc.providers`, startup configuration drift recording (`config_import_digest`, `config_drift_detected`, `config_drift_summary`), and monotonic `registry_revision`.
+
+### 4.86 `auth_providers` (#1293, V77)
+
+Shared identity provider registry (`protocol IN ('oidc', 'oauth2')`, `state IN ('ACTIVE', 'DISABLED', 'REVOKED')`, `system_enabled`, `issuer_uri` unique for OIDC via `uq_auth_providers_oidc_issuer`, `scopes_json`, `picture_hosts_json`, `approved_redirects_json`, `approved_origins_json`, `client_secret_sealed` AES-256-GCM bound to provider ID + `credential_version`, `encryption_key_version`, `current_version`, `revision`). Applied on both standalone and Business-enabled installations with zero FKs into `business_auth`.
+
+### 4.87 `auth_provider_versions` (#1293, V77)
+
+Immutable discovery / metadata version snapshots keyed by `(provider_id, revision)` (`metadata_digest`, `metadata_json`, `jwks_digest`, `validated_at`, `expires_at`, `ON DELETE RESTRICT`). The `revision` column holds the provider's version number: the row `auth_providers.current_version` names (#1293 round 5, R5-D8). A metadata refresh writes the next version under that number; a change that does not refetch metadata bumps the provider's `revision` and writes no version row. `ProviderRegistry.resolve` reads the provider row, the version row it names and `auth_registry_state` in one statement; a provider whose named version row is missing resolves `Unavailable`.
+
+### 4.88 `auth_registry_commands` (#1293, V77)
+
+Idempotent command receipts for System provider registry mutations (`command_identity_key` unique, `request_digest`, `state IN ('PENDING', 'APPLIED', 'REJECTED')`, `transition_id` for pending F02 settlement).
+
+- **Identity key (#1293 round 2).** `command_identity_key` is the SHA-256 hex of the user id, the command kind, the target id and the trimmed `Idempotency-Key` (`chk_auth_registry_commands_key`: `^[0-9a-f]{64}$`, the form `business_auth.command_receipts` has). Another administrator's equal key is another command.
+- **Request digest.** `request_digest` is the SHA-256 hex of the canonical form of the whole command value (keys sorted, lists in order, `expected_revision` included; the idempotency key and correlation id excluded). A client secret enters only as HMAC-SHA-256 under the derived key `dp.registry.request-digest.v1`, never raw and never as a bare hash.
+- **Result reference.** A command that ends an authority stores `<target>:<row id>:<state>:<row revision>` in `result_ref`, read back from the row it wrote (`provider` for the trust state, `provider_system` for `system_enabled`, as `SYSTEM_ENABLED` or `SYSTEM_DISABLED`). Finalization requires an exact match on state and revision. A failed or terminated transition leaves the fence closed and settles the receipt to `REJECTED` with `result_ref = rejected:transition_failed`.
+
+### 4.89 `auth_registry_audit` (#1293, V77)
+
+Append-only audit trail for shared provider registry mutations and startup configuration drift (`action`, `outcome`, `reason_code`, `before_revision`, `after_revision`, `details_json`).
+
+**Grants (#1293 round 2, R2-D10).** The runtime login has no `DELETE` and no `TRUNCATE` on any registry table. `auth_registry_audit` and `auth_provider_versions` are `SELECT, INSERT` only; `auth_registry_state`, `auth_providers` and `auth_registry_commands` are `SELECT, INSERT, UPDATE`.
+
 ### 4B. Optional Business schema (`business_auth`, #1292)
 
 Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1__business_metadata.sql` ONLY when `datapipelines.business.enabled=true`, under a PostgreSQL session advisory lock on the migration login, with its own `business_auth.flyway_schema_history`. Zero triggers, all timestamps `TIMESTAMPTZ`, every JSONB column suffixed `_json`, all constraints and indexes named, and zero foreign keys to `public.users` or `public.workspace_members`:
@@ -3138,6 +3164,12 @@ Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1
   on both values. A malformed reference or a changed target row keeps the fence closed.
   A retry reads the receipt after verifying the caller under the Business metadata locks.
 - **One lock order.** Every administration command locks the fences of its transition (only a command that ends one authority has any), then the `installation` row, the principals by id, the role codes, and last the grant rows (`assignments`, `identity_links`, `memberships`, `client_admissions`, `sessions`, `approvals`, `command_receipts`). An admission holds the `installation` row in share mode. `per_role_generation` moves only for a role whose active mapping changed; `eviction_generation` only for a manual eviction.
+- **V2 provider & client registry extensions (`V2__business_provider_registry.sql`, #1293):** Extends `business_auth.clients` (`state`, `pkce_method`, `token_endpoint_auth_method`, `browser_origin`, `default_audience`, `revoked_at`), `business_auth.client_admissions` (`DISABLED` status + `revoked_at`), and `business_auth.identity_links` (`provider_id`), and adds five environment-local tables: `business_auth.provider_bindings` (per-`(provider, client, audience)` binding with composite FK to `clients`), `business_auth.client_redirects` (exact redirect URIs, forbidden for confidential clients), `business_auth.client_audiences` (approved audiences per client), `business_auth.admission_scopes` (per-admission tenant or Business scope bindings), and `business_auth.service_keys` (pinned public JWKs / managed JWKS with owner, non-overlap, and retirement tracking). **Startup order and the issuer backfill (#1293 round 5, R5-D9):** with Business enabled, the migration strategy (`MetadataLoginGuard`) runs the public migration, then the one-time provider configuration import (committed, on the application pool), then the Business migration, so V2's backfill of `identity_links.provider_id` finds every configured OIDC provider by issuer. A link whose issuer matches no provider stops V2 (`backfill stopped: N links have no matching OIDC provider`) and the Business history keeps V1. The backfill's "ambiguous" branch (one issuer, two providers) cannot be reached: `uq_auth_providers_oidc_issuer` admits one OIDC provider per issuer, so no fixture exists for it (asserted by U3 of `ProviderRegistryUpgradeStartupTest`).
+- **No physical delete (#1293 round 2, R2-D10):** a redirect or audience that a client `PUT` drops becomes `DISABLED` with `disabled_at` and a new row revision, and listing it again restores the same row (`chk_business_client_redirects_state`, `chk_business_client_audiences_state`: `ACTIVE`, `DISABLED`, `REVOKED`; `chk_business_client_redirects_ended`, `chk_business_client_audiences_ended` pair each state with its timestamp). The client's revoke sets its redirects and audiences `REVOKED`. The runtime login holds `SELECT, INSERT, UPDATE` on the five V2 tables, never `DELETE` or `TRUNCATE`.
+- **Managed key set digest (#1293 round 5, R5-D6):** `business_auth.service_keys.managed_jwks_digest TEXT NULL` holds the SHA-256 hex of the key set bytes fetched when a `managed_jwks` pin was added. `chk_business_service_keys_material` requires it as 64 lowercase hex for `managed_jwks` and null for `public_jwk`; `ClientRegistry.resolve` returns it with the key.
+- **Registry fence identities (#1293 round 2, R2-D4):** a dropped audience closes `clientAudience(client, audience)` and a dropped redirect closes `clientRedirect(client, <SHA-256 hex of the exact URI>)`, two `BINDING` authorities beside `providerBinding`, `serviceKey`, `clientAdmission` and `admissionScope`. Provider trust closes (`shared`, `upstream`, provider id) on both sides; `system_enabled` closes (`system`, `upstream`, provider id) only.
+- **Registry receipts.** Business registry transitions use the same terminal receipt rules as the System registry. `PENDING` and `APPLIED` retain the row's original result reference. `REJECTED` stores `rejected:transition_failed` after a failed or terminated transition.
+- **Post-settlement fence reactivation (#1325, #1293):** Ending a single tenant membership closes only `WriteFenceTargets.membership(ns, principalId, tenantId)` so sibling tenant writes survive. Reactivating a disabled principal, client, provider, binding, admission, or membership locks fences before installation/registry rows, refuses while any transition or admission on those fences remains unsettled (`409 settlement_pending`), and advances fence epochs cleanly after settlement while old sessions, admissions, and terminal rows stay closed.
 - **V1 built-in seed:** Default tenant (`00000000-0000-4000-8000-00000000b001`), singleton installation (`service_state = 'ENABLED'`, `multi_tenant_enabled = FALSE`, `setup_completed = FALSE`), reserved `business.admin` v1 (`00000000-0000-4000-8000-00000000b100`) with six administration permissions (`providers.configure`, `clients.manage`, `services.manage`, `principals.manage`, `tenants.manage`, `assignments.manage`), `(1, 1)` generation, and zero seeded principals or assignments. The role and its six permissions can not be retired, replaced or staged again. Each stored `content_digest` is the SHA-256 of the canonical form of its `content_json`.
 
 ## 5. Index Strategy Summary
@@ -3372,6 +3404,21 @@ Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1
 | `promotion_staged_version` | `idx_promotion_staged_lookup` | explicit | V76 (#1291): staged lookup by workspace, family and canonical identity |
 | `promotion_staged_version` | `idx_promotion_staged_name` | explicit | V76 (#1291): cross-store name/route reservation and pin identity lookup |
 | `promotion_staged_version` | `idx_promotion_staged_operation` | explicit | V76 (#1291): reverse lookup from receipt/operation to staged releases for P02 |
+| `auth_registry_state` | `pk_auth_registry_state` | via PK | V77 (#1293): singleton row (`singleton_key = 1`) ([§4.85](#485-auth_registry_state-1293-v77)) |
+| `auth_providers` | `pk_auth_providers` | via PK | V77 (#1293): shared provider identity ([§4.86](#486-auth_providers-1293-v77)) |
+| `auth_providers` | `uq_auth_providers_registration_id` | via UNIQUE | V77 (#1293): unique registration slug |
+| `auth_providers` | `uq_auth_providers_oidc_issuer` | explicit (partial, unique) | V77 (#1293): unique OIDC `issuer_uri` where non-null |
+| `auth_providers` | `idx_auth_providers_state` | explicit | V77 (#1293): provider list by lifecycle state |
+| `auth_providers` | `idx_auth_providers_system_enabled` | explicit | V77 (#1293): active System login provider lookup |
+| `auth_provider_versions` | `pk_auth_provider_versions` | via PK | V77 (#1293): immutable provider metadata snapshots ([§4.87](#487-auth_provider_versions-1293-v77)) |
+| `auth_registry_commands` | `pk_auth_registry_commands` | via PK | V77 (#1293): command receipt identity ([§4.88](#488-auth_registry_commands-1293-v77)) |
+| `auth_registry_commands` | `uq_auth_registry_commands_key` | via UNIQUE | V77 (#1293): scoped idempotency deduplication |
+| `auth_registry_commands` | `idx_auth_registry_commands_actor` | explicit | V77 (#1293): actor receipt lookup |
+| `auth_registry_commands` | `idx_auth_registry_commands_transition` | explicit (partial) | V77 (#1293): pending F02 settlement lookup |
+| `auth_registry_audit` | `pk_auth_registry_audit` | via PK | V77 (#1293): append-only registry audit ([§4.89](#489-auth_registry_audit-1293-v77)) |
+| `auth_registry_audit` | `idx_auth_registry_audit_created` | explicit | V77 (#1293): chronological audit listing |
+| `auth_registry_audit` | `idx_auth_registry_audit_provider` | explicit (partial) | V77 (#1293): per-provider audit lookup |
+| `auth_registry_audit` | `idx_auth_registry_audit_correlation` | explicit | V77 (#1293): correlation trace lookup |
 
 **Deliberately absent:**
 - `uq_users_email` — this name never existed. The uniqueness rule is a `UNIQUE` *constraint* declared inline in §4, so Postgres names its index `users_email_key`. The old entry would have sent a migration author looking for a `CREATE UNIQUE INDEX` statement that was not there. (`uq_pipelines_name`/`pipelines_name_key` are gone too — V4 replaced the global rule with the explicitly named `uq_pipelines_workspace_name`.)
@@ -3488,10 +3535,15 @@ table and the test's expected-table list in the same commit.
 | `write_recovery_work` | environment-local | WriteRecovery | — | — | Per-deployment recovery queue and leases for admitted decisions (#1286); runtime state, never promoted |
 | `write_restore_holds` | environment-local | WriteRecovery | — | — | Per-deployment holds and `hold_epoch` on restored writer datasources (#1286); a fact about this deployment's own databases, never promoted |
 | `write_hold_permits` | environment-local | WriteRecovery | — | — | Per-deployment decision-linked commit-window permits across irreversible writer commits (#1286); runtime quiescence state, never promoted |
+| `auth_registry_state` | environment-local | AuthProviderRegistry | — | — | Singleton local initialization, config-drift status, and revision counter for the shared provider registry (#1293); never promoted |
+| `auth_providers` | environment-local | AuthProviderRegistry | — | — | Shared System and Business identity provider records, sealed credentials, and pinned endpoints (#1293); environment-specific secrets and callbacks, never promoted |
+| `auth_provider_versions` | environment-local | AuthProviderRegistry | — | — | Immutable metadata and JWKS digest history per provider revision (#1293); environment-local discovery evidence, never promoted |
+| `auth_registry_commands` | environment-local | AuthProviderRegistry | — | — | Local idempotency command receipts and F02 transition links for System provider mutations (#1293); never promoted |
+| `auth_registry_audit` | environment-local | AuthProviderRegistry | — | — | Local append-only System provider registry audit log (#1293); never promoted |
 
 ### 5A.1 Business schema (`business_auth`, #1292)
 
-All 29 optional `business_auth` product tables (plus Flyway's own `business_auth.flyway_schema_history`, which is unreadable by the runtime login and never promoted, mirroring `public.flyway_schema_history`). Three portable authored definition families are staged locally for **P02** cross-environment transport (`DEFERRED_PORTABLE` in `PromotionFamilyCompletenessTest`, released by `BusinessDefinitionService`); `business_auth.custom_role_versions` is explicitly `LOCAL_ONLY` and never leaves its deployment.
+All 34 optional `business_auth` product tables (plus Flyway's own `business_auth.flyway_schema_history`, which is unreadable by the runtime login and never promoted, mirroring `public.flyway_schema_history`). Three portable authored definition families are staged locally for **P02** cross-environment transport (`DEFERRED_PORTABLE` in `PromotionFamilyCompletenessTest`, released by `BusinessDefinitionService`); `business_auth.custom_role_versions` is explicitly `LOCAL_ONLY` and never leaves its deployment.
 
 | Table | Classification | Resource | Version series | Identity | Notes |
 |---|---|---|---|---|---|
@@ -3524,6 +3576,11 @@ All 29 optional `business_auth` product tables (plus Flyway's own `business_auth
 | `business_auth.setup_proofs` | environment-local | BusinessSetupProof | — | — | Local SHA-256 digests of one-time bootstrap and recovery proofs (#1292); never promoted |
 | `business_auth.command_receipts` | environment-local | BusinessCommandReceipt | — | — | Local idempotency receipts and pending F02 transition links (#1292); never promoted |
 | `business_auth.audit_events` | environment-local | BusinessAuditEvent | — | — | Local append-only Business administration and lifecycle audit log (#1292); never promoted |
+| `business_auth.provider_bindings` | environment-local | BusinessProviderBinding | — | — | Local bindings from approved shared OIDC providers to Business clients and audiences (#1293); never promoted |
+| `business_auth.client_redirects` | environment-local | BusinessClient | — | — | Local exact approved redirect URIs for Business public clients (#1293); never promoted |
+| `business_auth.client_audiences` | environment-local | BusinessClient | — | — | Local approved audiences per Business client (#1293); never promoted |
+| `business_auth.admission_scopes` | environment-local | BusinessClientAdmission | — | — | Local tenant or Business-wide scope bindings per client admission (#1293); never promoted |
+| `business_auth.service_keys` | environment-local | BusinessServiceKey | — | — | Local pinned public signing keys or managed JWKS pins for confidential service clients (#1293); never promoted |
 
 ---
 
@@ -3965,6 +4022,15 @@ DROP SCHEMA business_auth CASCADE;
 
 Public Flyway history (`public.flyway_schema_history`) and `customer_auth` require no edits.
 
+### 7.16 Rolling back V77 (`public.auth_*`) and Business V2 (`business_auth` registry, #1293)
+
+No down migration is shipped. Roll back using a verified compatible binary + PostgreSQL checkpoint (`pg_dump`/`pg_restore`):
+
+1. **Close affected authentication and write paths** and allow any pending F02 write transitions on provider, client, service, admission, or binding fences to settle.
+2. **Capture post-checkpoint revocations** from `public.auth_providers`, `public.auth_registry_audit`, `business_auth.clients`, `business_auth.provider_bindings`, `business_auth.client_admissions`, `business_auth.service_keys`, and `business_auth.audit_events` before restoring.
+3. **Restore the verified checkpoint** (`pg_restore`) and re-apply all captured revocations so no revoked provider, client, admission, or service key is resurrected.
+4. **Verify local management recovery** (`datapipelines.auth.local.enabled=true` with an active local super admin) before reopening interactive logins.
+
 ---
 
 ## 8. Operational Jobs
@@ -4122,6 +4188,8 @@ DELETE FROM execution_capture_runs
 
 The hourly retention tick's `mfa` step (`MfaRetentionPurge`, #1237) reclaims expired rows from `public.member_mfa_challenges` and `public.member_mfa_enrollment_authorizations` in bounded batches (`LIMIT 500`, up to 20 batches per tick, 25 s statement bound). Consumed/revoked rows remain retained until `expires_at <= :now` so replay checks stay authoritative through the token's full lifetime; active and inactive rows in `public.member_authenticators` are never purged. An expired authorization is deleted only when no challenge row references it; that `NOT EXISTS` probe is served by `idx_member_mfa_challenges_enrollment_auth` on `member_mfa_challenges (enrollment_auth_id)`, so it is one index lookup per candidate rather than a scan of the challenge table. Failures count on `datapipelines.scheduled_jobs.tick_failed{job=mfa_retention}`.
 
+**Provider pin (#1293 round 5, V77, R5-D3).** `member_mfa_challenges.provider_id UUID NULL` and `provider_revision BIGINT NULL` carry the provider pin of a provider sign-in from the callback to MFA completion. `chk_member_mfa_challenges_provider_pin` requires both null (a local password challenge) or both set with a revision of at least 1. There is no foreign key and no index: completion reads the provider row by this id `FOR SHARE` and refuses unless it is usable for System at exactly this revision. A provider challenge without a pin is refused. The `provider` column stays, for audit text only.
+
 Challenges carry only the current ceremony's state; `REPLACE` rows also carry `authorized_factor_epoch` (`INTEGER NULL`, constrained `>= 1` on `REPLACE` and `NULL` otherwise by `chk_member_mfa_challenges_authorized_epoch`) so completion atomically checks the authorizing authenticator's `epoch`. The member's pending first-sign-in notice lives on `public.users` (§4.1) and survives expiry or deletion of a challenge.
 
 ---
@@ -4152,6 +4220,8 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-18 | v1.91 | startup order (#1293 round 5) | §Business V2: the provider configuration import commits between the public and the Business migration; the issuer backfill's ambiguous branch is unreachable under `uq_auth_providers_oidc_issuer`. No DDL change. Status line corrected from v1.89 (v1.90 had not raised it). |
+| 2026-12-18 | v1.90 | V77 / Business V2 (#1293 round 5) | **V77** (edited in place, never applied outside lane scratch databases): `public.member_mfa_challenges` gains `provider_id UUID NULL`, `provider_revision BIGINT NULL` and `chk_member_mfa_challenges_provider_pin` (§8.7). **Business V2** (edited in place): `business_auth.service_keys` gains `managed_jwks_digest TEXT NULL`; `chk_business_service_keys_material` requires it for `managed_jwks` and forbids it for `public_jwk`. |
 | 2026-12-17 | v1.89 | P01b review (#1291) | **§7.14** step 5: a checkpoint older than a revocation brings the revoked authority back, so later revocations are applied again before the restored deployment opens. No schema change. |
 | 2026-12-17 | v1.88 | V76 (#1291, P01b promotion transport) | **V76.** New **§4.81 `promotion_send`**, **§4.82 `promotion_receive`**, **§4.83 `promotion_receipt`** and **§4.84 `promotion_staged_version`** in `public` under V70's DML grants (no triggers; no lifecycle status CHECK on `promotion_staged_version`): durable sender operation/submission state, peer-bound receiver operation and terminal settlement markers, immutable per-step receipt bytes, and inert staged portable versions separate from ordinary runtime tables. §5 nine index rows, §5A (`environment-local` for all four) and **§7.14** rollback added. |
 | 2026-12-16 | v1.87 | V75 (#1289, R02b result recovery) | **V75.** New **§4.75 `result_restore_state`**, **§4.76 `result_fill_heads`**, **§4.77 `result_fill_attempts`**, **§4.78 `result_waiters`**, **§4.79 `result_purge_targets`** and **§4.80 `result_purge_markers`** in `public` under V70's DML grants (no triggers): the restore epoch shared results are trusted under, one active computation per result with its lease, fixed deadline and single retry, an execution's assignment, and removals that outlive the bytes. Waiter assignments include `min_eviction_generation BIGINT NOT NULL` with `chk_result_waiters_generation` to enforce the generation floor in binding and recovery. Partial unique index on the active attempt; `ON DELETE RESTRICT` to attempts, `CASCADE` from the execution. §3 ERD, §5 nineteen index rows, §5A (`environment-local` for all six), §8.1 retention and recovery steps and **§7.13** rollback added. |

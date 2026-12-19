@@ -83,14 +83,65 @@ internal class BusinessTransitionTargetResolver(
     ): String = if (installation.authorizationRevision == context.activeRevision) COMMAND_REQUIRED else "authority_revision_stale"
 
     /** Where the stored target lives; null when no row of the named kind has this id. */
-    private fun storedScopeOf(authority: ClosureScope.Authority): BusinessScope? {
-        val id = uuidOrNull(authority.ids.first()) ?: return null
-        return when (authority.kind) {
-            AuthorityKind.GRANT -> repos.grants.findAssignment(id)?.storedScope()
-            AuthorityKind.PRINCIPAL -> repos.identity.findPrincipal(id)?.let { BusinessScope.BUSINESS }
-            AuthorityKind.CLIENT -> repos.identity.findClient(id)?.let { BusinessScope.BUSINESS }
-            AuthorityKind.BINDING, AuthorityKind.UPSTREAM -> null
+    private fun storedScopeOf(authority: ClosureScope.Authority): BusinessScope? =
+        when (authority.kind) {
+            AuthorityKind.GRANT -> {
+                uuidOrNull(authority.ids.first())?.let { repos.grants.findAssignment(it)?.storedScope() }
+            }
+
+            AuthorityKind.PRINCIPAL -> {
+                uuidOrNull(
+                    authority.ids.first(),
+                )?.let { repos.identity.findPrincipal(it)?.let { BusinessScope.BUSINESS } }
+            }
+
+            AuthorityKind.CLIENT -> {
+                uuidOrNull(authority.ids.first())?.let { repos.identity.findClient(it)?.let { BusinessScope.BUSINESS } }
+            }
+
+            AuthorityKind.BINDING -> {
+                storedBindingScope(authority.ids)
+            }
+
+            AuthorityKind.UPSTREAM -> {
+                null
+            }
         }
+
+    private fun storedBindingScope(ids: List<String>): BusinessScope? {
+        val first = ids[0]
+        return when {
+            first == "membership" -> resolveMembershipBindingScope(ids[1], ids[2])
+            first.startsWith("client_admission:") -> resolveAdmissionBindingScope(first.removePrefix("client_admission:"), ids[1])
+            else -> null
+        }
+    }
+
+    private fun resolveMembershipBindingScope(
+        principalRaw: String,
+        tenantRaw: String,
+    ): BusinessScope? {
+        val principalId = uuidOrNull(principalRaw)
+        val tenantId = uuidOrNull(tenantRaw)
+        return if (principalId != null && tenantId != null && repos.identity.findPrincipal(principalId) != null) {
+            BusinessScope.tenant(tenantId)
+        } else {
+            null
+        }
+    }
+
+    private fun resolveAdmissionBindingScope(
+        clientRaw: String,
+        principalRaw: String,
+    ): BusinessScope? {
+        val clientId = uuidOrNull(clientRaw)
+        val principalId = uuidOrNull(principalRaw)
+        val found =
+            clientId != null &&
+                principalId != null &&
+                repos.identity.findClient(clientId) != null &&
+                repos.identity.findPrincipal(principalId) != null
+        return if (found) BusinessScope.BUSINESS else null
     }
 
     /** Ending a membership concerns the principal in one tenant, so that tenant is the scope the caller must cover. */

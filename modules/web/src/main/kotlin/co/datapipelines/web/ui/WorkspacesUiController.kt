@@ -372,6 +372,9 @@ class WorkspacesUiController(
                     mfaEpoch = principal.mfaEpoch,
                     primaryAtEpochSeconds = principal.primaryAtEpochSeconds,
                     expiresAtMillis = expMillis,
+                    // #1293 round 5 (R5-D4): a switch copies the session's provider pin and never looks the provider up.
+                    providerId = principal.providerPin?.id,
+                    providerRevision = principal.providerPin?.revision,
                 )
             val cookie =
                 if (expMillis != null) {

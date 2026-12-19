@@ -51,6 +51,21 @@ class MfaRepository(
                 AUTHORITY_MAPPER,
             ).firstOrNull()
 
+    /**
+     * [readLiveSessionAuthority] inside a writing transaction (#1293 round 2, R2-D7): the user row and then the factor row
+     * are held `FOR SHARE` first, so a demotion or a factor change still in flight is waited for and then read as committed.
+     */
+    fun readLiveSessionAuthorityForShare(userId: UUID): LiveSessionAuthority? {
+        val params = MapSqlParameterSource("userId", userId)
+        jdbc.queryForList("SELECT id FROM public.users WHERE id = :userId FOR SHARE", params, UUID::class.java)
+        jdbc.queryForList(
+            "SELECT member_id FROM public.member_authenticators WHERE member_id = :userId FOR SHARE",
+            params,
+            UUID::class.java,
+        )
+        return readLiveSessionAuthority(userId)
+    }
+
     /** Clears the pending notice flag and returns true for exactly one completing sign-in. */
     fun takeNewUserNotice(memberId: UUID): Boolean =
         jdbc.update(
@@ -362,6 +377,7 @@ class MfaRepository(
         maxAttempts: Int,
         createdAt: Instant,
         expiresAt: Instant,
+        providerPin: ProviderPin? = null,
     ) {
         jdbc.update(
             """
@@ -369,12 +385,12 @@ class MfaRepository(
                 id, token_digest, member_id, purpose, login_method, provider,
                 primary_authenticated_at, return_to, handoff_id,
                 pending_secret_sealed, pending_encryption_key_version, authorized_factor_epoch,
-                failed_attempts, max_attempts, expires_at, created_at
+                failed_attempts, max_attempts, expires_at, created_at, provider_id, provider_revision
             ) VALUES (
                 :id, :tokenDigest, :memberId, :purpose, :loginMethod, :provider,
                 :primaryAt, :returnTo, :handoffId,
                 :pendingSealed, :pendingKeyVersion, :authorizedFactorEpoch,
-                0, :maxAttempts, :expiresAt, :createdAt
+                0, :maxAttempts, :expiresAt, :createdAt, :providerId, :providerRevision
             )
             """.trimIndent(),
             MapSqlParameterSource()
@@ -392,7 +408,9 @@ class MfaRepository(
                 .addValue("authorizedFactorEpoch", authorizedFactorEpoch)
                 .addValue("maxAttempts", maxAttempts)
                 .addValue("expiresAt", Timestamp.from(expiresAt))
-                .addValue("createdAt", Timestamp.from(createdAt)),
+                .addValue("createdAt", Timestamp.from(createdAt))
+                .addValue("providerId", providerPin?.id)
+                .addValue("providerRevision", providerPin?.revision),
         )
     }
 
@@ -403,7 +421,8 @@ class MfaRepository(
                 SELECT id, member_id, purpose, login_method, provider,
                        primary_authenticated_at, return_to, handoff_id, enrollment_auth_id,
                        pending_secret_sealed, pending_encryption_key_version, authorized_factor_epoch,
-                       failed_attempts, max_attempts, expires_at, consumed_at, created_at
+                       failed_attempts, max_attempts, expires_at, consumed_at, created_at,
+                       provider_id, provider_revision
                   FROM public.member_mfa_challenges
                  WHERE token_digest = :tokenDigest
                 """.trimIndent(),
@@ -418,7 +437,8 @@ class MfaRepository(
                 SELECT id, member_id, purpose, login_method, provider,
                        primary_authenticated_at, return_to, handoff_id, enrollment_auth_id,
                        pending_secret_sealed, pending_encryption_key_version, authorized_factor_epoch,
-                       failed_attempts, max_attempts, expires_at, consumed_at, created_at
+                       failed_attempts, max_attempts, expires_at, consumed_at, created_at,
+                       provider_id, provider_revision
                   FROM public.member_mfa_challenges
                  WHERE token_digest = :tokenDigest
                    FOR UPDATE
@@ -836,6 +856,8 @@ class MfaRepository(
                     expiresAt = rs.getTimestamp("expires_at").toInstant(),
                     consumedAt = rs.getTimestamp("consumed_at")?.toInstant(),
                     createdAt = rs.getTimestamp("created_at").toInstant(),
+                    providerPin =
+                        ProviderPin.of(rs.getObject("provider_id", UUID::class.java), rs.getObject("provider_revision") as Number?),
                 )
             }
     }

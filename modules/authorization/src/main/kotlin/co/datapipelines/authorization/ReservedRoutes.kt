@@ -51,6 +51,36 @@ internal object ReservedRoutes {
             "POST $BUSINESS/roles/{id}/permissions/cache/invalidate" to businessAction("role.cache.invalidate", purpose = "maintenance"),
             "GET $SYSTEM/pipelines/{id}/cache" to systemAction("pipeline.cache.inspect", "maintenance"),
             "POST $SYSTEM/pipelines/{id}/cache/invalidate" to systemAction("pipeline.cache.invalidate", "maintenance"),
+            "GET $SYSTEM/admin/auth/providers" to systemAction("auth.providers.manage"),
+            "GET $SYSTEM/admin/auth/providers/{id}" to systemAction("auth.providers.manage"),
+            "POST $SYSTEM/admin/auth/providers" to systemAction("auth.providers.manage"),
+            "PUT $SYSTEM/admin/auth/providers/{id}" to systemAction("auth.providers.manage"),
+            "DELETE $SYSTEM/admin/auth/providers/{id}" to systemAction("auth.providers.manage"),
+            "GET $BUSINESS/admin/auth/provider-bindings" to businessAction("providers.configure"),
+            "GET $BUSINESS/admin/auth/provider-bindings/{id}" to businessAction("providers.configure"),
+            "POST $BUSINESS/admin/auth/provider-bindings" to businessAction("providers.configure"),
+            "PUT $BUSINESS/admin/auth/provider-bindings/{id}" to businessAction("providers.configure"),
+            "DELETE $BUSINESS/admin/auth/provider-bindings/{id}" to businessAction("providers.configure"),
+            "GET $BUSINESS/admin/auth/clients" to businessAction("clients.manage"),
+            "GET $BUSINESS/admin/auth/clients/{id}" to businessAction("clients.manage"),
+            "POST $BUSINESS/admin/auth/clients" to businessAction("clients.manage"),
+            "PUT $BUSINESS/admin/auth/clients/{id}" to businessAction("clients.manage"),
+            "DELETE $BUSINESS/admin/auth/clients/{id}" to businessAction("clients.manage"),
+            "GET $BUSINESS/admin/auth/services" to businessAction("services.manage"),
+            "GET $BUSINESS/admin/auth/services/{id}" to businessAction("services.manage"),
+            "POST $BUSINESS/admin/auth/services" to businessAction("services.manage"),
+            "PUT $BUSINESS/admin/auth/services/{id}" to businessAction("services.manage"),
+            "DELETE $BUSINESS/admin/auth/services/{id}" to businessAction("services.manage"),
+            "GET $BUSINESS/admin/auth/admissions" to businessAction("principals.manage"),
+            "GET $BUSINESS/admin/auth/admissions/{id}" to businessAction("principals.manage"),
+            "POST $BUSINESS/admin/auth/admissions" to businessAction("principals.manage"),
+            "PUT $BUSINESS/admin/auth/admissions/{id}" to businessAction("principals.manage"),
+            "DELETE $BUSINESS/admin/auth/admissions/{id}" to businessAction("principals.manage"),
+            "GET $BUSINESS/admin/auth/tenant-bindings" to businessAction("tenants.manage"),
+            "GET $BUSINESS/admin/auth/tenant-bindings/{id}" to businessAction("tenants.manage"),
+            "POST $BUSINESS/admin/auth/tenant-bindings" to businessAction("tenants.manage"),
+            "PUT $BUSINESS/admin/auth/tenant-bindings/{id}" to businessAction("tenants.manage"),
+            "DELETE $BUSINESS/admin/auth/tenant-bindings/{id}" to businessAction("tenants.manage"),
             "INTERNAL business_auth/read_role_permissions" to privateBinding("role.permissions.read_internal", "role_reader"),
         ).mapKeys { (route, _) ->
             requireNotNull(RouteTemplate.key(route.substringBefore(' '), route.substringAfter(' ')))
@@ -132,5 +162,19 @@ internal object ReservedRoutes {
     private val restrictedPrefixes = listOf("/application/session", "/application/api", "/internal/business/", "/oauth2/business/")
     private val publishedBusiness = Regex("$BUSINESS/([A-Za-z0-9_-]+)/v([1-9][0-9]*)/.+")
     private val businessPlatformFragments =
-        setOf("providers", "open", "enrollment", "contexts", "context", "token", "acting", "logout", "transitions", "caches", "me", "roles")
+        setOf(
+            "admin",
+            "providers",
+            "open",
+            "enrollment",
+            "contexts",
+            "context",
+            "token",
+            "acting",
+            "logout",
+            "transitions",
+            "caches",
+            "me",
+            "roles",
+        )
 }

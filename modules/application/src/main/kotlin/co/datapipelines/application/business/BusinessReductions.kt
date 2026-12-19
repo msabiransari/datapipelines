@@ -214,12 +214,12 @@ internal class BusinessReductions(
 
     private fun commandOf(pending: PendingReduction): TransitionCommand {
         val attempt = pending.attempt
-        val id = pending.target.id.toString()
+        val id = pending.target.sourceId
         val isGrant = pending.target.kind == AuthorityKind.GRANT
         return TransitionCommand(
             action = pending.target.action,
             retryId = attempt.identityKey,
-            closure = ClosureScope.Authority(BUSINESS_NAMESPACE, pending.target.kind, id),
+            closure = pending.target.closure,
             expectedRevision = attempt.expectedRevision,
             targetRef = pending.targetRef,
             pins =

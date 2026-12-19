@@ -141,6 +141,50 @@ sealed interface ClosureScope {
                 operationId: String,
                 resourceId: String,
             ): Authority = Authority(namespace, AuthorityKind.BINDING, listOf(grantId, operationId, resourceId))
+
+            fun providerBinding(
+                namespace: String,
+                providerId: UUID,
+                clientId: UUID,
+                audience: String,
+            ): Authority = binding(namespace, "provider_binding:$providerId", clientId.toString(), audience)
+
+            fun serviceKey(
+                namespace: String,
+                clientId: UUID,
+                kid: String,
+            ): Authority = binding(namespace, "service_key", clientId.toString(), kid)
+
+            fun clientAdmission(
+                namespace: String,
+                clientId: UUID,
+                principalId: UUID,
+                audience: String,
+            ): Authority = binding(namespace, "client_admission:$clientId", principalId.toString(), audience)
+
+            fun admissionScope(
+                namespace: String,
+                admissionId: UUID,
+                scope: BusinessScope,
+            ): Authority = binding(namespace, "admission_scope", admissionId.toString(), WriteFenceTargets.scopeKey(scope))
+
+            fun clientAudience(
+                namespace: String,
+                clientId: UUID,
+                audience: String,
+            ): Authority = binding(namespace, "client_audience:$clientId", clientId.toString(), audience)
+
+            fun clientRedirect(
+                namespace: String,
+                clientId: UUID,
+                uriSha256Hex: String,
+            ): Authority = binding(namespace, "client_redirect:$clientId", clientId.toString(), uriSha256Hex)
+
+            fun membership(
+                namespace: String,
+                principalId: UUID,
+                tenantId: UUID,
+            ): Authority = binding(namespace, "membership", principalId.toString(), tenantId.toString())
         }
     }
 

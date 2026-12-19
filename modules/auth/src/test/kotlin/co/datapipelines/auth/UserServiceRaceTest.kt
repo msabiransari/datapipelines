@@ -13,10 +13,9 @@ import java.util.UUID
 
 /**
  * The find-then-insert races of the first-login and bootstrap paths (ARCH-AUDIT M5/M6):
- * the loser of the insert race catches `DuplicateKeyException` and re-reads the winner's row
- * instead of failing the login / the context startup. Deterministic here — the repository is
- * mocked to return "absent" on the pre-check and throw on the insert, which is exactly the
- * interleaving two replicas produce against one fresh database.
+ * both callers read the winner after losing an insert. The sign-in insert reports the email
+ * conflict without aborting its transaction. Bootstrap provisioning handles the duplicate-key
+ * exception on its standalone insert.
  */
 class UserServiceRaceTest {
     private val users = mockk<UserRepository>()
@@ -31,7 +30,7 @@ class UserServiceRaceTest {
         // link would now be a mismatch refusal, not a race outcome).
         val winner = user(email = EMAIL, providerSubject = "sub-1")
         every { users.findByEmail(EMAIL) } returnsMany listOf(null, winner)
-        every { users.insert(any(), any(), any(), any(), any(), any(), any(), any()) } throws DuplicateKeyException("users_email_key")
+        every { users.insertFirstLogin(any(), any(), any(), any(), any(), any()) } returns null
         every { users.updateIdentity(any(), any(), any(), any(), any()) } just runs
         every { users.findById(winner.id) } returns winner
 
@@ -40,6 +39,7 @@ class UserServiceRaceTest {
         result.user shouldBe winner
         // The loser of the race did not create the row — the winning insert records the pending notice.
         result.created shouldBe false
+        verify(exactly = 1) { users.insertFirstLogin(EMAIL, "Ada", null, "google", "sub-1", false) }
         verify(exactly = 1) { users.updateIdentity(winner.id, "Ada", null, "google", "sub-1") }
     }
 

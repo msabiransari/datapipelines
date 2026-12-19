@@ -351,12 +351,18 @@ class RoleWalkE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
     @Test
     fun `every non-public handler declares a permission the doc has a row for, and every routed row is claimed`() {
         val handlers = EntryDiscovery.handlerMethods(context)
+        val businessOnly = EntryDiscovery.businessOnlyPermissions
+        val leakedBusiness =
+            handlers.filter { it.permission in businessOnly }.map { "${it.handler} ${it.method} ${it.pattern} (${it.permission})" }
         val unannotated = handlers.filter { !it.public && it.permission == null }.map { "${it.handler} ${it.method} ${it.pattern}" }
         val undocumented =
             handlers.mapNotNull { it.permission }.distinct().filter { it !in permissionRows.keys }
-        val routedRows = permissionRows.filterValues { it.routes.isNotEmpty() }.keys
+        val routedRows = permissionRows.filterKeys { it !in businessOnly }.filterValues { it.routes.isNotEmpty() }.keys
         val unclaimed = routedRows - handlers.mapNotNull { it.permission }.toSet()
 
+        withClue("Business-only handlers registered while datapipelines.business.enabled=false") {
+            leakedBusiness.shouldBeEmpty()
+        }
         withClue("non-public handlers without @RequiredScope (the default-deny would refuse them at runtime)") {
             unannotated.shouldBeEmpty()
         }
@@ -373,7 +379,11 @@ class RoleWalkE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
     }
 
     private fun assertRouteLiterals(handlers: List<EntryDiscovery.HandlerEntry>) {
-        val literals = permissionRows.flatMap { (permission, cells) -> cells.routes.map { permission to it } }
+        val businessOnly = EntryDiscovery.businessOnlyPermissions
+        val literals =
+            permissionRows
+                .filterKeys { it !in businessOnly }
+                .flatMap { (permission, cells) -> cells.routes.map { permission to it } }
         // A mapping without a verb condition serves every verb (§7.6 lists all five),
         // although EntryDiscovery records it once as GET for the HTTP walk.
         val registrations = handlers.flatMap { h -> h.verbs.map { h.copy(method = it) } }

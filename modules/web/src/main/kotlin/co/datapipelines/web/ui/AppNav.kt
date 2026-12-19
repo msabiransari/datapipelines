@@ -119,6 +119,7 @@ object AppNav {
      * [OFF_RAIL] — Settings is the one that matters, since the avatar menu links to it.
      */
     fun crumbFor(path: String?): Pair<String?, String>? {
+        if (path != null && owns("/admin/auth", path)) return "Admin" to "Auth"
         val item = activeFor(path)
         if (item != null) return item.group to item.label
         val off = OFF_RAIL.entries.filter { path != null && owns(it.key, path) }.maxByOrNull { it.key.length }

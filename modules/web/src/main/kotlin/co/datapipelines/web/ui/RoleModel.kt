@@ -139,6 +139,7 @@ object RoleModel {
         val promotion: Boolean,
         val workspaces: Boolean,
         val apiKeys: Boolean,
+        val adminAuth: Boolean = adminUsers,
     )
 
     fun shell(principal: AuthenticatedPrincipal?): Shell {
@@ -155,11 +156,20 @@ object RoleModel {
             // the instance entry only — a link whose page must refuse is the dead link this
             // model exists to prevent.
             apiKeys = principal.workspace != null,
+            adminAuth = principal.isSuperAdmin,
         )
     }
 
     private val NO_SHELL =
-        Shell(adminUsers = false, adminMembers = false, executions = false, promotion = false, workspaces = false, apiKeys = false)
+        Shell(
+            adminUsers = false,
+            adminMembers = false,
+            executions = false,
+            promotion = false,
+            workspaces = false,
+            apiKeys = false,
+            adminAuth = false,
+        )
 
     /**
      * Stamps [roles] into [model] under the names every template reads. Called by each screen's

@@ -67,6 +67,7 @@ data class BusinessIdentityLinkRow(
     val revision: Long,
     val sourceRevision: Long,
     val revokedAt: Instant?,
+    val providerId: UUID? = null,
 )
 
 data class BusinessMembershipRow(
@@ -85,6 +86,91 @@ data class BusinessClientRow(
     val kind: String,
     val enabled: Boolean,
     val revision: Long,
+    val displayName: String = code,
+    val state: String = if (enabled) "ACTIVE" else "DISABLED",
+    val pkceMethod: String? = null,
+    val tokenEndpointAuthMethod: String = if (kind == "confidential") "private_key_jwt" else "none",
+    val browserOrigin: String? = null,
+    val defaultAudience: String? = null,
+    val revokedAt: Instant? = null,
+)
+
+data class BusinessProviderBindingRow(
+    val id: UUID,
+    val providerId: UUID,
+    val clientId: UUID,
+    val audience: String,
+    val label: String,
+    val state: String,
+    val revision: Long,
+    val revokedAt: Instant?,
+)
+
+data class BusinessClientRedirectRow(
+    val id: UUID,
+    val clientId: UUID,
+    val clientKind: String,
+    val exactUri: String,
+    val state: String,
+    val revision: Long,
+    val createdAt: Instant,
+)
+
+data class BusinessClientAudienceRow(
+    val id: UUID,
+    val clientId: UUID,
+    val audience: String,
+    val state: String,
+    val revision: Long,
+    val createdAt: Instant,
+)
+
+data class BusinessAdmissionScopeRow(
+    val id: UUID,
+    val admissionId: UUID,
+    val scope: String,
+    val tenantId: UUID?,
+    val state: String,
+    val revision: Long,
+    val revokedAt: Instant?,
+)
+
+data class BusinessServiceKeyRow(
+    val id: UUID,
+    val clientId: UUID,
+    val kid: String,
+    val keySource: String,
+    val publicKeyJwkJson: String?,
+    val managedJwksUri: String?,
+    val ownerPrincipalId: UUID,
+    val state: String,
+    val validFrom: Instant,
+    val validUntil: Instant,
+    val retiredAt: Instant?,
+    val revision: Long,
+    /** SHA-256 hex of the managed key set the pin was checked against (R5-D6); null for a `public_jwk` pin. */
+    val managedJwksDigest: String? = null,
+)
+
+/**
+ * Single-statement primary-PostgreSQL resolution snapshot for `ClientRegistry.resolve` (#1293 §A.3).
+ * Keeps query count strictly bounded and independent of sibling client/binding/admission counts.
+ */
+data class BusinessClientResolutionRow(
+    val serviceState: String,
+    val installationRevision: Long,
+    val registryRevision: Long,
+    val client: BusinessClientRow?,
+    val audienceApproved: Boolean,
+    val principal: BusinessPrincipalRow?,
+    val serviceOwnerPrincipalId: UUID?,
+    val serviceOwnerActive: Boolean,
+    val serviceMappingRevision: Long?,
+    val admission: BusinessClientAdmissionRow?,
+    val admissionScope: BusinessAdmissionScopeRow?,
+    val tenantActive: Boolean,
+    val membershipCurrent: Boolean,
+    val evaluatedAt: Instant,
 )
 
 data class BusinessClientAdmissionRow(
@@ -375,7 +461,24 @@ enum class BusinessReductionTarget(
     MEMBERSHIP("membership", "business_auth.memberships"),
     CLIENT_ADMISSION("client_admission", "business_auth.client_admissions"),
     CLIENT("client", "business_auth.clients", stateExpression = "CASE WHEN enabled THEN 'ENABLED' ELSE 'DISABLED' END"),
+
+    /** The rows a registry command ends (#1293 round 2, R2-D5); a provider is read through the System repository. */
+    PROVIDER("provider", "public.auth_providers", stateExpression = "state"),
+    PROVIDER_SYSTEM(
+        "provider_system",
+        "public.auth_providers",
+        stateExpression = "CASE WHEN system_enabled THEN 'SYSTEM_ENABLED' ELSE 'SYSTEM_DISABLED' END",
+    ),
+    PROVIDER_BINDING("provider_binding", "business_auth.provider_bindings", stateExpression = "state"),
+    CLIENT_PROFILE("client_profile", "business_auth.clients", stateExpression = "state"),
+    CLIENT_AUDIENCE("client_audience", "business_auth.client_audiences", stateExpression = "state"),
+    CLIENT_REDIRECT("client_redirect", "business_auth.client_redirects", stateExpression = "state"),
+    SERVICE_KEY("service_key", "business_auth.service_keys", stateExpression = "state"),
+    ADMISSION_SCOPE("admission_scope", "business_auth.admission_scopes", stateExpression = "state"),
     ;
+
+    /** Whether the row lives in the System schema, which is readable with Business off. */
+    val isSystem: Boolean get() = table.startsWith("public.")
 
     companion object {
         private val BY_WIRE = entries.associateBy(BusinessReductionTarget::wire)

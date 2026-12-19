@@ -1,9 +1,9 @@
 # REST API + SSE Specification
 
-**Status:** v2.154 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
+**Status:** v2.157 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Auth spec](auth.md)
-**Last updated:** 2026-12-17
+**Last updated:** 2026-12-18
 
 ---
 
@@ -2017,6 +2017,44 @@ POST /logout
 ```
 Clears the `dp_session` cookie and redirects to `/login` ([Auth §6.5](auth.md#65-logout)). This root-level browser route is outside `/api/v1`. Since #782, a `POST /logout` attested `Sec-Fetch-Site: same-origin` is exempt from the double-submit check so a stale tab can still log out. Other attestations and requests without that header keep the CSRF requirement ([Auth §8.4](auth.md#84-api-endpoints-auth-via-api-key-or-jwt)). A refused plain browser navigation renders the HTML 403 page and clears no session; API and htmx callers keep the JSON envelope. `GET /logout` never clears the session.
 
+### 16.5 Identity provider and Business authentication registry (#1293)
+
+#### System provider registry (`auth.providers.manage` — interactive System super admin with current MFA)
+
+```
+GET    /api/system/v1/admin/auth/providers        — list shared providers + registry revision and startup drift state
+GET    /api/system/v1/admin/auth/providers/{id}   — provider detail and immutable metadata version history
+POST   /api/system/v1/admin/auth/providers        — register an OIDC or OAuth2 provider (validates discovery/JWKS and seals secret)
+PUT    /api/system/v1/admin/auth/providers/{id}   — update metadata, rotate client secret, toggle state/system_enabled (CAS via expected_revision; returns 202 while a closure waits for settlement)
+DELETE /api/system/v1/admin/auth/providers/{id}   — terminally revoke a provider (refuses last remaining System sign-in method when local recovery is unavailable; returns 202 while a closure waits for settlement)
+```
+
+Secrets are write-only and never returned in responses or audit details. All mutating routes accept `Idempotency-Key` and enforce optimistic concurrency (`expected_revision`, `409` on mismatch or revoked terminal state).
+
+**Closing and restoring authority (#1293 round 2).** A change that ends authority (a provider set `DISABLED` or revoked, `system_enabled` turned off; on the Business side every disable or revoke) runs as one F02 transition and writes the row under that transition's fence locks. A completed transition answers `200`. A failed or terminated transition answers `409 transition_failed` and leaves the committed row and fence closed. While settlement is pending the command answers `202` with `Retry-After` and the body `{transition_id, state: "pending", expected_revision, retry_after, status_url}`; the first `202` alone carries the launch receipt in the `X-Transition-Proof` header (never in a body), and every registry answer is `Cache-Control: no-store`. A deployment without the transition runtime refuses such a change with `503` and `reason: transition_runtime_unavailable`, and changes no row. Setting an ended row back to active reopens its fence only after its transition has settled: `409 settlement_pending` before, `409` with the row still closed for a `REVOKED` row. A change that both closes and reopens, or closes two authorities, is refused `409 one_authority_per_command`; send it as two requests.
+
+**Repeats.** A repeated mutation with the same `Idempotency-Key` from the same caller and the same body is answered from its stored receipt alone: the status class of the first answer, `replayed: true`, the receipt `state`, its `transition_id`, and `result` (`id`, `state`, `revision` of the row as the command left it); a pending one repeats the pending keys and `Retry-After` and no proof. Failed and terminated transitions store a rejected receipt. The first answer and each repeat return `409` with `state: "rejected"`, `reason: "transition_failed"`, and `transition_id`. The first answer carries `replayed: false` and subsequent answers carry `replayed: true`. The rejected answer carries no `result` key. The same key with any field changed is `409 idempotency_digest_mismatch`; a client secret enters that digest only as an HMAC. Under the registry lock, the service checks the live caller and collection permission, then the target scope or additional permission, then reads the receipt and compares the digest. A tenant binding outside the caller's scope receives the same `404` as an unknown binding. Admission changes for a service principal require `services.manage` at Business scope even on a repeat. A `PUT` equal to the stored row answers `200` and writes nothing.
+
+For System provider creation, Business client creation and Business service key mutations, the locked caller and receipt checks precede any checks of current credential or metadata state and configured origins. An exact retry uses the stored answer and makes zero outbound requests. A fresh command performs any required fetch outside the write transaction, then checks the live caller and receipt again under the write lock. Validation that depends only on the submitted body can run at the request boundary. Public JWK pins use a single installation lock for the receipt check and the write.
+
+#### Conditional Business authentication registry (`/api/business/v1/admin/auth/*`)
+
+Registered ONLY when `datapipelines.business.enabled=true` **and** a verified `BusinessBrowserCallerPort` is wired (unavailable in production until #1239/#1295). All routes require a non-acting verified Business browser caller, current `X-Page-Context` digest (`409 application.context_changed` on missing or stale digest), and the collection's Business permission (denied to all System roles and key kinds, returning F01 `application.*` error codes):
+
+```
+GET/POST/PUT/DELETE /api/business/v1/admin/auth/provider-bindings[/{id}]  — providers.configure (browser/native OIDC bindings only)
+GET/POST/PUT/DELETE /api/business/v1/admin/auth/clients[/{id}]            — clients.manage (browser, native, confidential profiles)
+GET/POST/PUT/DELETE /api/business/v1/admin/auth/services[/{id}]           — services.manage (confidential service mapping + public key pins)
+GET/POST/PUT/DELETE /api/business/v1/admin/auth/admissions[/{id}]         — principals.manage (+ services.manage for service principals)
+GET/POST/PUT/DELETE /api/business/v1/admin/auth/tenant-bindings[/{id}]    — tenants.manage (per-admission tenant or Business scope bindings)
+```
+
+The service repeats the authorization from stored rows inside the transaction that writes (#1293 round 2): the caller's principal, client, admission and session must be live, and an assignment must confer the collection's permission at the scope of the change; otherwise `403 application.not_allowed` and no row changes. Only a Business-scope holder manages `provider-bindings`, `clients`, `services` and `admissions`. A tenant-scope holder of `tenants.manage` lists and reads only the bindings of its tenants; any other binding answers `404` exactly as an unknown id. An admission for the caller's own principal, or a tenant binding on the caller's own admission, and enabling either of them again, needs `approval_id` in the create or replace body: an approval another person holding `APPROVAL` recorded for exactly this change (its change digest is the request without `approval_id`) (`403 approval_required` without one, `403 self_approval_refused`, `409 approval_already_used`, `503 approval_authority_unconfigured`). A dropped redirect or audience is disabled, never deleted, and listing it again restores the same row.
+
+A service `PUT` that changes `service_principal_id` receives `409 service_principal_immutable`. A native or confidential client `PUT` that sets `browser_origin` receives `400 browser_origin_forbidden`. Disabling or revoking an admission closes its audience fence. The principal's sessions on that client end when its last active admission on the client ends.
+
+**Service key pins and native redirects (#1293 round 5).** A key pin (`initial_key` on create, `add_key` on `PUT`) carries `kid`, `key_source`, `public_key_jwk_json` or `managed_jwks_uri`, `owner_principal_id`, `valid_from` and `valid_until`; it has no `approved_origins` field, and a body that sends one is an unknown field (`400`). The origins come from operator configuration ([Configuration §3.37](configuration.md)). A `public_jwk` pin with a private member or `kty` `oct` answers `400 private_or_symmetric_key_forbidden`; any other key the JDK cannot build into an RSA (at least 2048 bits) or EC (P-256, P-384, P-521, point on the curve) public verification key, or with `use` other than `sig`, `key_ops` other than `verify`, an `alg` outside `RS`/`PS`/`ES`, or a `kid` other than the pin's, answers `400 invalid_public_key`. A `managed_jwks` pin whose origin is not listed answers `400 managed_jwks_origin_not_approved` and nothing is fetched; a fetched set without a usable key under the pin's `kid` answers `400 managed_jwks_kid_missing` or `400 invalid_public_key`. An accepted managed pin stores the SHA-256 of the fetched set as `managed_jwks_digest`. A native client's redirect that is not an exact `https` URI with a host, or has user info, a fragment or `*`, answers `400 invalid_native_redirect`; one whose origin is not listed answers `400 native_redirect_not_approved`, on create and on every `PUT` that submits redirects, and a refused `PUT` changes no redirect row.
+
 ---
 
 ## 17. Workspace Endpoints
@@ -3941,6 +3979,9 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-18 | v2.157 | 1293 (#1293 round 6) | **§16.5:** request-only key checks preserve the public JWK write order under the installation lock. |
+| 2026-12-18 | v2.156 | 1293 (#1293 round 6) | **§16.5:** exact retries of System provider create, Business client create and service key commands return the stored receipt before live credential checks or outbound requests. |
+| 2026-12-18 | v2.155 | 1293 (#1293 round 5) | **§16.5:** a service key pin no longer accepts `approved_origins` (an unknown field, `400`); new `400` codes `private_or_symmetric_key_forbidden`, `invalid_public_key`, `managed_jwks_origin_not_approved`, `managed_jwks_kid_missing` and `native_redirect_not_approved`; key-set and native-return origins come from configuration. No route or permission changes. |
 | 2026-12-17 | v2.154 | #1291 | §18.2: the receipt reports full lake comparison coverage separately from the warning count. |
 | 2026-12-17 | v2.153 | 1291 (#1291, P01b promotion transport) | **Breaking, deliberate: one promotion wire, envelope v1.** **§18.1:** the inventory is `envelope_version` and `families`, one member per registered portable family with its formats, capabilities and every stored release (`identity`, `version`, `body_hash`, `visibility`, `pointer_state`); the five family arrays, `promotion_steps`, `endpoint_capabilities` and the per-family `stored_releases` are retired. `operation_id` with `step_id` adds the peer-bound `receipt`. **§18.2:** the push is one step of one `family` with `operation_id`, `step_id`, two digests and `entries`, closed to unknown members; the answer is the step's stored receipt, replayed byte for byte on a retry; `reconcile_only` settles an uncertain step. `run_id`, `key_fingerprint`, the six arms, `callable_keys` and `bound_nodes` are retired. A conflict with a staged release names it (`target_visibility` / `current_visibility`). A step past a canonical bound is `400` with `details.limit`; an exposure read past its time bound is `503 <family>.release.metadata_unavailable`. |
 | 2026-12-16 | v2.152 | 1289 (#1289, R02b result recovery) | **No route, field or code changes.** §7.3: what a shared result looks like to its callers. §7.6: the reasons of `503 result.storage_unavailable` while an execution waits for a shared computation, and after a restore. §19.4: the prose said a pending result route answers `404`; it answers `409 result.execution_incomplete`, as §7.6 always listed. |

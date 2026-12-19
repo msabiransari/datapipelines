@@ -32,6 +32,7 @@ fun WebContext.withRoles(
     // instance-users link; a test about the entry itself passes both explicitly.
     navAdminUsers: Boolean = isSuperAdmin,
     navAdminMembers: Boolean = canAdminWorkspace && !isSuperAdmin,
+    navAdminAuth: Boolean = isSuperAdmin,
     // 2026-09-20 — the three row-following rail items (RoleModel.Shell), derived the way the
     // advice derives them from the booleans above.
     navExecutions: Boolean = canReadExecutions,
@@ -57,6 +58,7 @@ fun WebContext.withRoles(
         setVariable("roleLabel", roleLabel)
         setVariable("navAdminUsers", navAdminUsers)
         setVariable("navAdminMembers", navAdminMembers)
+        setVariable("navAdminAuth", navAdminAuth)
         setVariable("navExecutions", navExecutions)
         setVariable("navPromotion", navPromotion)
         setVariable("navWorkspaces", navWorkspaces)

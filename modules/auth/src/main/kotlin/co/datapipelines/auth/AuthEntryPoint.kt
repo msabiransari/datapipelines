@@ -50,8 +50,10 @@ class AuthEntryPoint(
         val recorded = request.getAttribute(AuthAttributes.AUTH_ERROR) as? AuthException
         val serverFault =
             recorded is SecretVerificationUnavailableException ||
-                recorded is AuthorizationUnavailableException
-        if (!serverFault && redirectsToLogin(request)) {
+                recorded is AuthorizationUnavailableException ||
+                (recorded is BusinessRequestAuthException && recorded.status >= HTTP_SERVER_ERROR)
+        val explicitBusinessDenial = recorded is BusinessRequestAuthException && recorded.status != HTTP_UNAUTHORIZED
+        if (!serverFault && !explicitBusinessDenial && redirectsToLogin(request)) {
             response.status = HttpServletResponse.SC_FOUND
             // 180 (D15) & #1237: preserve the specific login banner for deactivated or MFA-required sessions.
             val target =
@@ -63,7 +65,18 @@ class AuthEntryPoint(
             response.setHeader("Location", target)
             return
         }
-        SessionEndedRedirect.writeRefusal(request, response, recorded ?: ApiKeyMissingException(), errorWriter)
+        val fallback =
+            if (recorded == null && BusinessAuthRoutes.isBusinessApiRoute(request.appPath())) {
+                BusinessRequestAuthException(
+                    status = HTTP_UNAUTHORIZED,
+                    code = BusinessRequestAuthorizer.CODE_INVALID_TOKEN,
+                    message = "Business authentication required",
+                    userMessage = "Please sign in to continue.",
+                )
+            } else {
+                recorded ?: ApiKeyMissingException()
+            }
+        SessionEndedRedirect.writeRefusal(request, response, fallback, errorWriter)
     }
 
     /**
@@ -78,5 +91,7 @@ class AuthEntryPoint(
 
     private companion object {
         const val LOGIN_PATH = "/login"
+        const val HTTP_UNAUTHORIZED = 401
+        const val HTTP_SERVER_ERROR = 500
     }
 }

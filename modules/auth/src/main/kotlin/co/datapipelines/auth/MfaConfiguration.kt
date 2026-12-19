@@ -31,6 +31,7 @@ class MfaConfiguration {
         clientAddressResolver: ClientAddressResolver,
     ): SameOriginGuard = SameOriginGuard(authProperties, clientAddressResolver)
 
+    @Suppress("LongParameterList")
     @Bean
     fun mfaLoginCompletion(
         mfaRepository: MfaRepository,
@@ -40,6 +41,7 @@ class MfaConfiguration {
         auditLogger: AuditLogger,
         mailNotices: MailNotices,
         @Qualifier("metadataTransactionManager") transactionManager: PlatformTransactionManager,
+        providerRepository: ObjectProvider<AuthProviderRepository>,
     ): MfaLoginCompletion =
         MfaLoginCompletion(
             repository = mfaRepository,
@@ -49,6 +51,7 @@ class MfaConfiguration {
             auditLogger = auditLogger,
             mailNotices = mailNotices,
             transactionManager = transactionManager,
+            signInGate = providerRepository.getIfAvailable()?.let { ProviderSignInGate(it, transactionManager) },
         )
 
     @Suppress("LongParameterList") // wiring bean: every parameter is a declared @Bean reference

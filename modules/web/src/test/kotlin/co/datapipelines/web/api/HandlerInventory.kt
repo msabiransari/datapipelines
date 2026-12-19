@@ -66,17 +66,22 @@ object HandlerInventory {
             }
         }
 
-    /** Every production `@Controller` / `@RestController` under [BASE_PACKAGE] on this classpath. */
+    /** Every production `@Controller` / `@RestController` under [BASE_PACKAGE] on this classpath, including conditional Business bases. */
     fun controllers(): List<Class<*>> =
-        listOf(Controller::class.java, RestController::class.java)
-            .flatMap { annotation ->
-                ClassPathScanningCandidateComponentProvider(false)
-                    .apply { addIncludeFilter(AnnotationTypeFilter(annotation)) }
-                    .findCandidateComponents(BASE_PACKAGE)
-                    .map(BeanDefinition::getBeanClassName)
-                    .filterNotNull()
-            }.distinct()
-            .map { Class.forName(it) }
+        (
+            listOf(Controller::class.java, RestController::class.java)
+                .flatMap { annotation ->
+                    ClassPathScanningCandidateComponentProvider(false)
+                        .apply { addIncludeFilter(AnnotationTypeFilter(annotation)) }
+                        .findCandidateComponents(BASE_PACKAGE)
+                        .map(BeanDefinition::getBeanClassName)
+                        .filterNotNull()
+                }.map { Class.forName(it) } +
+                listOf(
+                    co.datapipelines.web.ui.AbstractBusinessAuthUiController::class.java,
+                    co.datapipelines.web.authapi.AbstractBusinessAuthRegistryController::class.java,
+                )
+        ).distinct()
             // Production coverage only: the test runtime classpath also holds @RestController
             // test probes (e.g. ApiExceptionHandlerTest.ProbeController), which live in the test
             // compile output and are exercised by their own tests.

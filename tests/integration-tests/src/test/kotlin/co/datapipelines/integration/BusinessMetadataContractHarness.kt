@@ -32,6 +32,11 @@ internal class BusinessMetadataContractHarness(
     fun provisionAndMigrate() {
         DpAdminCli.migrateWithSplitLogins(contractDb)
         migrateBusiness(contractDb)
+        seedDefaultProvider()
+    }
+
+    fun seedDefaultProvider() {
+        migrator.execute(SEED_CONTRACT_PROVIDER_SQL)
     }
 
     fun migrateBusiness(targetDb: SharedE2e.SharedPostgresRef) {
@@ -68,6 +73,7 @@ internal class BusinessMetadataContractHarness(
     /** Back to the state right after the migration. */
     fun reset() {
         migrator.execute(BUSINESS_RESET_SQL)
+        seedDefaultProvider()
     }
 
     /** [controlled] is one per deployment: every replica of it asks the same later service. */
@@ -86,12 +92,13 @@ internal class BusinessMetadataContractHarness(
 
     /**
      * [first] is held inside its transaction by a row that a connection of the test locks with [holdSql]; [second] starts
-     * after that and is seen waiting for [first]. Then the row is released, so [second] decides on what [first] committed.
+     * after that and is seen waiting for [first]. [whileWaiting] inspects the locks before the held row is released.
      */
     fun <A, B> race(
         holdSql: String,
         first: () -> A,
         second: () -> B,
+        whileWaiting: () -> Unit = {},
     ): Pair<A, B> =
         DriverManager.getConnection(contractDb.jdbcUrl, MetadataLogins.MIGRATOR, contractDb.password).use { holder ->
             holder.autoCommit = false
@@ -101,8 +108,15 @@ internal class BusinessMetadataContractHarness(
             val leaderPid = awaitBlockedBy(holderPid, leader)
             val follower = CompletableFuture.supplyAsync(second)
             awaitBlockedBy(leaderPid, follower)
-            holder.rollback()
-            leader.get(RACE_SECONDS, TimeUnit.SECONDS) to follower.get(RACE_SECONDS, TimeUnit.SECONDS)
+            val observation =
+                try {
+                    runCatching(whileWaiting)
+                } finally {
+                    holder.rollback()
+                }
+            val result = leader.get(RACE_SECONDS, TimeUnit.SECONDS) to follower.get(RACE_SECONDS, TimeUnit.SECONDS)
+            observation.getOrThrow()
+            result
         }
 
     private fun firstText(
@@ -241,15 +255,55 @@ internal class BusinessMetadataContractHarness(
 private const val SEEDED_ROLE = "'00000000-0000-4000-8000-00000000b100'"
 private const val SEEDED_PERMISSIONS = "(SELECT permission_id FROM business_auth.role_permissions WHERE role_id = $SEEDED_ROLE)"
 
+private const val SEED_CONTRACT_PROVIDER_SQL =
+    """
+    INSERT INTO public.auth_registry_state (singleton_key, initialized, initialized_at, registry_revision)
+    VALUES (1, TRUE, NOW(), 1)
+    ON CONFLICT (singleton_key) DO UPDATE SET initialized = TRUE, initialized_at = COALESCE(public.auth_registry_state.initialized_at, NOW());
+    INSERT INTO public.auth_providers (
+        id, registration_id, protocol, state, system_enabled, display_name,
+        issuer_uri, discovery_uri, jwks_uri, callback_uri, client_id,
+        credential_ref, credential_version, owner_id, current_version, revision,
+        created_at, updated_at
+    ) VALUES (
+        '00000000-0000-4000-8000-00000000a001',
+        'idp-example',
+        'oidc',
+        'ACTIVE',
+        TRUE,
+        'Example OIDC',
+        'https://idp.example',
+        'https://idp.example/.well-known/openid-configuration',
+        'https://idp.example/jwks',
+        'http://localhost:8080/login/oauth2/code/idp-example',
+        'contract-client',
+        'contract-cred',
+        1,
+        'system',
+        1,
+        1,
+        NOW(),
+        NOW()
+    ) ON CONFLICT (registration_id) DO NOTHING;
+    -- #1293 round 5 (R5-D8): resolve reads the version row the provider names; a provider without one is Unavailable.
+    INSERT INTO public.auth_provider_versions (provider_id, revision, metadata_digest, metadata_json)
+    VALUES ('00000000-0000-4000-8000-00000000a001', 1, repeat('a', 64), '{}'::jsonb)
+    ON CONFLICT (provider_id, revision) DO NOTHING;
+    """
+
 /** The seeded manifest stays: a `TRUNCATE … CASCADE` from a definition table would empty it. */
 private const val BUSINESS_RESET_SQL =
     """
     TRUNCATE public.write_hold_permits, public.write_restore_holds, public.write_recovery_work,
              public.write_transition_decisions, public.write_transition_fences, public.write_transitions,
              public.write_admission_fences, public.write_admissions, public.write_fences,
+             public.auth_registry_audit, public.auth_registry_commands, public.auth_provider_versions,
+             public.auth_providers,
              business_auth.audit_events, business_auth.command_receipts, business_auth.setup_proofs,
              business_auth.approvals, business_auth.sessions, business_auth.assignments,
-             business_auth.service_mappings, business_auth.client_admissions, business_auth.clients,
+             business_auth.service_mappings, business_auth.service_keys, business_auth.admission_scopes,
+             business_auth.client_admissions, business_auth.client_audiences, business_auth.client_redirects,
+             business_auth.clients, business_auth.provider_bindings,
              business_auth.memberships, business_auth.identity_links, business_auth.principals,
              business_auth.datasource_bindings, business_auth.custom_role_permissions,
              business_auth.custom_role_versions, business_auth.custom_roles CASCADE;

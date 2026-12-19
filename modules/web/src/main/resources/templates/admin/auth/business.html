@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <div class="app-page-h">
+    <div>
+      <h1 class="ds-headline u-m0">Business authentication registry</h1>
+      <p class="app-page-sub">Manage Business provider bindings, OAuth clients, service keys, admissions, and tenant bindings.</p>
+    </div>
+  </div>
+
+  <div id="auth-admin-feedback" class="u-mb-md" role="status" aria-live="polite"></div>
+
+  <div id="business-auth-root"
+       th:attr="data-page-context=${pageContextDigest}">
+    <section class="ds-card u-mb-md" th:if="${canConfigureProviders == true}" data-testid="business-provider-bindings-section">
+      <h2 class="ds-title">Provider bindings</h2>
+      <p class="u-secondary">Bind approved OIDC providers to Business public clients and eligible audiences.</p>
+      <form class="u-mt-sm" method="post" hx-boost="false" data-business-form="business-provider-binding-create" data-business-api="/api/business/v1/admin/auth/provider-bindings" data-testid="business-provider-binding-form">
+        <div class="u-row u-wrap u-gap-sm u-mb-sm">
+          <input type="text" name="provider_id" class="ds-input" placeholder="Provider ID" aria-label="Provider ID" required>
+          <input type="text" name="client_id" class="ds-input" placeholder="Client ID" aria-label="Client ID" required>
+          <input type="text" name="audience" class="ds-input" placeholder="Audience" aria-label="Audience" required>
+          <input type="text" name="label" class="ds-input" placeholder="Label" aria-label="Label" required>
+        </div>
+        <button type="submit" class="ds-button ds-button-sm" data-verb="business-provider-binding-create">Add provider binding</button>
+      </form>
+    </section>
+
+    <section class="ds-card u-mb-md" th:if="${canManageClients == true}" data-testid="business-clients-section">
+      <h2 class="ds-title">OAuth clients</h2>
+      <p class="u-secondary">Register and manage browser, native, and confidential clients with exact redirects and audiences.</p>
+      <form class="u-mt-sm" method="post" hx-boost="false" data-business-form="business-client-create" data-business-api="/api/business/v1/admin/auth/clients" data-testid="business-client-form">
+        <div class="u-row u-wrap u-gap-sm u-mb-sm">
+          <input type="text" name="code" class="ds-input" placeholder="Client code" aria-label="Client code" required>
+          <input type="text" name="display_name" class="ds-input" placeholder="Display name" aria-label="Display name" required>
+          <select name="kind" class="ds-select" aria-label="Client kind" required>
+            <option value="browser">Browser</option>
+            <option value="native">Native</option>
+            <option value="confidential">Confidential</option>
+          </select>
+          <input type="url" name="browser_origin" class="ds-input" placeholder="Browser origin (browser clients)" aria-label="Browser origin (browser clients)">
+          <textarea name="redirects" class="ds-textarea" rows="2" placeholder="Redirect URIs, one per line" aria-label="Redirect URIs, one per line"></textarea>
+          <textarea name="audiences" class="ds-textarea" rows="2" placeholder="Audiences, one per line" aria-label="Audiences, one per line" required></textarea>
+          <input type="text" name="default_audience" class="ds-input" placeholder="Default audience (optional)" aria-label="Default audience (optional)">
+        </div>
+        <button type="submit" class="ds-button ds-button-sm" data-verb="business-client-create">Register client</button>
+      </form>
+    </section>
+
+    <section class="ds-card u-mb-md" th:if="${canManageServices == true}" data-testid="business-services-section">
+      <h2 class="ds-title">Services &amp; key pins</h2>
+      <p class="u-secondary">Map confidential clients to service principals and rotate pinned public signing keys.</p>
+      <form class="u-mt-sm" method="post" hx-boost="false" data-business-form="business-service-create" data-business-api="/api/business/v1/admin/auth/services" data-testid="business-service-form">
+        <div class="u-row u-wrap u-gap-sm u-mb-sm">
+          <input type="text" name="client_id" class="ds-input" placeholder="Confidential client ID" aria-label="Confidential client ID" required>
+          <input type="text" name="service_principal_id" class="ds-input" placeholder="Service principal ID" aria-label="Service principal ID" required>
+          <input type="text" name="kid" class="ds-input" placeholder="Key ID (kid)" aria-label="Key ID (kid)" required>
+          <select name="key_source" class="ds-select" aria-label="Key source" required>
+            <option value="public_jwk">Public JWK</option>
+            <option value="managed_jwks">Managed key set</option>
+          </select>
+          <textarea name="public_key_jwk_json" class="ds-textarea" rows="2" placeholder="Public JWK (JSON, for a public JWK)" aria-label="Public JWK (JSON, for a public JWK)"></textarea>
+          <input type="url" name="managed_jwks_uri" class="ds-input" placeholder="Key set URI (for a managed key set)" aria-label="Key set URI (for a managed key set)">
+          <input type="text" name="owner_principal_id" class="ds-input" placeholder="Key owner principal ID" aria-label="Key owner principal ID" required>
+          <input type="text" name="valid_from" class="ds-input" placeholder="Valid from (ISO 8601)" aria-label="Valid from (ISO 8601)" required>
+          <input type="text" name="valid_until" class="ds-input" placeholder="Valid until (ISO 8601)" aria-label="Valid until (ISO 8601)" required>
+        </div>
+        <button type="submit" class="ds-button ds-button-sm" data-verb="business-service-create">Bind service</button>
+      </form>
+    </section>
+
+    <section class="ds-card u-mb-md" th:if="${canManagePrincipals == true}" data-testid="business-admissions-section">
+      <h2 class="ds-title">Client admissions</h2>
+      <p class="u-secondary">Admit human or service principals to specific clients and audiences.</p>
+      <form class="u-mt-sm" method="post" hx-boost="false" data-business-form="business-admission-create" data-business-api="/api/business/v1/admin/auth/admissions" data-testid="business-admission-form">
+        <div class="u-row u-wrap u-gap-sm u-mb-sm">
+          <input type="text" name="client_id" class="ds-input" placeholder="Client ID" aria-label="Client ID" required>
+          <input type="text" name="principal_id" class="ds-input" placeholder="Principal ID" aria-label="Principal ID" required>
+          <input type="text" name="audience" class="ds-input" placeholder="Audience" aria-label="Audience" required>
+        </div>
+        <button type="submit" class="ds-button ds-button-sm" data-verb="business-admission-create">Add admission</button>
+      </form>
+    </section>
+
+    <section class="ds-card u-mb-md" th:if="${canManageTenants == true}" data-testid="business-tenant-bindings-section">
+      <h2 class="ds-title">Tenant bindings</h2>
+      <p class="u-secondary">Scope client admissions to specific tenants or explicit Business scope.</p>
+      <form class="u-mt-sm" method="post" hx-boost="false" data-business-form="business-tenant-binding-create" data-business-api="/api/business/v1/admin/auth/tenant-bindings" data-testid="business-tenant-binding-form">
+        <div class="u-row u-wrap u-gap-sm u-mb-sm">
+          <input type="text" name="admission_id" class="ds-input" placeholder="Admission ID" aria-label="Admission ID" required>
+          <select name="scope" class="ds-select" aria-label="Scope" required>
+            <option value="business">Business</option>
+            <option value="tenant">Tenant</option>
+          </select>
+          <input type="text" name="tenant_id" class="ds-input" placeholder="Tenant ID (tenant scope)" aria-label="Tenant ID (tenant scope)">
+        </div>
+        <button type="submit" class="ds-button ds-button-sm" data-verb="business-tenant-binding-create">Add tenant binding</button>
+      </form>
+    </section>
+  </div>
+
+  <script defer src="/js/csrf.js"></script>
+  <script defer src="/js/admin-auth.js"></script>
+</th:block>
+</html>

@@ -21,6 +21,7 @@ class E2eCleanSeedRestorationTest : SharedOneProviderOidcE2eBase() {
         E2eClean.beforeSeeding()
 
         jdbc.queryForList("SELECT id::text || ':' || mode FROM lake_control", String::class.java) shouldBe listOf("1:normal")
+        jdbc.queryForList("SELECT singleton_key FROM auth_registry_state", Int::class.java) shouldBe listOf(1)
     }
 
     @Test

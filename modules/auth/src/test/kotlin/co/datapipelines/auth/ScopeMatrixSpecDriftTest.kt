@@ -95,6 +95,22 @@ class ScopeMatrixSpecDriftTest {
         }
     }
 
+    /** #1293 A01b: a business-only marker row is ✗ in every System member and key-role cell, and is not fenced. */
+    @Test
+    fun `a business-only row is refused in every System and key cell and is not fenced`() {
+        val businessOnly = rows.filter { it.permission in RolePermissions.BUSINESS_ONLY }
+        businessOnly.mapNotNull { it.permission }.toSet() shouldBe RolePermissions.BUSINESS_ONLY
+        businessOnly.isNotEmpty() shouldBe true
+        businessOnly.forEach { row ->
+            withClue(row.label) {
+                row.cells.allowedRoles.shouldBeEmpty()
+                row.cells.superAdminAllowed shouldBe false
+                row.cells.fenced shouldBe false
+                row.keyRoles.shouldBeEmpty()
+            }
+        }
+    }
+
     /** Non-vacuity for the key-role columns: a parse that found no `✓` would pass the test above for a table of ✗. */
     @Test
     fun `the key-role columns name exactly the record's section 3-2 permissions`() {
@@ -124,8 +140,9 @@ class ScopeMatrixSpecDriftTest {
          * and its version lifecycle). 104 since #957 added `lake.maintain` (system only, no route). 106 since #1043 added
          * `execution.capture.manage` and `execution.capture.read` (session-only, workspace admin).
          * 107 -> 109 with #1237: `auth.factor.own` and `auth.factor.recover` (session-only member MFA).
+         * 109 -> 116 with #1293: `auth.providers.manage` (System session-only instance) and six `business.*` markers.
          */
-        const val PERMISSION_COUNT = 109
+        const val PERMISSION_COUNT = 116
 
         /** Documented rows with no code behind them yet — each one a decision the record made ahead of a surface. */
         val RESERVED_ROWS = listOf("Read the audit log — **reserved** (D12)")

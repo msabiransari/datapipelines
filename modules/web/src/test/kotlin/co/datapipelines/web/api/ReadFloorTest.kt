@@ -142,6 +142,17 @@ class ReadFloorTest {
         familyOf("/api/v1/workspaces/{name}/members") shouldBeFamily Family.WORKSPACES
         familyOf("/promotion") shouldBeFamily Family.PROMOTION
         familyOf("/admin/users") shouldBeFamily Family.USER_ADMINISTRATION
+        familyOf("/admin/auth") shouldBeFamily Family.AUTH_PROVIDERS
+        familyOf("/admin/auth/system") shouldBeFamily Family.AUTH_PROVIDERS
+        familyOf("/admin/auth/providers") shouldBeFamily Family.AUTH_PROVIDERS
+        familyOf("/api/system/v1/admin/auth/providers") shouldBeFamily Family.AUTH_PROVIDERS
+        familyOf("/api/system/v1/admin/auth/providers/{id}") shouldBeFamily Family.AUTH_PROVIDERS
+        familyOf("/admin/auth/business") shouldBeFamily Family.BUSINESS_AUTH_ADMIN
+        familyOf("/api/business/v1/admin/auth/provider-bindings") shouldBeFamily Family.BUSINESS_AUTH_ADMIN
+        familyOf("/api/business/v1/admin/auth/clients") shouldBeFamily Family.BUSINESS_AUTH_ADMIN
+        familyOf("/api/business/v1/admin/auth/services") shouldBeFamily Family.BUSINESS_AUTH_ADMIN
+        familyOf("/api/business/v1/admin/auth/admissions") shouldBeFamily Family.BUSINESS_AUTH_ADMIN
+        familyOf("/api/business/v1/admin/auth/tenant-bindings") shouldBeFamily Family.BUSINESS_AUTH_ADMIN
         familyOf("/api/v1/pipelines") shouldBeFamily Family.RESOURCES
         familyOf("/pipelines/{id}") shouldBeFamily Family.RESOURCES
         familyOf("/pipelines/{id}/editor") shouldBeFamily Family.PIPELINE_EDITOR
@@ -234,6 +245,33 @@ class ReadFloorTest {
             matches = { path ->
                 path.startsWith("/admin/users") || path.startsWith("/api/v1/auth/users") ||
                     path.startsWith("/partials/admin/users")
+            },
+        ),
+
+        /** #1293 — Business-side authentication registry screen and collection reads (conditional on Business + caller port). */
+        BUSINESS_AUTH_ADMIN(
+            floor = 11,
+            permissions =
+                setOf(
+                    Permission.BUSINESS_AUTH_ADMIN,
+                    Permission.BUSINESS_PROVIDERS_CONFIGURE,
+                    Permission.BUSINESS_CLIENTS_MANAGE,
+                    Permission.BUSINESS_SERVICES_MANAGE,
+                    Permission.BUSINESS_PRINCIPALS_MANAGE,
+                    Permission.BUSINESS_TENANTS_MANAGE,
+                ),
+            matches = { path ->
+                path == "/admin/auth/business" || path.startsWith("/api/business/v1/admin/auth/")
+            },
+        ),
+
+        /** #1293 — System-side identity provider registry pages and API reads (`auth.providers.manage`, super admin + MFA). */
+        AUTH_PROVIDERS(
+            floor = 5,
+            permissions = setOf(Permission.AUTH_PROVIDERS_MANAGE),
+            matches = { path ->
+                path == "/admin/auth" || path == "/admin/auth/system" || path == "/admin/auth/providers" ||
+                    path.startsWith("/api/system/v1/admin/auth/providers")
             },
         ),
 
