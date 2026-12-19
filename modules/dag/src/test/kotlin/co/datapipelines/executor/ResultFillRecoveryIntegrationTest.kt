@@ -2,6 +2,7 @@ package co.datapipelines.executor
 
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.DatapipelinesException
+import co.datapipelines.typesystem.Dialect
 import io.kotest.assertions.nondeterministic.eventually
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.throwables.shouldThrowAny
@@ -14,17 +15,21 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.dao.DataAccessResourceFailureException
+import java.sql.ResultSet
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -436,17 +441,35 @@ class ResultFillRecoveryIntegrationTest {
     @Test
     fun `a rotation drains the computations of the epoch before it`() =
         runBlocking<Unit> {
-            val work = HeldComputation()
-            val a = server(work)
+            val staged = CompletableDeferred<ResultReference.Reusable>()
+            val store = installation.store()
+            val heldPublication =
+                object : ResultStore by store {
+                    override suspend fun materializeFill(
+                        fill: ReusableFillWrite,
+                        resultSet: ResultSet,
+                        sourceDialect: Dialect,
+                        observer: OperationObserver,
+                    ): StoredResult {
+                        store.materializeFill(fill, resultSet, sourceDialect, observer)
+                        staged.complete(fill.reference)
+                        awaitCancellation()
+                    }
+                }
+            val a = server(rows(3), heldPublication)
             val running = a.start()
-            eventually(WAIT) { work.started.get() shouldBe 1 }
+            val reference = withTimeout(WAIT) { staged.await() }
+            installation.storedFills() shouldContainExactly listOf(reference.locator)
+            installation.tracker.retainedExecutions(WORKSPACE, 10) shouldContainExactly listOf(reference.fillId)
             installation.redis.delete(JdbcResultRestoreGuard.MARKER_KEY)
             a.guard.requireReady().epoch shouldBe 2
 
             shouldThrow<DatapipelinesException> { running.second.await() }.details["reason"] shouldBe "authority_unavailable"
-            work.open()
             installation.attempts() shouldContainExactly listOf("FAILED")
-            eventually(WAIT) { installation.storedFills().shouldBeEmpty() }
+            eventually(WAIT) {
+                installation.storedFills().shouldBeEmpty()
+                installation.tracker.retainedExecutions(WORKSPACE, 10).shouldBeEmpty()
+            }
         }
 
     // ------------------------------------------------------------ cleanup

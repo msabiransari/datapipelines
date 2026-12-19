@@ -580,15 +580,15 @@ class PipelineExecutor(
             computeNodes(detached, work.handle, work.write)
             work.publish(resolveStoredResult(detached, work.attempt.reference))
         } finally {
+            // A lease loss can cancel the producer while cleanup is on the executor's dispatcher.
             withContext(NonCancellable + dispatcher.context) {
                 try {
-                    detached.staging?.close()
+                    detached.lakeSession.use { detached.staging?.close() }
                 } finally {
-                    detached.lakeSession?.close()
+                    detached.resultCommitted.set(work.mayBeVisible)
+                    releaseUncommittedBudget(detached)
                 }
             }
-            detached.resultCommitted.set(work.mayBeVisible)
-            releaseUncommittedBudget(detached)
         }
     }
 
