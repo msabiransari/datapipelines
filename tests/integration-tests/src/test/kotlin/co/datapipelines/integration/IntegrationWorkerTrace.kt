@@ -184,6 +184,8 @@ class IntegrationSpringTraceListener : AbstractTestExecutionListener() {
             if (SharedIntegrationContextBase::class.java.isAssignableFrom(topClass)) {
                 syncApplicationStateWithDatabase(appCtx)
                 E2eClean.registerActiveSharedContext(topClass, appCtx)
+            } else {
+                resyncAuthProviderRegistry(appCtx)
             }
         }
     }

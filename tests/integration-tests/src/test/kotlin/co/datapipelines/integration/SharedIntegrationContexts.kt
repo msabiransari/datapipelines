@@ -9,6 +9,7 @@ import org.springframework.test.context.DynamicPropertySource
 import org.springframework.test.context.TestPropertySource
 import org.springframework.test.util.AopTestUtils
 import java.security.SecureRandom
+import java.sql.DriverManager
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 
@@ -239,8 +240,8 @@ private const val AUTH_PROVIDER_IMPORTER_CLASS = "co.datapipelines.auth.AuthProv
  * 2. invokes `reconcilePools()` followed by `reapRetiredPools()` on `DatasourceRegistry` so deleted
  *    or replaced datasource rows are retired synchronously from live admission while drained pools
  *    hand off to `PoolCloser`;
- * 3. re-runs `AuthProviderConfigImporter.importOnceOrCheckDrift()` so a truncated shared database
- *    re-imports the active context's configured OIDC providers (#1293).
+ * 3. replaces the provider registry with the active context's own configured OIDC providers
+ *    ([resyncAuthProviderRegistry], #1293).
  */
 internal fun syncApplicationStateWithDatabase(appCtx: ApplicationContext) {
     if (appCtx is ConfigurableApplicationContext && !appCtx.isActive) return
@@ -293,10 +294,24 @@ private fun reconcileDatasourcePools(appCtx: ApplicationContext) {
     }
 }
 
-private fun resyncAuthProviderRegistry(appCtx: ApplicationContext) {
+/**
+ * Gives a context on the module's shared database its OWN identity providers (#1293). The application imports its
+ * configured providers once per database and keeps what is stored after that, so on a database that another context
+ * booted first this context would find that context's providers, sealed under that context's key. Empties the registry
+ * and runs the context's own import. A context on a database of its own is left alone.
+ */
+internal fun resyncAuthProviderRegistry(appCtx: ApplicationContext) {
+    if (!SharedE2e.isPostgresStarted) return
+    val pg = SharedE2e.postgres
+    if (appCtx.environment.getProperty("spring.datasource.url") != pg.jdbcUrl) return
     val importerType = runCatching { Class.forName(AUTH_PROVIDER_IMPORTER_CLASS) }.getOrNull() ?: return
-    val method = importerType.getMethod("importOnceOrCheckDrift")
-    for (importer in appCtx.getBeansOfType(importerType).values) {
-        method.invoke(importer)
+    val importers = appCtx.getBeansOfType(importerType).values
+    if (importers.isEmpty()) return
+    DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { connection ->
+        connection.createStatement().use { statement ->
+            retryingDeadlockVictim { statement.execute("TRUNCATE public.auth_providers, public.auth_registry_state CASCADE") }
+        }
     }
+    val method = importerType.getMethod("importOnceOrCheckDrift")
+    importers.forEach { method.invoke(it) }
 }

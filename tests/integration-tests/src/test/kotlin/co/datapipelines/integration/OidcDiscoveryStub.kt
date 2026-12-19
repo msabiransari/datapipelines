@@ -2,6 +2,8 @@ package co.datapipelines.integration
 
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * A minimal, in-process OpenID Provider **discovery** endpoint for app-level tests.
@@ -19,6 +21,13 @@ import java.net.InetSocketAddress
 class OidcDiscoveryStub : AutoCloseable {
     private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
 
+    /**
+     * One worker per open request. Without an executor `HttpServer` reads each request on its one dispatcher thread, so a
+     * single peer that connects and never finishes its request line (another process still dialling a port this one was
+     * just given) leaves every later discovery fetch unanswered.
+     */
+    private val workers: ExecutorService = stubWorkers()
+
     /** The issuer URI to configure as `datapipelines.auth.oidc.providers[n].issuer-uri`. */
     val issuer: String get() = "http://127.0.0.1:${server.address.port}"
 
@@ -26,6 +35,7 @@ class OidcDiscoveryStub : AutoCloseable {
     fun issuerFor(name: String): String = "$issuer/$name"
 
     init {
+        server.executor = workers
         server.createContext("/") { exchange ->
             val path = exchange.requestURI.path
             val body =
@@ -60,7 +70,10 @@ class OidcDiscoveryStub : AutoCloseable {
         server.start()
     }
 
-    override fun close() = server.stop(0)
+    override fun close() {
+        server.stop(0)
+        workers.shutdownNow()
+    }
 
     /** The mandatory subset `ClientRegistrations` requires, with `issuer` self-consistent. */
     private fun metadata(iss: String): String =
@@ -79,3 +92,7 @@ class OidcDiscoveryStub : AutoCloseable {
         }
         """.trimIndent()
 }
+
+/** The daemon worker pool of a loopback identity-provider stub ([OidcDiscoveryStub] says why it needs one). */
+internal fun stubWorkers(): ExecutorService =
+    Executors.newCachedThreadPool { work -> Thread(work, "oidc-stub-worker").apply { isDaemon = true } }

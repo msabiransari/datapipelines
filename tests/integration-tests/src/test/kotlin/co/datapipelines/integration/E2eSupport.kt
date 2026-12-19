@@ -170,6 +170,7 @@ object E2eSession {
      * A session JWT for [userId] with [workspace] as its active workspace, signed with [secret].
      * Stamps MFA assurance claims (`mfa_at`, `mfa_epoch`, `primary_at`) and ensures an active
      * `member_authenticators` row exists for seeded human users when [seedAuthenticator] is true.
+     * A provider session ([loginMethod] `oidc`) needs [providerPin], the provider's row id and revision (#1293).
      */
     fun jwt(
         secret: String,
@@ -182,6 +183,7 @@ object E2eSession {
         includeMfaClaims: Boolean = true,
         seedAuthenticator: Boolean = true,
         loginMethod: String? = null,
+        providerPin: Pair<String, Long>? = null,
     ): String {
         val now = Instant.now()
         val effectiveMfaAt = mfaAt ?: now.epochSecond
@@ -192,6 +194,7 @@ object E2eSession {
         val header = b64("""{"alg":"HS256","typ":"JWT"}""")
         val active = workspace?.let { ""","active_workspace":"$it"""" }.orEmpty()
         val amr = loginMethod?.let { ""","amr":"$it"""" }.orEmpty()
+        val pin = providerPin?.let { (id, revision) -> ""","provider_id":"$id","provider_rev":$revision""" }.orEmpty()
         val mfaClaims =
             if (includeMfaClaims) {
                 ""","mfa_at":$effectiveMfaAt,"mfa_epoch":$mfaEpoch,"primary_at":$effectivePrimaryAt"""
@@ -201,7 +204,7 @@ object E2eSession {
         val payload =
             b64(
                 """{"sub":"$userId","email":"$email","name":"E2E User","iss":"datapipelines",""" +
-                    """"iat":${now.epochSecond},"exp":${now.plusSeconds(TOKEN_TTL_SECONDS).epochSecond}$active$amr$mfaClaims}""",
+                    """"iat":${now.epochSecond},"exp":${now.plusSeconds(TOKEN_TTL_SECONDS).epochSecond}$active$amr$pin$mfaClaims}""",
             )
         val signature =
             Mac.getInstance("HmacSHA256").run {

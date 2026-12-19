@@ -626,6 +626,7 @@ class MemberMfaE2eTest : SharedLocalAuthE2eBase() {
     fun `voluntary replacement for OIDC sessions requires fresh primary_at within 5 minutes`() {
         val oidcEmail = "mfa-oidc-rep-${UUID.randomUUID().toString().take(8)}@e2e.test"
         val oidcId = insertOidcUser(oidcEmail)
+        val providerPin = insertActiveProvider()
         val secret = E2eMfa.seedActiveFactorForEmail(postgres.jdbcUrl, postgres.username, postgres.password, oidcEmail, ENCRYPTION_KEY)
         val now = Instant.now().epochSecond
         val step = E2eMfa.currentStep()
@@ -640,6 +641,7 @@ class MemberMfaE2eTest : SharedLocalAuthE2eBase() {
                 primaryAt = now - 310,
                 seedAuthenticator = false,
                 loginMethod = "oidc",
+                providerPin = providerPin,
             )
         val staleStart =
             postForm(
@@ -659,6 +661,7 @@ class MemberMfaE2eTest : SharedLocalAuthE2eBase() {
                 primaryAt = now - 290,
                 seedAuthenticator = false,
                 loginMethod = "oidc",
+                providerPin = providerPin,
             )
         val freshStart =
             postForm(
@@ -668,6 +671,8 @@ class MemberMfaE2eTest : SharedLocalAuthE2eBase() {
             )
         freshStart.statusCode shouldBe 200
         E2eMfa.assertRedactedContains(freshStart.asString(), "mfa-manual-secret", "fresh enrollment form")
+        // The context is shared with suites that sign in with passwords only: leave no provider on their login page.
+        sqlExec("DELETE FROM public.auth_providers WHERE id = '${providerPin.first}'")
     }
 
     @Test
@@ -1396,6 +1401,26 @@ class MemberMfaE2eTest : SharedLocalAuthE2eBase() {
             """.trimIndent(),
         )
         return id
+    }
+
+    /** An ACTIVE, System-enabled provider at revision 1, for a forged provider session to be pinned to (#1293). */
+    private fun insertActiveProvider(): Pair<String, Long> {
+        val id = UUID.randomUUID().toString()
+        val name = "mfa-idp-${id.take(8)}"
+        sqlExec(
+            """
+            INSERT INTO public.auth_providers (
+                id, registration_id, protocol, state, system_enabled, display_name, issuer_uri, discovery_uri, jwks_uri,
+                authorization_uri, token_uri, callback_uri, client_id, credential_ref, credential_version, owner_id, current_version, revision,
+                metadata_expires_at, created_at, updated_at
+            ) VALUES ('$id', '$name', 'oidc', 'ACTIVE', TRUE, '$name', 'https://$name.example',
+                      'https://$name.example/.well-known/openid-configuration', 'https://$name.example/jwks',
+                      'https://$name.example/authorize', 'https://$name.example/token',
+                      'http://localhost:8080/login/oauth2/code/$name', 'e2e-client', 'e2e-cred', 1, 'system', 1, 1,
+                      NOW() + INTERVAL '1 hour', NOW(), NOW())
+            """.trimIndent(),
+        )
+        return id to 1L
     }
 
     private fun insertWorkspaceInvitation(

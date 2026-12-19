@@ -1,6 +1,7 @@
 package co.datapipelines.integration
 
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.io.PrintStream
 import java.nio.charset.StandardCharsets
 
@@ -50,6 +51,7 @@ internal object DpAdminCli {
                 Function1::class.java,
                 List::class.java,
                 Function0::class.java,
+                InputStream::class.java,
             )
         val code =
             method.invoke(
@@ -62,6 +64,7 @@ internal object DpAdminCli {
                 closeContext,
                 extraInitializers,
                 beforeIssue,
+                InputStream.nullInputStream(),
             ) as Int
         return Result(code, outBuf.toString(StandardCharsets.UTF_8), errBuf.toString(StandardCharsets.UTF_8))
     }

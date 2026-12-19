@@ -32,6 +32,7 @@ internal class OidcSignInStubIdp : AutoCloseable {
     )
 
     private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    private val workers = stubWorkers()
     private val keys = KeyPairGenerator.getInstance("RSA").apply { initialize(RSA_BITS) }.genKeyPair()
     private val mapper = ObjectMapper()
     private val tokenRequests = ConcurrentHashMap<String, AtomicInteger>()
@@ -46,6 +47,7 @@ internal class OidcSignInStubIdp : AutoCloseable {
     fun tokenRequests(slug: String): Int = tokenRequests[slug]?.get() ?: 0
 
     init {
+        server.executor = workers
         server.createContext("/") { ex ->
             try {
                 answer(ex)
@@ -198,7 +200,10 @@ internal class OidcSignInStubIdp : AutoCloseable {
 
     private fun decode(part: String): String = URLDecoder.decode(part, StandardCharsets.UTF_8)
 
-    override fun close() = server.stop(0)
+    override fun close() {
+        server.stop(0)
+        workers.shutdownNow()
+    }
 
     private companion object {
         const val RSA_BITS = 2048
