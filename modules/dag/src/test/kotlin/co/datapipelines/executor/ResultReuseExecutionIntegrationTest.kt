@@ -199,11 +199,14 @@ class ResultReuseExecutionIntegrationTest {
                 refused.code shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
                 refused.details["reason"] shouldBe "generation_churn"
                 renders.get() shouldBe 2
-                storedFills().shouldBeEmpty()
-                tracker.retainedExecutions(workspaceId, 10).shouldBeEmpty()
                 h.bindings.bound.isEmpty() shouldBe true
                 installation.attempts() shouldContainExactly listOf("SUPERSEDED", "FAILED")
                 h.emitter.count(SseEventType.DATA_READY) shouldBe 0
+                // The waiter can observe the committed failure while the producer still deletes the staged bytes.
+                eventually {
+                    storedFills().shouldBeEmpty()
+                    tracker.retainedExecutions(workspaceId, 10).shouldBeEmpty()
+                }
             }
         }
 
