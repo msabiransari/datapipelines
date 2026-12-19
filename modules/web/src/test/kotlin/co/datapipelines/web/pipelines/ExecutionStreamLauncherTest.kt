@@ -87,6 +87,7 @@ class ExecutionStreamLauncherTest {
         scope: CoroutineScope = CoroutineScope(UnconfinedTestDispatcher()),
         store: IdempotencyStore = idempotencyStore,
         resultStore: ResultStore = mockk(),
+        results: co.datapipelines.executor.ExecutionResults? = null,
         executorFactory: (co.datapipelines.web.sse.WebEventEmitter) -> PipelineExecutor,
     ): ExecutionStreamLauncher =
         ExecutionStreamLauncher(
@@ -123,6 +124,7 @@ class ExecutionStreamLauncherTest {
             mapper = JsonMapper.builder().build(),
             scope = scope,
             executorFactory = executorFactory,
+            results = results,
         )
 
     private fun launchRequest(
@@ -597,10 +599,11 @@ class ExecutionStreamLauncherTest {
         val executionId = UUID.randomUUID()
         every { idempotencyStore.reserve(any(), "key-1", any(), any(), any()) } returns IdempotencyOutcome.Existing(executionId)
         every { streamer.load(executionId) } returns ReplayRead.Log(emptyList())
+        every { executionRepository.findById(workspaceId, executionId) } returns rowRecord(executionId, null)
         val followEmitter =
             org.springframework.web.servlet.mvc.method.annotation
                 .SseEmitter(0L)
-        every { streamer.follow(executionId, any()) } returns followEmitter
+        every { streamer.follow(executionId, any(), any()) } returns followEmitter
 
         val result = launcher { error("must not start a fresh execution") }.launch(launchRequest(key = "key-1"))
 
@@ -641,7 +644,7 @@ class ExecutionStreamLauncherTest {
         // The details are the assertion: a stub wrong in either direction fails here by name.
         error.details["execution_id"] shouldBe executionId.toString()
         error.details["reason"] shouldBe "event_log_expired"
-        verify(exactly = 0) { streamer.follow(any(), any()) }
+        verify(exactly = 0) { streamer.follow(any(), any(), any()) }
     }
 
     @Test
@@ -653,12 +656,60 @@ class ExecutionStreamLauncherTest {
         val followEmitter =
             org.springframework.web.servlet.mvc.method.annotation
                 .SseEmitter(0L)
-        every { streamer.follow(executionId, any()) } returns followEmitter
+        every { streamer.follow(executionId, any(), any()) } returns followEmitter
 
         val result = launcher { error("must not start a fresh execution") }.launch(launchRequest(key = "key-1"))
 
         result shouldBe followEmitter
-        verify(exactly = 1) { streamer.follow(executionId, any()) }
+        verify(exactly = 1) { streamer.follow(executionId, any(), any()) }
+    }
+
+    /** A result policy that refuses every reader, as the pins of a run the caller may not read would (#1288). */
+    private fun refusingResults() =
+        mockk<co.datapipelines.executor.ExecutionResults> {
+            every { requireAuthorized(any(), any()) } throws
+                co.datapipelines.typesystem.DatapipelinesException(PipelineErrorCodes.Result.EXECUTION_NOT_FOUND, "refused")
+        }
+
+    /**
+     * #1315 — no row means no pins yet: the attach follows, and hands the follow the judgement it could not make, whether
+     * or not the log already has an entry.
+     */
+    @Test
+    fun `a retry whose original has no row yet is judged by the follow, not refused at the attach`() {
+        listOf(ReplayRead.Absent, ReplayRead.Log(emptyList())).forEach { read ->
+            val executionId = UUID.randomUUID()
+            val results = refusingResults()
+            every { idempotencyStore.reserve(any(), "key-1", any(), any(), any()) } returns IdempotencyOutcome.Existing(executionId)
+            every { streamer.load(executionId) } returns read
+            every { executionRepository.findById(workspaceId, executionId) } returns null
+            val admit = io.mockk.slot<() -> Unit>()
+            every { streamer.follow(executionId, any(), capture(admit)) } returns
+                org.springframework.web.servlet.mvc.method.annotation
+                    .SseEmitter(0L)
+
+            launcher(results = results) { error("must not start a fresh execution") }.launch(launchRequest(key = "key-1"))
+
+            verify(exactly = 0) { results.requireAuthorized(any(), any()) }
+            val refusal = shouldThrow<co.datapipelines.typesystem.DatapipelinesException> { admit.captured() }
+            refusal.code shouldBe PipelineErrorCodes.Result.EXECUTION_NOT_FOUND
+        }
+    }
+
+    @Test
+    fun `a retry whose recorded original does not admit the caller is refused before its log is read`() {
+        val executionId = UUID.randomUUID()
+        every { idempotencyStore.reserve(any(), "key-1", any(), any(), any()) } returns IdempotencyOutcome.Existing(executionId)
+        every { executionRepository.findById(workspaceId, executionId) } returns rowRecord(executionId, null)
+
+        val refusal =
+            shouldThrow<co.datapipelines.typesystem.DatapipelinesException> {
+                launcher(results = refusingResults(), executorFactory = mockk()).launch(launchRequest(key = "key-1"))
+            }
+
+        refusal.code shouldBe PipelineErrorCodes.Result.EXECUTION_NOT_FOUND
+        verify(exactly = 0) { streamer.load(any()) }
+        verify(exactly = 0) { streamer.follow(any(), any(), any()) }
     }
 
     @Test
@@ -670,12 +721,12 @@ class ExecutionStreamLauncherTest {
         val followEmitter =
             org.springframework.web.servlet.mvc.method.annotation
                 .SseEmitter(0L)
-        every { streamer.follow(executionId, any()) } returns followEmitter
+        every { streamer.follow(executionId, any(), any()) } returns followEmitter
 
         val result = launcher { error("must not start a fresh execution") }.launch(launchRequest(key = "key-1"))
 
         result shouldBe followEmitter
-        verify(exactly = 1) { streamer.follow(executionId, any()) }
+        verify(exactly = 1) { streamer.follow(executionId, any(), any()) }
     }
 
     /**
@@ -694,7 +745,7 @@ class ExecutionStreamLauncherTest {
         error.details["reason"] shouldBe ApiErrors.EVENT_LOG_UNAVAILABLE
         // The reservation already handed this caller the id — the same grant the 410 path states.
         error.details["execution_id"] shouldBe executionId.toString()
-        verify(exactly = 0) { streamer.follow(any(), any()) }
+        verify(exactly = 0) { streamer.follow(any(), any(), any()) }
     }
 
     /** #505 — a fault is not a row question: a RUNNING original answers the same 503. */
@@ -709,6 +760,6 @@ class ExecutionStreamLauncherTest {
         error.code shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
         error.details["reason"] shouldBe ApiErrors.EVENT_LOG_UNAVAILABLE
         error.details["execution_id"] shouldBe executionId.toString()
-        verify(exactly = 0) { streamer.follow(any(), any()) }
+        verify(exactly = 0) { streamer.follow(any(), any(), any()) }
     }
 }

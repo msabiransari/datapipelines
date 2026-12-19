@@ -106,13 +106,18 @@ class SseLogStreamer(
      *
      * The subscriber (#230, P4) rides in [FollowState]: every event the follow serves is
      * re-judged first, so an attach made under valid authority cannot outlive it.
+     *
+     * [admit] (#1315) runs once, before the first event is served, and throws when the subscriber may not read this run:
+     * an attach made before the run's row existed could not be judged when it was made. Its exception ends the follow
+     * with nothing served, so the response is still uncommitted and the caller gets that refusal's own envelope.
      */
     fun follow(
         executionId: UUID,
         subscriber: AuthenticatedPrincipal? = null,
+        admit: () -> Unit = {},
     ): SseEmitter {
         val emitter = emitterFactory()
-        val state = FollowState(subscriber)
+        val state = FollowState(subscriber, admit)
         follows[emitter] = state
         state.task =
             scheduler.scheduleWithFixedDelay(
@@ -131,6 +136,8 @@ class SseLogStreamer(
     private class FollowState(
         /** The subscriber this follow serves (#230, P4); re-judged before every served event. */
         val subscriber: AuthenticatedPrincipal?,
+        /** Throws when the subscriber may not read this run (#1315); asked once, before the first served event. */
+        val admit: () -> Unit,
     ) {
         @Volatile var task: ScheduledFuture<*>? = null
 
@@ -182,7 +189,7 @@ class SseLogStreamer(
         for (event in fresh) {
             // The re-judge (#230, P4) runs before every served event; a refusal has already
             // cancelled and completed the stream, so the follow simply ends.
-            if (!authorizedBeforeWrite(emitter, executionId, state.subscriber)) return
+            if (!admitted(emitter, executionId, state) || !authorizedBeforeWrite(emitter, executionId, state.subscriber)) return
             if (!send(emitter, event)) {
                 cancel(emitter)
                 return
@@ -204,6 +211,21 @@ class SseLogStreamer(
                 completeQuietly(emitter, executionId)
             }
         }
+    }
+
+    /** Asks [FollowState.admit] before the first event (#1315); a refusal or an unknown answer ends the follow with that error. */
+    private fun admitted(
+        emitter: SseEmitter,
+        executionId: UUID,
+        state: FollowState,
+    ): Boolean {
+        if (state.lastSentEventId != 0) return true
+        val refusal = runCatching(state.admit).exceptionOrNull() ?: return true
+        if (refusal !is Exception) throw refusal
+        log.info("SSE follow of execution {} refused before its first event: {}.", executionId, refusal.javaClass.simpleName)
+        cancel(emitter)
+        completeWithErrorQuietly(emitter, executionId, refusal)
+        return false
     }
 
     /** No log yet (or any more) — an ANSWERED read, so it also ends a run of faults (#487). */

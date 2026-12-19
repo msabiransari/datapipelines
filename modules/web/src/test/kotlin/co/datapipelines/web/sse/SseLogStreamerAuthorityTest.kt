@@ -5,7 +5,9 @@ import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.logcapture.SnapshotListAppender
 import co.datapipelines.logcapture.capturingLogEvents
+import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.web.CapturingSseEmitter
+import co.datapipelines.web.api.ApiException
 import com.fasterxml.jackson.databind.json.JsonMapper
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -135,6 +137,44 @@ class SseLogStreamerAuthorityTest {
         emitter.completed.await(10, TimeUnit.SECONDS) shouldBe true
         emitter.eventNames() shouldBe listOf("execution_started", "node_started", "pipeline_failed")
         emitter.frames().any { it.contains("revoked") } shouldBe false
+    }
+
+    /** #1315 — attached before the run's row existed, so the run's own pins are judged when its first event is ready. */
+    @Test
+    fun `a follow attached before the row existed is refused with nothing served when the pins do not admit it`() {
+        val reads = AtomicInteger(0)
+        val log = mockk<SseEventLog>()
+        val events = listOf(event(1, "execution_started"), event(2, "pipeline_failed"))
+        every { log.replay(executionId) } answers { if (reads.incrementAndGet() < 3) ReplayRead.Absent else ReplayRead.Log(events) }
+        val emitter = CapturingSseEmitter()
+        val readsWhenJudged = mutableListOf<Int>()
+
+        streamer(log, emitter, authorityAlwaysAllowed()).follow(executionId, subscriber) {
+            readsWhenJudged += reads.get()
+            throw ApiException(PipelineErrorCodes.Result.EXECUTION_NOT_FOUND, "refused")
+        }
+
+        emitter.errorCompleted.await(10, TimeUnit.SECONDS) shouldBe true
+        emitter.frames() shouldBe emptyList()
+        (emitter.error() as ApiException).code shouldBe PipelineErrorCodes.Result.EXECUTION_NOT_FOUND
+        // Judged once, and only when there was an event to release: the waiting polls asked nothing.
+        readsWhenJudged shouldBe listOf(3)
+    }
+
+    @Test
+    fun `an admitted follow is judged once and serves every event`() {
+        val script = listOf(event(1, "execution_started"), event(2, "node_started"), event(3, "pipeline_failed"))
+        val reads = AtomicInteger(0)
+        val log = mockk<SseEventLog>()
+        every { log.replay(executionId) } answers { ReplayRead.Log(script.take(reads.incrementAndGet())) }
+        val emitter = CapturingSseEmitter()
+        val judged = AtomicInteger(0)
+
+        streamer(log, emitter, authorityAlwaysAllowed()).follow(executionId, subscriber) { judged.incrementAndGet() }
+
+        emitter.completed.await(10, TimeUnit.SECONDS) shouldBe true
+        emitter.eventNames() shouldBe listOf("execution_started", "node_started", "pipeline_failed")
+        judged.get() shouldBe 1
     }
 
     @Test

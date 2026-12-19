@@ -241,16 +241,21 @@ class ExecutionStreamLauncher(
      * stream is committed: a fault is neither an expiry nor a missing log, for a terminal and a
      * running original alike. The id is disclosed because the reservation already gave this
      * caller the id — the same grant the `410` path states.
+     *
+     * #1315 — the run's access pins are written with its row, so "no row" is not a refusal: it is the start window
+     * above. The pins are then judged by the follow, once, before the first event it releases.
      */
     private fun attachToOriginal(
         executionId: UUID,
         principal: AuthenticatedPrincipal,
     ): SseEmitter {
-        // The original's own access pins, before its log is read: an attach is a read of that run.
-        results?.requireAuthorized(executionId, ResultReaders.rest(principal))
+        // The original's own access pins: an attach is a read of that run (#1288). A recorded run is judged here, before its
+        // log is read; one with no row yet has no pins to judge (#1315), so the follow judges them before its first event.
+        val admit: () -> Unit = { results?.requireAuthorized(executionId, ResultReaders.rest(principal)) }
+        if (executionRepository.findById(principal.requireWorkspace().id, executionId) != null) admit()
         return when (val read = streamer.load(executionId)) {
             is ReplayRead.Log -> {
-                streamer.follow(executionId, principal)
+                streamer.follow(executionId, principal, admit)
             }
 
             is ReplayRead.Unavailable -> {
@@ -260,7 +265,7 @@ class ExecutionStreamLauncher(
             ReplayRead.Absent -> {
                 val record = executionRepository.findById(principal.requireWorkspace().id, executionId)
                 if (record == null || record.completedAt == null) {
-                    return streamer.follow(executionId, principal)
+                    return streamer.follow(executionId, principal, admit)
                 }
                 throw ApiException(
                     PipelineErrorCodes.Result.EXPIRED,
