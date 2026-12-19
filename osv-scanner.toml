@@ -69,12 +69,16 @@ ignoreUntil = 2027-02-15
 #    fix is Spring Framework 7.0.9. #834 tracks the Boot 4.1 migration.
 #    Owner ruling 2026-12-04: renewed once more, to 2026-12-19, the one end
 #    date of the three Spring entries; #834 is scheduled as the next work.
+#    Owner ruling 2026-12-19: all three Spring entries renewed for 14 days, to
+#    2027-01-02, so that checkpoint 1 of the DP Auth phase 2 work can be
+#    published on develop. #834 has not started; it is the next work after
+#    that publication.
 #    SpringAdvisoryExemptionsTest guards the absence (#461, #834).
 
 [[IgnoredVulns]]
 id = "GHSA-pc63-qcmh-9cmg" # spring-webmvc 6.2.19 — XsltView never configured, no 6.2.x fix; owner ruling (triaged 2026-10-05, #461)
-reason = "Owner ruling 2026-12-04: renewed to 2026-12-19, following the 2026-11-05 renewal. XsltView/XsltViewResolver/XSLT configuration is absent and guarded by SpringAdvisoryExemptionsTest. The fix is the move to Boot 4.1 / Framework 7 (#834), scheduled as the next work (#461)."
-ignoreUntil = 2026-12-19
+reason = "Owner ruling 2026-12-04: renewed to 2026-12-19, following the 2026-11-05 renewal. XsltView/XsltViewResolver/XSLT configuration is absent and guarded by SpringAdvisoryExemptionsTest. The fix is the move to Boot 4.1 / Framework 7 (#834), scheduled as the next work (#461). Owner ruling 2026-12-19: renewed to 2027-01-02; #834 is the next work after checkpoint 1 of the DP Auth phase 2 work is published on develop."
+ignoreUntil = 2027-01-02
 
 #  * spring-webmvc 6.2.19 (CRITICAL 9.8, CVE-2026-47890, SSE stream corruption
 #    with view fragments, CWE-93) — reviewed into the GitHub database
@@ -92,12 +96,13 @@ ignoreUntil = 2026-12-19
 #    Spring Framework 7.0.9, the same Boot 4 migration as the XsltView entry
 #    above. Guarded by SpringAdvisoryExemptionsTest. Owner ruling 2026-12-04:
 #    renewed once more, to 2026-12-19, with the XsltView entry. #834 replaces
-#    the dependency line. Same expiry, same trackers (#461, #834).
+#    the dependency line. Same expiry, same trackers (#461, #834). Renewed to
+#    2027-01-02 by the owner ruling of 2026-12-19 above.
 
 [[IgnoredVulns]]
 id = "GHSA-j9f9-w8pj-32f8" # spring-webmvc 6.2.19 — no view fragments over SSE, no 6.2.x OSS fix; owner ruling (triaged 2026-10-08, #461)
-reason = "Owner ruling 2026-12-04: renewed to 2026-12-19, following the 2026-11-05 renewal. SSE sends serialize JSON or constant comments, with no ModelAndView/FragmentsRendering or locked WebFlux in any product lockfile (the example relay's own lockfile, examples/dashboard-relay-spring/gradle.lockfile, may lock WebFlux only at 7.0.9 or later, the fixed line; owner ruling 2026-12-02); guarded by SpringAdvisoryExemptionsTest. The fix is the move to Boot 4.1 / Framework 7 (#834), scheduled as the next work (#461)."
-ignoreUntil = 2026-12-19
+reason = "Owner ruling 2026-12-04: renewed to 2026-12-19, following the 2026-11-05 renewal. SSE sends serialize JSON or constant comments, with no ModelAndView/FragmentsRendering or locked WebFlux in any product lockfile (the example relay's own lockfile, examples/dashboard-relay-spring/gradle.lockfile, may lock WebFlux only at 7.0.9 or later, the fixed line; owner ruling 2026-12-02); guarded by SpringAdvisoryExemptionsTest. The fix is the move to Boot 4.1 / Framework 7 (#834), scheduled as the next work (#461). Owner ruling 2026-12-19: renewed to 2027-01-02; #834 is the next work after checkpoint 1 of the DP Auth phase 2 work is published on develop."
+ignoreUntil = 2027-01-02
 
 #  * spring-web 6.2.19 (MODERATE 6.1, CVE-2026-59281, cross-site scripting
 #    through EscapedErrors, CWE-79) — the advisory database added the 6.2 line
@@ -115,9 +120,10 @@ ignoreUntil = 2026-12-19
 #    6.2.x fix exists (6.2.20 is enterprise-only); the only fix is Spring
 #    Framework 7.0.9, the same Boot 4 migration as the two entries above.
 #    Owner ruling 2026-12-04: exempt until 2026-12-19, guarded by
-#    SpringAdvisoryExemptionsTest; #834 replaces the dependency line.
+#    SpringAdvisoryExemptionsTest; #834 replaces the dependency line. Renewed
+#    to 2027-01-02 by the owner ruling of 2026-12-19 above.
 
 [[IgnoredVulns]]
 id = "GHSA-549f-4rpc-3rw9" # spring-web 6.2.19 — no escaped Errors, no field-error accessor or tag, no 6.2.x OSS fix; owner ruling (triaged 2026-12-04, #834)
-reason = "Triaged 2026-12-04; owner ruling 2026-12-04: no main source names getFieldErrors/getFieldError (as a call or a Kotlin property), EscapedErrors, BindStatus or Spring's RequestContext, and no main source or resource uses a field-error or form-binding tag; guarded by SpringAdvisoryExemptionsTest. No 6.2.x OSS fix; the fix is the move to Boot 4.1 / Framework 7 (#834)."
-ignoreUntil = 2026-12-19
+reason = "Triaged 2026-12-04; owner ruling 2026-12-04: no main source names getFieldErrors/getFieldError (as a call or a Kotlin property), EscapedErrors, BindStatus or Spring's RequestContext, and no main source or resource uses a field-error or form-binding tag; guarded by SpringAdvisoryExemptionsTest. No 6.2.x OSS fix; the fix is the move to Boot 4.1 / Framework 7 (#834). Owner ruling 2026-12-19: renewed to 2027-01-02; #834 is the next work after checkpoint 1 of the DP Auth phase 2 work is published on develop."
+ignoreUntil = 2027-01-02
