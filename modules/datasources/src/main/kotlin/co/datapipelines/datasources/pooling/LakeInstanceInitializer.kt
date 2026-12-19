@@ -47,6 +47,17 @@ class LakeViewInit(
  * beside active readers on routine connection creation is exactly what the once-per-generation
  * rule removes.
  *
+ * ## Where `http_proxy` takes effect (#1321)
+ *
+ * A managed row's egress proxy admits the configured object store and refuses every other host,
+ * and DuckDB sends extension downloads through `http_proxy` too. The strict half therefore runs in
+ * three steps: the adapter's statements without `SET http_proxy`, the plan's prelude, then
+ * `SET http_proxy`. The prelude's `INSTALL`/`LOAD` of `avro` and `iceberg` runs before the proxy, as
+ * the adapter's own `httpfs` and `aws` statements do, and with new extension repositories already
+ * forbidden. The prelude reads no object store. Every view, the pre-lock CA warm-up (which clears
+ * and restores the proxy itself) and the lockdown come after the proxy is set, so no object-store
+ * read starts without it.
+ *
  * ## Transition-only recording
  *
  * The initializer seeds its last-known outcomes from the registry rows the pool was built with
@@ -57,7 +68,10 @@ class LakeViewInit(
  * bookkeeping seam must not take a healthy datasource down.
  */
 class LakeInstanceInitializer(
-    /** The adapter's own `connectionInit` statements — strict, before everything of the plan's. */
+    /**
+     * The adapter's own `connectionInit` statements, all strict. They run before everything of the
+     * plan's, except `SET http_proxy`: that one runs after the plan's prelude and before its views.
+     */
     private val adapterInit: List<String>,
     private val plan: LakeViewPlan,
     private val datasourceName: String,
@@ -93,7 +107,12 @@ class LakeInstanceInitializer(
         // Strict half: the adapter init (extensions, secret, limits) and the plan's prelude
         // (ATTACHes, schemas) fail the build exactly as the joined connectionInitSql did —
         // they are shared infrastructure, and a failure there is never one table's fault.
-        (adapterInit + plan.prelude).forEach { statement -> connection.createStatement().use { it.execute(statement) } }
+        // #1321: the egress proxy refuses the extension host, so it is set after the prelude's
+        // INSTALLs and before the first view, which is the first object-store read.
+        val (proxyStatements, nonProxyAdapterInit) = adapterInit.partition { it.startsWith(HTTP_PROXY_SET_PREFIX) }
+        (nonProxyAdapterInit + plan.prelude + proxyStatements).forEach { statement ->
+            connection.createStatement().use { it.execute(statement) }
+        }
         plan.views.forEach { view -> applyView(connection, view) }
         if (lockdown.isNotEmpty()) {
             warmCaBundleBeforeLockdown(connection)

@@ -49,6 +49,8 @@ own-module      co.datapipelines.config.StagingH2ConfigKeysSpecDriftTest  reache
 own-module      co.datapipelines.config.VisualizationRulesTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.dependencies.DependencyContractBoundaryTest  reaches the root (marker) to read only its own module: modules/dependency-contract/src/main/kotlin
 own-module      co.datapipelines.dependencies.GraphFingerprintTest  reaches the root (marker) to read only its own module: modules/dependency-contract/src/test/resources/
+own-module      co.datapipelines.lake.definitions.LakeDefinitionBodiesTest  pure :modules:lake unit test; lexical word 'tags' matches CleanupHarness.tags (WiringFixtures.kt), reads nothing outside :modules:lake
+own-module      co.datapipelines.lake.maintenance.inventory.StorageClassifierTest  pure :modules:lake unit test; lexical word 'recipe' matches CleanupHarness.recipe (PurgeFixtures.kt), reads nothing outside :modules:lake
 own-module      co.datapipelines.mcp.DocSetGoldenTest  reaches the root (marker,user.dir) to read only its own module: modules/mcp-server/src/main/resources/skill modules/mcp-server/src/test/resources/docs-golden
 own-module      co.datapipelines.mcp.NewRootConfirmationTest  reaches the root (marker,user.dir) to read only its own module: modules/mcp-server/src/main/resources/skill/core.md
 own-module      co.datapipelines.mcp.SkillCoreRulesTest  reaches the root (marker,user.dir) to read only its own module: modules/mcp-server/src/main/resources/skill/core.md modules/mcp-server/src/main/resources/skill/pipelines.md
@@ -205,7 +207,6 @@ waived-for-cost co.datapipelines.integration.ManagedLakeDeliveryE2eTest  starts 
 waived-for-cost co.datapipelines.integration.TaxiVsRideshareFourEngineE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.WriteRecoveryContractTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.CatalogShapeIntegrationTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.lake.FencedPoolBoundTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.FencedPoolIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.FencedPoolPausedServerIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.LakeBootCheckIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -274,7 +275,6 @@ waived-for-cost co.datapipelines.lake.maintenance.compaction.CompactionGroupPlan
 waived-for-cost co.datapipelines.lake.maintenance.compaction.CompactionRewriteIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.compaction.CompactionRunIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.compaction.CompactionScratchRefusalIntegrationTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.lake.maintenance.inventory.InventoryGuardsTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.inventory.StorageInventoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.keep.KeepTagsCommitIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.manifests.ManifestRewriteIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -291,7 +291,6 @@ waived-for-cost co.datapipelines.lake.maintenance.plan.PlanStaleIntegrationTest 
 waived-for-cost co.datapipelines.lake.maintenance.plan.PlanUsageIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.remove.ClockSkewProbeIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.remove.ReachabilityWalkerIntegrationTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.lake.maintenance.remove.RemovalPlanTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.remove.RemoverFailureIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.remove.RemoverMarkerIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.remove.RemoverOrphanIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -304,11 +303,8 @@ waived-for-cost co.datapipelines.lake.profiles.LakeProfilesIntegrationTest  star
 waived-for-cost co.datapipelines.lake.profiles.LakeProfilesMigrationIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.profiles.LakeTablePausesIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.reporting.LakeFeedLatenessIntegrationTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.parameters.EvaluatorConcurrencyTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.parameters.ParameterEvaluationHistoryIntegrationTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.parameters.ParameterEvaluationObserverTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.parameters.ParameterEvaluatorIntegrationTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.parameters.ParameterEvaluatorTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.parameters.ParameterPinGuardIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.parameters.ParameterSetAuditReadBodyFreeIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.parameters.ParameterSetDashboardGuardsIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -317,9 +313,6 @@ waived-for-cost co.datapipelines.parameters.ParameterSetRestorePinsIntegrationTe
 waived-for-cost co.datapipelines.parameters.ParameterSetServiceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.parameters.ParameterSetStepIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.parameters.ParameterSetTemplatePinsIntegrationTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.parameters.ParameterSetValidatorTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.parameters.ParametersConfigTest  starts a container or context: PostgreSQLContainer
-waived-for-cost co.datapipelines.parameters.SelectorRowsTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.parameters.SelectorRunnerIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.scheduler.LastRunOutcomeFilterInvariantIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.scheduler.ScheduleConditionFilterIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -357,6 +350,7 @@ waived-for-cost co.datapipelines.visualization.TestSessionServiceIntegrationTest
 waived-for-cost co.datapipelines.visualization.VisualizationOverviewCatalogIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.VisualizationReleaseEvidenceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.VisualizationServiceIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.visualization.VisualizationTestCapabilitiesIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.VisualizationTransferServiceTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.web.EmitterDegradedDiagnosticsIntegrationTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.web.LifecycleWriteBoundIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -425,7 +419,6 @@ waived-for-cost co.datapipelines.integration.KeysV2MigrationTest  starts a conta
 waived-for-cost co.datapipelines.integration.ManagedLakeEgressAllowlistE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ManagedLakeEgressProxyE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer, SpringApplicationBuilder
 waived-for-cost co.datapipelines.integration.PermissionSeamE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
-waived-for-cost co.datapipelines.integration.PromotionSenderIntegrationTest  starts a container or context: GenericContainer, PostgreSQLContainer, SpringApplicationBuilder
 waived-for-cost co.datapipelines.integration.RbacCoreMigrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.RoleWalkE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.AuthSurfaceInventoryE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer

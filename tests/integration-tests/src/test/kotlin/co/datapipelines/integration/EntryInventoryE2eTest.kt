@@ -1,13 +1,23 @@
 package co.datapipelines.integration
 
+import com.sun.net.httpserver.HttpServer
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
+import io.kotest.matchers.ints.shouldBeInRange
+import io.kotest.matchers.ints.shouldBeLessThanOrEqual
+import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.context.ApplicationContext
 import java.io.File
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.URI
 import java.net.http.HttpClient
@@ -16,6 +26,11 @@ import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * **Every entry point the application registers has a reviewed row, and every row a registration**
@@ -164,7 +179,384 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
     @Test
     fun `the packaged app listens only on its declared ports and addresses - and exposes only its declared actuator endpoints`() {
         val session = seedObserver()
-        val runtime = PackagedApp.boot().use { app -> app.listeningRows() + app.actuatorRows(session) }
+        assertProcessInventory(PackagedApp.boot().use { app -> app.listeningRows() + app.actuatorRows(session) })
+    }
+
+    /**
+     * #1260: a port chosen here is released before the child binds it, so another process can take
+     * it. Both server ports are collided in turn, and the held application port belongs to a
+     * responder that answers `/health` with UP: readiness read from HTTP alone would accept it.
+     */
+    @Test
+    fun `the packaged app retries on fresh ports when a chosen port is taken before bind - ignores a foreign health responder`() {
+        val session = seedObserver()
+        val foreignHealthHits = AtomicInteger(0)
+        val foreignServer = HttpServer.create(InetSocketAddress(LOOPBACK, 0), 0)
+        foreignServer.createContext("/health") { exchange ->
+            foreignHealthHits.incrementAndGet()
+            val body = """{"status":"UP"}""".toByteArray()
+            exchange.sendResponseHeaders(HTTP_OK, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        foreignServer.start()
+        try {
+            ServerSocket(0, 1, InetAddress.getByName(LOOPBACK)).use { occupiedMgmt ->
+                val ports = CollidingPorts(foreignServer.address.port, occupiedMgmt.localPort)
+                leavesNoLog {
+                    PackagedApp.boot(choosePorts = ports::choose, onRetry = ports::record).use { app ->
+                        println("event=entry.inventory.boot attempts=${ports.attempts} foreignHealthHits=${foreignHealthHits.get()}")
+                        withClue("/health requests sent to a listener the child does not own") { foreignHealthHits.get() shouldBe 0 }
+                        ports.assertBothCollided()
+                        assertProcessInventory(app.listeningRows() + app.actuatorRows(session))
+                    }
+                }
+            }
+        } finally {
+            foreignServer.stop(0)
+        }
+    }
+
+    @Test
+    fun `a packaged app startup failure for any reason other than a port collision fails on the first attempt without retry`() {
+        var attempts = 0
+        val retries = mutableListOf<PackagedApp.RetryEvent>()
+        val err =
+            shouldThrow<IllegalStateException> {
+                PackagedApp
+                    .boot(
+                        choosePorts = {
+                            attempts++
+                            PackagedApp.freePorts()
+                        },
+                        envOverrides = NO_JWT_SECRET,
+                        onRetry = retries::add,
+                    ).close()
+            }
+        attempts shouldBe 1
+        retries.shouldBeEmpty()
+        err.message shouldContain MISSING_JWT_SECRET
+        err.message shouldNotContain "did not become healthy"
+    }
+
+    @Test
+    fun `port-collision retry stops at maxAttempts - keeps diagnostics past LOG_TAIL - cleans up errors - handles mid-scan child exit`() {
+        assertRetryBudgetIsExact()
+        assertCollisionClassifierIsPortBound()
+        assertFaultExcerptKeepsTheViolation()
+        assertSetupErrorsAreCleanedUp()
+        assertLivePollErrorIsCleanedUp()
+        assertPostSnapshotCallbackErrorPropagates()
+        assertMidScanExitIsAChildExit()
+    }
+
+    /**
+     * F1: the child can also exit AFTER a successful ownership poll — between `listening` returning
+     * and the readiness probe. A child already dead at that point must be routed through the
+     * child-exit classification on the same tick, never probed for health on ports it no longer
+     * holds: once with both ports owned and the child killed here, once on the occupied-port
+     * collision where the child dies on its own.
+     */
+    @Test
+    fun `a child exit after a successful port-ownership snapshot skips the health probe and classifies the child log`() {
+        assertPostSnapshotExitAfterBothPortsBoundSkipsHealthProbe()
+        assertPostSnapshotPortCollisionExitClassifiesChildLog()
+    }
+
+    private fun assertRetryBudgetIsExact() {
+        val loopback = InetAddress.getByName(LOOPBACK)
+        ServerSocket(0, 1, loopback).use { first ->
+            ServerSocket(0, 1, loopback).use { second ->
+                val held = listOf(first.localPort, second.localPort)
+                var attempts = 0
+                leavesNoLog {
+                    val err =
+                        shouldThrow<IllegalStateException> {
+                            PackagedApp
+                                .boot(
+                                    maxAttempts = held.size,
+                                    choosePorts = { held[attempts++] to PackagedApp.freePortDistinctFrom(held.toSet()) },
+                                ).close()
+                        }
+                    attempts shouldBe held.size
+                    err.message shouldContain "after ${held.size} attempts"
+                    err.message shouldContain "matchedPort=${second.localPort}"
+                }
+            }
+        }
+    }
+
+    private fun assertCollisionClassifierIsPortBound() {
+        fun classify(log: String) = PackagedApp.findPortInUseCollision(log, appPort = 33943, managementPort = 33944)
+
+        val banner = "Port 33943 was already in use"
+        val app = requireNotNull(classify("p".repeat(350) + " Web server failed to start. $banner.\n" + "x".repeat(LOG_TAIL + 500)))
+        app.port shouldBe 33943
+        app.matchedLine.length shouldBeLessThanOrEqual 300
+        app.matchedLine shouldContain banner
+
+        val management = requireNotNull(classify("PortInUseException: Port 33944 is already in use"))
+        management.port shouldBe 33944
+
+        listOf(
+            "Port 9999 was already in use",
+            "Port 339430 was already in use",
+            "java.net.BindException: Address already in use",
+            MISSING_JWT_SECRET,
+        ).forEach { other -> withClue(other) { classify(other) shouldBe null } }
+    }
+
+    private fun assertFaultExcerptKeepsTheViolation() {
+        val log = "Error: " + "e".repeat(1_200) + "\n" + "p".repeat(400) + " $MISSING_JWT_SECRET\n" + "x".repeat(LOG_TAIL + 500)
+        val excerpt = PackagedApp.extractFaultExcerpt(log)
+        excerpt.length shouldBeLessThanOrEqual 1_000
+        excerpt shouldContain MISSING_JWT_SECRET
+    }
+
+    private fun assertSetupErrorsAreCleanedUp() {
+        failsOnceAndCleansUp(IllegalArgumentException("synthetic post-log setup failure")) { choosePorts, failure ->
+            PackagedApp.boot(choosePorts = choosePorts, afterLogAllocated = { throw failure })
+        }
+
+        val preWrapperPid = AtomicLong(0)
+        failsOnceAndCleansUp(IllegalStateException("synthetic pre-wrapper failure")) { choosePorts, failure ->
+            PackagedApp.boot(
+                choosePorts = choosePorts,
+                afterProcessLaunched = { child ->
+                    preWrapperPid.set(child.pid())
+                    throw failure
+                },
+            )
+        }
+        assertReaped(preWrapperPid.get())
+    }
+
+    /** A `/proc` read that fails while the child lives is a real error: no retry, and never "the child exited". */
+    private fun assertLivePollErrorIsCleanedUp() {
+        val polledPid = AtomicLong(0)
+        failsOnceAndCleansUp(IOException("synthetic live proc failure")) { choosePorts, failure ->
+            PackagedApp.boot(
+                choosePorts = choosePorts,
+                beforeSocketTableRead = { child, _ ->
+                    polledPid.set(child.pid())
+                    throw failure
+                },
+            )
+        }
+        assertReaped(polledPid.get())
+    }
+
+    /**
+     * F2: `afterSocketTableRead` runs outside `pollOwnedPorts`'s `/proc` `IOException` catch, so an
+     * `IOException` from the callback propagates unchanged through `release` cleanup — both after the
+     * child exits inside the callback (never turned into `ChildExited`) and while the child is live.
+     */
+    private fun assertPostSnapshotCallbackErrorPropagates() {
+        val exitedPid = AtomicLong(0)
+        val exitedInHook = AtomicBoolean(false)
+        failsOnceAndCleansUp(IOException("synthetic post-snapshot callback failure after exit")) { choosePorts, failure ->
+            PackagedApp.boot(
+                choosePorts = choosePorts,
+                afterSocketTableRead = { child, _, deadlineMs ->
+                    exitedPid.set(child.pid())
+                    child.destroyForcibly()
+                    val remainingMs = deadlineMs - System.currentTimeMillis()
+                    check(remainingMs > 0L && child.waitFor(remainingMs, TimeUnit.MILLISECONDS)) {
+                        "post-snapshot callback setup: child did not exit before deadline (remainingMs=$remainingMs)"
+                    }
+                    exitedInHook.set(true)
+                    throw failure
+                },
+            )
+        }
+        exitedInHook.get() shouldBe true
+        assertReaped(exitedPid.get())
+
+        val livePid = AtomicLong(0)
+        failsOnceAndCleansUp(IOException("synthetic post-snapshot callback failure while live")) { choosePorts, failure ->
+            PackagedApp.boot(
+                choosePorts = choosePorts,
+                afterSocketTableRead = { child, _, _ ->
+                    livePid.set(child.pid())
+                    throw failure
+                },
+            )
+        }
+        assertReaped(livePid.get())
+    }
+
+    /** The child is held until it has exited, after the poll's liveness check and before its socket table is opened. */
+    private fun assertMidScanExitIsAChildExit() {
+        val hookRan = AtomicBoolean(false)
+        val childExitedInHook = AtomicBoolean(false)
+        val err =
+            shouldThrow<IllegalStateException> {
+                PackagedApp
+                    .boot(
+                        maxAttempts = 1,
+                        envOverrides = NO_JWT_SECRET,
+                        beforeSocketTableRead = { child, deadlineMs ->
+                            if (hookRan.compareAndSet(false, true)) {
+                                val remainingMs = deadlineMs - System.currentTimeMillis()
+                                check(remainingMs > 0L && child.waitFor(remainingMs, TimeUnit.MILLISECONDS)) {
+                                    "mid-scan setup: child did not exit before awaitHealthy deadline (remainingMs=$remainingMs)"
+                                }
+                                childExitedInHook.set(true)
+                            }
+                        },
+                    ).close()
+            }
+        hookRan.get() shouldBe true
+        childExitedInHook.get() shouldBe true
+        err.message shouldContain "the jar died during boot"
+        err.message shouldContain "datapipelines.jwt.secret is missing (set DATAPIPELINES_JWT_SECRET)"
+    }
+
+    /**
+     * A complete two-port ownership snapshot is followed by the child's exit: `awaitHealthy` must
+     * classify it on the SAME tick — no `/health` probe, no second snapshot, no retry on the non-port
+     * exit — and the thrown diagnostic must carry the exit code and the child's own log.
+     */
+    private fun assertPostSnapshotExitAfterBothPortsBoundSkipsHealthProbe() {
+        var attempts = 0
+        var chosenPorts = 0 to 0
+        val retries = mutableListOf<PackagedApp.RetryEvent>()
+        val polls = AtomicInteger(0)
+        val snapshotPoll = AtomicInteger(0)
+        val attemptAtSnapshot = AtomicInteger(0)
+        val observedSnapshot = AtomicReference<Set<Int>>(emptySet())
+        val exitedCode = AtomicInteger(0)
+        val healthProbes = AtomicInteger(0)
+        leavesNoLog {
+            val err =
+                shouldThrow<IllegalStateException> {
+                    PackagedApp
+                        .boot(
+                            choosePorts = {
+                                attempts++
+                                PackagedApp.freePorts().also { chosenPorts = it }
+                            },
+                            onRetry = retries::add,
+                            beforeHealthProbe = { healthProbes.incrementAndGet() },
+                            afterSocketTableRead = { child, ports, deadlineMs ->
+                                val poll = polls.incrementAndGet()
+                                val completeSnapshot =
+                                    ports.containsAll(setOf(chosenPorts.first, chosenPorts.second)) &&
+                                        snapshotPoll.compareAndSet(0, poll)
+                                if (completeSnapshot) {
+                                    attemptAtSnapshot.set(attempts)
+                                    observedSnapshot.set(ports)
+                                    child.destroyForcibly()
+                                    val remainingMs = deadlineMs - System.currentTimeMillis()
+                                    check(remainingMs > 0L && child.waitFor(remainingMs, TimeUnit.MILLISECONDS)) {
+                                        "post-snapshot exit: child did not exit before awaitHealthy deadline (remainingMs=$remainingMs)"
+                                    }
+                                    exitedCode.set(child.exitValue())
+                                }
+                            },
+                        ).close()
+                }
+            snapshotPoll.get() shouldBeGreaterThanOrEqual 1
+            observedSnapshot.get() shouldBe setOf(chosenPorts.first, chosenPorts.second)
+            withClue("/health probes sent after child exited post-snapshot") { healthProbes.get() shouldBe 0 }
+            polls.get() shouldBe snapshotPoll.get()
+            attempts shouldBe attemptAtSnapshot.get()
+            retries.size shouldBe attempts - 1
+            val diedDuringBoot =
+                "the jar died during boot (attempt ${attemptAtSnapshot.get()}/${PackagedApp.MAX_BOOT_ATTEMPTS}, " +
+                    "exit=${exitedCode.get()},"
+            err.message shouldContain diedDuringBoot
+            err.message shouldContain "Tomcat started on port ${chosenPorts.first}"
+        }
+    }
+
+    /**
+     * An occupied-port launch whose ownership poll succeeds before the child dies on the collision:
+     * `awaitHealthy` must classify the exit on poll 1 — no probe, no second snapshot — and the child's
+     * own "already in use" diagnostic, matched port and exit code stay in the thrown error.
+     */
+    private fun assertPostSnapshotPortCollisionExitClassifiesChildLog() {
+        ServerSocket(0, 1, InetAddress.getByName(LOOPBACK)).use { occupied ->
+            val occupiedPort = occupied.localPort
+            var attempts = 0
+            val polls = AtomicInteger(0)
+            val snapshotTaken = AtomicBoolean(false)
+            val childExitedInHook = AtomicBoolean(false)
+            val exitedCode = AtomicInteger(-1)
+            val healthProbes = AtomicInteger(0)
+            leavesNoLog {
+                val err =
+                    shouldThrow<IllegalStateException> {
+                        PackagedApp
+                            .boot(
+                                maxAttempts = 1,
+                                choosePorts = {
+                                    attempts++
+                                    occupiedPort to PackagedApp.freePortDistinctFrom(setOf(occupiedPort))
+                                },
+                                beforeHealthProbe = { healthProbes.incrementAndGet() },
+                                afterSocketTableRead = { child, _, deadlineMs ->
+                                    polls.incrementAndGet()
+                                    if (snapshotTaken.compareAndSet(false, true)) {
+                                        val remainingMs = deadlineMs - System.currentTimeMillis()
+                                        check(remainingMs > 0L && child.waitFor(remainingMs, TimeUnit.MILLISECONDS)) {
+                                            "collision exit: child did not exit before awaitHealthy deadline (remainingMs=$remainingMs)"
+                                        }
+                                        exitedCode.set(child.exitValue())
+                                        childExitedInHook.set(true)
+                                    }
+                                },
+                            ).close()
+                    }
+                snapshotTaken.get() shouldBe true
+                childExitedInHook.get() shouldBe true
+                healthProbes.get() shouldBe 0
+                polls.get() shouldBe 1
+                attempts shouldBe 1
+                exitedCode.get() shouldBe 1
+                err.message shouldContain "the jar failed to bind free ports after 1 attempts"
+                err.message shouldContain "matchedPort=$occupiedPort"
+                err.message shouldContain "Port $occupiedPort was already in use"
+                err.message shouldContain "exit=1"
+            }
+        }
+    }
+
+    /** [boot] must fail with [failure] itself, on one attempt, with nothing suppressed by its cleanup and no log left. */
+    private fun <T : Exception> failsOnceAndCleansUp(
+        failure: T,
+        boot: (choosePorts: () -> Pair<Int, Int>, failure: T) -> PackagedApp,
+    ) {
+        var attempts = 0
+        leavesNoLog {
+            val choosePorts = {
+                attempts++
+                PackagedApp.freePorts()
+            }
+            val thrown = shouldThrow<Exception> { boot(choosePorts, failure).close() }
+            withClue("the original failure propagates unchanged, but got: $thrown") { (thrown === failure) shouldBe true }
+            thrown.suppressed.toList().shouldBeEmpty()
+        }
+        attempts shouldBe 1
+    }
+
+    private fun assertReaped(pid: Long) {
+        pid shouldBeGreaterThan 0L
+        withClue("the launched child $pid is still alive") {
+            ProcessHandle.of(pid).map { it.isAlive }.orElse(false) shouldBe false
+        }
+    }
+
+    private fun leavesNoLog(block: () -> Unit) {
+        val before = packagedAppLogs()
+        block()
+        withClue("child logs left in the temp directory") { (packagedAppLogs() - before).shouldBeEmpty() }
+    }
+
+    private fun packagedAppLogs(): Set<Path> =
+        Files.newDirectoryStream(Path.of(System.getProperty("java.io.tmpdir")), "entry-inventory-app*.log").use { it.toSet() }
+
+    /** The packaged process's ports and actuator endpoints against the inventory, both ways. */
+    private fun assertProcessInventory(runtime: List<EntryRuntime.Entry>) {
         val documented = inventory.filter { it.family in PROCESS_FAMILIES }
 
         println(runtime.joinToString("\n") { "event=entry.inventory.row ${it.key}" })
@@ -192,12 +584,60 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
         return E2eSession.jwt(SharedApp.jwtSecret, OBSERVER_ID, OBSERVER_EMAIL, workspace = null)
     }
 
+    /**
+     * Port choices that collide on the held application port, then on the held management port, then
+     * are free. Each phase ends only when ITS port was the one named: a companion port another process
+     * happens to take re-runs the phase instead of passing for it.
+     */
+    private class CollidingPorts(
+        private val occupiedAppPort: Int,
+        private val occupiedMgmtPort: Int,
+    ) {
+        private val occupied = setOf(occupiedAppPort, occupiedMgmtPort)
+        private val retries = mutableListOf<PackagedApp.RetryEvent>()
+        var attempts = 0
+            private set
+
+        fun choose(): Pair<Int, Int> {
+            attempts++
+            return when {
+                !collided(occupiedAppPort) -> occupiedAppPort to PackagedApp.freePortDistinctFrom(occupied)
+                !collided(occupiedMgmtPort) -> PackagedApp.freePortDistinctFrom(occupied) to occupiedMgmtPort
+                else -> PackagedApp.freePorts()
+            }
+        }
+
+        fun record(event: PackagedApp.RetryEvent) {
+            println(
+                "event=entry.inventory.retry attempt=${event.attempt} appPort=${event.appPort} " +
+                    "managementPort=${event.managementPort} matchedPort=${event.matchedPort} exit=${event.exitCode} " +
+                    "diagnostic=${event.matchedDiagnostic}",
+            )
+            retries += event
+        }
+
+        fun assertBothCollided() {
+            attempts shouldBeInRange 3..PackagedApp.MAX_BOOT_ATTEMPTS
+            occupied.forEach { port ->
+                withClue("no retry named the held port $port: $retries") {
+                    retries.any { it.matchedPort == port && "Port $port" in it.matchedDiagnostic } shouldBe true
+                }
+            }
+        }
+
+        private fun collided(port: Int): Boolean = retries.any { it.matchedPort == port }
+    }
+
     // ------------------------------------------------------------------ the packaged application, as a process
 
     /**
      * The application jar booted as `java -jar` against the shared containers — the same launch
      * `JarSmokeE2eTest` makes (its boot machinery is private to it; consolidating the two is a
      * follow-up). Two ports, both chosen here, so "declared" is a fact of this run, not a guess.
+     *
+     * A chosen port is free only until something else takes it (#1260). [boot] tries again on new ports
+     * when the dead child's own log names one of them as in use, and for no other failure; readiness
+     * asks `/health` only once the CHILD holds both ports, so a foreign listener is never mistaken for it.
      */
     private class PackagedApp private constructor(
         private val process: Process,
@@ -250,8 +690,11 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
                 }.toList()
         }
 
-        /** `(bind address, port)` of every TCP socket in LISTEN state whose inode this process holds open. */
-        private fun listening(): List<Pair<String, Int>> {
+        /**
+         * `(bind address, port)` of every TCP socket in LISTEN state whose inode this process holds open.
+         * [beforeSocketTableRead] runs between the inode scan and the socket tables.
+         */
+        private fun listening(beforeSocketTableRead: () -> Unit = {}): List<Pair<String, Int>> {
             val pid = process.pid()
             val inodes =
                 File("/proc/$pid/fd")
@@ -262,6 +705,7 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
                             .getOrNull()
                             ?.let { Regex("socket:\\[(\\d+)]").matchEntire(it)?.groupValues?.get(1) }
                     }.toSet()
+            beforeSocketTableRead()
             return listOf("tcp", "tcp6")
                 .flatMap { table ->
                     Files.readAllLines(Path.of("/proc/$pid/net/$table")).drop(1).mapNotNull { line ->
@@ -303,14 +747,48 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
             return http.send(request.build(), HttpResponse.BodyHandlers.ofString())
         }
 
-        override fun close() {
-            process.destroy()
-            if (!process.waitFor(STOP_WAIT_S, java.util.concurrent.TimeUnit.SECONDS)) process.destroyForcibly().waitFor()
+        override fun close() = release(process, log, primary = null)
+
+        data class PortCollisionMatch(
+            val port: Int,
+            val matchedLine: String,
+        )
+
+        data class RetryEvent(
+            val attempt: Int,
+            val appPort: Int,
+            val managementPort: Int,
+            val matchedPort: Int,
+            val matchedDiagnostic: String,
+            val exitCode: Int,
+            val logTail: String,
+        )
+
+        /** How one attempt's wait ended; the log is read here because the attempt's cleanup deletes it. */
+        private sealed interface BootOutcome {
+            data object Ready : BootOutcome
+
+            data class ChildExited(
+                val exitCode: Int,
+                val logText: String,
+            ) : BootOutcome
+
+            data class TimedOut(
+                val logText: String,
+            ) : BootOutcome
         }
+
+        /** [boot]'s test seams, bundled so one attempt's hooks travel together. */
+        private class BootSeams(
+            val afterLogAllocated: () -> Unit = {},
+            val afterProcessLaunched: (Process) -> Unit = {},
+            val beforeSocketTableRead: (Process, Long) -> Unit = { _, _ -> },
+            val afterSocketTableRead: (Process, Set<Int>, Long) -> Unit = { _, _, _ -> },
+            val beforeHealthProbe: () -> Unit = {},
+        )
 
         companion object {
             private const val TCP_LISTEN = "0A"
-            private const val HTTP_OK = 200
             private const val HEX = 16
             private const val IPV4_HEX = 8
             private const val IPV6_LOOPBACK = "00000000000000000000000001000000"
@@ -321,43 +799,224 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
             private const val HTTP_TIMEOUT_S = 5L
             private const val STOP_WAIT_S = 30L
 
-            fun boot(): PackagedApp {
-                val (appPort, managementPort) = freePorts()
-                val log = Files.createTempFile("entry-inventory-app", ".log").toFile()
+            /** Attempts [boot] makes when every one of them loses a chosen port to another process. */
+            const val MAX_BOOT_ATTEMPTS = 5
+            private const val MAX_DIAGNOSTIC_LINE_CHARS = 300
+            private const val MAX_FAULT_EXCERPT_CHARS = 1_000
+            private const val MAX_VIOLATION_SPAN_CHARS = 400
+            private const val VIOLATION_TRAILER_CHARS = 40
+            private const val VIOLATION_MARKER = "required by configuration.md"
+            private val VIOLATION = Regex("""required by configuration\.md §\d+\.""")
+
+            /**
+             * Boots the jar and returns once it is healthy, on ports from [choosePorts]. An attempt is
+             * repeated, at most [maxAttempts] times in all, only when the child's log names one of its own
+             * two ports as in use ([onRetry] sees each such attempt). Every attempt that does not return
+             * its app reaps the child and deletes its log. The remaining parameters are test seams.
+             */
+            fun boot(
+                choosePorts: () -> Pair<Int, Int> = ::freePorts,
+                envOverrides: Map<String, String> = emptyMap(),
+                maxAttempts: Int = MAX_BOOT_ATTEMPTS,
+                onRetry: (RetryEvent) -> Unit = {},
+                afterLogAllocated: () -> Unit = {},
+                afterProcessLaunched: (Process) -> Unit = {},
+                beforeSocketTableRead: (Process, Long) -> Unit = { _, _ -> },
+                afterSocketTableRead: (Process, Set<Int>, Long) -> Unit = { _, _, _ -> },
+                beforeHealthProbe: () -> Unit = {},
+            ): PackagedApp {
+                require(maxAttempts >= 1) { "maxAttempts must be at least 1, was $maxAttempts" }
+                // Before any log exists: a missing bootJar is not an attempt.
+                val jarFile = jar()
+                val tempDir = childTempDirectory()
+                val seams =
+                    BootSeams(
+                        afterLogAllocated,
+                        afterProcessLaunched,
+                        beforeSocketTableRead,
+                        afterSocketTableRead,
+                        beforeHealthProbe,
+                    )
+                for (attempt in 1..maxAttempts) {
+                    val (appPort, managementPort) = choosePorts()
+                    val log = Files.createTempFile("entry-inventory-app", ".log").toFile()
+                    var launchedProcess: Process? = null
+                    var transferredToCaller = false
+                    var primary: Throwable? = null
+                    try {
+                        seams.afterLogAllocated()
+                        val process = launch(jarFile, tempDir, log, environment(appPort, managementPort) + envOverrides)
+                        launchedProcess = process
+                        seams.afterProcessLaunched(process)
+                        val app = PackagedApp(process, log, appPort, managementPort)
+                        val ready = finishAttempt(app, app.awaitHealthy(seams), attempt, maxAttempts, onRetry)
+                        if (ready != null) {
+                            transferredToCaller = true
+                            return ready
+                        }
+                    } catch (t: Throwable) {
+                        primary = t
+                        throw t
+                    } finally {
+                        if (!transferredToCaller) release(launchedProcess, log, primary)
+                    }
+                }
+                error("unreachable: the last of $maxAttempts attempts either returns its app or throws")
+            }
+
+            /**
+             * One attempt's verdict: returns its app when ready, hands a child exit to [onRetry] through
+             * `retryOrFail` for the fresh-port retry, and fails a timeout outright.
+             */
+            private fun finishAttempt(
+                app: PackagedApp,
+                outcome: BootOutcome,
+                attempt: Int,
+                maxAttempts: Int,
+                onRetry: (RetryEvent) -> Unit,
+            ): PackagedApp? =
+                when (outcome) {
+                    BootOutcome.Ready -> {
+                        app
+                    }
+
+                    is BootOutcome.ChildExited -> {
+                        onRetry(app.retryOrFail(outcome, attempt, maxAttempts))
+                        null
+                    }
+
+                    is BootOutcome.TimedOut -> {
+                        val tail = outcome.logText.takeLast(LOG_TAIL)
+                        error("the jar did not become healthy in ${BOOT_TIMEOUT_MS / 1000}s — tail:\n$tail")
+                    }
+                }
+
+            /**
+             * Reaps [process] and deletes [log], each whether or not the other worked. A cleanup failure
+             * is never dropped: it joins [primary] when an error is already on its way out, or is thrown.
+             */
+            private fun release(
+                process: Process?,
+                log: File,
+                primary: Throwable?,
+            ) {
+                val failures =
+                    listOfNotNull(
+                        runCatching { process?.let(::terminate) }.exceptionOrNull(),
+                        runCatching { Files.deleteIfExists(log.toPath()) }.exceptionOrNull(),
+                    )
+                val cleanupError = failures.firstOrNull() ?: return
+                failures.drop(1).forEach(cleanupError::addSuppressed)
+                if (primary == null) throw cleanupError
+                primary.addSuppressed(cleanupError)
+            }
+
+            private fun terminate(process: Process) {
+                process.destroy()
+                if (!process.waitFor(STOP_WAIT_S, TimeUnit.SECONDS)) process.destroyForcibly().waitFor()
+            }
+
+            private fun launch(
+                jarFile: File,
+                tempDir: Path,
+                log: File,
+                env: Map<String, String>,
+            ): Process {
                 val builder =
                     ProcessBuilder(
                         File(System.getProperty("java.home"), "bin/java").absolutePath,
-                        "-Djava.io.tmpdir=${childTempDirectory()}",
+                        "-Djava.io.tmpdir=$tempDir",
                         "-jar",
-                        jar().absolutePath,
+                        jarFile.absolutePath,
                     ).redirectErrorStream(true)
                         .redirectOutput(log)
-                builder.environment().putAll(
-                    mapOf(
-                        "SERVER_PORT" to appPort.toString(),
-                        "MANAGEMENT_SERVER_PORT" to managementPort.toString(),
-                        "SPRING_DATASOURCE_URL" to SharedE2e.postgres.jdbcUrl,
-                        "DATAPIPELINES_REDIS_HOST" to SharedE2e.redisHost,
-                        "DATAPIPELINES_REDIS_PORT" to SharedE2e.redisPort.toString(),
-                        "DATAPIPELINES_JWT_SECRET" to SharedApp.jwtSecret,
-                        "DATAPIPELINES_DB_ENCRYPTION_KEY" to SharedApp.encryptionKey,
-                        "DATAPIPELINES_AUTH_BASE_URL" to "http://127.0.0.1:$appPort",
-                        "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_NAME" to "google",
-                        "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_CLIENT_ID" to "inventory",
-                        "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_CLIENT_SECRET" to "inventory",
-                        "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_ISSUER_URI" to SharedApp.oidc.issuer,
-                    ) + MetadataLogins.environment(SharedE2e.postgres),
+                builder.environment().putAll(env)
+                return builder.start()
+            }
+
+            private fun environment(
+                appPort: Int,
+                managementPort: Int,
+            ): Map<String, String> =
+                mapOf(
+                    "SERVER_PORT" to appPort.toString(),
+                    "MANAGEMENT_SERVER_PORT" to managementPort.toString(),
+                    "SPRING_DATASOURCE_URL" to SharedE2e.postgres.jdbcUrl,
+                    "DATAPIPELINES_REDIS_HOST" to SharedE2e.redisHost,
+                    "DATAPIPELINES_REDIS_PORT" to SharedE2e.redisPort.toString(),
+                    "DATAPIPELINES_JWT_SECRET" to SharedApp.jwtSecret,
+                    "DATAPIPELINES_DB_ENCRYPTION_KEY" to SharedApp.encryptionKey,
+                    "DATAPIPELINES_AUTH_BASE_URL" to "http://127.0.0.1:$appPort",
+                    "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_NAME" to "google",
+                    "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_CLIENT_ID" to "inventory",
+                    "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_CLIENT_SECRET" to "inventory",
+                    "DATAPIPELINES_AUTH_OIDC_PROVIDERS_0_ISSUER_URI" to SharedApp.oidc.issuer,
+                ) + MetadataLogins.environment(SharedE2e.postgres)
+
+            /**
+             * Spring Boot's own sentence for a taken port, and only for one of the two ports this attempt
+             * chose: a portless `Address already in use`, or any other port, is not this race.
+             */
+            fun findPortInUseCollision(
+                logText: String,
+                appPort: Int,
+                managementPort: Int,
+            ): PortCollisionMatch? {
+                val match = Regex("""\bPort ($appPort|$managementPort) (?:was|is) already in use\b""").find(logText) ?: return null
+                val lineStart = logText.lastIndexOf('\n', match.range.first) + 1
+                val lineEnd = logText.indexOf('\n', match.range.last).let { if (it < 0) logText.length else it }
+                // The window ends at or after the match, so a long prefix on the line never cuts the port off.
+                val windowStart = maxOf(lineStart, match.range.last + 1 - MAX_DIAGNOSTIC_LINE_CHARS)
+                val windowEnd = minOf(lineEnd, windowStart + MAX_DIAGNOSTIC_LINE_CHARS)
+                return PortCollisionMatch(
+                    port = match.groupValues[1].toInt(),
+                    matchedLine = logText.substring(windowStart, windowEnd).trim(),
                 )
-                val app = PackagedApp(builder.start(), log, appPort, managementPort)
-                app.awaitHealthy()
-                return app
+            }
+
+            /**
+             * The startup fault from the FULL log: configuration violations first, then the generic error
+             * lines, so neither earlier noise nor output after the fault pushes the cause out.
+             */
+            fun extractFaultExcerpt(logText: String): String {
+                val lines = logText.lineSequence().map(String::trim).toList()
+                val violations = lines.filter(VIOLATION::containsMatchIn).map(::violationSpan)
+                val genericContext =
+                    lines.filter { line ->
+                        VIOLATION_MARKER !in line &&
+                            ("APPLICATION FAILED TO START" in line || "Exception:" in line || "Error" in line)
+                    }
+                return (violations + genericContext)
+                    .joinToString(" | ")
+                    .ifEmpty { logText.trim() }
+                    .take(MAX_FAULT_EXCERPT_CHARS)
+            }
+
+            private fun violationSpan(line: String): String {
+                if (line.length <= MAX_VIOLATION_SPAN_CHARS) return line
+                val violationEnd = requireNotNull(VIOLATION.find(line)).range.last + 1
+                val end = minOf(line.length, violationEnd + VIOLATION_TRAILER_CHARS)
+                return line.substring(maxOf(0, end - MAX_VIOLATION_SPAN_CHARS), end).trim()
             }
 
             // Keep both sockets bound until both ports are chosen: a released port can be chosen again (#1027).
-            private fun freePorts(): Pair<Int, Int> =
+            fun freePorts(): Pair<Int, Int> =
                 ServerSocket(0).use { app ->
                     ServerSocket(0).use { management -> app.localPort to management.localPort }
                 }
+
+            /** A free port outside [reserved]; a rejected probe stays open so it cannot be offered again. */
+            fun freePortDistinctFrom(reserved: Set<Int>): Int {
+                val probes = mutableListOf<ServerSocket>()
+                try {
+                    while (true) {
+                        val port = ServerSocket(0).also(probes::add).localPort
+                        if (port !in reserved) return port
+                    }
+                } finally {
+                    probes.forEach(ServerSocket::close)
+                }
+            }
 
             /** The packaged app's own temp directory, below this test JVM's (DEVELOPMENT.md §9.7, #998). */
             private fun childTempDirectory(): Path =
@@ -372,15 +1031,75 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
             }
         }
 
-        private fun awaitHealthy() {
+        /**
+         * Waits for the child to own both ports and answer `/health`. Ownership comes first: while
+         * another process holds [appPort], a request there would reach that process. A child that has
+         * exited by the time the poll returns is classified on the SAME tick, before any probe: a dead
+         * child's ports cannot vouch for it.
+         */
+        private fun awaitHealthy(seams: BootSeams): BootOutcome {
             val deadline = System.currentTimeMillis() + BOOT_TIMEOUT_MS
             while (System.currentTimeMillis() < deadline) {
-                check(process.isAlive) { "the jar died during boot — log:\n${log.readText().takeLast(LOG_TAIL)}" }
-                if (runCatching { get("http://127.0.0.1:$appPort/health") }.getOrNull()?.contains("UP") == true) return
+                val ownedPorts = pollOwnedPorts(deadline, seams)
+                if (ownedPorts == null || !process.isAlive) {
+                    process.waitFor(STOP_WAIT_S, TimeUnit.SECONDS)
+                    return BootOutcome.ChildExited(process.exitValue(), logText())
+                }
+                if (appPort in ownedPorts && managementPort in ownedPorts && answersUp(seams.beforeHealthProbe)) {
+                    return BootOutcome.Ready
+                }
                 Thread.sleep(POLL_MS)
             }
-            close()
-            error("the jar did not become healthy in ${BOOT_TIMEOUT_MS / 1000}s — log:\n${log.readText().takeLast(LOG_TAIL)}")
+            return BootOutcome.TimedOut(logText())
+        }
+
+        private fun answersUp(beforeHealthProbe: () -> Unit): Boolean {
+            beforeHealthProbe()
+            return runCatching { get("http://127.0.0.1:$appPort/health") }.getOrNull()?.contains("UP") == true
+        }
+
+        private fun logText(): String = runCatching { log.readText() }.getOrDefault("")
+
+        /**
+         * The ports the child listens on now, or null when it has exited, which can happen between the
+         * liveness check and the read of its `/proc` tables. A read that fails on a LIVE child is a real
+         * error. [BootSeams.afterSocketTableRead] observes each successful snapshot before it returns.
+         */
+        private fun pollOwnedPorts(
+            deadlineMs: Long,
+            seams: BootSeams,
+        ): Set<Int>? {
+            if (!process.isAlive) return null
+            val ports =
+                try {
+                    listening { seams.beforeSocketTableRead(process, deadlineMs) }.map { it.second }.toSet()
+                } catch (e: IOException) {
+                    // /proc can go before the JVM's reaper has seen the exit.
+                    if (process.waitFor(1, TimeUnit.SECONDS) || !process.isAlive) return null
+                    throw e
+                }
+            seams.afterSocketTableRead(process, ports, deadlineMs)
+            return ports
+        }
+
+        /** The retry a dead child's log asks for; any other cause, or a spent budget, is thrown instead. */
+        private fun retryOrFail(
+            exit: BootOutcome.ChildExited,
+            attempt: Int,
+            maxAttempts: Int,
+        ): RetryEvent {
+            val tail = exit.logText.takeLast(LOG_TAIL)
+            val collision =
+                findPortInUseCollision(exit.logText, appPort, managementPort)
+                    ?: error(
+                        "the jar died during boot (attempt $attempt/$maxAttempts, exit=${exit.exitCode}, " +
+                            "cause=${extractFaultExcerpt(exit.logText)}) — tail:\n$tail",
+                    )
+            check(attempt < maxAttempts) {
+                "the jar failed to bind free ports after $maxAttempts attempts (last appPort=$appPort, managementPort=$managementPort, " +
+                    "matchedPort=${collision.port}, diagnostic=${collision.matchedLine}, exit=${exit.exitCode}) — tail:\n$tail"
+            }
+            return RetryEvent(attempt, appPort, managementPort, collision.port, collision.matchedLine, exit.exitCode, tail)
         }
     }
 
@@ -390,6 +1109,13 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
         val PROCESS_FAMILIES = listOf("port", "actuator")
 
         const val LOG_TAIL = 4000
+        const val LOOPBACK = "127.0.0.1"
+        const val HTTP_OK = 200
+
+        /** A startup fault that is not a port: the validator refuses the boot before anything binds. */
+        val NO_JWT_SECRET = mapOf("DATAPIPELINES_JWT_SECRET" to "")
+        const val MISSING_JWT_SECRET =
+            "datapipelines.jwt.secret is missing (set DATAPIPELINES_JWT_SECRET) — required by configuration.md §2."
         const val OBSERVER_ID = "5a170000-0000-0000-0000-000000000217"
         const val OBSERVER_EMAIL = "inventory-observer@entry.test"
 

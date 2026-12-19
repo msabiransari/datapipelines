@@ -421,14 +421,6 @@ deliveries, so that less of such text goes to one partition at a time. The same 
 30 MiB. DuckDB tracks the difference in [duckdb/duckdb-httpfs#561](https://github.com/duckdb/duckdb-httpfs/issues/561).
 `CopyS3WideTextMemoryTripwireTest` turns red on a driver that no longer fails.
 
-**Very long text values (#1306).** A delivery whose text values are about 100,000 bytes long can fail before the
-append writer is involved. Measured at shipped settings (staging memory limit 1 GiB): 4,096 rows of 100,000 bytes
-fail, 8,192 rows of 40,000 bytes pass. The step that fails is the ordered read of the delivery's staged result (the
-second scan), which runs out of the staging database's memory before it returns a row. The Java writer before #1265
-failed the same way, so the switch did not introduce it. The caller sees `lake.append.failed`; the delivery is
-recorded failed in phase publish with `pipeline.staging.memory_limit_exceeded`; nothing is written and the table is
-unchanged.
-
 **Files are written in the table's order (#968).** On a table with sort columns the second scan of the stable result,
 the one that writes, reads it ordered by the sort columns, each ascending with nulls first (the first scan stays in
 arrival order); a string sort column is compared by Unicode code points, Iceberg's string order, whatever collation the
@@ -440,8 +432,11 @@ without sort columns is written as before: in arrival order, stamped unsorted (s
 the scan. The sort spills into the delivery's existing scratch reservation (`max-delivery-bytes` ×
 `staging-expansion-factor`) on the staging connection's own memory limit; a sort that does not fit fails the append
 with `pipeline.staging.scratch_limit_exceeded`, the delivery ends `FAILED` in phase `publish` with that code, and
-nothing is committed. A sort that exhausts the staging memory limit instead is reported as `lake.append.failed`, with
-`pipeline.staging.memory_limit_exceeded` in the delivery's failure code. A floating-point sort column (#971) is ordered
+nothing is committed. When the rows are too
+wide for one full-row sort in the staging memory limit (#1306), the scan first resolves the order over the sort keys and
+the rows' physical ids, then reads the staged rows in bounded batches, within the same memory and scratch limits. Each
+batch reads the staged result once, so such an append takes longer, under the node's usual timeout. A scan that still
+exhausts the memory limit is reported as `lake.append.failed`, with `pipeline.staging.memory_limit_exceeded` in the delivery's failure code. A floating-point sort column (#971) is ordered
 as Iceberg orders it: nulls first, then `-Infinity`, negative values, `-0.0` before `+0.0`, positive values,
 `+Infinity` and `NaN` last. The engine ranks the two zeros as equal, so the scan adds a tie-breaker on the sign of zero;
 no value is changed, and signed zeros and `NaN` are written bit for bit. Compaction orders its rewrite the same way.

@@ -417,63 +417,390 @@ internal object LakeTuningSourceGuard {
     }
 }
 
-/** Kotlin text with its comments (and, for [code], its string contents) blanked; line structure kept. */
+/**
+ * Kotlin text with its comments (and, for [code], its string and character literal contents) blanked; line
+ * structure kept. A dollar-brace template expression (`${ ... }`) is scanned recursively as code in both modes:
+ * comments inside it are stripped, string and character literals inside it are preserved in [withoutComments]
+ * and blanked in [code], backtick-quoted identifiers are kept as single code tokens in both modes without their
+ * inner characters acting as delimiters, and in [code] mode the template's outer `${` and `}` become one space
+ * each so adjacent templates cannot merge into one token. Raw strings keep their newlines in both modes; an
+ * unterminated line string, character literal or backtick identifier ends before its newline. Bare `$name`
+ * templates stay string content.
+ */
 internal object KotlinText {
     fun code(text: String): String = strip(text, keepStrings = false)
 
     fun withoutComments(text: String): String = strip(text, keepStrings = true)
 
-    @Suppress("CyclomaticComplexMethod", "NestedBlockDepth")
     private fun strip(
         text: String,
         keepStrings: Boolean,
     ): String {
         val out = StringBuilder(text.length)
-        var i = 0
+        scanCode(text, 0, out, keepStrings, stopAtBrace = false)
+        return out.toString()
+    }
+
+    /**
+     * Scans Kotlin code from [start] into [out] and returns the index it stopped at: the closing brace of the
+     * template it was entered from when [stopAtBrace] is set, else the end of [text].
+     */
+    private fun scanCode(
+        text: String,
+        start: Int,
+        out: StringBuilder,
+        keepStrings: Boolean,
+        stopAtBrace: Boolean,
+    ): Int {
+        var depth = 0
+        var i = start
+        while (i < text.length) {
+            val c = text[i]
+            val literalEnd = scanLiteralAt(text, i, out, keepStrings)
+            if (literalEnd != null) {
+                i = literalEnd
+                continue
+            }
+            val next = scanCodeToken(text, i, c, out, stopAtBrace, depth)
+            if (next == i) return i
+            if (c == '{') depth++
+            if (c == '}') depth = maxOf(0, depth - 1)
+            i = next
+        }
+        return i
+    }
+
+    /**
+     * Consumes the one code token at [i] (a comment, a backtick-quoted identifier or the character [c]) and
+     * returns the next index; the enclosing template's closing brace is reported as [i] itself, unconsumed and
+     * unappended, for the caller to stop on. [depth] is the brace depth around [i].
+     */
+    private fun scanCodeToken(
+        text: String,
+        i: Int,
+        c: Char,
+        out: StringBuilder,
+        stopAtBrace: Boolean,
+        depth: Int,
+    ): Int =
+        when {
+            text.startsWith("/*", i) -> {
+                skipBlockComment(text, i, out)
+            }
+
+            text.startsWith("//", i) -> {
+                skipLineComment(text, i)
+            }
+
+            c == '`' -> {
+                scanBacktickIdentifier(text, i, out)
+            }
+
+            c == '{' -> {
+                out.append(c)
+                i + 1
+            }
+
+            c == '}' && stopAtBrace && depth == 0 -> {
+                i
+            }
+
+            else -> {
+                out.append(c)
+                i + 1
+            }
+        }
+
+    /**
+     * Scans a backtick-quoted identifier from its opening backtick through its closing backtick on the same line
+     * (or stops before a newline or at end of input if unterminated), keeping it as one code token so braces,
+     * quotes or comment markers inside it never act as delimiters.
+     */
+    private fun scanBacktickIdentifier(
+        text: String,
+        start: Int,
+        out: StringBuilder,
+    ): Int {
+        var i = start + 1
+        while (i < text.length && text[i] != '\n' && text[i] != '\r') {
+            if (text[i] == '`') {
+                out.append(text, start, i + 1)
+                return i + 1
+            }
+            i++
+        }
+        out.append(text, start, i)
+        return i
+    }
+
+    /** Skips a line comment from its first slash, stopping before the newline that ends it. */
+    private fun skipLineComment(
+        text: String,
+        i: Int,
+    ): Int {
+        var j = i + 2
+        while (j < text.length && text[j] != '\n') j++
+        return j
+    }
+
+    /**
+     * Scans the string or character literal opening at [i], if any, appending its shape and returning the next
+     * index; null when [i] is not a literal opener, leaving [out] untouched.
+     */
+    private fun scanLiteralAt(
+        text: String,
+        i: Int,
+        out: StringBuilder,
+        keepStrings: Boolean,
+    ): Int? =
+        when {
+            text.startsWith("\"\"\"", i) -> scanRawString(text, i, out, keepStrings)
+            text[i] == '"' -> scanLineString(text, i, out, keepStrings)
+            text[i] == '\'' -> scanCharLiteral(text, i, out, keepStrings)
+            else -> null
+        }
+
+    /**
+     * Scans a line string from its opening quote: content kept verbatim in [withoutComments] mode and blanked
+     * in [code] mode, templates scanned as code in both; an unterminated literal ends at its newline, which
+     * stays for the caller to keep. An escape is read before a template opener, so an escaped dollar-brace is
+     * literal text, not a template.
+     */
+    private fun scanLineString(
+        text: String,
+        start: Int,
+        out: StringBuilder,
+        keepStrings: Boolean,
+    ): Int {
+        out.append('"')
+        var i = start + 1
         while (i < text.length) {
             when {
-                text.startsWith("/*", i) -> {
-                    i = skipBlockComment(text, i, out)
+                text[i] == '"' -> {
+                    out.append('"')
+                    return i + 1
                 }
 
-                text.startsWith("//", i) -> {
-                    while (i < text.length && text[i] != '\n') i++
+                text[i] == '\n' -> {
+                    return closeLiteral('"', out, keepStrings, i)
                 }
 
-                text.startsWith("\"\"\"", i) -> {
-                    val end = text.indexOf("\"\"\"", i + RAW_QUOTE).let { if (it < 0) text.length else it + RAW_QUOTE }
-                    val literal = text.substring(i, end)
-                    out.append(if (keepStrings) literal else "\"\"" + "\n".repeat(literal.count { it == '\n' }))
-                    i = end
+                text[i] == '\\' -> {
+                    i = appendEscape(text, i, out, keepStrings)
                 }
 
-                text[i] == '"' || text[i] == '\'' -> {
-                    val quote = text[i]
-                    var j = i + 1
-                    while (j < text.length && text[j] != quote && text[j] != '\n') {
-                        if (text[j] == '\\') j++
-                        j++
-                    }
-                    val end = minOf(j + 1, text.length)
-                    out.append(if (keepStrings) text.substring(i, end) else "$quote$quote")
-                    i = end
+                text.startsWith("\${", i) -> {
+                    i = scanTemplate(text, i, out, keepStrings)
+                }
+
+                keepStrings -> {
+                    out.append(text[i])
+                    i++
                 }
 
                 else -> {
-                    out.append(text[i])
                     i++
                 }
             }
         }
-        return out.toString()
+        return closeLiteral('"', out, keepStrings, i)
     }
 
-    /** Skips a block comment starting at [start] (Kotlin block comments nest), keeping its newlines; returns the next index. */
+    /** Scans a character literal the way [scanLineString] scans a line string; a template cannot open inside one. */
+    private fun scanCharLiteral(
+        text: String,
+        start: Int,
+        out: StringBuilder,
+        keepStrings: Boolean,
+    ): Int {
+        out.append('\'')
+        var i = start + 1
+        while (i < text.length) {
+            when {
+                text[i] == '\'' -> {
+                    out.append('\'')
+                    return i + 1
+                }
+
+                text[i] == '\n' -> {
+                    return closeLiteral('\'', out, keepStrings, i)
+                }
+
+                text[i] == '\\' -> {
+                    i = appendEscape(text, i, out, keepStrings)
+                }
+
+                keepStrings -> {
+                    out.append(text[i])
+                    i++
+                }
+
+                else -> {
+                    i++
+                }
+            }
+        }
+        return closeLiteral('\'', out, keepStrings, i)
+    }
+
+    /**
+     * Scans a raw string from its opening quotes: newlines kept in both modes, templates scanned as code, and
+     * a quote run at least [RAW_QUOTE] long closes it while a shorter run is content (see [scanRawQuoteRun]).
+     * Escapes are plain text here, so a dollar-brace after a backslash still opens a template.
+     */
+    private fun scanRawString(
+        text: String,
+        start: Int,
+        out: StringBuilder,
+        keepStrings: Boolean,
+    ): Int {
+        out.append(if (keepStrings) "\"\"\"" else "\"")
+        var i = start + RAW_QUOTE
+        while (i < text.length) {
+            when {
+                text[i] == '\n' -> {
+                    out.append('\n')
+                    i++
+                }
+
+                text.startsWith("\${", i) -> {
+                    i = scanTemplate(text, i, out, keepStrings)
+                }
+
+                text[i] == '"' -> {
+                    val close = scanRawQuoteRun(text, i, out, keepStrings)
+                    if (close.closed) return close.next
+                    i = close.next
+                }
+
+                keepStrings -> {
+                    out.append(text[i])
+                    i++
+                }
+
+                else -> {
+                    i++
+                }
+            }
+        }
+        return i
+    }
+
+    /**
+     * Reads a run of double quotes inside a raw string: a run at least [RAW_QUOTE] long closes it — the whole
+     * run kept in [withoutComments] mode, one quote in [code] mode — while a shorter run is plain content,
+     * kept whole only in [withoutComments] mode. Returns the index after the run and whether it closed the
+     * string, so the caller always advances past it.
+     */
+    private fun scanRawQuoteRun(
+        text: String,
+        i: Int,
+        out: StringBuilder,
+        keepStrings: Boolean,
+    ): RawQuoteRun {
+        val run = quoteRun(text, i)
+        return when {
+            run >= RAW_QUOTE && keepStrings -> {
+                out.append(text, i, i + run)
+                RawQuoteRun(next = i + run, closed = true)
+            }
+
+            run >= RAW_QUOTE -> {
+                out.append('"')
+                RawQuoteRun(next = i + run, closed = true)
+            }
+
+            keepStrings -> {
+                out.append(text, i, i + run)
+                RawQuoteRun(next = i + run, closed = false)
+            }
+
+            else -> {
+                RawQuoteRun(next = i + run, closed = false)
+            }
+        }
+    }
+
+    /** A run of double quotes inside a raw string: the index after it, and whether it closed the string. */
+    private data class RawQuoteRun(
+        val next: Int,
+        val closed: Boolean,
+    )
+
+    /**
+     * Scans a template from its opening dollar-brace: the code between the braces is scanned (recursively, so
+     * a template may hold strings, comments and further templates), and the braces themselves become one
+     * space on each side in [code] mode and stay visible in [withoutComments] mode.
+     */
+    private fun scanTemplate(
+        text: String,
+        start: Int,
+        out: StringBuilder,
+        keepStrings: Boolean,
+    ): Int {
+        out.append(if (keepStrings) "\${" else " ")
+        val close = scanCode(text, start + 2, out, keepStrings, stopAtBrace = true)
+        if (close < text.length) {
+            out.append(if (keepStrings) "}" else " ")
+            return close + 1
+        }
+        return close
+    }
+
+    /**
+     * Appends the escape at [i] when [keepStrings] and returns the next index; an escape at a line end is a
+     * bare backslash whose newline is left for the caller.
+     */
+    private fun appendEscape(
+        text: String,
+        i: Int,
+        out: StringBuilder,
+        keepStrings: Boolean,
+    ): Int {
+        val next = i + 1
+        return if (next < text.length && text[next] != '\n') {
+            if (keepStrings) out.append(text, i, next + 1)
+            next + 1
+        } else {
+            if (keepStrings) out.append(text[i])
+            next
+        }
+    }
+
+    /**
+     * Closes an unterminated literal at [at]: its quote is appended in [code] mode only, and [at] is returned
+     * unconsumed so the newline after it keeps the line count.
+     */
+    private fun closeLiteral(
+        quote: Char,
+        out: StringBuilder,
+        keepStrings: Boolean,
+        at: Int,
+    ): Int {
+        if (!keepStrings) out.append(quote)
+        return at
+    }
+
+    /** Length of the run of double quotes starting at [i]. */
+    private fun quoteRun(
+        text: String,
+        i: Int,
+    ): Int {
+        var run = 0
+        while (i + run < text.length && text[i + run] == '"') run++
+        return run
+    }
+
+    /**
+     * Skips a block comment starting at [start] (Kotlin block comments nest), keeping its newlines and one
+     * space separator; returns the next index.
+     */
     private fun skipBlockComment(
         text: String,
         start: Int,
         out: StringBuilder,
     ): Int {
+        out.append(' ')
         var depth = 0
         var i = start
         while (i < text.length) {

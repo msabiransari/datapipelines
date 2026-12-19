@@ -86,8 +86,23 @@ tasks.withType<Test>().configureEach {
 }
 
 val e2eForks = providers.gradleProperty("dp.test.forks.e2e").orNull?.toIntOrNull()?.coerceAtLeast(1) ?: 1
-// #1259: keep shared-context groups contiguous within one worker JVM and one 64-class batch across all fork counts.
-balanceIntegrationTestForks(e2eForks, forkEvery = 64)
+val integrationTestSources = layout.projectDirectory.dir("src/test/kotlin").asFile
+val integrationShard =
+    providers.gradleProperty(IntegrationShards.PROPERTY).orNull?.let { IntegrationShards.parseShard(it) }
+val shardClasses: List<String>? =
+    integrationShard?.let { shard ->
+        IntegrationShards.partition(integrationTestSources, shard.index, shard.count).also { selected ->
+            require(selected.isNotEmpty()) {
+                "-P${IntegrationShards.PROPERTY}=${shard.index}/${shard.count} selects no class from $integrationTestSources"
+            }
+        }
+    }
+// #1308: a 71-class shard holds shared-context groups of up to 23 classes, which exceed per-worker
+// capacity at >=4 forks. Pin sharded runs to 1 fork (matching CI); unsharded local runs keep
+// dp.test.forks.e2e unchanged.
+val effectiveE2eForks = if (integrationShard != null) 1 else e2eForks
+// #1259 / #1308: keep shared-context groups contiguous within one worker JVM and one 64-class batch across all fork counts.
+balanceIntegrationTestForks(effectiveE2eForks, forkEvery = 64, selectedClasses = shardClasses)
 
 // 025 B4: the jar smoke (JarSmokeE2eTest) boots the REAL bootJar — the packaged
 // classpath, not exploded classes. The task dependency guarantees the jar exists and is
@@ -118,9 +133,9 @@ tasks.named<Test>("test") {
     // inherits it and stages nothing.
     environment("DATAPIPELINES_STAGING_H2_MAX_MEMORY_MB", "4096")
     // Forks are containers AND contexts: each fork boots its own Postgres/Redis/MySQL set and
-    // its own Spring contexts (SharedE2e is per JVM). Sized by dp.test.forks.e2e, not the
-    // ordinary dp.test.forks — DEVELOPMENT.md §9.5 has the RAM arithmetic.
-    maxParallelForks = e2eForks
+    // its own Spring contexts (SharedE2e is per JVM). Sized by dp.test.forks.e2e for unsharded
+    // runs and pinned to 1 on sharded runs (#1308) — DEVELOPMENT.md §9.5 has the RAM arithmetic.
+    maxParallelForks = effectiveE2eForks
     // #934 recurred with a one-entry context cache. Recycle each test worker after 64 classes
     // to bound the number of suites sharing its heap, while preserving the staging budget.
     forkEvery = 64
@@ -184,3 +199,61 @@ tasks.register<Test>("securityAssuranceTest") {
         systemProperty("junit.jupiter.testclass.order.default", "co.datapipelines.integration.SharedContextClassOrderer")
     }
 }
+
+// #1308: sharded integration runs write atomic incremental JUnit XML checkpoints outside
+// build/test-results/ so a timeout preserves completed cases without double-counting local runs,
+// and finalize `test` with verifyIntegrationShardExecuted (replacing verifyTestsExecuted).
+if (integrationShard != null && shardClasses != null) {
+    val shardLabel = "${integrationShard.index}/${integrationShard.count}"
+    val checkpointDir = layout.buildDirectory.dir("integration-shard-checkpoints")
+    tasks.named<Test>("test") {
+        IntegrationShards.attachIncrementalXml(this, checkpointDir)
+        doFirst {
+            logger.lifecycle(
+                "integration shard $shardLabel: maxParallelForks=$effectiveE2eForks " +
+                    "(requested dp.test.forks.e2e=$e2eForks), ${shardClasses.size} classes\n  " +
+                    shardClasses.joinToString("\n  "),
+            )
+        }
+    }
+    val shardResults = layout.buildDirectory.dir("test-results/test")
+    val verifyIntegrationShardExecuted =
+        tasks.register("verifyIntegrationShardExecuted") {
+            group = "verification"
+            description = "Fails unless this integration shard wrote canonical XML for exactly its classes (#1308)."
+            outputs.cacheIf { false }
+            doLast {
+                IntegrationShards.verifyShardExecuted(shardLabel, shardClasses, shardResults.get().asFile)
+                logger.lifecycle(
+                    "integration shard $shardLabel: ${shardClasses.size} result files = its ${shardClasses.size} classes",
+                )
+            }
+        }
+    tasks.named("test") { finalizedBy(verifyIntegrationShardExecuted) }
+}
+
+// #1308: source-only partition guard (no dependsOn("testClasses") so gate's --offline Kover step stays fast)
+// and publisher self-test wired into `check`.
+val verifyIntegrationShardPartition =
+    tasks.register("verifyIntegrationShardPartition") {
+        group = "verification"
+        description = "Fails unless every integration test class and shared-context group is cleanly partitioned (#1308)."
+        outputs.cacheIf { false }
+        doLast {
+            val names = BrowserShards.testClassNames(integrationTestSources)
+            val shards = IntegrationShards.verifyPartition(integrationTestSources)
+            logger.lifecycle(
+                "integration shard partition: ${names.size} classes in ${shards.size} shards of ${shards.map { it.size }}",
+            )
+        }
+    }
+val verifyIntegrationShardPublisher =
+    tasks.register<Exec>("verifyIntegrationShardPublisher") {
+        group = "verification"
+        description = "Exercises scripts/salvage-partial-junit-xml.py via scripts/salvage-partial-junit-xml-test.py (#1308)."
+        outputs.upToDateWhen { false }
+        outputs.cacheIf { false }
+        workingDir = rootProject.projectDir
+        commandLine("python3", rootProject.file("scripts/salvage-partial-junit-xml-test.py").absolutePath)
+    }
+tasks.named("check") { dependsOn(verifyIntegrationShardPartition, verifyIntegrationShardPublisher) }

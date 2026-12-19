@@ -1,9 +1,9 @@
 # Observability Specification
 
-**Status:** v1.106 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
+**Status:** v1.107 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-17
+**Last updated:** 2026-12-19
 
 ---
 
@@ -485,6 +485,7 @@ Delivery storage failures report the exception class and first SQLSTATE using §
 | INFO | `lake.delivery.landed` | Slot/scratch, trusted manifest and every target's ledger receipt were admitted | `execution_id`, `targets`, `files`, `bytes`, `deadline`, `cause=none`, `sql_state=none` |
 | INFO | `lake.delivery.already_published` | Permanent duplicate evidence skips this target's append | `delivery_id`, `operation_id`, `message="already published"`, `cause=none`, `sql_state=none` |
 | INFO | `lake.append.started` | Grant and table lease admitted the conditional PUBLISHING claim | `delivery_id`, `operation_id`, `table_id`, `deadline`, `cause=none`, `sql_state=none` |
+| INFO | `lake.append.ordered_scan_batched` | The primary ordered scan exhausted the staging database's memory limit before opening a cursor, so the batched wide-row fallback begins (#1306, [Lake §7](lake.md#7-append-publication)) | `cause=memory_limit`, `engine_reading` (the staging engine's `used/limit` memory reading) |
 | INFO | `lake.delivery.concluded` | Delivery and attempt stamps committed together; zero-row stale transitions emit nothing | `table_id`, `delivery_id`, `operation_id`, `outcome`, `settled`, `cause=none`, `sql_state=none` |
 | WARN | `lake.append.failed` | Publication unwound after recording a safe failed/unknown verdict where possible | `delivery_id`, `operation_id`, `cause`, `sql_state` |
 | WARN | `lake.append.stamp_failed` | Outcome stamping failed; permanent revision evidence and the sweep recover the verdict | `delivery_id`, `operation_id`, `cause`, `sql_state` |
@@ -975,6 +976,7 @@ This is a construction rule, not a filter — the redacting encoder covers logs,
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-16 | v1.107 | 1306 (#1306) — renumbered at merge after #1291's v1.106 | **§3.4S** gains INFO `lake.append.ordered_scan_batched` (`cause=memory_limit`, `engine_reading`): the primary ordered scan exhausted the staging database's memory limit before opening a cursor and the batched wide-row fallback begins. |
 | 2026-12-17 | v1.106 | 1291 (#1291, P01b promotion transport) | **§3.4D**'s promotion lines name the operation: `plan_ready`, `step` and `run_ended` carry `operation_id` (and `step` its `step_id`) in place of `run_id`; `step` gains the outcome `settled_stopped`, `run_ended` the state `unknown`. The receiver's line carries `operation_id`, `step_id`, `family`, `added`, `unchanged` and `staged` in place of `run_id`, `objects`, the per-arm counts and `actor`. |
 | 2026-12-16 | v1.105 | 1289 (#1289, R02b result recovery) | New **§3.4AC**: the `result.*` events of shared computations, their recovery and the restore quarantine; `result` joins the enforced namespaces. **§4.1** gains `datapipelines.result.coordination`; `datapipelines.result.reuse` gains the outcome `joined` and loses `not_published`, which the coordination counter replaces. `retention.step_failed` may name `result_fills`. No id, locator or digest is a tag. |
 | 2026-12-15 | v1.104 | 1288 (#1288, R02a result references) | **§4.1** gains six `datapipelines.result.*` counters (computations, reuse, reused bytes, source reads, page reads, expired reads). **§3.4:** `retention.step_failed` may name `result_references`. No id, locator or digest is a tag or a log field. |

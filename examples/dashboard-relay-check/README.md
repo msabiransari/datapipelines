@@ -125,7 +125,9 @@ session below actually ran against; use any free port of yours.)
 **3. Run the check.** This session is the real output of exactly those two commands — the
 reference relay with the fast timers above, the check in the fast profile (the env var rides the
 command because the CLI's default is the full profile), one line per rule family shown (the
-report is one `PASS`/`FAIL`/`MANUAL`/`SKIP` line per rule, one indented line per subcheck):
+report is one `PASS`/`FAIL`/`MANUAL`/`SKIP` line per rule, one indented line per subcheck). The
+`R10.non-stream-total` line is from a later run of the same relay, timers and profile, taken when
+that probe's fast early tolerance became 25 ms:
 
 ```
 $ RELAY_CHECK_PROFILE=fast node check.mjs --relay http://127.0.0.1:18080 \
@@ -138,7 +140,7 @@ PASS R7
   PASS R7.closed-set 48 upstream requests carried exactly DP-API-Key, Accept, Content-Type, Accept-Encoding: identity, DP-Correlation-Id (fresh each time) and the transport framing; a relay may also send DP-End-User-Id, and this tool does not check where its value comes from (R7.end-user); nothing the browser sent traveled
   MANUAL R7.end-user on every one of the four routes the relay sends the signed-in person's own id, taken from its own sign-in record — never anything the browser sent, and none when nobody is signed in; this tool sends no end user's id and did not check this — each relay's own tests do: for the Node example modules/web/src/test/js/dashboard-proxy.test.mjs, for the Spring example examples/dashboard-relay-spring/src/test/kotlin/com/example/dashboardrelay/EndUserIdentityTest.kt; for another relay, that relay's own tests or a person
 PASS R10
-  PASS R10.non-stream-total a drip that outlives the total-answer deadline: the read ended error at 300.67404399999987 ms (expected 300 ± 10/100); 32 bytes arrived
+  PASS R10.non-stream-total a drip that outlives the total-answer deadline: the read ended error at 299.7834310000003 ms (expected 300 ± 25/100); 47104 bytes arrived
   PASS R10.stream-idle a stream that goes silent after its headers: the read ended error at 301.810246 ms after the headers (expected 300 ± 10/100)
   PASS R10.idle-reset a stream that writes one frame and falls silent: the read ended error at 301.4693910000001 ms after the last write (expected 300 ± 10/100; a relay that armed the timer on the headers alone would cut about 100.48014700000022 ms early)
 PASS R13
@@ -293,7 +295,7 @@ and the run is INCOMPLETE; missing any of them is exit 1, not a shorter pass.
 | | fast | full (`--slow`) |
 |---|---|---|
 | the relay's timers (connect / headers / answer / idle) | 100 / 300 / 300 / 300 ms | 5000 / 60000 / 60000 / 60000 ms |
-| the check's tolerance (early / late) | 10 / 100 ms | 100 / 1000 ms |
+| the check's tolerance (early / late) | 10 / 100 ms (`R10.non-stream-total`: 25 / 100 ms) | 100 / 1000 ms |
 | R14 frame deadline / headers-first | 150 / 150 ms | 150 / 300 ms |
 | R16 heartbeat cadence / at-once window / cap | 100 / 300 / 3000 ms | 1000 / 1000 / 10000 ms |
 | H3 heartbeat-only window (C5) | 3000 ms | 90000 ms |

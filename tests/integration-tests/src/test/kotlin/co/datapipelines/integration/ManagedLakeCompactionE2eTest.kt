@@ -1,9 +1,13 @@
 package co.datapipelines.integration
 
+import ch.qos.logback.classic.Logger
 import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
+import co.datapipelines.logcapture.capturingLogEvents
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import io.kotest.assertions.assertSoftly
+import io.kotest.assertions.fail
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
@@ -21,6 +25,7 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.io.TempDir
+import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
@@ -53,6 +58,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
+import kotlin.math.ceil
 
 /**
  * #969 C13, C14 through the production adapter, C16 (a)'s object-store read and D9: the production beans (the staging
@@ -76,6 +82,10 @@ import kotlin.concurrent.thread
  * `COPY … RETURN_STATS`, so the timing runs time a whole COPY (the stored one aborts after it, before publication) and the
  * deadline runs prove the COPY started before the deadline and was stopped inside the statement; the direct adapter
  * cases write to a fresh test-owned destination under the table's `data/`, left uncommitted for the remover.
+ *
+ * #1319: the adapter's timing COPY calibrates itself, so a fast runner still leaves room for a deadline at the statement
+ * timeout's one-second grain, and its deadline run must show the statement executing before the deadline, no result
+ * handed over, and the adapter's own event naming the statement's timeout.
  */
 @SpringBootTest(classes = [DatapipelinesApplication::class], webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -344,21 +354,7 @@ class ManagedLakeCompactionE2eTest {
         val files = dataKeys(TIMING).map { "s3://$BUCKET/$it" }
         files shouldHaveSize 2
         val revisions = revisions(TIMING)
-        // The same two small, narrow files listed thousands of times: the statement reads every entry from the object
-        // store, sorts and writes them, long enough to place a deadline inside it at the timeout's one-second grain.
-        val inputs = List(TIMING_REPEATS) { files }.flatten()
-
-        // Timed with ample time first: one whole COPY into a fresh test-owned destination under the table's data/ (left
-        // uncommitted for the remover). C16 (a): the trusted database read every listed s3:// key through the configured
-        // secret, and the returned file statistics count every row of every listed entry.
-        val timed = adapterCopy(TIMING, statement, inputs, Instant.now().plus(AMPLE))
-        withClue("the timing COPY: ${timed.failure}") { timed.failure shouldBe null }
-        timed.records shouldBe TIMING_ROWS * 2 * TIMING_REPEATS
-        timed.outputs shouldBeGreaterThan 0
-        println(
-            "case=c14_timing records=${timed.records} outputs=${timed.outputs} entry_millis=${timed.entryMillis} " +
-                "copy_millis=${timed.copyMillis} files=${inputs.size}",
-        )
+        val (inputs, timed) = calibratedTimingCopy(statement, files)
         withClue("the whole COPY must outlast twice the statement timeout's one-second grain") {
             timed.copyMillis shouldBeGreaterThan MIN_COPY_MILLIS
         }
@@ -374,22 +370,138 @@ class ManagedLakeCompactionE2eTest {
             stopped.records shouldBe 0L
         }
         adapterCleanedUp(stopped)
+        withClue("(a): the statement was never seen executing before the deadline") {
+            seen(stopped.executingAt).isBefore(stopped.deadline) shouldBe true
+        }
+        withClue("(a): the COPY returned its result before the failure") { stopped.resultHandedOver shouldBe false }
+        withClue("(a): the adapter's deadline event for this call does not name a statement timeout: ${stopped.deadlineEvents}") {
+            timedOutInside(stopped.deadlineEvents, stopped.deadline) shouldBe true
+        }
+        val copyAt = seen(stopped.copyAt)
+        println(
+            "case=c14_adapter_a left_at_copy_ms=${Duration.between(copyAt, stopped.deadline).toMillis()} " +
+                "failure_after_copy_ms=${Duration.between(copyAt, seen(stopped.failedAt)).toMillis()} " +
+                "statement_seen_after_copy_ms=${Duration.between(copyAt, seen(stopped.executingAt)).toMillis()}",
+        )
 
         // (b) already passed at the open: no COPY starts.
         val late = adapterCopy(TIMING, statement, inputs, Instant.now().minusSeconds(1))
         withClue("(b): ${late.failure}") {
             late.failure shouldBe DEADLINE_PASSED
             late.copyAt shouldBe null
+            late.executingAt shouldBe null
+            late.resultHandedOver shouldBe false
             late.records shouldBe 0L
         }
         adapterCleanedUp(late)
         revisions(TIMING) shouldBe revisions
     }
 
+    /**
+     * One whole COPY of [files], the same small, narrow files listed thousands of times: the statement reads every entry from
+     * the object store, sorts and writes them, long enough to place a deadline inside it at the timeout's one-second grain.
+     * A runner that finishes it below [TARGET_COPY_MILLIS] gets a longer list ([calibrationStep]). Each attempt has ample
+     * time, writes to its own fresh destination, and must be correct and cleaned up whatever it took. Answers the accepted
+     * list and its COPY; a sample below the target is never returned.
+     */
+    private fun calibratedTimingCopy(
+        statement: Any,
+        files: List<String>,
+    ): Pair<List<String>, AdapterCopy> {
+        var attempt = 1
+        var repeats = TIMING_REPEATS
+        while (true) {
+            val inputs = List(repeats) { files }.flatten()
+            val timed = adapterCopy(TIMING, statement, inputs, Instant.now().plus(AMPLE))
+            wholeTimingCopy(timed, TIMING_ROWS * files.size * repeats)
+            println(
+                "case=c14_timing attempt=$attempt repeats=$repeats records=${timed.records} outputs=${timed.outputs} " +
+                    "entry_millis=${timed.entryMillis} copy_millis=${timed.copyMillis} files=${inputs.size}",
+            )
+            when (val step = calibrationStep(attempt, repeats, timed.copyMillis)) {
+                CalibrationStep.Accept -> {
+                    return inputs to timed
+                }
+
+                CalibrationStep.Exhausted -> {
+                    fail(
+                        "c14_timing calibration exhausted: attempt=$attempt repeats=$repeats copy_millis=${timed.copyMillis} " +
+                            "target=$TARGET_COPY_MILLIS grant=$ADAPTER_GRANT",
+                    )
+                }
+
+                is CalibrationStep.Retry -> {
+                    repeats = step.repeats
+                }
+            }
+            attempt++
+        }
+    }
+
+    /**
+     * C16 (a): the trusted database read every listed `s3://` key through the configured secret, and the returned file
+     * statistics count every row of every listed entry. Also the controls of C14 (a)'s observations: a whole COPY is seen
+     * executing (a renamed driver frame goes red here) and hands its result over.
+     */
+    private fun wholeTimingCopy(
+        timed: AdapterCopy,
+        rows: Long,
+    ) {
+        withClue("the timing COPY: ${timed.failure}") { timed.failure shouldBe null }
+        timed.records shouldBe rows
+        timed.outputs shouldBeGreaterThan 0
+        adapterCleanedUp(timed)
+        withClue("the watch did not see the whole COPY executing") { timed.executingAt shouldNotBe null }
+        withClue("the whole COPY did not hand its result to the consumer") { timed.resultHandedOver shouldBe true }
+    }
+
     private fun adapterCleanedUp(copy: AdapterCopy) {
         copy.releases shouldBe 1
         copy.leftInScratch.shouldBeEmpty()
         copy.endReserved shouldBe copy.startReserved
+    }
+
+    @Test
+    fun `C14 calibration - a timed COPY is accepted at the target, retried with a longer list below it, and stops at its limits`() {
+        assertSoftly {
+            listOf(
+                Triple(1, 15_000, 4_500L) to CalibrationStep.Accept,
+                Triple(3, 30_000, 4_500L) to CalibrationStep.Accept, // the target wins at both limits
+                Triple(1, 2_000, 1_103L) to CalibrationStep.Retry(10_200),
+                Triple(1, 15_000, 4_499L) to CalibrationStep.Retry(18_755),
+                Triple(1, 29_999, 4_499L) to CalibrationStep.Retry(30_000), // clamped
+                Triple(1, 15_000, 0L) to CalibrationStep.Retry(30_000), // no division by zero
+                Triple(2, 30_000, 3_000L) to CalibrationStep.Exhausted, // below the target at the ceiling
+                Triple(3, 20_000, 3_000L) to CalibrationStep.Exhausted, // below the target on the last attempt
+            ).forEach { (sample, expected) ->
+                val (attempt, repeats, copyMillis) = sample
+                withClue("attempt=$attempt repeats=$repeats copy_millis=$copyMillis") {
+                    calibrationStep(attempt, repeats, copyMillis) shouldBe expected
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `C14 deadline event - only one event of this deadline naming the statement timeout counts as a timeout inside`() {
+        val deadline = Instant.parse("2026-12-18T10:15:30.123456Z")
+
+        fun event(
+            cause: String,
+            at: Instant = deadline,
+        ) = "$DEADLINE_EVENT deadline=$at cause=$cause sql_state=none"
+        assertSoftly {
+            listOf(
+                listOf(event("SQLTimeoutException")) to true,
+                listOf(event("StagingScratchLimitException")) to false,
+                listOf(event("SQLException")) to false,
+                listOf(event("SQLTimeoutException", at = deadline.plusMillis(1))) to false,
+                emptyList<String>() to false,
+                List(2) { event("SQLTimeoutException") } to false,
+            ).forEach { (events, expected) ->
+                withClue("events=$events") { timedOutInside(events, deadline) shouldBe expected }
+            }
+        }
     }
 
     @Test
@@ -633,7 +745,8 @@ class ManagedLakeCompactionE2eTest {
     /**
      * The adapter alone: one reservation from the production bean, the port bean's session, one `COPY` of [files] built by
      * the lake's own functions into a fresh test-owned destination under [table]'s `data/` (never committed; the remover
-     * deletes it). Records when the COPY was entered and how long it ran, apart from the time to reach it.
+     * deletes it). Records when the COPY was entered and how long it ran, apart from the time to reach it, and observes
+     * when its statement was seen executing, whether it handed its result over, and the adapter's deadline events.
      */
     private fun adapterCopy(
         table: String,
@@ -651,29 +764,33 @@ class ManagedLakeCompactionE2eTest {
         val reservation = invoke(observer.proxy(), "reserve", ADAPTER_GRANT) as? AutoCloseable ?: error("the budget refused $ADAPTER_GRANT")
         val records = AtomicLong()
         val outputs = AtomicInteger()
+        val handedOver = AtomicBoolean()
         val consume: (ResultSet) -> Unit = { cursor ->
+            handedOver.set(true)
             (invoke(copy, "returnedFiles", cursor) as List<*>).forEach { file ->
                 outputs.incrementAndGet()
                 records.addAndGet(invoke(requireNotNull(file), "getRecordCount") as Long)
             }
         }
         val timing = CopyTiming()
-        val failure =
-            try {
-                val session = invoke(bean(PORT), "open", reservation, deadline, scope)
-                try {
-                    timing.enter(began)
-                    invoke(session, "copy", invoke(copy, "getSql"), files, consume)
-                    timing.leave()
-                } finally {
-                    invoke(session, "close")
-                }
-                null
-            } catch (thrown: Exception) {
-                timing.failedAt = Instant.now()
-                thrown.javaClass.name.also { println("case=adapter_copy failure=$it records=${records.get()} message=${thrown.message}") }
-            } finally {
-                reservation.close()
+        val watch = StatementWatch(Thread.currentThread())
+        var failure: String? = null
+        val logged =
+            capturingLogEvents(LoggerFactory.getLogger(ADAPTER_LOGGER) as Logger) {
+                failure =
+                    try {
+                        val session = invoke(bean(PORT), "open", reservation, deadline, scope)
+                        watchedCopy(session, timing, watch, began) {
+                            invoke(session, "copy", invoke(copy, "getSql"), files, consume)
+                        }
+                        null
+                    } catch (thrown: Exception) {
+                        timing.failedAt = Instant.now()
+                        println("case=adapter_copy failure=${thrown.javaClass.name} records=${records.get()} message=${thrown.message}")
+                        thrown.javaClass.name
+                    } finally {
+                        reservation.close()
+                    }
             }
         return AdapterCopy(
             records = records.get(),
@@ -684,12 +801,40 @@ class ManagedLakeCompactionE2eTest {
             copyAt = timing.copyAt,
             failedAt = timing.failedAt,
             failedInCopy = timing.copyAt != null && timing.copyMillis < 0,
+            executingAt = watch.executingAt,
+            resultHandedOver = handedOver.get(),
+            deadlineEvents = logged.map { it.formattedMessage }.filter { it.startsWith(DEADLINE_EVENT) },
             failure = failure,
             releases = observer.releases.get(),
             startReserved = start,
             endReserved = budgetReserved(),
             leftInScratch = observer.ids.flatMap(::scratchFiles),
         )
+    }
+
+    /**
+     * Runs [copy] in an opened [session], timed and watched, and closes the session. Only that close releases an opened
+     * database and its grant, so nothing before it may skip it.
+     */
+    private fun watchedCopy(
+        session: Any,
+        timing: CopyTiming,
+        watch: StatementWatch,
+        began: Long,
+        copy: () -> Unit,
+    ) {
+        try {
+            timing.enter(began)
+            watch.start()
+            copy()
+            timing.leave()
+        } finally {
+            try {
+                watch.stop()
+            } finally {
+                invoke(session, "close")
+            }
+        }
     }
 
     /** When an adapter COPY was entered, how long reaching it and running it took (milliseconds; -1 when not seen). */
@@ -709,6 +854,32 @@ class ManagedLakeCompactionE2eTest {
         fun leave() {
             copyMillis = (System.nanoTime() - entered) / NANOS_PER_MILLI
         }
+    }
+
+    /**
+     * Polls [caller]'s stack for the driver's execute frame and keeps the first instant it was there (null: never seen). It
+     * only observes: [stop] sets a flag and joins nothing, and the daemon thread ends by itself within one poll. The instant
+     * is read after the stack, so it is never earlier than the sight it records.
+     */
+    private class StatementWatch(
+        private val caller: Thread,
+    ) {
+        @Volatile var executingAt: Instant? = null
+            private set
+        private val running = AtomicBoolean(true)
+
+        fun start() {
+            thread(isDaemon = true, name = "c14-statement-watch") {
+                while (running.get() && executingAt == null) {
+                    if (caller.stackTrace.any { it.className == DRIVER_STATEMENT && it.methodName.startsWith("execute") }) {
+                        executingAt = Instant.now()
+                    }
+                    Thread.sleep(SAMPLE_MILLIS)
+                }
+            }
+        }
+
+        fun stop() = running.set(false)
     }
 
     /** [table]'s `COPY` for [statement], built by the lake's own function at the table's profile and [operationId]. */
@@ -1287,6 +1458,17 @@ class ManagedLakeCompactionE2eTest {
         val leftInScratch: List<String>,
     )
 
+    /** What [calibrationStep] says to do with a timed COPY. */
+    private sealed interface CalibrationStep {
+        data object Accept : CalibrationStep
+
+        data object Exhausted : CalibrationStep
+
+        data class Retry(
+            val repeats: Int,
+        ) : CalibrationStep
+    }
+
     private data class AdapterCopy(
         val records: Long,
         val outputs: Int,
@@ -1296,6 +1478,9 @@ class ManagedLakeCompactionE2eTest {
         val copyAt: Instant?,
         val failedAt: Instant?,
         val failedInCopy: Boolean,
+        val executingAt: Instant?,
+        val resultHandedOver: Boolean,
+        val deadlineEvents: List<String>,
         val failure: String?,
         val releases: Int,
         val startReserved: Long,
@@ -1325,8 +1510,19 @@ class ManagedLakeCompactionE2eTest {
         private const val DEADLINE_ROWS = 8_000_000L
         private const val MIN_ROW_GROUP_BYTES = 64 * 1024L
         private val AMPLE: Duration = Duration.ofMinutes(10)
-        private const val TIMING_REPEATS = 2_500
-        private const val TIMING_ROWS = 6_000L
+
+        /**
+         * #1319: the adapter timing COPY's list, two files of [TIMING_ROWS] rows each listed [TIMING_REPEATS] times at first
+         * and [MAX_TIMING_REPEATS] at most. Many small entries make the COPY long, not many rows: the 128 MiB engine fails
+         * at 120,000,000 rows whatever the scratch grant, and the ceiling is 90,000,000. Measured 2026-12-18 on the
+         * workstation: 8.0 to 9.1 s at the start, 16.9 to 17.7 s at the ceiling.
+         */
+        private const val TIMING_REPEATS = 15_000
+        private const val MAX_TIMING_REPEATS = 30_000
+        private const val TIMING_ROWS = 1_500L
+        private const val TARGET_COPY_MILLIS = 4_500L
+        private const val MAX_CALIBRATION_ATTEMPTS = 3
+        private const val CALIBRATION_HEADROOM = 1.25
         private const val TWO_GROUPS_ROWS = 100_000L
 
         /**
@@ -1357,6 +1553,9 @@ class ManagedLakeCompactionE2eTest {
         private const val STATEMENT = "co.datapipelines.lake.maintenance.compaction.CompactionStatement"
         private const val PARQUET_COPY = "co.datapipelines.lake.parquet.DuckDbParquetCopy"
         private const val PROFILE_DOCUMENT = "co.datapipelines.lake.profiles.LakeProfileDocument"
+        private const val ADAPTER_LOGGER = "co.datapipelines.web.config.TrustedCompactionScratch"
+        private const val DEADLINE_EVENT = "event=lake.maintenance.compaction_deadline"
+        private const val DRIVER_STATEMENT = "org.duckdb.DuckDBPreparedStatement"
         private const val DEADLINE_PASSED = "co.datapipelines.lake.maintenance.compaction.CompactionDeadlinePassed"
         private const val ROW_COUNT_MISMATCH = "co.datapipelines.lake.maintenance.compaction.CompactionRowCountMismatch"
 
@@ -1419,6 +1618,30 @@ class ManagedLakeCompactionE2eTest {
         ): String =
             "SELECT i::BIGINT AS id, (hash(i) % 1000000)::INTEGER AS k, repeat(chr((65 + i % 3)::INTEGER), 240) || " +
                 "(i % 50)::VARCHAR AS payload FROM range($start, ${start + rows}) t(i)"
+
+        /** Accept at the target; below it, stop on the last attempt or at the ceiling, else retry with a strictly longer list. */
+        private fun calibrationStep(
+            attempt: Int,
+            repeats: Int,
+            copyMillis: Long,
+        ): CalibrationStep {
+            if (copyMillis >= TARGET_COPY_MILLIS) return CalibrationStep.Accept
+            if (attempt >= MAX_CALIBRATION_ATTEMPTS || repeats >= MAX_TIMING_REPEATS) return CalibrationStep.Exhausted
+            val scaled = ceil(repeats * TARGET_COPY_MILLIS * CALIBRATION_HEADROOM / maxOf(copyMillis, 1L)).toLong()
+            return CalibrationStep.Retry(minOf(MAX_TIMING_REPEATS.toLong(), maxOf(repeats + 1L, scaled)).toInt())
+        }
+
+        /**
+         * Whether the adapter logged exactly one deadline event for [deadline] and the failure it converted was the statement's
+         * timeout: after the deadline it turns any failure into the same exception, so only its event tells them apart.
+         */
+        private fun timedOutInside(
+            events: List<String>,
+            deadline: Instant,
+        ): Boolean {
+            val own = events.filter { it.startsWith("$DEADLINE_EVENT deadline=$deadline ") }
+            return own.size == 1 && " cause=SQLTimeoutException " in own.single()
+        }
 
         private fun type(name: String): Class<*> = Class.forName(name)
 

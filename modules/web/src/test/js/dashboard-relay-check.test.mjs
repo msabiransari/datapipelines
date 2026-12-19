@@ -44,7 +44,9 @@ const PROXY_REF = path.join(ROOT, "examples", "dashboard-proxy", "proxy.mjs");
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "relay-check-selftest-"));
 const BUILD = "ref-" + crypto.createHash("sha256").update(fs.readFileSync(PROXY_REF)).digest("hex").slice(0, 12);
 const FULL = process.env.RELAY_CHECK_PROFILE === "full";
-let keepTmp = false; // a red round leaves its relay logs in TMP for diagnosis
+// A red round leaves its relay logs in TMP for diagnosis. RELAY_CHECK_KEEP_TMP=1 keeps them after a green
+// run too, so each round's own verdict lines can be read from its <round>-check.out (#1320).
+let keepTmp = process.env.RELAY_CHECK_KEEP_TMP === "1";
 
 // Below 10240 — the smallest ephemeral-port start we have seen (this box's
 // net.ipv4.ip_local_port_range is 10240 65535). Above it, a concurrent round's outbound
@@ -2114,9 +2116,27 @@ async function roundOn(lease, name, { source = PROXY_REF, relayEnv = {}, fast = 
     keepTmp = true;
     // #1195: pool() keeps a failure's first 10 lines, and the tail below can lose the verdict that failed; so the
     // lines that did not pass lead, on the first line.
-    const notPassing = combined.split("\n").filter((l) => /^\s*(FAIL|UNVERIFIED) /.test(l)).slice(0, 8).map((l) => l.trim().slice(0, 200));
-    assert.fail(`${name}: exit ${r.code}; not passing: ${notPassing.length ? notPassing.join(" ; ") : "none"}\n${e.message}\n---- check output (tail) ----\n${tail(combined)}\n---- relay log: ${log}`);
+    const notPassing = combined.split("\n").filter((l) => /^\s*(FAIL|UNVERIFIED) /.test(l)).slice(0, 8).map((l) => l.trim().slice(0, 600));
+    // #1320: a --json round prints no such line, and the tail can cut its report anywhere; so the total-answer
+    // verdict leads too, read from whichever report the round printed, or its absence is said.
+    const total = r10TotalVerdict(r.out);
+    const totalShown = total ? `${total.status} ${total.text.slice(0, 600)}` : "no verdict in this round's output";
+    assert.fail(`${name}: exit ${r.code}; R10.non-stream-total: ${totalShown}; not passing: ${notPassing.length ? notPassing.join(" ; ") : "none"}\n${e.message}\n---- check output (tail) ----\n${tail(combined)}\n---- relay log: ${log}`);
   }
+}
+
+// The verdict of R10.non-stream-total in one check's stdout: from its human line, else from its --json report.
+// Null when the output holds neither. It runs while a failure is being reported, so it never throws.
+function r10TotalVerdict(stdout) {
+  const line = stdout.match(/^ *(PASS|FAIL|UNVERIFIED|SKIP|MANUAL) R10\.non-stream-total (.*)$/m);
+  if (line) return { status: line[1], text: line[2] };
+  let report;
+  try { report = JSON.parse(stdout); } catch { return null; }
+  const rules = Array.isArray(report?.rules) ? report.rules : [];
+  const sub = rules
+    .flatMap((rule) => (Array.isArray(rule?.subchecks) ? rule.subchecks : []))
+    .find((s) => s?.id === "R10.non-stream-total");
+  return sub ? { status: String(sub.status), text: String(sub.text) } : null;
 }
 
 // The observation directories: exactly the manifest --print-setup writes, so every claim the
@@ -3599,7 +3619,8 @@ const HOST_PARALLELISM = typeof os.availableParallelism === "function" ? os.avai
 // once there (three Node processes each) made their verdicts depend on load, not on the relay. On a host with fewer
 // than 8 CPUs those two tests run one round per CPU, and every round's and both tests' time fences double. On a
 // larger host nothing changes. The C2 matrix keeps its width: it judges verdict bookkeeping, not timers, and at one
-// round per CPU it would outgrow the file's Gradle bound (EDITOR_JS_FILE_BOUND_SECONDS).
+// round per CPU it would outgrow the file's Gradle bound (EDITOR_JS_FILE_BOUND_SECONDS). One of its rounds runs alone
+// after the rest there (#1320, at the end of C2).
 const SMALL_HOST = HOST_PARALLELISM > 0 && HOST_PARALLELISM < 8;
 const timedWidth = (width) => (SMALL_HOST ? Math.max(1, Math.min(width, HOST_PARALLELISM)) : width);
 const timedFence = (ms) => (SMALL_HOST ? 2 * ms : ms);
@@ -3812,6 +3833,39 @@ test("A.4 every rule turns red when its behavior is removed (the G2 ledger)", { 
     try { fs.unlinkSync(p); } catch { /* fresh */ }
     return p;
   };
+  assert.equal((fs.readFileSync(STAND_IN, "utf8").match(/setImmediate/g) || []).length, 0,
+    "stand-in.mjs must pace its drip with timers: a setImmediate busy loop holds a CPU while the relay and the check still have to deliver the total-answer witness (#1320)");
+  // #1320: what the round "A.4 R10 valid cut with its witness under the old floor" owes. Always: exit 1 (a partial
+  // run) and its two sibling timers at PASS. Then the total-answer line at PASS. One other outcome is let through:
+  // the lower bound uncertified on a printed witness under 275 ms — the host delivered that far behind the cut, and
+  // the check is right to certify nothing.
+  const verifyValidCut = (code, out) => {
+    assert.equal(code, 1, "valid cut: a partial run (--only R10) exits 1");
+    assert.match(out, /^  PASS R10\.stream-idle /m, "valid cut: R10.stream-idle must pass");
+    assert.match(out, /^  PASS R10\.idle-reset /m, "valid cut: R10.idle-reset must pass");
+    const line = (out.match(/^  [A-Z]+ R10\.non-stream-total .*$/m) || ["(no R10.non-stream-total line)"])[0].trim();
+    if (line.startsWith("PASS ")) return;
+    const witness = line.startsWith("UNVERIFIED ") && line.includes("leaving the lower bound uncertified")
+      ? Number((line.match(/drip witness was written at (\d+(?:\.\d+)?) ms/) || [])[1])
+      : NaN;
+    assert.ok(witness < 275, `valid cut: R10.non-stream-total must pass, or be uncertified on a witness under 275 ms: ${line.slice(0, 600)}`);
+  };
+  {
+    // the rule itself, on written-out outputs, before any relay starts: no real relay shows these on demand
+    const idle = "  PASS R10.stream-idle a stream that goes silent\n";
+    const reset = "  PASS R10.idle-reset a stream that writes one frame\n";
+    const drip = (status, rest) => `  ${status} R10.non-stream-total a drip that outlives the total-answer deadline: the read ended error ${rest}\n`;
+    const lowerUncertified = (witness, floor) => drip("UNVERIFIED", `with dial-inclusive close upper bound 350 ms and close ceiling 351 ms (<= 400 ms ceiling), but the last authenticated drip witness was written at ${witness} ms (< ${floor} ms floor), leaving the lower bound uncertified; 38912 bytes arrived`);
+    verifyValidCut(1, drip("PASS", "at 283.5 ms (expected 300 ± 25/100); 38912 bytes arrived") + idle + reset);
+    verifyValidCut(1, lowerUncertified(270, 275) + idle + reset);
+    const totalMustPass = /R10\.non-stream-total must pass/;
+    assert.throws(() => verifyValidCut(1, lowerUncertified(286, 290) + idle + reset), totalMustPass, "a witness between the two floors must be certified");
+    assert.throws(() => verifyValidCut(0, lowerUncertified(270, 275) + idle + reset), /exits 1/, "the let-through line still owes exit 1");
+    assert.throws(() => verifyValidCut(1, lowerUncertified(270, 275) + idle + "  FAIL R10.idle-reset cut early\n"), /R10\.idle-reset must pass/, "the let-through line still owes R10.idle-reset");
+    assert.throws(() => verifyValidCut(1, lowerUncertified(270, 275) + "  UNVERIFIED R10.stream-idle no close\n" + reset), /R10\.stream-idle must pass/, "the let-through line still owes R10.stream-idle");
+    assert.throws(() => verifyValidCut(1, drip("UNVERIFIED", "with authenticated drip witness at 283 ms (>= 275 ms floor, <= 400 ms ceiling), but the close upper bound reached 410 ms (> 400 ms ceiling) without a post-ceiling drip witness, leaving the upper bound uncertified; 38912 bytes arrived") + idle + reset), totalMustPass, "an uncertified upper bound is not let through");
+    assert.throws(() => verifyValidCut(1, drip("FAIL", "at 240 ms (expected 300 ± 25/100); 30720 bytes arrived") + idle + reset), totalMustPass, "an early cut is not let through");
+  }
   const traffic1 = trafficFile(1);
   const traffic2 = trafficFile(2);
   const traffic3 = trafficFile(3);
@@ -3877,17 +3931,17 @@ test("A.4 every rule turns red when its behavior is removed (the G2 ledger)", { 
       relayEnv: { RELAY_ANSWER_MS: "60000" },
       verify: (code, out) => {
         assert.equal(code, 1);
-        assert.match(out, /^  FAIL R10\.non-stream-total /m, "the trickle finishes normally at ~810 ms - outside the [290,400] window");
+        assert.match(out, /^  FAIL R10\.non-stream-total /m, "the trickle finishes normally at ~810 ms - outside the [275,400] window");
         assert.match(out, /^  PASS R10\.stream-idle /m, "the silence cut is a different timer and stays green");
         assert.match(out, /^FAIL R10$/m);
       },
     }),
-    () => round("A.4 answer-260 early cut", {
-      relayEnv: { RELAY_ANSWER_MS: "260" },
+    () => round("A.4 answer-240 early cut", {
+      relayEnv: { RELAY_ANSWER_MS: "240" },
       args: ["--only", "R10"],
       verify: (code, out) => {
         assert.equal(code, 1);
-        assert.match(out, /^  FAIL R10\.non-stream-total /m, "an early 260 ms non-stream cut fails below the 290 ms floor");
+        assert.match(out, /^  FAIL R10\.non-stream-total /m, "an early 240 ms non-stream cut fails below the 275 ms floor");
         assert.match(out, /^  PASS R10\.stream-idle /m);
         assert.match(out, /^  PASS R10\.idle-reset /m);
         assert.match(out, /^FAIL R10$/m);
@@ -3947,15 +4001,24 @@ test("A.4 every rule turns red when its behavior is removed (the G2 ledger)", { 
     }),
     () => round("A.4 R10 post-dispatch prewarmed socket early cut", {
       source: R10_TIMING_PLANT,
-      relayEnv: { PLANT_R10_PREWARM_MS: "65", RELAY_ANSWER_MS: "260" },
+      relayEnv: { PLANT_R10_PREWARM_MS: "65", RELAY_ANSWER_MS: "240" },
       args: ["--only", "R10"],
       verify: (code, out) => {
         assert.equal(code, 1);
         assert.match(out, /^  UNVERIFIED R10\.non-stream-total .*leaving the lower bound uncertified; \d+ bytes arrived$/m);
-        assert.doesNotMatch(out, /^  PASS R10\.non-stream-total /m, "pre-timer socket warm time after browser dispatch must not credit an early 260 ms cut");
+        assert.doesNotMatch(out, /^  PASS R10\.non-stream-total /m, "pre-timer socket warm time after browser dispatch must not credit an early 240 ms cut");
         assert.match(out, /^  PASS R10\.stream-idle /m);
         assert.match(out, /^  PASS R10\.idle-reset /m);
       },
+    }),
+    // #1320: the one round that tells the 275 ms floor from the 290 ms it replaced. The relay's timer starts 65 ms
+    // after the browser's dispatch and fires 284 ms later: 349 ms in all, a valid cut. The last line it delivers was
+    // written shortly before 284 ms, between the two floors: PASS at 275, lower bound uncertified at 290.
+    () => round("A.4 R10 valid cut with its witness under the old floor", {
+      source: R10_TIMING_PLANT,
+      relayEnv: { PLANT_R10_PREWARM_MS: "65", RELAY_ANSWER_MS: "284" },
+      args: ["--only", "R10"],
+      verify: verifyValidCut,
     }),
     () => round("A.4 R10 long-prewarmed pooled socket valid cut", {
       source: R10_TIMING_PLANT,
@@ -4584,10 +4647,19 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
     assert.equal(j.exit_code, 1, `${id} ${mode} json: the JSON's own exit_code must agree with the process exit`);
     assert.ok(j.incomplete_reasons.some((r) => r.includes(matrixJsonFragment(id, mode))), `${id} ${mode} json: the reason must be named: ${JSON.stringify(j.incomplete_reasons)}`);
   };
-  const c2Round = (name, options) => round(name, { ...options, signal: t.signal });
-  const c2RoundWithExtraPort = (name, buildOptions) =>
-    roundWithExtraPort(name, (p) => ({ ...buildOptions(p), signal: t.signal }));
+  const started = []; // the name of every round this matrix started, in start order
+  const c2Round = (name, options) => {
+    started.push(name);
+    return round(name, { ...options, signal: t.signal });
+  };
+  const c2RoundWithExtraPort = (name, buildOptions) => {
+    started.push(name);
+    return roundWithExtraPort(name, (p) => ({ ...buildOptions(p), signal: t.signal }));
+  };
   const rounds = [];
+  // #1320: two rounds owe exit 0 on a complete run, timers included: the two files-off ones. The hosted runner
+  // failed the origin one inside the pool of six, so on a small host that one runs alone after the pool.
+  const afterPool = [];
   for (const [rule, id] of ids) {
     const args = rule === "R24" ? [] : ["--only", rule];
     for (const mode of MODES) {
@@ -4807,7 +4879,7 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
   // and a complete one: the optional-files gate preserved under the origin profile — a
   // files-off instrumented run that allows the origin is complete, owes no file observation,
   // and its three R25 rows sit at PASS beside the R18 pair.
-  rounds.push(async () => {
+  (SMALL_HOST ? afterPool : rounds).push(async () => {
     const obs = makeObsDir("matrix-origin-files-off", { schedule: OBS_SCHEDULE_R18 });
     await c2Round("C2 matrix origin files-off completes", {
       source: INSTRUMENTED,
@@ -4871,8 +4943,19 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
       },
     });
   });
-  assert.equal(rounds.length, 664, `C2 matrix expected 664 rounds, got ${rounds.length}`);
+  assert.equal(rounds.length + afterPool.length, 664, `C2 matrix expected 664 rounds, got ${rounds.length} in the pool and ${afterPool.length} after it`);
   await pool(rounds, OVERLAP_C2_AND_H3 ? 14 : 6, { signal: t.signal });
+  const startedInPool = started.length;
+  await pool(afterPool, 1, { signal: t.signal });
+  // judged by the names that were started: the lists' lengths cannot tell which round each one holds
+  const ranAlone = started.slice(startedInPool);
+  const owedAlone = SMALL_HOST ? ["C2 matrix origin files-off completes"] : [];
+  assert.deepEqual(ranAlone, owedAlone, `C2 matrix: the rounds that ran alone after the pool were ${JSON.stringify(ranAlone)}, expected ${JSON.stringify(owedAlone)}`);
+  for (const name of ["C2 matrix files-off owes no S5.pause-resume", "C2 matrix origin files-off completes"]) {
+    const times = started.filter((n) => n === name).length;
+    assert.equal(times, 1, `C2 matrix: "${name}" was started ${times} times, expected once`);
+  }
+  if (ranAlone.length > 0) t.diagnostic(`${ranAlone.join(", ")} ran alone after the pool of ${rounds.length} rounds`);
 });
 
 // H3 stays MANUAL under --through-hops: runs beside C2's matrix on capable hosts so its 90 s
