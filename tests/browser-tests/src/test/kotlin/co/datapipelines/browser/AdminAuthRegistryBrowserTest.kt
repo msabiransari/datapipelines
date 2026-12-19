@@ -5,6 +5,7 @@ import com.microsoft.playwright.Request
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
@@ -23,6 +24,15 @@ import java.sql.Statement
  *   `/admin/auth/business`.
  */
 class AdminAuthRegistryBrowserTest : BrowserSuite() {
+    /**
+     * Every browser class shares one database, and an active provider puts a button on everyone's login page. This
+     * deployment configures no provider, so the rows here are this class's own.
+     */
+    @AfterEach
+    fun removeRegisteredProviders() {
+        db { it.execute("TRUNCATE public.auth_providers CASCADE") }
+    }
+
     @Test
     fun `super admin navigates Admin to Auth and sees System provider actions with Business absent when off`() {
         val email = "auth-admin-${generatedPassword("u").take(8).lowercase()}@browser.test"
@@ -204,10 +214,16 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
             val path = "$PROVIDERS_API/${requireNotNull(disable.getAttribute("data-provider-id"))}"
             val requests = page.recordRegistryRequests(path, "PUT")
             page.assertAuthDocument()
-            page.waitForResponse({ it.url() == "$baseUrl$path" && it.request().method() == "PUT" }) { disable.click() }
+            val answer =
+                page.waitForResponse({ it.url() == "$baseUrl$path" && it.request().method() == "PUT" }) { disable.click() }
 
             println("W8 System disable PUT count=${requests.size}")
             requests.size shouldBe 1
+            // No deployment registers the transition runtime yet (#1327): a change that ends authority is refused and
+            // writes nothing (docs/rest-api.md, "Closing and restoring authority").
+            answer.status() shouldBe HTTP_UNAVAILABLE
+            jsonText(answer.text(), "error", "details", "reason") shouldBe "transition_runtime_unavailable"
+            providerColumns(registration, "state") shouldBe listOf("ACTIVE")
         }
     }
 
@@ -308,6 +324,7 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         const val HTTP_CREATED = 201
         const val HTTP_FORBIDDEN = 403
         const val HTTP_CONFLICT = 409
+        const val HTTP_UNAVAILABLE = 503
         const val SUFFIX = 8
         const val PROVIDERS_API = "/api/system/v1/admin/auth/providers"
         val OAUTH2_VALUES =

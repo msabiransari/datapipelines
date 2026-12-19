@@ -126,10 +126,9 @@ class LoginGoldenPathBrowserTest : BrowserSuite() {
 
     /**
      * The other door into the same dead end: the OIDC authorization entry, reachable by
-     * bookmark or a stale tab. This deployment registers no providers, so the route 404s
-     * rather than redirecting — which still proves the guard is INERT here (a filter that
-     * bounced unconditionally would answer 302 on a route that has no provider at all),
-     * and `OidcSignedInBounceFilterTest` owns the redirect itself with the chain mocked.
+     * bookmark or a stale tab. The provider registry wires the sign-in chain on every
+     * deployment (#1293), one without providers included, so the bounce is live here and
+     * sends a signed-in visitor to the dashboard (`docs/ui-screens.md` §4.1).
      */
     @Test
     fun `the oidc authorization entry is not a login form for a signed-in visitor`() {
@@ -138,9 +137,9 @@ class LoginGoldenPathBrowserTest : BrowserSuite() {
         login(user.email, user.oneTimePassword)
         page.waitForURL("**/dashboard")
 
-        val response = page.navigate("$baseUrl/oauth2/authorization/google")
+        page.navigate("$baseUrl/oauth2/authorization/google")
 
-        (response!!.status() != 200) shouldBe true
+        page.url() shouldBe "$baseUrl/dashboard"
         page.locator("#login-email").count() shouldBe 0
     }
 
