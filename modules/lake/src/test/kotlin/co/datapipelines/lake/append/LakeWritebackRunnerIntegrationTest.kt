@@ -325,10 +325,14 @@ class LakeWritebackRunnerIntegrationTest {
                             }
                         }
                     failure.code shouldBe Lake.APPEND_AUTHORITY_LOST
-                    val row = h.deliveries.find(request.delivery.id).shouldNotBeNull()
-                    row.state shouldBe LakeDeliveryState.FAILED
-                    row.failurePhase shouldBe LakeDeliveryFailurePhase.PUBLISH
-                    row.failureCode shouldBe Lake.APPEND_AUTHORITY_LOST
+                    val row =
+                        h.jdbc.queryForMap(
+                            "SELECT state, failure_phase, failure_code FROM lake_deliveries WHERE id = ?",
+                            request.delivery.id,
+                        )
+                    row["state"] shouldBe LakeDeliveryState.FAILED.name
+                    row["failure_phase"] shouldBe LakeDeliveryFailurePhase.PUBLISH.sql
+                    row["failure_code"] shouldBe Lake.APPEND_AUTHORITY_LOST
                     h.h.revisions(AppendPublicationHarness.NAMESPACE, AppendPublicationHarness.TABLE) shouldBe 1
                     h.jdbc.queryForObject("SELECT operation_id FROM lake_leases WHERE kind = 'table'", UUID::class.java) shouldBe
                         replacement

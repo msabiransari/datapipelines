@@ -26,6 +26,7 @@ import co.datapipelines.staging.Staging
 import co.datapipelines.staging.StagingFactory
 import co.datapipelines.staging.StagingPreparation
 import co.datapipelines.staging.StagingScratchLimitException
+import co.datapipelines.staging.TrustedStagingInitializer
 import co.datapipelines.typesystem.Dialect
 import co.datapipelines.typesystem.StagingEngine
 import io.kotest.assertions.throwables.shouldThrow
@@ -129,7 +130,7 @@ class LakeNodeWritebackTest {
             } +
                 listOf(listOf(LakeOrderKey(2), LakeOrderKey(2, binaryText = true)), listOf(LakeOrderKey(0, binaryText = true)))
         refused.forEach { orderBy ->
-            val statement = RecordingStatement()
+            val statement = WritebackRecordingStatement()
             shouldThrow<IllegalArgumentException> { stableInput(statement).scan(orderBy) { } }
             statement.executed shouldBe emptyList()
         }
@@ -137,13 +138,13 @@ class LakeNodeWritebackTest {
 
     @Test
     fun `O10 - positions reach the text as integers, ascending and nulls first, and no order sends today's text`() {
-        val ordered = RecordingStatement()
+        val ordered = WritebackRecordingStatement()
         stableInput(ordered).scan(listOf(LakeOrderKey(2), LakeOrderKey(1))) { }
         ordered.executed shouldBe listOf("SELECT * FROM \"dp_append_t\" ORDER BY 2 ASC NULLS FIRST, 1 ASC NULLS FIRST")
-        val text = RecordingStatement()
+        val text = WritebackRecordingStatement()
         stableInput(text).scan(listOf(LakeOrderKey(2), LakeOrderKey(1, binaryText = true))) { }
         text.executed shouldBe listOf("SELECT * FROM \"dp_append_t\" ORDER BY 2 ASC NULLS FIRST, #1 COLLATE \"binary\" ASC NULLS FIRST")
-        val plain = RecordingStatement()
+        val plain = WritebackRecordingStatement()
         stableInput(plain).scan { }
         plain.executed shouldBe listOf("SELECT * FROM \"dp_append_t\"")
     }
@@ -152,15 +153,15 @@ class LakeNodeWritebackTest {
     fun `O9 - the engine's spill-limit text becomes the typed exception, thrown by the statement or while rows are read`() {
         withNative { context ->
             val classify = (context.staging as DuckDbStaging)::classifyEngineFailure
-            val atExecute = RecordingStatement(failOnExecute = SQLException(SPILL_LIMIT))
+            val atExecute = WritebackRecordingStatement(failOnExecute = SQLException(SPILL_LIMIT))
             shouldThrow<StagingScratchLimitException> { stableInput(atExecute, classify).scan(listOf(LakeOrderKey(1))) { } }
                 .code shouldBe "pipeline.staging.scratch_limit_exceeded"
-            val whileReading = RecordingStatement(failOnNext = SQLException(SPILL_LIMIT))
+            val whileReading = WritebackRecordingStatement(failOnNext = SQLException(SPILL_LIMIT))
             shouldThrow<StagingScratchLimitException> {
                 stableInput(whileReading, classify).scan(listOf(LakeOrderKey(1))) { rows -> rows.next() }
             }.cause.shouldBeInstanceOf<SQLException>()
             val other = SQLException("Binder Error: something else")
-            val input = stableInput(RecordingStatement(failOnNext = other), classify)
+            val input = stableInput(WritebackRecordingStatement(failOnNext = other), classify)
             shouldThrow<SQLException> { input.scan { it.next() } } shouldBeSameInstanceAs other
         }
     }
@@ -241,7 +242,7 @@ class LakeNodeWritebackTest {
                 LakeAppendColumn("#1 COLLATE \"nocase\"", "INTEGER); DROP TABLE x; --", 0, 0),
                 LakeAppendColumn("') OR 1=1 --", "VARCHAR", 0, 0),
             )
-        val statement = RecordingStatement()
+        val statement = WritebackRecordingStatement()
         stableInput(statement, columns = hostile).scan(listOf(LakeOrderKey(1, binaryText = true), LakeOrderKey(3), LakeOrderKey(2))) { }
         statement.executed shouldBe
             listOf("SELECT * FROM \"dp_append_t\" ORDER BY #1 COLLATE \"binary\" ASC NULLS FIRST, 3 ASC NULLS FIRST, 2 ASC NULLS FIRST")
@@ -796,7 +797,7 @@ private fun <T> proxy(
 ): T = Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args -> answer(method.name, args) } as T
 
 /** A statement that records every query text and returns an empty cursor, or fails where it is told to. */
-private class RecordingStatement(
+private class WritebackRecordingStatement(
     private val failOnExecute: SQLException? = null,
     private val failOnNext: SQLException? = null,
 ) : Statement by proxy(Statement::class.java, { _, _ -> null }) {
@@ -807,7 +808,7 @@ private class RecordingStatement(
         failOnExecute?.let { throw it }
         return proxy(ResultSet::class.java) { name, _ ->
             when (name) {
-                "next" -> failOnNext?.let { throw it } ?: false
+                "next" -> if (failOnNext != null) throw failOnNext else false
                 else -> null
             }
         }
@@ -929,10 +930,9 @@ private class GatedSecondAppendConnectionFactory(
         bytes: Long,
     ): StagingPreparation {
         val base = delegate.prepareDelivery(executionId, bytes)
-        return object : StagingPreparation {
-            override fun open(initialize: (Connection) -> Unit): Staging = GatedStaging(base.open(initialize), enteredGap, releaseGap)
-
-            override fun close() = base.close()
+        return object : StagingPreparation by base {
+            override fun open(initializer: TrustedStagingInitializer): Staging =
+                GatedStaging(base.open(initializer), enteredGap, releaseGap)
         }
     }
 }
