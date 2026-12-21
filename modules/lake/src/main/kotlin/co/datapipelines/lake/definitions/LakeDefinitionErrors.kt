@@ -85,6 +85,48 @@ object LakeDefinitionErrors {
         mapOf("table_id" to tableId.toString(), "version" to version),
     )
 
+    fun unappliedRelease(
+        tableId: UUID,
+        currentVersion: Int,
+        appliedVersion: Int?,
+        applyState: LakeApplyState?,
+        field: String,
+        expectedId: Int,
+        givenId: Int,
+    ): DatapipelinesException {
+        val retrySuffix =
+            if (applyState == LakeApplyState.PENDING || applyState == LakeApplyState.APPLYING) {
+                " Or retry after v$currentVersion applies successfully."
+            } else {
+                ""
+            }
+        val message =
+            if (appliedVersion != null) {
+                "Field '$field' of managed table $tableId has id $givenId, but applying here would assign id $expectedId " +
+                    "(current release v$currentVersion; applied version v$appliedVersion). " +
+                    "Discard unapplied release v$currentVersion, recheck the current pointer if other unapplied " +
+                    "releases remain, and redraft from applied version v$appliedVersion.$retrySuffix"
+            } else {
+                "Field '$field' of managed table $tableId has id $givenId, but creating the table here would assign " +
+                    "id $expectedId (current release v$currentVersion; no version applied here). " +
+                    "Supply field ids 1..n in listed order while staying valid against current release " +
+                    "v$currentVersion.$retrySuffix"
+            }
+        return DatapipelinesException(
+            PipelineErrorCodes.Lake.DEFINITION_UNAPPLIED_RELEASE,
+            message,
+            mapOf(
+                "table_id" to tableId.toString(),
+                "current_version" to currentVersion,
+                "applied_version" to appliedVersion,
+                "apply_state" to applyState?.wire,
+                "field" to field,
+                "expected_id" to expectedId,
+                "given_id" to givenId,
+            ),
+        )
+    }
+
     fun tableBusy(
         tableId: UUID,
         reason: String,

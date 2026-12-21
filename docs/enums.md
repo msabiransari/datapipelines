@@ -1,6 +1,6 @@
 # Enumerations Reference
 
-**Status:** v1.86 (living document — updated as enums evolve)
+**Status:** v1.87 (living document — updated as enums evolve)
 **Owner:** datapipelines.co core
 **Purpose:** Single source of truth for every enum value used across the system. Prevents spelling drift across specs and across the codebase.
 
@@ -1355,7 +1355,7 @@ Returned by the planner's figures read method (`PlanFiguresReader.figures`, for 
 | `not measured` | Never measured, or the last measurement failed: no rewrite work |
 | `not measured (profile changed)` | The figures are stale (§56): compaction is not due until remeasured |
 | `not registered` | The operation's part is not registered with the worker: measured and reported, never a task |
-| `capacity` | Every unsorted file left is larger than the profile's cap: it fits no run |
+| `capacity` | Every unsorted file left is larger than the profile's cap: it fits no run; or the deployment's compaction declaration ceiling is zero (#1019: `max-delivery-bytes × staging-expansion-factor` equals `scratch-bytes`, so no run can be granted scratch), whatever the table's candidates — the score is kept and a table with no other work gets no task |
 | `capacity (waiting)` | The last rewrite attempt ended `capacity` with nothing committed and nothing left for a fresh run: not due again before `maintenance.cleanup_interval_hours`, unless the profile or the assignment changed since |
 | `rule silent` | No rule says whether the work is due: not due, counted in the plan row (`tables_rule_silent`) |
 
@@ -1511,6 +1511,7 @@ The caller, proof actor, and principal receiving the login or session cannot app
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-21 | v1.87 | 1019 (#1019) | §57 not-due reason `capacity` covers both causes: every unsorted file left larger than the profile's cap, and a zero deployment compaction declaration ceiling (`max-delivery-bytes × staging-expansion-factor` equals `scratch-bytes`), whatever the table's candidates. No new word. |
 | 2026-12-18 | v1.86 | 1293 (#1293, provider registry, round 5) | Reason codes: the credential and provider pin row — `invalid_public_key`, `invalid_managed_jwks_uri`, `managed_jwks_origin_not_approved`, `managed_jwks_kid_missing`, `native_redirect_not_approved`, `provider_version_missing`, and `provider_unavailable` for a refused provider pin at sign-in. |
 | 2026-12-17 | v1.85 | #1291 | The accepted promotion audit records whether the sender covered every resolved position and retains the count of differences from a partial comparison. |
 | 2026-12-17 | v1.84 | 1291 (#1291, P01b promotion transport) | `auth.promotion.accepted`: `details` is the envelope v1 step — `peer_key_id`, `operation_id`, `step_id`, the two digests, `family`, `format_version`, `counts`, and `objects` rows with `identity` and per-outcome `visibility`. The sender's `key_fingerprint`, the press's `run_id` and the per-arm counts are retired. |
