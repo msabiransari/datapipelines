@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Assumptions.assumeFalse
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.mock.env.MockEnvironment
 import java.math.BigDecimal
@@ -394,6 +395,8 @@ class ProcessMemoryAdmissionTest {
         @TempDir root: Path,
     ) {
         val (parent, self) = v1Hierarchy(root, parentLimit = "4294967296", childLimit = "$SIXTEEN_GIB")
+        Files.writeString(parent.resolve("child/memory.stat"), "hierarchical_memory_limit $SIXTEEN_GIB\n")
+        Files.writeString(parent.resolve("memory.stat"), "hierarchical_memory_limit 1\n")
         CgroupMemoryLimitSource(root, self).read() shouldBe
             ContainerMemoryLimit.Finite(FOUR_GIB, "cgroup_v1:${parent.resolve("memory.limit_in_bytes")}")
     }
@@ -426,6 +429,7 @@ class ProcessMemoryAdmissionTest {
         val child = Files.createDirectories(root.resolve("parent/child"))
         Files.writeString(root.resolve("parent/memory.max"), "4294967296\n")
         Files.writeString(child.resolve("memory.max"), "$SIXTEEN_GIB\n")
+        Files.writeString(child.resolve("memory.stat"), "hierarchical_memory_limit 1\n")
         val self = Files.writeString(root.resolve("self-cgroup"), "0::/parent/child\n")
         CgroupMemoryLimitSource(root, self).read() shouldBe
             ContainerMemoryLimit.Finite(FOUR_GIB, "cgroup_v2:${root.resolve("parent/memory.max")}")
@@ -451,17 +455,187 @@ class ProcessMemoryAdmissionTest {
     }
 
     @Test
-    fun `the admission compares against, and refuses by, the effective 4 GiB limit under a 16 GiB child`(
+    fun `startup admission uses the inherited 4 GiB limit and admits again when the stat is removed`(
         @TempDir root: Path,
     ) {
-        val (parent, self) = v1Hierarchy(root, parentLimit = "4294967296", childLimit = "$SIXTEEN_GIB")
-        val effective = CgroupMemoryLimitSource(root, self).read()
-        // Lake disabled: 5 GiB total. Below 16 GiB × 0.9 (the child alone admits it); above 4 GiB × 0.9.
-        check(snapshot(limit = finite(SIXTEEN_GIB))).first.shouldBeEmpty()
-        val (violations, notices) = check(snapshot(limit = effective))
-        notices.shouldBeEmpty()
-        violations.single() shouldContain "result=refused"
-        violations.single() shouldContain "limit=${FOUR_GIB}B limit_source=cgroup_v1:${parent.resolve("memory.limit_in_bytes")} "
+        val (parent, self) = v1Hierarchy(root, parentLimit = "$SIXTEEN_GIB", childLimit = "$SIXTEEN_GIB")
+        val child = parent.resolve("child")
+        val statFile = Files.writeString(child.resolve("memory.stat"), "hierarchical_memory_limit $FOUR_GIB\n")
+        val reader = CgroupMemoryLimitSource(root, self)
+        val base = snapshot(lake = mapOf(LakeRules.ENABLED to "false"))
+
+        fun report(limit: ContainerMemoryLimit) = ConfigValidator.validate(base.copy(containerMemoryLimit = limit))
+        val effective = requireNotNull(ConfigValidator.snapshotFrom(MockEnvironment(), reader).containerMemoryLimit)
+
+        // 5 GiB fits under the visible 16 GiB with headroom, but exceeds the inherited 4 GiB.
+        val refused = report(effective)
+        refused.violations shouldHaveSize 1
+        refused.violations.single() shouldContain "result=refused"
+        refused.violations.single() shouldContain "limit=${FOUR_GIB}B limit_source=cgroup_v1:$statFile "
+        refused.violations.single() shouldContain "reader=absent(lake_disabled)"
+        refused.violations.single() shouldContain "total=${5 * GIB}B"
+        refused.violations.single() shouldNotContain "writer="
+        refused.notices.shouldBeEmpty()
+        effective shouldBe ContainerMemoryLimit.Finite(FOUR_GIB, "cgroup_v1:$statFile")
+
+        val enabled = snapshot(lake = mapOf(LakeRules.ENABLED to "true"), limit = effective)
+        val enabledRefusal = check(enabled).first.single()
+        enabledRefusal shouldContain "result=refused"
+        enabledRefusal shouldContain "limit=${FOUR_GIB}B limit_source=cgroup_v1:$statFile "
+        enabledRefusal shouldContain "writer=2x536870912B=1073741824B(append_writer_cap)"
+        enabledRefusal shouldContain "reader=2x536870912B=1073741824B"
+
+        Files.delete(statFile)
+        val visible = reader.read()
+        visible shouldBe ContainerMemoryLimit.Finite(SIXTEEN_GIB, "cgroup_v1:${child.resolve("memory.limit_in_bytes")}")
+        val admitted = report(visible)
+        admitted.violations.shouldBeEmpty()
+        admitted.notices.single() shouldContain "result=admitted"
+        admitted.notices.single() shouldContain "total=${5 * GIB}B"
+        val (enabledViolations, enabledNotices) = check(enabled.copy(containerMemoryLimit = visible))
+        enabledViolations.shouldBeEmpty()
+        enabledNotices.single() shouldContain "result=admitted"
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+        "$SIXTEEN_GIB, $FOUR_GIB, stat",
+        "$FOUR_GIB, $FOUR_GIB, walk",
+        "$FOUR_GIB, $SIXTEEN_GIB, walk",
+        "$V1_SENTINEL, $FOUR_GIB, stat",
+        "$V1_SENTINEL, 0, stat",
+        "$V1_SENTINEL, $V1_LAST_FINITE, stat",
+        "$FOUR_GIB, $V1_SENTINEL, walk",
+        "$V1_SENTINEL, $V1_SENTINEL, unlimited",
+        "$V1_SENTINEL, ${Long.MAX_VALUE}, unlimited",
+    )
+    fun `v1 selects the strictly smaller finite bound and retains the walk source on ties`(
+        visible: Long,
+        inherited: Long,
+        winner: String,
+        @TempDir root: Path,
+    ) {
+        val (parent, self) = v1Hierarchy(root, parentLimit = "$visible", childLimit = "$visible")
+        val child = parent.resolve("child")
+        val statFile = Files.writeString(child.resolve("memory.stat"), "hierarchical_memory_limit $inherited\n")
+        val walkSource = "cgroup_v1:${child.resolve("memory.limit_in_bytes")}"
+        val expected =
+            when (winner) {
+                "stat" -> ContainerMemoryLimit.Finite(inherited, "cgroup_v1:$statFile")
+                "walk" -> ContainerMemoryLimit.Finite(visible, walkSource)
+                "unlimited" -> ContainerMemoryLimit.Unlimited(walkSource)
+                else -> error("unknown winner: $winner")
+            }
+        CgroupMemoryLimitSource(root, self).read() shouldBe expected
+    }
+
+    @Test
+    fun `v1 parses the exact stat key with whitespace and ignores unrelated counters`(
+        @TempDir root: Path,
+    ) {
+        val (parent, self) = v1Hierarchy(root, parentLimit = "$SIXTEEN_GIB", childLimit = "$SIXTEEN_GIB")
+        val child = parent.resolve("child")
+        val unrelated =
+            "\n\t\nother hierarchical_memory_limit\nhierarchical_memory_limit_extra 1\n" +
+                "hierarchical_memsw_limit 18446744073709551615\n"
+        val statFile = Files.writeString(child.resolve("memory.stat"), unrelated)
+        val reader = CgroupMemoryLimitSource(root, self)
+        reader.read() shouldBe ContainerMemoryLimit.Finite(SIXTEEN_GIB, "cgroup_v1:${child.resolve("memory.limit_in_bytes")}")
+
+        Files.writeString(statFile, "$unrelated\t hierarchical_memory_limit\t $FOUR_GIB  \n")
+        reader.read() shouldBe ContainerMemoryLimit.Finite(FOUR_GIB, "cgroup_v1:$statFile")
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+        strings = [
+            "hierarchical_memory_limit",
+            "hierarchical_memory_limit 1 extra",
+            "hierarchical_memory_limit text",
+            "hierarchical_memory_limit -1",
+            "hierarchical_memory_limit 9223372036854775808",
+            "hierarchical_memory_limit 1\nhierarchical_memory_limit 1",
+            "hierarchical_memory_limit 1\nhierarchical_memory_limit 2",
+        ],
+    )
+    fun `v1 unparsable stat yields a single not compared notice at admission`(
+        content: String,
+        @TempDir root: Path,
+    ) {
+        val (parent, self) = v1Hierarchy(root, parentLimit = "$SIXTEEN_GIB", childLimit = "$SIXTEEN_GIB")
+        val statFile = Files.writeString(parent.resolve("child/memory.stat"), "$content\n")
+        val reader = CgroupMemoryLimitSource(root, self)
+        val limit = reader.read()
+        limit shouldBe ContainerMemoryLimit.Unavailable("unparsable:$statFile")
+        val base = snapshot(lake = mapOf(LakeRules.ENABLED to "false"))
+        val report = ConfigValidator.validate(base.copy(containerMemoryLimit = limit))
+        report.violations.shouldBeEmpty()
+        report.notices.single() shouldContain "result=not_compared"
+        report.notices.single() shouldContain "limit=unavailable limit_source=unparsable:$statFile "
+        Files.delete(statFile)
+        ConfigValidator.validate(base.copy(containerMemoryLimit = reader.read())).notices.single() shouldContain "result=admitted"
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["directory", "symlink", "dangling symlink", "invalid UTF-8"])
+    fun `v1 rejects nonregular or unreadable stat with a path only diagnostic`(
+        kind: String,
+        @TempDir root: Path,
+    ) {
+        val (parent, self) = v1Hierarchy(root, parentLimit = "$SIXTEEN_GIB", childLimit = "$SIXTEEN_GIB")
+        val statFile = parent.resolve("child/memory.stat")
+        val outside = root.resolve("outside-stat")
+        when (kind) {
+            "directory" -> Files.createDirectory(statFile)
+            "symlink" -> Files.createSymbolicLink(statFile, Files.writeString(outside, "hierarchical_memory_limit 1\n"))
+            "dangling symlink" -> Files.createSymbolicLink(statFile, outside)
+            "invalid UTF-8" -> Files.write(statFile, byteArrayOf(0xc3.toByte(), 0x28))
+            else -> error("unknown fixture: $kind")
+        }
+        val reader = CgroupMemoryLimitSource(root, self)
+        reader.read() shouldBe ContainerMemoryLimit.Unavailable("unreadable:$statFile")
+        Files.delete(statFile)
+        Files.writeString(statFile, "hierarchical_memory_limit $FOUR_GIB\n")
+        reader.read() shouldBe ContainerMemoryLimit.Finite(FOUR_GIB, "cgroup_v1:$statFile")
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["/hidden/parent", "/../outside"])
+    fun `v1 uses the namespace mount root stat when the process path is unavailable inside it`(
+        processPath: String,
+        @TempDir root: Path,
+    ) {
+        val mount = Files.createDirectory(root.resolve("memory"))
+        Files.writeString(mount.resolve("memory.limit_in_bytes"), "$SIXTEEN_GIB\n")
+        val outside = Files.createDirectory(root.resolve("outside"))
+        Files.writeString(outside.resolve("memory.stat"), "hierarchical_memory_limit 1\n")
+        val statFile = Files.writeString(mount.resolve("memory.stat"), "hierarchical_memory_limit $FOUR_GIB\n")
+        val self = Files.writeString(root.resolve("self-cgroup"), "3:memory:$processPath\n")
+        CgroupMemoryLimitSource(root, self).read() shouldBe ContainerMemoryLimit.Finite(FOUR_GIB, "cgroup_v1:$statFile")
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `v1 valid stat cannot repair an unavailable visible walk`(
+        malformedAncestor: Boolean,
+        @TempDir root: Path,
+    ) {
+        val (parent, self) = v1Hierarchy(root, parentLimit = "$SIXTEEN_GIB", childLimit = "$SIXTEEN_GIB")
+        val statFile = Files.writeString(parent.resolve("child/memory.stat"), "hierarchical_memory_limit $FOUR_GIB\n")
+        val reader = CgroupMemoryLimitSource(root, self)
+        reader.read() shouldBe ContainerMemoryLimit.Finite(FOUR_GIB, "cgroup_v1:$statFile")
+
+        val parentLimit = parent.resolve("memory.limit_in_bytes")
+        val source =
+            if (malformedAncestor) {
+                Files.writeString(parentLimit, "bad\n")
+                "unparsable:$parentLimit"
+            } else {
+                Files.delete(parentLimit)
+                Files.delete(parent.resolve("child/memory.limit_in_bytes"))
+                "cgroup_v1_no_limit_file:${parent.parent}"
+            }
+        reader.read() shouldBe ContainerMemoryLimit.Unavailable(source)
     }
 
     /** A v1 memory mount under [root] with `/parent/child`, the process in the child; returns the parent dir and the self file. */
@@ -501,6 +675,8 @@ class ProcessMemoryAdmissionTest {
         const val TWO_GIB = 2 * GIB
         const val FOUR_GIB = 4 * GIB
         const val SIXTEEN_GIB = 16 * GIB
+        const val V1_SENTINEL = CgroupMemoryLimitSource.V1_UNLIMITED_FROM
+        const val V1_LAST_FINITE = V1_SENTINEL - 1
         const val SWEEP = 40L * 9 * 12 * 5 * 5
 
         fun finite(bytes: Long) = ContainerMemoryLimit.Finite(bytes, "test")
