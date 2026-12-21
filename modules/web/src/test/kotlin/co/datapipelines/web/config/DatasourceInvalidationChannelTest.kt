@@ -15,6 +15,7 @@ import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.slot
 import io.mockk.verify
 import org.junit.jupiter.api.Test
 import org.springframework.dao.DataAccessResourceFailureException
@@ -27,7 +28,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The two halves of §5.7's invalidation channel (050/R1), unit level: the publisher's payload
@@ -67,16 +67,14 @@ class DatasourceInvalidationChannelTest {
     @Test
     fun `the publisher sends optional cause wire value and remains readable by old subscribers`() {
         val redis = mockk<StringRedisTemplate>(relaxed = true)
-        val captured = AtomicReference<String>()
-        every { redis.convertAndSend(PoolInvalidationChannel.NAME, any<String>()) } answers {
-            captured.set(secondArg())
-        }
+        val captured = slot<String>()
 
         RedisPoolInvalidationPublisher(redis, mapper, instanceId = "A")
             .publish("lake", PoolRetirementCause.PROJECTION_REPAIR)
 
-        captured.get() shouldBe """{"origin":"A","name":"lake","cause":"projection_repair"}"""
-        val oldReaderResult = mapper.readValue(captured.get(), LegacyPoolInvalidationMessage::class.java)
+        verify(exactly = 1) { redis.convertAndSend(PoolInvalidationChannel.NAME, capture(captured)) }
+        captured.captured shouldBe """{"origin":"A","name":"lake","cause":"projection_repair"}"""
+        val oldReaderResult = mapper.readValue(captured.captured, LegacyPoolInvalidationMessage::class.java)
         oldReaderResult shouldBe LegacyPoolInvalidationMessage(origin = "A", name = "lake")
     }
 

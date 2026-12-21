@@ -650,7 +650,8 @@ class ConnectionPoolManagerRetiredCapTest {
                 manager.retireExpiredGenerations() shouldBe 1
                 // 4) Lost reader lease callback.
                 manager.poolFor(LAKE)
-                retireCallbacks.last().invoke()
+                val lostPin: () -> Unit = retireCallbacks[retireCallbacks.size - 1]
+                lostPin()
                 // 5) Unattributed local call -> unknown.
                 manager.poolFor(LAKE)
                 manager.retire(LAKE.name) shouldBe true
