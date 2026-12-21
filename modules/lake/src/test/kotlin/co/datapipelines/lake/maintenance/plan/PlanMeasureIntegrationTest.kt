@@ -1,15 +1,24 @@
 package co.datapipelines.lake.maintenance.plan
 
 import co.datapipelines.lake.LakeTestDb
+import co.datapipelines.lake.maintenance.MaintenanceTable
+import co.datapipelines.lake.maintenance.compaction.CompactionCandidateRule
+import co.datapipelines.lake.maintenance.compaction.CompactionTables
 import co.datapipelines.lake.maintenance.plan.MaintenancePartNames.COMPACTION
 import co.datapipelines.lake.maintenance.plan.PlanHarness.FileSpec
+import co.datapipelines.lake.profiles.LakeProfile
+import co.datapipelines.lake.profiles.LakeProfileDocument
 import co.datapipelines.lake.profiles.LakeProfileFixtures
+import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.typesystem.DatapipelinesException
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.throwables.shouldThrowAny
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import org.apache.iceberg.DataFile
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -18,6 +27,11 @@ import java.util.UUID
 /**
  * #959 A, measuring over Postgres and MinIO: N1 (every stored figure), N2 (pages, M4), N2a (a failing table does not
  * hold the front), and the reader's FileIO refusing deletes (Security).
+ *
+ * #1016: when a sorted table built from large ordered appends is a compaction candidate under the one rule the
+ * measurement and the part share (brief 969 D2), and when it is not: in order and too few small files in every
+ * partition is never a candidate; enough of them in ONE partition of one spec is; a file not stamped with the table's
+ * sort order is, whatever its size. Overlapping sort ranges across deliveries are not a reason.
  */
 class PlanMeasureIntegrationTest {
     private val h = PlanHarness()
@@ -35,6 +49,28 @@ class PlanMeasureIntegrationTest {
             "maintenance.max_bytes_rewritten_per_run" to "${32 * MIB}",
             "maintenance.compact_min_small_files" to "3",
         )
+
+    /** #1016: the seeded `production` thresholds with a window open all day, so that nothing is held back. */
+    private val seededAllDay = LakeProfileFixtures.document("maintenance.window" to "\"$WHOLE_DAY\"")
+
+    /**
+     * #1016: the profile #997's read harness made its tables due with, as a whole document: the largest target the
+     * product admits (512 MiB), a minimum of two small files, the seeded ratio and the smallest cap the save rule
+     * admits for that target (twice it). A file is small below 384 MiB under it.
+     */
+    private val exampleChanges =
+        arrayOf(
+            "maintenance.window" to "\"$WHOLE_DAY\"",
+            "maintenance.target_file_bytes" to "$EXAMPLE_TARGET_BYTES",
+            "maintenance.compact_min_small_files" to "$MIN_SMALL_FILES",
+            "maintenance.compact_small_file_ratio" to "$SEEDED_RATIO",
+            CAP to "$EXAMPLE_CAP_BYTES",
+        )
+
+    private val exampleProfile = LakeProfileFixtures.document(*exampleChanges)
+
+    /** #1016: [exampleProfile] with only its cap lowered by one byte: below twice the target, so refused at save. */
+    private val capOneByteLower = LakeProfileFixtures.document(*exampleChanges, CAP to "${EXAMPLE_CAP_BYTES - 1}")
 
     @Test
     fun `N1 - every stored figure equals the expected value, candidate bytes count each candidate once`() {
@@ -180,10 +216,172 @@ class PlanMeasureIntegrationTest {
         row.figuresProfileUpdatedAt shouldNotBe h.profileUpdatedAt("development")
     }
 
+    @Test
+    fun `#1016 - two sorted 64 MiB files in one partition are not due as seeded, and are due under a 512 MiB target`() {
+        h.editProfile("production", seededAllDay)
+        val table = h.table("ordered")
+        h.append(table, FileSpec(DAY_1, FILE_BYTES))
+        h.append(table, FileSpec(DAY_1, FILE_BYTES))
+        val planner = h.planner(registered = setOf(COMPACTION))
+
+        // Seeded: 64 MiB is not below the 48 MiB cutoff, so the partition holds no small file and no candidate
+        val seeded = plan(planner, table)
+        assertNothingToCompact(seeded)
+        val snapshotId = seeded.figures.snapshotId.shouldNotBeNull()
+
+        // The example is one whole valid document; with one byte less cap the same document is refused, before any save
+        val example = LakeProfileDocument.parse(exampleProfile)
+        val refused = shouldThrow<DatapipelinesException> { LakeProfileDocument.parse(capOneByteLower) }
+        refused.code shouldBe PipelineErrorCodes.Lake.PROFILE_INVALID
+        refused.details shouldBe mapOf("path" to CAP, "reason" to "below_twice_target")
+
+        // Measured again under the example, with no new append: both files are small, in one candidate partition
+        h.editProfile("production", exampleProfile)
+        val measured = plan(planner, table)
+        measured.row.errorCode.shouldBeNull()
+        measured.row.figuresProfileId shouldBe h.profileId("production")
+        measured.row.figuresProfileUpdatedAt shouldBe h.profileUpdatedAt("production")
+        measured.figures.snapshotId shouldBe snapshotId
+        measured.figures.manifests shouldBe 2
+        measured.figures.dataFiles shouldBe 2
+        measured.figures.unsortedFiles shouldBe 0
+        measured.figures.smallFiles shouldBe MIN_SMALL_FILES
+        measured.figures.candidateBytes shouldBe 2 * FILE_BYTES
+        measured.due.held shouldBe emptyMap()
+        measured.due.due shouldBe setOf(COMPACTION)
+        measured.queued shouldBe true
+
+        // The worker's rule over the same two manifest entries selects both; their byte sum is the stored figure
+        val selection = workerSelection(table, example)
+        selection.snapshotId shouldBe snapshotId
+        selection.candidates.map { it.fileSizeInBytes() } shouldContainExactly listOf(FILE_BYTES, FILE_BYTES)
+        selection.candidates.sumOf { it.fileSizeInBytes() } shouldBe measured.figures.candidateBytes
+    }
+
+    @Test
+    fun `#1016 - one sorted 64 MiB file in each of two partitions is not due - the minimum counts one partition`() {
+        h.editProfile("production", exampleProfile)
+        val table = h.table("per_day")
+        h.append(table, FileSpec(DAY_1, FILE_BYTES))
+        h.append(table, FileSpec(DAY_2, FILE_BYTES))
+
+        assertNothingToCompact(plan(h.planner(registered = setOf(COMPACTION)), table))
+    }
+
+    @Test
+    fun `#1016 - a 64 MiB file beside one of exactly the cutoff is not due - a file is small strictly below it`() {
+        h.editProfile("production", exampleProfile)
+        val table = h.table("at_cutoff")
+        h.append(table, FileSpec(DAY_1, FILE_BYTES))
+        h.append(table, FileSpec(DAY_1, EXAMPLE_CUTOFF_BYTES))
+
+        assertNothingToCompact(plan(h.planner(registered = setOf(COMPACTION)), table))
+    }
+
+    @Test
+    fun `#1016 - one 64 MiB file not stamped with the table's sort order is due as seeded, whatever its size`() {
+        h.editProfile("production", seededAllDay)
+        val table = h.table("unstamped")
+        h.append(table, FileSpec(DAY_1, FILE_BYTES, sorted = false))
+
+        val planned = plan(h.planner(registered = setOf(COMPACTION)), table)
+        planned.row.errorCode.shouldBeNull()
+        planned.figures.manifests shouldBe 1
+        planned.figures.dataFiles shouldBe 1
+        planned.figures.unsortedFiles shouldBe 1
+        planned.figures.smallFiles shouldBe 0
+        planned.figures.candidateBytes shouldBe FILE_BYTES
+        planned.due.held shouldBe emptyMap()
+        planned.due.due shouldBe setOf(COMPACTION)
+        planned.queued shouldBe true
+    }
+
+    /** One pass's outcome for a table: the row it stored, the decision taken from it, and whether a task is queued. */
+    private class Planned(
+        val row: StoredMeasurement,
+        val due: TableDue,
+        val queued: Boolean,
+    ) {
+        val figures: TableFigures get() = requireNotNull(row.figures)
+    }
+
+    /** The worker's selection among a table's current manifest entries, and the snapshot it was taken from. */
+    private data class Selection(
+        val snapshotId: Long,
+        val candidates: List<DataFile>,
+    )
+
+    /** One pass of [planner] (only compaction registered), then the stored measurement, the decision and the queue. */
+    private fun plan(
+        planner: MaintenancePlanner,
+        table: MaintenanceTable,
+    ): Planned {
+        h.queue.queued.isEmpty() shouldBe true // an empty queue per case: nothing an earlier case left behind
+        h.pass(planner)
+        return Planned(
+            h.measurement(table).shouldNotBeNull(),
+            h.decide(registered = setOf(COMPACTION)).getValue(table.id),
+            h.queue.queued.containsKey(table.id.toString()),
+        )
+    }
+
+    /** A measured table of two in-order files with no compaction candidate: nothing due, nothing held, no task. */
+    private fun assertNothingToCompact(planned: Planned) {
+        planned.row.errorCode.shouldBeNull()
+        planned.figures.snapshotId.shouldNotBeNull()
+        planned.figures.manifests shouldBe 2
+        planned.figures.dataFiles shouldBe 2
+        planned.figures.unsortedFiles shouldBe 0
+        planned.figures.smallFiles shouldBe 0
+        planned.figures.candidateBytes shouldBe 0
+        planned.due.held shouldBe emptyMap()
+        planned.due.due shouldBe emptySet()
+        planned.queued shouldBe false
+    }
+
+    /**
+     * What the worker's shared [CompactionCandidateRule] selects among the table's current manifest entries under
+     * [profile], read as the compaction part reads them (pinned at the current snapshot, no lease; brief 969 D2).
+     */
+    private fun workerSelection(
+        table: MaintenanceTable,
+        profile: LakeProfile,
+    ): Selection =
+        h.m.defs.catalogs.metadataFileIo().use { io ->
+            val pinned = requireNotNull(CompactionTables(h.named, h.m.defs.properties.name).pinned(table, io))
+            val specs = pinned.table.specs()
+
+            fun partition(file: DataFile): String =
+                CompactionCandidateRule.partitionKey(file.specId(), specs.getValue(file.specId()).partitionToPath(file.partition()))
+
+            val sortOrderId =
+                pinned.table
+                    .sortOrder()
+                    .takeIf { !it.isUnsorted }
+                    ?.orderId()
+            Selection(
+                pinned.snapshotId,
+                CompactionCandidateRule(profile, sortOrderId)
+                    .candidates(pinned.files, ::partition, DataFile::fileSizeInBytes, DataFile::sortOrderId),
+            )
+        }
+
     companion object {
         const val MIB = 1_048_576L
         const val DAY_1 = "2026-11-01"
         const val DAY_2 = "2026-11-02"
         const val DELETE_BYTES = 50L
+
+        /** #1016: a large ordered append's file (64 MiB), the seeded target: not small under the seeded thresholds. */
+        const val FILE_BYTES = 64 * MIB
+        const val MIN_SMALL_FILES = 2
+        const val SEEDED_RATIO = "0.75"
+
+        /** #1016: the example's target (512 MiB), its strict cutoff (three quarters of it) and the least cap it admits. */
+        const val EXAMPLE_TARGET_BYTES = 536_870_912L
+        const val EXAMPLE_CUTOFF_BYTES = 402_653_184L
+        const val EXAMPLE_CAP_BYTES = 1_073_741_824L
+        const val WHOLE_DAY = "00:00-00:00"
+        private const val CAP = "maintenance.max_bytes_rewritten_per_run"
     }
 }
