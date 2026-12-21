@@ -1,6 +1,6 @@
 # The Managed Lake: Definitions, Deliveries, Publication and Reads
 
-**Status:** v1.47 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #996, the newest storage breakdown stays; #1015, planner isolation of invalid stored profiles; #1016, when large ordered appends are compaction candidates; #820, refuse incompatible field ids against an unapplied current release)
+**Status:** v1.48 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #996, the newest storage breakdown stays; #1015, planner isolation of invalid stored profiles; #1016, when large ordered appends are compaction candidates; #820, refuse incompatible field ids against an unapplied current release; #1013, two-CPU ordered delivery deadline measurements under shipped defaults)
 **Owner:** datapipelines.co core
 **Purpose:** What a managed lake table's definition is, how it moves through its lifecycle, how an environment brings
 its Iceberg table to the released definition, which schema changes are applied, and how a pipeline publishes an
@@ -378,6 +378,63 @@ must contain **every non-append node**, including the delivery and all validatio
 rejects must be strict. Append nodes may run in parallel with each other; publication is atomic per target
 table, not across several targets. An author who filters rows in SQL publishes the filtered result; those
 omitted rows cannot be published later under the same delivery id.
+
+**Delivery timing under shipped defaults (#1013).** Four clocks govern an ordered delivery execution.
+Executor JDBC statement budgets — `node-query-timeout-seconds` 60 s on tempdb (land, append metadata,
+append materialization, Scan 1, Scan 2 and each individual wide-fallback batch query) and
+`node-query-timeout-seconds-by-dialect.lake` 180 s on managed reads — govern only the JDBC driver calls
+(`Statement.execute*`, `PreparedStatement.getMetaData`): a query span ends when `executeQuery` returns its
+cursor or throws, and the time then spent draining that cursor is not statement time. Internal statements
+carry other budgets: landing materialization and the append writer's `COPY` run with the seconds remaining
+before `admission.job-timeout` (2 h) as their JDBC timeout, and fenced catalog calls with
+`catalog.statement-timeout-seconds` (30 s). Once `StableInput.scan` returns from `executeQuery` into
+`rows.use(consume)`, the enclosing node wall clock (`node-timeout-seconds` 300 s), the execution wall clock
+(`execution-timeout-seconds` 600 s) and the admitted-job clock (`admission.job-timeout` 2 h, on the catalog
+clock from admission through release) keep running through post-query cursor draining and writer staging;
+on the wide path each wide-fallback batch query opened while draining is timed separately at 60 s.
+
+Measured at two CPUs, 13 GiB container memory/swap, 20 GiB disk-backed scratch and shipped defaults on the
+DuckDB 2.0.1.0 writer (`#1265`, zero node or pipeline timeout overrides, 90% acceptance ceilings: 54 s
+tempdb statement, 162 s reader, 27 s catalog, 270 s node, 540 s execution, 6,480 s admitted job). The two
+shapes keep their source and target apart. *Wide* is an unsorted descending-key `k,s` CSV delivery
+(deterministic non-repeating 100,000-byte ASCII payloads, the last row's payload trimmed so the delivery
+lands on an exact byte count) appended into an ascending target table sorted on `k`, with
+`lake.append.ordered_scan_batched` active. *Mixed* is an unsorted Parquet delivery — rows generated in
+increasing `id` with a modular `customer_id = (id * 7919) % 50000`, written as Zstandard Parquet bulk parts
+plus an uncompressed `PLAIN` tail part (no dictionary, no statistics) that lands the delivery on an exact
+byte count — appended into a target table sorted on `customer_id, id`. The deliveries are never pre-sorted;
+only the target tables are.
+
+At 1 GiB (1,024 MiB, 1,073,741,824 B), Wide (10,737 rows) passed three consecutive runs. The runs recorded
+node 82.64–83.99 s, execution 120.51–122.59 s, max tempdb statement 15.18–16.53 s, managed reader 0.49–0.62
+s, scratch peak 4.29–5.09 GiB, writer `COPY` 4.32–4.69 s. Each included 132 timed `executeQuery` calls
+within 142 observed Wide fallback JDBC calls. Mixed reached `pipeline.node.timeout` at 305.05 s during Scan
+2 cursor draining and writer staging before `COPY`. The longest tempdb JDBC call took 17.20 s. The Mixed
+input had 49,332,200 rows. Scan 1 returned its cursor after 0.005 s, followed by 64.43 s of draining. Scan 2
+returned its cursor after 13.59 s. The cursor drain lasted 209.28 s within 224.23 s of writer staging, with
+a 8.51 GiB simultaneous scratch peak.
+
+The adjacent single-trial Mixed bracket was 720 MiB passing (269.60 s node) and 721 MiB exceeding the 270 s
+acceptance ceiling (273.79 s node). The **experimental timing ceiling was 672 MiB** (704,643,072 B), with
+three consecutive passes on each shape. Mixed (32,371,026 rows) recorded node 247.71–249.84 s, execution
+272.22–274.45 s, max tempdb statement 10.54–11.05 s, managed reader 1.78–1.85 s, scratch peak 5.44–5.54 GiB,
+writer `COPY` 21.77–22.15 s. Wide (7,047 rows) recorded node 48.38–50.00 s, execution 71.89–74.11 s, max
+tempdb statement 7.14–8.08 s, managed reader 0.32–0.34 s, scratch peak 2.16–2.57 GiB, writer `COPY`
+2.95–3.17 s. The 22 earlier trials remain partial because they lack trial-window activity records. The 860
+MiB timeout remains partial because the observer missed writer-unwind spans. The first fresh 1 GiB Wide run
+remains partial because committed-data verification did not complete.
+
+These measurements use the shipped lease wait before #1021. A2 confirmation at the shipped 1 GiB maximum
+remains open. The [`1GB` delivery maximum](configuration.md#336-managed-lake-dp-lake-785) remains the
+shipped default. #997 owns calibration, any replacement default and §4 step 2 / A2 / A11 verification at the
+adopted bound.
+
+In the separate **overridden comparison** (2 GiB Mixed, `max-delivery-bytes=2GB`, `scratch-bytes=32GB`,
+3,600 s execution/node/query ceilings, 3,600 s node and query requests, both egress ages at 3,630 s and a 1
+min maintenance plan interval, 98,680,231 rows), publication took 768.08 s node, 840.78 s execution and
+841.45 s admitted job. The maximum tempdb statement took 32.71 s, writer `COPY` took 66.54 s and the paired
+managed-reader statement took 4.84 s. Simultaneous scratch peaked at 17.95 GiB. The comparison preserved
+`orphan-grace-hours × 3600 > job-timeout + catalog.statement-timeout-seconds + 3600`.
 
 The effective member or key role needs `lake.append` as well as execute permission. Authors, workspace admins,
 super admins and the system actor hold it; viewers and promoter keys do not. Entry points stamp the grant,
@@ -1383,6 +1440,7 @@ aggregate deliveries reserve from) and the part's scratch database.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-21 | v1.48 | 1013 (#1013) — renumbered at merge after #820's v1.47 | **§7** traces the four governing clocks, distinguishes unsorted sources from sorted targets, and reports two-CPU ordered delivery trials with measured workload activity. The 1 GiB Wide series passed and the 1 GiB Mixed append reached the node timeout at 305.05 s. The observed adjacent Mixed bracket was 720/721 MiB. Both shapes passed three runs at 672 MiB. The overridden 2 GiB Mixed comparison published in 768.08 s node. #997 owns calibration and acceptance at the adopted bound. |
 | 2026-12-21 | v1.47 | 820 (#820) — renumbered at merge after #996's v1.44, #1015's v1.45 and #1016's v1.46 | §1 replaces the field-ID limitation paragraph with the unapplied-release field-id refusal (`lake.definition.unapplied_release`) and recovery rule (released-intent allocator preserved; no field-id rewriting; `1..n` when no version has applied here, `appliedMaxId + 1, +2, …` in encounter order for fields absent from the locally applied version; discard unapplied release and redraft from applied version to reuse uncommitted ids, or supply `1..n` when none has applied, or retry after `pending`/`applying` succeeds). §2 lifecycle table records both the write-time refusal (after `version_conflict`) and the release-time recheck (after missing-target, status, hash and sort-column checks). §4 rule 3 aligns its drift-adoption remedy with the refusal. |
 | 2026-12-21 | v1.46 | 1016 (#1016) | §11 Maintenance runs, *Compaction → What compaction did to reads, measured once (#997)*: the read test's two tables were not due under `production` and were made due by a profile with a 512 MiB target, a minimum of two and the window open all day, a condition of the measurement and not a recommendation; new *When a table of large ordered appends is a candidate (#1016)*: the candidate rule is unchanged — sort ranges overlapping across separately ordered deliveries are not a reason to rewrite, a file stamped with the table's sort order is a candidate only when it is small in a partition of one spec holding `compact_min_small_files` small files (under `production`: strictly below 48 MiB, at least five), and a file not stamped with the table's sort order is one at any size; the whole example profile under which two sorted 64 MiB files in one partition are candidates (target 536870912, minimum 2, ratio 0.75, a cap of at least 1073741824 bytes or refused `below_twice_target`, every other required value valid, the operator's own window) and what it leaves alone (one such file per partition, a file of exactly 384 MiB); a changed profile is measured before the next decision; the window, a pause and the scratch still hold; eligibility is neither scheduling, disjoint sort ranges nor a faster query; the target is also the append writer's roll size. No runtime, default, window or profile-schema change. |
 | 2026-12-21 | v1.45 | 1015 (#1015) — renumbered at merge after #996's v1.44 | **§11 Maintenance runs → The planner → 1. Measure**: a stored profile that fails validation (`lake.profile.invalid`) is isolated to the tables using it across both measurement and decision reads — measurement stamps the attempt pair and `lake.profile.invalid` while keeping last good figures and usage without starting a reader, decision skips those rows, healthy tables continue planning, and the planner emits one WARN `lake.maintenance.plan_profile_invalid` per refused profile id per pass with static safe fields only. |
