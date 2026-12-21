@@ -1330,10 +1330,11 @@ aggregate deliveries reserve from) and the part's scratch database.
   beside one of exactly 384 MiB is not, and under `production` the same two files are left as they are.
 
   Assign that profile to the table, or edit the one it has ([§11 Profiles](#11-profiles)): the planner measures the
-  table under the changed profile at its next pass, before it decides, and the figures stored under the old profile no
-  longer count. Compaction is still held by the profile's window and by `pause.compaction_until`, and the run needs
-  scratch: the part declares `compaction-scratch-factor` times the smaller of the cap and the measured candidate
-  bytes, and a refused reservation records `capacity` and rewrites nothing (*The limits, and what `capacity` means*).
+  table again under the changed profile before it decides from the new values (a table not yet measured under its
+  current profile comes first in its page), and the figures stored under the old profile no longer count. Compaction is
+  still held by the profile's window and by `pause.compaction_until`, and the run needs scratch: the part declares
+  `compaction-scratch-factor` times the smaller of the cap and the measured candidate bytes, and a refused reservation
+  records `capacity` and rewrites nothing (*The limits, and what `capacity` means*).
   Being eligible is what the planner needs to enqueue the table's task, and it promises nothing more: not when the run
   starts (the window, a pause, the order of the other tables, a free slot and the scratch decide that), not that the
   rewritten files' sort ranges are disjoint (only the files of one rewrite group are cut from one ordered stream; files
