@@ -358,40 +358,57 @@ rejects must be strict. Append nodes may run in parallel with each other; public
 table, not across several targets. An author who filters rows in SQL publishes the filtered result; those
 omitted rows cannot be published later under the same delivery id.
 
-**Delivery timing under shipped defaults (#1013).** Four clocks govern an ordered delivery execution: executor
-JDBC statements (`node-query-timeout-seconds` 60 s on tempdb — land, append materialization, Scan 1, Scan 2 and
-wide-fallback batches — and `node-query-timeout-seconds-by-dialect.lake` 180 s on managed reads), internal
-statements (landing materialization and the append writer's `COPY` bounded by remaining `admission.job-timeout`
-2 h; fenced catalog calls bounded by `catalog.statement-timeout-seconds` 30 s), node and execution wall clocks
-(`node-timeout-seconds` 300 s and `execution-timeout-seconds` 600 s, both continuing through post-query cursor
-drain and writer staging in `rows.use(consume)`), and the admitted-job clock (`admission.job-timeout` 2 h on
-the catalog clock from admission through release). Measured at two CPUs, 13 GiB container memory/swap, 20 GiB
-disk-backed scratch and shipped defaults on the DuckDB 2.0.1.0 writer (`#1265`, zero node or pipeline timeout
-overrides, 90% acceptance ceilings: 54 s tempdb, 162 s reader, 27 s catalog, 270 s node, 540 s execution,
-6,480 s admitted job): 1 GiB (1,024 MiB, 10,737 rows, unsorted 100 KB wide text with `lake.append.ordered_scan_batched`
-active) passed three consecutive runs (node 81.47–82.91 s, execution 119.05–119.65 s, max tempdb statement
-13.41–16.40 s, writer `COPY` 4.61–4.76 s, managed reader 0.46–0.49 s, scratch peak 3.86–4.68 GiB), whereas
-1 GiB mixed (1,024 MiB, 49,332,200 rows, Zstandard Parquet sorted on `customer_id, id`) failed
-`pipeline.node.timeout` at 305.04 s during writer staging before `COPY` (`append_scan1` drain 67.47 s,
-`writer_stage` 221.50 s, every tempdb statement ≤ 17.02 s, scratch peak 8.52 GiB). Halving and binary search
-on mixed found a single-trial pass/fail bracket of 695 MiB pass (264.89 s node) / 696 MiB fail (272.85 s > 270 s),
-with a 695 MiB recheck at 270.16 s, and an **experimental timing ceiling** of **672 MiB** (704,643,072 B)
-passing three consecutive runs on both shapes: mixed (32,371,026 rows; node 256.23–263.68 s, execution
-281.76–291.33 s, max tempdb statement 11.01–12.76 s, Scan 2 query 8.25–8.60 s, writer staging 178.29–184.59 s,
-writer `COPY` 22.64–22.90 s, materializer 12.86–13.15 s, catalog ≤ 0.008 s, managed reader 1.64–1.81 s,
-admitted job 281.90–291.31 s, scratch peak 5.49–5.54 GiB / 8.37–8.44×) and wide (7,047 rows, batched fallback
-active; node 48.26–50.32 s, execution 72.24–74.88 s, max tempdb statement 7.12–7.24 s, writer `COPY` 2.88–3.12 s,
-materializer 14.40–14.90 s, catalog ≤ 0.010 s, managed reader 0.30–0.47 s, admitted job 72.05–74.86 s, scratch
-peak 2.43–2.65 GiB / 3.70–4.04×). A2 is therefore not established at 1 GiB across both shapes under the shipped
-defaults; `admission.max-delivery-bytes` keeps its `1GB` default ([Configuration §3.36](configuration.md#336-managed-lake-dp-lake-785)),
-and #997 owns calibration, any replacement default and A2 / A11 verification at the adopted bound (no E10b
-verdict and no #1317 timing claim are made here). Separately, as an **overridden comparison** (2 GiB mixed,
-98,680,231 rows, 13 GiB container, 32 GiB scratch, `max-delivery-bytes=2GB`, 3,600 s execution/node/query
-ceilings and node requests, 3,630 s egress ages, preserving `orphan-grace-hours × 3600 > job-timeout +
-catalog.statement-timeout-seconds + 3600`), publication completed cleanly in 794.45 s node (`append_scan1`
-132.18 s, `writer_stage` 559.46 s, `writer_copy` 69.03 s), 868.90 s execution, 869.61 s admitted job, 33.03 s
-max tempdb statement (Scan 2 query 27.56 s), 39.93 s materializer, 0.039 s catalog, 4.86 s managed reader and
-18.04 GiB scratch peak (9.02×).
+**Delivery timing under shipped defaults (#1013).** Four clocks govern an ordered delivery execution.
+Executor JDBC statement budgets — `node-query-timeout-seconds` 60 s on tempdb (land, append metadata,
+append materialization, Scan 1, Scan 2 and each individual wide-fallback batch query) and
+`node-query-timeout-seconds-by-dialect.lake` 180 s on managed reads — govern only the JDBC driver calls
+(`Statement.execute*`, `PreparedStatement.getMetaData`): a query span ends when `executeQuery` returns its
+cursor or throws, and the time then spent draining that cursor is not statement time. Internal statements
+carry other budgets: landing materialization and the append writer's `COPY` run with the seconds remaining
+before `admission.job-timeout` (2 h) as their JDBC timeout, and fenced catalog calls with
+`catalog.statement-timeout-seconds` (30 s). Once `StableInput.scan` returns from `executeQuery` into
+`rows.use(consume)`, the enclosing node wall clock (`node-timeout-seconds` 300 s), the execution wall clock
+(`execution-timeout-seconds` 600 s) and the admitted-job clock (`admission.job-timeout` 2 h, on the catalog
+clock from admission through release) keep running through post-query cursor draining and writer staging;
+on the wide path each wide-fallback batch query opened while draining is timed separately at 60 s.
+
+Measured at two CPUs, 13 GiB container memory/swap, 20 GiB disk-backed scratch and shipped defaults on the
+DuckDB 2.0.1.0 writer (`#1265`, zero node or pipeline timeout overrides, 90% acceptance ceilings: 54 s
+tempdb statement, 162 s reader, 27 s catalog, 270 s node, 540 s execution, 6,480 s admitted job). The two
+shapes keep their source and target apart. *Wide* is an unsorted descending-key `k,s` CSV delivery
+(deterministic non-repeating 100,000-byte ASCII payloads, the last row's payload trimmed so the delivery
+lands on an exact byte count) appended into an ascending target table sorted on `k`, with
+`lake.append.ordered_scan_batched` active. *Mixed* is an unsorted Parquet delivery — rows generated in
+increasing `id` with a modular `customer_id = (id * 7919) % 50000`, written as Zstandard Parquet bulk parts
+plus an uncompressed `PLAIN` tail part (no dictionary, no statistics) that lands the delivery on an exact
+byte count — appended into a target table sorted on `customer_id, id`. The deliveries are never pre-sorted;
+only the target tables are.
+
+At 1 GiB (1,024 MiB, 1,073,741,824 B), wide (10,737 rows) passed three consecutive runs (node 81.47–82.91
+s, execution 119.05–119.65 s, max tempdb statement 13.41–16.40 s across 142 fallback JDBC calls, writer
+`COPY` 4.61–4.76 s, paired 180 s managed reader 0.46–0.49 s, scratch peak 3.86–4.68 GiB). Mixed (49,332,200
+rows) failed with a corroborated `pipeline.node.timeout` at 305.04 s — the 300 s node budget plus the 5 s
+cancel grace — during Scan 2 post-query cursor draining and writer staging before `COPY`: Scan 1's
+`executeQuery` returned in 0.01 s and its cursor then drained for 67.47 s, Scan 2's `executeQuery` returned
+in 14.16 s, and the `cursor_drain` that followed unwound after 206.36 s inside 221.50 s of `writer_stage`,
+while every tempdb JDBC statement returned within 17.02 s and scratch peaked at 8.52 GiB. Halving and
+binary search on mixed found a single-trial pass/fail bracket of 695 MiB pass (264.89 s node) / 696 MiB
+fail (272.85 s > 270 s), with a 695 MiB recheck at 270.16 s, and an **experimental timing ceiling** of
+**672 MiB** (704,643,072 B) passing three consecutive runs on both shapes: mixed (32,371,026 rows; node
+256.23–263.68 s, execution 281.76–291.33 s, max tempdb statement 11.01–12.76 s, Scan 2 query 8.25–8.60 s,
+writer staging 178.29–184.59 s, writer `COPY` 22.64–22.90 s, paired managed reader 1.64–1.81 s, scratch
+peak 5.49–5.54 GiB) and wide (7,047 rows, 97 fallback JDBC calls; node 48.26–50.32 s, execution 72.24–74.88
+s, max tempdb statement 7.12–7.24 s, writer `COPY` 2.88–3.12 s, paired managed reader 0.30–0.47 s, scratch
+peak 2.43–2.65 GiB). A2 is therefore not established at 1 GiB across both shapes under the shipped
+defaults; `admission.max-delivery-bytes` keeps its `1GB` default ([Configuration
+§3.36](configuration.md#336-managed-lake-dp-lake-785)), and #997 owns calibration, any replacement default
+and §4 step 2 / A2 / A11 verification at the adopted bound (no E10b verdict and no #1317 timing claim are
+made here). Separately, as an **overridden comparison** (2 GiB mixed, 2,147,483,648 B, 98,680,231 rows, 13
+GiB container, 32 GiB scratch, `max-delivery-bytes=2GB`, 3,600 s execution/node/query ceilings and node
+requests, 3,630 s egress ages, preserving `orphan-grace-hours × 3600 > job-timeout +
+catalog.statement-timeout-seconds + 3600`), publication completed cleanly in 794.45 s node, 868.90 s
+execution and 869.61 s admitted job (33.03 s max tempdb statement, writer `COPY` 69.03 s, paired managed
+reader 4.86 s, scratch peak 18.04 GiB, 9.02×).
 
 The effective member or key role needs `lake.append` as well as execute permission. Authors, workspace admins,
 super admins and the system actor hold it; viewers and promoter keys do not. Entry points stamp the grant,
@@ -1397,7 +1414,7 @@ aggregate deliveries reserve from) and the part's scratch database.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-21 | v1.47 | 1013 (#1013) — renumbered at merge after #1016's v1.46 | §7 Append publication gains *Delivery timing under shipped defaults*: documents the four governing clocks and two-CPU / 13 GiB / 20 GiB scratch measurements on DuckDB 2.0.1.0 (#1265) — 1 GiB wide passed 3× (81.47–82.91 s node), 1 GiB mixed failed `pipeline.node.timeout` at 305.04 s during writer staging before `COPY`, bisection found a 695/696 MiB single-trial bracket (695 MiB recheck 270.16 s) and a 672 MiB experimental timing ceiling passing 3× on both shapes; A2 is not established at 1 GiB on shipped defaults (`1GB` default unchanged; #997 owns calibration and A2 / A11 verification); separate overridden 2 GiB mixed comparison completed in 794.45 s node / 868.90 s execution (18.04 GiB scratch peak). |
+| 2026-12-21 | v1.47 | 1013 (#1013) — renumbered at merge after #1016's v1.46 | §7 Append publication gains *Delivery timing under shipped defaults*: the four governing clocks (JDBC statement budgets end when `executeQuery` returns its cursor; node, execution and admitted-job clocks keep running through cursor draining and writer staging), the unsorted wide CSV and mixed Parquet deliveries appended into target tables sorted on `k` and on `customer_id, id`, and the two-CPU / 13 GiB / 20 GiB scratch measurements on DuckDB 2.0.1.0 (#1265) — 1 GiB wide passed 3× (81.47–82.91 s node), 1 GiB mixed failed `pipeline.node.timeout` at 305.04 s during Scan 2 cursor draining and writer staging before `COPY`, bisection found a 695/696 MiB single-trial bracket (695 MiB recheck 270.16 s) and a 672 MiB experimental timing ceiling passing 3× on both shapes; A2 is not established at 1 GiB on shipped defaults (`1GB` default unchanged; #997 owns calibration and A2 / A11 verification); separate overridden 2 GiB mixed comparison completed in 794.45 s node / 868.90 s execution (18.04 GiB scratch peak). |
 | 2026-12-21 | v1.46 | 1016 (#1016) | §11 Maintenance runs, *Compaction → What compaction did to reads, measured once (#997)*: the read test's two tables were not due under `production` and were made due by a profile with a 512 MiB target, a minimum of two and the window open all day, a condition of the measurement and not a recommendation; new *When a table of large ordered appends is a candidate (#1016)*: the candidate rule is unchanged — sort ranges overlapping across separately ordered deliveries are not a reason to rewrite, a file stamped with the table's sort order is a candidate only when it is small in a partition of one spec holding `compact_min_small_files` small files (under `production`: strictly below 48 MiB, at least five), and a file not stamped with the table's sort order is one at any size; the whole example profile under which two sorted 64 MiB files in one partition are candidates (target 536870912, minimum 2, ratio 0.75, a cap of at least 1073741824 bytes or refused `below_twice_target`, every other required value valid, the operator's own window) and what it leaves alone (one such file per partition, a file of exactly 384 MiB); a changed profile is measured before the next decision; the window, a pause and the scratch still hold; eligibility is neither scheduling, disjoint sort ranges nor a faster query; the target is also the append writer's roll size. No runtime, default, window or profile-schema change. |
 | 2026-12-21 | v1.45 | 1015 (#1015) — renumbered at merge after #996's v1.44 | **§11 Maintenance runs → The planner → 1. Measure**: a stored profile that fails validation (`lake.profile.invalid`) is isolated to the tables using it across both measurement and decision reads — measurement stamps the attempt pair and `lake.profile.invalid` while keeping last good figures and usage without starting a reader, decision skips those rows, healthy tables continue planning, and the planner emits one WARN `lake.maintenance.plan_profile_invalid` per refused profile id per pass with static safe fields only. |
 | 2026-12-20 | v1.44 | 996 (#996) | §10 *The storage breakdown*: a cleanup stores its breakdown only when its listing time is strictly newer than the stored one, so a cleanup that writes late cannot replace a newer breakdown; at the same time, to the microsecond, the first stored stays; a skipped write is `observer: ok`; writers of one table take turns, the first breakdown included. |
