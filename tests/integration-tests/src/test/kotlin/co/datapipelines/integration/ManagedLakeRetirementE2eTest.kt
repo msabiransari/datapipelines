@@ -69,7 +69,7 @@ import kotlin.io.path.relativeTo
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
-@Timeout(CLASS_TIMEOUT_SECONDS)
+@Timeout(value = 5, unit = TimeUnit.MINUTES)
 class ManagedLakeRetirementE2eTest {
     private val writerSecret = "w-" + UUID.randomUUID().toString().replace("-", "")
     private val encryptionKey = Base64.getEncoder().encodeToString(ByteArray(32))
@@ -759,7 +759,6 @@ class ManagedLakeRetirementE2eTest {
     }
 
     private companion object {
-        const val CLASS_TIMEOUT_SECONDS = 300L
         const val LAKE = "lake"
         const val BUCKET = "dp-lake-it"
         const val WRITER_ACCESS = "dpwriter1022"
