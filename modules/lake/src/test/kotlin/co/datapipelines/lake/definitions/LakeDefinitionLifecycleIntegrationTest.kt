@@ -473,12 +473,36 @@ class LakeDefinitionLifecycleIntegrationTest {
         val v1 = h.service.createDraft("sales", "orders", ORDERS_V1, h.actor, WriteSurface.SESSION)
         val id = v1.tableId
         h.service.release(id, 1, h.actor, WriteSurface.SESSION).apply shouldBe LakeApplyOutcome.Applied(1, committed = true)
-        h.jdbc.update("UPDATE lake_tables_managed SET applied_version_here = 99 WHERE id = ?", id)
-        val missingOnWrite =
+        val v2Draft = h.service.writeDraft(id, ORDERS_V2, v1.bodyHash, h.actor, WriteSurface.SESSION)
+
+        h.jdbc.update(
+            "UPDATE lake_tables_managed SET apply_state = 'pending', applied_version_here = 99 WHERE id = ?",
+            id,
+        )
+        val missingAppliedOnWrite =
             shouldThrow<DatapipelinesException> {
-                h.service.writeDraft(id, ORDERS_V2, v1.bodyHash, h.actor, WriteSurface.SESSION)
+                h.service.writeDraft(id, ORDERS_V2, v2Draft.bodyHash, h.actor, WriteSurface.SESSION)
             }
-        (missingOnWrite.code to missingOnWrite.details["version"]) shouldBe (PipelineErrorCodes.Lake.DEFINITION_NOT_FOUND to 99)
+        (missingAppliedOnWrite.code to missingAppliedOnWrite.details["version"]) shouldBe
+            (PipelineErrorCodes.Lake.DEFINITION_NOT_FOUND to 99)
+
+        val missingAppliedOnRelease =
+            shouldThrow<DatapipelinesException> {
+                h.service.release(id, v2Draft.version, h.actor, WriteSurface.SESSION, expectedHash = v2Draft.bodyHash)
+            }
+        (missingAppliedOnRelease.code to missingAppliedOnRelease.details["version"]) shouldBe
+            (PipelineErrorCodes.Lake.DEFINITION_NOT_FOUND to 99)
+
+        h.jdbc.update(
+            "UPDATE lake_tables_managed SET current_definition_version = 98, applied_version_here = 1 WHERE id = ?",
+            id,
+        )
+        val missingCurrentOnWrite =
+            shouldThrow<DatapipelinesException> {
+                h.service.writeDraft(id, ORDERS_V2, v2Draft.bodyHash, h.actor, WriteSurface.SESSION)
+            }
+        (missingCurrentOnWrite.code to missingCurrentOnWrite.details["version"]) shouldBe
+            (PipelineErrorCodes.Lake.DEFINITION_NOT_FOUND to 98)
     }
 
     private fun v1Fields(customerName: String = "customer") =
