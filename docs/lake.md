@@ -1,6 +1,6 @@
 # The Managed Lake: Definitions, Deliveries, Publication and Reads
 
-**Status:** v1.45 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #996, the newest storage breakdown stays; #1015, planner isolation of invalid stored profiles)
+**Status:** v1.46 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #996, the newest storage breakdown stays; #1015, planner isolation of invalid stored profiles; #1252, the retries of a throttled read)
 **Owner:** datapipelines.co core
 **Purpose:** What a managed lake table's definition is, how it moves through its lifecycle, how an environment brings
 its Iceberg table to the released definition, which schema changes are applied, and how a pipeline publishes an
@@ -625,7 +625,8 @@ Boot checks the staleness rule: age + 2 × reaper delay + managed retire ceiling
 (`datapipelines.datasources.managed-retire-ceiling-seconds`, else `node-query-timeout-max-seconds` + 30; #824), not the
 general pool ceiling. With shipped values: 900 + 14 + 930 + 60 = 1904 ≤ 25 200 s.
 This bounds the age handed to new queries. Reader termination is not a safety premise: DuckDB's
-HTTP settings bound a silent store, but cannot bound a trickling response (duckdb-httpfs#519).
+HTTP settings bound a silent store and one that throttles without trickling (the egress proxy, below), but cannot
+bound a trickling response (duckdb-httpfs#519).
 
 **The egress proxy (#845).** When `reads.egress-proxy` is set, every object-store request of the managed datasource
 leaves through that proxy (DuckDB's `http_proxy`, set before the generation's lockdown, which then refuses any change).
@@ -642,8 +643,16 @@ attempt ends a reader, counted from its first GET, by **end-by = (`http_retries`
 measured landing 1.0 s after the max-age; the allowance adds 1 s for the fresh connection's setup) plus the sleeps
 between retries. The formula lives in one place, `LakeHttpBounds.egressReaderEndByMillis`, whose test pins the shipped figure, and the
 boot line `event=lake.egress_proxy_verified` prints it as `reader_end_by_ms` (measured at a 20 s max-age: three cut
-attempts, the reader ended at 63.1 s; without the cap it was still reading at 80 s). It counts cut transfers: from
-DuckDB 2.0 a store that answers 429 or 503 gets five retries more, so one that keeps doing so outlasts it. The
+attempts, the reader ended at 63.1 s; without the cap it was still reading at 80 s). It counts cut transfers only. From
+DuckDB 2.0 a request answered with 429 or 503 gets five retries more than `http_retries`: eight attempts at the shipped
+two (measured 2026-12-21 on driver 2.0.1.0 for both statuses, against three for a 500; all retries of a request use one
+counter). `LakeHttpBounds.throttledRequestMillis` models one such request, each attempt taking at most one connect, one
+write and one read timeout: at most 308.5 s, of which 68.5 s are sleeps, or 380 s when the store sends a `Retry-After`,
+which can raise each of the seven sleeps to the engine's 20 s cap. With `http_retries` at 0 there is no retry at all.
+Both figures are below the 2,886.5 s end-by bound at the shipped 960 s max-age, but that bound does not cover a
+throttling store: an answer that arrives slowly and completes with 429 or 503 before the proxy cuts it is retried up to
+seven times, and the requests of one query add up, limited only by the retry quota they share per host (500 tokens, 5
+for each such retry, given back when the request succeeds). A live reader's lease protects its snapshot in every case. The
 max-age must be at least `datapipelines.executor.node-query-timeout-max-seconds` + 30 (startup refuses less), so a
 healthy response is never cut before its own query's timeout would have ended it. Boot refuses with
 `lake.boot.egress_proxy` when the proxy does not answer, declares a different max-age at `GET /dp-egress`, or cannot
@@ -1329,6 +1338,7 @@ aggregate deliveries reserve from) and the part's scratch database.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-21 | v1.46 | 1252 (#1252) | §9 Reads: *The egress proxy* replaces "outlasts it" with the measured retries of a request answered 429 or 503 (eight attempts at the shipped settings, against three for a 500) and the modelled time of one such request (308.5 s, or 380 s under a `Retry-After`), and says what neither that figure nor the end-by bound covers. *The bound* names the throttling store beside the silent one. No setting changes. |
 | 2026-12-21 | v1.45 | 1015 (#1015) — renumbered at merge after #996's v1.44 | **§11 Maintenance runs → The planner → 1. Measure**: a stored profile that fails validation (`lake.profile.invalid`) is isolated to the tables using it across both measurement and decision reads — measurement stamps the attempt pair and `lake.profile.invalid` while keeping last good figures and usage without starting a reader, decision skips those rows, healthy tables continue planning, and the planner emits one WARN `lake.maintenance.plan_profile_invalid` per refused profile id per pass with static safe fields only. |
 | 2026-12-20 | v1.44 | 996 (#996) | §10 *The storage breakdown*: a cleanup stores its breakdown only when its listing time is strictly newer than the stored one, so a cleanup that writes late cannot replace a newer breakdown; at the same time, to the microsecond, the first stored stays; a skipped write is `observer: ok`; writers of one table take turns, the first breakdown included. |
 | 2026-12-13 | v1.43 | 1265 (#1265) | §7 Append publication: the files are written by the shared DuckDB `COPY` with `RETURN_STATS` from a staged table in the delivery's append writer database (a sub-scratch of its staging database, `min(staging-memory-limit, 512 MiB)`, one thread, insertion order kept, reused by every target), one fresh `data/<operation>-<ordinal>/` folder per partition, row counts checked per partition and in total; the profile's targets with the 8 MiB row-group ceiling; default bloom filters on dictionary-encoded chunks; the open-partition limit refused before any `COPY`, so an early refusal writes no object. Java-written files stay readable beside the new ones. A temporary plain-path rule for the output prefix (#1271). Two known limits: very compressible wide text written to S3 can run the append writer out of memory (#1304), and text values of about 100,000 bytes fail in the ordered read before the writer, as before #1265 (#1306). |
