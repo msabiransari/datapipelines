@@ -9,7 +9,7 @@ import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldHaveSize
-import io.kotest.matchers.longs.shouldBeBetween
+import io.kotest.matchers.comparables.shouldBeBetween
 import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.longs.shouldBeLessThan
 import io.kotest.matchers.longs.shouldBeLessThanOrEqual
@@ -212,24 +212,35 @@ class ManagedLakeRetryBudgetIntegrationTest {
 
     private fun run(scenario: Scenario): Receipt =
         ScriptedS3Server(fixture).also { servers += it }.use { server ->
-            val datasource = managed(server.endpoint)
             val noTables = LakeViewPlan(emptyList(), emptyList(), emptyList())
             val init = LakeViewInit(LAKE, noTables, LakeViewOutcomeRecorder.NONE, ManagedLakeGeneration(LAKE, emptyList()))
-            ConnectionPoolManager.buildHikariPool(datasource, lakeViews = init).use { pool ->
+            ConnectionPoolManager.buildHikariPool(managed(server.endpoint), lakeViews = init).use { pool ->
                 pool.leaseConnection().use { connection ->
                     val engine = EngineFacts.read(connection, (pool as HikariConnectionPool).poolConnectionOf(connection))
                     withClue("${scenario.name}: the healthy read") { read(connection, "healthy-${scenario.name}") shouldBe fixture.answer }
-                    server.arm("/$BUCKET/${scenario.name}.parquet", scenario)
-                    val started = System.nanoTime()
-                    val outcome = runCatching { read(connection, scenario.name) }
-                    val elapsed = (System.nanoTime() - started) / NANOS_PER_MILLI
-                    outcome.exceptionOrNull()?.let { if (it !is SQLException) throw it }
-                    Receipt(scenario, engine, server.attempts(), outcome.getOrNull(), outcome.exceptionOrNull()?.message, elapsed)
-                        .also { println(it.trace()) }
-                        .also { withClue("${scenario.name}: the armed range was requested") { it.attempts.isNotEmpty() shouldBe true } }
+                    contest(scenario, server, connection, engine)
                 }
             }
         }
+
+    /** Arms [server] for [scenario]'s own key, reads that key once and says what happened. */
+    private fun contest(
+        scenario: Scenario,
+        server: ScriptedS3Server,
+        connection: Connection,
+        engine: EngineFacts,
+    ): Receipt {
+        server.arm("/$BUCKET/${scenario.name}.parquet", scenario)
+        val started = System.nanoTime()
+        val outcome = runCatching { read(connection, scenario.name) }
+        val elapsed = (System.nanoTime() - started) / NANOS_PER_MILLI
+        val failure = outcome.exceptionOrNull()
+        if (failure != null && failure !is SQLException) throw failure
+        val receipt = Receipt(scenario, engine, server.attempts(), outcome.getOrNull(), failure?.message, elapsed)
+        println(receipt.trace())
+        withClue("${scenario.name}: the armed range was requested") { receipt.attempts.isNotEmpty() shouldBe true }
+        return receipt
+    }
 
     private fun read(
         connection: Connection,
@@ -581,8 +592,7 @@ class ManagedLakeRetryBudgetIntegrationTest {
 
         fun persistent(status: Int) = Scenario("persistent-$status", emptyList(), rest = status)
 
-        fun seventhRetryAnswers(status: Int) =
-            Scenario("seven-$status-then-answer", List(THROTTLED_ATTEMPTS - 1) { status }, rest = OK)
+        fun seventhRetryAnswers(status: Int) = Scenario("seven-$status-then-answer", List(THROTTLED_ATTEMPTS - 1) { status }, rest = OK)
 
         fun errorsThenThrottles(status: Int) = Scenario("two-500-then-$status", listOf(SERVER_ERROR, SERVER_ERROR), rest = status)
 
