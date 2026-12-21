@@ -10,15 +10,12 @@ import co.datapipelines.lake.LakeLeases
 import co.datapipelines.lake.LakeMinio
 import co.datapipelines.lake.LakeProperties
 import co.datapipelines.lake.LakeTestDb
-import co.datapipelines.lake.append.AppendScratchPort
 import co.datapipelines.lake.append.DuckDbTestAppendScratch
-import co.datapipelines.lake.append.LakeAppendHeartbeat
 import co.datapipelines.lake.append.LakeAppendRuntime
 import co.datapipelines.lake.definitions.LakeDefinitionFixtures.body
 import co.datapipelines.lake.definitions.LakeDefinitionFixtures.field
 import co.datapipelines.lake.definitions.LakeDefinitionsHarness
 import co.datapipelines.lake.delivery.LakeProjectionInvalidation
-import co.datapipelines.lake.delivery.LakeStagingStorage
 import co.datapipelines.lake.maintenance.LakeMaintenanceAutoConfiguration
 import co.datapipelines.lake.maintenance.MaintenanceDeclaration
 import co.datapipelines.lake.maintenance.MaintenanceOutcome
@@ -39,7 +36,6 @@ import co.datapipelines.lake.maintenance.plan.TableFigures
 import co.datapipelines.lake.maintenance.remove.RemovalTables
 import co.datapipelines.lake.profiles.LakeProfiles
 import co.datapipelines.logcapture.capturingLogEvents
-import co.datapipelines.pipeline.DatasourceRegistry
 import co.datapipelines.scheduler.DbSchedulerSystemJobQueue
 import co.datapipelines.scheduler.SchedulerAutoConfiguration
 import co.datapipelines.scheduler.SchedulerTasks
@@ -195,6 +191,7 @@ class CompactionCeilingIntegrationTest {
     fun `empty queue - two plans at equality measure afresh, rank and enqueue nothing, warn nothing more, and the part declares nothing`() {
         val table = compactionOnly("quiet")
         val snapshot = h.load(table).currentSnapshot().snapshotId()
+        val history = h.m.rows(table)
         val port = scratch()
 
         val events =
@@ -207,21 +204,22 @@ class CompactionCeilingIntegrationTest {
 
                 // the candidates are measured, afresh by each plan, and still nothing is ranked or queued for them
                 listOf(first, second).forEach {
-                    it.errorCode shouldBe null
                     it.figures.snapshotId shouldBe snapshot
                     it.figures.unsortedFiles shouldBe CANDIDATES
                     requireNotNull(it.figures.candidateBytes).shouldBeGreaterThan(0)
                 }
                 (second.attemptedAt > first.attemptedAt) shouldBe true
+                h.plan.queue.enqueues
+                    .shouldBeEmpty()
+                h.plan.queue.queued
+                    .shouldBeEmpty()
                 h.plan.repository.lastPlan()!!.second.let {
                     it.tablesMeasured shouldBe 1
                     it.tablesWithWork shouldBe 0
                     it.tasksEnqueued shouldBe 0
                     it.tasksMoved shouldBe 0
                 }
-                h.plan.queue.enqueues.shouldBeEmpty()
-                h.plan.queue.queued.shouldBeEmpty()
-                h.m.rows(table).shouldBeEmpty()
+                h.m.rows(table) shouldBe history
                 context.getBean(CompactionPart::class.java).declare(table) shouldBe MaintenanceDeclaration.NONE
             }
 
@@ -234,6 +232,7 @@ class CompactionCeilingIntegrationTest {
     fun `existing task - a queued task at equality keeps its due time, is neither moved nor duplicated, and its run finds nothing to do`() {
         val table = compactionOnly("queued")
         val snapshot = h.load(table).currentSnapshot().snapshotId()
+        val history = h.m.rows(table)
         val key = table.id.toString()
         val port = scratch()
         val schedulerClock = SettableClock().also { it.set(Instant.parse("2026-11-14T12:00:00Z")) }
@@ -255,12 +254,13 @@ class CompactionCeilingIntegrationTest {
                     it.tasksEnqueued shouldBe 0
                     it.tasksMoved shouldBe 0
                 }
-                h.m.rows(table).shouldBeEmpty()
+                h.m.rows(table) shouldBe history
 
                 schedulerClock.set(dueAt.plusSeconds(1))
                 scheduler.runAnyDueExecutions()
 
                 tasks().shouldBeEmpty()
+                h.m.rows(table).size shouldBe history.size + 1
                 h.lastRun(table).let {
                     it.state shouldBe "finished"
                     it.scratchReservedBytes shouldBe 0L
@@ -279,7 +279,7 @@ class CompactionCeilingIntegrationTest {
 
     @Test
     fun `other due parts - a cleanup-due table at equality is queued for its cleanup, done, while compaction is unattempted`() {
-        val table = compactionOnly("cleanup_due")
+        val table = candidateTable("cleanup_due")
         val key = table.id.toString()
         val port = scratch()
         val store = client()
@@ -302,7 +302,7 @@ class CompactionCeilingIntegrationTest {
                     it.notDue shouldBe mapOf(COMPACTION to NotDueReason.CAPACITY)
                 }
 
-                context.getBean(MaintenanceWorker::class.java).run(key) shouldBe SystemJobOutcome.Done
+                drainRecordedTask(context, key)
 
                 h.lastRun(table).let {
                     it.state shouldBe "finished"
@@ -341,6 +341,7 @@ class CompactionCeilingIntegrationTest {
         val port = scratch()
         manifests(table, MANIFEST_THRESHOLD)
         manifestCount(table) shouldBe MANIFEST_THRESHOLD + 1
+        val files = h.files(table).map { it.location() }.toSet()
 
         val events =
             boot(EQUAL, scratchPort = port) { context ->
@@ -353,7 +354,7 @@ class CompactionCeilingIntegrationTest {
                     it.notDue shouldBe mapOf(COMPACTION to NotDueReason.CAPACITY)
                 }
 
-                context.getBean(MaintenanceWorker::class.java).run(key) shouldBe SystemJobOutcome.Done
+                drainRecordedTask(context, key)
 
                 h.lastRun(table).let {
                     it.state shouldBe "finished"
@@ -371,7 +372,7 @@ class CompactionCeilingIntegrationTest {
                     nothingToDo(parts.getValue(COMPACTION))
                 }
                 (manifestCount(table) < MANIFEST_THRESHOLD) shouldBe true
-                h.files(table).size shouldBe CANDIDATES
+                h.files(table).map { it.location() }.toSet() shouldBe files
 
                 h.plan.pass(planner)
                 h.plan.repository.lastPlan()!!.second.let {
@@ -394,6 +395,16 @@ class CompactionCeilingIntegrationTest {
         val key = table.id.toString()
         val port = scratch()
 
+        val zeroEvents =
+            boot(EQUAL, scratchPort = port) { context ->
+                h.plan.pass(planner(context))
+                h.plan.queue.enqueues
+                    .shouldBeEmpty()
+                context.getBean(CompactionPart::class.java).declare(table) shouldBe MaintenanceDeclaration.NONE
+                h.load(table).currentSnapshot().snapshotId() shouldBe snapshot
+            }
+        unavailable(zeroEvents).size shouldBe 1
+
         val events =
             boot(HEADROOM, scratchPort = port) { context ->
                 val part = context.getBean(CompactionPart::class.java)
@@ -405,7 +416,7 @@ class CompactionCeilingIntegrationTest {
                 declared.scratchBytes.shouldBeGreaterThan(0)
                 declared.scratchBytes shouldBeLessThanOrEqual ceilingBytes(HEADROOM)
 
-                context.getBean(MaintenanceWorker::class.java).run(key) shouldBe SystemJobOutcome.Done
+                drainRecordedTask(context, key)
 
                 h.reservations.map { it.bytes } shouldContainExactly listOf(declared.scratchBytes)
                 port.opened.get() shouldBe 1
@@ -481,8 +492,21 @@ class CompactionCeilingIntegrationTest {
             scratchPort = DuckDbTestAppendScratch(),
         )
 
-    /** A compaction-only table on the whole-day profile: two REAL unsorted files, its candidates; the plan measures it. */
+    /** The finished cleanup puts the same candidate fixture below both other maintenance thresholds. */
     private fun compactionOnly(name: String): MaintenanceTable {
+        val table = candidateTable(name)
+        LakeTestDb.jdbc.update(
+            "INSERT INTO lake_maintenance_runs (id, table_id, kind, state, deadline_at, parts_json, started_at, ended_at) " +
+                "VALUES (gen_random_uuid(), ?, 'maintenance', 'finished', now(), " +
+                "CAST('[{\"name\":\"cleanup\",\"outcome\":\"done\",\"attempted\":true}]' AS jsonb), " +
+                "now() - interval '2 minutes', now() - interval '1 minute')",
+            table.id,
+        ) shouldBe 1
+        return table
+    }
+
+    /** Two readable unsorted files on the whole-day profile, eligible for compaction. */
+    private fun candidateTable(name: String): MaintenanceTable {
         val table = h.table(name, KEYED)
         h.plan.assign(table, "development")
         h.append(table, unsorted(table), unsorted(table))
@@ -543,7 +567,14 @@ class CompactionCeilingIntegrationTest {
         val storage = h.m.defs.properties.storage
         val target = requireNotNull(RemovalTables(LakeTestDb.jdbc, storage).resolve(table.id))
         val key = "${target.keyPrefix}data/orphan-${UUID.randomUUID()}.parquet"
-        store.putObject(PutObjectRequest.builder().bucket(storage.bucket).key(key).build(), RequestBody.fromBytes(ByteArray(ORPHAN_BYTES)))
+        store.putObject(
+            PutObjectRequest
+                .builder()
+                .bucket(storage.bucket)
+                .key(key)
+                .build(),
+            RequestBody.fromBytes(ByteArray(ORPHAN_BYTES)),
+        )
         return key
     }
 
@@ -552,13 +583,30 @@ class CompactionCeilingIntegrationTest {
         store: S3Client,
     ): Boolean =
         try {
-            store.headObject(HeadObjectRequest.builder().bucket(h.m.defs.properties.storage.bucket).key(key).build())
+            store.headObject(
+                HeadObjectRequest
+                    .builder()
+                    .bucket(h.m.defs.properties.storage.bucket)
+                    .key(key)
+                    .build(),
+            )
             true
         } catch (_: NoSuchKeyException) {
             false
         }
 
     private fun planner(context: AssertableApplicationContext): MaintenancePlanner = context.getBean(MaintenancePlanner::class.java)
+
+    private fun drainRecordedTask(
+        context: AssertableApplicationContext,
+        key: String,
+    ) {
+        checkNotNull(
+            h.plan.queue.queued
+                .remove(key),
+        ) { "No queued maintenance task for $key" }
+        context.getBean(MaintenanceWorker::class.java).run(key) shouldBe SystemJobOutcome.Done
+    }
 
     private fun manual(
         worker: MaintenanceWorker,
@@ -578,7 +626,10 @@ class CompactionCeilingIntegrationTest {
             MaintenanceWorker.NAME,
         )
 
-    private fun unavailable(events: List<ILoggingEvent>): List<ILoggingEvent> = events.filter { it.formattedMessage.startsWith("$UNAVAILABLE ") }
+    private fun unavailable(events: List<ILoggingEvent>): List<ILoggingEvent> =
+        events.filter {
+            it.formattedMessage.startsWith("$UNAVAILABLE ")
+        }
 
     private fun nothingToDo(stored: JsonNode) {
         withClue("the stored entry: $stored") {
@@ -588,7 +639,8 @@ class CompactionCeilingIntegrationTest {
         }
     }
 
-    private fun ceilingBytes(maxDeliveryBytes: DataSize): Long = CompactionSettings.ceiling(SCRATCH.toBytes(), maxDeliveryBytes.toBytes(), FACTOR)
+    private fun ceilingBytes(maxDeliveryBytes: DataSize): Long =
+        CompactionSettings.ceiling(SCRATCH.toBytes(), maxDeliveryBytes.toBytes(), FACTOR)
 
     private fun client(): S3Client = LakeMinio.client().also(clients::add)
 

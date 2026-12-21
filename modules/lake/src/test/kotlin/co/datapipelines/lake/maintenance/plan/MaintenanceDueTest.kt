@@ -194,7 +194,12 @@ class MaintenanceDueTest {
         unregistered.held.shouldBeEmpty()
 
         // the gate's two holds: distinct, and holds rather than reasons
-        val paused = zero.decide(input(4, measurement = measured(small = 10), pause = LakeTablePause(NOW.plusSeconds(3600), null)), all, NOW)
+        val paused =
+            zero.decide(
+                input(4, measurement = measured(small = 10), pause = LakeTablePause(NOW.plusSeconds(3600), null)),
+                all,
+                NOW,
+            )
         val window = zero.decide(input(5, measurement = measured(small = 10), profile = lateWindow), all, NOW)
         paused.held.keys shouldBe setOf(COMPACTION)
         paused.held.getValue(COMPACTION).outcome shouldBe MaintenanceOutcome.PAUSED_UNTIL

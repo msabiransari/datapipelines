@@ -60,7 +60,7 @@ class MaintenanceDue(
         return DuePlan(answers, (light + rewrites).map { it.tableId })
     }
 
-    /** One table's answer: each operation due or not (with the reported reason), then the gate, then the registry. */
+    /** Decides one table's work, applying registration, holds and deployment capacity to otherwise-due parts. */
     fun decide(
         input: DueInput,
         registered: Set<String>,
@@ -99,11 +99,11 @@ class MaintenanceDue(
             when {
                 part !in registered -> notDue[part] = NotDueReason.NOT_REGISTERED
                 hold != null -> held[part] = hold
-                part == MaintenancePartNames.COMPACTION && !compactionAvailable -> notDue[part] = NotDueReason.CAPACITY
+                compactionUnavailable(part) -> notDue[part] = NotDueReason.CAPACITY
                 else -> due += part
             }
         }
-        val lightParts = due.filter { it == MaintenancePartNames.CLEANUP || it == MaintenancePartNames.PURGE_DELETION }
+        val lightParts = due.intersect(LIGHT_PARTS)
         return TableDue(
             tableId = input.tableId,
             due = due,
@@ -116,6 +116,8 @@ class MaintenanceDue(
             silent = silent,
         )
     }
+
+    private fun compactionUnavailable(part: String): Boolean = part == MaintenancePartNames.COMPACTION && !compactionAvailable
 
     /** D3a: the profile-dependent figures were computed under another profile pair than the table's current one. */
     private fun isStale(input: DueInput): Boolean {
@@ -254,5 +256,9 @@ class MaintenanceDue(
         val end = attempt.at.plus(Duration.ofHours(input.profile.cleanupIntervalHours.toLong()))
         val changed = input.profileUpdatedAt.isAfter(attempt.at) || input.profileAssignedAt.isAfter(attempt.at)
         return if (now.isBefore(end) && !changed) Wait.WAITING else Wait.NONE
+    }
+
+    private companion object {
+        val LIGHT_PARTS = setOf(MaintenancePartNames.CLEANUP, MaintenancePartNames.PURGE_DELETION)
     }
 }
