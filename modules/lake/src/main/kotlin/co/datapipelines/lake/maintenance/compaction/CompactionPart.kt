@@ -2,6 +2,7 @@ package co.datapipelines.lake.maintenance.compaction
 
 import co.datapipelines.lake.maintenance.Guarded
 import co.datapipelines.lake.maintenance.MaintenanceDeclaration
+import co.datapipelines.lake.maintenance.MaintenanceInterrupted
 import co.datapipelines.lake.maintenance.MaintenanceOutcome
 import co.datapipelines.lake.maintenance.MaintenancePart
 import co.datapipelines.lake.maintenance.MaintenanceRun
@@ -12,10 +13,15 @@ import co.datapipelines.lake.maintenance.plan.PlanStatus
 import co.datapipelines.lake.maintenance.plan.StoredMeasurement
 import co.datapipelines.lake.parquet.DuckDbParquetCopy
 import co.datapipelines.lake.profiles.LakeProfile
+import co.datapipelines.persistence.FailureShape
+import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.typesystem.DatapipelinesException
 import org.apache.iceberg.DataFile
 import org.apache.iceberg.RewriteFiles
 import org.apache.iceberg.io.FileIO
 import org.slf4j.LoggerFactory
+import java.sql.ResultSet
+import java.sql.SQLException
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -42,7 +48,9 @@ import java.util.UUID
  *   `scratch_refused` and never calls [run], so nothing is opened or rewritten without a grant.
  * - [run]: plans once for what no run can take (`capacity`), then before every group re-reads the clock and plans again
  *   with the time left now; a group that would cross what is left of the run's cap is not started (D3). One scratch
- *   database per run, opened when the first group starts and closed in `finally` (D5 step 6).
+ *   database per run, opened when the first group starts and closed once however the part ends (D5 step 6). A part
+ *   that throws after a commit leaves its committed groups' figures for the run row (#1020), and an unexpected failure of
+ *   the scratch database's open or `COPY` is logged once, by category, before it leaves ([GroupCalls]).
  *
  * [catalogNow] reads the catalog's clock (the run's deadline is on it); [clock] is the local clock the deadline is
  * carried on once translated, so a test can steer time.
@@ -145,13 +153,13 @@ class CompactionPart(
         private var ordinal = 0L
 
         fun execute(): PartResult {
+            run.snapshotOnFailure(name, tally::failureSnapshot)
             val first = CompactionGroupPlanner.plan(remaining, limits(timeLeft()))
             first.largestBlockedNeed?.let { tally.block(first.blocked.size, it, first.limit) }
-            try {
+            // `use`: a failed close leaves on its own, or suppressed on the group's failure that was already leaving.
+            AutoCloseable { session?.close() }.use {
                 var goOn = true
                 while (goOn) goOn = nextGroup()
-            } finally {
-                session?.close()
             }
             val result = tally.result()
             if (tally.blocked > 0) logBlocked()
@@ -184,14 +192,9 @@ class CompactionPart(
         ): Boolean {
             val inputs = group.map { byKey.getValue(it.key) }
             val inputBytes = group.sumOf { it.sizeBytes }
+            val calls = GroupCalls(ordinal, inputBytes)
             return try {
-                val db =
-                    session ?: scratch.open(
-                        requireNotNull(run.scratchReservation) { "a granted run holds its reservation" },
-                        deadline,
-                        DuckDbParquetCopy.outputScope(pinned.table.location(), run.runId),
-                    )
-                session = db
+                val db = calls.observing(session ?: open(calls))
                 val statement = CompactionStatement.of(pinned.table.schema(), pinned.table.sortOrder())
                 val started = System.nanoTime()
                 val written = rewriter.write(pinned, inputs, statement, db, profile, run.runId, ordinal)
@@ -214,6 +217,67 @@ class CompactionPart(
                 tally.block(group.size, inputBytes, GroupLimit(grant / settings.scratchFactor, LimitSource.SCRATCH))
                 false
             }
+        }
+
+        /** Opens the run's one scratch database, for the group that needs it first. */
+        private fun open(calls: GroupCalls): CompactionScratchSession {
+            val reservation = requireNotNull(run.scratchReservation) { "a granted run holds its reservation" }
+            val outputScope = DuckDbParquetCopy.outputScope(pinned.table.location(), run.runId)
+            return calls.observed(STAGE_OPEN) { scratch.open(reservation, deadline, outputScope) }.also { session = it }
+        }
+
+        /**
+         * One group's calls into the scratch engine (#1020). An unexpected failure of a call is logged once, with the
+         * figures an operator compares (the group's input and the grant), and leaves unchanged. The answers the part
+         * itself understands (a passed deadline, exhausted scratch, an interrupt) are not engine failures and have
+         * their own events and outcomes.
+         */
+        private inner class GroupCalls(
+            private val ordinal: Long,
+            private val inputBytes: Long,
+        ) {
+            /** [real] with its `COPY`, cursor consumption included, observed; the run still holds and closes [real]. */
+            fun observing(real: CompactionScratchSession): CompactionScratchSession =
+                object : CompactionScratchSession by real {
+                    override fun copy(
+                        sql: String,
+                        files: List<String>,
+                        consume: (ResultSet) -> Unit,
+                    ): Long = observed(STAGE_COPY) { real.copy(sql, files, consume) }
+                }
+
+            @Suppress("TooGenericExceptionCaught") // logged by its safe shape and rethrown unchanged
+            fun <T> observed(
+                stage: String,
+                call: () -> T,
+            ): T =
+                try {
+                    call()
+                } catch (failure: Exception) {
+                    if (!understood(failure)) logEngineFailure(stage, failure)
+                    throw failure
+                }
+
+            private fun understood(failure: Exception): Boolean =
+                failure is CompactionDeadlinePassed || failure is CompactionScratchExhausted || failure is MaintenanceInterrupted
+
+            /** The failure's class, SQL state and category only: an engine's text can carry a path, a key or a row's value. */
+            private fun logEngineFailure(
+                stage: String,
+                failure: Exception,
+            ) = LOG.warn(
+                "event=lake.maintenance.compaction_engine_failed run_id={} table_id={} group_ordinal={} input_bytes={} " +
+                    "grant_bytes={} stage={} cause={} sql_state={} engine_category={}",
+                run.runId,
+                run.table.id,
+                ordinal,
+                inputBytes,
+                grant,
+                stage,
+                FailureShape.cause(failure),
+                FailureShape.sqlState(failure),
+                EngineCategory.of(failure),
+            )
         }
 
         private fun committed(
@@ -310,6 +374,9 @@ class CompactionPart(
 
         private const val NANOS_PER_SECOND = 1e9
 
+        private const val STAGE_OPEN = "open"
+        private const val STAGE_COPY = "copy"
+
         /**
          * Brief 969 D7's call: the inputs replaced by the outputs in one `RewriteFiles`, a metadata change (nothing leaves
          * the bucket). The pinned 1.12.0 deprecates this form in favour of the per-file one, which it calls unchanged; the
@@ -321,5 +388,52 @@ class CompactionPart(
             inputs: List<DataFile>,
             outputs: List<DataFile>,
         ): RewriteFiles = rewrite.rewriteFiles(inputs.toSet(), outputs.toSet())
+    }
+}
+
+/**
+ * The fixed word an engine failure is logged under (#1020), for diagnosis only: nothing decides on it. The driver reports
+ * no SQL state, so the word comes from the engine's error name at the very start of its message; the message itself never
+ * leaves this object.
+ */
+private object EngineCategory {
+    private const val UNKNOWN = "unknown"
+    private const val OUT_OF_MEMORY = "out_of_memory"
+    private const val INTERNAL = "internal"
+
+    /** The driver's wrapper around an error raised while a result was pending; at most one is stripped. */
+    private const val PENDING_RESULT =
+        "Invalid Input Error: Attempting to execute an unsuccessful or closed pending query result Error: "
+
+    private val STAGING_CODES =
+        mapOf(
+            PipelineErrorCodes.Staging.MEMORY_LIMIT_EXCEEDED to OUT_OF_MEMORY,
+            PipelineErrorCodes.Staging.CREATION_FAILED to "creation_failed",
+        )
+
+    private val ENGINE_ERRORS =
+        mapOf(
+            "Out of Memory" to OUT_OF_MEMORY,
+            "IO" to "io",
+            "HTTP" to "http",
+            "Invalid Input" to "invalid_input",
+            "Catalog" to "catalog",
+            "Binder" to "binder",
+            "Parser" to "parser",
+            "Conversion" to "conversion",
+            "Serialization" to "serialization",
+            "TransactionContext" to "transaction",
+            "Permission" to "permission",
+            "INTERRUPT" to "interrupt",
+            "Internal" to INTERNAL,
+            "FATAL" to INTERNAL,
+        )
+
+    /** A catalogued staging failure by its code, else the SQL failure itself or a wrapper's immediate SQL cause by its name. */
+    fun of(failure: Exception): String {
+        (failure as? DatapipelinesException)?.let { STAGING_CODES[it.code] }?.let { return it }
+        val sql = failure as? SQLException ?: failure.cause as? SQLException
+        val message = sql?.message?.removePrefix(PENDING_RESULT) ?: return UNKNOWN
+        return ENGINE_ERRORS.entries.firstOrNull { (name, _) -> message.startsWith("$name Error:") }?.value ?: UNKNOWN
     }
 }

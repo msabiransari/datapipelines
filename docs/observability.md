@@ -1,6 +1,6 @@
 # Observability Specification
 
-**Status:** v1.109 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
+**Status:** v1.110 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
 **Last updated:** 2026-12-21
@@ -590,6 +590,7 @@ figures only: no file location, no storage endpoint, no message text, no credent
 | INFO | `lake.maintenance.compaction_group_committed` | One rewrite group committed (once per group): its outputs replaced its inputs in one `RewriteFiles` commit; nothing was deleted | `run_id`, `table_id`, `input_files`, `input_bytes`, `output_files`, `output_bytes`, `rows`, `read_write_seconds`, `lease_seconds` (the commit's lease), `scratch_peak_bytes` (the scratch database's file, WAL and spill directory, sampled while it wrote) |
 | WARN | `lake.maintenance.compaction_blocked` | The part ended with files no run can take (once per blocked result): the part's outcome is `capacity`. With `limit_source=scratch` and a group's input as the largest need, the scratch database ran out mid-sort: the evidence to raise `compaction-scratch-factor` or `admission.scratch-bytes` | `run_id`, `table_id`, `blocked` (files), `largest_need_bytes`, `limit_bytes`, `limit_source` (`cap` \| `scratch` \| `time`), `grant_bytes` (the run's scratch for the part), `committed`, `left_for_fresh_run` |
 | WARN | `lake.maintenance.compaction_deadline` | A statement or the open of the run's scratch database failed after the run's deadline: the clock decided it was the deadline (whatever the driver said), the group is abandoned and the part ends `deadline` | `deadline`, `cause`, `sql_state` |
+| WARN | `lake.maintenance.compaction_engine_failed` | Opening the run's scratch database, or a group's `COPY` (reading its returned file statistics included), failed for a reason the part does not answer itself (once per failing call): the part and the run end `failed`. A passed deadline, exhausted scratch and an interrupt are not logged here. `engine_category` is diagnostic only, nothing decides on it; `out_of_memory` is the engine's memory, not its scratch (that is `compaction_blocked`) | `run_id`, `table_id`, `group_ordinal` (from 1), `input_bytes` (the group's), `grant_bytes` (the run's scratch for the part), `stage` (`open` \| `copy`), `cause`, `sql_state`, `engine_category` (`out_of_memory` \| `creation_failed` \| `io` \| `http` \| `invalid_input` \| `catalog` \| `binder` \| `parser` \| `conversion` \| `serialization` \| `transaction` \| `permission` \| `interrupt` \| `internal` \| `unknown`) |
 
 #### 3.4AA The runtime capture events (#1043)
 
@@ -978,6 +979,7 @@ This is a construction rule, not a filter — the redacting encoder covers logs,
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-21 | v1.110 | 1020 (#1020) — renumbered at merge after #1019's v1.109 | **§3.4Y** gains WARN `lake.maintenance.compaction_engine_failed`: an unexpected failure of a compaction run's scratch database (its open or a group's `COPY`), with the group's input bytes, the grant, the failure's class and SQL state, and one fixed category word; never the engine's text. |
 | 2026-12-21 | v1.109 | 1019 (#1019) — renumbered at merge after #1015's v1.108 | **§3.4Y** gains WARN `lake.maintenance.compaction_unavailable`: once at startup when the enabled compaction bean is built with a zero declaration ceiling (`admission.max-delivery-bytes × staging-expansion-factor` equals `scratch-bytes`), with `ceiling_bytes`, `scratch_bytes`, `max_delivery_bytes` and `staging_expansion_factor`. |
 | 2026-12-21 | v1.108 | 1015 (#1015) | **§3.4V**: documents the exception to planner log fields and adds WARN `lake.maintenance.plan_profile_invalid` (`profile`, `profile_id`, `key`, `rule`, `bound`; once per refused profile id per pass, no throwable) when a stored lake profile fails validation during measurement or decision. |
 | 2026-12-16 | v1.107 | 1306 (#1306) — renumbered at merge after #1291's v1.106 | **§3.4S** gains INFO `lake.append.ordered_scan_batched` (`cause=memory_limit`, `engine_reading`): the primary ordered scan exhausted the staging database's memory limit before opening a cursor and the batched wide-row fallback begins. |
