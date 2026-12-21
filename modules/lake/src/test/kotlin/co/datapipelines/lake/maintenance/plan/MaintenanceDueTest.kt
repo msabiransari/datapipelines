@@ -182,7 +182,7 @@ class MaintenanceDueTest {
         val all = PlanFixtures.ALL_PARTS
 
         // decided before the ceiling is consulted: the original words
-        val stale = input(1, measurement = measured(small = 10, profileUpdatedAt = hoursAgo(1)), profileUpdatedAt = hoursAgo(1))
+        val stale = input(1, measurement = measured(small = 10), profileUpdatedAt = hoursAgo(1))
         zero.decide(stale, all, NOW).let {
             it.stale shouldBe true
             it.notDue shouldBe mapOf(COMPACTION to NotDueReason.PROFILE_CHANGED)
