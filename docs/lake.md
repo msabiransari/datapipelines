@@ -651,8 +651,8 @@ write and one read timeout: at most 308.5 s, of which 68.5 s are sleeps, or 380 
 which can raise each of the seven sleeps to the engine's 20 s cap. With `http_retries` at 0 there is no retry at all.
 Both figures are below the 2,886.5 s end-by bound at the shipped 960 s max-age, but that bound does not cover a
 throttling store: an answer that arrives slowly and completes with 429 or 503 before the proxy cuts it is retried up to
-seven times, and the requests of one query add up, limited only by the retry quota they share per host (500 tokens, 5
-for each such retry, given back when the request succeeds). A live reader's lease protects its snapshot in every case. The
+seven times, and the requests of one query add up (their retries share one quota per host: 500 tokens, 5 for each such
+retry, given back when the request succeeds). A live reader's lease protects its snapshot in every case. The
 max-age must be at least `datapipelines.executor.node-query-timeout-max-seconds` + 30 (startup refuses less), so a
 healthy response is never cut before its own query's timeout would have ended it. Boot refuses with
 `lake.boot.egress_proxy` when the proxy does not answer, declares a different max-age at `GET /dp-egress`, or cannot
