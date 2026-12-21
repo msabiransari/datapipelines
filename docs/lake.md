@@ -869,8 +869,9 @@ The `purge_deletion` part is the only part a `purged` table runs; it declares no
 
 Every cleanup whose remover pass listed the table (a complete pass, or one stopped after its listing) measures the
 table's **storage breakdown**: the cleanup's own listing, as it stands after its expiry and removals, and its own walk,
-sorted into six rows. It is stored unless the table already has one listed at the same time or later. No second listing and no second walk; nothing is read from the store for it. Every listed object
-falls in exactly one row, the first that fits, in this order, so the rows add up to the listing's total by construction:
+sorted into six rows. It is stored unless the table already has one listed at the same time or later. No second listing
+and no second walk; nothing is read from the store for it. Every listed object falls in exactly one row, the first that
+fits, in this order, so the rows add up to the listing's total by construction:
 
 | Row (`lake_storage_inventory.row_name`) | What falls in it |
 |---|---|
@@ -898,8 +899,8 @@ and only when its listing is strictly newer than the stored one: a cleanup that 
 has stored its breakdown changes nothing, and of two with the same time, to the microsecond, the first stored stays, with
 its run. A write skipped this way is not a failure (`observer: ok`). Writers of one table take turns, the first
 breakdown included. A refused cleanup and a purge deletion leave the rows as they were, so a purged table keeps its last
-breakdown. A table with no stored breakdown is "not measured yet", never zero. If the rows ever fail to add up to the listing, nothing is
-stored, the previous rows stay, `lake.inventory.totals_mismatch` logs the two totals
+breakdown. A table with no stored breakdown is "not measured yet", never zero. If the rows ever fail to add up to the
+listing, nothing is stored, the previous rows stay, `lake.inventory.totals_mismatch` logs the two totals
 ([Observability §3.4X](observability.md#34x-lake-storage-breakdown-events-964)) and the cleanup records
 `observer: failed`; the cleanup itself is unchanged. The breakdown is figures only: nothing that decides a deletion
 reads it.
