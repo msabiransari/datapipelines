@@ -1,5 +1,6 @@
 package co.datapipelines.web.config
 
+import co.datapipelines.datasources.CredentialKind
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.PoolInvalidationPublisher
 import co.datapipelines.datasources.pooling.PoolRetirementCause
@@ -7,6 +8,7 @@ import co.datapipelines.datasources.pooling.ProjectionRepairReadResult
 import co.datapipelines.datasources.pooling.ProjectionRepairSnapshot
 import co.datapipelines.datasources.pooling.ProjectionRepairSnapshotProvider
 import co.datapipelines.logcapture.capturingLogs
+import co.datapipelines.typesystem.Dialect
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import io.kotest.matchers.longs.shouldBeLessThan
@@ -16,17 +18,27 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
+import io.mockk.verifyOrder
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertAll
 import org.springframework.dao.DataAccessResourceFailureException
 import org.springframework.data.redis.connection.Message
 import org.springframework.data.redis.connection.SubscriptionListener
 import org.springframework.data.redis.core.StringRedisTemplate
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.nio.charset.StandardCharsets
+import java.sql.Connection
+import java.sql.PreparedStatement
+import java.sql.ResultSet
 import java.time.Duration
+import java.time.OffsetDateTime
+import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import javax.sql.DataSource
 
 /**
  * The two halves of §5.7's invalidation channel (050/R1), unit level: the publisher's payload
@@ -298,20 +310,76 @@ class DatasourceInvalidationChannelTest {
 
     @Test
     fun `snapshot reader uses 1 s statement bound and 6 s socket bound on a dedicated read-only REPEATABLE READ connection`() {
-        val recording = RecordingTimeoutDataSource("lake")
-        val jdbc =
-            org.springframework.jdbc.core.namedparam
-                .NamedParameterJdbcTemplate(recording)
-        val reader = ProjectionRepairSnapshotReader.overMetadata(jdbc, lakeEnabled = true)
-        try {
-            val result = reader.read("lake")
-            // RecordingTimeoutDataSource returns empty ResultSet for datasources row (null row -> stops after row read).
-            result.shouldBeInstanceOf<ProjectionRepairReadResult.Available>()
-            recording.everyTimeout() shouldBe setOf(1)
-            recording.everySocketTimeout() shouldBe setOf(6_000)
-        } finally {
-            reader.close()
+        // The snapshot's transaction ends after 1 s and a cold JVM can spend that on class loading alone, so a discarded
+        // first read loads the classes. The caller wait is widened because the test above owns it.
+        readSnapshot(SnapshotMetadata())
+
+        val metadata = SnapshotMetadata()
+        val result = readSnapshot(metadata)
+
+        val snapshot = result.shouldBeInstanceOf<ProjectionRepairReadResult.Available>().snapshot
+        snapshot.row?.name shouldBe "lake"
+        assertAll(
+            // The datasource row, the registrations and the managed catalog: each statement sets both of its bounds.
+            { metadata.queryTimeouts.toList() shouldBe listOf(1, 1, 1) },
+            { metadata.networkTimeouts.toList() shouldBe listOf(6_000, 6_000, 6_000) },
+            // One leased connection, one transaction: the three reads see one snapshot.
+            { verify(exactly = 1) { metadata.dataSource.connection } },
+            {
+                verifyOrder {
+                    metadata.session.setReadOnly(true)
+                    metadata.session.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ)
+                    metadata.session.setAutoCommit(false)
+                    metadata.session.prepareStatement(any<String>())
+                    metadata.session.commit()
+                }
+            },
+        )
+    }
+
+    private fun readSnapshot(metadata: SnapshotMetadata): ProjectionRepairReadResult =
+        ProjectionRepairSnapshotReader
+            .overMetadata(
+                NamedParameterJdbcTemplate(metadata.dataSource),
+                lakeEnabled = true,
+                waitBudget = Duration.ofSeconds(10),
+            ).use { it.read("lake") }
+
+    /** The metadata store the comparison reads: a live `lake` row with no tables. Records the bounds each statement sets. */
+    private class SnapshotMetadata {
+        val queryTimeouts = CopyOnWriteArrayList<Int>()
+        val networkTimeouts = CopyOnWriteArrayList<Int>()
+        val session = mockk<Connection>(relaxed = true)
+        val dataSource = mockk<DataSource>(relaxed = true)
+
+        init {
+            every { dataSource.connection } returns session
+            every { session.autoCommit } returns true
+            every { session.setNetworkTimeout(any(), any()) } answers { networkTimeouts += secondArg<Int>() }
+            every { session.prepareStatement(any<String>()) } answers { statement(firstArg()) }
         }
+
+        private fun statement(sql: String): PreparedStatement {
+            // A relaxed result set answers `next()` with false: no registrations and no managed tables.
+            val rows = if ("FROM datasources d" in sql) datasourceRow() else mockk<ResultSet>(relaxed = true)
+            return mockk(relaxed = true) {
+                every { connection } returns session
+                every { setQueryTimeout(any()) } answers { queryTimeouts += firstArg<Int>() }
+                every { executeQuery() } returns rows
+            }
+        }
+
+        private fun datasourceRow(): ResultSet =
+            mockk(relaxed = true) {
+                every { next() } returnsMany listOf(true, false)
+                every { getString(any<String>()) } returns ""
+                every { getString("name") } returns "lake"
+                every { getString("dialect") } returns Dialect.LAKE.wire
+                every { getString("credential_kind") } returns CredentialKind.NONE.wire
+                every { getBytes(any<String>()) } returns ByteArray(0)
+                every { getObject(any<String>(), UUID::class.java) } returns UUID.randomUUID()
+                every { getObject(any<String>(), OffsetDateTime::class.java) } returns OffsetDateTime.now()
+            }
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

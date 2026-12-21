@@ -28,8 +28,11 @@ import org.springframework.boot.autoconfigure.AutoConfigurations
 import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
 import org.springframework.boot.autoconfigure.jdbc.JdbcTemplateAutoConfiguration
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
+import org.springframework.context.annotation.Bean
+import org.springframework.context.annotation.Configuration
 import org.springframework.data.redis.connection.RedisConnectionFactory
 import org.springframework.data.redis.core.StringRedisTemplate
+import org.springframework.data.redis.listener.RedisMessageListenerContainer
 import org.springframework.transaction.PlatformTransactionManager
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
@@ -178,6 +181,7 @@ class LakeAppendConfigurationTest {
     @Test
     fun `one shared ProjectionRepairSnapshotReader bean wires into both local callback and peer listener`() {
         ApplicationContextRunner()
+            .withAllowBeanDefinitionOverriding(true)
             .withConfiguration(
                 AutoConfigurations.of(
                     DataSourceAutoConfiguration::class.java,
@@ -189,6 +193,7 @@ class LakeAppendConfigurationTest {
             ).withUserConfiguration(
                 DatasourceInvalidationConfiguration::class.java,
                 LakeAppendConfiguration::class.java,
+                UnsubscribedContainer::class.java,
             ).withBean(PlatformTransactionManager::class.java, { mockk() })
             .withBean(AuditEventSink::class.java, { mockk() })
             .withBean(DatasourceRegistry::class.java, { mockk(relaxed = true) })
@@ -217,5 +222,12 @@ class LakeAppendConfigurationTest {
                 listenerField.get(listener) shouldBeSameInstanceAs shared
                 context.getBeansOfType(LakeProjectionInvalidation::class.java).size shouldBe 1
             }
+    }
+
+    /** No Redis answers here, and the real container fails the start when its subscription is not confirmed. */
+    @Configuration
+    class UnsubscribedContainer {
+        @Bean
+        fun datasourceInvalidationListenerContainer(): RedisMessageListenerContainer = mockk(relaxed = true)
     }
 }
