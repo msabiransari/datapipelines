@@ -129,8 +129,12 @@ management:
         # ApplicationSmokeTest asserts the actuator index lists exactly these two.
         include: "health,prometheus"
   health:
-    # observability.md §6.1: nothing in this architecture writes to local disk, so
-    # a disk-space signal would restart a perfectly healthy pod.
+    # Boot's default disk-space indicator stays disabled (#940, observability.md §6.1). It
+    # checks a path and threshold of its own — by default the working directory against
+    # 10 MB — not the DuckDB staging scratch directory against one default reservation,
+    # and a full-disk reading in the public `/health` check could restart a healthy pod.
+    # File-backed DuckDB staging has its own signal: the management-only, status-only
+    # `duckdb_scratch` indicator and the `datapipelines.staging.scratch.*` gauges.
     diskspace:
       enabled: false
     # #9 (scheduler design revision §7.2): db-scheduler's own health indicator reports DOWN until
