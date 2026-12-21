@@ -19,6 +19,8 @@ import co.datapipelines.templates.NodeSqlResolver
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.templates.WorkspaceTemplateEngines
 import co.datapipelines.web.config.LakeReferenceBackfill
+import co.datapipelines.web.config.ReleaseDependencyProperties
+import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
@@ -32,6 +34,7 @@ import org.springframework.transaction.support.TransactionTemplate
  * predicate, and the boot backfill. A file of its own so no existing configuration class grows.
  */
 @Configuration
+@EnableConfigurationProperties(ReleaseDependencyProperties::class)
 class LakeReferenceConfiguration {
     /**
      * The ONE parse-only DuckDB connection (`enable_external_access=false`, nothing attached), shared by every scan.
@@ -118,5 +121,12 @@ class LakeReferenceConfiguration {
         index: LakeReferenceIndexRepository,
         scanner: LakeReferenceScanService,
         metadataTransactionManager: PlatformTransactionManager,
-    ): LakeReferenceBackfill = LakeReferenceBackfill(index, scanner, TransactionTemplate(metadataTransactionManager))
+        properties: ReleaseDependencyProperties,
+    ): LakeReferenceBackfill =
+        LakeReferenceBackfill(
+            index = index,
+            scanner = scanner,
+            transactions = TransactionTemplate(metadataTransactionManager),
+            pageSize = properties.lakeReferenceBackfillPageSize,
+        )
 }
