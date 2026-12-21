@@ -1,6 +1,8 @@
 package co.datapipelines.lake.maintenance.compaction
 
 import co.datapipelines.lake.maintenance.MaintenanceOutcome
+import co.datapipelines.lake.maintenance.PartFailureSnapshot
+import co.datapipelines.lake.maintenance.PartFigures
 import co.datapipelines.lake.maintenance.PartRecord
 import co.datapipelines.lake.maintenance.PartResult
 import io.kotest.assertions.throwables.shouldThrow
@@ -53,6 +55,29 @@ class CompactionTallyTest {
         nothing.details.keys shouldContainAll listOf("committed", "left_for_fresh_run", "blocked", "groups")
         nothing.details["committed"] shouldBe false
         (nothing.details.keys intersect PartRecord.KEYS) shouldBe emptySet()
+    }
+
+    @Test
+    fun `#1020 a failure snapshot is null before a commit, then the result's figures and details, detached from the tally`() {
+        val tally = CompactionTally()
+        tally.failureSnapshot() shouldBe null
+        tally.leftForFreshRun = 2
+        tally.block(1, 70, GroupLimit(32, LimitSource.CAP))
+        tally.failureSnapshot() shouldBe null
+
+        tally.groups += figures
+        val taken = requireNotNull(tally.failureSnapshot())
+        val result = tally.result()
+        taken shouldBe PartFailureSnapshot(result.figures, result.details)
+        taken.figures shouldBe PartFigures(files = 2, bytes = 20)
+        taken.details["committed"] shouldBe true
+        taken.details["groups"] shouldBe listOf(figures.wire())
+
+        tally.groups += figures
+        tally.leftForFreshRun = 0
+        taken.figures shouldBe PartFigures(files = 2, bytes = 20)
+        taken.details["left_for_fresh_run"] shouldBe 2L
+        taken.details["groups"] shouldBe listOf(figures.wire())
     }
 
     @Test
