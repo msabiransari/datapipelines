@@ -684,7 +684,7 @@ class ManagedLakeOrderedAppendE2eTest {
                 .then()
                 .statusCode(201)
         }
-        val appendSettings = appendTimeoutSeconds?.let { ""","settings":{"timeout_seconds":$it}""" }.orEmpty()
+        val appendSettings = appendTimeoutSeconds?.let { """"settings":{"timeout_seconds":$it},""" }.orEmpty()
         return given()
             .port(port)
             .asSession(jwt(ADMIN))
