@@ -36,9 +36,14 @@ import java.nio.file.Path
 import java.sql.DriverManager
 import java.sql.ResultSet
 import java.sql.SQLException
+import java.sql.Timestamp
 import java.time.Duration
+import java.time.Instant
 import java.util.Properties
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -136,13 +141,38 @@ class ManagedLakeOrderedAppendE2eTest {
                 .extract()
                 .response()
         withClue("datasource creation code=${created.jsonPath().getString("error.code")}") { created.statusCode() shouldBe 201 }
-        val tables = mapOf(O11_TABLE to O11_FIELDS, O9_TABLE to O9_FIELDS, FETCH_TABLE to O11_FIELDS, F971_TABLE to F971_FIELDS)
+        createTables()
+        verifyContextSettings()
+    }
+
+    private fun createTables() {
+        val tables =
+            mapOf(
+                O11_TABLE to O11_FIELDS,
+                O9_TABLE to O9_FIELDS,
+                FETCH_TABLE to O11_FIELDS,
+                F971_TABLE to F971_FIELDS,
+                WAIT_TABLE to O11_FIELDS,
+                REFUSAL_TABLE to O11_FIELDS,
+                REUSE_TABLE to O11_FIELDS,
+            )
         tables.forEach { (table, fields) -> Reflect.createSortedTable(context, ADMIN, table, fields) }
+    }
+
+    private fun verifyContextSettings() {
         withClue("O9's reservation keys override the shared fixture's") {
             listOf("max-delivery-bytes", "staging-expansion-factor", "staging-memory-limit").map {
                 context.environment.getProperty("datapipelines.lake.admission.$it")
             } shouldBe listOf("8MB", "4", "128MB")
             context.environment.getProperty("datapipelines.lake.admission.scratch-bytes") shouldBe "512MB"
+        }
+        withClue("#1021 shipped timing budgets are effective on this context") {
+            context.environment.getProperty("datapipelines.lake.admission.lease-wait-seconds") shouldBe "60"
+            context.environment.getProperty("datapipelines.lake.admission.job-timeout") shouldBe "PT2H"
+            val executorConfig = context.getBean(type("co.datapipelines.executor.ExecutorConfig"))
+            call("co.datapipelines.executor.ExecutorConfig", executorConfig, "getNodeTimeoutSeconds") shouldBe SHIPPED_NODE_TIMEOUT_SECONDS
+            call("co.datapipelines.executor.ExecutorConfig", executorConfig, "getExecutionTimeoutSeconds") shouldBe
+                SHIPPED_EXECUTION_TIMEOUT_SECONDS
         }
     }
 
@@ -325,7 +355,140 @@ class ManagedLakeOrderedAppendE2eTest {
         oracle.visible(metadataLocation(FETCH_TABLE), FETCH_TABLE) shouldBe before
     }
 
-    /** Swaps only the ordered publication cursor for a real DuckDB stream that fails during fetch. */
+    @Test
+    fun `1021 - a second admitted delivery waits past 60 s for the table lease and both publish once`() {
+        val pipeline = createPipeline("SELECT id, k, label, payload FROM staged", WAIT_TABLE)
+        val batch1 = putDelivery(WAIT_FIRST_ROWS, label = MIXED_CASE_LABELS)
+        val batch2 = putDelivery(WAIT_SECOND_ROWS, label = MIXED_CASE_LABELS)
+        val revisionsBefore = revisions(WAIT_TABLE)
+        PublicationFetchFixture.armPauseAtScanEntry(WAIT_TABLE)
+        try {
+            val first = CompletableFuture.supplyAsync { execute(pipeline, batch1) }
+            withClue("first writer paused at scan entry under its real TABLE lease") {
+                PublicationFetchFixture.awaitFirstPaused(PAUSE_WAIT_SECONDS) shouldBe true
+            }
+            val (op1, initialExpiresAt) = tableLease(WAIT_TABLE)
+            val second = CompletableFuture.supplyAsync { execute(pipeline, batch2) }
+            withClue("second admitted delivery reached append and entered busy poll") {
+                PublicationFetchFixture.awaitWaiterEntered(PAUSE_WAIT_SECONDS) shouldBe true
+            }
+            val waitStarted = Instant.now()
+            val holdUntil = waitStarted.plusSeconds(PAST_OLD_WAIT_SECONDS)
+            while (Instant.now().isBefore(holdUntil)) {
+                state(batch2) shouldBe "RECEIVED"
+                tableLease(WAIT_TABLE).first shouldBe op1
+                Thread.sleep(POLL_CHECK_MS)
+            }
+            val waitedSeconds = Duration.between(waitStarted, Instant.now()).seconds
+            val (stillHolder, renewedExpiresAt) = tableLease(WAIT_TABLE)
+            stillHolder shouldBe op1
+            withClue("real heartbeat renewed the first writer's TABLE lease while waiting ($initialExpiresAt -> $renewedExpiresAt)") {
+                renewedExpiresAt.isAfter(initialExpiresAt) shouldBe true
+            }
+            PublicationFetchFixture.releasePaused()
+            val firstEvents = E2eSse.parseEvents(first.get(EXECUTE_TIMEOUT_SECONDS, TimeUnit.SECONDS), json)
+            val secondEvents = E2eSse.parseEvents(second.get(EXECUTE_TIMEOUT_SECONDS, TimeUnit.SECONDS), json)
+            withClue("first=$firstEvents") { firstEvents.any { it.first == "pipeline_completed" } shouldBe true }
+            withClue("second=$secondEvents") { secondEvents.any { it.first == "pipeline_completed" } shouldBe true }
+            state(batch1) shouldBe "PUBLISHED"
+            state(batch2) shouldBe "PUBLISHED"
+            val row1 = deliveryRow(batch1)
+            val row2 = deliveryRow(batch2)
+            row1.operationId shouldBe op1
+            (row1.operationId != row2.operationId) shouldBe true
+            (row1.metadataLocation != row2.metadataLocation) shouldBe true
+            revisions(WAIT_TABLE) shouldBe revisionsBefore + 2
+            val oracle = IcebergOracle()
+            val snapshots = oracle.snapshotOperations(metadataLocation(WAIT_TABLE), WAIT_TABLE)
+            snapshots.contains(row1.operationId.toString()) shouldBe true
+            snapshots.contains(row2.operationId.toString()) shouldBe true
+            val combinedRows = WAIT_FIRST_ROWS + WAIT_SECOND_ROWS
+            oracle.visible(metadataLocation(WAIT_TABLE), WAIT_TABLE).second.size shouldBe combinedRows.toInt()
+            println("case=1021_wait_past_60s waited_s=$waitedSeconds revisions=${revisions(WAIT_TABLE)} rows=$combinedRows")
+        } finally {
+            PublicationFetchFixture.disarmPause()
+        }
+    }
+
+    @Test
+    fun `1021 - node timeout and explicit DELETE stop waiting deliveries and free slot and scratch`() {
+        val normalPipeline = createPipeline("SELECT id, k, label, payload FROM staged", REFUSAL_TABLE)
+        val shortNodePipeline =
+            createPipeline("SELECT id, k, label, payload FROM staged", REFUSAL_TABLE, appendTimeoutSeconds = SHORT_NODE_TIMEOUT_SECONDS)
+        val reusePipeline = createPipeline("SELECT id, k, label, payload FROM staged", REUSE_TABLE)
+        val holderBatch = putDelivery(REFUSAL_HOLDER_ROWS, label = MIXED_CASE_LABELS)
+        val revisionsBefore = revisions(REFUSAL_TABLE)
+        val reuseRevisionsBefore = revisions(REUSE_TABLE)
+        PublicationFetchFixture.armPauseAtScanEntry(REFUSAL_TABLE)
+        try {
+            val holder = CompletableFuture.supplyAsync { execute(normalPipeline, holderBatch) }
+            PublicationFetchFixture.awaitFirstPaused(PAUSE_WAIT_SECONDS) shouldBe true
+            val (holderOp, _) = tableLease(REFUSAL_TABLE)
+            verifyShortNodeTimeoutRefusal(shortNodePipeline, holderOp, revisionsBefore)
+            verifyExplicitDeleteRefusal(normalPipeline, holderOp, revisionsBefore)
+            val reuseBatch = putDelivery(REUSE_ROWS, label = MIXED_CASE_LABELS)
+            E2eSse.parseEvents(execute(reusePipeline, reuseBatch), json).any { it.first == "pipeline_completed" } shouldBe true
+            state(reuseBatch) shouldBe "PUBLISHED"
+            revisions(REUSE_TABLE) shouldBe reuseRevisionsBefore + 1
+            PublicationFetchFixture.releasePaused()
+            val holderEvents = E2eSse.parseEvents(holder.get(EXECUTE_TIMEOUT_SECONDS, TimeUnit.SECONDS), json)
+            holderEvents.any { it.first == "pipeline_completed" } shouldBe true
+            state(holderBatch) shouldBe "PUBLISHED"
+            revisions(REFUSAL_TABLE) shouldBe revisionsBefore + 1
+            IcebergOracle().visible(metadataLocation(REFUSAL_TABLE), REFUSAL_TABLE).second.size shouldBe REFUSAL_HOLDER_ROWS.toInt()
+        } finally {
+            PublicationFetchFixture.disarmPause()
+        }
+    }
+
+    private fun verifyShortNodeTimeoutRefusal(
+        shortNodePipeline: String,
+        holderOp: UUID,
+        revisionsBefore: Int,
+    ) {
+        val timeoutBatch = putDelivery(REFUSAL_WAITER_ROWS, label = MIXED_CASE_LABELS)
+        val timeoutEvents = E2eSse.parseEvents(execute(shortNodePipeline, timeoutBatch), json)
+        val nodeFailed = timeoutEvents.single { it.first == "node_failed" }.second
+        nodeFailed.path("node_id").asText() shouldBe "append"
+        nodeFailed.path("error").path("code").asText() shouldBe "pipeline.node.timeout"
+        val details = nodeFailed.path("error").path("details")
+        details.path("timeout_seconds").asInt() shouldBe SHORT_NODE_TIMEOUT_SECONDS
+        details.path("phase").asText() shouldBe "writeback"
+        (details.path("elapsed_ms").asLong() >= SHORT_NODE_MIN_ELAPSED_MS) shouldBe true
+        ledger(timeoutBatch) shouldBe Triple("FAILED", "validation", "pipeline.node.timeout")
+        tableLease(REFUSAL_TABLE).first shouldBe holderOp
+        revisions(REFUSAL_TABLE) shouldBe revisionsBefore
+    }
+
+    private fun verifyExplicitDeleteRefusal(
+        normalPipeline: String,
+        holderOp: UUID,
+        revisionsBefore: Int,
+    ) {
+        val cancelBatch = putDelivery(REFUSAL_WAITER_ROWS, label = MIXED_CASE_LABELS)
+        PublicationFetchFixture.resetWaiterEntered()
+        val cancelled = CompletableFuture.supplyAsync { execute(normalPipeline, cancelBatch) }
+        PublicationFetchFixture.awaitWaiterEntered(PAUSE_WAIT_SECONDS) shouldBe true
+        val cancelExecId = deliveryRow(cancelBatch).executionId
+        given()
+            .port(port)
+            .asSession(jwt(AUTHOR))
+            .delete("/api/v1/executions/$cancelExecId")
+            .then()
+            .statusCode(204)
+        val cancelEvents = E2eSse.parseEvents(cancelled.get(EXECUTE_TIMEOUT_SECONDS, TimeUnit.SECONDS), json)
+        cancelEvents
+            .single { it.first == "execution_aborted" }
+            .second
+            .path("reason")
+            .asText() shouldBe "cancelled"
+        cancelEvents.none { it.first == "pipeline_failed" || it.first == "node_failed" } shouldBe true
+        ledger(cancelBatch) shouldBe Triple("FAILED", "validation", null)
+        tableLease(REFUSAL_TABLE).first shouldBe holderOp
+        revisions(REFUSAL_TABLE) shouldBe revisionsBefore
+    }
+
+    /** Swaps only the ordered publication cursor for a real DuckDB stream that fails during fetch, or pauses scan entry. */
     class PublicationFetchFixture : BeanPostProcessor {
         override fun postProcessAfterInitialization(
             bean: Any,
@@ -334,10 +497,10 @@ class ManagedLakeOrderedAppendE2eTest {
             if (beanName == "lakeAppendPort") {
                 proxyOf(type("co.datapipelines.pipeline.LakeAppendPort")) { method, args ->
                     val result = invoke(method, bean, args)
-                    if (method.name == "prepare" && armed.compareAndSet(true, false)) {
-                        wrapPrepared(requireNotNull(result))
-                    } else {
-                        result
+                    when {
+                        method.name == "prepare" && armed.compareAndSet(true, false) -> wrapPrepared(requireNotNull(result))
+                        method.name == "prepare" && pauseTable.get() != null -> wrapPausedPrepared(requireNotNull(result))
+                        else -> result
                     }
                 }
             } else {
@@ -354,6 +517,40 @@ class ManagedLakeOrderedAppendE2eTest {
                     invoke(method, session, args)
                 }
             return prepared.javaClass.getMethod("copy", AutoCloseable::class.java, contract).invoke(prepared, reservation, replacement)
+        }
+
+        private fun wrapPausedPrepared(prepared: Any): Any {
+            val reservation = prepared.javaClass.getMethod("getReservation").invoke(prepared)
+            val session = prepared.javaClass.getMethod("getSession").invoke(prepared)
+            val contract = type("co.datapipelines.pipeline.LakeAppendSession")
+            val replacement =
+                proxyOf(contract) { method, args ->
+                    if (method.name == "append") {
+                        val targetTable = args[0]?.let { it.javaClass.getMethod("getTable").invoke(it) as String }.orEmpty()
+                        val watched = pauseTable.get()
+                        if (watched != null && targetTable.endsWith(".$watched")) {
+                            if (pauseFirstScan.compareAndSet(true, false)) {
+                                args[1] = wrapPauseInput(requireNotNull(args[1]))
+                            } else {
+                                waiterEntered.get()?.countDown()
+                            }
+                        }
+                    }
+                    invoke(method, session, args)
+                }
+            return prepared.javaClass.getMethod("copy", AutoCloseable::class.java, contract).invoke(prepared, reservation, replacement)
+        }
+
+        private fun wrapPauseInput(input: Any): Any {
+            val pausedOnce = AtomicBoolean(false)
+            return proxyOf(type("co.datapipelines.pipeline.LakeAppendInput")) { method, args ->
+                if (method.name == "scan" && pausedOnce.compareAndSet(false, true)) {
+                    firstPaused.get()?.countDown()
+                    val released = releaseFirst.get()?.await(PAUSE_TIMEOUT_SECONDS, TimeUnit.SECONDS) == true
+                    check(released) { "test never released paused scan entry" }
+                }
+                invoke(method, input, args)
+            }
         }
 
         private fun wrapInput(input: Any): Any =
@@ -413,6 +610,12 @@ class ManagedLakeOrderedAppendE2eTest {
             private val armed = AtomicBoolean()
             private val read = AtomicLong()
             private val failure = AtomicReference<String?>()
+            private val pauseTable = AtomicReference<String?>()
+            private val pauseFirstScan = AtomicBoolean()
+            private val firstPaused = AtomicReference<CountDownLatch?>()
+            private val releaseFirst = AtomicReference<CountDownLatch?>()
+            private val waiterEntered = AtomicReference<CountDownLatch?>()
+            private const val PAUSE_TIMEOUT_SECONDS = 180L
             private const val FETCH_SQL =
                 "SELECT CASE WHEN i < 16000 THEN i ELSE error('publication fixture fetch failed') END AS id, " +
                     "i::INTEGER AS k, 'value' AS label, 'payload' AS payload FROM range(20000) t(i)"
@@ -421,6 +624,32 @@ class ManagedLakeOrderedAppendE2eTest {
                 read.set(0)
                 failure.set(null)
                 armed.set(true)
+            }
+
+            fun armPauseAtScanEntry(table: String) {
+                firstPaused.set(CountDownLatch(1))
+                releaseFirst.set(CountDownLatch(1))
+                waiterEntered.set(CountDownLatch(1))
+                pauseFirstScan.set(true)
+                pauseTable.set(table)
+            }
+
+            fun awaitFirstPaused(seconds: Long): Boolean = firstPaused.get()?.await(seconds, TimeUnit.SECONDS) == true
+
+            fun resetWaiterEntered() {
+                waiterEntered.set(CountDownLatch(1))
+            }
+
+            fun awaitWaiterEntered(seconds: Long): Boolean = waiterEntered.get()?.await(seconds, TimeUnit.SECONDS) == true
+
+            fun releasePaused() {
+                releaseFirst.get()?.countDown()
+            }
+
+            fun disarmPause() {
+                releaseFirst.get()?.countDown()
+                pauseTable.set(null)
+                pauseFirstScan.set(false)
             }
 
             fun rowsRead(): Int = Math.toIntExact(read.get())
@@ -432,6 +661,7 @@ class ManagedLakeOrderedAppendE2eTest {
     private fun createPipeline(
         appendSql: String,
         table: String,
+        appendTimeoutSeconds: Int? = null,
     ): String {
         val suffix = UUID.randomUUID().toString().replace("-", "")
         listOf("land" to "SELECT * FROM delivery", "append" to appendSql).forEach { (node, sql) ->
@@ -454,6 +684,7 @@ class ManagedLakeOrderedAppendE2eTest {
                 .then()
                 .statusCode(201)
         }
+        val appendSettings = appendTimeoutSeconds?.let { ""","settings":{"timeout_seconds":$it}""" }.orEmpty()
         return given()
             .port(port)
             .asSession(jwt(ADMIN))
@@ -466,7 +697,7 @@ class ManagedLakeOrderedAppendE2eTest {
                    "delivery":{"feed":"orders","id":"${'$'}batch_id"},"template":{"id":"$WORKSPACE_NAME/land_$suffix.sql","version":1},
                    "output":{"target":"tempdb","table":"staged"},"depends_on":[]},
                   {"id":"append","description":"Publish in the table's order","type":"DQL","source":"tempdb",
-                   "template":{"id":"$WORKSPACE_NAME/append_$suffix.sql","version":1},
+                   "template":{"id":"$WORKSPACE_NAME/append_$suffix.sql","version":1},$appendSettings
                    "output":{"target":"datasource","datasource":"$LAKE","table":"$NAMESPACE.$table","mode":"append"},
                    "depends_on":["land"]}]}
                 """.trimIndent(),
@@ -541,6 +772,28 @@ class ManagedLakeOrderedAppendE2eTest {
                 "SELECT state, failure_phase, failure_code FROM lake_deliveries WHERE delivery_id = ?",
                 { rs, _ -> Triple(rs.getString(1), rs.getString(2), rs.getString(3)) },
                 batch,
+            ).single()
+
+    private data class DeliveryRow(
+        val operationId: UUID,
+        val executionId: UUID,
+        val metadataLocation: String?,
+    )
+
+    private fun deliveryRow(batch: String): DeliveryRow =
+        jdbc
+            .query(
+                "SELECT operation_id, execution_id, metadata_location_after FROM lake_deliveries WHERE delivery_id = ?",
+                { rs, _ -> DeliveryRow(rs.getObject(1, UUID::class.java), rs.getObject(2, UUID::class.java), rs.getString(3)) },
+                batch,
+            ).single()
+
+    private fun tableLease(table: String): Pair<UUID, Instant> =
+        jdbc
+            .query(
+                "SELECT operation_id, expires_at FROM lake_leases WHERE kind = 'table' AND name = ?",
+                { rs, _ -> rs.getObject(1, UUID::class.java) to rs.getObject(2, Timestamp::class.java).toInstant() },
+                "$NAMESPACE.$table",
             ).single()
 
     private fun revisions(table: String): Int =
@@ -704,6 +957,19 @@ class ManagedLakeOrderedAppendE2eTest {
         }
 
         @Suppress("UNCHECKED_CAST")
+        fun snapshotOperations(
+            metadataLocation: String,
+            tableName: String,
+        ): List<String?> {
+            val table = loadTable(metadataLocation, tableName)
+            val snapshots = call(TABLE, table, "snapshots") as Iterable<Any>
+            return snapshots.map { snap ->
+                val summary = call("org.apache.iceberg.Snapshot", snap, "summary") as Map<String, String>
+                summary["dp.operation.id"]
+            }
+        }
+
+        @Suppress("UNCHECKED_CAST")
         private fun read(
             schema: Any,
             location: String,
@@ -798,8 +1064,23 @@ class ManagedLakeOrderedAppendE2eTest {
         private const val O11_TABLE = "orders_o11"
         private const val O9_TABLE = "orders_o9"
         private const val FETCH_TABLE = "orders_later_fetch"
+        private const val WAIT_TABLE = "orders_wait_1021"
+        private const val REFUSAL_TABLE = "orders_refusal_1021"
+        private const val REUSE_TABLE = "orders_reuse_1021"
         private const val F971_TABLE = "floats_971"
         private const val F971_ROWS = 4_000L
+        private const val WAIT_FIRST_ROWS = 40L
+        private const val WAIT_SECOND_ROWS = 50L
+        private const val REFUSAL_HOLDER_ROWS = 30L
+        private const val REFUSAL_WAITER_ROWS = 25L
+        private const val REUSE_ROWS = 20L
+        private const val SHIPPED_NODE_TIMEOUT_SECONDS = 300L
+        private const val SHIPPED_EXECUTION_TIMEOUT_SECONDS = 600L
+        private const val SHORT_NODE_TIMEOUT_SECONDS = 2
+        private const val SHORT_NODE_MIN_ELAPSED_MS = 1_500L
+        private const val PAUSE_WAIT_SECONDS = 60L
+        private const val PAST_OLD_WAIT_SECONDS = 63L
+        private const val POLL_CHECK_MS = 250L
         private const val NEGATIVE_ZERO_BITS = Long.MIN_VALUE
 
         /** #971's table: sorted by the floating `approx` (a DECIMAL without precision), then `id`. */
@@ -827,7 +1108,7 @@ class ManagedLakeOrderedAppendE2eTest {
 
         /** The expression of the local spill measurement (lane evidence, D7): about one distinct key per row. */
         private const val SPREAD_KEYS = "(hash(i) % 1000000)::INTEGER"
-        private const val EXECUTE_TIMEOUT_SECONDS = 120L
+        private const val EXECUTE_TIMEOUT_SECONDS = 240L
         private const val FIRST_KEYS = 3
         private const val TABLE = "org.apache.iceberg.Table"
         private const val CONTENT_FILE = "org.apache.iceberg.ContentFile"
@@ -870,6 +1151,9 @@ class ManagedLakeOrderedAppendE2eTest {
         @DynamicPropertySource
         fun properties(registry: DynamicPropertyRegistry) {
             ManagedLakeDeliveryProperties.register(registry, SECRET, oidc.issuer, LAKE, BUCKET)
+            // #1021: restore shipped lease-wait-seconds (60 s) and job-timeout (2 h) on this existing guarded context.
+            registry.add("datapipelines.lake.admission.lease-wait-seconds") { "60" }
+            registry.add("datapipelines.lake.admission.job-timeout") { "PT2H" }
             // O9's reservation: 8 MB x 4 = 32 MiB of scratch for each delivery; 128 MB of engine memory so the sort
             // spills rather than failing on the memory limit (measured: at 64 MB the sort cannot spill at all).
             registry.add("datapipelines.lake.admission.max-delivery-bytes") { "8MB" }

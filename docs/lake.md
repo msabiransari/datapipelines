@@ -1,6 +1,6 @@
 # The Managed Lake: Definitions, Deliveries, Publication and Reads
 
-**Status:** v1.48 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #996, the newest storage breakdown stays; #1015, planner isolation of invalid stored profiles; #1016, when large ordered appends are compaction candidates; #820, refuse incompatible field ids against an unapplied current release; #1013, two-CPU ordered delivery deadline measurements under shipped defaults)
+**Status:** v1.49 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #996, the newest storage breakdown stays; #1015, planner isolation of invalid stored profiles; #1016, when large ordered appends are compaction candidates; #820, refuse incompatible field ids against an unapplied current release; #1013, two-CPU ordered delivery deadline measurements under shipped defaults; #1021, staged append TABLE-lease wait within admitted and executor clocks)
 **Owner:** datapipelines.co core
 **Purpose:** What a managed lake table's definition is, how it moves through its lifecycle, how an environment brings
 its Iceberg table to the released definition, which schema changes are applied, and how a pipeline publishes an
@@ -341,10 +341,14 @@ database before author access. External reads and configuration changes remain r
 
 Admission holds one ingestion slot and reserves
 `max-delivery-bytes × staging-expansion-factor` scratch **before listing or opening the database**. Both share
-one `lease-wait-seconds` wait budget; exhaustion is retryable `lake.capacity.busy`. Oversize input is refused
-from the listing. The database closes at execution cleanup; a quarantined native lease keeps its scratch and
-ingestion slot until physical finalization. The PostgreSQL admission clock fixes the job deadline once;
-later lease acquisition and heartbeat do not extend it.
+one `lease-wait-seconds` wait budget (60 s shipped); exhaustion is retryable `lake.capacity.busy`. Once admitted,
+the delivery keeps that ingestion slot and scratch reservation through staging and while polling for a busy TABLE
+lease at writeback (#1021): the writeback wait is bounded by the earliest of the original admitted `job-timeout`
+deadline, remaining node wall-clock time, remaining execution wall-clock time, or explicit caller cancellation
+rather than `lease-wait-seconds`, and polling provides no FIFO or ordering guarantee against other deliveries or
+maintenance. Oversize input is refused from the listing. The database closes at execution cleanup; a quarantined
+native lease keeps its scratch and ingestion slot until physical finalization. The PostgreSQL admission clock fixes
+the job deadline once; later lease acquisition and heartbeat do not extend it.
 
 **The shipped largest delivery and its scratch** (#997; owner ruling 2026-11-16). `max-delivery-bytes` ships at 1GB
 (2GB before). A delivery reserves `max-delivery-bytes × staging-expansion-factor` whatever its real size, so at the
@@ -359,9 +363,12 @@ limit.") by the listing when the execution opens, before any node runs: #997's 1
 deployment that needs larger deliveries raises `max-delivery-bytes` and `scratch-bytes` together (the reservation
 must not exceed `scratch-bytes`, [Configuration §3.36](configuration.md#336-managed-lake-dp-lake-785)). The one
 measured example is 2 GiB deliveries: two of them (20 GiB each) beside a compaction declaring 14 GiB (7 × a 2 GiB
-per-run cap) need 54 GiB of scratch, which #997's third round admitted at a 13 GiB container. At those values the
-shipped time limits do not publish two concurrent 2 GiB deliveries into one table (#1013, #1021). Reserving scratch by
-a delivery's real size instead of by the limit is #1024.
+per-run cap) need 54 GiB of scratch, which #997's third round admitted at a 13 GiB container. In that historical
+November 2026 run (before #1021, when `lease-wait-seconds` still capped staged writeback waits at 60 s), the first
+2 GiB delivery held the TABLE lease for about 2,110 s and the second failed `lake.table.busy` after 60 s; after
+#1021 a staged delivery waits past 60 s while its clocks remain, though a 2,110 s hold still outlasts the shipped
+300 s node and 600 s execution wall clocks (#1013, #1021). Reserving scratch by a delivery's real size instead of
+by the limit is #1024.
 
 The permanent ledger key is `(table, feed, delivery-id)`. The same fingerprint after PUBLISHED skips that
 table's append and reports **already published**. A different fingerprint under the same key always refuses
@@ -443,8 +450,24 @@ The grant never derives from the user id alone. Draft execution on an authoring 
 recipe records the actual draft body. Receivers may append to their applied definitions.
 
 The DAG evaluates author SQL once into a stable native result and preserves its original column labels and
-types. Under a TABLE lease, the runner conditionally claims RECEIVED → PUBLISHING and validates before creating files.
-Names match using DuckDB's ASCII case-insensitive identifier rule; ambiguous or extra columns are refused.
+types. Before claiming `RECEIVED → PUBLISHING`, the runner polls for the target's TABLE lease until the
+earliest of the delivery's unchanged original admitted deadline (`admission.job-timeout`), remaining node
+wall-clock time, remaining execution wall-clock time, or explicit caller cancellation — never cutting the
+wait short at `admission.lease-wait-seconds` (#1021; apply leases in §3 and maintenance runs in §11 keep
+their own clocks). The delivery retains its ingestion slot and scratch reservation while polling, with no
+FIFO or ordering guarantee against other deliveries or maintenance; the JDBC statement clock
+(`node-query-timeout-seconds`) governs statements rather than the poll. Each winning stop produces its own
+outcome and releases the slot and scratch on cleanup: admitted deadline expiry throws `lake.table.busy`
+with `table_lease` and `admitted_deadline` (filtered under bounded diagnostics; `lake_deliveries` records
+`FAILED / validation / lake.table.busy`), node expiry reports `pipeline.node.timeout` with
+`timeout_seconds`, `elapsed_ms` and `phase = writeback` (`FAILED / validation / pipeline.node.timeout`),
+execution expiry reports `pipeline.execution.timeout` with `elapsed_ms` (`FAILED / validation / NULL`),
+and explicit caller cancellation reports `execution_aborted` with the original reason and no failure code
+(`FAILED / validation / NULL`). Once the TABLE lease is acquired, the runner rechecks caller activity inside
+its release-and-settle scope, conditionally claims `RECEIVED → PUBLISHING` (an ownership refusal remains
+distinct from admitted-deadline expiry, and post-acquisition lease/heartbeat loss reports
+`lake.append.authority_lost` while an already-fenced commit still settles), and validates before creating
+files. Names match using DuckDB's ASCII case-insensitive identifier rule; ambiguous or extra columns are refused.
 Missing optional fields become null; missing required fields, required nulls and incompatible or narrowing
 types are refused. Decimal precision/scale must fit the applied Iceberg schema. Two scans of the stable result
 perform the required-null prepass and file writing without rerunning volatile author SQL.
@@ -875,7 +898,9 @@ A refused pass returns neither. The events are [Observability §3.4T](observabil
 The `cleanup` part runs for a table whose status is `active`, `deprecated` or `archived`, when the planner finds it due
 (never cleaned, or the last cleanup that ended `done` or `nothing_to_do` in a `finished` run is older than the profile's
 `maintenance.cleanup_interval_hours`; the part checks this again after admission). It declares no scratch. It takes the
-table lease once and holds it to the end; an append meanwhile waits up to `admission.lease-wait-seconds`.
+table lease once and holds it to the end; a concurrent staged append meanwhile polls for the table lease until the
+earliest of its original admitted deadline (`admission.job-timeout`), remaining node or execution wall-clock time, or
+explicit caller cancellation, with no FIFO guarantee (#1021).
 
 1. Refuse unless `lake_control.mode` is `normal` (a restore can begin between admission and the part): nothing written.
 2. Load the table fresh from the catalog.
@@ -1440,6 +1465,7 @@ aggregate deliveries reserve from) and the part's scratch database.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-21 | v1.49 | 1021 (#1021) | **§6, §7, §10:** remove the independent `admission.lease-wait-seconds` cutoff from staged append TABLE-lease acquisition; a staged delivery retains its ingestion slot and scratch while polling within the earliest of its original admitted `admission.job-timeout` deadline (`lake.table.busy` with `table_lease` and `admitted_deadline`), remaining node wall-clock time (`pipeline.node.timeout`, `phase = writeback`), remaining execution wall-clock time (`pipeline.execution.timeout`), or explicit caller cancellation (`execution_aborted`), with no FIFO guarantee. Date and qualify the November 2026 #997 two-delivery observation, retain §3 apply and §6 slot/scratch admission waits, and update §10's concurrent cleanup wait sentence. |
 | 2026-12-21 | v1.48 | 1013 (#1013) — renumbered at merge after #820's v1.47 | **§7** traces the four governing clocks, distinguishes unsorted sources from sorted targets, and reports two-CPU ordered delivery trials with measured workload activity. The 1 GiB Wide series passed and the 1 GiB Mixed append reached the node timeout at 305.05 s. The observed adjacent Mixed bracket was 720/721 MiB. Both shapes passed three runs at 672 MiB. The overridden 2 GiB Mixed comparison published in 768.08 s node. #997 owns calibration and acceptance at the adopted bound. |
 | 2026-12-21 | v1.47 | 820 (#820) — renumbered at merge after #996's v1.44, #1015's v1.45 and #1016's v1.46 | §1 replaces the field-ID limitation paragraph with the unapplied-release field-id refusal (`lake.definition.unapplied_release`) and recovery rule (released-intent allocator preserved; no field-id rewriting; `1..n` when no version has applied here, `appliedMaxId + 1, +2, …` in encounter order for fields absent from the locally applied version; discard unapplied release and redraft from applied version to reuse uncommitted ids, or supply `1..n` when none has applied, or retry after `pending`/`applying` succeeds). §2 lifecycle table records both the write-time refusal (after `version_conflict`) and the release-time recheck (after missing-target, status, hash and sort-column checks). §4 rule 3 aligns its drift-adoption remedy with the refusal. |
 | 2026-12-21 | v1.46 | 1016 (#1016) | §11 Maintenance runs, *Compaction → What compaction did to reads, measured once (#997)*: the read test's two tables were not due under `production` and were made due by a profile with a 512 MiB target, a minimum of two and the window open all day, a condition of the measurement and not a recommendation; new *When a table of large ordered appends is a candidate (#1016)*: the candidate rule is unchanged — sort ranges overlapping across separately ordered deliveries are not a reason to rewrite, a file stamped with the table's sort order is a candidate only when it is small in a partition of one spec holding `compact_min_small_files` small files (under `production`: strictly below 48 MiB, at least five), and a file not stamped with the table's sort order is one at any size; the whole example profile under which two sorted 64 MiB files in one partition are candidates (target 536870912, minimum 2, ratio 0.75, a cap of at least 1073741824 bytes or refused `below_twice_target`, every other required value valid, the operator's own window) and what it leaves alone (one such file per partition, a file of exactly 384 MiB); a changed profile is measured before the next decision; the window, a pause and the scratch still hold; eligibility is neither scheduling, disjoint sort ranges nor a faster query; the target is also the append writer's roll size. No runtime, default, window or profile-schema change. |
