@@ -25,14 +25,23 @@ sealed interface StorageInventory {
 
 /**
  * `lake_storage_inventory` (V64; the cut's L12): the LATEST inventory per table, one row per table and [StorageRow].
- * [replace] swaps a table's six rows in one transaction; [forTable] is the one read. Every statement is parameterised;
- * the row names are [StorageRow.wire] values, never free text.
+ * [replace] swaps a table's six rows in one transaction, and only for a newer measurement (#996); [forTable] is the one
+ * read. Every statement is parameterised; the row names are [StorageRow.wire] values, never free text.
  */
 class StorageInventoryRepository(
     private val jdbc: JdbcTemplate,
     private val tx: TransactionTemplate,
 ) {
-    /** The table's six rows replaced by [breakdown], measured at [measuredAt] by [runId]'s cleanup — all or nothing. */
+    /**
+     * The table's six rows replaced by [breakdown], measured at [measuredAt] by [runId]'s cleanup — all or nothing, and
+     * only when the table has no inventory or an older one (#996). A cleanup can reach this after a later cleanup stored
+     * its own: that late write, and one at the SAME time (a retry), changes nothing and returns normally.
+     *
+     * Writers of one table take turns on its `lake_tables_managed` row, because a first inventory has no row of its own to
+     * lock. The stored time is read by a SEPARATE statement after the lock: under READ COMMITTED that statement sees what
+     * the previous holder committed, while the locking statement's own snapshot is older than its wait. PostgreSQL makes
+     * the comparison, so both times have the column's microsecond precision. No such table is an error.
+     */
     fun replace(
         tableId: UUID,
         runId: UUID,
@@ -41,6 +50,8 @@ class StorageInventoryRepository(
     ) {
         val at = Timestamp.from(measuredAt)
         tx.executeWithoutResult {
+            lockTable(tableId)
+            if (measuredSince(tableId, at)) return@executeWithoutResult
             jdbc.update("DELETE FROM lake_storage_inventory WHERE table_id = ?", tableId)
             jdbc.batchUpdate(
                 "INSERT INTO lake_storage_inventory (table_id, row_name, object_count, bytes, measured_at, run_id) " +
@@ -49,6 +60,25 @@ class StorageInventoryRepository(
             )
         }
     }
+
+    /** Held to the transaction's end. NO KEY: the rows' foreign key checks (`FOR KEY SHARE`) never wait for it. */
+    private fun lockTable(tableId: UUID) {
+        val locked =
+            jdbc.queryForList("SELECT id FROM lake_tables_managed WHERE id = ? FOR NO KEY UPDATE", UUID::class.java, tableId)
+        check(locked.size == 1) { "no managed table $tableId to store an inventory for" }
+    }
+
+    /** Whether the table's stored inventory was measured at [at] or later. */
+    private fun measuredSince(
+        tableId: UUID,
+        at: Timestamp,
+    ): Boolean =
+        jdbc.queryForObject(
+            "SELECT EXISTS (SELECT 1 FROM lake_storage_inventory WHERE table_id = ? AND measured_at >= ?)",
+            Boolean::class.java,
+            tableId,
+            at,
+        ) == true
 
     /** D6: the six rows with their time, or [StorageInventory.NotMeasured]. */
     fun forTable(tableId: UUID): StorageInventory {
