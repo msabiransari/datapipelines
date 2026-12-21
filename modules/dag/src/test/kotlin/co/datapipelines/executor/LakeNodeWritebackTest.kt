@@ -36,6 +36,7 @@ import io.kotest.matchers.types.shouldBeSameInstanceAs
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
@@ -453,7 +454,7 @@ class LakeNodeWritebackTest {
             ).use { h ->
                 val executionId = UUID.randomUUID()
                 val run =
-                    async {
+                    async(Dispatchers.Default) {
                         shouldThrow<ExecutionAbortedException> {
                             h.executor.execute(managedRequest().copy(executionId = executionId))
                         }
