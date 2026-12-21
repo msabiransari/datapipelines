@@ -259,7 +259,7 @@ class PlanMeasureIntegrationTest {
     }
 
     @Test
-    fun `#1016 - one sorted 64 MiB file in each of two partitions is not due: the minimum counts one partition`() {
+    fun `#1016 - one sorted 64 MiB file in each of two partitions is not due - the minimum counts one partition`() {
         h.editProfile("production", exampleProfile)
         val table = h.table("per-day")
         h.append(table, FileSpec(DAY_1, FILE_BYTES))
@@ -269,7 +269,7 @@ class PlanMeasureIntegrationTest {
     }
 
     @Test
-    fun `#1016 - a 64 MiB file beside one of exactly the cutoff is not due: a file is small strictly below it`() {
+    fun `#1016 - a 64 MiB file beside one of exactly the cutoff is not due - a file is small strictly below it`() {
         h.editProfile("production", exampleProfile)
         val table = h.table("at-cutoff")
         h.append(table, FileSpec(DAY_1, FILE_BYTES))
