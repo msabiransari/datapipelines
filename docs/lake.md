@@ -1,6 +1,6 @@
 # The Managed Lake: Definitions, Deliveries, Publication and Reads
 
-**Status:** v1.43 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`)
+**Status:** v1.44 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #996, the newest storage breakdown stays)
 **Owner:** datapipelines.co core
 **Purpose:** What a managed lake table's definition is, how it moves through its lifecycle, how an environment brings
 its Iceberg table to the released definition, which schema changes are applied, and how a pipeline publishes an
@@ -867,10 +867,11 @@ The `purge_deletion` part is the only part a `purged` table runs; it declares no
 
 ### The storage breakdown
 
-Every cleanup whose remover pass listed the table (a complete pass, or one stopped after its listing) stores the
+Every cleanup whose remover pass listed the table (a complete pass, or one stopped after its listing) measures the
 table's **storage breakdown**: the cleanup's own listing, as it stands after its expiry and removals, and its own walk,
-sorted into six rows. No second listing and no second walk; nothing is read from the store for it. Every listed object
-falls in exactly one row, the first that fits, in this order, so the rows add up to the listing's total by construction:
+sorted into six rows. It is stored unless the table already has one listed at the same time or later. No second listing
+and no second walk; nothing is read from the store for it. Every listed object falls in exactly one row, the first that
+fits, in this order, so the rows add up to the listing's total by construction:
 
 | Row (`lake_storage_inventory.row_name`) | What falls in it |
 |---|---|
@@ -892,11 +893,14 @@ snapshot rows are zero, and its committed metadata is still table metadata.
 
 **As old as the last cleanup.** The six rows carry one time, the catalog's clock at the cleanup's listing, and the run
 that measured them; the total is "in the bucket at" that time, never the bucket now. The planner's current size
-([§11 Maintenance runs](#11-maintenance-runs)) is fresher and can differ: two sources, two times, never summed. Each
-cleanup replaces the table's six rows in one transaction ([Metadata DB §4.60](metadata-db.md#460-lake_storage_inventory));
-a refused cleanup and a purge deletion leave them as they were, so a purged table keeps its last breakdown. A table
-with no stored breakdown is "not measured yet", never zero. If the rows ever fail to add up to the listing, nothing is
-stored, the previous rows stay, `lake.inventory.totals_mismatch` logs the two totals
+([§11 Maintenance runs](#11-maintenance-runs)) is fresher and can differ: two sources, two times, never summed. A
+cleanup replaces the table's six rows in one transaction ([Metadata DB §4.60](metadata-db.md#460-lake_storage_inventory)),
+and only when its listing is strictly newer than the stored one: a cleanup that reaches the write after a later cleanup
+has stored its breakdown changes nothing, and of two with the same time, to the microsecond, the first stored stays, with
+its run. A write skipped this way is not a failure (`observer: ok`). Writers of one table take turns, the first
+breakdown included. A refused cleanup and a purge deletion leave the rows as they were, so a purged table keeps its last
+breakdown. A table with no stored breakdown is "not measured yet", never zero. If the rows ever fail to add up to the
+listing, nothing is stored, the previous rows stay, `lake.inventory.totals_mismatch` logs the two totals
 ([Observability §3.4X](observability.md#34x-lake-storage-breakdown-events-964)) and the cleanup records
 `observer: failed`; the cleanup itself is unchanged. The breakdown is figures only: nothing that decides a deletion
 reads it.
@@ -1315,6 +1319,7 @@ aggregate deliveries reserve from) and the part's scratch database.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-20 | v1.44 | 996 (#996) | §10 *The storage breakdown*: a cleanup stores its breakdown only when its listing time is strictly newer than the stored one, so a cleanup that writes late cannot replace a newer breakdown; at the same time, to the microsecond, the first stored stays; a skipped write is `observer: ok`; writers of one table take turns, the first breakdown included. |
 | 2026-12-13 | v1.43 | 1265 (#1265) | §7 Append publication: the files are written by the shared DuckDB `COPY` with `RETURN_STATS` from a staged table in the delivery's append writer database (a sub-scratch of its staging database, `min(staging-memory-limit, 512 MiB)`, one thread, insertion order kept, reused by every target), one fresh `data/<operation>-<ordinal>/` folder per partition, row counts checked per partition and in total; the profile's targets with the 8 MiB row-group ceiling; default bloom filters on dictionary-encoded chunks; the open-partition limit refused before any `COPY`, so an early refusal writes no object. Java-written files stay readable beside the new ones. A temporary plain-path rule for the output prefix (#1271). Two known limits: very compressible wide text written to S3 can run the append writer out of memory (#1304), and text values of about 100,000 bytes fail in the ordered read before the writer, as before #1265 (#1306). |
 | 2026-12-12 | v1.42 | 1264 (#1264) | §11 Profiles gains *Compaction's writer*: the target file size and the row-group size at the smallest of `write.row_group_bytes`, the target and an 8 MiB ceiling (the save rule, 64 KiB – the target, default 1 MiB, is unchanged; DuckDB's native 122,880-row group limit). §11 Maintenance runs, *The rewrite*: DuckDB `COPY` writes the outputs (zstd, field ids, insertion order preserved, a fresh directory per group, never overwriting) and `RETURN_STATS` gives the metrics, turned into Iceberg data files under the table's metrics configuration; dictionary-encoded eligible chunks carry the default bloom filter. *The deadline*: stopped inside the `COPY`. A temporary scoped S3 secret preserves literal input keys (#1271). The wide-row run completed at 600,000 rows and ran out of memory at 900,000 (#1272). |
 | 2026-12-12 | v1.41 | 971 (#971) | §1 `sort_field_ids`: an approximate `DECIMAL` is admitted as a sort column (the temporary refusal is lifted; `BINARY` stays `unsupported_type`). §7, *Files are written in the table's order*: a floating-point sort column is ordered as Iceberg orders it, `-0.0` before `+0.0` and `NaN` last, with signed zeros and `NaN` kept bit for bit; compaction orders the same way. |
