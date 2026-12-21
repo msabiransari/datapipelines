@@ -168,11 +168,11 @@ class LakeWritebackRunnerIntegrationTest {
                     h.deliveries.find(request.delivery.id)?.state shouldBe LakeDeliveryState.RECEIVED
                     h.watchesStarted shouldBe 0
                     h.h.revisions(AppendPublicationHarness.NAMESPACE, AppendPublicationHarness.TABLE) shouldBe 1
-                    h.dataKeys() shouldBe emptyList()
                     h.jdbc.queryForObject("SELECT operation_id FROM lake_leases WHERE kind = 'table'", UUID::class.java) shouldBe other
                 } finally {
                     h.leases.release(other)
                 }
+                h.dataKeys() shouldBe emptyList()
             }
         }
     }
@@ -277,7 +277,14 @@ class LakeWritebackRunnerIntegrationTest {
                 }
                 calls.get() shouldBe 2
                 h.watchesStarted shouldBe 0
-                h.deliveries.find(request.delivery.id)?.state shouldBe LakeDeliveryState.RECEIVED
+                val row =
+                    h.jdbc.queryForMap(
+                        "SELECT state, failure_phase, failure_code FROM lake_deliveries WHERE id = ?",
+                        request.delivery.id,
+                    )
+                row["state"] shouldBe LakeDeliveryState.FAILED.name
+                row["failure_phase"] shouldBe LakeDeliveryFailurePhase.VALIDATION.wire
+                row["failure_code"] shouldBe null
                 leaseCount(request) shouldBe 0
                 h.h.revisions(AppendPublicationHarness.NAMESPACE, AppendPublicationHarness.TABLE) shouldBe 1
             }

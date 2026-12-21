@@ -637,38 +637,6 @@ class LakeNodeWritebackTest {
         interruptedAfterReturn.get() shouldBe false
     }
 
-    private fun managedRequest(): ExecuteRequest {
-        val land =
-            Fixtures
-                .node("land", output = NodeOutput.Tempdb("staged"))
-                .copy(delivery = DeliveryRef("orders", "batch-1021"))
-        val append =
-            Fixtures.node(
-                "append",
-                output = NodeOutput.Datasource("managed", "ns.orders", WriteMode.APPEND),
-                dependsOn = listOf("land"),
-            )
-        return Fixtures.request(
-            Fixtures.pipeline(
-                listOf(land, append),
-                settings = PipelineSettings(tempdb = TempdbSettings(engine = StagingEngine.DUCKDB)),
-            ),
-        )
-    }
-
-    private fun managedHarness(
-        factory: StagingFactory,
-        session: BusyWaitSession,
-        config: ExecutorConfig,
-    ): ExecutorHarness =
-        ExecutorHarness(
-            templateEngine = Fixtures.templateEngine(mapOf("land" to "SELECT * FROM delivery", "append" to "SELECT * FROM staged")),
-            registry = managedRegistry(),
-            config = config,
-            stagingFactory = factory,
-            lakeAppendPort = ManagedPort(session),
-        )
-
     private fun stableInput(
         statement: Statement,
         classify: (SQLException) -> Exception = { it },
@@ -734,6 +702,37 @@ private const val FIXTURE_GRACE_SECONDS = 4L
 
 private fun managedRegistry() =
     FakeDatasourceRegistry(mapOf("managed" to Datasource("managed", "Managed", dialect = Dialect.LAKE, jdbcUrl = "jdbc:duckdb:")))
+
+private fun managedRequest(): ExecuteRequest {
+    val land = Fixtures.node("land", output = NodeOutput.Tempdb("staged")).copy(delivery = DeliveryRef("orders", "batch-1021"))
+    val append =
+        Fixtures.node("append", output = NodeOutput.Datasource("managed", "ns.orders", WriteMode.APPEND), dependsOn = listOf("land"))
+    return Fixtures.request(
+        Fixtures.pipeline(listOf(land, append), settings = PipelineSettings(tempdb = TempdbSettings(engine = StagingEngine.DUCKDB))),
+    )
+}
+
+private fun managedHarness(
+    factory: StagingFactory,
+    session: BusyWaitSession,
+    config: ExecutorConfig,
+): ExecutorHarness {
+    val templates = mockk<co.datapipelines.templates.TemplateEngine>()
+    every { templates.render(any(), any(), any(), any()) } answers {
+        when (firstArg<co.datapipelines.pipeline.TemplateRef>().id) {
+            "land" -> "SELECT * FROM delivery"
+            "append" -> "SELECT * FROM staged"
+            else -> error("Unknown template")
+        }
+    }
+    return ExecutorHarness(
+        templateEngine = templates,
+        registry = managedRegistry(),
+        config = config,
+        stagingFactory = factory,
+        lakeAppendPort = ManagedPort(session),
+    )
+}
 
 private fun siblingFailureHarness(
     factory: DuckDbStagingFactory,
