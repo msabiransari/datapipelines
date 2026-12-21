@@ -1,6 +1,6 @@
 # The Managed Lake: Definitions, Deliveries, Publication and Reads
 
-**Status:** v1.43 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`)
+**Status:** v1.44 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #1013, measured shipped delivery timing)
 **Owner:** datapipelines.co core
 **Purpose:** What a managed lake table's definition is, how it moves through its lifecycle, how an environment brings
 its Iceberg table to the released definition, which schema changes are applied, and how a pipeline publishes an
@@ -357,6 +357,41 @@ must contain **every non-append node**, including the delivery and all validatio
 rejects must be strict. Append nodes may run in parallel with each other; publication is atomic per target
 table, not across several targets. An author who filters rows in SQL publishes the filtered result; those
 omitted rows cannot be published later under the same delivery id.
+
+**Delivery timing under shipped defaults (#1013).** Four clocks govern an ordered delivery execution: executor
+JDBC statements (`node-query-timeout-seconds` 60 s on tempdb — land, append materialization, Scan 1, Scan 2 and
+wide-fallback batches — and `node-query-timeout-seconds-by-dialect.lake` 180 s on managed reads), internal
+statements (landing materialization and the append writer's `COPY` bounded by remaining `admission.job-timeout`
+2 h; fenced catalog calls bounded by `catalog.statement-timeout-seconds` 30 s), node and execution wall clocks
+(`node-timeout-seconds` 300 s and `execution-timeout-seconds` 600 s, both continuing through post-query cursor
+drain and writer staging in `rows.use(consume)`), and the admitted-job clock (`admission.job-timeout` 2 h on
+the catalog clock from admission through release). Measured at two CPUs, 13 GiB container memory/swap, 20 GiB
+disk-backed scratch and shipped defaults on the DuckDB 2.0.1.0 writer (`#1265`, zero node or pipeline timeout
+overrides, 90% acceptance ceilings: 54 s tempdb, 162 s reader, 27 s catalog, 270 s node, 540 s execution,
+6,480 s admitted job): 1 GiB (1,024 MiB, 10,737 rows, unsorted 100 KB wide text with `lake.append.ordered_scan_batched`
+active) passed three consecutive runs (node 81.47–82.91 s, execution 119.05–119.65 s, max tempdb statement
+13.41–16.40 s, writer `COPY` 4.61–4.76 s, managed reader 0.46–0.49 s, scratch peak 3.86–4.68 GiB), whereas
+1 GiB mixed (1,024 MiB, 49,332,200 rows, Zstandard Parquet sorted on `customer_id, id`) failed
+`pipeline.node.timeout` at 305.04 s during writer staging before `COPY` (`append_scan1` drain 67.47 s,
+`writer_stage` 221.50 s, every tempdb statement ≤ 17.02 s, scratch peak 8.52 GiB). Halving and binary search
+on mixed found a single-trial pass/fail bracket of 695 MiB pass (264.89 s node) / 696 MiB fail (272.85 s > 270 s),
+with a 695 MiB recheck at 270.16 s, and an **experimental timing ceiling** of **672 MiB** (704,643,072 B)
+passing three consecutive runs on both shapes: mixed (32,371,026 rows; node 256.23–263.68 s, execution
+281.76–291.33 s, max tempdb statement 11.01–12.76 s, Scan 2 query 8.25–8.60 s, writer staging 178.29–184.59 s,
+writer `COPY` 22.64–22.90 s, materializer 12.86–13.15 s, catalog ≤ 0.008 s, managed reader 1.64–1.81 s,
+admitted job 281.90–291.31 s, scratch peak 5.49–5.54 GiB / 8.37–8.44×) and wide (7,047 rows, batched fallback
+active; node 48.26–50.32 s, execution 72.24–74.88 s, max tempdb statement 7.12–7.24 s, writer `COPY` 2.88–3.12 s,
+materializer 14.40–14.90 s, catalog ≤ 0.010 s, managed reader 0.30–0.47 s, admitted job 72.05–74.86 s, scratch
+peak 2.43–2.65 GiB / 3.70–4.04×). A2 is therefore not established at 1 GiB across both shapes under the shipped
+defaults; `admission.max-delivery-bytes` keeps its `1GB` default ([Configuration §3.36](configuration.md#336-managed-lake-dp-lake-785)),
+and #997 owns calibration, any replacement default and A2 / A11 verification at the adopted bound (no E10b
+verdict and no #1317 timing claim are made here). Separately, as an **overridden comparison** (2 GiB mixed,
+98,680,231 rows, 13 GiB container, 32 GiB scratch, `max-delivery-bytes=2GB`, 3,600 s execution/node/query
+ceilings and node requests, 3,630 s egress ages, preserving `orphan-grace-hours × 3600 > job-timeout +
+catalog.statement-timeout-seconds + 3600`), publication completed cleanly in 794.45 s node (`append_scan1`
+132.18 s, `writer_stage` 559.46 s, `writer_copy` 69.03 s), 868.90 s execution, 869.61 s admitted job, 33.03 s
+max tempdb statement (Scan 2 query 27.56 s), 39.93 s materializer, 0.039 s catalog, 4.86 s managed reader and
+18.04 GiB scratch peak (9.02×).
 
 The effective member or key role needs `lake.append` as well as execute permission. Authors, workspace admins,
 super admins and the system actor hold it; viewers and promoter keys do not. Entry points stamp the grant,
@@ -1315,6 +1350,7 @@ aggregate deliveries reserve from) and the part's scratch database.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-21 | v1.44 | 1013 (#1013) | §7 Append publication gains *Delivery timing under shipped defaults*: documents the four governing clocks and two-CPU / 13 GiB / 20 GiB scratch measurements on DuckDB 2.0.1.0 (#1265) — 1 GiB wide passed 3× (81.47–82.91 s node), 1 GiB mixed failed `pipeline.node.timeout` at 305.04 s during writer staging before `COPY`, bisection found a 695/696 MiB single-trial bracket (695 MiB recheck 270.16 s) and a 672 MiB experimental timing ceiling passing 3× on both shapes; A2 is not established at 1 GiB on shipped defaults (`1GB` default unchanged; #997 owns calibration and A2 / A11 verification); separate overridden 2 GiB mixed comparison completed in 794.45 s node / 868.90 s execution (18.04 GiB scratch peak). |
 | 2026-12-13 | v1.43 | 1265 (#1265) | §7 Append publication: the files are written by the shared DuckDB `COPY` with `RETURN_STATS` from a staged table in the delivery's append writer database (a sub-scratch of its staging database, `min(staging-memory-limit, 512 MiB)`, one thread, insertion order kept, reused by every target), one fresh `data/<operation>-<ordinal>/` folder per partition, row counts checked per partition and in total; the profile's targets with the 8 MiB row-group ceiling; default bloom filters on dictionary-encoded chunks; the open-partition limit refused before any `COPY`, so an early refusal writes no object. Java-written files stay readable beside the new ones. A temporary plain-path rule for the output prefix (#1271). Two known limits: very compressible wide text written to S3 can run the append writer out of memory (#1304), and text values of about 100,000 bytes fail in the ordered read before the writer, as before #1265 (#1306). |
 | 2026-12-12 | v1.42 | 1264 (#1264) | §11 Profiles gains *Compaction's writer*: the target file size and the row-group size at the smallest of `write.row_group_bytes`, the target and an 8 MiB ceiling (the save rule, 64 KiB – the target, default 1 MiB, is unchanged; DuckDB's native 122,880-row group limit). §11 Maintenance runs, *The rewrite*: DuckDB `COPY` writes the outputs (zstd, field ids, insertion order preserved, a fresh directory per group, never overwriting) and `RETURN_STATS` gives the metrics, turned into Iceberg data files under the table's metrics configuration; dictionary-encoded eligible chunks carry the default bloom filter. *The deadline*: stopped inside the `COPY`. A temporary scoped S3 secret preserves literal input keys (#1271). The wide-row run completed at 600,000 rows and ran out of memory at 900,000 (#1272). |
 | 2026-12-12 | v1.41 | 971 (#971) | §1 `sort_field_ids`: an approximate `DECIMAL` is admitted as a sort column (the temporary refusal is lifted; `BINARY` stays `unsupported_type`). §7, *Files are written in the table's order*: a floating-point sort column is ordered as Iceberg orders it, `-0.0` before `+0.0` and `NaN` last, with signed zeros and `NaN` kept bit for bit; compaction orders the same way. |
