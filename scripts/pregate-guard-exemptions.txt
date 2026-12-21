@@ -299,6 +299,7 @@ waived-for-cost co.datapipelines.lake.maintenance.cleanup.DueParityIntegrationTe
 waived-for-cost co.datapipelines.lake.maintenance.cleanup.PurgeDeletionIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.compaction.CompactionBoundReplayTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.compaction.CompactionEvolutionIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.lake.maintenance.compaction.CompactionFailureIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.compaction.CompactionGroupPlannerTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.compaction.CompactionRewriteIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.compaction.CompactionRunIntegrationTest  starts a container or context: PostgreSQLContainer

@@ -8,7 +8,8 @@ package co.datapipelines.lake.maintenance
  * A part answering `busy` or `deadline` ends the loop: no later part is started, and each later part that declared it
  * expected to be due is recorded with that outcome and `attempted: false`. The test is the declaration (database rows),
  * not `dueNow`: after the run has lost the table, nothing more is read from it. A part that throws is recorded `failed`
- * with its code and the throw leaves the loop.
+ * with its code and the throw leaves the loop; the record carries what the part had confirmed committed before it threw,
+ * when the part registered it ([MaintenanceRun.snapshotOnFailure], #1020), else no figures and no details.
  */
 internal class MaintenancePartLoop(
     private val gate: MaintenanceGate,
@@ -73,8 +74,10 @@ internal class MaintenancePartLoop(
             try {
                 part.run(run)
             } catch (failure: Exception) {
-                records += PartRecord(part.name, MaintenanceOutcome.FAILED, attempted = true, errorCode = MaintenanceErrors.codeOf(failure))
+                records += failed(run, part, failure)
                 throw failure
+            } finally {
+                run.clearFailureSnapshot(part)
             }
         records +=
             PartRecord(
@@ -87,6 +90,23 @@ internal class MaintenancePartLoop(
                 details = result.details,
             )
         return result.outcome.takeIf { it == MaintenanceOutcome.BUSY || it == MaintenanceOutcome.DEADLINE }
+    }
+
+    /** The record of a part that threw [failure]. A snapshot that cannot be read rides on [failure] and leaves no figures. */
+    private fun failed(
+        run: MaintenanceRun,
+        part: MaintenancePart,
+        failure: Exception,
+    ): PartRecord {
+        val committed = runCatching { run.failureSnapshot(part) }.onFailure(failure::addSuppressed).getOrNull()
+        return PartRecord(
+            part.name,
+            MaintenanceOutcome.FAILED,
+            attempted = true,
+            figures = committed?.figures ?: PartFigures.NONE,
+            errorCode = MaintenanceErrors.codeOf(failure),
+            details = committed?.details.orEmpty(),
+        )
     }
 
     companion object {

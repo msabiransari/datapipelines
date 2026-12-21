@@ -1,9 +1,9 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.91 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.92 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
-**Last updated:** 2026-12-17
+**Last updated:** 2026-12-21
 
 ---
 
@@ -2216,7 +2216,7 @@ CREATE INDEX idx_lake_maintenance_runs_table_started ON lake_maintenance_runs (t
 
 - **The admitting statement** closes an earlier `running` row of the table whose `deadline_at` has passed as `abandoned` (`error_code = 'outcome_not_confirmed'`) and inserts the new `running` row, both or neither, in one statement; an earlier `running` row not yet past its deadline admits nothing. A race between two instances is decided by the partial unique index: the loser inserts nothing.
 - **Every later write is conditional on `state = 'running'`**: the progress writes (`parts_json`, `settlement_json`, the summed figures) and the close (`finished` or `failed`, `ended_at`, `error_code`, `error_message`). A row its successor marked `abandoned` is never overwritten by its late worker, and nothing is concluded from it.
-- `parts_json` holds each part's `name`, `outcome` ([Enums §54](enums.md#54-maintenanceoutcome--one-maintenance-parts-outcome)), `attempted`, figures, and the gate's `reason`, a `paused_until` instant or a failed part's `error_code`; `files_touched`, `bytes_touched` and `deferred_deletions` are their sums. A part may add its own figures as further top-level keys of its entry (the manifest rewrite's `folded`, `manifests_before`, `manifests_after`, `lease_held_millis` and its `nothing to fold` reason, [Lake §11](lake.md#11-maintenance-runs); compaction's `committed`, `left_for_fresh_run`, `blocked`, `largest_need_bytes`, `limit_bytes`, `limit_source` and `groups`, a list of one flat object per committed group, [Lake §11](lake.md#11-maintenance-runs); the cleanup's and the purge deletion's tag, expiry and removal counts, a count by reason as one `<field>_<reason>` key per reason, [Lake §10](lake.md#10-removal-and-cleanup)). `error_code` is a catalogued code, `interrupted`, `unclassified` or `outcome_not_confirmed`; `error_message` is the failure's class name only, never an exception's text.
+- `parts_json` holds each part's `name`, `outcome` ([Enums §54](enums.md#54-maintenanceoutcome--one-maintenance-parts-outcome)), `attempted`, figures, and the gate's `reason`, a `paused_until` instant or a failed part's `error_code`; `files_touched`, `bytes_touched` and `deferred_deletions` are their sums. A part may add its own figures as further top-level keys of its entry (the manifest rewrite's `folded`, `manifests_before`, `manifests_after`, `lease_held_millis` and its `nothing to fold` reason, [Lake §11](lake.md#11-maintenance-runs); compaction's `committed`, `left_for_fresh_run`, `blocked`, `largest_need_bytes`, `limit_bytes`, `limit_source` and `groups`, a list of one flat object per committed group, [Lake §11](lake.md#11-maintenance-runs); the cleanup's and the purge deletion's tag, expiry and removal counts, a count by reason as one `<field>_<reason>` key per reason, [Lake §10](lake.md#10-removal-and-cleanup)). A `failed` compaction entry keeps its figures and these keys for the groups whose commit was confirmed before the failure, and they are in the sums; with none confirmed, and for every other failed part, the figures are zero and the further keys are absent. `error_code` is a catalogued code, `interrupted`, `unclassified` or `outcome_not_confirmed`; `error_message` is the failure's class name only, never an exception's text.
 - `ON DELETE CASCADE`: a managed table's row takes its run history with it; the application deletes no run row. How long rows are kept is #965.
 
 ### 4.56 `lake_profiles`
@@ -4220,6 +4220,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-21 | v1.92 | 1020 (#1020) | **§4.55 `lake_maintenance_runs`**: a `failed` compaction entry of `parts_json` keeps the figures and keys of the groups it had committed, so `files_touched` and `bytes_touched` count them. No DDL change, no migration. |
 | 2026-12-18 | v1.91 | startup order (#1293 round 5) | §Business V2: the provider configuration import commits between the public and the Business migration; the issuer backfill's ambiguous branch is unreachable under `uq_auth_providers_oidc_issuer`. No DDL change. Status line corrected from v1.89 (v1.90 had not raised it). |
 | 2026-12-18 | v1.90 | V77 / Business V2 (#1293 round 5) | **V77** (edited in place, never applied outside lane scratch databases): `public.member_mfa_challenges` gains `provider_id UUID NULL`, `provider_revision BIGINT NULL` and `chk_member_mfa_challenges_provider_pin` (§8.7). **Business V2** (edited in place): `business_auth.service_keys` gains `managed_jwks_digest TEXT NULL`; `chk_business_service_keys_material` requires it for `managed_jwks` and forbids it for `public_jwk`. |
 | 2026-12-17 | v1.89 | P01b review (#1291) | **§7.14** step 5: a checkpoint older than a revocation brings the revoked authority back, so later revocations are applied again before the restored deployment opens. No schema change. |
