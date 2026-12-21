@@ -96,6 +96,18 @@ interface ConnectionPool : AutoCloseable {
     val holdsPhysicalHandles: Boolean get() = false
 
     /**
+     * #1022 — immutable build-time comparison baseline for a managed lake generation, delegated
+     * through any wrapper such as [ConnectionPoolManager.buildProtected]. Null for non-managed pools.
+     */
+    val projectionRepairBaseline: ProjectionRepairBaseline? get() = null
+
+    /**
+     * #1022 — `datasources.updated_at` of the exact row used to build this pool, delegated through
+     * any wrapper so the pool manager binds row-version bookkeeping atomically on publication.
+     */
+    val builtRowVersion: Instant? get() = null
+
+    /**
      * #840 — the Hikari `connectionTimeout` this pool runs with: the bound of its shutdown's first wait (Hikari sets the
      * login timeout from it), so the first term of this pool's own close deadline ([PoolCloser.deadlineFor]). A pool
      * with no Hikari configuration (the test doubles) answers HikariCP's default, [DEFAULT_CONNECTION_TIMEOUT].
@@ -178,7 +190,18 @@ class HikariConnectionPool(
      * behavior is byte-identical to before this parameter existed.
      */
     private val onRestrictedAuthFailure: (() -> Unit)? = null,
+    override val projectionRepairBaseline: ProjectionRepairBaseline? = null,
+    builtRowVersion: Instant? = null,
 ) : ConnectionPool {
+    @Volatile
+    private var recordedRowVersion: Instant? = builtRowVersion
+
+    override val builtRowVersion: Instant? get() = recordedRowVersion
+
+    internal fun bindRowVersion(version: Instant?) {
+        recordedRowVersion = version
+    }
+
     /** Whether the underlying pool has been shut down — the observable half of retirement (§5.2). */
     val isClosed: Boolean get() = dataSource.isClosed
 
@@ -528,6 +551,7 @@ class ConnectionPoolManager(
      */
     private val pins: ManagedGenerationPins = ManagedGenerationPins.NONE,
     private val metrics: PoolLifecycleMetrics = PoolLifecycleMetrics.NONE,
+    private val retirementObserver: PoolRetirementObserver = PoolRetirementObserver.NONE,
 ) : AutoCloseable {
     private val pools = ConcurrentHashMap<String, LivePool>()
 
@@ -572,7 +596,7 @@ class ConnectionPoolManager(
                         }.toMap(),
                     builtAt,
                     { pool.holdsPhysicalHandles },
-                    { if (published.get()) retireGeneration(datasource.name, protectedPool) },
+                    { if (published.get()) retireGeneration(datasource.name, protectedPool, PoolRetirementCause.LOST_READER_LEASE) },
                 ),
             ) { "reader pin was refused" }
         } catch (failure: Exception) {
@@ -786,7 +810,7 @@ class ConnectionPoolManager(
         age: Duration,
         trigger: String,
     ): Boolean {
-        if (takeOut(name) { it === live } == null) return false
+        if (takeOut(name, PoolRetirementCause.MAXIMUM_AGE) { it === live } == null) return false
         LOG.info(
             "event=lake.generation_expired datasource={} trigger={} age_seconds={} max_age_seconds={} " +
                 "message=\"managed lake generation retired at its age bound; the next lease builds from the catalog\"",
@@ -799,14 +823,15 @@ class ConnectionPoolManager(
     }
 
     /**
-     * #818 — the freshness tick's retirement: retires [name]'s live pool only while it is still
-     * [expected], the generation the caller compared. A generation another caller already replaced is
-     * left alone, so a tick never retires a pool it did not judge stale.
+     * #818 — retires [name]'s live pool only while it is still [expected], attributing [cause].
+     * A generation another caller already replaced is left alone.
      */
+    @JvmOverloads
     fun retireGeneration(
         name: String,
         expected: ConnectionPool,
-    ): Boolean = takeOut(name) { it.pool === expected } != null
+        cause: PoolRetirementCause = PoolRetirementCause.UNKNOWN,
+    ): Boolean = takeOut(name, cause) { it.pool === expected } != null
 
     /**
      * #819 D3 (owner ruling 2026-11-15) — the freshness tick's retirement: as [retireGeneration], except that while
@@ -822,7 +847,7 @@ class ConnectionPoolManager(
     ): StaleRetirement {
         var capped: StaleRetirement.Capped? = null
         val taken =
-            takeOut(name) { live ->
+            takeOut(name, PoolRetirementCause.CATALOG_FRESHNESS) { live ->
                 if (live.pool !== expected) return@takeOut false
                 val cap = maxRetiredGenerations ?: return@takeOut true
                 val holding = retainedHolding(name).size
@@ -857,13 +882,62 @@ class ConnectionPoolManager(
      */
     fun generationBuiltAt(name: String): Instant? = pools[name]?.builtAt
 
+    /** #1022 — atomic observation of [name]'s live pool instance and its recorded row version. */
+    internal fun observeLivePool(name: String): LivePoolObservation? {
+        var observed: LivePoolObservation? = null
+        pools.computeIfPresent(name) { _, current ->
+            observed = LivePoolObservation(name, current.pool, current.rowVersion)
+            current
+        }
+        return observed
+    }
+
+    /** #1022 — atomic observations of every currently live pool, for identity/version-disciplined reconciliation. */
+    internal fun observeLivePools(): List<LivePoolObservation> = pools.keys.mapNotNull(::observeLivePool)
+
+    /**
+     * #1022 — suppresses a projection-repair retirement for [expectedPool] only when it is still live
+     * at [expectedVersion], advancing its recorded row version monotonically to [verifiedUpdatedAt].
+     * Never mutates a replacement pool and never regresses a newer verified version.
+     */
+    internal fun suppressProjectionRepair(
+        name: String,
+        expectedPool: ConnectionPool,
+        expectedVersion: Instant,
+        verifiedUpdatedAt: Instant,
+    ): Boolean {
+        var suppressed = false
+        pools.computeIfPresent(name) { _, current ->
+            if (current.pool === expectedPool && current.rowVersion == expectedVersion) {
+                if (verifiedUpdatedAt.isAfter(expectedVersion)) {
+                    current.rowVersion = verifiedUpdatedAt
+                }
+                suppressed = true
+            }
+            current
+        }
+        return suppressed
+    }
+
+    /**
+     * #1022 — retires [expectedPool] with [cause] only while it is still the live entry for [name]
+     * at [expectedVersion]. A superseded comparison or stale reconciliation cannot evict a
+     * replacement pool or a newer verified version of the same pool.
+     */
+    internal fun retireIfUnchanged(
+        name: String,
+        expectedPool: ConnectionPool,
+        expectedVersion: Instant?,
+        cause: PoolRetirementCause,
+    ): Boolean = takeOut(name, cause) { current -> current.pool === expectedPool && current.rowVersion == expectedVersion } != null
+
     /**
      * Retires the pool for a datasource whose connection config changed and returns the freshly
      * built one. Only for callers that want an EAGER rebuild; the save path leaves the rebuild
      * to the next lease (§5.4 — a save must not require a reachable database).
      */
     fun rebuild(datasource: Datasource): ConnectionPool {
-        retire(datasource.name)
+        retire(datasource.name, PoolRetirementCause.POOL_PROPERTY_CHANGE)
         return poolFor(datasource)
     }
 
@@ -880,19 +954,24 @@ class ConnectionPoolManager(
      *   whether a `datasource.pool_rebuild` audit event is warranted (§7.4 audits decryption,
      *   and retiring nothing decrypted nothing).
      */
-    fun retire(name: String): Boolean = takeOut(name) { true } != null
+    @JvmOverloads
+    fun retire(
+        name: String,
+        cause: PoolRetirementCause = PoolRetirementCause.UNKNOWN,
+    ): Boolean = takeOut(name, cause) { true } != null
 
     /**
      * Retirement step 1, shared by every path that takes a pool out of the map: removes [name]'s live entry when
      * [judge] accepts it and queues it on [retiring] (and, for a managed generation under a cap, on [retained])
      * INSIDE the map's remapping, so no caller holding [name]'s bin lock ever sees the entry gone from the map and
      * not yet counted (#819 D6). The reaper and settlement compare the entry's identity with the live map before
-     * handing it off. A lookup can still return the live entry until the remapping returns. The soft evict and
-     * metric run outside the lock, after removal. Returns the entry taken out, or null when none was live or
-     * [judge] refused it.
+     * handing it off. A lookup can still return the live entry until the remapping returns. The soft evict,
+     * metric, structured `lake.generation_retired` event and retirement observer run outside the lock, after removal.
+     * Returns the entry taken out, or null when none was live or [judge] refused it.
      */
     private fun takeOut(
         name: String,
+        cause: PoolRetirementCause,
         judge: (LivePool) -> Boolean,
     ): LivePool? {
         var taken: LivePool? = null
@@ -909,6 +988,15 @@ class ConnectionPoolManager(
         taken?.let {
             it.pool.softEvict()
             metrics.poolRetired(name)
+            it.pool.generation?.let { generation ->
+                LOG.info(
+                    "event=lake.generation_retired datasource={} generation={} trigger={}",
+                    name,
+                    generation,
+                    cause.wire,
+                )
+            }
+            retirementObserver.onRetired(name, it.pool.generation, cause)
         }
         return taken
     }
@@ -1030,10 +1118,18 @@ class ConnectionPoolManager(
     /** Where a retired pool stands with the closer ([RetiringPool.handOff]). */
     private enum class HandOff { NONE, DRAINED, HARD }
 
-    /** A live pool with the instant it was built: the age bound's input (#818). */
+    /** A live pool with the instant it was built (#818) and its verified row version (#1022). */
     private class LivePool(
         val builtAt: Instant,
         val pool: ConnectionPool,
+        @Volatile var rowVersion: Instant? = pool.builtRowVersion,
+    )
+
+    /** Atomic snapshot of a live pool's identity and recorded row version (#1022). */
+    internal data class LivePoolObservation(
+        val name: String,
+        val pool: ConnectionPool,
+        val rowVersion: Instant?,
     )
 
     /**
@@ -1118,6 +1214,8 @@ class ConnectionPoolManager(
             lakeViews: LakeViewInit? = null,
             fileRoots: DatasourceFileRoots? = null,
             onRestrictedAuthFailure: (() -> Unit)? = null,
+            projectionRepairBaseline: ProjectionRepairBaseline? = null,
+            builtRowVersion: Instant? = null,
         ): ConnectionPool {
             val adapter = DialectAdapters.forDialect(datasource.dialect, duckdbExtensionDirectory, duckdbMemoryLimit)
             val config = adapter.buildHikariConfig(datasource)
@@ -1132,55 +1230,18 @@ class ConnectionPoolManager(
                         .joinToString("; ")
             }
             if (datasource.dialect != Dialect.LAKE) {
-                // 186 §A3: an in-process H2 datasource (mem:/file:/bare path) never pools its
-                // REGISTERED credential — its connections run as a freshly minted non-admin
-                // user, staging §9.5's discipline on the datasource path. Server-form H2
-                // (tcp:/ssl:) is a network client like any other and is untouched. The
-                // classification runs BEFORE any caller-supplied init SQL can choose a plain
-                // pool: an in-process form never has an admin-credentialed path, whatever the
-                // caller passed (186 review L1).
-                val form = JdbcUrlForm.classify(datasource.dialect, datasource.jdbcUrl)
-                // 186b: the runtime backstop to registration's refusal. A stored row can never
-                // carry an Unknown form (the validator refuses it), so reaching this line with
-                // one means the row predates the rule or a caller bypassed it — and a plain
-                // pool would then open the URL with the REGISTERED credential as H2's admin,
-                // or (H2's case-sensitive prefixes) create a literal file under the process's
-                // working directory. Fail closed here too.
-                require(form !is JdbcUrlForm.Form.Unknown) {
-                    "datasource '${datasource.name}' carries a URL form this product refuses to pool " +
-                        "(unrecognised in-process prefix); re-register it with a supported URL form"
-                }
-                if (form is JdbcUrlForm.Form.InProcessFile) {
-                    // #204 L4: the file-roots rule is a property of the BUILD, not only of
-                    // registration. A row saved while its file sat under a declared root can
-                    // leave that root afterwards — the file moved, the file replaced by a
-                    // symlink aimed outside, the root removed from configuration — and the next
-                    // build must refuse, exactly as the update gate's validator would refuse the
-                    // same row today. `null` means the caller wired no roots instance (a plain
-                    // library caller, the tests' default); the production registry always passes
-                    // one, and an EMPTY instance refuses every file-backed build, the same
-                    // fail-closed posture as an unconfigured registration. The refusal carries
-                    // the SAME catalogued code the update gate throws, so the API answer is
-                    // unchanged (ApiExceptionHandler keys on the shared DatapipelinesException
-                    // base; ApiErrorCatalog maps the code). Re-raised, not invented.
-                    fileRoots?.refusalFor(form.rawPath)?.let { refusal ->
-                        throw DatapipelinesException(
-                            DatasourceErrorCodes.WORKSPACE_FORBIDDEN,
-                            "datasource '${datasource.name}' cannot build a pool: $refusal",
-                            mapOf("datasource" to datasource.name),
-                        )
-                    }
-                }
-                if (datasource.dialect == Dialect.H2 && form.isInProcess) {
-                    return H2InProcessPool.build(datasource, config, onRestrictedAuthFailure)
-                }
-                return HikariConnectionPool(datasource.name, HikariDataSource(config), dialect = datasource.dialect)
+                return buildNonLakePool(datasource, config, fileRoots, onRestrictedAuthFailure, builtRowVersion)
             }
             if (additionalConnectionInit.isNotEmpty()) {
                 // The legacy strict composition for a lake — the views ride in the init SQL and
                 // each connection is its own instance: a plain pool with no generation owner,
                 // exactly as before the classification moved above this line.
-                return HikariConnectionPool(datasource.name, HikariDataSource(config), dialect = datasource.dialect)
+                return HikariConnectionPool(
+                    datasource.name,
+                    HikariDataSource(config),
+                    dialect = datasource.dialect,
+                    builtRowVersion = builtRowVersion,
+                )
             }
             val owner = openLakeInstance(config, adapter, datasource, lakeViews)
             val hikari =
@@ -1201,6 +1262,42 @@ class ConnectionPoolManager(
                 owner,
                 dialect = datasource.dialect,
                 managedGeneration = lakeViews?.managed,
+                projectionRepairBaseline = projectionRepairBaseline,
+                builtRowVersion = builtRowVersion,
+            )
+        }
+
+        private fun buildNonLakePool(
+            datasource: Datasource,
+            config: HikariConfig,
+            fileRoots: DatasourceFileRoots?,
+            onRestrictedAuthFailure: (() -> Unit)?,
+            builtRowVersion: Instant?,
+        ): ConnectionPool {
+            val form = JdbcUrlForm.classify(datasource.dialect, datasource.jdbcUrl)
+            require(form !is JdbcUrlForm.Form.Unknown) {
+                "datasource '${datasource.name}' carries a URL form this product refuses to pool " +
+                    "(unrecognised in-process prefix); re-register it with a supported URL form"
+            }
+            if (form is JdbcUrlForm.Form.InProcessFile) {
+                fileRoots?.refusalFor(form.rawPath)?.let { refusal ->
+                    throw DatapipelinesException(
+                        DatasourceErrorCodes.WORKSPACE_FORBIDDEN,
+                        "datasource '${datasource.name}' cannot build a pool: $refusal",
+                        mapOf("datasource" to datasource.name),
+                    )
+                }
+            }
+            if (datasource.dialect == Dialect.H2 && form.isInProcess) {
+                return H2InProcessPool.build(datasource, config, onRestrictedAuthFailure).apply {
+                    bindRowVersion(builtRowVersion)
+                }
+            }
+            return HikariConnectionPool(
+                datasource.name,
+                HikariDataSource(config),
+                dialect = datasource.dialect,
+                builtRowVersion = builtRowVersion,
             )
         }
 

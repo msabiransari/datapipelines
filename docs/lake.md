@@ -1,6 +1,6 @@
 # The Managed Lake: Definitions, Deliveries, Publication and Reads
 
-**Status:** v1.50 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #996, the newest storage breakdown stays; #1015, planner isolation of invalid stored profiles; #1016, when large ordered appends are compaction candidates; #820, refuse incompatible field ids against an unapplied current release; #1013, two-CPU ordered delivery deadline measurements under shipped defaults; #1019, compaction at a zero scratch ceiling; #1020, a failed compaction keeps its committed groups)
+**Status:** v1.51 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #996, the newest storage breakdown stays; #1015, planner isolation of invalid stored profiles; #1016, when large ordered appends are compaction candidates; #820, refuse incompatible field ids against an unapplied current release; #1013, two-CPU ordered delivery deadline measurements under shipped defaults; #1019, compaction at a zero scratch ceiling; #1020, a failed compaction keeps its committed groups; #1022, managed generation retirement triggers and projection-repair comparison)
 **Owner:** datapipelines.co core
 **Purpose:** What a managed lake table's definition is, how it moves through its lifecycle, how an environment brings
 its Iceberg table to the released definition, which schema changes are applied, and how a pipeline publishes an
@@ -595,9 +595,7 @@ The tick's first mode read runs before the budget is minted, so a tick's whole w
 10, then 16. The protection step is two statements, the window alignment and the stamp, each with its own five-second
 bound. The budget's clock starts before the statement that mints it, so that statement and the alignment can spend it
 all; the budget is therefore checked again before the stamp, and a stamp in flight at the deadline is one five-second
-statement, inside the first row of the table. A projection repair in flight at the deadline holds no lease: its transaction is followed by one
-invalidation publish, at most 2 s by `datapipelines.redis.command-timeout`'s default and 2 s more to reconnect, and the
-heartbeat, 15 s in all. Raising those Redis timeouts widens that one path.
+statement, inside the first row of the table. A projection repair in flight at the deadline holds no lease: its transaction is followed by at most 1 s of local comparison against the live managed generation (bounded by one monotonic second on a single worker with immediate mandatory fallback if occupied), one invalidation publish, at most 2 s by `datapipelines.redis.command-timeout`'s default and 2 s more to reconnect, and the heartbeat, 16 s in all. Raising those Redis timeouts widens that one path.
 
 The Iceberg metadata read leaves the tick's thread. Verification and repair read the table's `metadata_location` from
 the catalog row with a five-second statement, open no catalog session, and read the metadata JSON on one dedicated
@@ -668,8 +666,12 @@ stamps with its own setting even when another instance aligned the row in betwee
 value). A deadline already stamped is never changed, so lowering the setting affects only revisions finalized
 afterwards.
 Registry repair uses P3's monotone revision-sequence upsert. A changed row bumps `datasources.updated_at` in
-the same transaction; local pool retirement and peer invalidation follow the commit. A no-op repair rebuilds
-nothing. The authoritative catalog remains the source for managed reads; the registry is its display projection.
+the same transaction; after commit, the local callback compares any live managed generation against a fresh read-only
+`REPEATABLE READ` metadata snapshot (1 s total caller wait on a dedicated worker with immediate mandatory fallback) and
+suppresses redundant rotation on a positive match while advancing that generation's recorded row version to the verified
+`updated_at`. Peer invalidation is always published with `cause=projection_repair` so peers run the same comparison and
+retire mandatorily on any mismatch, timeout, saturation or read failure. A no-op repair rebuilds and publishes nothing.
+The authoritative catalog remains the source for managed reads; the registry is its display projection.
 
 ## 9. Reads
 
@@ -689,11 +691,18 @@ generation is replaced.
 | `deprecated` | Its view; the deprecation notice appears in the table listing's remarks |
 | `archived`, `purged`, no catalog row, no lifecycle row, or the lake disabled | No view. A node that names it is refused before it runs with `lake.table.unavailable` (409, `details.table` and `details.reason`) |
 
-**When it sees new data.** After a committed projection repair, the write path retires the local generation and
-publishes peer invalidation. Each server also compares its generation with the authoritative catalog on the configured
-fixed-delay freshness tick (60 s by default). The next query after retirement builds a new generation; queries already
-running retain their original snapshot and its reader pins. If post-publication repair is deferred, the freshness tick
-still detects the changed catalog pointer independently of the projection.
+**When it sees new data.** After a committed projection repair, the write path runs a bounded (1 s) comparison of any
+live managed generation against a fresh consistent metadata snapshot and always publishes peer invalidation with
+`cause=projection_repair` so peers perform the same check. When a live generation was already built from the current
+datasource configuration, credentials, external registrations, authoritative catalog snapshot, lifecycle and lake-enabled
+state, redundant rotation is suppressed and that generation's recorded row version advances to the verified
+`datasources.updated_at`; any mismatch, unavailable baseline, timeout, saturation or read failure retires mandatorily
+even at `reads.max-retired-generations`. Each server also compares its generation with the authoritative catalog on the
+configured fixed-delay freshness tick (60 s by default). Every actual `LAKE` generation retirement logs
+`lake.generation_retired` with its initiating trigger ([Observability §3.4C](observability.md#34c-the-lake-instance-events-152)).
+The next query after retirement builds a new generation; queries already running retain their original snapshot and its
+reader pins. If post-publication repair is deferred, the freshness tick still detects the changed catalog pointer
+independently of the projection.
 
 **The bound.** The pool reaper retires generations older than `reads.max-generation-age-seconds`,
 including generations with no later borrower. It runs on `dp-reaper`, every 5 s, and issues no statement.
@@ -1458,6 +1467,7 @@ aggregate deliveries reserve from) and the part's scratch database.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-21 | v1.51 | 1022 (#1022) — renumbered at merge after #1020's v1.50 | §8 projection-repair overrun derivation adds the 1 s local comparison allowance (6 + 1 + 4 + 5 = 16 s, preserving the 16 s permitted overrun and 31 s total) and documents bounded comparison with unconditional peer publication; §9 *When it sees new data* documents duplicate projection-repair suppression, row-version advancement, mandatory fallback even at K, and `lake.generation_retired`. |
 | 2026-12-21 | v1.50 | 1020 (#1020) — renumbered at merge after #1019's v1.49 | §11 Maintenance runs: a failed part's entry keeps the figures of what it had committed, so a compaction run that fails after a confirmed group still counts that group on its run row (*What the run row keeps*); an unexpected scratch-database failure is logged once by category, with the group's input bytes and the grant, and never the engine's text. The planner's history is unchanged: finished runs only. |
 | 2026-12-21 | v1.49 | 1019 (#1019) — renumbered at merge after #1013's v1.48 | §11 Maintenance runs, *Decide*: compaction is not due — reported `capacity`, score kept — while the deployment's declaration ceiling is zero (`max-delivery-bytes × staging-expansion-factor` equals `scratch-bytes`); a table whose only work is compaction gets no task, and the other reasons and holds keep their words. Compaction, *Declared and due*: at a zero ceiling the part declares nothing for every table, so a task queued for other work records it `nothing_to_do` with nothing reserved. *The three remedies*: raise `admission.scratch-bytes` or lower `max-delivery-bytes` until the ceiling is positive, and how a temporary refusal at a positive ceiling differs. |
 | 2026-12-21 | v1.48 | 1013 (#1013) — renumbered at merge after #820's v1.47 | **§7** traces the four governing clocks, distinguishes unsorted sources from sorted targets, and reports two-CPU ordered delivery trials with measured workload activity. The 1 GiB Wide series passed and the 1 GiB Mixed append reached the node timeout at 305.05 s. The observed adjacent Mixed bracket was 720/721 MiB. Both shapes passed three runs at 672 MiB. The overridden 2 GiB Mixed comparison published in 768.08 s node. #997 owns calibration and acceptance at the adopted bound. |
