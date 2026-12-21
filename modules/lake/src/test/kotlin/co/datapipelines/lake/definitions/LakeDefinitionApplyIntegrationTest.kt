@@ -5,12 +5,16 @@ import co.datapipelines.lake.LakeTestDb
 import co.datapipelines.lake.LeaseKind
 import co.datapipelines.lake.definitions.LakeDefinitionFixtures.ORDERS_V1
 import co.datapipelines.lake.definitions.LakeDefinitionFixtures.ORDERS_V2
+import co.datapipelines.lake.definitions.LakeDefinitionFixtures.ORDERS_V3
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.WriteSurface
+import co.datapipelines.typesystem.DatapipelinesException
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.apache.iceberg.Table
 import org.apache.iceberg.types.Types
@@ -185,8 +189,8 @@ class LakeDefinitionApplyIntegrationTest {
         val id = createAndRelease()
         handEdit()
         releaseNext(id, ORDERS_V2).code shouldBe PipelineErrorCodes.Lake.DEFINITION_DRIFT
-        // The rejected v2 holds field id 5 for `channel`; the live table's 5 is `hand_added`, so the adoption builds on
-        // the applied v1 once v2 is discarded (the field-ID limitation of #820).
+        // The rejected v2 holds field id 5 for `channel`; discarding v2 restores v1 as the base so adopting the live
+        // table's `hand_added` as id 5 builds cleanly from the applied version (#820).
         h.service.discard(id, 2, h.actor, WriteSurface.SESSION)
         h.table(id).currentDefinitionVersion shouldBe 1
         val outcome = releaseNext(id, ADOPTED)
@@ -357,6 +361,144 @@ class LakeDefinitionApplyIntegrationTest {
         h.applies.upsertRegistryRow(h.properties.name, NS, T, h.actor) shouldBe 0
     }
 
+    @Test
+    fun `820 - after rejected v2, gap is refused before release and retaining field 5 applies`() {
+        val id = createAndRelease()
+        val v2Rejected =
+            LakeDefinitionFixtures.body(
+                V1_FIELDS_RENAMED + LakeDefinitionFixtures.field(5, "channel", "STRING", "doc" to "sales channel"),
+                partition = listOf(LakeDefinitionFixtures.partition(4, "day")),
+                identifiers = listOf(1),
+            )
+        releaseNext(id, v2Rejected).code shouldBe PipelineErrorCodes.Lake.DEFINITION_REVIEWED_CHANGE
+        h.revisions(NS, T) shouldBe 1
+        val v2Hash = requireNotNull(h.definitions.findVersion(id, 2)).bodyHash
+        val auditBefore = h.audit.events.size
+
+        val gapBody =
+            LakeDefinitionFixtures.body(
+                V1_FIELDS + LakeDefinitionFixtures.field(6, "replacement_channel", "STRING"),
+                partition = listOf(LakeDefinitionFixtures.partition(4, "day")),
+                identifiers = listOf(1),
+            )
+        val refusal =
+            shouldThrow<DatapipelinesException> {
+                h.service.writeDraft(id, gapBody, v2Hash, h.actor, WriteSurface.SESSION)
+            }
+        refusal.code shouldBe PipelineErrorCodes.Lake.DEFINITION_UNAPPLIED_RELEASE
+        refusal.details shouldBe
+            mapOf(
+                "table_id" to id.toString(),
+                "current_version" to 2,
+                "applied_version" to 1,
+                "apply_state" to "failed",
+                "field" to "replacement_channel",
+                "expected_id" to 5,
+                "given_id" to 6,
+            )
+        refusal.message shouldContain "Discard unapplied release v2"
+        refusal.message shouldContain "applied version v1"
+        refusal.message shouldNotContain "Or retry after"
+        h.definitions.findDraft(id) shouldBe null
+        h.revisions(NS, T) shouldBe 1
+        h.audit.events.size shouldBe auditBefore
+
+        val retainedOutcome = releaseNext(id, ORDERS_V2)
+        retainedOutcome shouldBe LakeApplyOutcome.Applied(3, committed = true)
+        h.revisions(NS, T) shouldBe 2
+        load().schema().columns().map { it.fieldId() to it.name() } shouldBe
+            listOf(1 to "id", 2 to "customer", 3 to "amount", 4 to "ordered_at", 5 to "channel")
+    }
+
+    @Test
+    fun `820 - discarding rejected v2 lets a redraft from applied v1 reuse id 5 and apply`() {
+        val id = createAndRelease()
+        val v2Rejected =
+            LakeDefinitionFixtures.body(
+                V1_FIELDS_RENAMED + LakeDefinitionFixtures.field(5, "channel", "STRING", "doc" to "sales channel"),
+                partition = listOf(LakeDefinitionFixtures.partition(4, "day")),
+                identifiers = listOf(1),
+            )
+        releaseNext(id, v2Rejected).code shouldBe PipelineErrorCodes.Lake.DEFINITION_REVIEWED_CHANGE
+        val v2Hash = requireNotNull(h.definitions.findVersion(id, 2)).bodyHash
+        val gapBody =
+            LakeDefinitionFixtures.body(
+                V1_FIELDS + LakeDefinitionFixtures.field(6, "replacement_channel", "STRING"),
+                partition = listOf(LakeDefinitionFixtures.partition(4, "day")),
+                identifiers = listOf(1),
+            )
+        shouldThrow<DatapipelinesException> {
+            h.service.writeDraft(id, gapBody, v2Hash, h.actor, WriteSurface.SESSION)
+        }.code shouldBe PipelineErrorCodes.Lake.DEFINITION_UNAPPLIED_RELEASE
+
+        h.service.discard(id, 2, h.actor, WriteSurface.SESSION)
+        val afterDiscard = h.table(id)
+        (afterDiscard.currentDefinitionVersion to afterDiscard.appliedVersionHere) shouldBe (1 to 1)
+        afterDiscard.applyState shouldBe LakeApplyState.APPLIED
+
+        val replacementAs5 =
+            LakeDefinitionFixtures.body(
+                V1_FIELDS + LakeDefinitionFixtures.field(5, "replacement_channel", "STRING"),
+                partition = listOf(LakeDefinitionFixtures.partition(4, "day")),
+                identifiers = listOf(1),
+            )
+        releaseNext(id, replacementAs5) shouldBe LakeApplyOutcome.Applied(3, committed = true)
+        h.revisions(NS, T) shouldBe 2
+        load().schema().columns().map { it.fieldId() to it.name() } shouldBe
+            listOf(1 to "id", 2 to "customer", 3 to "amount", 4 to "ordered_at", 5 to "replacement_channel")
+    }
+
+    @Test
+    fun `820 - two environments with different applied progress keep identical intent ids and make local refusals`() {
+        // Environment A: v1 applied, v2 landed pending (current=2, applied=1).
+        val envA = h.service.createDraft(NS, "env_a", ORDERS_V1, h.actor, WriteSurface.SESSION).tableId
+        h.service.release(envA, 1, h.actor, WriteSurface.SESSION).apply shouldBe LakeApplyOutcome.Applied(1, committed = true)
+        val envAV1Hash = requireNotNull(h.definitions.findVersion(envA, 1)).bodyHash
+        val envAV2 = h.service.writeDraft(envA, ORDERS_V2, envAV1Hash, h.actor, WriteSurface.SESSION)
+        h.landWithoutApply(envA, envAV2.version)
+
+        // Environment B: v1 applied AND v2 applied (current=2, applied=2).
+        val envB = h.service.createDraft(NS, "env_b", ORDERS_V1, h.actor, WriteSurface.SESSION).tableId
+        h.service.release(envB, 1, h.actor, WriteSurface.SESSION).apply shouldBe LakeApplyOutcome.Applied(1, committed = true)
+        releaseNext(envB, ORDERS_V2) shouldBe LakeApplyOutcome.Applied(2, committed = true)
+
+        val envAV2Hash = requireNotNull(h.definitions.findVersion(envA, 2)).bodyHash
+        val envBV2Hash = requireNotNull(h.definitions.findVersion(envB, 2)).bodyHash
+        envAV2Hash shouldBe envBV2Hash
+
+        // An intent omitting 5 and introducing 6 is refused locally on Env A, admitted with id 6 intact on Env B.
+        val gapBody =
+            LakeDefinitionFixtures.body(
+                V1_FIELDS + LakeDefinitionFixtures.field(6, "replacement_channel", "STRING"),
+                partition = listOf(LakeDefinitionFixtures.partition(4, "day")),
+                identifiers = listOf(1),
+            )
+        val envARefusal =
+            shouldThrow<DatapipelinesException> {
+                h.service.writeDraft(envA, gapBody, envAV2Hash, h.actor, WriteSurface.SESSION)
+            }
+        envARefusal.code shouldBe PipelineErrorCodes.Lake.DEFINITION_UNAPPLIED_RELEASE
+        envARefusal.details["expected_id"] shouldBe 5
+        envARefusal.details["given_id"] shouldBe 6
+        envARefusal.details["apply_state"] shouldBe "pending"
+        envARefusal.message shouldContain "Or retry after v2 applies successfully"
+        h.definitions.findDraft(envA) shouldBe null
+
+        val envBDraftGap = h.service.writeDraft(envB, gapBody, envBV2Hash, h.actor, WriteSurface.SESSION)
+        LakeDefinitionBodies.read(envBDraftGap.bodyJson).field(6)?.name shouldBe "replacement_channel"
+        h.service.purgeDraft(envB, h.actor, WriteSurface.SESSION)
+
+        // The same compatible intent (retaining 5 and adding 6) keeps identical field ids and bodyHash in both envs.
+        val draftA = h.service.writeDraft(envA, ORDERS_V3, envAV2Hash, h.actor, WriteSurface.SESSION)
+        val draftB = h.service.writeDraft(envB, ORDERS_V3, envBV2Hash, h.actor, WriteSurface.SESSION)
+        draftA.bodyHash shouldBe draftB.bodyHash
+        h.service.release(envA, draftA.version, h.actor, WriteSurface.SESSION).apply shouldBe LakeApplyOutcome.Applied(3, committed = true)
+        h.service.release(envB, draftB.version, h.actor, WriteSurface.SESSION).apply shouldBe LakeApplyOutcome.Applied(3, committed = true)
+        loadTable("env_a").schema().columns().map { it.fieldId() to it.name() } shouldBe
+            loadTable("env_b").schema().columns().map { it.fieldId() to it.name() }
+        loadTable("env_a").schema().columns().map { it.fieldId() } shouldBe listOf(1, 2, 3, 4, 5, 6)
+    }
+
     private fun createAndRelease(): UUID {
         val v1 = h.service.createDraft(NS, T, ORDERS_V1, h.actor, WriteSurface.SESSION)
         h.service.release(v1.tableId, 1, h.actor, WriteSurface.SESSION).apply shouldBe LakeApplyOutcome.Applied(1, committed = true)
@@ -388,10 +530,12 @@ class LakeDefinitionApplyIntegrationTest {
         }
     }
 
-    private fun load(): Table {
-        val lease = LakeTestDb.lease(LeaseKind.TABLE, "$NS.$T")
+    private fun load(): Table = loadTable(T)
+
+    private fun loadTable(tableName: String): Table {
+        val lease = LakeTestDb.lease(LeaseKind.TABLE, "$NS.$tableName")
         try {
-            return h.catalogs.open(lease).use { it.loadTable(NS, T) }
+            return h.catalogs.open(lease).use { it.loadTable(NS, tableName) }
         } finally {
             LakeTestDb.leases.release(lease.operationId)
         }
@@ -426,6 +570,14 @@ class LakeDefinitionApplyIntegrationTest {
             listOf(
                 LakeDefinitionFixtures.field(1, "id", "BIGINTEGER", "required" to true, "doc" to "order id"),
                 LakeDefinitionFixtures.field(2, "customer", "STRING", "tags" to listOf("pii")),
+                LakeDefinitionFixtures.field(3, "amount", "DECIMAL", "precision" to 12, "scale" to 2),
+                LakeDefinitionFixtures.field(4, "ordered_at", "TIMESTAMP", "required" to true),
+            )
+
+        val V1_FIELDS_RENAMED =
+            listOf(
+                LakeDefinitionFixtures.field(1, "id", "BIGINTEGER", "required" to true, "doc" to "order id"),
+                LakeDefinitionFixtures.field(2, "client", "STRING", "tags" to listOf("pii")),
                 LakeDefinitionFixtures.field(3, "amount", "DECIMAL", "precision" to 12, "scale" to 2),
                 LakeDefinitionFixtures.field(4, "ordered_at", "TIMESTAMP", "required" to true),
             )
