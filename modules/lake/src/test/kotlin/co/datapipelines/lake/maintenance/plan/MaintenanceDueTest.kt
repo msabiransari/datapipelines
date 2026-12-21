@@ -175,4 +175,80 @@ class MaintenanceDueTest {
         answer.due shouldBe setOf(CLEANUP)
         answer.overdueSince shouldBe hoursAgo(3)
     }
+
+    @Test
+    fun `1019 - at a zero ceiling an otherwise-due compaction is not due, capacity, and every earlier reason and hold keeps its word`() {
+        val zero = MaintenanceDue(GRACE, compactionAvailable = false)
+        val all = PlanFixtures.ALL_PARTS
+
+        // decided before the ceiling is consulted: the original words
+        val stale = input(1, measurement = measured(small = 10, profileUpdatedAt = hoursAgo(1)), profileUpdatedAt = hoursAgo(1))
+        zero.decide(stale, all, NOW).let {
+            it.stale shouldBe true
+            it.notDue shouldBe mapOf(COMPACTION to NotDueReason.PROFILE_CHANGED)
+        }
+        val waiting = input(2, measurement = measured(small = 10), attempt = attempt(5, MaintenanceOutcome.CAPACITY))
+        zero.decide(waiting, all, NOW).notDue[COMPACTION] shouldBe NotDueReason.CAPACITY_WAIT
+        val unregistered = zero.decide(input(3, measurement = measured(small = 10)), setOf(CLEANUP, MANIFEST_REWRITE, PURGE_DELETION), NOW)
+        unregistered.notDue shouldBe mapOf(COMPACTION to NotDueReason.NOT_REGISTERED)
+        unregistered.held.shouldBeEmpty()
+
+        // the gate's two holds: distinct, and holds rather than reasons
+        val paused = zero.decide(input(4, measurement = measured(small = 10), pause = LakeTablePause(NOW.plusSeconds(3600), null)), all, NOW)
+        val window = zero.decide(input(5, measurement = measured(small = 10), profile = lateWindow), all, NOW)
+        paused.held.keys shouldBe setOf(COMPACTION)
+        paused.held.getValue(COMPACTION).outcome shouldBe MaintenanceOutcome.PAUSED_UNTIL
+        window.held.keys shouldBe setOf(COMPACTION)
+        window.held.getValue(COMPACTION) shouldBe PartHold(MaintenanceOutcome.OUTSIDE_WINDOW, "outside window")
+        paused.notDue.shouldBeEmpty()
+        window.notDue.shouldBeEmpty()
+
+        // the unrestricted candidate: plain capacity, its measured score kept, no task
+        val free = input(6, measurement = measured(small = 7, manifests = 20))
+        val blocked = zero.decide(free, all, NOW)
+        blocked.notDue shouldBe mapOf(COMPACTION to NotDueReason.CAPACITY)
+        blocked.score shouldBe 7
+        blocked.held.shouldBeEmpty()
+        blocked.due.shouldBeEmpty()
+        blocked.hasWork shouldBe false
+        blocked.silent shouldBe false
+        zero.plan(listOf(free), all, NOW).order.shouldBeEmpty()
+
+        // positive headroom: the same candidate is due and ranked
+        due.plan(listOf(free), all, NOW).let {
+            it.order shouldContainExactly listOf(id(6))
+            it.tables.single().due shouldBe setOf(COMPACTION)
+            it.tables.single().score shouldBe 7
+        }
+        MaintenanceDue(GRACE).decide(free, all, NOW) shouldBe due.decide(free, all, NOW)
+    }
+
+    @Test
+    fun `1019 - at a zero ceiling the other parts are decided as before, and the table keeps its place for their work`() {
+        val zero = MaintenanceDue(GRACE, compactionAvailable = false)
+        val all = PlanFixtures.ALL_PARTS
+        val cleanupDue = input(1, measurement = measured(small = 8), lastCleanup = null, createdAt = hoursAgo(3))
+        val manifestsDue = input(2, measurement = measured(small = 8, manifests = 150))
+        val purgeDue = input(3, status = PlanStatus.PURGED, measurement = null, finalProtectedUntil = hoursAgo(100))
+
+        val plan = zero.plan(listOf(cleanupDue, manifestsDue, purgeDue), all, NOW)
+
+        plan.tables.associateBy { it.tableId }.let { byTable ->
+            byTable.getValue(id(1)).let {
+                it.due shouldBe setOf(CLEANUP)
+                it.notDue shouldBe mapOf(COMPACTION to NotDueReason.CAPACITY)
+                it.light shouldBe true
+                it.overdueSince shouldBe hoursAgo(3)
+            }
+            byTable.getValue(id(2)).let {
+                it.due shouldBe setOf(MANIFEST_REWRITE)
+                it.notDue shouldBe mapOf(COMPACTION to NotDueReason.CAPACITY)
+                it.score shouldBe 58
+                it.light shouldBe false
+            }
+            byTable.getValue(id(3)).due shouldBe setOf(PURGE_DELETION)
+        }
+        // the light group by overdue time (purge 28 h, cleanup 3 h), then the score group: the ceiling moved nothing
+        plan.order shouldContainExactly listOf(id(3), id(1), id(2))
+    }
 }

@@ -6,9 +6,10 @@ import java.time.Instant
 
 /**
  * What is due, what is held back, and in which order (brief 959 D4): a PURE function of the tables' rows, their stored
- * measurements, their profiles and pauses, their run history (D5), the deployment's orphan grace, the part names the
- * worker registered, and `now` (the catalog's clock). The rules are the record's §11a call 34 tables "Which table gets
- * which work" and "Due, per operation", its "Order" paragraph, and D4's additions:
+ * measurements, their profiles and pauses, their run history (D5), the deployment's orphan grace, whether a compaction
+ * run can be granted scratch at all (#1019), the part names the worker registered, and `now` (the catalog's clock).
+ * The rules are the record's §11a call 34 tables "Which table gets which work" and "Due, per operation", its "Order"
+ * paragraph, and D4's additions:
  *
  * - never measured, or the last measurement failed → no rewrite work; cleanup and purge deletion by time alone;
  * - stale figures (D3a) → compaction not due, `not measured (profile changed)`, no profile-dependent score term;
@@ -18,6 +19,9 @@ import java.time.Instant
  *   work waits `cleanup_interval_hours` from that run's end, unless the profile's `updated_at` or the assignment is
  *   later than it; `deadline`, or `capacity` with a file left for a fresh run, waits for nothing (L18);
  * - an operation whose part is not registered is never due (L16), reported `not registered`;
+ * - compaction with no declaration ceiling (#1019: `admission.scratch-bytes` holds one delivery's reservation and
+ *   nothing more) is not due whatever its candidates, reported `capacity`, its score kept: a table whose only work is
+ *   compaction gets no task; the reasons and holds above keep their own words;
  * - the silence rule: a case no rule decides is not due and the table is marked [TableDue.silent].
  *
  * Order: first the tables with cleanup or purge deletion due and not held, longest overdue first; then the tables with
@@ -26,6 +30,12 @@ import java.time.Instant
  */
 class MaintenanceDue(
     private val orphanGrace: Duration,
+    /**
+     * #1019: false when the deployment's compaction declaration ceiling is zero (`CompactionSettings.ceiling`), so no
+     * run could be granted scratch. The planner derives it from the bound admission keys; every other caller keeps the
+     * default. Never read from live free space or from a part's declaration.
+     */
+    private val compactionAvailable: Boolean = true,
 ) {
     fun plan(
         tables: List<DueInput>,
@@ -89,6 +99,7 @@ class MaintenanceDue(
             when {
                 part !in registered -> notDue[part] = NotDueReason.NOT_REGISTERED
                 hold != null -> held[part] = hold
+                part == MaintenancePartNames.COMPACTION && !compactionAvailable -> notDue[part] = NotDueReason.CAPACITY
                 else -> due += part
             }
         }

@@ -1,9 +1,9 @@
 # Observability Specification
 
-**Status:** v1.107 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
+**Status:** v1.108 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-19
+**Last updated:** 2026-12-21
 
 ---
 
@@ -585,6 +585,7 @@ figures only: no file location, no storage endpoint, no message text, no credent
 
 | Level | Event | When | Fields |
 |---|---|---|---|
+| WARN | `lake.maintenance.compaction_unavailable` | Once, at startup: the enabled compaction bean was built with a zero declaration ceiling (#1019 — `admission.max-delivery-bytes × staging-expansion-factor` equals `admission.scratch-bytes`, so no compaction run can be granted scratch). Until the keys leave positive headroom the planner reports otherwise-due compaction `capacity` and queues no task for it alone, and the part declares nothing. Not logged at a positive ceiling, nor when the bean is absent (the lake disabled, or no compaction scratch port) | `ceiling_bytes` (0), `scratch_bytes`, `max_delivery_bytes`, `staging_expansion_factor` — the bound admission inputs, numbers only |
 | INFO | `lake.maintenance.compaction_group_committed` | One rewrite group committed (once per group): its outputs replaced its inputs in one `RewriteFiles` commit; nothing was deleted | `run_id`, `table_id`, `input_files`, `input_bytes`, `output_files`, `output_bytes`, `rows`, `read_write_seconds`, `lease_seconds` (the commit's lease), `scratch_peak_bytes` (the scratch database's file, WAL and spill directory, sampled while it wrote) |
 | WARN | `lake.maintenance.compaction_blocked` | The part ended with files no run can take (once per blocked result): the part's outcome is `capacity`. With `limit_source=scratch` and a group's input as the largest need, the scratch database ran out mid-sort: the evidence to raise `compaction-scratch-factor` or `admission.scratch-bytes` | `run_id`, `table_id`, `blocked` (files), `largest_need_bytes`, `limit_bytes`, `limit_source` (`cap` \| `scratch` \| `time`), `grant_bytes` (the run's scratch for the part), `committed`, `left_for_fresh_run` |
 | WARN | `lake.maintenance.compaction_deadline` | A statement or the open of the run's scratch database failed after the run's deadline: the clock decided it was the deadline (whatever the driver said), the group is abandoned and the part ends `deadline` | `deadline`, `cause`, `sql_state` |
@@ -976,6 +977,7 @@ This is a construction rule, not a filter — the redacting encoder covers logs,
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-21 | v1.108 | 1019 (#1019) | **§3.4Y** gains WARN `lake.maintenance.compaction_unavailable`: once at startup when the enabled compaction bean is built with a zero declaration ceiling (`admission.max-delivery-bytes × staging-expansion-factor` equals `scratch-bytes`), with `ceiling_bytes`, `scratch_bytes`, `max_delivery_bytes` and `staging_expansion_factor`. |
 | 2026-12-16 | v1.107 | 1306 (#1306) — renumbered at merge after #1291's v1.106 | **§3.4S** gains INFO `lake.append.ordered_scan_batched` (`cause=memory_limit`, `engine_reading`): the primary ordered scan exhausted the staging database's memory limit before opening a cursor and the batched wide-row fallback begins. |
 | 2026-12-17 | v1.106 | 1291 (#1291, P01b promotion transport) | **§3.4D**'s promotion lines name the operation: `plan_ready`, `step` and `run_ended` carry `operation_id` (and `step` its `step_id`) in place of `run_id`; `step` gains the outcome `settled_stopped`, `run_ended` the state `unknown`. The receiver's line carries `operation_id`, `step_id`, `family`, `added`, `unchanged` and `staged` in place of `run_id`, `objects`, the per-arm counts and `actor`. |
 | 2026-12-16 | v1.105 | 1289 (#1289, R02b result recovery) | New **§3.4AC**: the `result.*` events of shared computations, their recovery and the restore quarantine; `result` joins the enforced namespaces. **§4.1** gains `datapipelines.result.coordination`; `datapipelines.result.reuse` gains the outcome `joined` and loses `not_published`, which the coordination counter replaces. `retention.step_failed` may name `result_fills`. No id, locator or digest is a tag. |

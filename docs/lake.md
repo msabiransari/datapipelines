@@ -1,6 +1,6 @@
 # The Managed Lake: Definitions, Deliveries, Publication and Reads
 
-**Status:** v1.43 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`)
+**Status:** v1.44 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #1019, compaction at a zero scratch ceiling)
 **Owner:** datapipelines.co core
 **Purpose:** What a managed lake table's definition is, how it moves through its lifecycle, how an environment brings
 its Iceberg table to the released definition, which schema changes are applied, and how a pipeline publishes an
@@ -1159,8 +1159,12 @@ queue, and table ids come from the catalog rows, never from a request.
    and nothing left for a fresh run, rewrite work waits `maintenance.cleanup_interval_hours` unless the profile or the
    assignment changed since, while `deadline`, or `capacity` with a file left for a fresh run, is due again at the next
    plan (L18); purge deletion is due for a `purged` table whose `purge_deleted_at` is NULL once the final revision's
-   `protected_until` plus the orphan grace have passed; an operation whose part is not registered is never due. When no
-   rule says, the work is not due and the table is counted (`tables_rule_silent`). The not-due words are
+    `protected_until` plus the orphan grace have passed; an operation whose part is not registered is never due; while
+    the deployment's declaration ceiling is zero (#1019: `max-delivery-bytes × staging-expansion-factor` equals
+    `scratch-bytes`, so no run can be granted scratch), compaction is not due whatever its candidates and is reported
+    `capacity`, its score kept — a table whose only work is compaction gets no task, a task queued for other work is
+    left as it is, and the reasons and holds above keep their words. When no
+    rule says, the work is not due and the table is counted (`tables_rule_silent`). The not-due words are
    [Enums §57](enums.md#57-the-lake-maintenance-planners-error-codes-and-not-due-reasons).
 6. **Run history**: ONE statement per plan over the finished runs only (a `failed`, `abandoned` or `running` run supplies
    nothing) and their attempted part entries: the last finished cleanup, the last finished rewrite (`manifest_rewrite` or
@@ -1230,8 +1234,10 @@ aggregate deliveries reserve from) and the part's scratch database.
   a candidate partition. A table holding a delete file is not rewritten: the part fails (DP writes none).
 - **Declared and due.** At admission, from database rows only, the part declares `compaction-scratch-factor` × the
   smaller of the profile's `max_bytes_rewritten_per_run` and the stored measurement's candidate bytes, never more than
-  `admission.scratch-bytes` less one delivery's reservation; a table not `active`/`deprecated`, never measured or
-  measured under another profile declares zero and is not due. After admission the table is read again (one pinned
+   `admission.scratch-bytes` less one delivery's reservation; a table not `active`/`deprecated`, never measured or
+   measured under another profile declares zero and is not due — and at a zero ceiling (#1019: that reservation equals
+   `scratch-bytes`) every table declares zero, so a task queued for other work records the part `nothing_to_do` with
+   nothing reserved. After admission the table is read again (one pinned
   snapshot): with a positive admission declaration the part is due when it holds a candidate. A refused
   reservation records `capacity`, `attempted:false`, reason `scratch_refused`; it opens no scratch database and
   rewrites nothing. A table with no current measurement declares zero and remains `nothing_to_do`.
@@ -1285,8 +1291,14 @@ aggregate deliveries reserve from) and the part's scratch database.
 - **The three remedies** for a file blocked by the cap or by scratch: raise the profile's
   `maintenance.max_bytes_rewritten_per_run`; or give the table a profile with a larger one; or, when `scratch` set the
   limit, raise the server's `admission.scratch-bytes` (or `compaction-scratch-factor`, when the blocked event shows the
-  sort needed more than the factor allowed). A file blocked by `time` needs a longer `admission.job-timeout` or a higher
-  measured `compaction-bytes-per-second` ([Configuration §3.36](configuration.md#336-managed-lake-dp-lake-785)).
+   sort needed more than the factor allowed). A file blocked by `time` needs a longer `admission.job-timeout` or a higher
+   measured `compaction-bytes-per-second` ([Configuration §3.36](configuration.md#336-managed-lake-dp-lake-785)). None
+   of these applies when no run can be granted anything at all (#1019): `max-delivery-bytes × staging-expansion-factor`
+   equals `admission.scratch-bytes`, the ceiling is zero, compaction is not due and startup logs
+   `lake.maintenance.compaction_unavailable`. Raise `admission.scratch-bytes` or lower `max-delivery-bytes` until the
+   ceiling is positive; the next plan queues the candidates again. A temporary refusal at a positive ceiling
+   (`capacity` / `scratch_refused` while deliveries hold their reservations) needs neither: the table stays due and
+   its next task retries.
 - **The deadline.** A deadline that passes during a group's `COPY` (the statement carries the time left as its timeout,
   decided by the clock, never by the driver's message) or while its file statistics are read abandons the group: what
   it wrote is not committed (the remover deletes it as an orphan), and the unstarted groups are left for a fresh run. A lease another operation
@@ -1315,6 +1327,7 @@ aggregate deliveries reserve from) and the part's scratch database.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-21 | v1.44 | 1019 (#1019) | §11 Maintenance runs, *Decide*: compaction is not due — reported `capacity`, score kept — while the deployment's declaration ceiling is zero (`max-delivery-bytes × staging-expansion-factor` equals `scratch-bytes`); a table whose only work is compaction gets no task, and the other reasons and holds keep their words. Compaction, *Declared and due*: at a zero ceiling the part declares nothing for every table, so a task queued for other work records it `nothing_to_do` with nothing reserved. *The three remedies*: raise `admission.scratch-bytes` or lower `max-delivery-bytes` until the ceiling is positive, and how a temporary refusal at a positive ceiling differs. |
 | 2026-12-13 | v1.43 | 1265 (#1265) | §7 Append publication: the files are written by the shared DuckDB `COPY` with `RETURN_STATS` from a staged table in the delivery's append writer database (a sub-scratch of its staging database, `min(staging-memory-limit, 512 MiB)`, one thread, insertion order kept, reused by every target), one fresh `data/<operation>-<ordinal>/` folder per partition, row counts checked per partition and in total; the profile's targets with the 8 MiB row-group ceiling; default bloom filters on dictionary-encoded chunks; the open-partition limit refused before any `COPY`, so an early refusal writes no object. Java-written files stay readable beside the new ones. A temporary plain-path rule for the output prefix (#1271). Two known limits: very compressible wide text written to S3 can run the append writer out of memory (#1304), and text values of about 100,000 bytes fail in the ordered read before the writer, as before #1265 (#1306). |
 | 2026-12-12 | v1.42 | 1264 (#1264) | §11 Profiles gains *Compaction's writer*: the target file size and the row-group size at the smallest of `write.row_group_bytes`, the target and an 8 MiB ceiling (the save rule, 64 KiB – the target, default 1 MiB, is unchanged; DuckDB's native 122,880-row group limit). §11 Maintenance runs, *The rewrite*: DuckDB `COPY` writes the outputs (zstd, field ids, insertion order preserved, a fresh directory per group, never overwriting) and `RETURN_STATS` gives the metrics, turned into Iceberg data files under the table's metrics configuration; dictionary-encoded eligible chunks carry the default bloom filter. *The deadline*: stopped inside the `COPY`. A temporary scoped S3 secret preserves literal input keys (#1271). The wide-row run completed at 600,000 rows and ran out of memory at 900,000 (#1272). |
 | 2026-12-12 | v1.41 | 971 (#971) | §1 `sort_field_ids`: an approximate `DECIMAL` is admitted as a sort column (the temporary refusal is lifted; `BINARY` stays `unsupported_type`). §7, *Files are written in the table's order*: a floating-point sort column is ordered as Iceberg orders it, `-0.0` before `+0.0` and `NaN` last, with signed zeros and `NaN` kept bit for bit; compaction orders the same way. |
