@@ -156,7 +156,7 @@ class LakeReferenceBackfillTest {
             .withBean(WorkspaceTemplateEngines::class.java, { mockk() })
             .withBean(ParameterSetRepository::class.java, { mockk() })
             .withBean(SelectorProbe::class.java, { mockk() })
-            .withBean(DatasourceRegistry::class.java, { mockk() })
+            .withBean("contractDatasourceRegistry", DatasourceRegistry::class.java, { mockk() })
             .withBean(co.datapipelines.datasources.DatasourceRegistry::class.java, { mockk() })
             .withBean(LakeTableCatalog::class.java, { mockk() })
             .withBean(OrgContext::class.java, { mockk() })
