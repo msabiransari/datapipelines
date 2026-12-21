@@ -2,8 +2,8 @@ package co.datapipelines.lake.maintenance.plan
 
 import co.datapipelines.lake.maintenance.MaintenanceOutcome
 import co.datapipelines.lake.profiles.LakeProfile
-import co.datapipelines.lake.profiles.LakeProfileDocument
 import co.datapipelines.lake.profiles.LakeTablePauses
+import co.datapipelines.pipeline.PipelineErrorCodes
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.sql.ResultSet
 import java.sql.Timestamp
@@ -64,28 +64,46 @@ class PlanRepository(
 
     /**
      * Starts an attempt: reads the table's profile once and stamps `attempt_id`, `attempted_at` and that profile pair,
-     * keeping the figures and the last error. Null when the table has gone.
+     * keeping the figures and the last error. Null when the table has gone or its profile fails validation (stamping
+     * `lake.profile.invalid` under this attempt's id).
      */
     fun startAttempt(
         tableId: UUID,
         attemptId: UUID,
+    ): ProfileCopy? = startAttempt(tableId, attemptId, PlanProfileReader())
+
+    fun startAttempt(
+        tableId: UUID,
+        attemptId: UUID,
+        profiles: PlanProfileReader,
     ): ProfileCopy? {
         val copy =
             jdbc
                 .query(
-                    "SELECT p.id, p.updated_at, p.values_json::text AS values_json FROM lake_tables_managed t " +
+                    "SELECT p.id, p.name, p.updated_at, p.values_json::text AS values_json FROM lake_tables_managed t " +
                         "JOIN lake_profiles p ON p.id = t.profile_id WHERE t.id = :table",
                     mapOf("table" to tableId),
-                ) { rs, _ -> Triple(rs.getObject("id", UUID::class.java), instant(rs, "updated_at")!!, rs.getString("values_json")) }
-                .singleOrNull() ?: return null
+                ) { rs, _ ->
+                    StoredProfile(
+                        rs.getObject("id", UUID::class.java),
+                        rs.getString("name"),
+                        instant(rs, "updated_at")!!,
+                        rs.getString("values_json"),
+                    )
+                }.singleOrNull() ?: return null
         jdbc.update(
             "INSERT INTO lake_table_measurements (table_id, attempt_id, attempted_at, attempt_profile_id, attempt_profile_updated_at) " +
                 "VALUES (:table, :attempt, now(), :profile, :updated) ON CONFLICT (table_id) DO UPDATE SET " +
                 "attempt_id = EXCLUDED.attempt_id, attempted_at = EXCLUDED.attempted_at, " +
                 "attempt_profile_id = EXCLUDED.attempt_profile_id, attempt_profile_updated_at = EXCLUDED.attempt_profile_updated_at",
-            mapOf("table" to tableId, "attempt" to attemptId, "profile" to copy.first, "updated" to Timestamp.from(copy.second)),
+            mapOf("table" to tableId, "attempt" to attemptId, "profile" to copy.id, "updated" to Timestamp.from(copy.updatedAt)),
         )
-        return ProfileCopy(copy.first, copy.second, LakeProfileDocument.parse(copy.third))
+        val profile = profiles.parseOrNull(copy.id, copy.name, copy.valuesJson)
+        if (profile == null) {
+            fail(tableId, attemptId, PipelineErrorCodes.Lake.PROFILE_INVALID)
+            return null
+        }
+        return ProfileCopy(copy.id, copy.updatedAt, profile)
     }
 
     /**
@@ -184,9 +202,15 @@ class PlanRepository(
 
     /**
      * Every table the plan decides for, with its profile, pauses, measurement and run history, in ONE statement (D5):
-     * a purged table whose purge deletion has finished is never read again.
+     * a purged table whose purge deletion has finished is never read again, and rows whose stored profile fails
+     * validation are skipped.
      */
-    fun decisionInputs(): List<DueInput> = jdbc.query(DECISION_SQL, mapOf("catalogPurged" to PlanStatus.PURGED)) { rs, _ -> dueInput(rs) }
+    fun decisionInputs(): List<DueInput> = decisionInputs(PlanProfileReader())
+
+    fun decisionInputs(profiles: PlanProfileReader): List<DueInput> =
+        jdbc
+            .query(DECISION_SQL, mapOf("catalogPurged" to PlanStatus.PURGED)) { rs, _ -> dueInput(rs, profiles) }
+            .filterNotNull()
 
     /** The measurement row of [tableId], or null when it was never attempted. */
     fun measurement(tableId: UUID): StoredMeasurement? =
@@ -195,15 +219,27 @@ class PlanRepository(
                 measurement(rs, prefix = "")
             }.singleOrNull()
 
-    private fun dueInput(rs: ResultSet): DueInput =
-        DueInput(
+    private data class StoredProfile(
+        val id: UUID,
+        val name: String,
+        val updatedAt: Instant,
+        val valuesJson: String,
+    )
+
+    private fun dueInput(
+        rs: ResultSet,
+        profiles: PlanProfileReader,
+    ): DueInput? {
+        val profileId = rs.getObject("profile_id", UUID::class.java)
+        val profile = profiles.parseOrNull(profileId, rs.getString("profile_name"), rs.getString("values_json")) ?: return null
+        return DueInput(
             tableId = rs.getObject("id", UUID::class.java),
             status = rs.getString("status"),
             createdAt = instant(rs, "created_at")!!,
-            profileId = rs.getObject("profile_id", UUID::class.java),
+            profileId = profileId,
             profileUpdatedAt = instant(rs, "profile_updated_at")!!,
             profileAssignedAt = instant(rs, "profile_assigned_at")!!,
-            profile = LakeProfileDocument.parse(rs.getString("values_json")),
+            profile = profile,
             pause = LakeTablePauses.parse(rs.getString("policy_json")),
             measurement = rs.getObject("m_attempt_id")?.let { measurement(rs, prefix = "m_") },
             purgeDeletedAt = instant(rs, "purge_deleted_at"),
@@ -223,6 +259,7 @@ class PlanRepository(
                         },
                 ),
         )
+    }
 
     private fun measurement(
         rs: ResultSet,
@@ -289,7 +326,7 @@ class PlanRepository(
 
         val DECISION_SQL =
             "SELECT t.id, t.status, t.created_at, t.profile_id, t.profile_assigned_at, t.policy_json::text AS policy_json, " +
-                "t.purge_deleted_at, p.updated_at AS profile_updated_at, p.values_json::text AS values_json, " +
+                "t.purge_deleted_at, p.name AS profile_name, p.updated_at AS profile_updated_at, p.values_json::text AS values_json, " +
                 "m.attempt_id AS m_attempt_id, m.attempted_at AS m_attempted_at, m.attempt_profile_id AS m_attempt_profile_id, " +
                 "m.attempt_profile_updated_at AS m_attempt_profile_updated_at, m.error_code AS m_error_code, " +
                 "m.measured_at AS m_measured_at, m.snapshot_id AS m_snapshot_id, m.current_bytes AS m_current_bytes, " +
