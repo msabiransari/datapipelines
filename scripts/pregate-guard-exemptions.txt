@@ -313,6 +313,7 @@ waived-for-cost co.datapipelines.lake.maintenance.plan.MaintenanceDueTest  start
 waived-for-cost co.datapipelines.lake.maintenance.plan.PlanGateIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.plan.PlanHistoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.plan.PlanMeasureIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.lake.maintenance.plan.PlanProfileRefusalIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.plan.PlanQueueIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.plan.PlanReaderFailuresIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.plan.PlanReadersIntegrationTest  starts a container or context: PostgreSQLContainer
