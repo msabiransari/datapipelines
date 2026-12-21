@@ -219,6 +219,8 @@ object ApiErrorCatalog {
             PipelineErrorCodes.Lake.DEFINITION_INVALID_BODY,
             PipelineErrorCodes.Lake.DEFINITION_NAME_TAKEN,
             PipelineErrorCodes.Lake.DEFINITION_APPLIED_VERSION,
+            // §13.25 (#820) — draft/release refusal against an unapplied current release; no route before P8.
+            PipelineErrorCodes.Lake.DEFINITION_UNAPPLIED_RELEASE,
             PipelineErrorCodes.Lake.DEFINITION_REVIEWED_CHANGE,
             PipelineErrorCodes.Lake.DEFINITION_BREAKING_CHANGE,
             PipelineErrorCodes.Lake.DEFINITION_DRIFT,

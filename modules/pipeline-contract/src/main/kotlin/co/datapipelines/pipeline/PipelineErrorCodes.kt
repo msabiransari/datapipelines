@@ -2595,6 +2595,12 @@ object PipelineErrorCodes {
         /** Discard names the version this environment has applied. */
         const val DEFINITION_APPLIED_VERSION = "lake.definition.applied_version"
 
+        /**
+         * #820 — a draft write or release against an unapplied current release carries field ids that disagree with
+         * what Iceberg would assign on this environment's applied schema (or 1..n before any version has applied).
+         */
+        const val DEFINITION_UNAPPLIED_RELEASE = "lake.definition.unapplied_release"
+
         /** The change from the applied definition is in the policy's reviewed class (lake.md §4); recorded on the table as `failed`. */
         const val DEFINITION_REVIEWED_CHANGE = "lake.definition.reviewed_change"
 

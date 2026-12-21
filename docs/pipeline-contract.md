@@ -1,9 +1,9 @@
 # Pipeline Contract Specification
 
-**Status:** v1.132 (revised — see Change Log)
+**Status:** v1.133 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md)
-**Last updated:** 2026-12-17
+**Last updated:** 2026-12-21
 
 ---
 
@@ -1991,6 +1991,7 @@ The `lake.definition.*` rows (#798, dp-lake P3; [lake.md](lake.md)) are the mana
 | `lake.definition.invalid_body` | — | The body breaks a rule of lake.md §1; `details.path` names the offending element. Also returned by a release whose stored draft breaks the sort-column rule against the table's first version ever released (`details.path` `sort_field_ids`, reason `missing` or `locked`, among others); nothing is released. |
 | `lake.definition.name_taken` | — | A managed table of that name already exists in the namespace. |
 | `lake.definition.applied_version` | — | Discard names the version this environment has applied. |
+| `lake.definition.unapplied_release` | — | A draft write or release against an unapplied current release carries a field id that differs from what Iceberg would assign when applying to this environment's applied schema (or `1..n` in listed order when no version has applied here; [Lake §1](lake.md#1-the-definition-body), #820). `details` carry `table_id`, `current_version`, `applied_version` (nullable), `apply_state` (nullable lowercase wire string), `field`, `expected_id` and `given_id`. Nothing is written or released; the message names the recovery path (discard the unapplied current release and redraft from the applied version, rechecking the pointer if earlier unapplied releases remain; when no version has applied here, supply `1..n` in listed order while staying valid against the current release; for `pending` or `applying`, also offer retry after apply succeeds). No route before P8. |
 | `lake.definition.reviewed_change` | — | The change from the applied definition is in the policy's reviewed class (lake.md §4); recorded on the table as `failed`. |
 | `lake.definition.breaking_change` | — | The change from the applied definition is in the policy's breaking class (lake.md §4); recorded on the table as `failed`. |
 | `lake.definition.drift` | — | The Iceberg table holds neither the target definition nor the last applied one (it was changed outside DP); recorded on the table as `failed` with the field diff. |
@@ -2269,6 +2270,7 @@ Out of scope for v1.1, tracked for future:
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-21 | v1.133 | 820 (#820) | **§13.25:** gains `lake.definition.unapplied_release` (HTTP `—`, `NEVER_RETURNED_LIVE`): a draft write or release against an unapplied current release whose field ids disagree with what Iceberg would assign on this environment's applied schema (or `1..n` when none has applied). Landed in the SAME commit as `PipelineErrorCodes.Lake.DEFINITION_UNAPPLIED_RELEASE`, its `ApiErrorCatalog.NEVER_RETURNED_LIVE` entry and the §13 row count (561 → 562). |
 | 2026-12-17 | v1.132 | 1291 (#1291, P01b promotion transport) | **§13.13:** `step_malformed` names the reasons of the envelope v1 push — `operation_id_invalid`, `step_id_invalid`, `digest_invalid`, `payload_sha256_mismatch` and `entry_invalid` join; `run_id_invalid`, `two_arms`, `payload_hash_mismatch` and `pins_missing` are retired with the wire that had them. `plan_limit_exceeded` gains the five bounds of one step, `target_changed` the stopped and out-of-order steps, `steps_unsupported` the envelope and the family. No code added or removed. |
 | 2026-12-16 | v1.131 | 1289 (#1289, R02b result recovery) | **§13.10:** no new code. `result.storage_unavailable` lists the reasons of a shared computation and of a restore; `result.expired` also covers a removed result. |
 | 2026-12-15 | v1.130 | 1288 (#1288, R02a result references) | **§12.8:** `ineligible_graph` covers the whole pinned graph — children, templates with imports, and volatile inputs — with `details.cause`. **§13.10:** two more reasons of `result.storage_unavailable`. |
