@@ -38,7 +38,10 @@ import java.util.UUID
  *
  * - [declare] (D4), from database rows only: the factor times the smaller of the profile's bytes cap and the stored
  *   measurement's candidate bytes, at most [CompactionSettings.declarationCeilingBytes]; not due (zero) for a table
- *   that is not `active`/`deprecated`, never measured, or measured under another profile pair (959 D3a).
+ *   that is not `active`/`deprecated`, never measured, or measured under another profile pair (959 D3a), and for
+ *   every table while the ceiling is zero (#1019: one delivery's reservation takes the whole `scratch-bytes`; the
+ *   planner then reports an otherwise-due table `capacity`, and a task queued for other work records the part
+ *   `nothing_to_do` with nothing reserved).
  * - [dueNow]: the table read again after admission: any candidate (or a delete file, which [run] refuses), and only
  *   when this part declared scratch at admission (a declaration of zero is not due, D4). A positive declaration whose
  *   reservation was refused IS due when the table has candidates: 957's loop then records it `capacity` with reason
@@ -66,7 +69,8 @@ class CompactionPart(
     override val order: Int = ORDER
 
     override fun declare(table: MaintenanceTable): MaintenanceDeclaration {
-        if (table.status !in PlanStatus.REWRITTEN) return MaintenanceDeclaration.NONE
+        // #1019: no run can be granted scratch while the ceiling is zero, so nothing is declared for any table.
+        if (settings.declarationCeilingBytes <= 0L || table.status !in PlanStatus.REWRITTEN) return MaintenanceDeclaration.NONE
         val row = tables.row(table.id) ?: return MaintenanceDeclaration.NONE
         val candidateBytes =
             measurements(table.id)

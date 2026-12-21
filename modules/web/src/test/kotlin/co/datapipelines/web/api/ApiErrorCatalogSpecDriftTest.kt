@@ -511,8 +511,10 @@ class ApiErrorCatalogSpecDriftTest {
          * §13.10 gains `result.policy_unavailable` (503).
          *
          * 560 → 561 with #1291: §13.13 gains `pipeline.promotion.receipt_conflict` (409).
+         *
+         * 561 → 562 with #820: §13.25 gains `lake.definition.unapplied_release` (HTTP `—`, NEVER_RETURNED_LIVE).
          */
-        const val SECTION_13_ROW_COUNT = 561
+        const val SECTION_13_ROW_COUNT = 562
 
         /**
          * §12's distinct validation codes.
