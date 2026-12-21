@@ -48,9 +48,10 @@ class ConnectionPoolManagerRetiredCapTest {
         override val name: String,
         managed: Boolean,
         val serial: Int,
+        override val generation: String? = UUID.randomUUID().toString(),
+        override val builtRowVersion: Instant? = null,
     ) : ConnectionPool {
         override val managedGeneration: ManagedLakeGeneration? = if (managed) ManagedLakeGeneration(name, emptyList()) else null
-        override val generation: String = UUID.randomUUID().toString()
         override val connectionTimeout: Duration get() = closeWaitBound
 
         @Volatile var active = 0
@@ -120,12 +121,21 @@ class ConnectionPoolManagerRetiredCapTest {
         managed: Boolean = true,
         pins: ManagedGenerationPins = ManagedGenerationPins.NONE,
         closer: PoolCloser = asyncCloser,
+        observer: PoolRetirementObserver = PoolRetirementObserver.NONE,
+        withGeneration: Boolean = true,
+        rowVersion: () -> Instant? = { null },
     ) = ConnectionPoolManager(
         poolFactory = { ds ->
             val count = alive.incrementAndGet()
             peak.accumulateAndGet(count, ::maxOf)
             buildGate?.await(GATE_SECONDS, TimeUnit.SECONDS)
-            CapPool(ds.name, managed, builds.incrementAndGet()).also { built += it }
+            CapPool(
+                ds.name,
+                managed,
+                builds.incrementAndGet(),
+                generation = if (withGeneration) UUID.randomUUID().toString() else null,
+                builtRowVersion = rowVersion(),
+            ).also { built += it }
         },
         retireCeiling = Duration.ofSeconds(CEILING_SECONDS),
         managedRetireCeiling = Duration.ofSeconds(CEILING_SECONDS),
@@ -135,6 +145,7 @@ class ConnectionPoolManagerRetiredCapTest {
         closer = closer,
         pins = pins,
         metrics = metrics,
+        retirementObserver = observer,
     )
 
     @AfterEach
@@ -588,6 +599,197 @@ class ConnectionPoolManagerRetiredCapTest {
             shouldThrow<IllegalArgumentException> { manager(cap = k) }.message shouldContain
                 ConnectionPoolManager.MAX_RETIRED_GENERATIONS_KEY
         }
+    }
+
+    @Test
+    fun `observer and structured generation_retired event fire once per real LAKE transition and never on no-ops or shutdown`() {
+        val observed = CopyOnWriteArrayList<Triple<String, String?, PoolRetirementCause>>()
+        val observer =
+            object : PoolRetirementObserver {
+                override fun onRetired(
+                    datasourceName: String,
+                    generation: String?,
+                    cause: PoolRetirementCause,
+                ) {
+                    observed += Triple(datasourceName, generation, cause)
+                }
+            }
+        val retireCallbacks = CopyOnWriteArrayList<() -> Unit>()
+        val pins =
+            object : ManagedGenerationPins {
+                override fun pin(
+                    generation: UUID,
+                    datasource: String,
+                    locations: Map<String, String>,
+                    builtAt: Instant,
+                    holdsHandles: () -> Boolean,
+                    retire: () -> Unit,
+                ): Boolean = retireCallbacks.add(retire)
+
+                override fun unpin(generation: UUID) = Unit
+
+                override fun valid(generation: UUID): Boolean = true
+            }
+        val manager = manager(cap = 2, pins = pins, observer = observer, closer = PoolCloser.SYNCHRONOUS)
+
+        val logs =
+            capturingLogs {
+                // Missing pool -> no-op, zero observations.
+                manager.retire(LAKE.name, PoolRetirementCause.PROJECTION_REPAIR) shouldBe false
+                // 1) Catalog freshness transition.
+                val g1 = manager.poolFor(LAKE)
+                manager.retireStaleGeneration(LAKE.name, g1, staleTables = 1) shouldBe StaleRetirement.Retired
+                // Repeated no-op and failed identity check -> zero observations.
+                manager.retireStaleGeneration(LAKE.name, g1, staleTables = 1) shouldBe StaleRetirement.NotLive
+                // 2) Maximum age (lease trigger) -> generation_expired keeps trigger=lease, generation_retired uses maximum_age.
+                manager.poolFor(LAKE)
+                now = now.plusSeconds(MAX_AGE_SECONDS + 1)
+                manager.poolFor(LAKE) // retires g2 and builds g3
+                // 3) Maximum age (reaper trigger) -> generation_expired keeps trigger=reaper, generation_retired uses maximum_age.
+                now = now.plusSeconds(MAX_AGE_SECONDS + 1)
+                manager.retireExpiredGenerations() shouldBe 1
+                // 4) Lost reader lease callback.
+                manager.poolFor(LAKE)
+                retireCallbacks.last().invoke()
+                // 5) Unattributed local call -> unknown.
+                manager.poolFor(LAKE)
+                manager.retire(LAKE.name) shouldBe true
+                // 6) Capped tick -> zero observations.
+                val held1 = manager.poolFor(LAKE)
+                built.last().active = 1
+                manager.retire(LAKE.name, PoolRetirementCause.PEER_INVALIDATION) shouldBe true
+                val held2 = manager.poolFor(LAKE)
+                built.last().active = 1
+                manager.retire(LAKE.name, PoolRetirementCause.PROJECTION_REPAIR) shouldBe true
+                val cappedLive = manager.poolFor(LAKE)
+                manager.retireStaleGeneration(LAKE.name, cappedLive, staleTables = 2).shouldBeInstanceOf<StaleRetirement.Capped>()
+                // 7) Shutdown close is separate -> zero observations for live pool closed on shutdown.
+                manager.close()
+                // Suppress unused warnings.
+                held1.name shouldBe LAKE.name
+                held2.name shouldBe LAKE.name
+            }
+
+        observed.map { it.third } shouldBe
+            listOf(
+                PoolRetirementCause.CATALOG_FRESHNESS,
+                PoolRetirementCause.MAXIMUM_AGE,
+                PoolRetirementCause.MAXIMUM_AGE,
+                PoolRetirementCause.LOST_READER_LEASE,
+                PoolRetirementCause.UNKNOWN,
+                PoolRetirementCause.PEER_INVALIDATION,
+                PoolRetirementCause.PROJECTION_REPAIR,
+            )
+        val retiredEvents = logs.filter { it.contains("event=lake.generation_retired") }
+        retiredEvents.size shouldBe observed.size
+        retiredEvents.zip(observed).forEach { (line, rec) ->
+            line shouldContain "datasource=${rec.first}"
+            line shouldContain "generation=${rec.second}"
+            line shouldContain "trigger=${rec.third.wire}"
+        }
+        logs.count { it.contains("event=lake.generation_expired") && it.contains("trigger=lease") } shouldBe 1
+        logs.count { it.contains("event=lake.generation_expired") && it.contains("trigger=reaper") } shouldBe 1
+    }
+
+    @Test
+    fun `non-LAKE pool emits observer cause with zero lake generation_retired lines while external LAKE emits one`() {
+        val observed = CopyOnWriteArrayList<Triple<String, String?, PoolRetirementCause>>()
+        val observer =
+            object : PoolRetirementObserver {
+                override fun onRetired(
+                    datasourceName: String,
+                    generation: String?,
+                    cause: PoolRetirementCause,
+                ) {
+                    observed += Triple(datasourceName, generation, cause)
+                }
+            }
+        val nonLake = manager(cap = null, managed = false, observer = observer, withGeneration = false, closer = PoolCloser.SYNCHRONOUS)
+        val externalLake = manager(cap = null, managed = false, observer = observer, withGeneration = true, closer = PoolCloser.SYNCHRONOUS)
+
+        val logs =
+            capturingLogs {
+                nonLake.poolFor(LAKE)
+                nonLake.retire(LAKE.name, PoolRetirementCause.POOL_PROPERTY_CHANGE) shouldBe true
+
+                externalLake.poolFor(LAKE)
+                externalLake.retire(LAKE.name, PoolRetirementCause.LAKE_TABLE_REGISTRY_CHANGE) shouldBe true
+            }
+
+        observed.map { it.third } shouldBe
+            listOf(PoolRetirementCause.POOL_PROPERTY_CHANGE, PoolRetirementCause.LAKE_TABLE_REGISTRY_CHANGE)
+        observed[0].second shouldBe null
+        val retiredLines = logs.filter { it.contains("event=lake.generation_retired") }
+        retiredLines.size shouldBe 1
+        retiredLines.single() shouldContain "generation=${observed[1].second}"
+        retiredLines.single() shouldContain "trigger=lake_table_registry_change"
+    }
+
+    @Test
+    fun `superseded comparison cannot mutate a replacement pool or overwrite a newer verified version`() {
+        var currentVersion = start
+        val observed = CopyOnWriteArrayList<PoolRetirementCause>()
+        val observer =
+            object : PoolRetirementObserver {
+                override fun onRetired(
+                    datasourceName: String,
+                    generation: String?,
+                    cause: PoolRetirementCause,
+                ) {
+                    observed += cause
+                }
+            }
+        val manager =
+            manager(
+                cap = 1,
+                observer = observer,
+                closer = PoolCloser.SYNCHRONOUS,
+                rowVersion = { currentVersion },
+            )
+
+        // Ordering 1: replacement pool built during comparison -> late match and late failure are both discarded.
+        val g1 = manager.poolFor(LAKE)
+        val obs1 = manager.observeLivePool(LAKE.name)!!
+        obs1.pool shouldBeSameInstanceAs g1
+        obs1.rowVersion shouldBe start
+
+        currentVersion = start.plusSeconds(10)
+        manager.retire(LAKE.name, PoolRetirementCause.CATALOG_FRESHNESS) shouldBe true
+        val g2 = manager.poolFor(LAKE)
+        g2 shouldNotBeSameInstanceAs g1
+
+        manager.suppressProjectionRepair(LAKE.name, obs1.pool, start, start.plusSeconds(5)) shouldBe false
+        manager.retireIfUnchanged(LAKE.name, obs1.pool, start, PoolRetirementCause.PROJECTION_REPAIR) shouldBe false
+        manager.observeLivePool(LAKE.name)!!.let {
+            it.pool shouldBeSameInstanceAs g2
+            it.rowVersion shouldBe start.plusSeconds(10)
+        }
+
+        // Ordering 2: same pool's recorded version advances from T1 -> T3 -> older comparison observing T1 cannot
+        // regress T3 to T2 or retire G2.
+        val t1 = start.plusSeconds(10)
+        val t2 = start.plusSeconds(20)
+        val t3 = start.plusSeconds(30)
+        val staleObs = manager.observeLivePool(LAKE.name)!!
+        staleObs.rowVersion shouldBe t1
+
+        manager.suppressProjectionRepair(LAKE.name, g2, t1, t3) shouldBe true
+        manager.observeLivePool(LAKE.name)!!.rowVersion shouldBe t3
+
+        manager.suppressProjectionRepair(LAKE.name, staleObs.pool, t1, t2) shouldBe false
+        manager.retireIfUnchanged(LAKE.name, staleObs.pool, t1, PoolRetirementCause.PROJECTION_REPAIR) shouldBe false
+        manager.observeLivePool(LAKE.name)!!.let {
+            it.pool shouldBeSameInstanceAs g2
+            it.rowVersion shouldBe t3
+        }
+
+        // Delayed match with an earlier timestamp than current version never regresses T3.
+        manager.suppressProjectionRepair(LAKE.name, g2, t3, t2) shouldBe true
+        manager.observeLivePool(LAKE.name)!!.rowVersion shouldBe t3
+
+        // Mandatory retirement at matching (pool, version) still fires even at R = K.
+        manager.retireIfUnchanged(LAKE.name, g2, t3, PoolRetirementCause.REGISTRY_RECONCILE) shouldBe true
+        observed shouldBe listOf(PoolRetirementCause.CATALOG_FRESHNESS, PoolRetirementCause.REGISTRY_RECONCILE)
     }
 
     /** One retired managed generation with a reader that never returns: R = 1 from here on. */

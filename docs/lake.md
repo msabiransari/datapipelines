@@ -1,6 +1,6 @@
 # The Managed Lake: Definitions, Deliveries, Publication and Reads
 
-**Status:** v1.43 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`)
+**Status:** v1.44 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #1022, managed generation retirement triggers and projection-repair comparison)
 **Owner:** datapipelines.co core
 **Purpose:** What a managed lake table's definition is, how it moves through its lifecycle, how an environment brings
 its Iceberg table to the released definition, which schema changes are applied, and how a pipeline publishes an
@@ -517,9 +517,7 @@ The tick's first mode read runs before the budget is minted, so a tick's whole w
 10, then 16. The protection step is two statements, the window alignment and the stamp, each with its own five-second
 bound. The budget's clock starts before the statement that mints it, so that statement and the alignment can spend it
 all; the budget is therefore checked again before the stamp, and a stamp in flight at the deadline is one five-second
-statement, inside the first row of the table. A projection repair in flight at the deadline holds no lease: its transaction is followed by one
-invalidation publish, at most 2 s by `datapipelines.redis.command-timeout`'s default and 2 s more to reconnect, and the
-heartbeat, 15 s in all. Raising those Redis timeouts widens that one path.
+statement, inside the first row of the table. A projection repair in flight at the deadline holds no lease: its transaction is followed by at most 1 s of local comparison against the live managed generation (bounded by one monotonic second on a single worker with immediate mandatory fallback if occupied), one invalidation publish, at most 2 s by `datapipelines.redis.command-timeout`'s default and 2 s more to reconnect, and the heartbeat, 16 s in all. Raising those Redis timeouts widens that one path.
 
 The Iceberg metadata read leaves the tick's thread. Verification and repair read the table's `metadata_location` from
 the catalog row with a five-second statement, open no catalog session, and read the metadata JSON on one dedicated
@@ -590,8 +588,12 @@ stamps with its own setting even when another instance aligned the row in betwee
 value). A deadline already stamped is never changed, so lowering the setting affects only revisions finalized
 afterwards.
 Registry repair uses P3's monotone revision-sequence upsert. A changed row bumps `datasources.updated_at` in
-the same transaction; local pool retirement and peer invalidation follow the commit. A no-op repair rebuilds
-nothing. The authoritative catalog remains the source for managed reads; the registry is its display projection.
+the same transaction; after commit, the local callback compares any live managed generation against a fresh read-only
+`REPEATABLE READ` metadata snapshot (1 s total caller wait on a dedicated worker with immediate mandatory fallback) and
+suppresses redundant rotation on a positive match while advancing that generation's recorded row version to the verified
+`updated_at`. Peer invalidation is always published with `cause=projection_repair` so peers run the same comparison and
+retire mandatorily on any mismatch, timeout, saturation or read failure. A no-op repair rebuilds and publishes nothing.
+The authoritative catalog remains the source for managed reads; the registry is its display projection.
 
 ## 9. Reads
 
@@ -611,11 +613,18 @@ generation is replaced.
 | `deprecated` | Its view; the deprecation notice appears in the table listing's remarks |
 | `archived`, `purged`, no catalog row, no lifecycle row, or the lake disabled | No view. A node that names it is refused before it runs with `lake.table.unavailable` (409, `details.table` and `details.reason`) |
 
-**When it sees new data.** After a committed projection repair, the write path retires the local generation and
-publishes peer invalidation. Each server also compares its generation with the authoritative catalog on the configured
-fixed-delay freshness tick (60 s by default). The next query after retirement builds a new generation; queries already
-running retain their original snapshot and its reader pins. If post-publication repair is deferred, the freshness tick
-still detects the changed catalog pointer independently of the projection.
+**When it sees new data.** After a committed projection repair, the write path runs a bounded (1 s) comparison of any
+live managed generation against a fresh consistent metadata snapshot and always publishes peer invalidation with
+`cause=projection_repair` so peers perform the same check. When a live generation was already built from the current
+datasource configuration, credentials, external registrations, authoritative catalog snapshot, lifecycle and lake-enabled
+state, redundant rotation is suppressed and that generation's recorded row version advances to the verified
+`datasources.updated_at`; any mismatch, unavailable baseline, timeout, saturation or read failure retires mandatorily
+even at `reads.max-retired-generations`. Each server also compares its generation with the authoritative catalog on the
+configured fixed-delay freshness tick (60 s by default). Every actual `LAKE` generation retirement logs
+`lake.generation_retired` with its initiating trigger ([Observability §3.4C](observability.md#34c-the-lake-instance-events-152)).
+The next query after retirement builds a new generation; queries already running retain their original snapshot and its
+reader pins. If post-publication repair is deferred, the freshness tick still detects the changed catalog pointer
+independently of the projection.
 
 **The bound.** The pool reaper retires generations older than `reads.max-generation-age-seconds`,
 including generations with no later borrower. It runs on `dp-reaper`, every 5 s, and issues no statement.
@@ -1315,6 +1324,7 @@ aggregate deliveries reserve from) and the part's scratch database.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-21 | v1.44 | 1022 (#1022) | §8 projection-repair overrun derivation adds the 1 s local comparison allowance (6 + 1 + 4 + 5 = 16 s, preserving the 16 s permitted overrun and 31 s total) and documents bounded comparison with unconditional peer publication; §9 *When it sees new data* documents duplicate projection-repair suppression, row-version advancement, mandatory fallback even at K, and `lake.generation_retired`. |
 | 2026-12-13 | v1.43 | 1265 (#1265) | §7 Append publication: the files are written by the shared DuckDB `COPY` with `RETURN_STATS` from a staged table in the delivery's append writer database (a sub-scratch of its staging database, `min(staging-memory-limit, 512 MiB)`, one thread, insertion order kept, reused by every target), one fresh `data/<operation>-<ordinal>/` folder per partition, row counts checked per partition and in total; the profile's targets with the 8 MiB row-group ceiling; default bloom filters on dictionary-encoded chunks; the open-partition limit refused before any `COPY`, so an early refusal writes no object. Java-written files stay readable beside the new ones. A temporary plain-path rule for the output prefix (#1271). Two known limits: very compressible wide text written to S3 can run the append writer out of memory (#1304), and text values of about 100,000 bytes fail in the ordered read before the writer, as before #1265 (#1306). |
 | 2026-12-12 | v1.42 | 1264 (#1264) | §11 Profiles gains *Compaction's writer*: the target file size and the row-group size at the smallest of `write.row_group_bytes`, the target and an 8 MiB ceiling (the save rule, 64 KiB – the target, default 1 MiB, is unchanged; DuckDB's native 122,880-row group limit). §11 Maintenance runs, *The rewrite*: DuckDB `COPY` writes the outputs (zstd, field ids, insertion order preserved, a fresh directory per group, never overwriting) and `RETURN_STATS` gives the metrics, turned into Iceberg data files under the table's metrics configuration; dictionary-encoded eligible chunks carry the default bloom filter. *The deadline*: stopped inside the `COPY`. A temporary scoped S3 secret preserves literal input keys (#1271). The wide-row run completed at 600,000 rows and ran out of memory at 900,000 (#1272). |
 | 2026-12-12 | v1.41 | 971 (#971) | §1 `sort_field_ids`: an approximate `DECIMAL` is admitted as a sort column (the temporary refusal is lifted; `BINARY` stays `unsupported_type`). §7, *Files are written in the table's order*: a floating-point sort column is ordered as Iceberg orders it, `-0.0` before `+0.0` and `NaN` last, with signed zeros and `NaN` kept bit for bit; compaction orders the same way. |

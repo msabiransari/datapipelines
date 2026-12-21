@@ -1,9 +1,9 @@
 # Observability Specification
 
-**Status:** v1.107 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
+**Status:** v1.108 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-19
+**Last updated:** 2026-12-21
 
 ---
 
@@ -110,7 +110,7 @@ A datasource that is edited or deleted has its pool RETIRED, not closed on the s
 
 | Level | `event=` | When | Fields |
 |---|---|---|---|
-| INFO | `datasource.pool_invalidated_remotely` | A peer instance saved or deleted the datasource and this instance retired its pool on the message | `datasource`, `origin` |
+| INFO | `datasource.pool_invalidated_remotely` | A peer instance saved, deleted or repaired the datasource and this instance retired its pool on the foreign message (for `cause=projection_repair`, only when bounded comparison did not prove a live managed generation unchanged; all other causes, including missing or unrecognized values, retire unconditionally with `trigger=peer_invalidation`) | `datasource`, `origin` |
 | INFO | `datasource.pool_reconciled` | The (re)subscription comparison found a pool built from a row that has since changed or gone, and retired it | `datasource`, `reason` |
 | **WARN** | **`datasource.pool_hard_closed`** | **The retirement ceiling fired while connections were still out — the pool was closed anyway and those statements lost their connection** | `datasource`, `active_connections`, `ceiling_seconds` |
 | WARN | `datasource.pool_close_stuck` | A retired pool's close was still running at its own deadline after the reaper handed it to its `dp-pool-close` thread (#840): that pool's HikariCP `connectionTimeout` (its shutdown's first wait), Hikari's three fixed 10 s shutdown waits, 5 s for a lake generation's owner release and, for a managed lake generation only, the bound of its reader-pin release (the metadata pool's `connectionTimeout` plus the 5 s statement bound of the pin DELETE plus the driver's 10 s cancel wait on a server that never answers, #837). 65 s at HikariCP's default 30 s; 90 s for a managed generation on a 30 s lake pool with the metadata pool's shipped 10 s acquire bound (§3.13, #837). Logged once per close and counted (`datapipelines.datasource.pool.close_stuck`, §4.1); the close thread is left to finish and the close is never retried. The next pass and every other close go on regardless. Logged from the JDK's `CompletableFutureDelayScheduler` thread, not the stuck `dp-pool-close-<n>` thread | `datasource`, `generation` (`-` for a non-lake pool), `elapsed_seconds`, `active_connections` (at the hand-off), `deadline_seconds` (the deadline this close was held to; #840), `message` |
@@ -163,6 +163,7 @@ A `LAKE` datasource's pool owns one embedded DuckDB instance per pool generation
 | WARN | `lake.reader_lease_overlong` | A physically live reader exceeds one twenty-fourth of its protection window; the pin remains live until deadline | `datasource`, `generation` |
 | WARN | `lake.reader_lease_round_slow` | The dedicated keeper round exceeded its 5 s cadence | — |
 | INFO | `lake.instance_opened` | A pool generation opened and initialized its instance owner — one per pool build | `datasource`, `generation` |
+| INFO | `lake.generation_retired` | A live `LAKE` pool generation (managed or external) actually left the live map (#1022), logged once per transition outside the map lock independent of eventual close; missing pools, failed identity checks, capped freshness ticks, suppressed duplicate projection repairs, repeated no-ops and application shutdown emit nothing | `datasource`, `generation`, `trigger` (closed set: `projection_repair`, `restricted_auth_failure`, `pool_property_change`, `datasource_deletion`, `managed_resync`, `credential_resync`, `registry_reconcile`, `peer_invalidation`, `lake_table_registry_change`, `catalog_freshness`, `maximum_age`, `lost_reader_lease`, `unknown`) |
 | INFO | `lake.instance_closed` | The generation's release completed, after the Hikari pool's shutdown; `retained_owner_closed` says whether the driver actually closed the retained owner connection (`false` ⇒ a `lake.instance_owner_close_failed` WARN preceded it) — the instance is freed once the last handle drops | `datasource`, `generation`, `retained_owner_closed` |
 | INFO | `lake.instance_readers_interrupted` | A generation's close interrupted every physical connection still registered to it, one thread per handle, before Hikari's shutdown (#818d, [Datasources §5.2](datasources.md#52-pool-lifecycle)). A computing query stops at the engine's next interrupt check; one blocked in an object-store request stops when that request gives up. Only this generation's handles are reached. `inline` counts handles interrupted on the closing thread because no new thread could start | `datasource`, `generation`, `handles`, `inline` |
 | **ERROR** | **`lake.instance_owner_lost`** | **The retained owner connection is closed while the pool is still live (a driver fault, not a retire); every new lease is refused with SQLSTATE `08003` until the pool is rebuilt — logged once per generation** | `datasource`, `generation`, `message` |
@@ -976,6 +977,7 @@ This is a construction rule, not a filter — the redacting encoder covers logs,
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-21 | v1.108 | 1022 (#1022) | **§3.4C** gains INFO `lake.generation_retired` (`datasource`, `generation`, `trigger` with closed 13-value cause set) emitted once per actual `LAKE` generation retirement outside the pool map lock; **§3.4A** `datasource.pool_invalidated_remotely` documents bounded comparison for foreign `projection_repair` envelopes and unconditional `peer_invalidation` retirement for all other causes. |
 | 2026-12-16 | v1.107 | 1306 (#1306) — renumbered at merge after #1291's v1.106 | **§3.4S** gains INFO `lake.append.ordered_scan_batched` (`cause=memory_limit`, `engine_reading`): the primary ordered scan exhausted the staging database's memory limit before opening a cursor and the batched wide-row fallback begins. |
 | 2026-12-17 | v1.106 | 1291 (#1291, P01b promotion transport) | **§3.4D**'s promotion lines name the operation: `plan_ready`, `step` and `run_ended` carry `operation_id` (and `step` its `step_id`) in place of `run_id`; `step` gains the outcome `settled_stopped`, `run_ended` the state `unknown`. The receiver's line carries `operation_id`, `step_id`, `family`, `added`, `unchanged` and `staged` in place of `run_id`, `objects`, the per-arm counts and `actor`. |
 | 2026-12-16 | v1.105 | 1289 (#1289, R02b result recovery) | New **§3.4AC**: the `result.*` events of shared computations, their recovery and the restore quarantine; `result` joins the enforced namespaces. **§4.1** gains `datapipelines.result.coordination`; `datapipelines.result.reuse` gains the outcome `joined` and loses `not_published`, which the coordination counter replaces. `retention.step_failed` may name `result_fills`. No id, locator or digest is a tag. |
