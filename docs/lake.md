@@ -1,6 +1,6 @@
 # The Managed Lake: Definitions, Deliveries, Publication and Reads
 
-**Status:** v1.46 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #996, the newest storage breakdown stays; #1015, planner isolation of invalid stored profiles; #1022, managed generation retirement triggers and projection-repair comparison)
+**Status:** v1.47 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #996, the newest storage breakdown stays; #1015, planner isolation of invalid stored profiles; #1016, when large ordered appends are compaction candidates; #1022, managed generation retirement triggers and projection-repair comparison)
 **Owner:** datapipelines.co core
 **Purpose:** What a managed lake table's definition is, how it moves through its lifecycle, how an environment brings
 its Iceberg table to the released definition, which schema changes are applied, and how a pipeline publishes an
@@ -1328,9 +1328,42 @@ aggregate deliveries reserve from) and the part's scratch database.
   times. So compaction cut the files a sort-column filter opens and the files a table has, while the fraction of the
   table's files the filter opens rose, because each file is larger; the median DuckDB time of the selective queries
   did not fall on that machine (27 ms before, 80 ms after on the large table, on a shared machine). These are figures
-  for those two tables, not a guarantee: files of different rewrite groups can overlap on the sort columns, and a
-  table built from large ordered appends is not due for compaction under the seeded `production` profile (its files
-  are already in order and few are small), so the tables were made due for the measurement.
+  for those two tables, not a guarantee: files of different rewrite groups can overlap on the sort columns. The two
+  tables were not due under the seeded `production` profile (their files, about 64 MiB each, were stamped in order and
+  few were small), so the measurement gave them a profile that made them due and opened the window all day: a
+  condition of the measurement, not a recommendation.
+
+  **When a table of large ordered appends is a candidate (#1016).** The one rule under *What it rewrites* is the whole
+  of it, and sort ranges that overlap across separately ordered deliveries are not a reason to rewrite. A file stamped
+  with the table's sort order is never a candidate for its order; it is one only when it is small in a partition of
+  one spec that holds at least `compact_min_small_files` small files. Under `production` (a 64 MiB target, ratio 0.75,
+  minimum five) a file is small only strictly below 48 MiB. An ordered delivery writes its files at the target, so
+  only the tail of a partition is small: a partition of correctly stamped files is a candidate only when at least five
+  of its files are that small, and a table whose partitions hold fewer has no candidate and is left as it is, however
+  many full-size files they hold and however much those overlap on the sort columns. Enough small files in ONE
+  partition do qualify, and so does one file not stamped with the table's sort order, whatever its size.
+
+  A profile of the table's own can make such a table eligible. The one the measurement above used, as a whole
+  document: `maintenance.target_file_bytes` 536870912 (512 MiB, the largest admitted),
+  `maintenance.compact_min_small_files` 2, `maintenance.compact_small_file_ratio` 0.75 and
+  `maintenance.max_bytes_rewritten_per_run` 1073741824 bytes (1 GiB) or more (twice the target is the save rule's
+  floor; one byte less is refused `below_twice_target`), every other required value valid and the window left as the
+  operator chose it. Under it a file is small strictly below 384 MiB: two sorted 64 MiB files in the same partition are
+  both small and their partition is a candidate, while one such file in each of two partitions is not, a 64 MiB file
+  beside one of exactly 384 MiB is not, and under `production` the same two files are left as they are.
+
+  Assign that profile to the table, or edit the one it has (*Changes* in [§11 Profiles](#11-profiles)): the planner
+  measures the table again under the changed profile before it decides from the new values (a table not yet measured
+  under its current profile comes first in its page), and the figures stored under the old profile no longer count.
+  Compaction is still held by the profile's window and by `pause.compaction_until`, and the run needs scratch: the part
+  declares `compaction-scratch-factor` times the smaller of the cap and the measured candidate bytes, and a refused
+  reservation records `capacity` and rewrites nothing (*The limits, and what `capacity` means*).
+  Being eligible is what the planner needs to enqueue the table's task, and it promises nothing more: not when the run
+  starts (the window, a pause, the order of the other tables, a free slot and the scratch decide that), not that the
+  rewritten files' sort ranges are disjoint (only the files of one rewrite group are cut from one ordered stream; files
+  of different groups can overlap), and not that a query gets faster. The target file size is also where the append
+  writer rolls a data file (*The append writer* in [§11 Profiles](#11-profiles)), so a table on this profile receives
+  appends of up to 512 MiB as well.
 
 ---
 
@@ -1338,7 +1371,8 @@ aggregate deliveries reserve from) and the part's scratch database.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-21 | v1.46 | 1022 (#1022) — renumbered at merge after #1015's v1.45 | §8 projection-repair overrun derivation adds the 1 s local comparison allowance (6 + 1 + 4 + 5 = 16 s, preserving the 16 s permitted overrun and 31 s total) and documents bounded comparison with unconditional peer publication; §9 *When it sees new data* documents duplicate projection-repair suppression, row-version advancement, mandatory fallback even at K, and `lake.generation_retired`. |
+| 2026-12-21 | v1.47 | 1022 (#1022) — renumbered at merge after #1016's v1.46 | §8 projection-repair overrun derivation adds the 1 s local comparison allowance (6 + 1 + 4 + 5 = 16 s, preserving the 16 s permitted overrun and 31 s total) and documents bounded comparison with unconditional peer publication; §9 *When it sees new data* documents duplicate projection-repair suppression, row-version advancement, mandatory fallback even at K, and `lake.generation_retired`. |
+| 2026-12-21 | v1.46 | 1016 (#1016) | §11 Maintenance runs, *Compaction → What compaction did to reads, measured once (#997)*: the read test's two tables were not due under `production` and were made due by a profile with a 512 MiB target, a minimum of two and the window open all day, a condition of the measurement and not a recommendation; new *When a table of large ordered appends is a candidate (#1016)*: the candidate rule is unchanged — sort ranges overlapping across separately ordered deliveries are not a reason to rewrite, a file stamped with the table's sort order is a candidate only when it is small in a partition of one spec holding `compact_min_small_files` small files (under `production`: strictly below 48 MiB, at least five), and a file not stamped with the table's sort order is one at any size; the whole example profile under which two sorted 64 MiB files in one partition are candidates (target 536870912, minimum 2, ratio 0.75, a cap of at least 1073741824 bytes or refused `below_twice_target`, every other required value valid, the operator's own window) and what it leaves alone (one such file per partition, a file of exactly 384 MiB); a changed profile is measured before the next decision; the window, a pause and the scratch still hold; eligibility is neither scheduling, disjoint sort ranges nor a faster query; the target is also the append writer's roll size. No runtime, default, window or profile-schema change. |
 | 2026-12-21 | v1.45 | 1015 (#1015) — renumbered at merge after #996's v1.44 | **§11 Maintenance runs → The planner → 1. Measure**: a stored profile that fails validation (`lake.profile.invalid`) is isolated to the tables using it across both measurement and decision reads — measurement stamps the attempt pair and `lake.profile.invalid` while keeping last good figures and usage without starting a reader, decision skips those rows, healthy tables continue planning, and the planner emits one WARN `lake.maintenance.plan_profile_invalid` per refused profile id per pass with static safe fields only. |
 | 2026-12-20 | v1.44 | 996 (#996) | §10 *The storage breakdown*: a cleanup stores its breakdown only when its listing time is strictly newer than the stored one, so a cleanup that writes late cannot replace a newer breakdown; at the same time, to the microsecond, the first stored stays; a skipped write is `observer: ok`; writers of one table take turns, the first breakdown included. |
 | 2026-12-13 | v1.43 | 1265 (#1265) | §7 Append publication: the files are written by the shared DuckDB `COPY` with `RETURN_STATS` from a staged table in the delivery's append writer database (a sub-scratch of its staging database, `min(staging-memory-limit, 512 MiB)`, one thread, insertion order kept, reused by every target), one fresh `data/<operation>-<ordinal>/` folder per partition, row counts checked per partition and in total; the profile's targets with the 8 MiB row-group ceiling; default bloom filters on dictionary-encoded chunks; the open-partition limit refused before any `COPY`, so an early refusal writes no object. Java-written files stay readable beside the new ones. A temporary plain-path rule for the output prefix (#1271). Two known limits: very compressible wide text written to S3 can run the append writer out of memory (#1304), and text values of about 100,000 bytes fail in the ordered read before the writer, as before #1265 (#1306). |
