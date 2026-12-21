@@ -112,11 +112,13 @@
           database password itself never leaves the deployment.
         </p>
         <!-- claim: docs/staging.md §3.1 — staging database per execution -->
+        <!-- claim: docs/pipeline-contract.md §8 -->
         <p>
-          With a second source, the join runs in a temporary staging database for that execution. When the result of a pipeline
-          belongs back in Postgres, a rollup table a dashboard reads, say, a write-back node lands it in a
-          database you already run. You only meet a second deployment if you decide the data volume, not the
-          question count, has earned one.
+          The staging database is per run, so there is nothing new to operate when a second source arrives. The
+          join happens in a temporary staging database created for that execution and discarded when it closes.
+          And when the result of a pipeline belongs back in Postgres, a rollup table a dashboard reads, say, a
+          write-back node lands it in a database you already run. You only meet a second deployment if you decide
+          the data volume, not the question count, has earned one.
         </p>
         <p>
           The order of operations matters, and it is the order this page is written in: the datasources register in
