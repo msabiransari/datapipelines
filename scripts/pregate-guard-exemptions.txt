@@ -304,6 +304,7 @@ waived-for-cost co.datapipelines.lake.maintenance.compaction.CompactionGroupPlan
 waived-for-cost co.datapipelines.lake.maintenance.compaction.CompactionRewriteIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.compaction.CompactionRunIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.compaction.CompactionScratchRefusalIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.lake.maintenance.inventory.StorageInventoryConcurrencyIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.inventory.StorageInventoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.keep.KeepTagsCommitIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.lake.maintenance.manifests.ManifestRewriteIntegrationTest  starts a container or context: PostgreSQLContainer
