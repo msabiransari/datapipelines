@@ -1,6 +1,6 @@
 # The Managed Lake: Definitions, Deliveries, Publication and Reads
 
-**Status:** v1.48 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #996, the newest storage breakdown stays; #1015, planner isolation of invalid stored profiles; #1016, when large ordered appends are compaction candidates; #820, refuse incompatible field ids against an unapplied current release; #1013, two-CPU ordered delivery deadline measurements under shipped defaults)
+**Status:** v1.49 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #996, the newest storage breakdown stays; #1015, planner isolation of invalid stored profiles; #1016, when large ordered appends are compaction candidates; #820, refuse incompatible field ids against an unapplied current release; #1013, two-CPU ordered delivery deadline measurements under shipped defaults; #1019, compaction at a zero scratch ceiling)
 **Owner:** datapipelines.co core
 **Purpose:** What a managed lake table's definition is, how it moves through its lifecycle, how an environment brings
 its Iceberg table to the released definition, which schema changes are applied, and how a pipeline publishes an
@@ -1251,8 +1251,12 @@ queue, and table ids come from the catalog rows, never from a request.
    and nothing left for a fresh run, rewrite work waits `maintenance.cleanup_interval_hours` unless the profile or the
    assignment changed since, while `deadline`, or `capacity` with a file left for a fresh run, is due again at the next
    plan (L18); purge deletion is due for a `purged` table whose `purge_deleted_at` is NULL once the final revision's
-   `protected_until` plus the orphan grace have passed; an operation whose part is not registered is never due. When no
-   rule says, the work is not due and the table is counted (`tables_rule_silent`). The not-due words are
+    `protected_until` plus the orphan grace have passed; an operation whose part is not registered is never due; while
+    the deployment's declaration ceiling is zero (#1019: `max-delivery-bytes × staging-expansion-factor` equals
+    `scratch-bytes`, so no run can be granted scratch), compaction is not due whatever its candidates and is reported
+    `capacity`, its score kept — a table whose only work is compaction gets no task, a task queued for other work is
+    left as it is, and the reasons and holds above keep their words. When no
+    rule says, the work is not due and the table is counted (`tables_rule_silent`). The not-due words are
    [Enums §57](enums.md#57-the-lake-maintenance-planners-error-codes-and-not-due-reasons).
 6. **Run history**: ONE statement per plan over the finished runs only (a `failed`, `abandoned` or `running` run supplies
    nothing) and their attempted part entries: the last finished cleanup, the last finished rewrite (`manifest_rewrite` or
@@ -1322,8 +1326,10 @@ aggregate deliveries reserve from) and the part's scratch database.
   a candidate partition. A table holding a delete file is not rewritten: the part fails (DP writes none).
 - **Declared and due.** At admission, from database rows only, the part declares `compaction-scratch-factor` × the
   smaller of the profile's `max_bytes_rewritten_per_run` and the stored measurement's candidate bytes, never more than
-  `admission.scratch-bytes` less one delivery's reservation; a table not `active`/`deprecated`, never measured or
-  measured under another profile declares zero and is not due. After admission the table is read again (one pinned
+   `admission.scratch-bytes` less one delivery's reservation; a table not `active`/`deprecated`, never measured or
+   measured under another profile declares zero and is not due — and at a zero ceiling (#1019: that reservation equals
+   `scratch-bytes`) every table declares zero, so a task queued for other work records the part `nothing_to_do` with
+   nothing reserved. After admission the table is read again (one pinned
   snapshot): with a positive admission declaration the part is due when it holds a candidate. A refused
   reservation records `capacity`, `attempted:false`, reason `scratch_refused`; it opens no scratch database and
   rewrites nothing. A table with no current measurement declares zero and remains `nothing_to_do`.
@@ -1377,8 +1383,14 @@ aggregate deliveries reserve from) and the part's scratch database.
 - **The three remedies** for a file blocked by the cap or by scratch: raise the profile's
   `maintenance.max_bytes_rewritten_per_run`; or give the table a profile with a larger one; or, when `scratch` set the
   limit, raise the server's `admission.scratch-bytes` (or `compaction-scratch-factor`, when the blocked event shows the
-  sort needed more than the factor allowed). A file blocked by `time` needs a longer `admission.job-timeout` or a higher
-  measured `compaction-bytes-per-second` ([Configuration §3.36](configuration.md#336-managed-lake-dp-lake-785)).
+   sort needed more than the factor allowed). A file blocked by `time` needs a longer `admission.job-timeout` or a higher
+   measured `compaction-bytes-per-second` ([Configuration §3.36](configuration.md#336-managed-lake-dp-lake-785)). None
+   of these applies when no run can be granted anything at all (#1019): `max-delivery-bytes × staging-expansion-factor`
+   equals `admission.scratch-bytes`, the ceiling is zero, compaction is not due and startup logs
+   `lake.maintenance.compaction_unavailable`. Raise `admission.scratch-bytes` or lower `max-delivery-bytes` until the
+   ceiling is positive; the next plan queues the candidates again. A temporary refusal at a positive ceiling
+   (`capacity` / `scratch_refused` while deliveries hold their reservations) needs neither: the table stays due and
+   its next task retries.
 - **The deadline.** A deadline that passes during a group's `COPY` (the statement carries the time left as its timeout,
   decided by the clock, never by the driver's message) or while its file statistics are read abandons the group: what
   it wrote is not committed (the remover deletes it as an orphan), and the unstarted groups are left for a fresh run. A lease another operation
@@ -1440,6 +1452,7 @@ aggregate deliveries reserve from) and the part's scratch database.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-21 | v1.49 | 1019 (#1019) — renumbered at merge after #1013's v1.48 | §11 Maintenance runs, *Decide*: compaction is not due — reported `capacity`, score kept — while the deployment's declaration ceiling is zero (`max-delivery-bytes × staging-expansion-factor` equals `scratch-bytes`); a table whose only work is compaction gets no task, and the other reasons and holds keep their words. Compaction, *Declared and due*: at a zero ceiling the part declares nothing for every table, so a task queued for other work records it `nothing_to_do` with nothing reserved. *The three remedies*: raise `admission.scratch-bytes` or lower `max-delivery-bytes` until the ceiling is positive, and how a temporary refusal at a positive ceiling differs. |
 | 2026-12-21 | v1.48 | 1013 (#1013) — renumbered at merge after #820's v1.47 | **§7** traces the four governing clocks, distinguishes unsorted sources from sorted targets, and reports two-CPU ordered delivery trials with measured workload activity. The 1 GiB Wide series passed and the 1 GiB Mixed append reached the node timeout at 305.05 s. The observed adjacent Mixed bracket was 720/721 MiB. Both shapes passed three runs at 672 MiB. The overridden 2 GiB Mixed comparison published in 768.08 s node. #997 owns calibration and acceptance at the adopted bound. |
 | 2026-12-21 | v1.47 | 820 (#820) — renumbered at merge after #996's v1.44, #1015's v1.45 and #1016's v1.46 | §1 replaces the field-ID limitation paragraph with the unapplied-release field-id refusal (`lake.definition.unapplied_release`) and recovery rule (released-intent allocator preserved; no field-id rewriting; `1..n` when no version has applied here, `appliedMaxId + 1, +2, …` in encounter order for fields absent from the locally applied version; discard unapplied release and redraft from applied version to reuse uncommitted ids, or supply `1..n` when none has applied, or retry after `pending`/`applying` succeeds). §2 lifecycle table records both the write-time refusal (after `version_conflict`) and the release-time recheck (after missing-target, status, hash and sort-column checks). §4 rule 3 aligns its drift-adoption remedy with the refusal. |
 | 2026-12-21 | v1.46 | 1016 (#1016) | §11 Maintenance runs, *Compaction → What compaction did to reads, measured once (#997)*: the read test's two tables were not due under `production` and were made due by a profile with a 512 MiB target, a minimum of two and the window open all day, a condition of the measurement and not a recommendation; new *When a table of large ordered appends is a candidate (#1016)*: the candidate rule is unchanged — sort ranges overlapping across separately ordered deliveries are not a reason to rewrite, a file stamped with the table's sort order is a candidate only when it is small in a partition of one spec holding `compact_min_small_files` small files (under `production`: strictly below 48 MiB, at least five), and a file not stamped with the table's sort order is one at any size; the whole example profile under which two sorted 64 MiB files in one partition are candidates (target 536870912, minimum 2, ratio 0.75, a cap of at least 1073741824 bytes or refused `below_twice_target`, every other required value valid, the operator's own window) and what it leaves alone (one such file per partition, a file of exactly 384 MiB); a changed profile is measured before the next decision; the window, a pause and the scratch still hold; eligibility is neither scheduling, disjoint sort ranges nor a faster query; the target is also the append writer's roll size. No runtime, default, window or profile-schema change. |

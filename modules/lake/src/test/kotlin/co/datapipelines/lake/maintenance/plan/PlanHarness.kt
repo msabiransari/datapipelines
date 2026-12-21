@@ -76,13 +76,14 @@ internal class PlanHarness {
         clock: Clock = Clock.systemUTC(),
         hooks: PlanRaceHooks = PlanRaceHooks.NONE,
         repository: PlanRepository = this.repository,
+        compactionAvailable: Boolean = true,
     ): MaintenancePlanner =
         MaintenancePlanner(
             bounds = PlanBounds(Duration.ofMinutes(15), pageSize, tableTimeout, maxAbandonedReads),
             repository = repository,
             measurer = TableMeasurer(named, m.defs.properties.name),
             readers = readers,
-            due = MaintenanceDue(GRACE),
+            due = MaintenanceDue(GRACE, compactionAvailable),
             queue = { queue },
             worker = worker,
             registered = { registered },
@@ -176,7 +177,9 @@ internal class PlanHarness {
     fun decide(
         registered: Set<String> = PlanFixtures.ALL_PARTS,
         now: Instant = repository.catalogNow(),
-    ): Map<UUID, TableDue> = MaintenanceDue(GRACE).plan(repository.decisionInputs(), registered, now).tables.associateBy { it.tableId }
+        compactionAvailable: Boolean = true,
+    ): Map<UUID, TableDue> =
+        MaintenanceDue(GRACE, compactionAvailable).plan(repository.decisionInputs(), registered, now).tables.associateBy { it.tableId }
 
     fun measurement(table: MaintenanceTable): StoredMeasurement? = repository.measurement(table.id)
 
