@@ -76,6 +76,7 @@ class ManagedLakeRetirementE2eTest {
     private val oidc = OidcDiscoveryStub()
     private val scratchDatabase = lazy { SharedE2e.scratchDatabase("managed_lake_retirement_e2e") }
     private val database by scratchDatabase
+    private val metadata by lazy { RetirementMetadata(database) }
 
     private val minio =
         GenericContainer(DockerImageName.parse(SharedE2e.MINIO_IMAGE))
@@ -105,8 +106,8 @@ class ManagedLakeRetirementE2eTest {
         redis.start()
         instanceA = bootInstance("retire-a")
         instanceB = bootInstance("retire-b")
-        tableId = seedManagedTableAt(PREVIOUS)
-        systemActor = querySystemActor()
+        tableId = metadata.seedManagedTableAt(PREVIOUS)
+        systemActor = metadata.querySystemActor()
         // Bring projection to L1 (seq 1) so the delayed repair below advances from seq 1 -> seq 2.
         runProjectionRepair(instanceA) shouldBe 1
     }
@@ -137,7 +138,7 @@ class ManagedLakeRetirementE2eTest {
             try {
                 queryCount(connA1) shouldBe L1_ROWS
                 queryCount(connB1) shouldBe L1_ROWS
-                moveCatalogLocation(CURRENT)
+                metadata.moveCatalogLocation(CURRENT)
                 runFreshnessRefresh(instanceA) shouldBe 1
                 runFreshnessRefresh(instanceB) shouldBe 1
                 retiredGenerationsHolding(instanceA) shouldBe 1
@@ -170,11 +171,11 @@ class ManagedLakeRetirementE2eTest {
         try {
             queryCount(connA2) shouldBe L2_ROWS
             queryCount(connB2) shouldBe L2_ROWS
-            val tBeforeRepair = datasourceUpdatedAt()
+            val tBeforeRepair = metadata.datasourceUpdatedAt()
             val eventsBeforeRepair = capture.events().size
 
             runProjectionRepair(instanceA) shouldBe 1
-            val t3 = datasourceUpdatedAt()
+            val t3 = metadata.datasourceUpdatedAt()
             (t3 > tBeforeRepair) shouldBe true
 
             // Non-destructive wait: polling reconcilePools here would itself retire G2 before B's comparison finishes.
@@ -225,7 +226,7 @@ class ManagedLakeRetirementE2eTest {
         g2A: UUID,
         g2B: UUID,
     ) {
-        val t3b = bumpDatasourceTimestampOnly()
+        val t3b = metadata.bumpDatasourceTimestampOnly()
         publishRawInvalidation(instanceA, """{"origin":"foreign-delayed","name":"$LAKE","cause":"projection_repair"}""")
         awaitCondition(PEER_WAIT_MILLIS, "both instances suppress foreign-delayed and advance rowVersion to t3b") {
             observedRowVersion(instanceA) == t3b && observedRowVersion(instanceB) == t3b
@@ -239,7 +240,7 @@ class ManagedLakeRetirementE2eTest {
         g2A: UUID,
     ) {
         val eventsBeforeT4 = capture.events().size
-        updateDatasourceDescriptionOutOfBand("changed-at-t4")
+        metadata.updateDatasourceDescriptionOutOfBand("changed-at-t4")
         val reconciled = reconcilePools(instanceA)
         assertAll(
             { reconciled shouldBe 1 },
@@ -331,7 +332,7 @@ class ManagedLakeRetirementE2eTest {
         val releaseLock = CountDownLatch(1)
         val locker =
             thread(name = "e2e-lock-lake-tables") {
-                metadata { connection ->
+                metadata.withConnection { connection ->
                     connection.autoCommit = false
                     connection.createStatement().use { it.execute("LOCK TABLE lake_tables IN ACCESS EXCLUSIVE MODE") }
                     lockHeld.countDown()
@@ -467,125 +468,12 @@ class ManagedLakeRetirementE2eTest {
             }
     }
 
-    private fun <T> metadata(block: (Connection) -> T): T =
-        DriverManager.getConnection(database.jdbcUrl, database.username, database.password).use(block)
-
-    private fun querySystemActor(): UUID =
-        metadata { connection ->
-            connection.createStatement().use { st ->
-                st.executeQuery("SELECT created_by FROM datasources WHERE name = '$LAKE'").use { rs ->
-                    rs.next() shouldBe true
-                    rs.getObject(1, UUID::class.java)
-                }
-            }
-        }
-
-    private fun seedManagedTableAt(location: String): UUID =
-        metadata { connection ->
-            val actor = querySystemActor()
-            val namespaceId = UUID.randomUUID()
-            val id = UUID.randomUUID()
-            connection.createStatement().use {
-                it.execute(
-                    "INSERT INTO lake_namespaces (id, name, status, created_by) VALUES ('$namespaceId', 'sales', 'active', '$actor')",
-                )
-                it.execute(
-                    "INSERT INTO lake_tables_managed (id, namespace_id, name, status, policy_json, profile_id, created_by) " +
-                        "VALUES ('$id', '$namespaceId', 'trips', 'active', '{}', " +
-                        "(SELECT id FROM lake_profiles WHERE is_default), '$actor')",
-                )
-            }
-            ManagedLakeReadsFixture.underLease(connection) {
-                connection
-                    .prepareStatement(
-                        "INSERT INTO iceberg_tables (catalog_name, table_namespace, table_name, metadata_location, " +
-                            "previous_metadata_location, iceberg_type) VALUES (?, 'sales', 'trips', ?, NULL, 'TABLE')",
-                    ).use { ps ->
-                        ps.setString(1, LAKE)
-                        ps.setString(2, location)
-                        ps.executeUpdate() shouldBe 1
-                    }
-            }
-            id
-        }
-
-    private fun moveCatalogLocation(nextLocation: String) {
-        metadata { connection ->
-            ManagedLakeReadsFixture.underLease(connection) {
-                connection
-                    .prepareStatement(
-                        "UPDATE iceberg_tables SET previous_metadata_location = metadata_location, " +
-                            "metadata_location = ? WHERE catalog_name = ? AND table_namespace = 'sales' AND table_name = 'trips'",
-                    ).use { ps ->
-                        ps.setString(1, nextLocation)
-                        ps.setString(2, LAKE)
-                        ps.executeUpdate() shouldBe 1
-                    }
-            }
-        }
-    }
-
     /** Order 1 leaves the catalog at CURRENT; a standalone run of Order 2 starts from PREVIOUS and moves it here. */
     private fun ensureCatalogAtCurrent() {
-        if (catalogLocation() != CURRENT) moveCatalogLocation(CURRENT)
+        if (metadata.catalogLocation() != CURRENT) metadata.moveCatalogLocation(CURRENT)
         runFreshnessRefresh(instanceA)
         runFreshnessRefresh(instanceB)
         drainBothInstances()
-    }
-
-    private fun catalogLocation(): String =
-        metadata { connection ->
-            connection
-                .prepareStatement(
-                    "SELECT metadata_location FROM iceberg_tables " +
-                        "WHERE catalog_name = ? AND table_namespace = 'sales' AND table_name = 'trips'",
-                ).use { ps ->
-                    ps.setString(1, LAKE)
-                    ps.executeQuery().use { rs ->
-                        rs.next() shouldBe true
-                        rs.getString(1)
-                    }
-                }
-        }
-
-    private fun bumpDatasourceTimestampOnly(): Instant =
-        metadata { connection ->
-            connection
-                .prepareStatement(
-                    "UPDATE datasources SET updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 second') " +
-                        "WHERE name = ? RETURNING updated_at",
-                ).use { ps ->
-                    ps.setString(1, LAKE)
-                    ps.executeQuery().use { rs ->
-                        rs.next() shouldBe true
-                        rs.getTimestamp(1).toInstant()
-                    }
-                }
-        }
-
-    private fun datasourceUpdatedAt(): Instant =
-        metadata { connection ->
-            connection.prepareStatement("SELECT updated_at FROM datasources WHERE name = ?").use { ps ->
-                ps.setString(1, LAKE)
-                ps.executeQuery().use { rs ->
-                    rs.next() shouldBe true
-                    rs.getTimestamp(1).toInstant()
-                }
-            }
-        }
-
-    private fun updateDatasourceDescriptionOutOfBand(description: String) {
-        metadata { connection ->
-            connection
-                .prepareStatement(
-                    "UPDATE datasources SET description = ?, updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 second') " +
-                        "WHERE name = ?",
-                ).use { ps ->
-                    ps.setString(1, description)
-                    ps.setString(2, LAKE)
-                    ps.executeUpdate() shouldBe 1
-                }
-        }
     }
 
     private fun runProjectionRepair(context: ConfigurableApplicationContext): Int {
@@ -773,5 +661,123 @@ class ManagedLakeRetirementE2eTest {
         const val METADATA = "s3://$BUCKET/iceberg/trips_iceberg/metadata"
         const val PREVIOUS = "$METADATA/00001-7c81713e-1543-46ec-b6f4-6b3875c8b8c3.metadata.json"
         const val CURRENT = "$METADATA/00002-dba28368-bd68-452e-bd41-3bac13f6d77b.metadata.json"
+    }
+}
+
+/** The metadata-database side of [ManagedLakeRetirementE2eTest]: out-of-band catalog and datasource-row writes. */
+private class RetirementMetadata(
+    private val database: SharedE2e.SharedPostgresRef,
+) {
+    fun <T> withConnection(block: (Connection) -> T): T =
+        DriverManager.getConnection(database.jdbcUrl, database.username, database.password).use(block)
+
+    fun querySystemActor(): UUID =
+        withConnection { connection ->
+            connection.createStatement().use { st ->
+                st.executeQuery("SELECT created_by FROM datasources WHERE name = '${ManagedLakeReadsFixture.LAKE}'").use { rs ->
+                    rs.next() shouldBe true
+                    rs.getObject(1, UUID::class.java)
+                }
+            }
+        }
+
+    fun seedManagedTableAt(location: String): UUID =
+        withConnection { connection ->
+            val actor = querySystemActor()
+            val namespaceId = UUID.randomUUID()
+            val id = UUID.randomUUID()
+            connection.createStatement().use {
+                it.execute(
+                    "INSERT INTO lake_namespaces (id, name, status, created_by) VALUES ('$namespaceId', 'sales', 'active', '$actor')",
+                )
+                it.execute(
+                    "INSERT INTO lake_tables_managed (id, namespace_id, name, status, policy_json, profile_id, created_by) " +
+                        "VALUES ('$id', '$namespaceId', 'trips', 'active', '{}', " +
+                        "(SELECT id FROM lake_profiles WHERE is_default), '$actor')",
+                )
+            }
+            ManagedLakeReadsFixture.underLease(connection) {
+                connection
+                    .prepareStatement(
+                        "INSERT INTO iceberg_tables (catalog_name, table_namespace, table_name, metadata_location, " +
+                            "previous_metadata_location, iceberg_type) VALUES (?, 'sales', 'trips', ?, NULL, 'TABLE')",
+                    ).use { ps ->
+                        ps.setString(1, ManagedLakeReadsFixture.LAKE)
+                        ps.setString(2, location)
+                        ps.executeUpdate() shouldBe 1
+                    }
+            }
+            id
+        }
+
+    fun moveCatalogLocation(nextLocation: String) {
+        withConnection { connection ->
+            ManagedLakeReadsFixture.underLease(connection) {
+                connection
+                    .prepareStatement(
+                        "UPDATE iceberg_tables SET previous_metadata_location = metadata_location, " +
+                            "metadata_location = ? WHERE catalog_name = ? AND table_namespace = 'sales' AND table_name = 'trips'",
+                    ).use { ps ->
+                        ps.setString(1, nextLocation)
+                        ps.setString(2, ManagedLakeReadsFixture.LAKE)
+                        ps.executeUpdate() shouldBe 1
+                    }
+            }
+        }
+    }
+
+    fun catalogLocation(): String =
+        withConnection { connection ->
+            connection
+                .prepareStatement(
+                    "SELECT metadata_location FROM iceberg_tables " +
+                        "WHERE catalog_name = ? AND table_namespace = 'sales' AND table_name = 'trips'",
+                ).use { ps ->
+                    ps.setString(1, ManagedLakeReadsFixture.LAKE)
+                    ps.executeQuery().use { rs ->
+                        rs.next() shouldBe true
+                        rs.getString(1)
+                    }
+                }
+        }
+
+    fun bumpDatasourceTimestampOnly(): Instant =
+        withConnection { connection ->
+            connection
+                .prepareStatement(
+                    "UPDATE datasources SET updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 second') " +
+                        "WHERE name = ? RETURNING updated_at",
+                ).use { ps ->
+                    ps.setString(1, ManagedLakeReadsFixture.LAKE)
+                    ps.executeQuery().use { rs ->
+                        rs.next() shouldBe true
+                        rs.getTimestamp(1).toInstant()
+                    }
+                }
+        }
+
+    fun datasourceUpdatedAt(): Instant =
+        withConnection { connection ->
+            connection.prepareStatement("SELECT updated_at FROM datasources WHERE name = ?").use { ps ->
+                ps.setString(1, ManagedLakeReadsFixture.LAKE)
+                ps.executeQuery().use { rs ->
+                    rs.next() shouldBe true
+                    rs.getTimestamp(1).toInstant()
+                }
+            }
+        }
+
+    fun updateDatasourceDescriptionOutOfBand(description: String) {
+        withConnection { connection ->
+            connection
+                .prepareStatement(
+                    "UPDATE datasources SET description = ?, updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 second') " +
+                        "WHERE name = ?",
+                ).use { ps ->
+                    ps.setString(1, description)
+                    ps.setString(2, ManagedLakeReadsFixture.LAKE)
+                    ps.executeUpdate() shouldBe 1
+                }
+        }
     }
 }
