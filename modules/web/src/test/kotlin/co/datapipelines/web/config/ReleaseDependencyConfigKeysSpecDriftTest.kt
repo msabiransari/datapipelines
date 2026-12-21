@@ -164,6 +164,7 @@ class ReleaseDependencyConfigKeysSpecDriftTest {
         /** Written out — the oracle is never the code under test. */
         val EXPECTED =
             listOf(
+                "$PREFIX.lake-reference-backfill-page-size",
                 "$PREFIX.lock-wait-seconds",
                 "$PREFIX.max-blockers",
                 "$PREFIX.max-depth",

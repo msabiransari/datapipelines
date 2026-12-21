@@ -661,6 +661,265 @@ class LakeReferenceIndexE2eTest {
     }
 
     @Test
+    @Order(24)
+    fun `793 resident dashboard pin survives a fresh eligible pipeline replay after lake unregister`() {
+        val datasource = "lk793eligible_$RUN"
+        lakeDatasourceOnBoth(datasource, source = listOf("north" to "events"), receiver = listOf("north" to "events"))
+        val pipeline = releasedReader(datasource, "793eligible", "SELECT id FROM north.events")
+        landPinnedTemplates(pipeline)
+        val step = pipelineStep(pipeline)
+        assertLandingChangesContent(step, "eligible")
+        assertEligibleVersion("pipeline_versions", "pipeline_id", step)
+        val dashboard = dashboardPinning(pipeline, step, "resident", staged = false)
+        assertLandingChangesContent(dashboard, "eligible")
+        assertDashboardPin(dashboard, pipeline, step)
+
+        unregisterReceiverEvents(datasource)
+
+        assertUnchangedReplay(pipelineStep(pipeline), "eligible")
+        assertEligibleVersion("pipeline_versions", "pipeline_id", step)
+        assertDashboardPin(dashboard, pipeline, step)
+    }
+
+    @Test
+    @Order(24)
+    fun `793 staged pipeline replay stays staged after lake unregister`() {
+        val datasource = "lk793staged_$RUN"
+        lakeDatasourceOnBoth(datasource, source = listOf("north" to "events"), receiver = listOf("north" to "events"))
+        val pipeline = releasedReader(datasource, "793staged", "SELECT id FROM north.events")
+        landPinnedTemplates(pipeline)
+        val step = stagedCopy(pipelineStep(pipeline))
+        assertLandingChangesContent(step, "staged")
+        assertStagedOnly(pipelineId(pipeline))
+
+        unregisterReceiverEvents(datasource)
+
+        assertUnchangedReplay(stagedCopy(pipelineStep(pipeline)), "staged")
+        assertStagedOnly(pipelineId(pipeline))
+    }
+
+    @Test
+    @Order(24)
+    fun `793 absent pipeline release has no via and both dashboards need its exact pin`() {
+        val datasource = "lk793missing_$RUN"
+        lakeDatasourceOnBoth(datasource, source = listOf("north" to "events"), receiver = listOf("north" to "events"))
+        val pipeline = releasedReader(datasource, "793missing", "SELECT id FROM north.events")
+        landPinnedTemplates(pipeline)
+        val first = pipelineStep(pipeline)
+        assertLandingChangesContent(first, "eligible")
+        val resident = dashboardPinning(pipeline, first, "older_pin", staged = false)
+        assertLandingChangesContent(resident, "eligible")
+
+        releaseSecondReader(pipeline, datasource)
+        val second = pipelineStep(pipeline)
+        second.entry().path("version").asInt() shouldBe 2
+        val eligible = dashboardPinning(pipeline, second, "eligible", staged = false)
+        val staged = dashboardPinning(pipeline, second, "staged", staged = true)
+        unregisterReceiverEvents(datasource)
+
+        assertMissingLakeVersion(second, pipeline, datasource)
+        listOf(eligible, staged).forEach { dashboard ->
+            assertReceiverRefusal(dashboard, "dashboard.release.dependency_not_released")
+                .path("details")
+                .path("pin") shouldBe mapper.readTree("""{"family":"pipeline","key":"$pipeline","version":2}""")
+        }
+        assertDashboardPin(resident, pipeline, first)
+
+        registerEventsTableOn(receiverPort, datasource, "north", "events")
+        assertLandingChangesContent(pipelineStep(pipeline), "eligible")
+        assertEligibleVersion("pipeline_versions", "pipeline_id", second)
+        assertLandingChangesContent(freshOperation(eligible), "eligible")
+        assertDashboardPin(eligible, pipeline, second)
+        assertLandingChangesContent(freshOperation(staged), "staged")
+        assertStagedDashboardPin(staged, second)
+    }
+
+    private fun releaseSecondReader(
+        pipeline: String,
+        datasource: String,
+    ) {
+        val id = pipelineId(pipeline)
+        val document = pipelineDocument(pipeline, listOf("read_events" to "lk$RUN/793missing_events.sql"), datasource)
+        document.put("description", "second lake release")
+        val (status, draft) = rest("PUT", "/api/v1/pipelines/$id", document.toString(), mapOf("If-Match" to currentHash(id)))
+        withClue("the source must create a second draft: ${draft.path("error").path("code")}") { status shouldBe 200 }
+        release(id, draft.path("data").path("body_hash").asText()).first shouldBe 200
+    }
+
+    private fun dashboardPinning(
+        pipeline: String,
+        step: ObjectNode,
+        tag: String,
+        staged: Boolean,
+    ): ObjectNode {
+        val pipelineEntry = step.entry()
+        val version = pipelineEntry.path("version").asInt()
+        val document = """{"name":"lk$RUN/lake/793_$tag","display_name":"Lake dashboard",
+            "sources":[{"name":"src","pipeline":{"name":"$pipeline","version":$version},"parameters":{}}],
+            "visualizations":[],"layout":{"grid":[]}}"""
+        val (created, body) = rest("POST", "/api/v1/dashboards", document)
+        withClue("the source dashboard must create: ${body.path("error").path("code")}") { created shouldBe 201 }
+        val id = body.path("data").path("id").asText()
+        val hash = body.path("data").path("body_hash").asText()
+        rest("POST", "/api/v1/dashboards/$id/release", headers = mapOf("If-Match" to hash)).first shouldBe 200
+        val (status, exported) = rest("GET", "/api/v1/dashboards/$id/export")
+        status shouldBe 200
+        val payload = PromotionEnvelopeV1Helper.stripExportMeta("dashboard", exported.path("data").path("dashboard").deepCopy())
+        val entry =
+            PromotionEnvelopeV1Helper.buildEntry(
+                identity = listOf(id),
+                version = payload.path("version").asInt(),
+                bodyHash = payload.path("body_hash").asText(),
+                payload = payload,
+                pins = listOf(pipelineWirePin(step)),
+            )
+        return PromotionEnvelopeV1Helper.buildStep(WORKSPACE, "dashboard", listOf(entry), sourceEnv = "lk-src", stageRequired = staged)
+    }
+
+    private fun pipelineWirePin(step: ObjectNode): ObjectNode =
+        step.entry().let { entry ->
+            PromotionEnvelopeV1Helper.buildPin(
+                "pipeline",
+                listOf(entry.path("identity").single().asText()),
+                entry.path("version").asInt(),
+                entry.path("body_hash").asText(),
+            )
+        }
+
+    private fun JsonNode.entry(): JsonNode = path("entries").single()
+
+    private fun stagedCopy(step: ObjectNode): ObjectNode = PromotionEnvelopeV1Helper.signStep(step.put("stage_required", true))
+
+    private fun freshOperation(step: ObjectNode): ObjectNode =
+        PromotionEnvelopeV1Helper.signStep(step.deepCopy().put("operation_id", UUID.randomUUID().toString()))
+
+    private fun unregisterReceiverEvents(datasource: String) {
+        rest("DELETE", "/api/v1/datasources/$datasource/tables/north/events", target = receiverPort).first shouldBe 204
+        receiverJdbc.scalar("SELECT count(*) FROM lake_tables WHERE datasource_id = '$datasource' AND name = 'events'") shouldBe "0"
+    }
+
+    private fun assertLandingChangesContent(
+        step: ObjectNode,
+        visibility: String,
+    ) {
+        val before = receiverFingerprint(includeStaging = true)
+        val receipt = acceptedReceipt(step, visibility)
+        val count = if (visibility == "staged") "staged" else "added"
+        receipt.path("counts").path(count).asInt() shouldBe 1
+        receiverFingerprint(includeStaging = true) shouldNotBe before
+    }
+
+    private fun assertUnchangedReplay(
+        step: ObjectNode,
+        visibility: String,
+    ) {
+        val before = receiverFingerprint(includeStaging = true)
+        val receipt = acceptedReceipt(step, visibility)
+        receipt.path("counts").path("unchanged").asInt() shouldBe 1
+        receipt.path("counts").path("added").asInt() shouldBe 0
+        receiverFingerprint(includeStaging = true) shouldBe before
+    }
+
+    private fun acceptedReceipt(
+        step: ObjectNode,
+        visibility: String,
+    ): JsonNode {
+        val (status, body) = pushStep(step)
+        withClue("expected accepted ${step.path("family").asText()} step: ${body.path("error").path("code")}") { status shouldBe 200 }
+        val receipt = body.path("data")
+        receipt.path("operation_id") shouldBe step.path("operation_id")
+        val outcome =
+            receipt
+                .path("objects")
+                .single()
+                .path("outcomes")
+                .single()
+        outcome.path("version") shouldBe step.entry().path("version")
+        outcome.path("body_hash") shouldBe step.entry().path("body_hash")
+        outcome.path("visibility").asText() shouldBe visibility
+        return receipt
+    }
+
+    private fun assertEligibleVersion(
+        table: String,
+        idColumn: String,
+        step: ObjectNode,
+    ) {
+        val entry = step.entry()
+        val id = entry.path("identity").single().asText()
+        val version = entry.path("version").asInt()
+        receiverJdbc.row("SELECT status, body_hash FROM $table WHERE $idColumn = '$id' AND version = $version") shouldBe
+            mapOf("status" to "RELEASED", "body_hash" to entry.path("body_hash").asText())
+    }
+
+    private fun assertDashboardPin(
+        dashboard: ObjectNode,
+        pipeline: String,
+        step: ObjectNode,
+    ) {
+        assertEligibleVersion("dashboard_versions", "dashboard_id", dashboard)
+        val id =
+            dashboard
+                .entry()
+                .path("identity")
+                .single()
+                .asText()
+        val stored =
+            receiverJdbc.scalar(
+                "SELECT (body_json #> '{sources,0,pipeline}')::text FROM dashboard_versions WHERE dashboard_id = '$id'",
+            )
+        mapper.readTree(stored) shouldBe mapper.readTree("""{"name":"$pipeline","version":${step.entry().path("version").asInt()}}""")
+    }
+
+    private fun assertStagedDashboardPin(
+        dashboard: ObjectNode,
+        pipeline: ObjectNode,
+    ) {
+        val entry = dashboard.entry()
+        val id = entry.path("identity").single().asText()
+        val row =
+            receiverJdbc.row(
+                "SELECT body_hash, pins_json::text FROM promotion_staged_version " +
+                    "WHERE workspace_id = '$WORKSPACE_ID' AND family = 'dashboard' " +
+                    "AND canonical_identity = '${id.length}:$id' AND version = 1",
+            )
+        row.getValue("body_hash") shouldBe entry.path("body_hash").asText()
+        mapper.readTree(row.getValue("pins_json")).single() shouldBe pipelineWirePin(pipeline)
+        receiverJdbc.scalar("SELECT count(*) FROM dashboard_versions WHERE dashboard_id = '$id'") shouldBe "0"
+    }
+
+    private fun assertMissingLakeVersion(
+        step: ObjectNode,
+        pipeline: String,
+        datasource: String,
+    ) {
+        val details = assertReceiverRefusal(step, "pipeline.promotion.lake_table_unavailable").path("details")
+        details.path("unavailable").single() shouldBe
+            mapper.readTree(
+                """{"family":"pipeline","name":"$pipeline","version":2,"node_id":"read_events",
+                "datasource":"$datasource","table":"north.events","state":"absent","via":[]}""",
+            )
+        details.path("unavailable_truncated").asBoolean() shouldBe false
+    }
+
+    private fun assertReceiverRefusal(
+        step: ObjectNode,
+        code: String,
+    ): JsonNode {
+        val before = receiverFingerprint(includeStaging = true)
+        val (status, body) = pushStep(step)
+        val error = body.path("error")
+        withClue("expected $code, received ${error.path("code")}") { status shouldBe 409 }
+        error.path("code").asText() shouldBe code
+        receiverFingerprint(includeStaging = true) shouldBe before
+        val operation = step.path("operation_id").asText()
+        val key = "workspace_id = '$WORKSPACE_ID' AND operation_id = '$operation'"
+        receiverJdbc.scalar("SELECT count(*) FROM promotion_receipt WHERE $key") shouldBe "0"
+        receiverJdbc.scalar("SELECT coalesce(max(next_expected_step), 1) FROM promotion_receive WHERE $key") shouldBe "1"
+        return error
+    }
+
+    @Test
     @Order(14)
     fun `the receiver with no currency code indexes the guarded fallback table`() {
         registerEventsTableOn(receiverPort, table = "uncoded")
@@ -1098,6 +1357,7 @@ class LakeReferenceIndexE2eTest {
             when (method) {
                 "POST" -> sent.post(path)
                 "PUT" -> sent.put(path)
+                "DELETE" -> sent.delete(path)
                 else -> sent.get(path)
             }.then().extract()
         val text = response.asString()
@@ -1393,8 +1653,8 @@ class LakeReferenceIndexE2eTest {
     }
 
     /** Every content table a batch could write, hashed row by row (byte order, so the two reads compare exactly). */
-    private fun receiverFingerprint(): Map<String, String> =
-        CONTENT_TABLES.associateWith { table ->
+    private fun receiverFingerprint(includeStaging: Boolean = false): Map<String, String> =
+        (CONTENT_TABLES + if (includeStaging) RECEIVER_PROOF_TABLES else emptyList()).associateWith { table ->
             receiverJdbc.scalar(
                 "SELECT count(*) || ':' || coalesce(md5(string_agg(t::text, '|' ORDER BY t::text COLLATE \"C\")), '') FROM $table t",
             )
@@ -1442,6 +1702,8 @@ class LakeReferenceIndexE2eTest {
                 "lake_table_references",
                 "lake_tables",
             )
+
+        private val RECEIVER_PROOF_TABLES = listOf("dashboards", "dashboard_versions", "promotion_staged_version")
 
         /** `LakeReferenceScanService.SCANNER_VERSION` — spelled here, since this module cannot import it. */
         private const val SCANNER_VERSION = "3"

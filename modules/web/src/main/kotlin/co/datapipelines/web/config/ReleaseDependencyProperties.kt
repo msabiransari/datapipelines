@@ -33,6 +33,8 @@ data class ReleaseDependencyProperties(
     val metadataTimeoutSeconds: Int = DEFAULT_METADATA_TIMEOUT_SECONDS,
     /** #786 §E.3 — the ceiling of any one provider statement inside the plan's deadline; never above [metadataTimeoutSeconds]. */
     val statementTimeoutSeconds: Int = DEFAULT_STATEMENT_TIMEOUT_SECONDS,
+    /** Base query size for the boot-time lake reference backfill. */
+    val lakeReferenceBackfillPageSize: Int = LakeReferenceBackfill.DEFAULT_PAGE_SIZE,
 ) {
     init {
         require(maxDepth in 1..MAX_DEPTH_CEILING) { "$PREFIX.max-depth must be 1..$MAX_DEPTH_CEILING, was $maxDepth" }
@@ -51,6 +53,10 @@ data class ReleaseDependencyProperties(
         }
         require(maxResolveBatchSize in 1..GraphLimits.MAX_RESOLVE_BATCH_SIZE) {
             "$PREFIX.max-resolve-batch-size must be 1..${GraphLimits.MAX_RESOLVE_BATCH_SIZE}, was $maxResolveBatchSize"
+        }
+        require(lakeReferenceBackfillPageSize in 1..MAX_LAKE_REFERENCE_BACKFILL_PAGE_SIZE) {
+            "$PREFIX.lake-reference-backfill-page-size must be 1..$MAX_LAKE_REFERENCE_BACKFILL_PAGE_SIZE, " +
+                "was $lakeReferenceBackfillPageSize"
         }
         require(metadataTimeoutSeconds in 1..MAX_METADATA_TIMEOUT_SECONDS) {
             "$PREFIX.metadata-timeout-seconds must be 1..$MAX_METADATA_TIMEOUT_SECONDS, was $metadataTimeoutSeconds"
@@ -100,5 +106,7 @@ data class ReleaseDependencyProperties(
         const val MAX_METADATA_TIMEOUT_SECONDS = 120
         const val DEFAULT_STATEMENT_TIMEOUT_SECONDS = 5
         const val MAX_STATEMENT_TIMEOUT_SECONDS = 30
+
+        private const val MAX_LAKE_REFERENCE_BACKFILL_PAGE_SIZE = 1_000
     }
 }
