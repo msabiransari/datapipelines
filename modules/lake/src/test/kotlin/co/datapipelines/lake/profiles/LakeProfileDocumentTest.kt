@@ -157,6 +157,34 @@ class LakeProfileDocumentTest {
         failure.details shouldBe mapOf("path" to "write.row_group_bytes", "reason" to LakeProfileDocument.OUT_OF_RANGE)
     }
 
+    @ParameterizedTest(name = "{0} -> ({1}, {2}, {3})")
+    @MethodSource("diagnosticMappings")
+    fun `refusalDiagnostic projects every validation refusal onto safe static fields`(
+        label: String,
+        json: String,
+        expectedKey: String,
+        expectedRule: String,
+        expectedBound: String,
+    ) {
+        label.isNotBlank() shouldBe true
+        val failure = shouldThrow<DatapipelinesException> { LakeProfileDocument.parse(json) }
+        LakeProfileDocument.refusalDiagnostic(failure) shouldBe ProfileRefusalDiagnostic(expectedKey, expectedRule, expectedBound)
+    }
+
+    @Test
+    fun `refusalDiagnostic sanitizes unrecognized path and reason without reading exception message`() {
+        val failure =
+            DatapipelinesException(
+                PipelineErrorCodes.Lake.PROFILE_INVALID,
+                "secret-message-value=999999",
+                mapOf("path" to "evil.sentinel_key", "reason" to "evil_sentinel_reason"),
+            )
+        LakeProfileDocument.refusalDiagnostic(failure) shouldBe ProfileRefusalDiagnostic("unknown_key", "unknown_rule", "none")
+
+        val missing = DatapipelinesException(PipelineErrorCodes.Lake.PROFILE_INVALID, "secret-message-value=999999")
+        LakeProfileDocument.refusalDiagnostic(missing) shouldBe ProfileRefusalDiagnostic("unknown_key", "unknown_rule", "none")
+    }
+
     companion object {
         private const val KIB = 1024L
         private const val MIB = 1024L * KIB
@@ -272,6 +300,164 @@ class LakeProfileDocumentTest {
                 arrayOf("maintenance.pause", listOf("maintenance.pause" to "{}")),
                 arrayOf("write.compression", listOf("write.compression" to "\"zstd\"")),
                 arrayOf("admission", listOf("admission" to "{}")),
+            )
+
+        @JvmStatic
+        fun diagnosticMappings(): List<Array<Any>> =
+            rangeDiagnosticMappings() + crossKeyAndKeepDiagnosticMappings() + structuralDiagnosticMappings()
+
+        private fun rangeDiagnosticMappings(): List<Array<Any>> =
+            listOf(
+                arrayOf("target out_of_range", document(TARGET to "${1024 * MIB}"), TARGET, "out_of_range", "16777216..536870912"),
+                arrayOf("cap out_of_range", document(CAP to "0"), CAP, "out_of_range", "1..9223372036854775807"),
+                arrayOf(
+                    "row_group out_of_range",
+                    document("write.row_group_bytes" to "1"),
+                    "write.row_group_bytes",
+                    "out_of_range",
+                    "65536..9223372036854775807",
+                ),
+                arrayOf(
+                    "compact_min_small_files out_of_range",
+                    document("maintenance.compact_min_small_files" to "1"),
+                    "maintenance.compact_min_small_files",
+                    "out_of_range",
+                    "2..2147483647",
+                ),
+                arrayOf(
+                    "rewrite_manifests_min_count out_of_range",
+                    document("maintenance.rewrite_manifests_min_count" to "1"),
+                    "maintenance.rewrite_manifests_min_count",
+                    "out_of_range",
+                    "2..2147483647",
+                ),
+                arrayOf(
+                    "cleanup_interval_hours out_of_range",
+                    document("maintenance.cleanup_interval_hours" to "0"),
+                    "maintenance.cleanup_interval_hours",
+                    "out_of_range",
+                    "1..2147483647",
+                ),
+                arrayOf(
+                    "lateness_sample out_of_range",
+                    document("reporting.lateness_sample" to "201"),
+                    "reporting.lateness_sample",
+                    "out_of_range",
+                    "2..200",
+                ),
+                arrayOf(
+                    "lateness_min_deliveries out_of_range",
+                    document("reporting.lateness_min_deliveries" to "1"),
+                    "reporting.lateness_min_deliveries",
+                    "out_of_range",
+                    "2..2147483647",
+                ),
+                arrayOf("ratio out_of_range", document(RATIO to "1"), RATIO, "out_of_range", "(0,1)"),
+                arrayOf("overdue_factor out_of_range", document(FACTOR to "100.01"), FACTOR, "out_of_range", "(1,100]"),
+            )
+
+        private fun crossKeyAndKeepDiagnosticMappings(): List<Array<Any>> =
+            listOf(
+                arrayOf(
+                    "below_twice_target",
+                    document(TARGET to "123456789", CAP to "200000000"),
+                    CAP,
+                    "below_twice_target",
+                    ">=2*maintenance.target_file_bytes",
+                ),
+                arrayOf(
+                    "above_target",
+                    document(TARGET to "${16 * MIB}", CAP to "${32 * MIB}", "write.row_group_bytes" to "${32 * MIB}"),
+                    "write.row_group_bytes",
+                    "above_target",
+                    "<=maintenance.target_file_bytes",
+                ),
+                arrayOf(
+                    "above_sample",
+                    document("reporting.lateness_sample" to "5", "reporting.lateness_min_deliveries" to "6"),
+                    "reporting.lateness_min_deliveries",
+                    "above_sample",
+                    "<=reporting.lateness_sample",
+                ),
+                arrayOf(
+                    "keep out_of_range",
+                    document("retention.keep" to """[{"period":"day","keep_for":{"n":0,"unit":"days"}}]"""),
+                    "retention.keep",
+                    "out_of_range",
+                    "1..unit.maxN",
+                ),
+                arrayOf(
+                    "keep shorter_than_period",
+                    document("retention.keep" to """[{"period":"month","keep_for":{"n":15,"unit":"days"}}]"""),
+                    "retention.keep",
+                    "keep_for_shorter_than_period",
+                    ">=one_period",
+                ),
+                arrayOf(
+                    "keep too_many_keeps",
+                    document("retention.keep" to """[{"period":"day","keep_for":{"n":401,"unit":"days"}}]"""),
+                    "retention.keep",
+                    "too_many_keeps",
+                    "<=${KeepRuleLimits.MAX_LIVE_KEEPS}",
+                ),
+                arrayOf(
+                    "keep nested unknown member",
+                    document("retention.keep" to """[{"period":"day","keep_for":{"n":7,"unit":"days"},"extra_secret":1}]"""),
+                    "retention.keep",
+                    "unknown_key",
+                    "none",
+                ),
+                arrayOf(
+                    "keep nested keep_for unknown member",
+                    document("retention.keep" to """[{"period":"day","keep_for":{"n":7,"unit":"days","extra_secret":1}}]"""),
+                    "retention.keep",
+                    "unknown_key",
+                    "none",
+                ),
+            )
+
+        private fun structuralDiagnosticMappings(): List<Array<Any>> =
+            listOf(
+                arrayOf(
+                    "keep duplicate_period",
+                    document(
+                        "retention.keep" to
+                            """[{"period":"day","keep_for":{"n":7,"unit":"days"}},{"period":"day","keep_for":{"n":14,"unit":"days"}}]""",
+                    ),
+                    "retention.keep",
+                    "duplicate_period",
+                    "none",
+                ),
+                arrayOf(
+                    "keep bad period",
+                    document("retention.keep" to """[{"period":"decade","keep_for":{"n":1,"unit":"years"}}]"""),
+                    "retention.keep",
+                    "period",
+                    "none",
+                ),
+                arrayOf(
+                    "keep bad unit",
+                    document("retention.keep" to """[{"period":"day","keep_for":{"n":1,"unit":"hours"}}]"""),
+                    "retention.keep",
+                    "unit",
+                    "none",
+                ),
+                arrayOf("malformed json", "not json", "$", "json", "none"),
+                arrayOf("non-object root", "[]", "$", "type", "none"),
+                arrayOf("missing group", document("write" to null), "write", "required", "none"),
+                arrayOf("non-object group", document("write" to "[]"), "write", "type", "none"),
+                arrayOf("missing dotted key", document("write.row_group_bytes" to null), "write.row_group_bytes", "required", "none"),
+                arrayOf("whole_number", document(TARGET to "67108864.5"), TARGET, "whole_number", "none"),
+                arrayOf("window grammar", document("maintenance.window" to "\"2am-5am\""), "maintenance.window", "grammar", "none"),
+                arrayOf(
+                    "bad time zone",
+                    document("retention.keep_time_zone" to "\"Mars/Olympus_Mons\""),
+                    "retention.keep_time_zone",
+                    "time_zone",
+                    "none",
+                ),
+                arrayOf("unknown top-level group", document("sentinel_group" to "{}"), "unknown_key", "unknown_key", "none"),
+                arrayOf("unknown nested key", document("write.sentinel_key" to "1"), "unknown_key", "unknown_key", "none"),
             )
     }
 }

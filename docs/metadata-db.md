@@ -1,9 +1,9 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.91 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.92 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
-**Last updated:** 2026-12-17
+**Last updated:** 2026-12-20
 
 ---
 
@@ -2368,7 +2368,7 @@ CREATE TABLE lake_storage_inventory (
 
 **Notes:**
 - **One inventory, one time.** `measured_at` is the catalog's clock at the cleanup's listing, the same on all six rows ("in the bucket at"), and `run_id` the maintenance run whose cleanup measured it (no foreign key: the figures outlive the run row). Every listed object falls in exactly one row, the first that fits, so the six `object_count`s and `bytes` add up to the listing; if they ever do not, nothing is written and the previous six rows stay.
-- **Replaced, never appended.** A cleanup deletes the table's rows and inserts its six in one transaction. A refused cleanup (no listing) writes nothing; a purge deletion writes nothing, so a purged table keeps its last inventory.
+- **Replaced by a newer one, never appended.** A cleanup deletes the table's rows and inserts its six in one transaction, only when the table has none or its `measured_at` is strictly later than the stored one (#996). The transaction first locks the table's `lake_tables_managed` row (`FOR NO KEY UPDATE`), so writers of one table take turns even before its first inventory, and then compares the two times in a second statement at `TIMESTAMPTZ` precision. An older or equal time writes nothing and is not an error: at equal times the first committed six rows stay, their `run_id` included. A refused cleanup (no listing) writes nothing; a purge deletion writes nothing, so a purged table keeps its last inventory.
 - **Read** in one statement by table id (the primary key): the six rows with their time, or "not measured yet" when there is none — never zero. It is not summed with the planner's figures ([§4.57](#457-lake_table_measurements), [§4.58](#458-lake_storage_usage)): two sources, two times.
 
 ### 4.61 `published_mutation_reservations`
@@ -4220,6 +4220,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-20 | v1.92 | #996 (dp-lake) | §4.60 `lake_storage_inventory`: a cleanup's six rows replace the stored ones only when their `measured_at` is strictly later, decided under a `FOR NO KEY UPDATE` lock on the table's `lake_tables_managed` row; at equal times the first committed rows and their `run_id` stay. No DDL change. |
 | 2026-12-18 | v1.91 | startup order (#1293 round 5) | §Business V2: the provider configuration import commits between the public and the Business migration; the issuer backfill's ambiguous branch is unreachable under `uq_auth_providers_oidc_issuer`. No DDL change. Status line corrected from v1.89 (v1.90 had not raised it). |
 | 2026-12-18 | v1.90 | V77 / Business V2 (#1293 round 5) | **V77** (edited in place, never applied outside lane scratch databases): `public.member_mfa_challenges` gains `provider_id UUID NULL`, `provider_revision BIGINT NULL` and `chk_member_mfa_challenges_provider_pin` (§8.7). **Business V2** (edited in place): `business_auth.service_keys` gains `managed_jwks_digest TEXT NULL`; `chk_business_service_keys_material` requires it for `managed_jwks` and forbids it for `public_jwk`. |
 | 2026-12-17 | v1.89 | P01b review (#1291) | **§7.14** step 5: a checkpoint older than a revocation brings the revoked authority back, so later revocations are applied again before the restored deployment opens. No schema change. |

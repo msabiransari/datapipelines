@@ -1,9 +1,9 @@
 # Observability Specification
 
-**Status:** v1.107 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
+**Status:** v1.108 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-19
+**Last updated:** 2026-12-21
 
 ---
 
@@ -547,7 +547,7 @@ The `lake-maintenance` scheduler task, one instance per managed table ([Lake: ma
 
 #### 3.4V Lake maintenance planner events (#959)
 
-The `lake-maintenance-planner` recurring task ([Lake: maintenance runs](lake.md#11-maintenance-runs)). Events carry table ids and counts only: no path, no storage endpoint, no message text, no credential. Failures use §3.4G's safe shape (`cause` = the class, the first SQLSTATE).
+The `lake-maintenance-planner` recurring task ([Lake: maintenance runs](lake.md#11-maintenance-runs)). Events carry table ids and counts only — with the single exception of `lake.maintenance.plan_profile_invalid` (#1015), which carries the constrained profile name (`profile`), `profile_id`, allowlisted `key`, closed `rule` and static `bound` once per refused profile id per pass — and never a path, storage endpoint, profile value, unknown key text, message text, throwable or credential. Failures use §3.4G's safe shape (`cause` = the class, the first SQLSTATE).
 
 | Level | Event | When | Fields |
 |---|---|---|---|
@@ -557,6 +557,7 @@ The `lake-maintenance-planner` recurring task ([Lake: maintenance runs](lake.md#
 | INFO | `lake.maintenance.plan_read_ended` | An abandoned read ended (also one whose client construction failed late): it wrote nothing, closed whatever client it held, and its thread ended; the limit frees one | `table_id`, `published` (always `false`) |
 | WARN | `lake.maintenance.plan_measure_failed` | A measurement failed (also a reader client that could not be built): its attempt and error code are stamped, the last good figures kept | `table_id`, `cause` |
 | WARN | `lake.maintenance.plan_write_failed` | A measurement's own database write failed: the row keeps what it held | `table_id`, `cause` |
+| WARN | `lake.maintenance.plan_profile_invalid` | #1015: a stored lake profile failed validation (`lake.profile.invalid`) during measurement or decision: measurement stamps the attempt and `lake.profile.invalid` while keeping last good figures without starting a reader, decision skips the row, and healthy tables keep planning; emitted once per refused profile id per pass with no throwable | `profile` (constrained name), `profile_id`, `key` (`$`, allowlisted group/key, `retention.keep` for nested keep-rule members, or `unknown_key`), `rule` (closed validator reason or `unknown_rule`), `bound` (static range/relationship or `none`) |
 
 #### 3.4W Lake cleanup events (#962)
 
@@ -976,6 +977,7 @@ This is a construction rule, not a filter — the redacting encoder covers logs,
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-21 | v1.108 | 1015 (#1015) | **§3.4V**: documents the exception to planner log fields and adds WARN `lake.maintenance.plan_profile_invalid` (`profile`, `profile_id`, `key`, `rule`, `bound`; once per refused profile id per pass, no throwable) when a stored lake profile fails validation during measurement or decision. |
 | 2026-12-16 | v1.107 | 1306 (#1306) — renumbered at merge after #1291's v1.106 | **§3.4S** gains INFO `lake.append.ordered_scan_batched` (`cause=memory_limit`, `engine_reading`): the primary ordered scan exhausted the staging database's memory limit before opening a cursor and the batched wide-row fallback begins. |
 | 2026-12-17 | v1.106 | 1291 (#1291, P01b promotion transport) | **§3.4D**'s promotion lines name the operation: `plan_ready`, `step` and `run_ended` carry `operation_id` (and `step` its `step_id`) in place of `run_id`; `step` gains the outcome `settled_stopped`, `run_ended` the state `unknown`. The receiver's line carries `operation_id`, `step_id`, `family`, `added`, `unchanged` and `staged` in place of `run_id`, `objects`, the per-arm counts and `actor`. |
 | 2026-12-16 | v1.105 | 1289 (#1289, R02b result recovery) | New **§3.4AC**: the `result.*` events of shared computations, their recovery and the restore quarantine; `result` joins the enforced namespaces. **§4.1** gains `datapipelines.result.coordination`; `datapipelines.result.reuse` gains the outcome `joined` and loses `not_published`, which the coordination counter replaces. `retention.step_failed` may name `result_fills`. No id, locator or digest is a tag. |
