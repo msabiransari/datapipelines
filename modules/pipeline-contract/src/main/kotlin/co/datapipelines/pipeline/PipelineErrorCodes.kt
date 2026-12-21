@@ -938,7 +938,11 @@ object PipelineErrorCodes {
 
         const val IN_USE = "datasource.in_use"
 
-        /** #818 — an edit or delete of the managed lake datasource, which the server owns (§13.8). 409. */
+        /**
+         * #818, #823 — the server owns the managed lake datasource and its workspace grants (§13.8): the
+         * registry refuses an edit or a delete, and the REST and UI grant handlers refuse a revoke of a
+         * workspace grant. 409.
+         */
         const val MANAGED = "datasource.managed"
 
         /**

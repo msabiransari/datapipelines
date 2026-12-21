@@ -789,8 +789,10 @@ private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
         // recorded as broken: the content a party behind us serves failed, like
         // `datasource_connection_failed`, so 502 and the WARN demotion below.
         PipelineErrorCodes.Datasource.LAKE_TABLE_UNAVAILABLE to HttpStatus.BAD_GATEWAY,
-        // #818 (dp-lake record §6) — the managed lake datasource is configuration's, so an edit or a delete
-        // conflicts with the server's ownership of the row: 409, like `datasource.in_use`.
+        // #818 (dp-lake record §6), #823 — the managed lake datasource is configuration's: the server owns
+        // that datasource and its workspace grants, so a revoke of a grant (the REST and UI grant handlers
+        // refuse it) or an edit or a delete (the registry refuses it) conflicts with that ownership: 409,
+        // like `datasource.in_use`.
         PipelineErrorCodes.Datasource.MANAGED to HttpStatus.CONFLICT,
         // #841 (G0) — an exhausted writer-guard wait: another change holds the lock, retry later, like every
         // `<family>.release.busy`. `datasource.` and `endpoint.` have no 409 family default; `schedule.` does.
