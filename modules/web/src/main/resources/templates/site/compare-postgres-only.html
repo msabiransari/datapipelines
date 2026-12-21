@@ -111,10 +111,9 @@
           ever write. The agent's SQL runs against your real schema with a key you issued and can revoke; the
           database password itself never leaves the deployment.
         </p>
-        <!-- claim: docs/pipeline-contract.md §8 -->
+        <!-- claim: docs/staging.md §3.1 — staging database per execution -->
         <p>
-          The scratch engine is per run, so there is nothing new to operate when the second source arrives. The
-          join happens in an H2 workbench that exists for exactly that execution. And when the result of a pipeline
+          With a second source, the join runs in a temporary staging database for that execution. When the result of a pipeline
           belongs back in Postgres, a rollup table a dashboard reads, say, a write-back node lands it in a
           database you already run. You only meet a second deployment if you decide the data volume, not the
           question count, has earned one.

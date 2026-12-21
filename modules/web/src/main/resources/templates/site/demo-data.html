@@ -96,7 +96,7 @@
           weather?</em> It is asked of the NYC taxi dataset the TLC publishes, and answered across <span th:text="${facts.demoEngineCountWord('nyc')}">three</span> engines on purpose. Yellow-taxi trips live on
           <strong>Postgres</strong>, NOAA daily weather on <strong>MySQL</strong>, and the TLC zones and rate
           reference tables on <strong>SQLite</strong>. A single pipeline joins all three, staging each source's
-          rows in memory for the run. The window is <strong>2023-01 through 2024-12</strong>.
+          rows in the demo's in-memory H2 database for the run. The window is <strong>2023-01 through 2024-12</strong>.
         </p>
         <!-- claim: scripts/sample-data/sources.lock param ghcn_stations — the five station ids -->
         <p>

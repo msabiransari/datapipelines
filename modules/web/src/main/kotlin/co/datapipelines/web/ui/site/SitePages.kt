@@ -305,8 +305,8 @@ object SitePages {
             path = "/federated-query",
             title = "Federated query and data virtualization: cross-database joins",
             description =
-                "Join Postgres to MySQL to SQLite in one pipeline. Each source is read in place, " +
-                    "the join runs in an in-memory staging database, and nothing is landed.",
+                "Join Postgres, MySQL and SQLite in one pipeline. Read each source in place and join the results " +
+                    "in per-run staging with H2 or DuckDB.",
             view = "site/federated-query",
         )
 

@@ -79,9 +79,9 @@
           <p>Datasource passwords are AES-256-GCM encrypted in the metadata database with the datasource name bound as additional authenticated data, and the app refuses to start without a valid key.</p>
         </article>
         <article class="card">
-          <!-- claim: docs/staging.md §1 -->
+          <!-- claim: docs/staging.md §3.1 — staging database per execution -->
           <h3>Cross-database joins land nothing</h3>
-          <p>A pipeline that reads across engines stages each result set into an in-memory database created for that one execution, joins there, and destroys it when the execution ends. <a th:href="@{/federated-query}">How the staging join works</a>.</p>
+          <p>A pipeline that reads across engines stages each result set into a temporary staging database for that execution and joins the results there. <a th:href="@{/federated-query}">How the staging join works</a>.</p>
         </article>
       </div>
     </div>
