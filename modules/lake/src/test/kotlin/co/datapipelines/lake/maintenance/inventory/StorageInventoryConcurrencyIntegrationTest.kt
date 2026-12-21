@@ -73,7 +73,7 @@ class StorageInventoryConcurrencyIntegrationTest {
         breakdownOf(latest).row(StorageRow.NOT_REFERENCED) shouldBe RowFigure(1, LATER_BYTES)
         stored(t.id) shouldBe expected
         inventory.forTable(t.id) shouldBe StorageInventory.Measured(latest.listingTime, latest.runId, breakdownOf(latest))
-        result.outcome shouldBe MaintenanceOutcome.DONE
+        result.outcome shouldBe MaintenanceOutcome.NOTHING_TO_DO // nothing expired, nothing deleted: the skip adds no failure
         result.details["observer"] shouldBe ObserverOutcome.OK.wire
 
         // Another table is judged by its own rows only: the older time is its first measurement.
