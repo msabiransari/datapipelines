@@ -640,6 +640,124 @@ class ManagedLakeRetirementE2eTest {
         withClue("$description within $budgetMillis ms") { predicate() shouldBe true }
     }
 
+    /** The metadata-database side of the fixture: out-of-band catalog and datasource-row writes. */
+    private class RetirementMetadata(
+        private val database: SharedE2e.SharedPostgresRef,
+    ) {
+        fun <T> withConnection(block: (Connection) -> T): T =
+            DriverManager.getConnection(database.jdbcUrl, database.username, database.password).use(block)
+
+        fun querySystemActor(): UUID =
+            withConnection { connection ->
+                connection.createStatement().use { st ->
+                    st.executeQuery("SELECT created_by FROM datasources WHERE name = '${ManagedLakeReadsFixture.LAKE}'").use { rs ->
+                        rs.next() shouldBe true
+                        rs.getObject(1, UUID::class.java)
+                    }
+                }
+            }
+
+        fun seedManagedTableAt(location: String): UUID =
+            withConnection { connection ->
+                val actor = querySystemActor()
+                val namespaceId = UUID.randomUUID()
+                val id = UUID.randomUUID()
+                connection.createStatement().use {
+                    it.execute(
+                        "INSERT INTO lake_namespaces (id, name, status, created_by) VALUES ('$namespaceId', 'sales', 'active', '$actor')",
+                    )
+                    it.execute(
+                        "INSERT INTO lake_tables_managed (id, namespace_id, name, status, policy_json, profile_id, created_by) " +
+                            "VALUES ('$id', '$namespaceId', 'trips', 'active', '{}', " +
+                            "(SELECT id FROM lake_profiles WHERE is_default), '$actor')",
+                    )
+                }
+                ManagedLakeReadsFixture.underLease(connection) {
+                    connection
+                        .prepareStatement(
+                            "INSERT INTO iceberg_tables (catalog_name, table_namespace, table_name, metadata_location, " +
+                                "previous_metadata_location, iceberg_type) VALUES (?, 'sales', 'trips', ?, NULL, 'TABLE')",
+                        ).use { ps ->
+                            ps.setString(1, ManagedLakeReadsFixture.LAKE)
+                            ps.setString(2, location)
+                            ps.executeUpdate() shouldBe 1
+                        }
+                }
+                id
+            }
+
+        fun moveCatalogLocation(nextLocation: String) {
+            withConnection { connection ->
+                ManagedLakeReadsFixture.underLease(connection) {
+                    connection
+                        .prepareStatement(
+                            "UPDATE iceberg_tables SET previous_metadata_location = metadata_location, " +
+                                "metadata_location = ? WHERE catalog_name = ? AND table_namespace = 'sales' AND table_name = 'trips'",
+                        ).use { ps ->
+                            ps.setString(1, nextLocation)
+                            ps.setString(2, ManagedLakeReadsFixture.LAKE)
+                            ps.executeUpdate() shouldBe 1
+                        }
+                }
+            }
+        }
+
+        fun catalogLocation(): String =
+            withConnection { connection ->
+                connection
+                    .prepareStatement(
+                        "SELECT metadata_location FROM iceberg_tables " +
+                            "WHERE catalog_name = ? AND table_namespace = 'sales' AND table_name = 'trips'",
+                    ).use { ps ->
+                        ps.setString(1, ManagedLakeReadsFixture.LAKE)
+                        ps.executeQuery().use { rs ->
+                            rs.next() shouldBe true
+                            rs.getString(1)
+                        }
+                    }
+            }
+
+        fun bumpDatasourceTimestampOnly(): Instant =
+            withConnection { connection ->
+                connection
+                    .prepareStatement(
+                        "UPDATE datasources SET updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 second') " +
+                            "WHERE name = ? RETURNING updated_at",
+                    ).use { ps ->
+                        ps.setString(1, ManagedLakeReadsFixture.LAKE)
+                        ps.executeQuery().use { rs ->
+                            rs.next() shouldBe true
+                            rs.getTimestamp(1).toInstant()
+                        }
+                    }
+            }
+
+        fun datasourceUpdatedAt(): Instant =
+            withConnection { connection ->
+                connection.prepareStatement("SELECT updated_at FROM datasources WHERE name = ?").use { ps ->
+                    ps.setString(1, ManagedLakeReadsFixture.LAKE)
+                    ps.executeQuery().use { rs ->
+                        rs.next() shouldBe true
+                        rs.getTimestamp(1).toInstant()
+                    }
+                }
+            }
+
+        fun updateDatasourceDescriptionOutOfBand(description: String) {
+            withConnection { connection ->
+                connection
+                    .prepareStatement(
+                        "UPDATE datasources SET description = ?, " +
+                            "updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 second') WHERE name = ?",
+                    ).use { ps ->
+                        ps.setString(1, description)
+                        ps.setString(2, ManagedLakeReadsFixture.LAKE)
+                        ps.executeUpdate() shouldBe 1
+                    }
+            }
+        }
+    }
+
     private companion object {
         const val CLASS_TIMEOUT_SECONDS = 300L
         const val LAKE = "lake"
@@ -661,123 +779,5 @@ class ManagedLakeRetirementE2eTest {
         const val METADATA = "s3://$BUCKET/iceberg/trips_iceberg/metadata"
         const val PREVIOUS = "$METADATA/00001-7c81713e-1543-46ec-b6f4-6b3875c8b8c3.metadata.json"
         const val CURRENT = "$METADATA/00002-dba28368-bd68-452e-bd41-3bac13f6d77b.metadata.json"
-    }
-}
-
-/** The metadata-database side of [ManagedLakeRetirementE2eTest]: out-of-band catalog and datasource-row writes. */
-private class RetirementMetadata(
-    private val database: SharedE2e.SharedPostgresRef,
-) {
-    fun <T> withConnection(block: (Connection) -> T): T =
-        DriverManager.getConnection(database.jdbcUrl, database.username, database.password).use(block)
-
-    fun querySystemActor(): UUID =
-        withConnection { connection ->
-            connection.createStatement().use { st ->
-                st.executeQuery("SELECT created_by FROM datasources WHERE name = '${ManagedLakeReadsFixture.LAKE}'").use { rs ->
-                    rs.next() shouldBe true
-                    rs.getObject(1, UUID::class.java)
-                }
-            }
-        }
-
-    fun seedManagedTableAt(location: String): UUID =
-        withConnection { connection ->
-            val actor = querySystemActor()
-            val namespaceId = UUID.randomUUID()
-            val id = UUID.randomUUID()
-            connection.createStatement().use {
-                it.execute(
-                    "INSERT INTO lake_namespaces (id, name, status, created_by) VALUES ('$namespaceId', 'sales', 'active', '$actor')",
-                )
-                it.execute(
-                    "INSERT INTO lake_tables_managed (id, namespace_id, name, status, policy_json, profile_id, created_by) " +
-                        "VALUES ('$id', '$namespaceId', 'trips', 'active', '{}', " +
-                        "(SELECT id FROM lake_profiles WHERE is_default), '$actor')",
-                )
-            }
-            ManagedLakeReadsFixture.underLease(connection) {
-                connection
-                    .prepareStatement(
-                        "INSERT INTO iceberg_tables (catalog_name, table_namespace, table_name, metadata_location, " +
-                            "previous_metadata_location, iceberg_type) VALUES (?, 'sales', 'trips', ?, NULL, 'TABLE')",
-                    ).use { ps ->
-                        ps.setString(1, ManagedLakeReadsFixture.LAKE)
-                        ps.setString(2, location)
-                        ps.executeUpdate() shouldBe 1
-                    }
-            }
-            id
-        }
-
-    fun moveCatalogLocation(nextLocation: String) {
-        withConnection { connection ->
-            ManagedLakeReadsFixture.underLease(connection) {
-                connection
-                    .prepareStatement(
-                        "UPDATE iceberg_tables SET previous_metadata_location = metadata_location, " +
-                            "metadata_location = ? WHERE catalog_name = ? AND table_namespace = 'sales' AND table_name = 'trips'",
-                    ).use { ps ->
-                        ps.setString(1, nextLocation)
-                        ps.setString(2, ManagedLakeReadsFixture.LAKE)
-                        ps.executeUpdate() shouldBe 1
-                    }
-            }
-        }
-    }
-
-    fun catalogLocation(): String =
-        withConnection { connection ->
-            connection
-                .prepareStatement(
-                    "SELECT metadata_location FROM iceberg_tables " +
-                        "WHERE catalog_name = ? AND table_namespace = 'sales' AND table_name = 'trips'",
-                ).use { ps ->
-                    ps.setString(1, ManagedLakeReadsFixture.LAKE)
-                    ps.executeQuery().use { rs ->
-                        rs.next() shouldBe true
-                        rs.getString(1)
-                    }
-                }
-        }
-
-    fun bumpDatasourceTimestampOnly(): Instant =
-        withConnection { connection ->
-            connection
-                .prepareStatement(
-                    "UPDATE datasources SET updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 second') " +
-                        "WHERE name = ? RETURNING updated_at",
-                ).use { ps ->
-                    ps.setString(1, ManagedLakeReadsFixture.LAKE)
-                    ps.executeQuery().use { rs ->
-                        rs.next() shouldBe true
-                        rs.getTimestamp(1).toInstant()
-                    }
-                }
-        }
-
-    fun datasourceUpdatedAt(): Instant =
-        withConnection { connection ->
-            connection.prepareStatement("SELECT updated_at FROM datasources WHERE name = ?").use { ps ->
-                ps.setString(1, ManagedLakeReadsFixture.LAKE)
-                ps.executeQuery().use { rs ->
-                    rs.next() shouldBe true
-                    rs.getTimestamp(1).toInstant()
-                }
-            }
-        }
-
-    fun updateDatasourceDescriptionOutOfBand(description: String) {
-        withConnection { connection ->
-            connection
-                .prepareStatement(
-                    "UPDATE datasources SET description = ?, updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 second') " +
-                        "WHERE name = ?",
-                ).use { ps ->
-                    ps.setString(1, description)
-                    ps.setString(2, ManagedLakeReadsFixture.LAKE)
-                    ps.executeUpdate() shouldBe 1
-                }
-        }
     }
 }
