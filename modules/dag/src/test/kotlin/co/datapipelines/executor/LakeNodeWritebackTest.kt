@@ -927,9 +927,9 @@ private class GatedSecondAppendConnectionFactory(
 
     override fun prepareDelivery(
         executionId: UUID,
-        bytes: Long,
+        reservationBytes: Long,
     ): StagingPreparation {
-        val base = delegate.prepareDelivery(executionId, bytes)
+        val base = delegate.prepareDelivery(executionId, reservationBytes)
         return object : StagingPreparation by base {
             override fun open(initializer: TrustedStagingInitializer): Staging =
                 GatedStaging(base.open(initializer), enteredGap, releaseGap)
