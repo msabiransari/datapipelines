@@ -13,13 +13,16 @@ import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.MethodOrderer
+import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.junit.jupiter.api.TestMethodOrder
 import org.junit.jupiter.api.Timeout
+import org.junit.jupiter.api.assertAll
 import org.slf4j.LoggerFactory
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.context.ConfigurableApplicationContext
-import org.springframework.data.redis.core.StringRedisTemplate
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.wait.strategy.Wait
 import org.testcontainers.utility.DockerImageName
@@ -65,6 +68,7 @@ import kotlin.io.path.relativeTo
  *    on non-`projection_repair` / legacy envelopes.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @Timeout(CLASS_TIMEOUT_SECONDS)
 class ManagedLakeRetirementE2eTest {
     private val writerSecret = "w-" + UUID.randomUUID().toString().replace("-", "")
@@ -89,6 +93,7 @@ class ManagedLakeRetirementE2eTest {
     private val booted = CopyOnWriteArrayList<ConfigurableApplicationContext>()
     private lateinit var instanceA: ConfigurableApplicationContext
     private lateinit var instanceB: ConfigurableApplicationContext
+    private val registryType by lazy { Class.forName("co.datapipelines.datasources.DatasourceRegistry") }
     private lateinit var tableId: UUID
     private lateinit var systemActor: UUID
 
@@ -121,6 +126,7 @@ class ManagedLakeRetirementE2eTest {
     }
 
     @Test
+    @Order(1)
     fun `delayed projection repair at K=1 suppresses duplicate rotation locally and on peer, then T4 reconcile forces retirement`() {
         val capture = attachLogCapture()
         try {
@@ -171,39 +177,22 @@ class ManagedLakeRetirementE2eTest {
             val t3 = datasourceUpdatedAt()
             (t3 > tBeforeRepair) shouldBe true
 
-            awaitCondition(PEER_WAIT_MILLIS, "peer B advances verified version to T3") {
-                reconcilePools(instanceB) == 0 && readerGeneration(instanceB) == g2B
+            // Non-destructive wait: polling reconcilePools here would itself retire G2 before B's comparison finishes.
+            awaitCondition(PEER_WAIT_MILLIS, "peer B processes projection_repair at T3") {
+                observedRowVersion(instanceB) == t3 || retiredGenerationsHolding(instanceB) > 1
             }
-            assertSuppressedAtT3(capture.events().drop(eventsBeforeRepair).map { it.formattedMessage }, g2A, g2B)
-
-            // Duplicate / delayed peer projection_repair message is suppressed with zero retirement.
-            publishRawInvalidation(instanceA, """{"origin":"foreign-delayed","name":"$LAKE","cause":"projection_repair"}""")
-            Thread.sleep(SHORT_SETTLE_MILLIS)
-            readerGeneration(instanceA) shouldBe g2A
-            readerGeneration(instanceB) shouldBe g2B
-
-            val eventsBeforeT4 = capture.events().size
-            updateDatasourceDescriptionOutOfBand("changed-at-t4")
-            reconcilePools(instanceA) shouldBe 1
-            retiredGenerationsHolding(instanceA) shouldBe 2
-            val reconcileEvent =
-                capture
-                    .events()
-                    .drop(eventsBeforeT4)
-                    .map { it.formattedMessage }
-                    .single { it.contains("event=lake.generation_retired") && it.contains(g2A.toString()) }
-            reconcileEvent shouldContain "datasource=$LAKE"
-            reconcileEvent shouldContain "trigger=registry_reconcile"
-
-            val refusalCode = leaseExpectingDatapipelinesErrorCode(instanceA)
-            refusalCode shouldBe "lake.unavailable"
-            println("TIMELINE_T3_T4 g1A=$g1A g2A=$g2A g1B=$g1B g2B=$g2B t3=$t3 refusal=$refusalCode")
+            assertSuppressedAtT3(capture, eventsBeforeRepair, g2A, g2B)
+            verifyDelayedDuplicateSuppressed(g2A, g2B)
+            verifyMandatoryReconcileAtT4(capture, g2A)
+            println("TIMELINE_T3_T4 g1A=$g1A g2A=$g2A g1B=$g1B g2B=$g2B t3=$t3 refusal=lake.unavailable")
         } finally {
             connB2.close()
             connA2.close()
         }
-        reapRetiredPools(instanceA)
-        awaitCondition(REAP_WAIT_MILLIS, "A reaps drained G2") { retiredGenerationsHolding(instanceA) == 1 }
+        awaitCondition(REAP_WAIT_MILLIS, "A reaps drained G2") {
+            reapRetiredPools(instanceA)
+            retiredGenerationsHolding(instanceA) == 1
+        }
         val g3A = readerGeneration(instanceA)
         g3A shouldNotBe g2A
         leaseManaged(instanceA).use { queryCount(it) shouldBe L2_ROWS }
@@ -211,35 +200,83 @@ class ManagedLakeRetirementE2eTest {
     }
 
     private fun assertSuppressedAtT3(
-        afterRepairLines: List<String>,
+        capture: SnapshotListAppender,
+        eventsBeforeRepair: Int,
         g2A: UUID,
         g2B: UUID,
     ) {
-        afterRepairLines.filter { it.contains("event=lake.generation_retired") && it.contains(g2A.toString()) }.shouldBeEmpty()
-        afterRepairLines.filter { it.contains("event=lake.generation_retired") && it.contains(g2B.toString()) }.shouldBeEmpty()
-        afterRepairLines.filter { it.contains("event=datasource.pool_invalidated_remotely") }.shouldBeEmpty()
+        // The third read comes first: an unconditional repair retirement must fail HERE, as lake.unavailable at K=1.
+        readerGeneration(instanceA) shouldBe g2A
+        leaseManaged(instanceA).use { queryCount(it) shouldBe L2_ROWS }
+        readerGeneration(instanceB) shouldBe g2B
+        leaseManaged(instanceB).use { queryCount(it) shouldBe L2_ROWS }
         retiredGenerationsHolding(instanceA) shouldBe 1
         retiredGenerationsHolding(instanceB) shouldBe 1
         reconcilePools(instanceA) shouldBe 0
         reconcilePools(instanceB) shouldBe 0
+        val afterRepairLines = capture.events().drop(eventsBeforeRepair).map { it.formattedMessage }
+        afterRepairLines.filter { it.contains("event=lake.generation_retired") && it.contains(g2A.toString()) }.shouldBeEmpty()
+        afterRepairLines.filter { it.contains("event=lake.generation_retired") && it.contains(g2B.toString()) }.shouldBeEmpty()
+        afterRepairLines.filter { it.contains("event=datasource.pool_invalidated_remotely") }.shouldBeEmpty()
+    }
+
+    /** The timestamp-only bump makes the processed message observable: both instances advance to T3b and keep G2. */
+    private fun verifyDelayedDuplicateSuppressed(
+        g2A: UUID,
+        g2B: UUID,
+    ) {
+        val t3b = bumpDatasourceTimestampOnly()
+        publishRawInvalidation(instanceA, """{"origin":"foreign-delayed","name":"$LAKE","cause":"projection_repair"}""")
+        awaitCondition(PEER_WAIT_MILLIS, "both instances suppress foreign-delayed and advance rowVersion to t3b") {
+            observedRowVersion(instanceA) == t3b && observedRowVersion(instanceB) == t3b
+        }
         readerGeneration(instanceA) shouldBe g2A
         readerGeneration(instanceB) shouldBe g2B
-        leaseManaged(instanceA).use { queryCount(it) shouldBe L2_ROWS }
-        leaseManaged(instanceB).use { queryCount(it) shouldBe L2_ROWS }
+    }
+
+    private fun verifyMandatoryReconcileAtT4(
+        capture: SnapshotListAppender,
+        g2A: UUID,
+    ) {
+        val eventsBeforeT4 = capture.events().size
+        updateDatasourceDescriptionOutOfBand("changed-at-t4")
+        val reconciled = reconcilePools(instanceA)
+        assertAll(
+            { reconciled shouldBe 1 },
+            { retiredGenerationsHolding(instanceA) shouldBe 2 },
+            {
+                val retired =
+                    capture
+                        .events()
+                        .drop(eventsBeforeT4)
+                        .map { it.formattedMessage }
+                        .filter { it.contains("event=lake.generation_retired") && it.contains(g2A.toString()) }
+                withClue("G2 retirement events at T4: $retired") {
+                    retired.size shouldBe 1
+                    retired.single() shouldContain "datasource=$LAKE"
+                    retired.single() shouldContain "trigger=registry_reconcile"
+                }
+            },
+            { leaseExpectingDatapipelinesErrorCode(instanceA) shouldBe "lake.unavailable" },
+        )
     }
 
     @Test
+    @Order(2)
     fun `late comparison after replacement is discarded and blocked comparison times out while still publishing to peer`() {
         val capture = attachLogCapture()
         try {
+            ensureCatalogAtCurrent()
             val gStartA = readerGeneration(instanceA)
             val gStartB = readerGeneration(instanceB)
             leaseManaged(instanceA).use { queryCount(it) shouldBe L2_ROWS }
             leaseManaged(instanceB).use { queryCount(it) shouldBe L2_ROWS }
 
             val gReplacedA = verifyLateComparisonAfterReplacement(capture, gStartA)
-            reapRetiredPools(instanceA)
-            awaitCondition(REAP_WAIT_MILLIS, "A reaps replaced generation") { retiredGenerationsHolding(instanceA) == 0 }
+            awaitCondition(REAP_WAIT_MILLIS, "A reaps replaced generation") {
+                reapRetiredPools(instanceA)
+                retiredGenerationsHolding(instanceA) == 0
+            }
             verifyBlockedComparisonTimeoutAndPublish(capture, gReplacedA, gStartB)
             drainBothInstances()
             verifyMandatoryLegacyPeerInvalidationAtK1(capture)
@@ -354,8 +391,10 @@ class ManagedLakeRetirementE2eTest {
                 retiredGenerationsHolding(instanceB) shouldBe 2
                 leaseExpectingDatapipelinesErrorCode(instanceB) shouldBe "lake.unavailable"
             }
-            reapRetiredPools(instanceB)
-            awaitCondition(REAP_WAIT_MILLIS, "B reaps G2 for recovery") { retiredGenerationsHolding(instanceB) == 1 }
+            awaitCondition(REAP_WAIT_MILLIS, "B reaps G2 for recovery") {
+                reapRetiredPools(instanceB)
+                retiredGenerationsHolding(instanceB) == 1
+            }
             val gPeer3 = readerGeneration(instanceB)
             gPeer3 shouldNotBe gPeer2
             leaseManaged(instanceB).use { queryCount(it) shouldBe L2_ROWS }
@@ -363,9 +402,9 @@ class ManagedLakeRetirementE2eTest {
     }
 
     private fun drainBothInstances() {
-        reapRetiredPools(instanceA)
-        reapRetiredPools(instanceB)
         awaitCondition(REAP_WAIT_MILLIS, "both instances reap drained retired pools") {
+            reapRetiredPools(instanceA)
+            reapRetiredPools(instanceB)
             retiredGenerationsHolding(instanceA) == 0 && retiredGenerationsHolding(instanceB) == 0
         }
     }
@@ -486,6 +525,44 @@ class ManagedLakeRetirementE2eTest {
         }
     }
 
+    /** Order 1 leaves the catalog at CURRENT; a standalone run of Order 2 starts from PREVIOUS and moves it here. */
+    private fun ensureCatalogAtCurrent() {
+        if (catalogLocation() != CURRENT) moveCatalogLocation(CURRENT)
+        runFreshnessRefresh(instanceA)
+        runFreshnessRefresh(instanceB)
+        drainBothInstances()
+    }
+
+    private fun catalogLocation(): String =
+        metadata { connection ->
+            connection
+                .prepareStatement(
+                    "SELECT metadata_location FROM iceberg_tables " +
+                        "WHERE catalog_name = ? AND table_namespace = 'sales' AND table_name = 'trips'",
+                ).use { ps ->
+                    ps.setString(1, LAKE)
+                    ps.executeQuery().use { rs ->
+                        rs.next() shouldBe true
+                        rs.getString(1)
+                    }
+                }
+        }
+
+    private fun bumpDatasourceTimestampOnly(): Instant =
+        metadata { connection ->
+            connection
+                .prepareStatement(
+                    "UPDATE datasources SET updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 second') " +
+                        "WHERE name = ? RETURNING updated_at",
+                ).use { ps ->
+                    ps.setString(1, LAKE)
+                    ps.executeQuery().use { rs ->
+                        rs.next() shouldBe true
+                        rs.getTimestamp(1).toInstant()
+                    }
+                }
+        }
+
     private fun datasourceUpdatedAt(): Instant =
         metadata { connection ->
             connection.prepareStatement("SELECT updated_at FROM datasources WHERE name = ?").use { ps ->
@@ -526,7 +603,11 @@ class ManagedLakeRetirementE2eTest {
 
     private fun invokeProjectionInvalidationCallback(context: ConfigurableApplicationContext) {
         val callback = context.getBean("lakeProjectionInvalidation")
-        callback.javaClass.getMethod("changed", String::class.java).invoke(callback, LAKE)
+        // The bean is a package-private SAM lambda: only the public interface's method is invocable from here.
+        Class
+            .forName("co.datapipelines.lake.delivery.LakeProjectionInvalidation")
+            .getMethod("changed", String::class.java)
+            .invoke(callback, LAKE)
     }
 
     private fun runFreshnessRefresh(context: ConfigurableApplicationContext): Int {
@@ -535,19 +616,19 @@ class ManagedLakeRetirementE2eTest {
         val catalog = catalogField.get(scheduler)
         val registry = context.getBean("datasourceRegistry")
         val catalogInterface = Class.forName("co.datapipelines.datasources.ManagedLakeCatalog")
-        return registry.javaClass
+        return registryType
             .getMethod("refreshManagedGenerations", catalogInterface)
             .invoke(registry, catalog) as Int
     }
 
     private fun reconcilePools(context: ConfigurableApplicationContext): Int {
         val registry = context.getBean("datasourceRegistry")
-        return registry.javaClass.getMethod("reconcilePools").invoke(registry) as Int
+        return registryType.getMethod("reconcilePools").invoke(registry) as Int
     }
 
     private fun reapRetiredPools(context: ConfigurableApplicationContext) {
         val registry = context.getBean("datasourceRegistry")
-        registry.javaClass.getMethod("reapRetiredPools").invoke(registry)
+        registryType.getMethod("reapRetiredPools").invoke(registry)
     }
 
     private fun retirePool(
@@ -557,7 +638,7 @@ class ManagedLakeRetirementE2eTest {
         val registry = context.getBean("datasourceRegistry")
         val causeClass = Class.forName("co.datapipelines.datasources.pooling.PoolRetirementCause")
         val cause = causeClass.getMethod("valueOf", String::class.java).invoke(null, causeName)
-        return registry.javaClass
+        return registryType
             .getMethod("retirePool", String::class.java, causeClass)
             .invoke(registry, LAKE, cause) as Boolean
     }
@@ -571,7 +652,7 @@ class ManagedLakeRetirementE2eTest {
         val providerClass = Class.forName("co.datapipelines.datasources.pooling.ProjectionRepairSnapshotProvider")
         val causeClass = Class.forName("co.datapipelines.datasources.pooling.PoolRetirementCause")
         val cause = causeClass.getMethod("valueOf", String::class.java).invoke(null, causeName)
-        return registry.javaClass
+        return registryType
             .getMethod("retirePoolAfterProjectionRepair", String::class.java, providerClass, causeClass)
             .invoke(registry, LAKE, provider, cause) as Boolean
     }
@@ -593,10 +674,28 @@ class ManagedLakeRetirementE2eTest {
         }
     }
 
-    private fun retiredGenerationsHolding(context: ConfigurableApplicationContext): Int {
+    private fun poolManager(context: ConfigurableApplicationContext): Any {
         val registry = context.getBean("datasourceRegistry")
-        val poolManagerField = registry.javaClass.getDeclaredField("poolManager").apply { isAccessible = true }
-        val poolManager = poolManagerField.get(registry)
+        return privateField(registry, "poolManager").shouldNotBeNull()
+    }
+
+    private fun privateField(
+        owner: Any,
+        name: String,
+    ): Any? =
+        owner.javaClass
+            .getDeclaredField(name)
+            .apply { isAccessible = true }
+            .get(owner)
+
+    /** The live pool's recorded row version, read without the side effects of `reconcilePools`; null when no pool is live. */
+    private fun observedRowVersion(context: ConfigurableApplicationContext): Instant? {
+        val pools = privateField(poolManager(context), "pools") as Map<*, *>
+        return pools[LAKE]?.let { live -> privateField(live, "rowVersion") as Instant? }
+    }
+
+    private fun retiredGenerationsHolding(context: ConfigurableApplicationContext): Int {
+        val poolManager = poolManager(context)
         return poolManager.javaClass.getMethod("retiredGenerationsHolding", String::class.java).invoke(poolManager, LAKE) as Int
     }
 
@@ -614,8 +713,11 @@ class ManagedLakeRetirementE2eTest {
         context: ConfigurableApplicationContext,
         payload: String,
     ) {
-        val redisTemplate = context.getBean(StringRedisTemplate::class.java)
-        redisTemplate.convertAndSend("dp:datasource-invalidated", payload)
+        // spring-data-redis is not on this module's test compile classpath.
+        val templateClass = Class.forName("org.springframework.data.redis.core.StringRedisTemplate")
+        templateClass
+            .getMethod("convertAndSend", String::class.java, Any::class.java)
+            .invoke(context.getBean(templateClass), "dp:datasource-invalidated", payload)
     }
 
     private fun queryCount(connection: Connection): Int =
@@ -663,7 +765,6 @@ class ManagedLakeRetirementE2eTest {
         const val L1_ROWS = 1000
         const val L2_ROWS = 2000
         const val POLL_MILLIS = 50L
-        const val SHORT_SETTLE_MILLIS = 300L
         const val PEER_WAIT_MILLIS = 15_000L
         const val REAP_WAIT_MILLIS = 15_000L
         const val BARRIER_SECONDS = 20L

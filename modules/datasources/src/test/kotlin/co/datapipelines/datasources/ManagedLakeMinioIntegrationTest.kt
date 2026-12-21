@@ -446,7 +446,7 @@ class ManagedLakeMinioIntegrationTest {
             g1Pool.leaseConnection().use { c1 ->
                 count(c1, "SELECT count(*) FROM trips") shouldBe 1000
                 catalogTables = listOf(table("trips", CURRENT))
-                val logs = capturingLogs { runT3SuppressionAndT4Reconcile(reg, repo, ds, g1Id) }
+                val logs = capturingLogs { runT3SuppressionAndT4Reconcile(reg, repo, ds, g1Id, observed) }
 
                 observed shouldBe listOf(PoolRetirementCause.CATALOG_FRESHNESS, PoolRetirementCause.REGISTRY_RECONCILE)
                 val retiredLines = logs.filter { it.contains("event=lake.generation_retired") }
@@ -464,6 +464,7 @@ class ManagedLakeMinioIntegrationTest {
         repo: DatasourceRepository,
         ds: Datasource,
         g1Id: String,
+        observed: List<PoolRetirementCause>,
     ) {
         reg.refreshManagedGenerations(catalog) shouldBe 1
         val g2Pool = reg.poolFor(ds)
@@ -492,19 +493,25 @@ class ManagedLakeMinioIntegrationTest {
                 ProjectionRepairSnapshotProvider {
                     ProjectionRepairReadResult.Available(ProjectionRepairSnapshot(repo.findByName(LAKE), projection, catalogTables))
                 }
-            reg.retirePoolAfterProjectionRepair(LAKE, snapshotAtT3, PoolRetirementCause.PROJECTION_REPAIR) shouldBe false
-            reg.reconcilePools() shouldBe 0
+            val retiredAtT3 = reg.retirePoolAfterProjectionRepair(LAKE, snapshotAtT3, PoolRetirementCause.PROJECTION_REPAIR)
+            // The third read comes first: an unconditional repair retirement must fail HERE, as lake.unavailable at K=1.
             val thirdPool = reg.poolFor(ds)
             thirdPool.generation shouldBe g2Id
             thirdPool.leaseConnection().use { c3 -> count(c3, "SELECT count(*) FROM trips") shouldBe ICEBERG_ROWS }
+            retiredAtT3 shouldBe false
+            reg.reconcilePools() shouldBe 0
 
             jdbc.update(
                 "UPDATE datasources SET description = 'changed-out-of-band', " +
                     "updated_at = updated_at + interval '10 seconds' WHERE name = :name",
                 mapOf("name" to LAKE),
             )
-            reg.reconcilePools() shouldBe 1
-            shouldThrow<DatapipelinesException> { reg.poolFor(ds) }.code shouldBe ManagedLakeErrorCodes.UNAVAILABLE
+            val reconciledAtT4 = reg.reconcilePools()
+            assertAll(
+                { reconciledAtT4 shouldBe 1 },
+                { observed shouldBe listOf(PoolRetirementCause.CATALOG_FRESHNESS, PoolRetirementCause.REGISTRY_RECONCILE) },
+                { shouldThrow<DatapipelinesException> { reg.poolFor(ds) }.code shouldBe ManagedLakeErrorCodes.UNAVAILABLE },
+            )
         }
         reg.reapRetiredPools().drained shouldBe 1
         val g3Pool = reg.poolFor(ds)
