@@ -148,7 +148,7 @@ class ProviderPinTransactionIntegrationTest {
             }
 
         // The directory answers for the credential before PostgreSQL has to (#1337).
-        refused.reasonCode shouldBe "credential_owned_by_other_account"
+        refused.reasonCode shouldBe "credential_unavailable"
         fx.usersWithEmail(email) shouldBe 0
         fx.usersWithEmail(member.email) shouldBe 1
     }

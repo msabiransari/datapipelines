@@ -46,10 +46,7 @@ internal class AuthTestDirectoryPort(
             val readiness = repository.lockReadinessForShare()
             if (readiness == null || !readiness.isReady) {
                 status.setRollbackOnly()
-                return@execute DirectoryReservationOutcome.Impaired(
-                    readiness?.holdReason ?: "directory_not_ready",
-                    command.correlationId,
-                )
+                return@execute DirectoryReservationOutcome.Impaired("directory_readiness_held", command.correlationId)
             }
             val result =
                 when (command.intentKind) {
@@ -65,13 +62,13 @@ internal class AuthTestDirectoryPort(
 
                     ReservationIntentKind.SYSTEM_ACCOUNT_STATE_CHANGE -> handleStatusChange(command)
 
-                    else -> DirectoryReservationOutcome.Denied("unsupported_test_intent", command.correlationId)
+                    else -> DirectoryReservationOutcome.Denied("intent_mismatch", command.correlationId)
                 }
             if (result !is DirectoryReservationOutcome.Owned && result !is DirectoryReservationOutcome.Pending) {
                 status.setRollbackOnly()
             }
             result
-        } ?: DirectoryReservationOutcome.Impaired("transaction_aborted", command.correlationId)
+        } ?: DirectoryReservationOutcome.Impaired("directory_unavailable", command.correlationId)
 
     private fun <T> handleEmailOnly(command: DirectoryReservationCommand<T>): DirectoryReservationOutcome<T> {
         val email =
@@ -93,10 +90,10 @@ internal class AuthTestDirectoryPort(
         val identity = inserted ?: checkNotNull(repository.findIdentityByEmailForUpdate(email))
         if (!created) {
             if (identity.side != command.side) {
-                return DirectoryReservationOutcome.Conflict("email_reserved_by_other_side", command.correlationId)
+                return DirectoryReservationOutcome.Conflict("login_email_unavailable", command.correlationId)
             }
             if (command.intentKind == ReservationIntentKind.SYSTEM_LOCAL_CREATE) {
-                return DirectoryReservationOutcome.Conflict("email_already_registered", command.correlationId)
+                return DirectoryReservationOutcome.Conflict("login_email_unavailable", command.correlationId)
             }
         }
         val value =
@@ -105,14 +102,14 @@ internal class AuthTestDirectoryPort(
     }
 
     private fun <T> handleReturning(command: DirectoryReservationCommand<T>): DirectoryReservationOutcome<T> {
-        val cred = command.credential ?: return DirectoryReservationOutcome.Denied("missing_credential", command.correlationId)
+        val cred = command.credential ?: return DirectoryReservationOutcome.Denied("invalid_credential_input", command.correlationId)
         val probe =
             repository.findBindingByCredentialAndSide(cred.namespaceKind, cred.namespaceValue, cred.subject, LoginSide.SYSTEM)
-                ?: return DirectoryReservationOutcome.Denied("credential_not_bound", command.correlationId)
+                ?: return DirectoryReservationOutcome.Denied("credential_unavailable", command.correlationId)
         // The address row before the credential row, as every claim takes them.
         val identity =
             probe.identityId?.let { repository.findIdentityByIdForUpdate(it) }
-                ?: return DirectoryReservationOutcome.Denied("identity_missing", command.correlationId)
+                ?: return DirectoryReservationOutcome.Denied("identity_owner_mismatch", command.correlationId)
         val binding = repository.findBindingByIdForUpdate(probe.id)
         if (binding == null || binding.state != DirectoryReservationState.ACTIVE) {
             return DirectoryReservationOutcome.Conflict("credential_unavailable", command.correlationId)
@@ -126,7 +123,7 @@ internal class AuthTestDirectoryPort(
         val email =
             command.rawEmail?.let { LoginEmailNormalizer.normalizeOrNull(it) }
                 ?: return DirectoryReservationOutcome.Denied("invalid_or_reserved_email", command.correlationId)
-        val cred = command.credential ?: return DirectoryReservationOutcome.Denied("missing_credential", command.correlationId)
+        val cred = command.credential ?: return DirectoryReservationOutcome.Denied("invalid_credential_input", command.correlationId)
         val gen = repository.nextGeneration()
         val insertedId =
             repository.insertIdentityIfAbsent(
@@ -142,7 +139,7 @@ internal class AuthTestDirectoryPort(
         val createdIdentity = insertedId != null
         val identity = insertedId ?: checkNotNull(repository.findIdentityByEmailForUpdate(email))
         if (!createdIdentity && identity.side != LoginSide.SYSTEM) {
-            return DirectoryReservationOutcome.Conflict("email_reserved_by_other_side", command.correlationId)
+            return DirectoryReservationOutcome.Conflict("login_email_unavailable", command.correlationId)
         }
         if (holdsAnotherCredential(identity.localAccountId, cred)) {
             return DirectoryReservationOutcome.Conflict("credential_unavailable", command.correlationId)
@@ -164,10 +161,10 @@ internal class AuthTestDirectoryPort(
             insertedBind
                 ?: checkNotNull(repository.findBindingByCredentialForUpdate(cred.namespaceKind, cred.namespaceValue, cred.subject))
         if (!createdBinding && (binding.side != LoginSide.SYSTEM || binding.localAccountId != identity.localAccountId)) {
-            return DirectoryReservationOutcome.Conflict("credential_owned_by_other_account", command.correlationId)
+            return DirectoryReservationOutcome.Conflict("credential_unavailable", command.correlationId)
         }
         if (!createdBinding && binding.state != DirectoryReservationState.ACTIVE) {
-            return DirectoryReservationOutcome.Conflict("credential_not_active", command.correlationId)
+            return DirectoryReservationOutcome.Conflict("credential_unavailable", command.correlationId)
         }
         val ctx = DirectoryWriteContext(identity, binding, createdIdentity, createdBinding, binding.generation, identity.normalizedEmail)
         val value = command.sideLocalWrite(ctx)
@@ -185,7 +182,7 @@ internal class AuthTestDirectoryPort(
     private fun <T> handleReset(command: DirectoryReservationCommand<T>): DirectoryReservationOutcome<T> {
         val identity =
             repository.findIdentitiesByAccountForUpdate(LoginSide.SYSTEM, command.localAccountId).firstOrNull()
-                ?: return DirectoryReservationOutcome.Denied("identity_missing", command.correlationId)
+                ?: return DirectoryReservationOutcome.Denied("identity_owner_mismatch", command.correlationId)
         repository
             .findBindingsByAccountForUpdate(LoginSide.SYSTEM, command.localAccountId)
             .filter { it.state != DirectoryReservationState.REVOKED }
@@ -198,7 +195,7 @@ internal class AuthTestDirectoryPort(
     private fun <T> handleStatusChange(command: DirectoryReservationCommand<T>): DirectoryReservationOutcome<T> {
         val identity =
             repository.findIdentitiesByAccountForUpdate(LoginSide.SYSTEM, command.localAccountId).firstOrNull()
-                ?: return DirectoryReservationOutcome.Denied("identity_missing", command.correlationId)
+                ?: return DirectoryReservationOutcome.Denied("identity_owner_mismatch", command.correlationId)
         val active = command.desiredActive ?: false
         val target = if (active) DirectoryReservationState.ACTIVE else DirectoryReservationState.DISABLED
         val updated = repository.updateIdentityState(identity.id, target, active, command.intentId) ?: identity
