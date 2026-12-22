@@ -74,34 +74,57 @@ class BenchmarkBusinessMetadataContractTest {
     @Test
     fun `shared login directory paths meet measurement targets at concurrency 1 and 16 (#1337 §11_2)`() {
         DirectoryPath.entries.forEach { path ->
-            listOf(1, CONCURRENCY).forEach { workers -> measureDirectory(path, workers) }
+            listOf(1, CONCURRENCY).forEach { workers ->
+                // r3 D6: cold is a fresh pool and no warm-up; warm is the same workload after WARM_UP operations.
+                DirectoryMode.entries.forEach { mode -> measureDirectory(path, workers, mode) }
+            }
         }
     }
 
     private enum class DirectoryPath { FIRST_PROVISIONING, RETURNING_BOUND, CONFLICTING_RESERVATION, UNAVAILABLE_HOLD }
 
+    private enum class DirectoryMode { COLD, WARM }
+
     private fun measureDirectory(
         path: DirectoryPath,
         workers: Int,
+        mode: DirectoryMode,
     ) {
         harness.reset()
         harness.openReplica(poolSize = workers + 2).use { replica ->
             val biz = BusinessContractScenario(harness, replica)
             val runOne = directoryOperation(path, replica.systemUserService(), workers)
-            repeat(WARM_UP) { runOne() }
+            if (mode == DirectoryMode.WARM) repeat(WARM_UP) { runOne() }
             val bytesBefore = directoryBytes(biz)
+            val effectsBefore = directoryEffects(biz)
             replica.statements.reset()
+            val attempts = AtomicInteger()
             val matched = AtomicInteger()
-            val sorted = timedRuns(workers) { if (runOne()) matched.incrementAndGet() }
+            val sorted =
+                timedRuns(workers) {
+                    attempts.incrementAndGet()
+                    if (runOne()) matched.incrementAndGet()
+                }
             println(
-                "BENCHMARK_1337 path=${path.name.lowercase()} concurrency=$workers ops=$COMMANDS matched=${matched.get()} " +
+                "BENCHMARK_1337 path=${path.name.lowercase()} mode=${mode.name.lowercase()} concurrency=$workers ops=$COMMANDS " +
+                    "attempts=${attempts.get()} matched=${matched.get()} " +
                     "statements_read=${replica.statements.read.get()} statements_written=${replica.statements.written.get()} " +
-                    "bytes=${directoryBytes(biz) - bytesBefore} median_ms=${"%.2f".format(percentileMs(sorted, MEDIAN))} " +
-                    "p95_ms=${"%.2f".format(percentileMs(sorted, P95))}",
+                    "effects=${directoryEffects(biz) - effectsBefore} bytes=${directoryBytes(biz) - bytesBefore} " +
+                    "median_ms=${"%.2f".format(percentileMs(sorted, MEDIAN))} p95_ms=${"%.2f".format(percentileMs(sorted, P95))}",
             )
-            withClue("BENCHMARK_1337 $path at $workers") { matched.get() shouldBe COMMANDS }
+            withClue("BENCHMARK_1337 $path $mode at $workers") {
+                attempts.get() shouldBe COMMANDS
+                matched.get() shouldBe COMMANDS
+            }
         }
     }
+
+    /** Rows the four paths can add: people, login addresses, credentials and directory audit rows. */
+    private fun directoryEffects(biz: BusinessContractScenario): Long =
+        biz.number(
+            "SELECT (SELECT count(*) FROM public.users) + (SELECT count(*) FROM public.auth_identities) + " +
+                "(SELECT count(*) FROM public.auth_identity_bindings) + (SELECT count(*) FROM public.auth_directory_audit)",
+        )
 
     /** One operation of [path]; it answers whether the outcome was the one the path is about. */
     private fun directoryOperation(

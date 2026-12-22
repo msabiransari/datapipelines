@@ -111,7 +111,9 @@ class BusinessIdentityEnrollmentService(
         intent?.let { requireMatchingIntent(it, attempt, binding, repeat = staged != null) }
         if (staged == null) {
             insertStagedLink(attempt, identity, binding)
-            intent?.let { check(repos.identity.moveIdentityLinkIntent(it.id, INTENT_PENDING, INTENT_CONVERTED)) { "A locked intent moved" } }
+            intent?.let {
+                check(repos.identity.moveIdentityLinkIntent(it.id, INTENT_PENDING, INTENT_CONVERTED)) { "A locked intent moved" }
+            }
         } else {
             requireSameReservation(staged, attempt, binding)
         }
@@ -234,17 +236,19 @@ class BusinessIdentityEnrollmentService(
                     requireEnabledInstallation()
                     requireActiveProvider(probe.providerId, probe.providerRevision)
                 },
-                sideLocalWrite = { confirmLocked(probe, generation, receiptId) },
+                sideLocalWrite = { ctx -> confirmLocked(probe, generation, receiptId, ctx.binding) },
             )
         return owned(sharedLoginDirectory.execute(command)).second
     }
 
+    /** The checks of a first confirmation, in its order, on rows locked after the directory keys (r3 D4). */
     private fun confirmLocked(
         probe: BusinessIdentityLinkAttemptRow,
         generation: Long,
         receiptId: String,
+        binding: AuthIdentityBindingRow?,
     ): BusinessIdentityLinkAttemptRow {
-        requireActiveHuman(probe.principalId)
+        val principal = repos.identity.lockPrincipalsForUpdate(listOf(probe.principalId)).singleOrNull()
         val attempt =
             repos.identity.findIdentityLinkAttemptByIdForUpdate(probe.attemptId)
                 ?: refuse(ATTEMPT_NOT_FOUND, "Enrollment attempt not found.")
@@ -262,8 +266,14 @@ class BusinessIdentityEnrollmentService(
             refuse(SharedLoginDirectoryReasons.DOMAIN_RECEIPT_UNCONFIRMED, "The attempt was confirmed with another receipt.")
         }
         if (!replay && attempt.state != ATTEMPT_PENDING) refuse("attempt_not_pending", "Enrollment attempt is not pending.")
+        if (principal == null || principal.kind != "human" || principal.status != "ACTIVE") {
+            refuse("principal_ineligible", "Target principal is not an active human.")
+        }
         if (providerRepository.findProviderNamespace(attempt.providerId, attempt.providerRevision)?.isVerified != true) {
             refuse(PROVIDER_PIN_MISMATCH, "Provider or namespace pins changed.")
+        }
+        if (binding?.state != DirectoryReservationState.PENDING || binding.generation != generation) {
+            refuse(SharedLoginDirectoryReasons.BINDING_INACTIVE, "Pending directory binding is no longer usable.")
         }
         when (val receipt = receiptVerifier.verifyCommittedReceipt(attempt, receiptId)) {
             DomainReceiptVerificationResult.Confirmed -> Unit

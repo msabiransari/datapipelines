@@ -1,11 +1,25 @@
 package co.datapipelines.integration
 
+import co.datapipelines.application.directory.SharedLoginDirectoryCoordinator
+import co.datapipelines.auth.DirectoryReservationCommand
+import co.datapipelines.auth.DirectoryReservationOutcome
+import co.datapipelines.auth.LoginSide
+import co.datapipelines.auth.NamespaceKind
+import co.datapipelines.auth.ReservationIntentKind
+import co.datapipelines.auth.SharedLoginDirectoryRepository
+import co.datapipelines.auth.VerifiedCredentialInput
+import co.datapipelines.authorization.SharedLoginDirectoryReasons
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.Test
+import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DriverManagerDataSource
 import java.io.File
+import java.sql.SQLException
 import java.util.UUID
 
 /**
@@ -14,6 +28,91 @@ import java.util.UUID
  * and only the repair of the row releases it. Every database is migrated by the shipped scripts from real V77 rows.
  */
 class SharedLoginDirectoryReconciliationIntegrationTest {
+    @Test
+    fun `disputed legacy addresses are staged and held through restarts and replicas until the audited repair`() {
+        val db = v77("reconcile_disputed_addresses_1337")
+        val upper = db.legacyUser("Twin@Example.test", "local", "twin-upper")
+        val lower = db.legacyUser("twin@example.test", "local", "twin-lower")
+        val robot = db.legacyUser("robot@keys.invalid", "local", "robot")
+        val local = db.legacyUser("local@example.test", "local", "local@example.test")
+        val returning = db.legacyUser("returning@example.test", "corp", "subject-returning")
+        db.oidcProviderBeforeV78("corp", "https://corp.example")
+        db.migratePublic("78")
+        db.oidcNamespace("corp", "https://corp.example")
+
+        // Read back from a second connection: V78 staged every person and committed HELD with the disputes.
+        val second = db.secondConnection()
+        val disputed = listOf(upper to "CONFLICT_DUPLICATE_EMAIL", lower to "CONFLICT_DUPLICATE_EMAIL", robot to "CONFLICT_RESERVED_EMAIL")
+        disputed.forEach { (person, disposition) -> second.disposition(person) shouldBe disposition }
+        listOf(upper, lower, robot).forEach { second.identityOf(it) shouldBe null }
+        listOf(upper to "Twin@Example.test", lower to "twin@example.test", robot to "robot@keys.invalid").forEach { (person, email) ->
+            second.storedEmail(person) shouldBe email
+        }
+        second.counts() shouldBe "HELD:inventory_conflicts_outstanding:expected=5:observed=1:conflicts=3"
+        // A direct human insert without a directory reference still fails while the disputes stand.
+        val refused = shouldThrow<DataAccessException> { db.legacyUser("direct@example.test", "local", "direct") }
+        (refused.mostSpecificCause as SQLException).sqlState shouldBe "23514"
+        // A disputed row can not be updated at all.
+        shouldThrow<DataAccessException> { db.jdbc.update("UPDATE public.users SET display_name = 'x' WHERE id = ?", upper) }
+
+        // One staged legacy row disappears after staging.
+        db.jdbc.update("DELETE FROM public.auth_directory_inventory WHERE source_kind = 'system_user' AND source_id = ?", local) shouldBe 1
+
+        repeat(RESTARTS) { attempt ->
+            db.reconcile()
+            withClue("restart $attempt") {
+                disputed.forEach { (person, disposition) -> second.disposition(person) shouldBe disposition }
+                second.disposition(returning) shouldBe "RECONCILED"
+                second.counts() shouldBe "HELD:inventory_conflicts_outstanding:expected=5:observed=1:conflicts=3"
+                second.presentSystemRows() shouldBe 4L
+            }
+        }
+
+        // A second replica of the writer: no new reservation, while a returning undisputed person still signs in.
+        db.replica().use { replica ->
+            replica.newLocalAccount("newcomer@example.test").shouldBeInstanceOf<DirectoryReservationOutcome.Impaired>().reasonCode shouldBe
+                SharedLoginDirectoryReasons.DIRECTORY_READINESS_HELD
+            replica.returning("https://corp.example", "subject-returning").shouldBeInstanceOf<DirectoryReservationOutcome.Owned<Unit>>()
+                .receipt.localAccountId shouldBe returning
+        }
+
+        // A release without its decision on record holds everything.
+        db.jdbc.update(
+            "UPDATE public.auth_directory_inventory SET disposition = 'STAGED', revision = revision + 1 WHERE source_id = ?",
+            robot,
+        ) shouldBe 1
+        db.reconcile()
+        db.readiness() shouldBe "HELD:repair_unaudited"
+        db.audit("system_user", robot, "CONFLICT_RESERVED_EMAIL", "robot account given its owner's address")
+        db.jdbc.update(
+            "UPDATE public.auth_directory_inventory SET normalized_email = 'robot.owner@example.test' WHERE source_id = ?",
+            robot,
+        )
+
+        // The documented repair, as the migration login, from fresh ownership evidence.
+        db.repair("system_user", lower, "second twin proved to own another address", correctedEmail = "twin.second@example.test")
+        db.repair("system_user", upper, "first twin keeps the shared address")
+        db.reconcile()
+        db.readiness() shouldBe "HELD:legacy_inventory_missing"
+        listOf(upper, lower, robot).forEach { second.disposition(it) shouldBe "RECONCILED" }
+
+        db.restoreStagedRow(local, "local@example.test")
+        db.reconcile()
+
+        db.readiness() shouldBe "READY:-"
+        second.counts() shouldBe "READY:-:expected=5:observed=5:conflicts=0"
+        val settled = mapOf(upper to "twin@example.test", lower to "twin.second@example.test", robot to "robot.owner@example.test")
+        settled.forEach { (person, email) ->
+            second.storedEmail(person) shouldBe email
+            second.identityOf(person) shouldBe email
+        }
+        second.validatedChecks() shouldBe listOf("chk_users_human_auth_identity:true", "chk_users_human_reserved_email:true")
+        db.jdbc.queryForObject(
+            "SELECT count(*) FROM public.auth_directory_audit WHERE action = 'directory.repair' AND actor_side = 'migration'",
+            Long::class.java,
+        ) shouldBe 4L
+    }
+
     @Test
     fun `a legacy credential whose provider is unknown holds the directory until that provider is mapped`() {
         val db = v77("reconcile_unmapped_1337")
@@ -31,6 +130,12 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         }
 
         db.oidcProvider("corp", "https://corp.example")
+        // r3 D1: mapping the provider is a change of the source rows; a restart alone still moves no disputed row.
+        db.reconcile()
+        db.readiness() shouldBe "HELD:inventory_conflicts_outstanding"
+        db.disposition(person) shouldBe "CONFLICT_UNMAPPED_NAMESPACE"
+
+        db.repair("system_user", person, "provider corp mapped by the operator")
         db.reconcile()
 
         db.readiness() shouldBe "READY:-"
@@ -38,7 +143,7 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         db.jdbc.queryForList(
             "SELECT outcome FROM public.auth_directory_audit WHERE action = 'directory.reconciliation' ORDER BY before_revision",
             String::class.java,
-        ) shouldBe listOf("HELD", "HELD", "READY")
+        ) shouldBe listOf("HELD", "HELD", "HELD", "READY")
     }
 
     @Test
@@ -55,6 +160,9 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         db.bindings() shouldBe emptyList()
 
         db.jdbc.update("UPDATE public.auth_provider_namespaces SET state = 'VERIFIED' WHERE provider_id = ?", provider) shouldBe 1
+        db.reconcile()
+        db.readiness() shouldBe "HELD:inventory_conflicts_outstanding"
+        db.repair("system_user", person, "namespace settled by the operator")
         db.reconcile()
         db.readiness() shouldBe "READY:-"
         db.bindings() shouldBe listOf("system:$person:https://corp.example:subject-1:ACTIVE")
@@ -75,8 +183,11 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         listOf(older, newer).map(db::disposition) shouldBe List(2) { "CONFLICT_DUPLICATE_CREDENTIAL" }
         db.bindings() shouldBe emptyList()
 
-        // The operator decides for the newer account by resetting the older one.
+        // The operator decides for the newer account by resetting the older one, and records the decision for both rows.
         db.jdbc.update("UPDATE public.users SET provider = 'bootstrap', provider_subject = email WHERE id = ?", older) shouldBe 1
+        db.reconcile()
+        db.readiness() shouldBe "HELD:inventory_conflicts_outstanding"
+        listOf(older, newer).forEach { db.repair("system_user", it, "credential decided for the newer account") }
         db.reconcile()
         db.readiness() shouldBe "READY:-"
         db.bindings() shouldBe listOf("system:$newer:https://corp.example:subject-1:ACTIVE")
@@ -113,6 +224,58 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         fun migrateBusinessV1() = migrate("db/business-auth", "1", schema = "business_auth")
 
         fun reconcile() = jdbc.execute(resource("db/reconciliation/V78__shared_login_directory_reconcile.sql").readText())
+
+        /** The owner's own connection: what another session sees once each step committed. */
+        fun secondConnection() = Observer(JdbcTemplate(DriverManagerDataSource(ref.jdbcUrl, ref.username, ref.password)))
+
+        /** A provider row as the V77 import left it, before V78; its namespace is written after V78 by [oidcNamespace]. */
+        fun oidcProviderBeforeV78(
+            registration: String,
+            issuer: String,
+        ) {
+            jdbc.update(
+                """
+                INSERT INTO public.auth_providers (
+                    id, registration_id, protocol, system_enabled, display_name, issuer_uri, discovery_uri, jwks_uri,
+                    callback_uri, client_id, credential_ref, owner_id
+                ) VALUES (gen_random_uuid(), ?, 'oidc', TRUE, 'Corp', ?, ?, ?, 'http://localhost/callback', 'client', 'ref', 'system')
+                """.trimIndent(),
+                registration,
+                issuer,
+                "$issuer/.well-known/openid-configuration",
+                "$issuer/jwks",
+            )
+        }
+
+        fun oidcNamespace(
+            registration: String,
+            issuer: String,
+        ) = namespace(
+            requireNotNull(
+                jdbc.queryForObject("SELECT id FROM public.auth_providers WHERE registration_id = ?", UUID::class.java, registration),
+            ),
+            issuer,
+            "VERIFIED",
+        )
+
+        /** Restores a staged row from the verified checkpoint, with its decision on record (docs/metadata-db.md §7.17). */
+        fun restoreStagedRow(
+            user: UUID,
+            email: String,
+        ) {
+            jdbc.update(
+                "INSERT INTO public.auth_directory_inventory (inventory_generation, source_kind, source_id, side, owner_id, " +
+                    "normalized_email, raw_issuer, raw_subject, disposition, revision) " +
+                    "VALUES (1, 'system_user', ?, 'system', ?, ?, 'local', ?, 'STAGED', 2)",
+                user,
+                user,
+                email,
+                email,
+            )
+            audit("system_user", user, null, "staged row restored from the verified checkpoint")
+        }
+
+        fun replica() = WriterReplica(DriverManagerDataSource(ref.jdbcUrl, MetadataLogins.RUNTIME, ref.password))
 
         fun legacyUser(
             email: String,
@@ -189,6 +352,54 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
             state,
         )
 
+        /**
+         * The documented repair (docs/metadata-db.md §7.17), as the migration login: the decision releases one disputed or
+         * restored source row back to STAGED and leaves its audit row; the next reconciliation judges it again.
+         */
+        fun repair(
+            sourceKind: String,
+            sourceId: UUID,
+            evidence: String,
+            correctedEmail: String? = null,
+        ) {
+            val previous =
+                jdbc.queryForObject(
+                    "SELECT disposition FROM public.auth_directory_inventory " +
+                        "WHERE inventory_generation = 1 AND source_kind = ? AND source_id = ?",
+                    String::class.java,
+                    sourceKind,
+                    sourceId,
+                )
+            jdbc.update(
+                "UPDATE public.auth_directory_inventory SET disposition = 'STAGED', conflict_detail = NULL, " +
+                    "normalized_email = COALESCE(?, normalized_email), revision = revision + 1, updated_at = NOW() " +
+                    "WHERE inventory_generation = 1 AND source_kind = ? AND source_id = ?",
+                correctedEmail,
+                sourceKind,
+                sourceId,
+            ) shouldBe 1
+            audit(sourceKind, sourceId, previous, evidence)
+        }
+
+        fun audit(
+            sourceKind: String,
+            sourceId: UUID,
+            previous: String?,
+            evidence: String,
+        ) = jdbc.update(
+            "INSERT INTO public.auth_directory_audit (id, correlation_id, actor_side, actor_id, action, target_side, target_account_id, " +
+                "outcome, reason_code, details_json) VALUES (gen_random_uuid(), gen_random_uuid(), 'migration', current_user, " +
+                "'directory.repair', ?, ?, 'RELEASED', 'operator_repair', " +
+                "jsonb_build_object('source_kind', ?::text, 'source_id', ?::text, " +
+                "'inventory_generation', 1, 'previous_disposition', ?::text, 'evidence', ?::text))",
+            if (sourceKind == "system_user") "system" else "business",
+            sourceId,
+            sourceKind,
+            sourceId.toString(),
+            previous,
+            evidence,
+        )
+
         fun readiness(): String? =
             jdbc.queryForObject(
                 "SELECT phase || ':' || COALESCE(hold_reason, '-') FROM public.auth_directory_readiness",
@@ -240,6 +451,91 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
             val root = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").isFile }
             return File(root, "modules/app/src/main/resources/$relative")
         }
+    }
+
+    /** Reads committed rows from another session. */
+    private class Observer(
+        private val jdbc: JdbcTemplate,
+    ) {
+        fun disposition(user: UUID): String? =
+            jdbc.queryForObject(
+                "SELECT disposition FROM public.auth_directory_inventory WHERE source_kind = 'system_user' AND source_id = ?",
+                String::class.java,
+                user,
+            )
+
+        fun identityOf(user: UUID): String? =
+            jdbc
+                .queryForList("SELECT normalized_email FROM public.auth_identities WHERE local_account_id = ?", String::class.java, user)
+                .singleOrNull()
+
+        fun storedEmail(user: UUID): String? = jdbc.queryForObject("SELECT email FROM public.users WHERE id = ?", String::class.java, user)
+
+        fun counts(): String? =
+            jdbc.queryForObject(
+                "SELECT phase || ':' || COALESCE(hold_reason, '-') || ':expected=' || expected_system_count || ':observed=' || " +
+                    "observed_system_count || ':conflicts=' || outstanding_conflicts FROM public.auth_directory_readiness",
+                String::class.java,
+            )
+
+        fun presentSystemRows(): Long? =
+            jdbc.queryForObject("SELECT count(*) FROM public.auth_directory_inventory WHERE source_kind = 'system_user'", Long::class.java)
+
+        fun validatedChecks(): List<String> =
+            jdbc.queryForList(
+                "SELECT conname || ':' || convalidated FROM pg_catalog.pg_constraint WHERE conrelid = 'public.users'::regclass " +
+                    "AND conname IN ('chk_users_human_auth_identity', 'chk_users_human_reserved_email') ORDER BY conname",
+                String::class.java,
+            )
+    }
+
+    /** One more replica of the writer, under the runtime login, as a restarted application would run it. */
+    private class WriterReplica(
+        dataSource: DriverManagerDataSource,
+    ) : AutoCloseable {
+        private val directory =
+            SharedLoginDirectoryCoordinator(
+                SharedLoginDirectoryRepository(JdbcTemplate(dataSource)),
+                DataSourceTransactionManager(dataSource),
+            )
+
+        fun newLocalAccount(email: String) =
+            directory.execute(
+                DirectoryReservationCommand<Unit>(
+                    intentKind = ReservationIntentKind.SYSTEM_LOCAL_CREATE,
+                    actorSide = "system",
+                    actorId = "test",
+                    side = LoginSide.SYSTEM,
+                    localAccountId = UUID.randomUUID(),
+                    rawEmail = email,
+                ) {},
+            )
+
+        fun returning(
+            issuer: String,
+            subject: String,
+        ): DirectoryReservationOutcome<Unit> {
+            val provider = directory.findSystemBindingByCredential(NamespaceKind.OIDC_ISSUER, issuer, subject)
+            return directory.execute(
+                DirectoryReservationCommand<Unit>(
+                    intentKind = ReservationIntentKind.SYSTEM_FEDERATED_RETURNING,
+                    actorSide = "system",
+                    actorId = "test",
+                    side = LoginSide.SYSTEM,
+                    localAccountId = UUID.randomUUID(),
+                    credential =
+                        VerifiedCredentialInput(
+                            requireNotNull(provider).providerId,
+                            provider.providerRevision,
+                            NamespaceKind.OIDC_ISSUER,
+                            issuer,
+                            subject,
+                        ),
+                ) {},
+            )
+        }
+
+        override fun close() = Unit
     }
 
     private companion object {

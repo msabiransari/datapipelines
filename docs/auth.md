@@ -285,6 +285,13 @@ OIDC providers are configured as a **list** in the deployment config. Each provi
 
 `issuer-uri` is refused on an `oauth2` entry, and the `oauth2`-only keys are refused on an `oidc` entry (discovery would silently ignore them). Every endpoint is `https://`; plain `http://` is accepted only for `localhost` / `127.0.0.1` (a test stub). Configuration §7 enforces all of it at startup, naming the provider and the key.
 
+**Which providers may own credentials: reviewed namespace contracts (#1337).** A credential is reserved in the subject space of its provider, and only a reviewed contract pinned in code says what that space is; nothing in the configuration or a management request can supply one. The contracts that ship:
+
+- **Every OIDC provider**: the issuer of its validated, pinned discovery metadata (the version row the provider names) with `sub` as the subject. The stored evidence names that pin (`oidc:oidc:sub:v1:metadata:v<version>:<digest>`).
+- **GitHub over OAuth 2.0**: exactly `https://github.com/login/oauth/authorize`, `https://github.com/login/oauth/access_token`, `https://api.github.com/user` and the subject attribute `id`; its subjects form their own space, keyed by the provider's UUID.
+
+Every other `oauth2` entry, and any OAuth 2.0 registration claiming to share an OIDC issuer's subjects (an alias), has no contract: its namespace is stored `QUARANTINED`. No first sign-in, enrollment or claim can reserve a credential through it, and an existing person who signs in through it is held at the upgrade (`CONFLICT_UNMAPPED_NAMESPACE`, [Metadata DB §7.17](metadata-db.md#717-rolling-back-v78-publicauth_-shared-login-directory-and-business-v3-1337)) until a contract for that provider ships. The import, System provider management and the start-up backfill of providers that predate V78 all use this one resolver.
+
 Each provider still accepts `trust-email-without-verified-claim` (default `false`, #187), but since #1337 it opens no sign-in: the first claim of a login address needs `email_verified: true` from the provider whatever the key says, and a credential that is already bound never asks for it (§4.2). An IdP that never emits the claim can not be used for first sign-ins; it must be configured to emit it. The key stays bound so an existing configuration still starts.
 
 ```yaml

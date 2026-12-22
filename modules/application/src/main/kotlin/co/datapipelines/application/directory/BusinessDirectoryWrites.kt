@@ -80,15 +80,18 @@ internal object BusinessDirectoryWrites {
 
     /**
      * #1337 r3 D4: a confirmation, first or repeated, locks its attempt's email and credential rows before the attempt and
-     * the principal, and finds the binding still waiting at the attempt's generation. It changes no key.
+     * the principal. It changes no key; the caller judges the locked rows in the order a first confirmation always did.
      */
     private fun <T> enrollmentConfirm(session: DirectoryWriteSession<T>): DirectoryReservationOutcome<T> {
-        val (identity, binding) = lockTarget(session, missing = SharedLoginDirectoryReasons.INTENT_MISMATCH)
-        if (identity == null) session.denied(SharedLoginDirectoryReasons.BINDING_QUARANTINED)
-        if (binding.state != DirectoryReservationState.PENDING || staleGeneration(session.command, binding)) {
-            session.conflict(SharedLoginDirectoryReasons.BINDING_INACTIVE)
+        val repository = session.repository
+        val bindingId = session.command.targetBindingId ?: session.denied(SharedLoginDirectoryReasons.INTENT_MISMATCH)
+        val probe = repository.findBindingByIdAndSide(bindingId, LoginSide.BUSINESS)
+        val identity = probe?.identityId?.let(repository::findIdentityByIdForUpdate)
+        val binding = probe?.let { repository.findBindingByIdForUpdate(it.id) }
+        if (binding != null && binding.localAccountId != session.command.localAccountId) {
+            session.denied(SharedLoginDirectoryReasons.IDENTITY_OWNER_MISMATCH)
         }
-        return session.complete(identity.found(), binding.found(), pending = true)
+        return session.complete(identity?.found(), binding?.found(), pending = true)
     }
 
     private fun <T> enrollmentActivate(session: DirectoryWriteSession<T>): DirectoryReservationOutcome<T> {

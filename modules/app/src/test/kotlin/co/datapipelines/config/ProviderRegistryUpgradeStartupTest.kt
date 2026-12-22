@@ -5,6 +5,7 @@ import co.datapipelines.MetadataLogins
 import co.datapipelines.OidcDiscoveryStub
 import co.datapipelines.SharedPostgres
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldNotContain
@@ -271,6 +272,165 @@ class ProviderRegistryUpgradeStartupTest {
         count(owner, "public.auth_registry_audit WHERE action = 'provider.config_drift'") shouldBe 1L
     }
 
+    @Test
+    @Order(9)
+    fun `U9 - a credential named by a System person and a Business link goes to neither until the repair`() {
+        val url = prepared("provider_upgrade_u9", listOf(issuerX))
+        val person = legacySystemUser(url, "person-x@example.test", PROVIDER_X, "sub-x")
+        val link = owner(url).queryForObject("SELECT id FROM business_auth.identity_links WHERE subject = 'sub-x'", UUID::class.java)
+
+        repeat(RESTARTS) { attempt ->
+            val failure = shouldThrow<Exception> { boot(url, business = true) }
+            withClue("start $attempt") {
+                generateSequence<Throwable>(failure) { it.cause }.joinToString(" | ") { it.message.orEmpty() } shouldContain
+                    "business_auth V3 backfill stopped"
+                // A second connection reads the committed dispositions: both sides marked, no binding for either.
+                dispositions(url, person, link) shouldBe listOf("CONFLICT_DUPLICATE_CREDENTIAL", "CONFLICT_DUPLICATE_CREDENTIAL")
+                count(owner(url), "public.auth_identity_bindings") shouldBe 0L
+                businessVersions(url) shouldContainExactly listOf("1", "2")
+                held(url) shouldBe "HELD:inventory_conflicts_outstanding:expected=1/1:conflicts=2"
+            }
+        }
+
+        // The repair, as the migration login: fresh evidence gives the credential to the Business link; the System person
+        // keeps the address and loses the external credential, and both decisions are recorded.
+        val migrator = JdbcTemplate(DriverManagerDataSource(url, MetadataLogins.MIGRATOR, postgres.password))
+        migrator.update("UPDATE public.users SET provider = 'bootstrap', provider_subject = email WHERE id = ?", person) shouldBe 1
+        repair(migrator, "system_user", person)
+        repair(migrator, "business_identity_link", link)
+        boot(url, business = true)
+
+        businessVersions(url) shouldContainExactly listOf("1", "2", "3")
+        phase(url) shouldBe "READY"
+        dispositions(url, person, link) shouldBe listOf("RECONCILED", "QUARANTINED_NO_EMAIL")
+        // The email-less link is individually quarantined with its own binding, and its credential is nobody else's.
+        owner(url).queryForObject(
+            "SELECT b.state || ':' || b.side || ':' || (b.identity_id IS NULL) FROM public.auth_identity_bindings b " +
+                "JOIN business_auth.identity_links l ON l.auth_binding_id = b.id WHERE l.id = ?",
+            String::class.java,
+            link,
+        ) shouldBe "QUARANTINED:business:true"
+        val taken =
+            shouldThrow<DataAccessException> {
+                migrator.update(
+                    "INSERT INTO public.auth_identity_bindings (id, side, local_account_id, provider_id, provider_revision, " +
+                        "namespace_kind, namespace_value, subject, state, generation) " +
+                        "SELECT gen_random_uuid(), 'system', ?, provider_id, provider_revision, namespace_kind, namespace_value, " +
+                        "subject, 'QUARANTINED', 1 FROM public.auth_identity_bindings WHERE subject = 'sub-x'",
+                    person,
+                )
+            }
+        taken.message.orEmpty() shouldContain "uq_auth_identity_bindings_namespace_subject"
+    }
+
+    @Test
+    @Order(10)
+    fun `U10 - a staged Business row that went missing holds with its own reason until it is restored`() {
+        val url = prepared("provider_upgrade_u10", listOf(issuerX, issuerX))
+        val migrator = JdbcTemplate(DriverManagerDataSource(url, MetadataLogins.MIGRATOR, postgres.password))
+        // V3 creates this table, so a leftover of the same name stops V3 after V78 staged both links.
+        migrator.execute("CREATE TABLE business_auth.identity_link_intents (id INT)")
+        shouldThrow<Exception> { boot(url, business = true) }
+        val lost = owner(url).queryForObject("SELECT id FROM business_auth.identity_links WHERE subject = 'sub-1'", UUID::class.java)
+        migrator.update("DELETE FROM public.auth_directory_inventory WHERE source_id = ?", lost) shouldBe 1
+        migrator.execute("DROP TABLE business_auth.identity_link_intents")
+
+        repeat(RESTARTS) {
+            val failure = shouldThrow<Exception> { boot(url, business = true) }
+            val messages = generateSequence<Throwable>(failure) { it.cause }.joinToString(" | ") { it.message.orEmpty() }
+            messages shouldContain "1 unstaged link(s)"
+            businessVersions(url) shouldContainExactly listOf("1", "2")
+            held(url) shouldBe "HELD:legacy_inventory_missing:expected=0/2:conflicts=1"
+        }
+
+        migrator.update(
+            "INSERT INTO public.auth_directory_inventory (inventory_generation, source_kind, source_id, side, owner_id, raw_issuer, " +
+                "raw_subject, disposition, revision) SELECT 1, 'business_identity_link', id, 'business', principal_id, issuer, subject, " +
+                "'STAGED', 2 FROM business_auth.identity_links WHERE id = ?",
+            lost,
+        ) shouldBe 1
+        audit(migrator, "business_identity_link", lost, null)
+        boot(url, business = true)
+
+        businessVersions(url) shouldContainExactly listOf("1", "2", "3")
+        held(url) shouldBe "READY:-:expected=0/2:conflicts=0"
+        count(owner(url), "business_auth.identity_links WHERE status = 'QUARANTINED'") shouldBe 2L
+    }
+
+    private fun legacySystemUser(
+        url: String,
+        email: String,
+        provider: String,
+        subject: String,
+    ): UUID {
+        val id = UUID.randomUUID()
+        owner(url).update(
+            "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                "VALUES (?, ?, 'Legacy', ?, ?, TRUE, FALSE)",
+            id,
+            email,
+            provider,
+            subject,
+        )
+        return id
+    }
+
+    private fun dispositions(
+        url: String,
+        vararg sources: UUID,
+    ): List<String?> =
+        sources.map {
+            owner(url)
+                .queryForList("SELECT disposition FROM public.auth_directory_inventory WHERE source_id = ?", String::class.java, it)
+                .singleOrNull()
+        }
+
+    private fun held(url: String): String? =
+        owner(url).queryForObject(
+            "SELECT phase || ':' || COALESCE(hold_reason, '-') || ':expected=' || expected_system_count || '/' || " +
+                "expected_business_count || " +
+                "':conflicts=' || outstanding_conflicts FROM public.auth_directory_readiness",
+            String::class.java,
+        )
+
+    /** The documented repair (docs/metadata-db.md §7.17): release one source row and record the decision. */
+    private fun repair(
+        migrator: JdbcTemplate,
+        sourceKind: String,
+        sourceId: UUID,
+    ) {
+        val previous =
+            migrator.queryForObject(
+                "SELECT disposition FROM public.auth_directory_inventory WHERE source_kind = ? AND source_id = ?",
+                String::class.java,
+                sourceKind,
+                sourceId,
+            )
+        migrator.update(
+            "UPDATE public.auth_directory_inventory SET disposition = 'STAGED', conflict_detail = NULL, revision = revision + 1, " +
+                "updated_at = NOW() WHERE source_kind = ? AND source_id = ?",
+            sourceKind,
+            sourceId,
+        ) shouldBe 1
+        audit(migrator, sourceKind, sourceId, previous)
+    }
+
+    private fun audit(
+        migrator: JdbcTemplate,
+        sourceKind: String,
+        sourceId: UUID,
+        previous: String?,
+    ) = migrator.update(
+        "INSERT INTO public.auth_directory_audit (id, correlation_id, actor_side, actor_id, action, target_account_id, outcome, " +
+            "reason_code, details_json) VALUES (gen_random_uuid(), gen_random_uuid(), 'migration', current_user, 'directory.repair', ?, " +
+            "'RELEASED', 'operator_repair', jsonb_build_object('source_kind', ?::text, 'source_id', ?::text, 'inventory_generation', 1, " +
+            "'previous_disposition', ?::text, 'evidence', 'upgrade test'))",
+        sourceId,
+        sourceKind,
+        sourceId.toString(),
+        previous,
+    )
+
     private fun phase(url: String): String? =
         owner(url).queryForObject("SELECT phase FROM public.auth_directory_readiness WHERE singleton_key = 1", String::class.java)
 
@@ -392,6 +552,7 @@ class ProviderRegistryUpgradeStartupTest {
 
     private companion object {
         const val PROVIDER_X = "corp-x"
+        const val RESTARTS = 2
         val BUSINESS_TABLES =
             listOf(
                 "provider_bindings",

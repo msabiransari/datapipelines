@@ -1,18 +1,25 @@
 package co.datapipelines.application.business
 
+import co.datapipelines.auth.business.BusinessSetupException
+import co.datapipelines.auth.business.VerifiedBusinessEnrollmentAttempt
+import co.datapipelines.auth.business.VerifiedConfiguredSetupIntent
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessAdminOutcome
 import co.datapipelines.authorization.BusinessClientKind
 import co.datapipelines.authorization.BusinessControlledAuthorityKind
 import co.datapipelines.authorization.BusinessPrincipalKind
+import co.datapipelines.authorization.BusinessPrincipalStatus
 import co.datapipelines.authorization.BusinessScope
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.Test
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.transaction.support.TransactionTemplate
 import java.sql.Connection
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /** Every command takes its locks in one order, and notices when a row changed hands before it was locked (#1292 A9). */
@@ -25,16 +32,8 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
     ) {
         FENCE("write_transitions", "write_fences", "write_recovery_work", "write_admissions"),
         INSTALLATION("business_auth.installation"),
-        PRINCIPAL("business_auth.principals"),
-        ROLE("business_auth.role_codes"),
-        GRANT(
-            "business_auth.assignments",
-            "business_auth.identity_links",
-            "business_auth.identity_link_attempts",
-            "business_auth.approvals",
-            "business_auth.command_receipts",
-            "business_auth.sessions",
-        ),
+
+        /** #1337 r3 D4: provider and namespace, readiness, email key, credential key, before any side-local row. */
         DIRECTORY(
             "auth_directory_readiness",
             "auth_identities",
@@ -42,24 +41,50 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
             "auth_providers",
             "auth_provider_namespaces",
         ),
+        PRINCIPAL("business_auth.principals"),
+        ROLE("business_auth.role_codes"),
+        GRANT(
+            "business_auth.assignments",
+            "business_auth.identity_links",
+            "business_auth.identity_link_attempts",
+            "business_auth.identity_link_intents",
+            "business_auth.approvals",
+            "business_auth.command_receipts",
+            "business_auth.sessions",
+        ),
     }
 
     /** The ranks locked by [command], one list for each of its transactions that locked anything. */
-    private fun lockOrder(command: () -> Unit): List<List<Rank>> {
-        val transactions = mutableListOf(mutableListOf<String>())
-        bed.dataSource.record(command).map { it.sql.replace(Regex("\\s+"), " ") }.forEach { sql ->
-            if (sql == RecordingDataSource.TRANSACTION_END) transactions += mutableListOf<String>() else transactions.last() += sql
+    private fun lockOrder(command: () -> Unit): List<List<Rank>> = lockedStatements(command).map(::ranksOf).filter { it.isNotEmpty() }
+
+    /** Each transaction's locking statements, with their parameters, in the order they ran. */
+    private fun lockedStatements(command: () -> Unit): List<List<Pair<String, List<Any?>>>> {
+        val transactions = mutableListOf(mutableListOf<Pair<String, List<Any?>>>())
+        bed.dataSource.record(command).forEach { statement ->
+            val sql = statement.sql.replace(Regex("\\s+"), " ")
+            if (sql == RecordingDataSource.TRANSACTION_END) {
+                transactions += mutableListOf<Pair<String, List<Any?>>>()
+            } else if (sql.contains(" FOR UPDATE") || sql.contains(" FOR SHARE")) {
+                transactions.last() += sql to statement.parameters
+            }
         }
-        return transactions.map(::ranksLockedBy).filter { it.isNotEmpty() }
+        return transactions.map(::firstTakes)
     }
 
-    /** The landed service reads the fences of its transition again under the locks it holds: the repeat takes none. */
-    private fun ranksLockedBy(transaction: List<String>): List<Rank> {
-        val locks = transaction.filter { it.contains(" FOR UPDATE") || it.contains(" FOR SHARE") }
-        return locks
-            .filterIndexed { index, sql -> !sql.contains("FROM write_fences") || locks.indexOf(sql) == index }
-            .map { sql -> withClue(sql) { Rank.entries.single { rank -> rank.tables.any(sql.reads()) } } }
-    }
+    /**
+     * The landed service reads the fences of its transition again under the locks it holds, and the directory writer
+     * re-reads the keys an administration command locked before its principals (#1337 r3 D4): a statement that repeats
+     * one already run in the same transaction, with the same parameters, acquires nothing, so it is not a lock taken.
+     */
+    private fun firstTakes(transaction: List<Pair<String, List<Any?>>>): List<Pair<String, List<Any?>>> =
+        transaction.filterIndexed { index, statement ->
+            val (sql, _) = statement
+            val repeat = transaction.indexOf(statement) != index
+            !(repeat && (sql.contains("FROM write_fences") || Rank.DIRECTORY.tables.any(sql.reads())))
+        }
+
+    private fun ranksOf(transaction: List<Pair<String, List<Any?>>>): List<Rank> =
+        transaction.map { (sql, _) -> withClue(sql) { Rank.entries.single { rank -> rank.tables.any(sql.reads()) } } }
 
     private fun String.reads(): (String) -> Boolean = { table -> contains(Regex("FROM (public\\.)?$table\\b")) }
 
@@ -78,7 +103,7 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
                     { BusinessAdminCommand.RegisterClient(UUID.randomUUID(), "app", BusinessClientKind.BROWSER) },
                 setOf(Rank.INSTALLATION, Rank.PRINCIPAL) to { service },
                 setOf(Rank.INSTALLATION, Rank.PRINCIPAL) to { link },
-                setOf(Rank.INSTALLATION, Rank.PRINCIPAL, Rank.GRANT, Rank.DIRECTORY) to
+                setOf(Rank.INSTALLATION, Rank.DIRECTORY, Rank.PRINCIPAL, Rank.GRANT) to
                     { BusinessAdminCommand.ActivateIdentityLink(verifiedLinkId, 1L) },
                 setOf(Rank.INSTALLATION, Rank.PRINCIPAL, Rank.ROLE) to { biz.grant(user, roleId) },
                 setOf(Rank.INSTALLATION, Rank.PRINCIPAL, Rank.ROLE) to { biz.customVersionOfNewRole() },
@@ -91,6 +116,153 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
         checkOrder(setOf(Rank.FENCE, Rank.INSTALLATION, Rank.PRINCIPAL, Rank.GRANT), reduction, Sender(admin))
         checkOrder(setOf(Rank.INSTALLATION, Rank.PRINCIPAL), BusinessAdminCommand.RestoreQuarantine(reason = "drill"), Sender(admin))
     }
+
+    @Test
+    fun `every caller of the directory writer takes the directory keys before its side-local rows`() {
+        val person = biz.human(admin)
+        val intentId = UUID.randomUUID()
+        biz.applied(BusinessAdminCommand.CreatePendingIdentityLink(intentId, person, ISSUER, "sub-intent"), admin)
+        val directoryFirst = setOf(Rank.INSTALLATION, Rank.DIRECTORY, Rank.PRINCIPAL, Rank.GRANT)
+
+        val revokeIntent = BusinessAdminCommand.RevokeIdentityLink(intentId, 1L, "withdrawn")
+        checkOrder(setOf(Rank.FENCE, Rank.INSTALLATION, Rank.PRINCIPAL, Rank.GRANT), revokeIntent, Sender(admin))
+
+        val attempt = enrollmentAttempt(person, "sub-order", "order@example.test")
+        val reserved = recorded("reservePending", directoryFirst) { bed.enrollment.reservePending(attempt) }
+        bed.domainReceiptVerifier.allowReceipt(attempt.attemptId, "receipt-order")
+        recorded("confirmPending", directoryFirst) {
+            bed.enrollment.confirmPending(attempt.attemptId, reserved.generation, "receipt-order")
+        }
+        recorded("confirmPending repeated", directoryFirst) {
+            bed.enrollment.confirmPending(attempt.attemptId, reserved.generation, "receipt-order")
+        }
+        checkOrder(directoryFirst + Rank.FENCE, BusinessAdminCommand.RevokeIdentityLink(attempt.linkId, 1L, "removed"), Sender(admin))
+
+        val aborted = bed.enrollment.reservePending(enrollmentAttempt(person, "sub-abort", "abort@example.test"))
+        recorded("abortPending", setOf(Rank.INSTALLATION, Rank.DIRECTORY, Rank.GRANT)) {
+            bed.enrollment.abortPending(aborted.attemptId, aborted.generation)
+        }
+
+        val disable = BusinessAdminCommand.SetPrincipalStatus(person, BusinessPrincipalStatus.DISABLED, "suspended")
+        checkOrder(setOf(Rank.FENCE, Rank.INSTALLATION, Rank.DIRECTORY, Rank.PRINCIPAL, Rank.GRANT), disable, Sender(admin))
+    }
+
+    @Test
+    fun `both setup entries lock the installation, then the directory, then the people they create`() {
+        val target = UUID.randomUUID()
+        // The callback is #1298's; here it only creates the person, which takes no lock of its own.
+        recorded("reserveConfiguredSetup", setOf(Rank.INSTALLATION, Rank.DIRECTORY)) {
+            bed.operators.reserveConfiguredSetup(
+                VerifiedConfiguredSetupIntent(UUID.randomUUID(), "op-order", "ev-order", "configured_setup"),
+                target,
+                "configured@example.test",
+            ) {
+                bed.repositories.identity.insertPrincipal(target, "human")
+                target
+            }
+        }
+        bed.reset()
+        // Command setup carries no identity, so it takes no directory key at all.
+        val setup = lockedStatements { biz.bootstrapAdmin() }.flatten().map { it.first }
+        withClue("confirmProof locked $setup") {
+            setup.isNotEmpty() shouldBe true
+            setup.none { sql -> Rank.DIRECTORY.tables.any(sql.reads()) } shouldBe true
+        }
+    }
+
+    @Test
+    fun `a reservation holding its locks makes a status change of the same person wait, and no deadlock follows`() {
+        val person = biz.human(admin)
+        val attempt = enrollmentAttempt(person, "sub-race-1", "race-1@example.test")
+        val held = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        var reservingPid = 0
+        // #1254 joins reservePending inside its own open metadata transaction (r3 D4): this one stays open, holding its locks.
+        val reserving =
+            CompletableFuture.supplyAsync {
+                TransactionTemplate(bed.transactionManager).execute {
+                    bed.enrollment.reservePending(attempt)
+                    reservingPid = JdbcTemplate(bed.dataSource).queryForObject("SELECT pg_backend_pid()", Int::class.java) ?: 0
+                    held.countDown()
+                    release.await(WAIT_SECONDS, TimeUnit.SECONDS)
+                }
+            }
+        held.await(WAIT_SECONDS, TimeUnit.SECONDS) shouldBe true
+        val disable = BusinessAdminCommand.SetPrincipalStatus(person, BusinessPrincipalStatus.DISABLED, "race")
+        val disabling = CompletableFuture.supplyAsync { biz.send(disable, Sender(admin, revision = biz.revision())) }
+
+        bed.awaitBlockedBy(reservingPid)
+        release.countDown()
+
+        reserving.get(WAIT_SECONDS, TimeUnit.SECONDS)
+        disabling.get(WAIT_SECONDS, TimeUnit.SECONDS).shouldBeInstanceOf<BusinessAdminOutcome.Applied>()
+        biz.count("business_auth.principals", "id = '$person' AND status = 'DISABLED'") shouldBe 1L
+        // A waiting reservation is not a usable method: the status change leaves it waiting, never active.
+        biz.count("public.auth_identity_bindings", "local_account_id = '$person' AND state = 'PENDING'") shouldBe 1L
+        biz.count("business_auth.identity_link_attempts", "principal_id = '$person' AND state = 'PENDING'") shouldBe 1L
+    }
+
+    @Test
+    fun `a status change holding the directory keys makes a reservation of the same person wait, and no deadlock follows`() {
+        val person = biz.human(admin)
+        val attempt = enrollmentAttempt(person, "sub-race-2", "race-2@example.test")
+        val disable = BusinessAdminCommand.SetPrincipalStatus(person, BusinessPrincipalStatus.DISABLED, "race")
+        val sender = Sender(admin, revision = biz.revision())
+
+        val (disabled, reserved) =
+            bed.migratorConnection().use { holder ->
+                holder.autoCommit = false
+                lockPrincipal(holder, person)
+                // The status change takes the installation and the directory keys, then waits here for the person.
+                val disabling = CompletableFuture.supplyAsync { biz.send(disable, sender) }
+                bed.awaitBlockedBy(bed.backendPid(holder))
+                val reserving = CompletableFuture.supplyAsync { runCatching { bed.enrollment.reservePending(attempt) } }
+                bed.awaitLockWaiters(2)
+                holder.commit()
+                disabling.get(WAIT_SECONDS, TimeUnit.SECONDS) to reserving.get(WAIT_SECONDS, TimeUnit.SECONDS)
+            }
+
+        disabled.shouldBeInstanceOf<BusinessAdminOutcome.Applied>()
+        val refusal = reserved.exceptionOrNull().shouldBeInstanceOf<BusinessSetupException>()
+        withClue(generateSequence<Throwable>(refusal) { it.cause }.joinToString { it.toString() }) {
+            refusal.code shouldBe "principal_ineligible"
+        }
+        biz.count("business_auth.principals", "id = '$person' AND status = 'DISABLED'") shouldBe 1L
+        biz.count("public.auth_identity_bindings", "local_account_id = '$person'") shouldBe 0L
+        biz.count("public.auth_identities", "local_account_id = '$person'") shouldBe 0L
+        biz.count("business_auth.identity_link_attempts", "principal_id = '$person'") shouldBe 0L
+    }
+
+    /** Runs [call] once while recording and checks the ranks of the transaction that locked a directory key or the most. */
+    private fun <T> recorded(
+        label: String,
+        expected: Set<Rank>,
+        call: () -> T,
+    ): T {
+        var result: T? = null
+        val order = lockOrder { result = call() }
+        withClue("$label locked $order") {
+            order.flatten().toSet() shouldBe expected
+            order.forEach { it shouldBe it.sorted() }
+        }
+        @Suppress("UNCHECKED_CAST")
+        return result as T
+    }
+
+    private fun enrollmentAttempt(
+        person: UUID,
+        subject: String,
+        email: String,
+    ) = VerifiedBusinessEnrollmentAttempt(
+        attemptId = UUID.randomUUID(),
+        linkId = UUID.randomUUID(),
+        principalId = person,
+        providerId = PROVIDER,
+        providerRevision = 1L,
+        issuer = ISSUER,
+        subject = subject,
+        verifiedEmail = email,
+    )
 
     private fun BusinessScenario.customVersionOfNewRole(): BusinessAdminCommand {
         val roleId = UUID.randomUUID()
@@ -195,5 +367,7 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
 
     private companion object {
         const val WAIT_SECONDS = 20L
+        const val ISSUER = "https://idp.example"
+        val PROVIDER: UUID = UUID.fromString("00000000-0000-4000-8000-00000000a001")
     }
 }

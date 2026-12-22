@@ -308,6 +308,21 @@ internal class BusinessTestBed private constructor(
         }
     }
 
+    /** Returns once at least [count] backends of this database wait for a lock, as an independent observer sees it. */
+    fun awaitLockWaiters(count: Int) {
+        val deadline = System.nanoTime() + Duration.ofSeconds(BLOCK_WAIT_SECONDS).toNanos()
+        while (lockWaiters() < count) {
+            check(System.nanoTime() < deadline) { "Fewer than $count backends wait for a lock" }
+            Thread.sleep(OBSERVER_PAUSE_MS)
+        }
+    }
+
+    private fun lockWaiters(): Int =
+        observer.queryForObject(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()",
+            Int::class.java,
+        ) ?: 0
+
     private fun blockedBy(blockerPid: Int): Int =
         observer.queryForObject(
             "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND ? = ANY (pg_blocking_pids(pid))",
