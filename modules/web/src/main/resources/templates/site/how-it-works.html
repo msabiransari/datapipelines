@@ -186,8 +186,8 @@ anything. Stop after reporting.</code></pre>
         <figcaption>The run in the executions view: the SUCCESS badge, per-node row counts and durations.</figcaption>
         </figure>
       </div>
-      <!-- claim: docs/staging.md §3 (the per-run in-memory staging database), docs/datasources.md §4.1 (the dialect catalog), docs/mcp-server.md (no tool releases — the draft waits for a person) -->
-      <p><strong>What just happened.</strong> Each node read its own engine: trips from Postgres, rainfall from MySQL, the borough lookup from SQLite. The federated join happened in a per-run in-memory staging database that exists only for the execution. Nothing was copied into a warehouse first. And the agent stopped at <strong>draft</strong>, because no MCP tool can release anything. That is a design rule, not a demo limitation.</p>
+      <!-- claim: docs/staging.md §3.1 (the demo's in-memory H2 staging database), docs/datasources.md §4.1 (the dialect catalog), docs/mcp-server.md (no tool releases — the draft waits for a person) -->
+      <p><strong>What just happened.</strong> Each node read its own engine: trips from Postgres, rainfall from MySQL, the borough lookup from SQLite. The federated join happened in the demo's in-memory H2 staging database for that execution. Nothing was copied into a warehouse first. And the agent stopped at <strong>draft</strong>, because no MCP tool can release anything. That is a design rule, not a demo limitation.</p>
     </div>
   </section>
 
@@ -406,13 +406,13 @@ anything. Stop after reporting.</code></pre>
       <h2 id="hiw-mechanism" class="ds-headline">The whole mechanism in one paragraph</h2>
       <div class="prose text-columns">
         <!-- claim: docs/pipeline-contract.md §3.1 (a versioned JSON DAG of SQL nodes), docs/mcp-server.md §6 (authored over MCP against your real schemas) -->
-        <!-- claim: docs/datasources.md §4.1 (the dialect catalog), docs/staging.md §3 (an in-memory staging database that exists only for the run) -->
+        <!-- claim: docs/datasources.md §4.1 (the dialect catalog), docs/staging.md §3.1 (a temporary staging database per execution) -->
         <!-- claim: docs/versioning.md §3 (a release is immutable), docs/rest-api.md §19 (published as a GET endpoint) -->
         <p>
           A dataset here is a pipeline: a versioned JSON DAG of SQL nodes the agent authors over MCP against your
           real schemas. Each node runs on its own engine: Postgres, MySQL, SQL Server, Oracle, SQLite, DuckDB, or
-          Parquet and Iceberg on S3 through dp-lake. Cross-engine joins happen in an in-memory staging database
-          that exists only for the run. Nothing is copied to a warehouse; nothing lands. A release is immutable, and
+          Parquet and Iceberg on S3 through dp-lake. Cross-engine joins happen in a temporary staging database
+          for the run. Nothing is copied to a warehouse; nothing lands. A release is immutable, and
           a released pipeline can be published as a GET endpoint.
         </p>
       </div>
@@ -436,7 +436,7 @@ anything. Stop after reporting.</code></pre>
         <li th:each="e : ${engines}"><a th:href="@{'/mcp-server/' + ${e.slug}}" th:text="|${e.displayName} MCP server|">Engine MCP server</a></li>
       </ul>
       <!-- claim: docs/datasources.md §4.1 (the LAKE row), docs/datasources.md §8C -->
-      <p class="engine-strip-more">Every dialect has its page. That includes H2, also the staging engine, and dp-lake, the <code>LAKE</code> dialect that reads Parquet and Iceberg on S3 in place. <a th:href="@{/dp-lake}">The dp-lake product page &rarr;</a></p>
+      <p class="engine-strip-more">Every dialect has its page. That includes H2, which can also be selected for staging, and dp-lake, the <code>LAKE</code> dialect that reads Parquet and Iceberg on S3 in place. <a th:href="@{/dp-lake}">The dp-lake product page &rarr;</a></p>
       <p class="engine-strip-more"><a th:href="@{/mcp-server-for-sql-databases}">Start with the SQL MCP server overview &rarr;</a></p>
     </div>
   </section>
@@ -564,9 +564,10 @@ anything. Stop after reporting.</code></pre>
           <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
             <path d="M3 5h4l5 7-5 7H3M14 12h7M18 9l3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
-          <!-- claim: docs/staging.md §1, §3.1 -->
+          <!-- claim: docs/staging.md §3.1 — staging engine selection -->
+          <!-- claim: docs/staging.md §10.1 — DuckDB file per execution -->
           <h3>Cross-engine staging joins</h3>
-          <p>Each execution gets its own isolated in-memory H2 tempdb, created at start and destroyed at end. Nodes stage ResultSets there, so downstream nodes join across engines.</p>
+          <p>Nodes stage results in a temporary database for each execution. Choose in-memory H2 or file-backed DuckDB. Downstream nodes join those results using the selected engine's SQL.</p>
         </article>
 
         <article class="card ds-hover-lift">

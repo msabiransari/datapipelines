@@ -10,6 +10,7 @@ import co.datapipelines.typesystem.LogicalType
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import org.apache.iceberg.PartitionSpec
 import org.apache.iceberg.Schema
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.Arguments
 import org.junit.jupiter.params.provider.MethodSource
+import java.util.UUID
 
 /**
  * lake.md §1: every body rule refuses with `lake.definition.invalid_body`, its `details.path` and `details.reason`
@@ -113,6 +115,160 @@ class LakeDefinitionBodiesTest {
             }
         (refusal.details["path"] to refusal.details["reason"]) shouldBe ("fields[0].type" to "unsupported_type")
     }
+
+    @Test
+    fun `appliedIdRules refuses gaps against applied base and admits ordered additions`() {
+        val tableId = UUID.randomUUID()
+        val appliedBase = LakeDefinitionBodies.parse(ORDERS_V1, base = null, lockBasis = null)
+        val unappliedTable = stubTable(tableId, current = 2, applied = 1, state = LakeApplyState.FAILED)
+        val gap =
+            LakeDefinitionBody(
+                appliedBase.fields + LakeFieldDefinition(6, "note", LogicalType.STRING),
+                appliedBase.partition,
+                appliedBase.identifierFieldIds,
+                appliedBase.sortFieldIds,
+            )
+        val refusal =
+            shouldThrow<DatapipelinesException> {
+                LakeDefinitionRules.appliedIdRules(gap, unappliedTable, appliedBase)
+            }
+        refusal.code shouldBe PipelineErrorCodes.Lake.DEFINITION_UNAPPLIED_RELEASE
+        refusal.details shouldBe
+            mapOf(
+                "table_id" to tableId.toString(),
+                "current_version" to 2,
+                "applied_version" to 1,
+                "apply_state" to "failed",
+                "field" to "note",
+                "expected_id" to 5,
+                "given_id" to 6,
+            )
+        refusal.message shouldContain "Discard unapplied release v2"
+        refusal.message shouldContain "applied version v1"
+        refusal.message shouldContain "recheck the current pointer"
+        refusal.message shouldNotContain "Or retry after"
+
+        val reorderedNew =
+            LakeDefinitionBody(
+                appliedBase.fields +
+                    LakeFieldDefinition(6, "note", LogicalType.STRING) +
+                    LakeFieldDefinition(5, "channel", LogicalType.STRING),
+                appliedBase.partition,
+                appliedBase.identifierFieldIds,
+                appliedBase.sortFieldIds,
+            )
+        val firstMismatch =
+            shouldThrow<DatapipelinesException> {
+                LakeDefinitionRules.appliedIdRules(reorderedNew, unappliedTable, appliedBase)
+            }
+        Triple(firstMismatch.details["field"], firstMismatch.details["expected_id"], firstMismatch.details["given_id"]) shouldBe
+            Triple("note", 5, 6)
+    }
+
+    @Test
+    fun `appliedIdRules lets applied ids consume no position and is a no-op when aligned or unreleased`() {
+        val tableId = UUID.randomUUID()
+        val appliedBase = LakeDefinitionBodies.parse(ORDERS_V1, base = null, lockBasis = null)
+        val unappliedTable = stubTable(tableId, current = 2, applied = 1, state = LakeApplyState.FAILED)
+        val interleaved =
+            LakeDefinitionBody(
+                listOf(
+                    appliedBase.fields[0],
+                    LakeFieldDefinition(5, "channel", LogicalType.STRING),
+                    appliedBase.fields[1],
+                    appliedBase.fields[2],
+                    appliedBase.fields[3],
+                    LakeFieldDefinition(6, "note", LogicalType.STRING),
+                ),
+                appliedBase.partition,
+                appliedBase.identifierFieldIds,
+                appliedBase.sortFieldIds,
+            )
+        LakeDefinitionRules.appliedIdRules(interleaved, unappliedTable, appliedBase)
+
+        val gap =
+            LakeDefinitionBody(
+                appliedBase.fields + LakeFieldDefinition(6, "note", LogicalType.STRING),
+                appliedBase.partition,
+                appliedBase.identifierFieldIds,
+                appliedBase.sortFieldIds,
+            )
+        LakeDefinitionRules.appliedIdRules(gap, stubTable(tableId, current = 2, applied = 2, state = LakeApplyState.APPLIED), appliedBase)
+        LakeDefinitionRules.appliedIdRules(gap, stubTable(tableId, current = null, applied = null, state = null), null)
+    }
+
+    @Test
+    fun `appliedIdRules requires 1 to n with no applied version and adapts remedy to apply state`() {
+        val tableId = UUID.randomUUID()
+        val pendingTable = stubTable(tableId, current = 1, applied = null, state = LakeApplyState.PENDING)
+        val applyingTable = stubTable(tableId, current = 1, applied = null, state = LakeApplyState.APPLYING)
+        val nullStateTable = stubTable(tableId, current = 1, applied = null, state = null)
+        val gap =
+            LakeDefinitionBody(
+                listOf(
+                    LakeFieldDefinition(1, "id", LogicalType.BIGINTEGER, required = true),
+                    LakeFieldDefinition(3, "amount", LogicalType.DECIMAL, precision = 12, scale = 2),
+                    LakeFieldDefinition(4, "ordered_at", LogicalType.TIMESTAMP, required = true),
+                ),
+                sortFieldIds = listOf(1),
+            )
+        val pendingRefusal =
+            shouldThrow<DatapipelinesException> {
+                LakeDefinitionRules.appliedIdRules(gap, pendingTable, appliedBase = null)
+            }
+        pendingRefusal.code shouldBe PipelineErrorCodes.Lake.DEFINITION_UNAPPLIED_RELEASE
+        pendingRefusal.details shouldBe
+            mapOf(
+                "table_id" to tableId.toString(),
+                "current_version" to 1,
+                "applied_version" to null,
+                "apply_state" to "pending",
+                "field" to "amount",
+                "expected_id" to 2,
+                "given_id" to 3,
+            )
+        pendingRefusal.message shouldContain "1..n in listed order"
+        pendingRefusal.message shouldContain "Or retry after v1 applies successfully"
+        pendingRefusal.message shouldNotContain "Discard"
+
+        val applyingRefusal =
+            shouldThrow<DatapipelinesException> {
+                LakeDefinitionRules.appliedIdRules(gap, applyingTable, appliedBase = null)
+            }
+        applyingRefusal.details["apply_state"] shouldBe "applying"
+        applyingRefusal.message shouldContain "Or retry after v1 applies successfully"
+
+        val nullStateRefusal =
+            shouldThrow<DatapipelinesException> {
+                LakeDefinitionRules.appliedIdRules(gap, nullStateTable, appliedBase = null)
+            }
+        nullStateRefusal.details.containsKey("apply_state") shouldBe true
+        nullStateRefusal.details["apply_state"] shouldBe null
+        nullStateRefusal.message shouldNotContain "Or retry after"
+
+        val valid = LakeDefinitionBodies.parse(LakeDefinitionFixtures.ORDERS_V2, base = null, lockBasis = null)
+        LakeDefinitionRules.appliedIdRules(valid, pendingTable, appliedBase = null)
+    }
+
+    private fun stubTable(
+        tableId: UUID,
+        current: Int?,
+        applied: Int?,
+        state: LakeApplyState?,
+    ) = LakeManagedTable(
+        id = tableId,
+        namespaceId = UUID.randomUUID(),
+        namespace = "sales",
+        name = "orders",
+        status = LakeTableStatus.ACTIVE,
+        currentDefinitionVersion = current,
+        appliedVersionHere = applied,
+        applyState = state,
+        applyErrorJson = null,
+        appliedAt = null,
+        applyOperationId = null,
+        createdBy = UUID.randomUUID(),
+    )
 
     companion object {
         private fun one(vararg extra: Pair<String, Any?>) = body(listOf(field(1, "a", "STRING", *extra)))
