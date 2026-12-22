@@ -1,9 +1,9 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.91 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.92 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
-**Last updated:** 2026-12-17
+**Last updated:** 2026-12-22
 
 ---
 
@@ -144,14 +144,17 @@ CREATE TABLE users (
     last_login_at       TIMESTAMPTZ,
     new_user_notice_pending BOOLEAN NOT NULL DEFAULT FALSE, -- V71, first verified social sign-in
     kind                TEXT        NOT NULL DEFAULT 'human',  -- V34 (#215): 'human' | 'service' (a key's own identity) | 'system'
+    auth_identity_id    UUID,                                 -- V78 (#1337): the person's login reservation, NULL for service and system rows
+    auth_identity_side  TEXT,                                 -- V78 (#1337): always 'system' for a person
     CONSTRAINT chk_users_kind CHECK (kind IN ('human', 'service', 'system'))
+    -- V78: chk_users_human_auth_identity, chk_users_human_reserved_email, uq_users_auth_identity_id, fk_users_auth_identity
 );
 
 CREATE UNIQUE INDEX uq_users_provider_subject ON users(provider, provider_subject);
 ```
 
 **Notes:**
-- `email` is UNIQUE — one account per email, regardless of provider. If a user logs in via Google first, then Okta with the same email, the record is updated (provider switches). The UNIQUE constraint's implicit index (`users_email_key`) is the login lookup path; no separate index is created.
+- `email` is UNIQUE — one account per email, regardless of provider. A sign-in through a second provider with the same address is refused; only an identity reset re-links an account ([Auth §4.2](auth.md#42-user-provisioning)). Since V78 (#1337) a person's row also needs its reservation in `auth_identities` (`auth_identity_id`, `auth_identity_side`): the columns have no default, so a writer that does not know the directory can not insert a person, and an address held by Business can not be inserted here. The UNIQUE constraint's implicit index (`users_email_key`) is the login lookup path; no separate index is created.
 - `(provider, provider_subject)` is also UNIQUE — one record per OIDC identity.
 - `provider` is free text (no CHECK constraint) — stores whatever OIDC registration name the deployment configured, or one of two placeholders with meaning: `'bootstrap'` (pre-provisioned, never logged in — [Auth §4.4](auth.md#44-bootstrap-admin)) and `'local'` (admin-created local account — [Auth §5A.1](auth.md#5a1-accounts)). See [Auth spec §5.1](auth.md#51-provider-configuration-generic).
 - `is_active` is **read on every authenticated request**, not only at login: both the JWT filter and the API-key filter re-check it through the 60-second lookup cache described in [Auth §11.4](auth.md#114-api-key-validation-cache) (D13). Deactivating a user therefore takes effect within ~1 minute without any token revocation step. Practical consequence for this table: reads of `users` by `id` are hot and cached — do not add columns whose staleness for 60s would be unsafe.
@@ -3152,7 +3155,7 @@ Append-only audit trail for shared provider registry mutations and startup confi
 
 ### 4.90 `auth_provider_namespaces` (#1337, V78)
 
-Verified subject-space classification per `(provider_id, provider_revision)` (`namespace_kind IN ('oidc_issuer', 'oauth2_provider', 'unclassified')`, `namespace_value`, `subject_rule_id`, `evidence_revision`, `state IN ('VERIFIED', 'DISPUTED', 'QUARANTINED')`). Runtime holds `SELECT, INSERT, UPDATE` (no `DELETE`/`TRUNCATE`).
+Verified subject-space classification per `(provider_id, provider_revision)` (`namespace_kind IN ('oidc_issuer', 'oauth2_provider', 'unclassified')`, `namespace_value`, `subject_rule_id`, `evidence_revision`, `state IN ('VERIFIED', 'DISPUTED', 'QUARANTINED')`). An OIDC provider's subject space is its issuer. A plain OAuth 2.0 provider has its own, unless verified evidence says it shares an OIDC issuer's subjects. A provider change that would split or dispute the subject space of reserved credentials is refused ([Enums](enums.md)). Runtime holds `SELECT, INSERT, UPDATE` (no `DELETE`/`TRUNCATE`).
 
 ### 4.91 `auth_identities` (#1337, V78)
 
@@ -3164,7 +3167,7 @@ Cross-side external credential ownership keyed by unique `(namespace_kind, names
 
 ### 4.93 `auth_directory_readiness` (#1337, V78)
 
-Singleton (`singleton_key = 1`) migration and reconciliation gate (`phase IN ('HELD', 'READY')`, `inventory_generation`, `checkpoint`, bidirectional System/Business expected and observed counts, `outstanding_conflicts`, `quarantined_count`, `business_schema_detected`, `hold_reason`, `revision`). Runtime holds `SELECT` only (`FOR SHARE` during directory writes); only the migration login (`dp_migrator`) can update or finalize readiness via `V78__shared_login_directory_reconcile.sql`.
+Singleton (`singleton_key = 1`) migration and reconciliation gate (`phase IN ('HELD', 'READY')`, `inventory_generation`, `checkpoint`, bidirectional System/Business expected and observed counts, `outstanding_conflicts`, `quarantined_count`, `business_schema_detected`, `hold_reason`, `revision`). Every directory writer holds this row `FOR SHARE` until it commits, and PostgreSQL requires `UPDATE` on one column for that lock, so the runtime holds `SELECT` and `UPDATE (singleton_key)`; `chk_auth_directory_readiness_singleton` pins that column to `1`, so the grant changes no value. `phase`, the counts and `hold_reason` are written only by the migration login (`dp_migrator`) through `V78__shared_login_directory_reconcile.sql`. While `HELD`, claiming an address or credential and enabling an account are refused; bound accounts still sign in, and reset, disable, link revoke and principal close still work.
 
 ### 4.94 `auth_directory_inventory` (#1337, V78)
 
@@ -3172,7 +3175,7 @@ Migration-staged inventory of legacy human `public.users` and `business_auth.ide
 
 ### 4.95 `auth_directory_audit` (#1337, V78)
 
-Append-only audit trail for shared login directory reservations, releases, revocations, refusals, and privileged reconciliation transitions (`actor_side IN ('system', 'business', 'migration')`, `action`, `outcome`, `reason_code`, `details_json`). Runtime holds `SELECT, INSERT` only.
+Append-only audit trail for shared login directory reservations, releases, revocations, refusals, and privileged reconciliation transitions (`actor_side IN ('system', 'business', 'migration')`, `action`, `outcome`, `reason_code`, `details_json`). `action` is the command's intent in lower case (`system_federated_claim`, `system_identity_reset`, `business_enrollment_reserve`, …) or `directory.reconciliation`; a committed change writes its row in the same transaction, a refusal in its own after the rollback. It never holds an address or a subject. Runtime holds `SELECT, INSERT` only.
 
 ### 4B. Optional Business schema (`business_auth`, #1292)
 
@@ -3444,6 +3447,28 @@ Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1
 | `auth_registry_audit` | `idx_auth_registry_audit_created` | explicit | V77 (#1293): chronological audit listing |
 | `auth_registry_audit` | `idx_auth_registry_audit_provider` | explicit (partial) | V77 (#1293): per-provider audit lookup |
 | `auth_registry_audit` | `idx_auth_registry_audit_correlation` | explicit | V77 (#1293): correlation trace lookup |
+| `auth_provider_namespaces` | `pk_auth_provider_namespaces` | via PK | V78 (#1337): one classification per provider and revision ([§4.90](#490-auth_provider_namespaces-1337-v78)) |
+| `auth_provider_namespaces` | `idx_auth_provider_namespaces_verified_ns` | explicit (partial) | V78 (#1337): verified subject space lookup |
+| `auth_identities` | `pk_auth_identities` | via PK | V78 (#1337): reservation identity ([§4.91](#491-auth_identities-1337-v78)) |
+| `auth_identities` | `uq_auth_identities_email` | via UNIQUE | V78 (#1337): one owner per login address across System and Business |
+| `auth_identities` | `uq_auth_identities_id_side_owner_email` | via UNIQUE | V78 (#1337): target of `fk_users_auth_identity` |
+| `auth_identities` | `uq_auth_identities_id_side_owner` | via UNIQUE | V78 (#1337): target of `fk_auth_identity_bindings_identity` |
+| `auth_identities` | `uq_auth_identities_system_owner` | explicit (partial, unique) | V78 (#1337): one login address per System account |
+| `auth_identities` | `idx_auth_identities_side_owner` | explicit | V78 (#1337): reservations of one account |
+| `auth_identity_bindings` | `pk_auth_identity_bindings` | via PK | V78 (#1337): credential binding identity ([§4.92](#492-auth_identity_bindings-1337-v78)) |
+| `auth_identity_bindings` | `uq_auth_identity_bindings_namespace_subject` | via UNIQUE | V78 (#1337): one owner per provider credential across System and Business |
+| `auth_identity_bindings` | `uq_auth_identity_bindings_business_ref` | via UNIQUE | V78 (#1337): target of `fk_business_identity_links_binding` |
+| `auth_identity_bindings` | `uq_auth_identity_bindings_system_active` | explicit (partial, unique) | V78 (#1337): one active credential per System account |
+| `auth_identity_bindings` | `idx_auth_identity_bindings_side_owner` | explicit | V78 (#1337): credentials of one account |
+| `auth_identity_bindings` | `idx_auth_identity_bindings_provider` | explicit | V78 (#1337): credentials of one provider by state |
+| `auth_identity_bindings` | `idx_auth_identity_bindings_identity` | explicit (partial) | V78 (#1337): credentials of one reservation |
+| `auth_directory_readiness` | `pk_auth_directory_readiness` | via PK | V78 (#1337): singleton row (`singleton_key = 1`) ([§4.93](#493-auth_directory_readiness-1337-v78)) |
+| `auth_directory_inventory` | `pk_auth_directory_inventory` | via PK | V78 (#1337): one legacy source row per generation ([§4.94](#494-auth_directory_inventory-1337-v78)) |
+| `auth_directory_inventory` | `idx_auth_directory_inventory_disp` | explicit | V78 (#1337): outstanding conflicts of a generation |
+| `auth_directory_audit` | `pk_auth_directory_audit` | via PK | V78 (#1337): append-only directory audit ([§4.95](#495-auth_directory_audit-1337-v78)) |
+| `auth_directory_audit` | `idx_auth_directory_audit_created` | explicit | V78 (#1337): chronological audit listing |
+| `auth_directory_audit` | `idx_auth_directory_audit_correlation` | explicit | V78 (#1337): correlation trace lookup |
+| `users` | `uq_users_auth_identity_id` | via UNIQUE | V78 (#1337): one System account per reservation |
 
 **Deliberately absent:**
 - `uq_users_email` — this name never existed. The uniqueness rule is a `UNIQUE` *constraint* declared inline in §4, so Postgres names its index `users_email_key`. The old entry would have sent a migration author looking for a `CREATE UNIQUE INDEX` statement that was not there. (`uq_pipelines_name`/`pipelines_name_key` are gone too — V4 replaced the global rule with the explicitly named `uq_pipelines_workspace_name`.)
@@ -4068,7 +4093,26 @@ No down migration is shipped. Roll back using a verified compatible binary + Pos
 
 V78 ships a repeatable downgrade barrier (`R__shared_login_directory_downgrade_barrier.sql`) so any prior binary that does not resolve V78 refuses to start against V78 metadata (`Detected applied migration not resolved locally`).
 
-**Privileged offline reconciliation (`V78__shared_login_directory_reconcile.sql`):** If startup holds `public.auth_directory_readiness.phase = 'HELD'` (for example after an interrupted Business upgrade or a disputed provider namespace), repair the underlying configuration or inventory conflict and re-run `modules/app/src/main/resources/db/reconciliation/V78__shared_login_directory_reconcile.sql` **only** as the database-owning migration login (`dp_migrator`) while **all System and Business application writers are drained and excluded**. The runtime login holds `SELECT` only on `auth_directory_readiness` and `auth_directory_inventory` and can never release a hold.
+**Requirement: old writers are drained and excluded during the backfill.** Stop every application instance of an earlier version, and keep it stopped, before the first instance with V78 starts. V78 reads the existing people and Business links once; a row an old writer adds afterwards is not in that inventory. The barrier and the constraints on `public.users` refuse such a writer, but they do not replace the drain. This holds for every upgrade, whatever order the steps below run in.
+
+**Start-up order.** Each step commits before the next begins, and a failed step leaves the directory `HELD`:
+
+1. Public migrations through V78 on the migration login (reservations for existing people, `HELD`).
+2. The one-time provider configuration import (namespaces for every provider).
+3. Business V1 and V2, when Business is enabled.
+4. Business V3 (existing links become quarantined bindings without an address).
+5. Reconciliation on the migration login: counts both sides in both directions and sets `READY`, or keeps `HELD` with the reason.
+
+**Privileged offline reconciliation (`V78__shared_login_directory_reconcile.sql`):** If startup holds `public.auth_directory_readiness.phase = 'HELD'` (for example after an interrupted Business upgrade or a disputed provider namespace), repair the underlying configuration or inventory conflict and re-run `modules/app/src/main/resources/db/reconciliation/V78__shared_login_directory_reconcile.sql` **only** as the database-owning migration login (`dp_migrator`) while **all System and Business application writers are drained and excluded**. The runtime login can read `auth_directory_readiness` and `auth_directory_inventory` and take the readiness row lock, and can never release a hold.
+
+| `hold_reason` | What to do |
+|---|---|
+| `awaiting_directory_finalization`, `awaiting_business_reconciliation` | The start-up stopped before step 5. Fix what stopped it and start again. |
+| `inventory_conflicts_outstanding` | Read `auth_directory_inventory` where `disposition LIKE 'CONFLICT_%'`: two owners claim one address or credential, or a provider is missing or disputed. Decide the owner, repair the source row or provider, rerun. |
+| `disputed_provider_namespace` | A provider with bound credentials has no verified namespace at the bound revision. Restore its previous trust configuration, rerun. |
+| `system_inventory_count_mismatch`, `business_inventory_count_mismatch`, `business_binding_count_mismatch`, `business_bindings_unmatched` | Rows exist on one side only. A writer was not drained, or a restore was partial. Find the unmatched rows before anything else. |
+| `business_schema_unreconciled` | Business is installed without V3. Start once with Business enabled. |
+| `missing_prior_business_inventory` | The Business schema that was inventoried is gone. Restore it; dropping it does not free its addresses. |
 
 **Rolling back V78 (and optional Business V3) to V77** (when no migration later than V78 has been applied and all application instances are stopped):
 
@@ -4297,6 +4341,8 @@ DELETE FROM execution_capture_runs
 
 The hourly retention tick's `mfa` step (`MfaRetentionPurge`, #1237) reclaims expired rows from `public.member_mfa_challenges` and `public.member_mfa_enrollment_authorizations` in bounded batches (`LIMIT 500`, up to 20 batches per tick, 25 s statement bound). Consumed/revoked rows remain retained until `expires_at <= :now` so replay checks stay authoritative through the token's full lifetime; active and inactive rows in `public.member_authenticators` are never purged. An expired authorization is deleted only when no challenge row references it; that `NOT EXISTS` probe is served by `idx_member_mfa_challenges_enrollment_auth` on `member_mfa_challenges (enrollment_auth_id)`, so it is one index lookup per candidate rather than a scan of the challenge table. Failures count on `datapipelines.scheduled_jobs.tick_failed{job=mfa_retention}`.
 
+**Credential pin (#1337, V78).** `member_mfa_challenges.auth_binding_id UUID NULL` and `auth_binding_revision BIGINT NULL` carry the directory binding of a provider sign-in; `chk_member_mfa_challenges_binding_pin` requires both null or both set with a revision of at least 1. Completion refuses unless that binding is still `ACTIVE` at that revision. There is no foreign key: a reset revokes the binding and the comparison ends the ceremony.
+
 **Provider pin (#1293 round 5, V77, R5-D3).** `member_mfa_challenges.provider_id UUID NULL` and `provider_revision BIGINT NULL` carry the provider pin of a provider sign-in from the callback to MFA completion. `chk_member_mfa_challenges_provider_pin` requires both null (a local password challenge) or both set with a revision of at least 1. There is no foreign key and no index: completion reads the provider row by this id `FOR SHARE` and refuses unless it is usable for System at exactly this revision. A provider challenge without a pin is refused. The `provider` column stays, for audit text only.
 
 Challenges carry only the current ceremony's state; `REPLACE` rows also carry `authorized_factor_epoch` (`INTEGER NULL`, constrained `>= 1` on `REPLACE` and `NULL` otherwise by `chk_member_mfa_challenges_authorized_epoch`) so completion atomically checks the authorizing authenticator's `epoch`. The member's pending first-sign-in notice lives on `public.users` (§4.1) and survives expiry or deletion of a challenge.
@@ -4329,6 +4375,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-22 | v1.92 | V78 / Business V3 (#1337, shared login directory) | **§4.90–§4.95:** `public.auth_provider_namespaces`, `auth_identities`, `auth_identity_bindings`, `auth_directory_readiness`, `auth_directory_inventory` and `auth_directory_audit` with their grants. **§4.1:** `users.auth_identity_id` and `auth_identity_side`, required for a person. **§8.7:** the credential pin on `member_mfa_challenges`. **Business V3:** `identity_link_intents`, `identity_link_attempts` and the binding columns on `identity_links`. **§5A** classifies all of them environment-local. **§7.17:** the drain requirement, the start-up order, the hold reasons and the rollback. |
 | 2026-12-18 | v1.91 | startup order (#1293 round 5) | §Business V2: the provider configuration import commits between the public and the Business migration; the issuer backfill's ambiguous branch is unreachable under `uq_auth_providers_oidc_issuer`. No DDL change. Status line corrected from v1.89 (v1.90 had not raised it). |
 | 2026-12-18 | v1.90 | V77 / Business V2 (#1293 round 5) | **V77** (edited in place, never applied outside lane scratch databases): `public.member_mfa_challenges` gains `provider_id UUID NULL`, `provider_revision BIGINT NULL` and `chk_member_mfa_challenges_provider_pin` (§8.7). **Business V2** (edited in place): `business_auth.service_keys` gains `managed_jwks_digest TEXT NULL`; `chk_business_service_keys_material` requires it for `managed_jwks` and forbids it for `public_jwk`. |
 | 2026-12-17 | v1.89 | P01b review (#1291) | **§7.14** step 5: a checkpoint older than a revocation brings the revoked authority back, so later revocations are applied again before the restored deployment opens. No schema change. |

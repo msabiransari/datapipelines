@@ -15,6 +15,7 @@ import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.BusinessBrowserPrincipal
 import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.ProviderMetadataHttpClient
+import co.datapipelines.auth.ProviderNamespaceAdapter
 import co.datapipelines.auth.SecretSealer
 import co.datapipelines.auth.UserRepository
 import co.datapipelines.auth.business.BusinessProviderRegistryRepository
@@ -47,6 +48,7 @@ internal class RegistryContractReplica(
             baseUrl = "http://localhost:8080",
             local = AuthProperties.Local(enabled = true),
         ),
+    namespaceAdapter: ProviderNamespaceAdapter = ProviderNamespaceAdapter.DEFAULT,
 ) : AutoCloseable {
     val statements = baseReplica.statements
     val jdbc = baseReplica.jdbc
@@ -74,6 +76,7 @@ internal class RegistryContractReplica(
             transactionManager = txManager,
             authority = baseReplica.authority,
             digester = digester,
+            namespaceAdapter = namespaceAdapter,
         )
 
     val businessService =

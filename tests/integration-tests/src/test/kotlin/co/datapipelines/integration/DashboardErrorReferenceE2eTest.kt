@@ -2185,7 +2185,7 @@ class DashboardErrorReferenceE2eTest : SharedLocalAuthE2eBase() {
         members.forEach { (id, slug) ->
             sql(
                 SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                    "('$id', '$slug@dberr.test', '$slug', 'test', 'dberr-$slug-sub', TRUE, ${slug == ")admin"})",
+                    "('$id', '$slug@dberr.test', '$slug', 'test', 'dberr-$slug-sub', TRUE, ${slug == "admin"})"),
             )
             sql(
                 "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES " +

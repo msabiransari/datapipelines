@@ -1,6 +1,6 @@
 # Enumerations Reference
 
-**Status:** v1.86 (living document — updated as enums evolve)
+**Status:** v1.87 (living document — updated as enums evolve)
 **Owner:** datapipelines.co core
 **Purpose:** Single source of truth for every enum value used across the system. Prevents spelling drift across specs and across the codebase.
 
@@ -379,7 +379,7 @@ Pre-created and fixed: the three member roles are the ONLY roles an `mcp` key ca
 | `auth.login.domain_not_allowed` | User's email domain not in allowlist |
 | `auth.login.user_inactive` | User account is deactivated (OIDC or local — same event) |
 | `auth.login.oidc_error` | OIDC provider returned an error |
-| `auth.login.email_verified_assumed` | OIDC login accepted WITHOUT an `email_verified` claim under the provider's `trust-email-without-verified-claim` knob — the acceptance was configuration's decision, not the IdP's vouching (#187, [Auth §4.2](auth.md#42-user-provisioning)) |
+| `auth.login.email_verified_assumed` | No longer written since #1337; rows from earlier releases remain. An OIDC login was accepted WITHOUT an `email_verified` claim under the provider's `trust-email-without-verified-claim` knob (#187, [Auth §4.2](auth.md#42-user-provisioning)) |
 | `auth.login.identity_mismatch` | OIDC login refused: the email's stored identity belongs to a different sign-in — nothing was updated; `details` name the two PROVIDERS, never the subjects (#187, [Auth §4.2](auth.md#42-user-provisioning)) |
 | `auth.login.bad_credentials` | Local login failed: unknown email, OIDC-only account, or wrong password — deliberately indistinguishable ([Auth §5A.5](auth.md#5a5-enumeration-resistance-and-the-password-policy)) |
 | `auth.login.locked` | Local account locked after `lockout.max-failures` consecutive failures ([Auth §5A.3](auth.md#5a3-lockout)) |
@@ -1504,7 +1504,9 @@ The caller, proof actor, and principal receiving the login or session cannot app
 | Registry validation | `service_principal_immutable`, `client_revoked_is_terminal`, `browser_origin_forbidden`, `services_manage_required` |
 | Credential and provider pins (#1293 round 5) | `INVALID_INPUT` (400) on a service key or client command: `invalid_public_key` (a `public_jwk` that is not an object, whose `use`, `key_ops`, `alg` or `kid` is not a signature verification key for the pinned `kid`, or that the JDK cannot load as an RSA key of at least 2048 bits or an EC key on P-256, P-384 or P-521; private or symmetric material keeps `private_or_symmetric_key_forbidden`), `invalid_managed_jwks_uri`, `managed_jwks_origin_not_approved` (the key set origin is not in `datapipelines.business.auth.managed-jwks-origins`), `managed_jwks_kid_missing` (the fetched key set holds no key with the pinned `kid`), `native_redirect_not_approved` (a native redirect whose origin is not in `native-redirect-origins`). Provider resolution `Unavailable`: `provider_version_missing` (the version row the provider row names is absent). Sign-in: `provider_unavailable` is the reason recorded when the callback or MFA completion refuses a provider pin that is missing, unparsable, moved to another revision, disabled or expired |
 | `dp-admin` setup (`BusinessSetupException.code`) | `already_bootstrapped`, `recovery_not_eligible`, `principal_ineligible`, `principal_conflict`, `proof_invalid`, `proof_expired_or_used`, `proof_consumed`, `proof_binding_mismatch`, `admin_predicate_failed`, `identity_link_conflict`, `evidence_conflict`, `revision_mismatch`, `invalid_reviewer`, `invalid_input`, `service_disabled`, `audit_unavailable`, `legacy_identity_fields_forbidden`, `directory_unavailable` |
-| Shared login directory & verified Business enrollment (#1337) | `attempt_not_found`, `attempt_not_pending`, `provider_not_found`, `provider_pin_mismatch`, `unexpected_pending`, `login_unavailable`, `directory_not_ready`, `directory_impaired`, `invalid_or_reserved_email`, `provider_namespace_unverified`, `provider_namespace_disputed`, `pairwise_subject_space_change_refused`, `email_already_reserved`, `credential_already_bound`, `setup_email_substitution_refused`, `binding_inactive`, `binding_revoked`, `domain_receipt_unconfirmed`, `verifier_unavailable`, `generation_mismatch`, `release_forbidden_ever_active` |
+| Shared login directory (#1337, `SharedLoginDirectoryReasons`) | `login_email_unavailable`, `credential_unavailable`, `invalid_or_reserved_email`, `invalid_credential_input`, `directory_readiness_held`, `directory_unavailable`, `provider_namespace_unverified`, `identity_owner_mismatch`, `identity_side_mismatch`, `identity_inactive`, `binding_inactive`, `binding_quarantined`, `binding_revoked`, `generation_mismatch`, `revision_mismatch`, `release_forbidden_ever_active`, `intent_mismatch`, `pending_email_mismatch`, `domain_receipt_unconfirmed`, `raw_link_intent_unverified`. They name what was refused, never the address, the subject or the side that holds it |
+| Provider subject space (#1337) | `409` on a provider change that would move reserved credentials to another subject space: `namespace_split_forbidden`, `client_id_changes_subject_space`, `oidc_issuer_missing`, `oauth2_protocol_mismatch`, `oauth2_endpoint_pin_mismatch`, `alias_contract_pin_mismatch`, `unclassified_provider` |
+| Verified Business enrollment (#1337) | `attempt_not_found`, `attempt_not_pending`, `provider_pin_mismatch`, `principal_ineligible`, `service_disabled`, `verifier_unavailable` (no verifier is registered in this build), and the directory reasons above |
 
 ---
 
@@ -1512,6 +1514,7 @@ The caller, proof actor, and principal receiving the login or session cannot app
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-22 | v1.87 | 1337 (#1337, shared login directory) | Reason codes of the shared login directory, provider subject spaces and verified Business enrollment; two `dp-admin` codes. `auth.login.email_verified_assumed` is no longer written. |
 | 2026-12-18 | v1.86 | 1293 (#1293, provider registry, round 5) | Reason codes: the credential and provider pin row — `invalid_public_key`, `invalid_managed_jwks_uri`, `managed_jwks_origin_not_approved`, `managed_jwks_kid_missing`, `native_redirect_not_approved`, `provider_version_missing`, and `provider_unavailable` for a refused provider pin at sign-in. |
 | 2026-12-17 | v1.85 | #1291 | The accepted promotion audit records whether the sender covered every resolved position and retains the count of differences from a partial comparison. |
 | 2026-12-17 | v1.84 | 1291 (#1291, P01b promotion transport) | `auth.promotion.accepted`: `details` is the envelope v1 step — `peer_key_id`, `operation_id`, `step_id`, the two digests, `family`, `format_version`, `counts`, and `objects` rows with `identity` and per-outcome `visibility`. The sender's `key_fingerprint`, the press's `run_id` and the per-arm counts are retired. |

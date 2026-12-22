@@ -1,7 +1,9 @@
 package co.datapipelines.integration
 
 import co.datapipelines.auth.DirectoryReservationConflictException
+import co.datapipelines.auth.DirectoryUnavailableException
 import co.datapipelines.auth.NamespaceKind
+import co.datapipelines.auth.UserService
 import co.datapipelines.auth.VerifiedCredentialInput
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessAdminOutcome
@@ -83,80 +85,93 @@ class BenchmarkBusinessMetadataContractTest {
         workers: Int,
     ) {
         harness.reset()
-        val providerId = UUID.fromString("00000000-0000-4000-8000-00000000a001")
         harness.openReplica(poolSize = workers + 2).use { replica ->
             val biz = BusinessContractScenario(harness, replica)
-            val sysService = replica.systemUserService()
-            val fixedEmail = "bench-fixed@example.test"
-            val fixedCred = VerifiedCredentialInput(providerId, 1L, NamespaceKind.OIDC_ISSUER, "https://idp.example", "bench-fixed-sub")
-            if (path == DirectoryPath.RETURNING_BOUND || path == DirectoryPath.CONFLICTING_RESERVATION) {
-                sysService.claimFederatedLogin(fixedEmail, "Fixed", null, "idp-example", "bench-fixed-sub", fixedCred)
-            }
-            if (path == DirectoryPath.UNAVAILABLE_HOLD) {
-                harness.migrator.update(
-                    "UPDATE public.auth_directory_readiness SET phase = 'HELD', hold_reason = 'benchmark_hold' WHERE singleton_key = 1",
-                )
-            }
-            val opCounter = AtomicInteger()
-            val runOne: () -> Boolean = {
-                val n = opCounter.incrementAndGet()
-                when (path) {
-                    DirectoryPath.FIRST_PROVISIONING -> {
-                        val sub = "bench-fp-$workers-$n-${UUID.randomUUID()}"
-                        val cred = VerifiedCredentialInput(providerId, 1L, NamespaceKind.OIDC_ISSUER, "https://idp.example", sub)
-                        sysService.claimFederatedLogin("$sub@example.test", "Bench", null, "idp-example", sub, cred).created
-                    }
-
-                    DirectoryPath.RETURNING_BOUND -> {
-                        !sysService.refreshReturningFederated(fixedCred, "Fixed $n", null).created
-                    }
-
-                    DirectoryPath.CONFLICTING_RESERVATION -> {
-                        runCatching { sysService.createLocalAccount(fixedEmail, "Dup") }
-                            .exceptionOrNull() is DirectoryReservationConflictException
-                    }
-
-                    DirectoryPath.UNAVAILABLE_HOLD -> {
-                        runCatching { sysService.createLocalAccount("held-$n@example.test", "Held") }
-                            .exceptionOrNull() is DirectoryReservationConflictException
-                    }
-                }
-            }
+            val runOne = directoryOperation(path, replica.systemUserService(), workers)
             repeat(WARM_UP) { runOne() }
             val bytesBefore = directoryBytes(biz)
             replica.statements.reset()
-            val latencies = ConcurrentLinkedQueue<Long>()
             val matched = AtomicInteger()
-            val left = AtomicInteger(COMMANDS)
-            val pool = Executors.newFixedThreadPool(workers)
-            try {
-                val tasks =
-                    List(workers) {
-                        pool.submit(
-                            Callable {
-                                while (left.getAndDecrement() > 0) {
-                                    val started = System.nanoTime()
-                                    if (runOne()) matched.incrementAndGet()
-                                    latencies += System.nanoTime() - started
-                                }
-                            },
-                        )
-                    }
-                tasks.forEach { it.get(RUN_SECONDS, TimeUnit.SECONDS) }
-            } finally {
-                pool.shutdownNow()
-            }
-            val sorted = latencies.sorted()
-            val p50 = sorted[(sorted.size - 1) * 50 / 100] / NANOS_PER_MS
-            val p95 = sorted[(sorted.size - 1) * 95 / 100] / NANOS_PER_MS
+            val sorted = timedRuns(workers) { if (runOne()) matched.incrementAndGet() }
             println(
                 "BENCHMARK_1337 path=${path.name.lowercase()} concurrency=$workers ops=$COMMANDS matched=${matched.get()} " +
                     "statements_read=${replica.statements.read.get()} statements_written=${replica.statements.written.get()} " +
-                    "bytes=${directoryBytes(biz) - bytesBefore} median_ms=${"%.2f".format(p50)} p95_ms=${"%.2f".format(p95)}",
+                    "bytes=${directoryBytes(biz) - bytesBefore} median_ms=${"%.2f".format(percentileMs(sorted, MEDIAN))} " +
+                    "p95_ms=${"%.2f".format(percentileMs(sorted, P95))}",
             )
             withClue("BENCHMARK_1337 $path at $workers") { matched.get() shouldBe COMMANDS }
         }
     }
+
+    /** One operation of [path]; it answers whether the outcome was the one the path is about. */
+    private fun directoryOperation(
+        path: DirectoryPath,
+        users: UserService,
+        workers: Int,
+    ): () -> Boolean {
+        val sequence = AtomicInteger()
+        val fixed = benchCredential("bench-fixed-sub")
+        when (path) {
+            DirectoryPath.FIRST_PROVISIONING -> Unit
+            DirectoryPath.UNAVAILABLE_HOLD -> harness.migrator.update(HOLD_DIRECTORY)
+            else -> users.claimFederatedLogin(BENCH_EMAIL, "Fixed", null, "idp-example", fixed.subject, fixed)
+        }
+        return {
+            val n = sequence.incrementAndGet()
+            val email = "bench-$workers-$n@example.test"
+            when (path) {
+                DirectoryPath.FIRST_PROVISIONING -> {
+                    users.claimFederatedLogin(email, "Bench", null, "idp-example", "sub-$email", benchCredential("sub-$email")).created
+                }
+
+                DirectoryPath.RETURNING_BOUND -> {
+                    !users.refreshReturningFederated(fixed, "Fixed $n", null).created
+                }
+
+                DirectoryPath.CONFLICTING_RESERVATION -> {
+                    refusalOf { users.createLocalAccount(BENCH_EMAIL, "Dup") } is DirectoryReservationConflictException
+                }
+
+                DirectoryPath.UNAVAILABLE_HOLD -> {
+                    refusalOf { users.createLocalAccount(email, "Held") } is DirectoryUnavailableException
+                }
+            }
+        }
+    }
+
+    private fun refusalOf(command: () -> Unit): Throwable? = runCatching(command).exceptionOrNull()
+
+    /** Runs [operation] [COMMANDS] times on [workers] threads and answers the sorted latencies in nanoseconds. */
+    private fun timedRuns(
+        workers: Int,
+        operation: () -> Unit,
+    ): List<Long> {
+        val latencies = ConcurrentLinkedQueue<Long>()
+        val left = AtomicInteger(COMMANDS)
+        val pool = Executors.newFixedThreadPool(workers)
+        try {
+            val drain =
+                Callable {
+                    while (left.getAndDecrement() > 0) {
+                        val started = System.nanoTime()
+                        operation()
+                        latencies += System.nanoTime() - started
+                    }
+                }
+            List(workers) { pool.submit(drain) }.forEach { it.get(RUN_SECONDS, TimeUnit.SECONDS) }
+        } finally {
+            pool.shutdownNow()
+        }
+        return latencies.sorted()
+    }
+
+    private fun percentileMs(
+        sorted: List<Long>,
+        percent: Int,
+    ) = sorted[(sorted.size - 1) * percent / PERCENT] / NANOS_PER_MS
+
+    private fun benchCredential(subject: String) =
+        VerifiedCredentialInput(BENCH_PROVIDER, 1L, NamespaceKind.OIDC_ISSUER, "https://idp.example", subject)
 
     private fun directoryBytes(biz: BusinessContractScenario): Long =
         biz.number(
@@ -283,5 +298,11 @@ class BenchmarkBusinessMetadataContractTest {
         const val WARM_UP = 10
         const val RUN_SECONDS = 180L
         const val NANOS_PER_MS = 1_000_000.0
+        const val PERCENT = 100
+        const val MEDIAN = 50
+        const val P95 = 95
+        const val BENCH_EMAIL = "bench-fixed@example.test"
+        val BENCH_PROVIDER: UUID = UUID.fromString("00000000-0000-4000-8000-00000000a001")
+        const val HOLD_DIRECTORY = "UPDATE public.auth_directory_readiness SET phase = 'HELD', hold_reason = 'benchmark_hold'"
     }
 }

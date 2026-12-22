@@ -165,17 +165,9 @@ open class WorkspaceService(
      * request before [resolveForSession] is asked again — keeps the instance authority
      * instead of being judged as the membership's role.
      *
-     * **The materialise step comes first (113, auth.md §4.6):** every invitation for this
-     * email becomes a membership, in the same statement that deletes the invitations, BEFORE
-     * the resolution below reads anything — so an invited user's first login lands them in
-     * the invited workspace with the invited role, and the demo join never fires for them.
-     * This is the ONE place both credential paths converge (OIDC's success handler and the
-     * local login controller both call it), which is why the hook lives here and not in
-     * either login handler: the owner's rule is about LOGGING IN, not about which provider
-     * did it. It runs on every login, not only the first — a no-op statement when no
-     * invitation exists, and it is what lets an invitation into a workspace that was
-     * deactivated at invite time materialise once the workspace is reactivated (the rows
-     * wait, 113 §B.5).
+     * **Pending invitations are already memberships here** (113, #1337): [MfaLoginCompletion] has [LoginInvitationConsumer]
+     * consume them under the lock of the verified login identity before it asks this question, so an invited user's
+     * first login lands in the invited workspace with the invited role and the demo join never fires for them.
      *
      * The demo join lives here rather than in the two login handlers so both credential paths
      * (OIDC and local) get one answer; it fires only for a user with NO membership at all, so
@@ -195,31 +187,8 @@ open class WorkspaceService(
         email: String,
         loginMethod: LoginMethod,
     ): WorkspaceContext? {
-        // #215 A.6 & #1337 §A.2: only an ACTIVE System human consumes pending invitations.
-        if (!user.isHuman || !user.isActive) return null
-        val normalized = LoginEmailNormalizer.normalizeOrNull(email) ?: return null
-        if (normalized != user.email.trim().lowercase()) return null
-        val materialised = invitationRepository.materialiseFor(normalized, user.id)
-        if (materialised.isNotEmpty()) {
-            // The resolution below reads memberships through the cache; these memberships
-            // were born one statement ago, so the cache must never see the pre-materialise
-            // snapshot. The audit carries the INVITER (auth.md §10) — the actor who made the
-            // decision being executed here is the new user's login, not the login itself.
-            invalidateMembershipsWithTransaction(user.id)
-            materialised.forEach { row ->
-                auditLogger.log(
-                    event = "workspace.invitation_materialised",
-                    userId = user.id,
-                    details =
-                        mapOf(
-                            "workspace" to row.workspaceName,
-                            "email" to normalized,
-                            "role" to row.role.wire,
-                            "inviter" to row.invitedBy.toString(),
-                        ),
-                )
-            }
-        }
+        // #215 A.6: only a person logs in, so no workspace is ever stamped for the System row or a key's identity.
+        if (!user.isHuman || !user.isActive || !email.trim().equals(user.email, ignoreCase = true)) return null
         val memberships = activeMemberships(user.id)
         lastUsedWorkspaceStore?.lastUsed(user.id)?.let { last ->
             memberships.firstOrNull { it.workspaceName == last }?.let { return context(user.isAdmin, it) }
@@ -229,22 +198,8 @@ open class WorkspaceService(
         // the seeder answers a plain member context; a super admin's stamp keeps its authority.
         return demoWorkspaceSeeder
             ?.joinDemoIfUnaffiliated(user.id)
-            ?.also { invalidateMembershipsWithTransaction(user.id) }
+            ?.also { authCache.invalidateMemberships(user.id) }
             ?.let { joined -> context(user.isAdmin, joined) }
-    }
-
-    /**
-     * Sign-in completion resolves the workspace inside its own transaction (#1337): what this call caches before that
-     * transaction ends is uncommitted, so the entry is dropped again when it commits or rolls back.
-     */
-    private fun invalidateMembershipsWithTransaction(userId: UUID) {
-        authCache.invalidateMemberships(userId)
-        if (!TransactionSynchronizationManager.isSynchronizationActive()) return
-        TransactionSynchronizationManager.registerSynchronization(
-            object : TransactionSynchronization {
-                override fun afterCompletion(status: Int) = authCache.invalidateMemberships(userId)
-            },
-        )
     }
 
     /**

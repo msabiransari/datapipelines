@@ -29,6 +29,9 @@ internal class BusinessMetadataContractHarness(
     /** Autocommit, and the administrator's: it sees the wait state of every login. */
     private val observer = JdbcTemplate(DriverManagerDataSource(contractDb.jdbcUrl, contractDb.username, contractDb.password))
 
+    /** Runs [query] as the owner of the scratch cluster, which no replica is. */
+    fun <T> onOwner(query: (JdbcTemplate) -> T): T = query(observer)
+
     fun provisionAndMigrate() {
         DpAdminCli.migrateWithSplitLogins(contractDb)
         migrateBusiness(contractDb)

@@ -1,0 +1,167 @@
+package co.datapipelines.auth
+
+import co.datapipelines.auth.ProviderPinFixture.Companion.REFUSED
+import io.kotest.assertions.withClue
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
+import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
+import org.springframework.mock.web.MockHttpServletResponse
+import java.util.UUID
+
+/**
+ * #1337 R6.1 and A13 at the provider callback, over real PostgreSQL: a known credential decides before the address is
+ * read, a first claim needs the provider's own verification, and the credential pin ends sessions and open challenges.
+ */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class SharedDirectorySignInIntegrationTest {
+    private val fx = ProviderPinFixture("shared_directory_sign_in_1337")
+    private val actor = UUID.randomUUID()
+
+    @AfterAll
+    fun close() = fx.close()
+
+    private fun signIn(
+        provider: AuthProviderRow,
+        email: String,
+        subject: String,
+        emailVerified: Any? = true,
+    ): MockHttpServletResponse =
+        fx.callback(
+            provider.registrationId,
+            email,
+            provider.id.toString(),
+            provider.revision.toString(),
+            subject,
+            emailVerified = emailVerified,
+        )
+
+    @Test
+    fun `a known credential signs in under its stored address whatever the provider now sends`() {
+        val p = fx.provider()
+        val member = fx.member(p)
+        val moved = "moved-${UUID.randomUUID()}@pin.example"
+
+        listOf(true, false, null).forEach { verified ->
+            withClue("email_verified=$verified") {
+                val response = signIn(p, moved, member.providerSubject, emailVerified = verified)
+
+                fx.challenge(fx.rawTx(response)).memberId shouldBe member.id
+                fx.usersWithEmail(member.email) shouldBe 1
+                fx.usersWithEmail(moved) shouldBe 0
+            }
+        }
+    }
+
+    @Test
+    fun `a first claim needs a boolean true, for a new address and for a reset account, whatever the trust knob says`() {
+        val p = fx.provider()
+        fx.owner.update("UPDATE public.auth_providers SET trust_email_without_verified_claim = TRUE WHERE id = ?", p.id)
+        val reset = fx.member(p)
+        fx.userService.resetIdentity(reset.id, actor)
+        val fresh = "fresh-${UUID.randomUUID()}@pin.example"
+
+        listOf(null, false, "true", 1).forEach { shape ->
+            withClue("email_verified=$shape") {
+                signIn(p, fresh, UUID.randomUUID().toString(), emailVerified = shape).redirectedUrl shouldBe REFUSED
+                signIn(p, reset.email, UUID.randomUUID().toString(), emailVerified = shape).redirectedUrl shouldBe REFUSED
+            }
+        }
+        fx.usersWithEmail(fresh) shouldBe 0
+        fx.owner.queryForObject("SELECT provider FROM public.users WHERE id = ?", String::class.java, reset.id) shouldBe "bootstrap"
+
+        // Control: the same two claims with the provider's own verification succeed, and the reset account keeps its id.
+        fx.rawTx(signIn(p, fresh, UUID.randomUUID().toString()))
+        fx.challenge(fx.rawTx(signIn(p, reset.email, UUID.randomUUID().toString()))).memberId shouldBe reset.id
+    }
+
+    @Test
+    fun `the credential a reset ended never signs in again`() {
+        val p = fx.provider()
+        val member = fx.member(p)
+        fx.userService.resetIdentity(member.id, actor)
+
+        signIn(p, member.email, member.providerSubject).redirectedUrl shouldBe REFUSED
+
+        fx.oidcErrors(p.registrationId, "identity_binding_inactive") shouldBe 1
+    }
+
+    @Test
+    fun `a deactivated account is told it is inactive and gets no challenge`() {
+        val p = fx.provider()
+        val member = fx.member(p)
+        fx.userService.deactivate(member.id, actor)
+
+        val response = signIn(p, member.email, member.providerSubject)
+
+        response.redirectedUrl shouldBe "/login?error=inactive"
+        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldBeNull()
+        fx.challengesOf(member.email) shouldBe 0
+    }
+
+    @Test
+    fun `a reset or a disable between the callback and the code ends the sign-in`() {
+        val endings =
+            mapOf<String, (UUID) -> Unit>(
+                "reset" to { fx.userService.resetIdentity(it, actor) },
+                "disable and enable" to {
+                    fx.userService.deactivate(it, actor)
+                    fx.userService.activate(it, actor)
+                },
+            )
+        endings.forEach { (name, end) ->
+            withClue(name) {
+                val p = fx.provider()
+                val member = fx.member(p)
+                val raw = fx.rawTx(fx.callbackFor(p, member))
+                end(member.id)
+
+                (runCatching { fx.completeChallenge(raw, member.id) }.getOrNull() is MfaService.VerifyResult.Verified) shouldBe false
+                fx.loginSuccesses(member.id) shouldBe 0
+            }
+        }
+    }
+
+    @Test
+    fun `a session carries its credential through step-up and ends with that credential`() {
+        val p = fx.provider()
+        val member = fx.member(p)
+        val opened = verified(fx.rawTx(fx.callbackFor(p, member)), member.id, null)
+        val principal = fx.present(opened).principal.shouldNotBeNull()
+        val pin = principal.bindingPin.shouldNotBeNull()
+        val stepped = verified(fx.mfa.beginStepUpChallenge(principal, null).rawToken, member.id, principal)
+        fx
+            .present(stepped)
+            .principal
+            .shouldNotBeNull()
+            .bindingPin shouldBe pin
+
+        fx.userService.resetIdentity(member.id, actor)
+
+        listOf(opened, stepped).forEach { session ->
+            val presented = fx.present(session)
+            presented.principal.shouldBeNull()
+            presented.error.shouldBeInstanceOf<SessionInvalidException>()
+        }
+    }
+
+    @Test
+    fun `a provider session that names no credential is refused`() {
+        val p = fx.provider()
+        val member = fx.member(p)
+
+        val presented = fx.present(fx.session(member, LoginMethod.OIDC, providerId = p.id, providerRevision = p.revision))
+
+        presented.principal.shouldBeNull()
+        presented.error.shouldBeInstanceOf<SessionInvalidException>()
+    }
+
+    private fun verified(
+        rawTx: String,
+        memberId: UUID,
+        principal: AuthenticatedPrincipal?,
+    ): String = fx.completeChallenge(rawTx, memberId, principal).shouldBeInstanceOf<MfaService.VerifyResult.Verified>().session.jwt
+}

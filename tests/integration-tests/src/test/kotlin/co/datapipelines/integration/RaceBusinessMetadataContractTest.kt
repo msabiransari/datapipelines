@@ -213,7 +213,7 @@ class RaceBusinessMetadataContractTest {
             val systemEmail = "  Alice+Ops@Example.Test "
             val businessEmail = "alice+ops@example.test"
             val sysService = first.systemUserService(AuthProperties(bootstrapAdminEmail = systemEmail))
-            val intent = VerifiedConfiguredSetupIntent(UUID.randomUUID(), "op-setup", UUID.randomUUID())
+            val intent = VerifiedConfiguredSetupIntent(UUID.randomUUID(), "op-setup", "ev-setup", "configured_setup")
 
             val (systemOutcome, businessOutcome) =
                 if (systemFirst) {
@@ -255,7 +255,7 @@ class RaceBusinessMetadataContractTest {
                     // Exact System bootstrap retry succeeds idempotently; distinct Business email succeeds.
                     sysService.provisionBootstrapActor().email shouldBe businessEmail
                     val distinct = UUID.randomUUID()
-                    val distinctIntent = VerifiedConfiguredSetupIntent(UUID.randomUUID(), "op-setup", UUID.randomUUID())
+                    val distinctIntent = VerifiedConfiguredSetupIntent(UUID.randomUUID(), "op-setup", "ev-setup", "configured_setup")
                     second.operators.reserveConfiguredSetup(distinctIntent, distinct, "distinct@example.test") {
                         second.repositories.identity.insertPrincipal(distinct, "human")
                         distinct

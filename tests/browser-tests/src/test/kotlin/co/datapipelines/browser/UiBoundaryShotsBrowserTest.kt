@@ -44,7 +44,7 @@ class UiBoundaryShotsBrowserTest : BrowserSuite() {
             .use { connection ->
                 insertHumanUser(
                     connection = connection,
-                    id = FIXTURE_ID,
+                    id = java.util.UUID.fromString(FIXTURE_ID),
                     email = FIXTURE_EMAIL,
                     displayName = "Fixture Row",
                     provider = "local",

@@ -72,6 +72,8 @@ class BusinessMetadataStartupIntegrationTest {
         assertSqlState42501 { runtime.queryForObject("SELECT count(*) FROM business_auth.flyway_schema_history", Int::class.java) }
         assertSqlState42501 { runtime.execute("CREATE TABLE business_auth.unwanted (id int)") }
         assertSqlState42501 { runtime.execute("TRUNCATE business_auth.audit_events") }
+        // The writer takes a share lock on the readiness row (#1337), which needs one column's UPDATE and no more.
+        runtime.queryForObject("SELECT phase FROM public.auth_directory_readiness FOR SHARE", String::class.java) shouldBe "READY"
         assertSqlState42501 { runtime.update("UPDATE public.auth_directory_readiness SET phase = 'HELD'") }
         runtime.queryForObject(
             "SELECT phase FROM public.auth_directory_readiness WHERE singleton_key = 1",

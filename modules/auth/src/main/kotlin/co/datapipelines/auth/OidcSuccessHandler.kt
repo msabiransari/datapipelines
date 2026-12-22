@@ -8,6 +8,7 @@ import org.springframework.security.oauth2.client.authentication.OAuth2Authentic
 import org.springframework.security.oauth2.core.oidc.user.OidcUser
 import org.springframework.security.oauth2.core.user.OAuth2User
 import org.springframework.security.web.authentication.SimpleUrlAuthenticationSuccessHandler
+import java.util.UUID
 
 /**
  * Provider login callback (auth.md §5.5, §5B). Fully provider-agnostic — reads
@@ -151,11 +152,15 @@ class OidcSuccessHandler(
         request: HttpServletRequest,
         response: HttpServletResponse,
     ) {
+        val identity = sharedLoginDirectory?.findSystemIdentityByAccount(binding.localAccountId)
+        if (DirectoryReservationState.DISABLED in listOf(binding.state, identity?.state)) {
+            refuseInactive(binding.localAccountId, request, response)
+            return
+        }
         if (binding.state != DirectoryReservationState.ACTIVE) {
             rejectOidc(request, response, registrationId, reason = "identity_binding_inactive")
             return
         }
-        val identity = sharedLoginDirectory?.findSystemIdentityByAccount(binding.localAccountId)
         if (identity == null || identity.state != DirectoryReservationState.ACTIVE) {
             rejectOidc(request, response, registrationId, reason = "identity_inactive")
             return
@@ -331,8 +336,7 @@ class OidcSuccessHandler(
     ) {
         val user = provisioned.user
         if (!user.isActive) {
-            auditLogger.log("auth.login.user_inactive", userId = user.id, sourceIp = clientAddressResolver.clientAddressOf(request))
-            redirectStrategy.sendRedirect(request, response, "/login?error=inactive")
+            refuseInactive(user.id, request, response)
             return
         }
         response.addCookie(MfaTokens.clearedSessionCookie(authProperties))
@@ -346,6 +350,16 @@ class OidcSuccessHandler(
             )
         response.addCookie(MfaTokens.transactionCookie(started.rawToken, authProperties))
         redirectStrategy.sendRedirect(request, response, started.redirectPath)
+    }
+
+    /** The person proved the credential of a deactivated account: they are told so, as before the directory (§4.2). */
+    private fun refuseInactive(
+        userId: UUID,
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+    ) {
+        auditLogger.log("auth.login.user_inactive", userId = userId, sourceIp = clientAddressResolver.clientAddressOf(request))
+        redirectStrategy.sendRedirect(request, response, "/login?error=inactive")
     }
 
     private fun rejectOidc(

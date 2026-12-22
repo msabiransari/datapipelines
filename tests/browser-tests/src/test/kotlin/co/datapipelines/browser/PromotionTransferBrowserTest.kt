@@ -1243,7 +1243,7 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
             insertHumanUser(
                 connection = conn,
-                id = userId,
+                id = userUuid,
                 email = email,
                 displayName = "Pair Admin",
                 provider = "local",
