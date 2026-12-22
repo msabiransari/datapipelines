@@ -4,6 +4,7 @@ import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.MetadataLogins
 import co.datapipelines.OidcDiscoveryStub
 import co.datapipelines.SharedPostgres
+import io.kotest.matchers.shouldBe
 import org.flywaydb.core.Flyway
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.TestInstance
@@ -179,6 +180,15 @@ internal abstract class ProviderUpgradeStartupBed {
         from: String,
     ): Long = jdbc.queryForObject("SELECT count(*) FROM $from", Long::class.java) ?: -1L
 
+    protected fun assertEmptyInventoryDigest(url: String) {
+        val digest =
+            owner(url).queryForObject(
+                "SELECT baseline_identity_digest FROM public.auth_directory_readiness",
+                String::class.java,
+            )
+        digest shouldBe "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+
     protected fun publicVersions(url: String): List<String> =
         owner(url).queryForList(
             "SELECT version FROM public.flyway_schema_history WHERE success AND version IS NOT NULL",
@@ -194,5 +204,77 @@ internal abstract class ProviderUpgradeStartupBed {
     protected companion object {
         const val PROVIDER_X = "corp-x"
         val SECRET = ConfigSnapshots.secret(32)
+    }
+}
+
+/** Captures the original rows of a disposable V78 upgrade for the verified-checkpoint restore tests. */
+internal class LegacyDirectoryCheckpoint(
+    private val reader: JdbcTemplate,
+    private val writer: JdbcTemplate,
+) {
+    fun removePerson(person: UUID): List<CheckpointRow> {
+        val identity =
+            requireNotNull(
+                reader.queryForObject("SELECT auth_identity_id FROM public.users WHERE id = ?", UUID::class.java, person),
+            )
+        val rows = listOf(checkpoint("public.auth_identities", identity), checkpoint("public.users", person))
+        rows.asReversed().forEach { it.remove(writer) }
+        writer.update("DELETE FROM public.auth_directory_inventory WHERE source_id = ?", person) shouldBe 1
+        return rows
+    }
+
+    fun removeLink(link: UUID): CheckpointRow {
+        val saved = checkpoint("business_auth.identity_links", link)
+        saved.remove(writer)
+        writer.update("DELETE FROM public.auth_directory_inventory WHERE source_id = ?", link) shouldBe 1
+        return saved
+    }
+
+    private fun checkpoint(
+        table: String,
+        id: UUID,
+    ): CheckpointRow =
+        CheckpointRow(
+            table,
+            id,
+            requireNotNull(reader.queryForObject("SELECT to_jsonb(t)::text FROM $table t WHERE id = ?", String::class.java, id)),
+        )
+
+    fun restore(rows: List<CheckpointRow>) = rows.forEach { it.restore(writer) }
+
+    fun stagedCredential(id: UUID): StagedCredential =
+        reader
+            .query(
+                "SELECT owner_id, normalized_email, raw_issuer, raw_subject FROM public.auth_directory_inventory WHERE source_id = ?",
+                { row, _ ->
+                    StagedCredential(
+                        row.getObject("owner_id", UUID::class.java),
+                        row.getString("normalized_email"),
+                        row.getString("raw_issuer"),
+                        row.getString("raw_subject"),
+                    )
+                },
+                id,
+            ).single()
+
+    data class StagedCredential(
+        val owner: UUID,
+        val email: String?,
+        val issuer: String,
+        val subject: String,
+    )
+
+    data class CheckpointRow(
+        val table: String,
+        val id: UUID,
+        val data: String,
+    ) {
+        fun remove(jdbc: JdbcTemplate) {
+            jdbc.update("DELETE FROM $table WHERE id = ?", id) shouldBe 1
+        }
+
+        fun restore(jdbc: JdbcTemplate) {
+            jdbc.update("INSERT INTO $table SELECT * FROM jsonb_populate_record(NULL::$table, CAST(? AS jsonb))", data) shouldBe 1
+        }
     }
 }

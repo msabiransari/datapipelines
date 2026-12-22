@@ -522,10 +522,11 @@ internal object E2eClean {
     /** V78's required shared-directory readiness singleton row in finalized READY state on an empty DB (#1337). */
     private const val AUTH_DIRECTORY_READINESS =
         "INSERT INTO auth_directory_readiness (" +
-            "singleton_key, phase, checkpoint, inventory_generation, " +
+            "singleton_key, phase, checkpoint, inventory_generation, baseline_identity_digest, " +
             "expected_system_count, observed_system_count, expected_business_count, observed_business_count, " +
             "outstanding_conflicts, quarantined_count, business_schema_detected, hold_reason, revision" +
-            ") VALUES (1, 'READY', 'finalized_ready', 1, 0, 0, 0, 0, 0, 0, FALSE, NULL, 2) " +
+            ") VALUES (1, 'READY', 'finalized_ready', 1, " +
+            "'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', 0, 0, 0, 0, 0, 0, FALSE, NULL, 2) " +
             "ON CONFLICT (singleton_key) DO NOTHING"
 
     /**

@@ -215,6 +215,7 @@ CREATE TABLE public.auth_directory_readiness (
     phase                   TEXT        NOT NULL,
     inventory_generation    BIGINT      NOT NULL DEFAULT 1,
     checkpoint              TEXT        NOT NULL,
+    baseline_identity_digest TEXT     NOT NULL,
     expected_system_count   BIGINT      NOT NULL DEFAULT 0,
     observed_system_count   BIGINT      NOT NULL DEFAULT 0,
     expected_business_count BIGINT      NOT NULL DEFAULT 0,
@@ -569,13 +570,14 @@ BEGIN
         GET DIAGNOSTICS business_total = ROW_COUNT;
     END IF;
 
-    -- The expected counts written here are the baseline of inventory generation 1; no later pass overwrites them.
+    -- The expected counts and the ordered source IDs describe exactly what V78 staged.
     INSERT INTO public.auth_directory_readiness (
         singleton_key,
         schema_version,
         phase,
         inventory_generation,
         checkpoint,
+        baseline_identity_digest,
         expected_system_count,
         observed_system_count,
         expected_business_count,
@@ -592,6 +594,11 @@ BEGIN
         'HELD',
         1,
         'v78_staged',
+        (SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+                    COALESCE(string_agg(source_kind || ':' || source_id::text, ',' ORDER BY source_kind COLLATE "C", source_id), ''),
+                    'UTF8')), 'hex')
+           FROM public.auth_directory_inventory
+          WHERE inventory_generation = 1),
         system_total,
         system_reconciled,
         business_total,
@@ -681,3 +688,125 @@ TO "${runtimeRole}";
 
 REVOKE ALL ON SEQUENCE public.auth_directory_generation_seq FROM PUBLIC, "${runtimeRole}";
 GRANT SELECT, USAGE ON SEQUENCE public.auth_directory_generation_seq TO "${runtimeRole}";
+
+
+-- ---------------------------------------------------------------------------
+-- 10. Legacy inventory facts shared by the two migration-only binding steps.
+--     Both callers hold the readiness row FOR UPDATE and exclude runtime writers.
+-- ---------------------------------------------------------------------------
+
+CREATE FUNCTION public.auth_directory_inventory_facts(
+    readiness public.auth_directory_readiness,
+    backfilling_business BOOLEAN
+) RETURNS TABLE (
+    business_exists BOOLEAN,
+    business_v3_present BOOLEAN,
+    inventory_lost BOOLEAN,
+    gone_links UUID[],
+    present_sys BIGINT,
+    present_biz BIGINT,
+    baseline_matches BOOLEAN,
+    unaccounted_biz_links BIGINT,
+    unaudited_repairs BIGINT,
+    missing_sources BIGINT,
+    is_complete BOOLEAN
+)
+LANGUAGE plpgsql STABLE
+SET search_path = pg_catalog
+AS $inventory$
+DECLARE
+    identity_digest TEXT;
+BEGIN
+    -- A replacement relation for Business links V78 could never inventory is not the original inventory.
+    business_exists := to_regclass('business_auth.identity_links') IS NOT NULL AND NOT readiness.business_inventory_missing;
+    inventory_lost := NOT business_exists AND (
+        readiness.business_inventory_missing
+        OR readiness.business_schema_detected
+        OR EXISTS (
+            SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'business_auth'
+        )
+    );
+    business_v3_present := FALSE;
+    gone_links := '{}';
+    unaccounted_biz_links := 0;
+
+    IF business_exists THEN
+        -- V3 has added columns by the time its own guard runs. During that backfill there can be no enrollment.
+        business_v3_present := NOT backfilling_business AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'business_auth' AND table_name = 'identity_links' AND column_name = 'auth_binding_id'
+        );
+
+        EXECUTE $links$
+            SELECT COALESCE(array_agg(inv.source_id), '{}')
+              FROM public.auth_directory_inventory inv
+             WHERE inv.inventory_generation = $1 AND inv.source_kind = 'business_identity_link'
+               AND NOT EXISTS (SELECT 1 FROM business_auth.identity_links l WHERE l.id = inv.source_id)
+        $links$ INTO gone_links USING readiness.inventory_generation;
+
+        EXECUTE $links$
+            SELECT COUNT(*) FROM business_auth.identity_links l
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM public.auth_directory_inventory inv
+                  WHERE inv.inventory_generation = $1 AND inv.source_kind = 'business_identity_link' AND inv.source_id = l.id
+             )
+        $links$ || CASE
+            WHEN business_v3_present
+                THEN ' AND NOT EXISTS (SELECT 1 FROM business_auth.identity_link_attempts a WHERE a.link_id = l.id)'
+            ELSE ''
+        END INTO unaccounted_biz_links USING readiness.inventory_generation;
+    END IF;
+
+    WITH staged AS (
+        SELECT inv.*,
+               CASE inv.source_kind
+                   WHEN 'system_user'
+                       THEN NOT EXISTS (SELECT 1 FROM public.users u WHERE u.id = inv.source_id AND u.kind = 'human')
+                   ELSE NOT business_exists OR inv.source_id = ANY (gone_links)
+               END AS source_gone
+          FROM public.auth_directory_inventory inv
+         WHERE inv.inventory_generation = readiness.inventory_generation
+    ), decisions AS (
+        SELECT staged.*,
+               (revision > 1
+                   AND decision_revision IS NOT DISTINCT FROM revision
+                   AND (decision_outcome <> 'source_removed' OR source_gone)
+                   AND EXISTS (
+                       SELECT 1 FROM public.auth_directory_audit a
+                        WHERE a.id = staged.decision_audit_id
+                          AND a.action = 'directory.repair'
+                          AND a.actor_side = 'migration'
+                          AND a.details_json ->> 'source_kind' = staged.source_kind
+                          AND a.details_json ->> 'source_id' = staged.source_id::text
+                          AND a.details_json ->> 'inventory_generation' = staged.inventory_generation::text
+                          AND a.details_json ->> 'released_revision' = staged.revision::text
+                          AND a.details_json ->> 'previous_disposition' = staged.decision_previous_disposition
+                          AND a.details_json ->> 'decision_outcome' = staged.decision_outcome
+                   )) AS accepted_decision
+          FROM staged
+    )
+    SELECT COUNT(*) FILTER (WHERE source_kind = 'system_user'),
+           COUNT(*) FILTER (WHERE source_kind = 'business_identity_link'),
+           encode(sha256(convert_to(
+               COALESCE(string_agg(source_kind || ':' || source_id::text, ',' ORDER BY source_kind COLLATE "C", source_id), ''),
+               'UTF8')), 'hex'),
+           COUNT(*) FILTER (WHERE revision > 1 AND NOT accepted_decision),
+           COUNT(*) FILTER (
+               WHERE (disposition = 'STAGED' OR disposition LIKE 'CONFLICT\_%')
+                 AND source_gone
+                 AND NOT (accepted_decision AND decision_outcome = 'source_removed')
+           )
+      INTO present_sys, present_biz, identity_digest, unaudited_repairs, missing_sources
+      FROM decisions;
+
+    baseline_matches := present_sys = readiness.expected_system_count
+                        AND present_biz = readiness.expected_business_count
+                        AND identity_digest = readiness.baseline_identity_digest;
+    is_complete := NOT inventory_lost AND baseline_matches
+                   AND missing_sources = 0 AND unaccounted_biz_links = 0 AND unaudited_repairs = 0;
+    RETURN NEXT;
+END
+$inventory$;
+
+REVOKE ALL ON FUNCTION public.auth_directory_inventory_facts(public.auth_directory_readiness, BOOLEAN)
+FROM PUBLIC, "${runtimeRole}";

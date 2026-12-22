@@ -33,11 +33,10 @@
 --      below, or Business V3, gives a binding to either side.
 --   3. Business STAGED rows (Business V2 present): the link's V2 provider and
 --      its namespace must be a VERIFIED OIDC issuer equal to the link's issuer.
---   4. Remaining System STAGED rows are bound and reconciled, unless a staged
---      Business link can no longer be compared at all.
---   5. Counts: the expected counts are the baseline V78 wrote for the inventory
---      generation and are never overwritten here. A staged legacy row that is
---      missing, or a Business link with neither an inventory row nor its
+--   4. Remaining System STAGED rows are bound and reconciled only with complete
+--      legacy inventory, using the same rule as Business V3.
+--   5. Counts: V78's baseline counts and identity digest are never overwritten.
+--      A missing or substituted staged row, or a Business link with neither an inventory row nor its
 --      enrollment attempt, holds (`legacy_inventory_missing`). Rows written after
 --      cutover are checked by both directions of mapping, not counted.
 --   6. CONFLICT_* rows are never moved by this script: only the audited repair
@@ -48,7 +47,8 @@
 
 DO $reconcile$
 DECLARE
-    readiness             RECORD;
+    readiness             public.auth_directory_readiness%ROWTYPE;
+    inventory             RECORD;
     rec                   RECORD;
     provider_rec          RECORD;
     ns_rec                RECORD;
@@ -62,27 +62,18 @@ DECLARE
     waiting_rows          BIGINT := 0;
     settled_rows          BIGINT := 0;
     waiting_is_final      BOOLEAN := FALSE;
-    business_exists       BOOLEAN;
     business_v2_present   BOOLEAN := FALSE;
-    business_v3_present   BOOLEAN := FALSE;
     expected_sys          BIGINT;
-    present_sys           BIGINT := 0;
     observed_sys          BIGINT := 0;
     unmatched_sys_users   BIGINT := 0;
     orphan_sys_identities BIGINT := 0;
     expected_biz          BIGINT;
-    present_biz           BIGINT := 0;
     observed_biz          BIGINT := 0;
-    unaccounted_biz_links BIGINT := 0;
     unmatched_biz_links   BIGINT := 0;
     orphan_biz_bindings   BIGINT := 0;
-    unaudited_repairs     BIGINT := 0;
     conflict_rows         BIGINT := 0;
     quarantined_rows      BIGINT := 0;
     disputed_bound        BIGINT := 0;
-    inventory_lost        BOOLEAN := FALSE;
-    gone_links            UUID[] := '{}';
-    missing_sources       BIGINT := 0;
     live_links            TEXT := '';
     next_hold_reason      TEXT := NULL;
 BEGIN
@@ -99,60 +90,12 @@ BEGIN
     expected_sys := readiness.expected_system_count;
     expected_biz := readiness.expected_business_count;
 
-    -- A relation put in the place of links that were never inventoried is not the inventory, so it is not read.
-    business_exists := (pg_catalog.to_regclass('business_auth.identity_links') IS NOT NULL)
-                       AND NOT readiness.business_inventory_missing;
-    inventory_lost := NOT business_exists AND (
-        readiness.business_inventory_missing
-        OR readiness.business_schema_detected
-        OR EXISTS (
-            SELECT 1
-              FROM pg_catalog.pg_class c
-              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-             WHERE n.nspname = 'business_auth'
-        )
-    );
-    IF business_exists THEN
+    SELECT * INTO STRICT inventory FROM public.auth_directory_inventory_facts(readiness, FALSE);
+    IF inventory.business_exists THEN
         SELECT EXISTS (
-                   SELECT 1 FROM information_schema.columns
-                    WHERE table_schema = 'business_auth' AND table_name = 'identity_links' AND column_name = 'provider_id'
-               ),
-               EXISTS (
-                   SELECT 1 FROM information_schema.columns
-                    WHERE table_schema = 'business_auth' AND table_name = 'identity_links' AND column_name = 'auth_binding_id'
-               )
-          INTO business_v2_present, business_v3_present;
-
-        EXECUTE $q$
-            SELECT COALESCE(array_agg(inv.source_id), '{}')
-              FROM public.auth_directory_inventory inv
-             WHERE inv.inventory_generation = $1
-               AND inv.source_kind = 'business_identity_link'
-               AND NOT EXISTS (SELECT 1 FROM business_auth.identity_links l WHERE l.id = inv.source_id)
-        $q$ INTO gone_links USING readiness.inventory_generation;
-
-        SELECT COUNT(*)
-          INTO present_biz
-          FROM public.auth_directory_inventory
-         WHERE inventory_generation = readiness.inventory_generation
-           AND source_kind = 'business_identity_link';
-
-        -- A link with no inventory row is admitted only with its enrollment attempt (the only post-cutover writer).
-        EXECUTE $q$
-            SELECT COUNT(*)
-              FROM business_auth.identity_links l
-             WHERE NOT EXISTS (
-                       SELECT 1 FROM public.auth_directory_inventory inv
-                        WHERE inv.inventory_generation = $1
-                          AND inv.source_kind = 'business_identity_link'
-                          AND inv.source_id = l.id
-                   )
-        $q$ || CASE
-            WHEN business_v3_present
-                THEN ' AND NOT EXISTS (SELECT 1 FROM business_auth.identity_link_attempts a WHERE a.link_id = l.id)'
-            ELSE ''
-        END
-        INTO unaccounted_biz_links USING readiness.inventory_generation;
+            SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'business_auth' AND table_name = 'identity_links' AND column_name = 'provider_id'
+        ) INTO business_v2_present;
 
         live_links := $q$
             UNION ALL
@@ -164,38 +107,7 @@ BEGIN
     -- -----------------------------------------------------------------------
     -- 0. A released row must carry its accepted repair decision
     -- -----------------------------------------------------------------------
-    SELECT COUNT(*)
-      INTO unaudited_repairs
-      FROM public.auth_directory_inventory inv
-     WHERE inv.inventory_generation = readiness.inventory_generation
-       AND inv.revision > 1
-       AND (
-           inv.decision_revision IS DISTINCT FROM inv.revision
-           -- A decision that removes a source which is still there describes something else.
-           OR (
-               inv.decision_outcome = 'source_removed'
-               AND CASE inv.source_kind
-                       WHEN 'system_user'
-                           THEN EXISTS (SELECT 1 FROM public.users u WHERE u.id = inv.source_id AND u.kind = 'human')
-                       ELSE business_exists AND NOT inv.source_id = ANY (gone_links)
-                   END
-           )
-           OR NOT EXISTS (
-               SELECT 1
-                 FROM public.auth_directory_audit a
-                WHERE a.id = inv.decision_audit_id
-                  AND a.action = 'directory.repair'
-                  AND a.actor_side = 'migration'
-                  AND a.details_json ->> 'source_kind' = inv.source_kind
-                  AND a.details_json ->> 'source_id' = inv.source_id::text
-                  AND a.details_json ->> 'inventory_generation' = inv.inventory_generation::text
-                  AND a.details_json ->> 'released_revision' = inv.revision::text
-                  AND a.details_json ->> 'previous_disposition' = inv.decision_previous_disposition
-                  AND a.details_json ->> 'decision_outcome' = inv.decision_outcome
-           )
-       );
-
-    IF unaudited_repairs = 0 THEN
+    IF inventory.unaudited_repairs = 0 THEN
         -- The decision removed the source: nothing is left to own a key, and the staged row stays as the record.
         UPDATE public.auth_directory_inventory inv
            SET disposition = 'RECONCILED', conflict_detail = 'source_removed', updated_at = NOW()
@@ -203,9 +115,9 @@ BEGIN
            AND inv.disposition = 'STAGED'
            AND inv.revision > 1
            AND inv.decision_outcome = 'source_removed'
-           AND (inv.source_kind = 'system_user' OR inv.source_id = ANY (gone_links));
+           AND (inv.source_kind = 'system_user' OR inv.source_id = ANY (inventory.gone_links));
 
-        IF business_exists THEN
+        IF inventory.business_exists THEN
             -- What a link names now is what is compared and classified.
             EXECUTE $links$
                 UPDATE public.auth_directory_inventory inv
@@ -508,8 +420,7 @@ BEGIN
         END IF;
 
         -- -------------------------------------------------------------------
-        -- 4. Bind the remaining System STAGED rows, unless an earlier Business link can no longer be compared: the
-        --    inventory is lost, or a staged link is neither staged nor live any more
+        -- 4. Bind the remaining System STAGED rows only with complete legacy inventory
         -- -------------------------------------------------------------------
         FOR rec IN
             SELECT inv.source_id, inv.identity_id, inv.provider_id, inv.provider_revision, inv.namespace_kind,
@@ -520,8 +431,7 @@ BEGIN
                AND inv.source_kind = 'system_user'
                AND inv.disposition = 'STAGED'
                AND inv.namespace_kind IS NOT NULL
-               AND NOT inventory_lost
-               AND present_biz + unaccounted_biz_links >= expected_biz
+               AND inventory.is_complete
              ORDER BY inv.source_id
         LOOP
             SELECT b.id, b.side, b.local_account_id
@@ -555,8 +465,8 @@ BEGIN
     -- -----------------------------------------------------------------------
     -- 5. Counts against the baseline, and both directions of mapping
     -- -----------------------------------------------------------------------
-    SELECT COUNT(*), COUNT(*) FILTER (WHERE disposition = 'RECONCILED')
-      INTO present_sys, observed_sys
+    SELECT COUNT(*) FILTER (WHERE disposition = 'RECONCILED')
+      INTO observed_sys
       FROM public.auth_directory_inventory
      WHERE inventory_generation = readiness.inventory_generation
        AND source_kind = 'system_user';
@@ -587,14 +497,14 @@ BEGIN
      WHERE ai.side = 'system'
        AND NOT EXISTS (SELECT 1 FROM public.users u WHERE u.auth_identity_id = ai.id AND u.id = ai.local_account_id);
 
-    IF business_exists THEN
+    IF inventory.business_exists THEN
         SELECT COUNT(*) FILTER (WHERE disposition IN ('RECONCILED', 'QUARANTINED_NO_EMAIL'))
           INTO observed_biz
           FROM public.auth_directory_inventory
          WHERE inventory_generation = readiness.inventory_generation
            AND source_kind = 'business_identity_link';
 
-        IF business_v3_present THEN
+        IF inventory.business_v3_present THEN
             EXECUTE $q$
                 SELECT COUNT(*)
                   FROM business_auth.identity_links l
@@ -617,18 +527,6 @@ BEGIN
         END IF;
     END IF;
 
-    -- A row that is not settled and whose person or link is gone: a partial restore, or a writer that was not drained.
-    SELECT COUNT(*)
-      INTO missing_sources
-      FROM public.auth_directory_inventory inv
-     WHERE inv.inventory_generation = readiness.inventory_generation
-       AND (inv.disposition = 'STAGED' OR inv.disposition LIKE 'CONFLICT\_%')
-       AND CASE inv.source_kind
-               WHEN 'system_user'
-                   THEN NOT EXISTS (SELECT 1 FROM public.users u WHERE u.id = inv.source_id AND u.kind = 'human')
-               ELSE inv.source_id = ANY (gone_links)
-           END;
-
     SELECT COUNT(*)
       INTO conflict_rows
       FROM public.auth_directory_inventory
@@ -648,13 +546,12 @@ BEGIN
 
     next_hold_reason :=
         CASE
-            WHEN inventory_lost THEN 'missing_prior_business_inventory'
-            WHEN unaudited_repairs > 0 THEN 'repair_unaudited'
-            WHEN missing_sources > 0 THEN 'legacy_source_missing'
+            WHEN inventory.inventory_lost THEN 'missing_prior_business_inventory'
+            WHEN inventory.unaudited_repairs > 0 THEN 'repair_unaudited'
+            WHEN inventory.missing_sources > 0 THEN 'legacy_source_missing'
             WHEN conflict_rows > 0 THEN 'inventory_conflicts_outstanding'
-            WHEN present_sys <> expected_sys OR (business_exists AND present_biz <> expected_biz)
-                 OR unaccounted_biz_links > 0 THEN 'legacy_inventory_missing'
-            WHEN business_exists AND NOT business_v3_present THEN 'business_schema_unreconciled'
+            WHEN NOT inventory.baseline_matches OR inventory.unaccounted_biz_links > 0 THEN 'legacy_inventory_missing'
+            WHEN inventory.business_exists AND NOT inventory.business_v3_present THEN 'business_schema_unreconciled'
             WHEN disputed_bound > 0 THEN 'disputed_provider_namespace'
             WHEN unmatched_sys_users > 0 OR orphan_sys_identities > 0 OR observed_sys <> expected_sys
                 THEN 'system_inventory_count_mismatch'
@@ -672,11 +569,11 @@ BEGIN
                checkpoint = 'reconciliation_held',
                observed_system_count = observed_sys,
                observed_business_count = observed_biz,
-               outstanding_conflicts = unaudited_repairs + missing_sources + conflict_rows + disputed_bound + unmatched_sys_users
-                                       + orphan_sys_identities + unaccounted_biz_links + unmatched_biz_links
+               outstanding_conflicts = inventory.unaudited_repairs + inventory.missing_sources + conflict_rows + disputed_bound + unmatched_sys_users
+                                       + orphan_sys_identities + inventory.unaccounted_biz_links + unmatched_biz_links
                                        + orphan_biz_bindings,
                quarantined_count = quarantined_rows,
-               business_schema_detected = (business_exists OR inventory_lost OR readiness.business_schema_detected),
+               business_schema_detected = (inventory.business_exists OR inventory.inventory_lost OR readiness.business_schema_detected),
                hold_reason = next_hold_reason,
                revision = revision + 1,
                updated_at = NOW()
@@ -700,7 +597,7 @@ BEGIN
                observed_business_count = observed_biz,
                outstanding_conflicts = 0,
                quarantined_count = quarantined_rows,
-               business_schema_detected = (business_exists OR inventory_lost OR readiness.business_schema_detected),
+               business_schema_detected = (inventory.business_exists OR inventory.inventory_lost OR readiness.business_schema_detected),
                hold_reason = NULL,
                revision = revision + 1,
                updated_at = NOW()
@@ -722,15 +619,15 @@ BEGIN
         COALESCE(next_hold_reason, 'finalized_ready'),
         jsonb_build_object(
             'expected_system', expected_sys,
-            'present_system', present_sys,
+            'present_system', inventory.present_sys,
             'observed_system', observed_sys,
             'expected_business', expected_biz,
-            'present_business', present_biz,
+            'present_business', inventory.present_biz,
             'observed_business', observed_biz,
             'conflicts', conflict_rows,
-            'missing_sources', missing_sources,
-            'business_inventory_lost', inventory_lost,
-            'unaccounted_business_links', unaccounted_biz_links,
+            'missing_sources', inventory.missing_sources,
+            'business_inventory_lost', inventory.inventory_lost,
+            'unaccounted_business_links', inventory.unaccounted_biz_links,
             'quarantined', quarantined_rows
         )
     );

@@ -124,8 +124,7 @@ ALTER TABLE business_auth.identity_links
 
 DO $backfill$
 DECLARE
-    current_gen        BIGINT;
-    held_for           TEXT;
+    readiness          public.auth_directory_readiness%ROWTYPE;
     link_rec           RECORD;
     ns_rec             RECORD;
     existing_binding   RECORD;
@@ -136,20 +135,19 @@ DECLARE
     conflict_count     INTEGER := 0;
     missing_count      INTEGER := 0;
 BEGIN
-    SELECT inventory_generation, hold_reason
-      INTO current_gen, held_for
+    SELECT *
+      INTO readiness
       FROM public.auth_directory_readiness
      WHERE singleton_key = 1
        FOR UPDATE;
 
-    IF current_gen IS NULL THEN
+    IF NOT FOUND THEN
         RAISE EXCEPTION 'business_auth V3 backfill stopped: public.auth_directory_readiness row is missing';
     END IF;
 
-    -- The pass before V3 can not have compared every credential while a released row lacks its repair decision, a staged row
-    -- has lost its source, or the earlier Business inventory is unread, so nothing may bind.
-    IF held_for IN ('repair_unaudited', 'legacy_source_missing', 'missing_prior_business_inventory') THEN
-        RAISE EXCEPTION 'business_auth V3 backfill stopped: the directory is held for %; public readiness remains HELD', held_for;
+    -- Evaluate the same inventory rule as the System binder under the readiness lock.
+    IF (SELECT is_complete FROM public.auth_directory_inventory_facts(readiness, TRUE)) IS NOT TRUE THEN
+        RAISE EXCEPTION 'business_auth V3 backfill stopped: incomplete legacy inventory; public readiness remains HELD';
     END IF;
 
     -- Bind each legacy link against its V2 provider and verified namespace revision (#1337 A.1, r3 D1). A link binds only
@@ -162,7 +160,7 @@ BEGIN
           FROM business_auth.identity_links l
           LEFT JOIN public.auth_providers p ON p.id = l.provider_id
           LEFT JOIN public.auth_directory_inventory inv
-            ON inv.inventory_generation = current_gen
+            ON inv.inventory_generation = readiness.inventory_generation
            AND inv.source_kind = 'business_identity_link'
            AND inv.source_id = l.id
          ORDER BY l.created_at ASC, l.id ASC
@@ -247,7 +245,7 @@ BEGIN
                disposition = 'QUARANTINED_NO_EMAIL',
                conflict_detail = NULL,
                updated_at = NOW()
-         WHERE inventory_generation = current_gen
+         WHERE inventory_generation = readiness.inventory_generation
            AND source_kind = 'business_identity_link'
            AND source_id = link_rec.id;
     END LOOP;

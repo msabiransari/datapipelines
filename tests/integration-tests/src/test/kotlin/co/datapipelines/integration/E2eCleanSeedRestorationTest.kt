@@ -49,10 +49,20 @@ class E2eCleanSeedRestorationTest : SharedOneProviderOidcE2eBase() {
                 }
             }
         migrated shouldHaveSize 2
+        val migratedDigest =
+            DriverManager.getConnection(fresh.jdbcUrl, fresh.username, fresh.password).use { connection ->
+                connection.createStatement().use { statement ->
+                    statement.executeQuery(READINESS_DIGEST).use { row ->
+                        check(row.next())
+                        row.getString(1)
+                    }
+                }
+            }
 
         E2eClean.beforeSeeding()
 
         jdbc.queryForList(PROFILE_ROWS, String::class.java) shouldBe migrated
+        jdbc.queryForList(READINESS_DIGEST, String::class.java) shouldBe listOf(migratedDigest)
     }
 
     private companion object {
@@ -60,6 +70,7 @@ class E2eCleanSeedRestorationTest : SharedOneProviderOidcE2eBase() {
         const val PROFILE_ROWS =
             "SELECT name || '|' || is_default || '|' || seed_pending || '|' || (created_by IS NULL) || '|' || " +
                 "(updated_by IS NULL) || '|' || values_json::text FROM lake_profiles ORDER BY name COLLATE \"C\""
+        const val READINESS_DIGEST = "SELECT baseline_identity_digest FROM auth_directory_readiness"
         const val MIGRATION_DIR = "modules/app/src/main/resources/db/migration"
         val VERSION_PREFIX = Regex("""^V(\d+)__.*\.sql$""")
 

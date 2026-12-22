@@ -202,6 +202,7 @@ internal class ProviderRegistryUpgradeStartupTest : ProviderUpgradeStartupBed() 
         val owner = owner(url)
         owner.queryForObject("SELECT phase FROM public.auth_directory_readiness WHERE singleton_key = 1", String::class.java) shouldBe
             "READY"
+        assertEmptyInventoryDigest(url)
         val reconcileSql =
             checkNotNull(javaClass.classLoader.getResource("db/reconciliation/V78__shared_login_directory_reconcile.sql")).readText()
         JdbcTemplate(DriverManagerDataSource(url, MetadataLogins.MIGRATOR, postgres.password)).execute(reconcileSql)
@@ -334,7 +335,7 @@ internal class ProviderRegistryUpgradeStartupTest : ProviderUpgradeStartupBed() 
         repeat(RESTARTS) {
             val failure = shouldThrow<Exception> { boot(url, business = true) }
             val messages = generateSequence<Throwable>(failure) { it.cause }.joinToString(" | ") { it.message.orEmpty() }
-            messages shouldContain "1 unstaged link(s)"
+            messages shouldContain "business_auth V3 backfill stopped: incomplete legacy inventory"
             businessVersions(url) shouldContainExactly listOf("1", "2")
             held(url) shouldBe "HELD:legacy_inventory_missing:expected=0/2:conflicts=1"
         }
@@ -502,6 +503,7 @@ internal class ProviderRegistryUpgradeStartupTest : ProviderUpgradeStartupBed() 
         repeat(RESTARTS) {
             boot(url, business = false)
             held(url) shouldBe "READY:-:expected=0/0:conflicts=0"
+            assertEmptyInventoryDigest(url)
             owner(url).queryForObject("SELECT business_schema_detected FROM public.auth_directory_readiness", Boolean::class.java) shouldBe
                 false
             count(owner(url), "pg_catalog.pg_namespace WHERE nspname = 'business_auth'") shouldBe 0L
