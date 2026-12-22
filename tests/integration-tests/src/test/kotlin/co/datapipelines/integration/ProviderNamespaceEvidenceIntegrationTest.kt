@@ -156,6 +156,91 @@ class ProviderNamespaceEvidenceIntegrationTest {
         }
     }
 
+    /** #1337 r4 E7: the production adapter, exactly as the application wires it; no test contract takes part. */
+    @Test
+    fun `with the production contracts an OIDC client change waits until nothing is reserved and GitHub's commits`() {
+        val harness = BusinessMetadataContractHarness(SharedE2e.scratchDatabase("namespace_client_change_1337"))
+        harness.provisionAndMigrate()
+        harness.openReplica().use { replica ->
+            RegistryContractReplica(replica, harness.digests, RegistryContractReplica.newKeyBase64()).use { registry ->
+                val operator = RegistryContractFixtures.seedSuperAdmin(harness)
+                definitions().filter { it.registration == STD || it.registration == GITHUB }.forEach {
+                    registry.systemService
+                        .createProvider(operator, created(it))
+                        .shouldBeInstanceOf<RegistryCommandOutcome.Applied<ProviderView>>()
+                }
+                val ids = providerIds(harness.migrator)
+                val oidc = ids.getValue(STD)
+                val github = ids.getValue(GITHUB)
+                val update = { provider: UUID, command: ProviderUpdateCommand ->
+                    registry.systemService.updateProvider(operator, provider, command)
+                }
+                val commits = { provider: UUID, command: ProviderUpdateCommand ->
+                    withClue(command) { update(provider, command).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ProviderView>>() }
+                }
+                val directory =
+                    SharedLoginDirectoryCoordinator(
+                        SharedLoginDirectoryRepository(replica.jdbc, jacksonObjectMapper()),
+                        replica.transactionManager,
+                    )
+
+                // Nothing reserved: no subject space to keep.
+                commits(oidc, ProviderUpdateCommand(1L, clientId = "client-second"))
+                val first = VerifiedCredentialInput(oidc, 2L, NamespaceKind.OIDC_ISSUER, issuer, "s-1")
+                claim(directory, "std@example.test", first).shouldBeInstanceOf<DirectoryReservationOutcome.Owned<Unit>>()
+
+                val refusesClientChange = { revision: Long ->
+                    val before = trustState(harness.migrator, oidc)
+                    update(oidc, ProviderUpdateCommand(revision, clientId = "client-third"))
+                        .shouldBeRefused(HTTP_CONFLICT, "client_id_changes_subject_space")
+                    trustState(harness.migrator, oidc) shouldBe before
+                }
+                refusesClientChange(2L)
+
+                // Edits that leave the client alone commit and carry the same mapping.
+                val mapping = namespaceRow(harness.migrator, oidc, 2L)
+                commits(oidc, ProviderUpdateCommand(2L, displayName = "Renamed"))
+                commits(oidc, ProviderUpdateCommand(3L, clientSecret = "rotated"))
+                commits(oidc, ProviderUpdateCommand(4L, systemEnabled = false))
+                commits(oidc, ProviderUpdateCommand(5L, systemEnabled = true))
+                (3L..6L).forEach { namespaceRow(harness.migrator, oidc, it) shouldBe mapping }
+                refusesClientChange(6L)
+
+                // A tombstone still reserves the subject.
+                harness.migrator.update(
+                    "UPDATE public.auth_identity_bindings SET state = 'REVOKED', revoked_at = NOW() WHERE provider_id = ?",
+                    oidc,
+                ) shouldBe 1
+                refusesClientChange(6L)
+
+                val throughGitHub = VerifiedCredentialInput(github, 1L, NamespaceKind.OAUTH2_PROVIDER, "$github", "4242")
+                claim(directory, "hub@example.test", throughGitHub).shouldBeInstanceOf<DirectoryReservationOutcome.Owned<Unit>>()
+                val reserved = bindings(harness.migrator)
+                commits(github, ProviderUpdateCommand(1L, clientId = "github-second"))
+                namespaceRow(harness.migrator, github, 2L) shouldStartWith "VERIFIED|oauth2_provider|$github|oauth2:github:"
+                bindings(harness.migrator) shouldBe reserved
+            }
+        }
+    }
+
+    /** Everything a refused trust change must leave alone: the provider row, its versions, its mappings and every reservation. */
+    private fun trustState(
+        jdbc: JdbcTemplate,
+        provider: UUID,
+    ): List<String> =
+        jdbc.queryForList(
+            "SELECT to_jsonb(p)::text FROM public.auth_providers p WHERE id = ? " +
+                "UNION ALL SELECT to_jsonb(v)::text FROM public.auth_provider_versions v WHERE provider_id = ? " +
+                "UNION ALL SELECT to_jsonb(n)::text FROM public.auth_provider_namespaces n WHERE provider_id = ? ORDER BY 1",
+            String::class.java,
+            provider,
+            provider,
+            provider,
+        ) + bindings(jdbc)
+
+    private fun bindings(jdbc: JdbcTemplate): List<String> =
+        jdbc.queryForList("SELECT to_jsonb(b)::text FROM public.auth_identity_bindings b ORDER BY id", String::class.java)
+
     // ---- the five providers and what each path must store ----------------------------------------------------------
 
     private data class Definition(

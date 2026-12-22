@@ -112,13 +112,14 @@ class SharedLoginDirectoryAcceptanceIntegrationTest {
 
     @Test
     fun `a client change that moves the subject space is refused while any subject is reserved and a rename commits`() {
-        val pairwise = ProviderNamespaceAdapter { _, _ -> ProviderNamespaceAdapterEvidence.OidcContract(pairwiseByClientId = true) }
+        // The shipped OIDC contract without a metadata pin: this deployment's provider was never discovered.
+        val shipped = ProviderNamespaceAdapter { _, _ -> ProviderNamespaceAdapterEvidence.OidcContract() }
         onDeployment {
             RegistryContractReplica(
                 replica,
                 harness.digests,
                 RegistryContractReplica.newKeyBase64(),
-                namespaceAdapter = pairwise,
+                namespaceAdapter = shipped,
             ).use { registry ->
                 val operator = RegistryContractFixtures.seedSuperAdmin(harness)
                 val update = { command: ProviderUpdateCommand ->

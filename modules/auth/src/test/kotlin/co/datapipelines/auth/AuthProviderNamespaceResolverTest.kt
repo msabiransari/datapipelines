@@ -74,8 +74,12 @@ class AuthProviderNamespaceResolverTest {
         val pin = PinnedProviderMetadata(1L, "d".repeat(64), "https://idp.example")
         val oidcEvidence = adapter.evidenceFor(oidc, pin).shouldBeInstanceOf<ProviderNamespaceAdapterEvidence.OidcContract>()
         verified(oidc, oidcEvidence).evidenceRevision shouldBe "oidc:oidc:sub:v1:metadata:v1:${"d".repeat(64)}"
+        // The pin proves the issuer, not that subjects are the same for every client.
+        disputed(oidc.copy(clientId = "client-2"), oidcEvidence, current = oidc).reasonCode shouldBe "client_id_changes_subject_space"
         adapter.evidenceFor(github, null) shouldBe ReviewedProviderContracts.GITHUB
         verified(github, ReviewedProviderContracts.GITHUB).namespaceKind shouldBe NamespaceKind.OAUTH2_PROVIDER
+        verified(github.copy(clientId = "client-2"), ReviewedProviderContracts.GITHUB, current = github).namespaceKind shouldBe
+            NamespaceKind.OAUTH2_PROVIDER
 
         // No pin, or a row of an unreviewed provider, is no contract whatever the row looks like.
         adapter.evidenceFor(oidc, null) shouldBe ProviderNamespaceAdapterEvidence.Unclassified
@@ -116,11 +120,12 @@ class AuthProviderNamespaceResolverTest {
         disputed(oauth2, oauth2Contract).reasonCode shouldBe "oauth2_endpoint_pin_mismatch"
 
         val renamed = "client-2"
-        val pairwiseOidc = oidcContract.copy(pairwiseByClientId = true)
-        disputed(oidc.copy(clientId = renamed), pairwiseOidc, current = oidc).reasonCode shouldBe "client_id_changes_subject_space"
+        val independentOidc = oidcContract.copy(pairwiseByClientId = false)
+        verified(oidc.copy(clientId = renamed), independentOidc, current = oidc).namespaceValue shouldBe "https://idp.example"
+        disputed(oidc.copy(clientId = renamed), oidcContract, current = oidc).reasonCode shouldBe "client_id_changes_subject_space"
         val pairwiseOAuth2 = ReviewedProviderContracts.GITHUB.copy(pairwiseByClientId = true)
         disputed(github.copy(clientId = renamed), pairwiseOAuth2, current = github).reasonCode shouldBe "client_id_changes_subject_space"
-        verified(oidc, pairwiseOidc, current = oidc).namespaceValue shouldBe "https://idp.example"
+        verified(oidc, oidcContract, current = oidc).namespaceValue shouldBe "https://idp.example"
     }
 
     @Test

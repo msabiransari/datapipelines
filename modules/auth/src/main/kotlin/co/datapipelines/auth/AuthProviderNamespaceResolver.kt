@@ -65,11 +65,16 @@ sealed interface ProviderNamespaceAdapterEvidence {
     /**
      * Standard OIDC provider whose canonical identity space is `(oidc_issuer, issuer_uri, sub)`. [metadataPin] names the
      * validated discovery metadata (version and digest) the issuer was read from; the evidence revision carries it.
+     *
+     * OIDC Core allows a pairwise `sub`, one that differs per client, and the pinned metadata does not say which kind the
+     * provider issues. So the contract claims nothing about it by default: a changed client ID is treated as a changed
+     * subject space (#1337 r4 E7). Only evidence that the subjects do not depend on the client may set
+     * [pairwiseByClientId] to false.
      */
     data class OidcContract(
         val contractVersion: String = DEFAULT_OIDC_RULE,
-        val subjectScope: String = "public",
-        val pairwiseByClientId: Boolean = false,
+        val subjectScope: String = SCOPE_PER_CLIENT,
+        val pairwiseByClientId: Boolean = true,
         val metadataPin: String? = null,
     ) : ProviderNamespaceAdapterEvidence
 
@@ -116,6 +121,9 @@ sealed interface ProviderNamespaceAdapterEvidence {
 
     companion object {
         const val DEFAULT_OIDC_RULE = "oidc:sub:v1"
+
+        /** The subjects are known to be stable for one client only. */
+        const val SCOPE_PER_CLIENT = "per_client"
     }
 }
 
@@ -139,9 +147,10 @@ fun interface ProviderNamespaceAdapter {
  * The reviewed provider contracts pinned in code (#1337 r3 D2). Nothing in a request or the configuration can add one.
  *
  * - OIDC: the issuer of the provider's validated, pinned discovery metadata (the version row the provider names), with
- *   `sub` as the subject. A provider without that pin, or whose pin names another issuer, has no contract.
+ *   `sub` as the subject. A provider without that pin, or whose pin names another issuer, has no contract. The pin holds no
+ *   evidence that subjects are independent of the client, so the client ID can not change while a credential is reserved.
  * - OAuth 2.0: GitHub, the one OAuth 2.0 provider the product documents (`docs/auth.md` §5.1), for its exact three
- *   endpoints and the subject attribute `id`. Every other OAuth 2.0 entry, and every alias, is [Unclassified] here.
+ *   endpoints and the subject attribute `id`, which does not depend on the client. Every other OAuth 2.0 entry, and every alias, is [Unclassified] here.
  */
 object ReviewedProviderContracts : ProviderNamespaceAdapter {
     const val GITHUB_CONTRACT = "oauth2:github:v1"
