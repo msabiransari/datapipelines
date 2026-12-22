@@ -69,10 +69,19 @@ internal class LossInstallationState(
     ): SavedRow? {
         val person = state.kind != LossKind.LINK
         return when (row) {
-            LossRow.STAGED -> row("public.auth_directory_inventory", "source_id", source)
-            LossRow.SOURCE -> row(if (person) "public.users" else "business_auth.identity_links", "id", source)
-            LossRow.DIRECTORY -> if (person) row("public.auth_identities", "local_account_id", source) else null
-            LossRow.BINDING ->
+            LossRow.STAGED -> {
+                row("public.auth_directory_inventory", "source_id", source)
+            }
+
+            LossRow.SOURCE -> {
+                row(if (person) "public.users" else "business_auth.identity_links", "id", source)
+            }
+
+            LossRow.DIRECTORY -> {
+                if (person) row("public.auth_identities", "local_account_id", source) else null
+            }
+
+            LossRow.BINDING -> {
                 reader
                     .queryForList(
                         "SELECT b.id FROM public.auth_identity_bindings b JOIN public.auth_directory_inventory i ON i.source_id = ? " +
@@ -81,6 +90,7 @@ internal class LossInstallationState(
                         source,
                     ).singleOrNull()
                     ?.let { row("public.auth_identity_bindings", "id", it) }
+            }
         }
     }
 
@@ -130,7 +140,13 @@ internal class LossCaseDatabase(
     fun delete(rows: List<SavedRow>): Set<String>? {
         val refusals =
             orders(rows).map { order ->
-                val refusal = inTransaction { jdbc -> order.forEach { jdbc.update("DELETE FROM ${it.table} WHERE ${it.key} = ?", it.id) shouldBe 1 } }
+                val refusal =
+                    inTransaction { jdbc ->
+                        order.forEach {
+                            jdbc.update("DELETE FROM ${it.table} WHERE ${it.key} = ?", it.id) shouldBe
+                                1
+                        }
+                    }
                 refusal ?: return null
             }
         refusals.forEach { withClue("every order fails on a foreign key") { it.substringBefore(':') shouldBe "23503" } }
@@ -146,9 +162,22 @@ internal class LossCaseDatabase(
         val first = if (installation.sourceKind == "system_user") "public.auth_identities" else "public.auth_identity_bindings"
         val refusal =
             inTransaction { jdbc ->
-                others.sortedBy { if (it.table == first) 0 else if (it == installation.saved[LossRow.SOURCE]) 1 else 2 }.forEach {
-                    jdbc.update("INSERT INTO ${it.table} SELECT * FROM jsonb_populate_record(NULL::${it.table}, ?::jsonb)", it.data) shouldBe 1
-                }
+                others
+                    .sortedBy {
+                        if (it.table == first) {
+                            0
+                        } else if (it == installation.saved[LossRow.SOURCE]) {
+                            1
+                        } else {
+                            2
+                        }
+                    }.forEach {
+                        jdbc.update(
+                            "INSERT INTO ${it.table} SELECT * FROM jsonb_populate_record(NULL::${it.table}, ?::jsonb)",
+                            it.data,
+                        ) shouldBe
+                            1
+                    }
             }
         if (refusal == null && staged.isNotEmpty()) {
             db.runbook.decide {
@@ -178,7 +207,18 @@ internal class LossCaseDatabase(
 
     /** The whole directory without clocks, revisions and decision records; an ID made after the checkpoint reads `new`. */
     fun state(): List<String> =
-        directoryState(reader).map { line -> UUID_TEXT.replace(line) { if (it.value in installation.knownIds) it.value else "new" } }.sorted()
+        directoryState(reader)
+            .map { line ->
+                UUID_TEXT.replace(line) {
+                    if (it.value in
+                        installation.knownIds
+                    ) {
+                        it.value
+                    } else {
+                        "new"
+                    }
+                }
+            }.sorted()
 
     private fun count(from: String): Long = requireNotNull(reader.queryForObject("SELECT count(*) FROM $from", Long::class.java))
 

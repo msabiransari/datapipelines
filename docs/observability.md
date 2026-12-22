@@ -648,7 +648,7 @@ Every change of the shared login directory writes its `auth_directory_audit` row
 | WARN | `auth.directory.unavailable` | The directory transaction failed for a reason other than a conflict; nothing was changed. **Alert on repetition:** new sign-ups and account changes are refused while it lasts | `intent`, `type` |
 | WARN | `auth.directory.audit_failed` | A refusal was decided but its audit row could not be written; the refusal stands | `intent`, `type` |
 
-The upgrade steps write audit rows, not log lines: `provider.namespace_backfill` in `auth_registry_audit`, and `directory.reconciliation` (its details carry the expected, present and observed counts, `conflicts`, `missing_sources` and `business_inventory_lost`, never an address or a subject) and `directory.repair` in `auth_directory_audit` ([Metadata DB §7.17](metadata-db.md#717-rolling-back-v78-publicauth_-shared-login-directory-and-business-v3-1337)).
+The upgrade steps write audit rows, not log lines: `provider.namespace_backfill` in `auth_registry_audit`, and `directory.reconciliation` (its details carry the expected, present and observed counts, `conflicts`, `missing_sources`, `missing_bindings` and `business_inventory_lost`, never an address or a subject) and `directory.repair` in `auth_directory_audit` ([Metadata DB §7.17](metadata-db.md#717-rolling-back-v78-publicauth_-shared-login-directory-and-business-v3-1337)).
 
 ### 3.5 Log destination
 

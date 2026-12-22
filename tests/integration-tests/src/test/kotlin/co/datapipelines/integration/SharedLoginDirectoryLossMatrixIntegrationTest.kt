@@ -69,6 +69,34 @@ class SharedLoginDirectoryLossMatrixIntegrationTest {
         listOf(exact, refused, forbidden).forEach { it shouldBeGreaterThan 0 }
     }
 
+    /** The removal is the whole login, not the source row alone: what is left of it holds, and names what to look for. */
+    @Test
+    fun `a removed person or link whose directory row or binding stayed is held until that is removed as well`() {
+        val bed = LegacyLossBed()
+        mapOf(
+            LossKind.FEDERATED to "HELD:system_inventory_count_mismatch",
+            LossKind.LINK to "HELD:business_bindings_unmatched",
+        ).forEach { (kind, held) ->
+            withClue(kind) {
+                val state = LossState(kind, LossStage.BUSINESS_ON, LossCondition.PLAIN)
+                val installation = LossInstallationState(state, bed.build(state))
+                val db = LossCaseDatabase(installation.db, installation)
+                db.delete(listOf(installation.saved.getValue(LossRow.SOURCE))) shouldBe null
+                db.db.runbook.decide { release(installation.sourceKind, installation.source, DirectoryRepairRunbook.SOURCE_REMOVED) }
+                repeat(PASSES) {
+                    db.db.start(business = true) shouldBe null
+                    db.db.readiness() shouldBe held
+                }
+                db.delete((installation.saved - LossRow.SOURCE - LossRow.STAGED).values.toList()) shouldBe null
+                repeat(PASSES) {
+                    db.db.start(business = true) shouldBe null
+                    db.db.readiness() shouldBe "READY:-"
+                }
+                db.db.drop()
+            }
+        }
+    }
+
     private fun judged(
         index: Int,
         case: Case,
@@ -228,8 +256,17 @@ class SharedLoginDirectoryLossMatrixIntegrationTest {
             results.mapIndexed { index, result ->
                 val (state, lost, business) = result.case
                 val next = if (business) "business-on" else "business-off"
-                listOf(index + 1, state.kind, state.stage, state.condition, lost.joinToString("+"), next, result.run, result.held, result.restore)
-                    .joinToString("\t")
+                listOf(
+                    index + 1,
+                    state.kind,
+                    state.stage,
+                    state.condition,
+                    lost.joinToString("+"),
+                    next,
+                    result.run,
+                    result.held,
+                    result.restore,
+                ).joinToString("\t")
             }
         file.writeText((listOf(header) + rows + unreachable).joinToString("\n", postfix = "\n"))
     }

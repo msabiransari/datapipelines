@@ -71,14 +71,18 @@ internal data class LossState(
     /** The rows that exist, from the design alone; the bed proves it against the database. */
     val rows: Set<LossRow> =
         when {
-            condition == SOURCE_REMOVED -> setOf(STAGED)
-            else ->
+            condition == SOURCE_REMOVED -> {
+                setOf(STAGED)
+            }
+
+            else -> {
                 setOfNotNull(
                     STAGED,
                     SOURCE,
                     DIRECTORY.takeIf { kind != LINK && condition.keepsReference },
                     BINDING.takeIf { bound },
                 )
+            }
         }
 
     val disposition: String =
@@ -107,14 +111,36 @@ internal object LegacyLossMatrix {
     fun unreachable(state: LossState): String? {
         val (kind, stage, condition) = state
         return when {
-            kind == LINK && stage == NO_BUSINESS -> "a link needs a Business schema"
-            stage == AFTER_V78 && !condition.markedByV78 -> "only a reconciliation pass writes this disposition"
-            kind == LINK && condition.onlyPersons -> "a link has no address and no repaired login"
-            kind == LOCAL && condition in setOf(CREDENTIAL_UNREPRESENTABLE, NAMESPACE_UNMAPPED, NAMESPACE_DISPUTED, CREDENTIAL_DUPLICATE) ->
+            kind == LINK && stage == NO_BUSINESS -> {
+                "a link needs a Business schema"
+            }
+
+            stage == AFTER_V78 && !condition.markedByV78 -> {
+                "only a reconciliation pass writes this disposition"
+            }
+
+            kind == LINK && condition.onlyPersons -> {
+                "a link has no address and no repaired login"
+            }
+
+            kind == LOCAL && condition in
+                setOf(
+                    CREDENTIAL_UNREPRESENTABLE,
+                    NAMESPACE_UNMAPPED,
+                    NAMESPACE_DISPUTED,
+                    CREDENTIAL_DUPLICATE,
+                )
+            -> {
                 "a local login has no external credential to judge"
-            kind == LINK && stage == BUSINESS_OFF && condition in setOf(NAMESPACE_UNMAPPED, NAMESPACE_DISPUTED) ->
+            }
+
+            kind == LINK && stage == BUSINESS_OFF && condition in setOf(NAMESPACE_UNMAPPED, NAMESPACE_DISPUTED) -> {
                 "the script judges a link's namespace only from Business V2 on"
-            else -> null
+            }
+
+            else -> {
+                null
+            }
         }
     }
 
@@ -217,7 +243,7 @@ internal class LegacyLossBed {
         source: UUID,
     ) {
         when (state.condition) {
-            REPAIR_NAMES_ANOTHER_LOGIN ->
+            REPAIR_NAMES_ANOTHER_LOGIN -> {
                 db.runbook.decide {
                     address(source, "subject@example.test")
                     if (state.kind == LOCAL) {
@@ -227,6 +253,7 @@ internal class LegacyLossBed {
                     }
                     release("system_user", source)
                 }
+            }
 
             SOURCE_REMOVED -> {
                 if (state.kind == LINK) {
@@ -238,7 +265,9 @@ internal class LegacyLossBed {
                 db.runbook.decide { release(state.kind.sourceKind, source, DirectoryRepairRunbook.SOURCE_REMOVED) }
             }
 
-            else -> Unit
+            else -> {
+                Unit
+            }
         }
     }
 

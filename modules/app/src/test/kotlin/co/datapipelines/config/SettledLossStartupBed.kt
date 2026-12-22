@@ -10,7 +10,9 @@ import java.util.UUID
  * migration login, as a partial restore or an undrained writer would leave it.
  */
 internal abstract class SettledLossStartupBed : ProviderUpgradeStartupBed() {
-    enum class SettledLoss(val reason: String) {
+    enum class SettledLoss(
+        val reason: String,
+    ) {
         S1("legacy_inventory_missing"),
         S2("legacy_source_missing"),
         S5("inventory_conflicts_outstanding"),
@@ -82,11 +84,21 @@ internal abstract class SettledLossStartupBed : ProviderUpgradeStartupBed() {
 
     private fun expectedTables(loss: SettledLoss): List<String> =
         when (loss) {
-            SettledLoss.S11 -> listOf("public.auth_identities", "public.users")
-            SettledLoss.S8 -> listOf("public.auth_identity_bindings", "business_auth.identity_links")
-            SettledLoss.S2, SettledLoss.S6, SettledLoss.S10 ->
+            SettledLoss.S11 -> {
+                listOf("public.auth_identities", "public.users")
+            }
+
+            SettledLoss.S8 -> {
+                listOf("public.auth_identity_bindings", "business_auth.identity_links")
+            }
+
+            SettledLoss.S2, SettledLoss.S6, SettledLoss.S10 -> {
                 listOf("public.auth_identities", "public.users", "public.auth_identity_bindings")
-            SettledLoss.S1, SettledLoss.S5, SettledLoss.S9 -> listOf("public.auth_identity_bindings")
+            }
+
+            SettledLoss.S1, SettledLoss.S5, SettledLoss.S9 -> {
+                listOf("public.auth_identity_bindings")
+            }
         }
 
     protected fun renameSecondLink(
