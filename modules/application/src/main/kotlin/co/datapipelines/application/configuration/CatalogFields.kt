@@ -100,8 +100,7 @@ internal class CatalogFields(
     /** The reader of a nested mapping, reporting under the same position. */
     fun nested(name: String): CatalogFields? = required(name)?.let { CatalogFields(position, it, problems) }
 
-    fun entries(): List<Pair<String, JsonNode>> =
-        node.properties().map { it.key to it.value }
+    fun entries(): List<Pair<String, JsonNode>> = node.properties().map { it.key to it.value }
 
     private fun textOf(
         name: String,
