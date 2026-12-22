@@ -224,16 +224,20 @@ class ProviderRegistryUpgradeStartupTest {
         val owner = owner(url)
         val before = seededCounts(url)
         // V3 creates this table, so a leftover of the same name stops V3 after the import and V2 have committed.
-        owner.execute("CREATE TABLE business_auth.identity_link_intents (id INT)")
+        val migrator = JdbcTemplate(DriverManagerDataSource(url, MetadataLogins.MIGRATOR, postgres.password))
+        migrator.execute("CREATE TABLE business_auth.identity_link_intents (id INT)")
 
-        shouldThrow<Exception> { boot(url, business = true) }
+        val failure = shouldThrow<Exception> { boot(url, business = true) }
+
+        generateSequence<Throwable>(failure) { it.cause }.joinToString(" | ") { it.message.orEmpty() } shouldContain
+            "identity_link_intents"
 
         businessVersions(url) shouldContainExactly listOf("1", "2")
         phase(url) shouldBe "HELD"
         val provider = owner.queryForObject("SELECT id FROM public.auth_providers WHERE issuer_uri = ?", UUID::class.java, issuerX)
         count(owner, "public.auth_identity_bindings") shouldBe 0L
 
-        owner.execute("DROP TABLE business_auth.identity_link_intents")
+        migrator.execute("DROP TABLE business_auth.identity_link_intents")
         boot(url, business = true)
 
         businessVersions(url) shouldContainExactly listOf("1", "2", "3")
