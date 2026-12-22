@@ -1,6 +1,6 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.91 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.92 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
 **Last updated:** 2026-12-17
@@ -4283,6 +4283,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-22 | v1.92 | configuration bootstrap (#1360) | **§4.90–§4.95, §5, §5A and §7.17** document the six V78 configuration tables, their local scope and runtime grants, and the first-run singleton. |
 | 2026-12-18 | v1.91 | startup order (#1293 round 5) | §Business V2: the provider configuration import commits between the public and the Business migration; the issuer backfill's ambiguous branch is unreachable under `uq_auth_providers_oidc_issuer`. No DDL change. Status line corrected from v1.89 (v1.90 had not raised it). |
 | 2026-12-18 | v1.90 | V77 / Business V2 (#1293 round 5) | **V77** (edited in place, never applied outside lane scratch databases): `public.member_mfa_challenges` gains `provider_id UUID NULL`, `provider_revision BIGINT NULL` and `chk_member_mfa_challenges_provider_pin` (§8.7). **Business V2** (edited in place): `business_auth.service_keys` gains `managed_jwks_digest TEXT NULL`; `chk_business_service_keys_material` requires it for `managed_jwks` and forbids it for `public_jwk`. |
 | 2026-12-17 | v1.89 | P01b review (#1291) | **§7.14** step 5: a checkpoint older than a revocation brings the revoked authority back, so later revocations are applied again before the restored deployment opens. No schema change. |

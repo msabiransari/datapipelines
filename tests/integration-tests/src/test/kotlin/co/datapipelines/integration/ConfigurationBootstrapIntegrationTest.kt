@@ -12,6 +12,7 @@ import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
+import org.springframework.boot.context.properties.bind.Binder
 import org.springframework.boot.test.system.CapturedOutput
 import org.springframework.boot.test.system.OutputCaptureExtension
 import java.nio.file.Path
@@ -48,7 +49,7 @@ class ConfigurationBootstrapIntegrationTest {
                 loser.calls.get() shouldBe 0
                 winner.calls.get() shouldBe 1
                 losingRead shouldBe winningRead
-                winningRead.window shouldBe 21
+                winningRead.value shouldBe 21
                 database.head() shouldBe winningRead.head
                 database.imports() shouldBe 1
                 database.revisions() shouldBe 1
@@ -58,7 +59,7 @@ class ConfigurationBootstrapIntegrationTest {
         }
     }
 
-    @ParameterizedTest
+    @ParameterizedTest(name = "{displayName} with Business={0}")
     @ValueSource(booleans = [false, true])
     fun `the first consumer reads the approved head and restarts never resolve deployment input`(
         business: Boolean,
@@ -66,14 +67,16 @@ class ConfigurationBootstrapIntegrationTest {
     ) {
         val database = ConfigurationBootDatabase("configuration_saved")
         val overrides = mapOf("datapipelines.business.enabled" to business.toString())
-        database.boot(overrides = overrides).use { observed(it).window shouldBe 14 }
+        val initialInput = ConfigurationBootInputs()
+        database.boot(initialInput, overrides).use { observed(it).value shouldBe 14 }
+        initialInput.calls.get() shouldBe 1
         val saved = database.saveWindow(7)
         val original = database.configurationDocuments()
         for (input in listOf("21", null, MALFORMED_INPUT)) {
             val inputs = ConfigurationBootInputs(input)
             database.boot(inputs, overrides).use { context ->
                 val firstRead = observed(context)
-                firstRead.window shouldBe 7
+                firstRead.value shouldBe 7
                 firstRead.head shouldBe saved
                 val provider = context.getBean(ConfigurationSnapshotProvider::class.java)
                 val target = requireNotNull(provider.capture()).target
@@ -101,9 +104,126 @@ class ConfigurationBootstrapIntegrationTest {
     }
 
     @Test
+    fun `first import resolves a file placeholder to its default`() {
+        assertWindowFileImport("bootstrap-window.yml", 11, ConfigurationInputKind.FILE)
+    }
+
+    @Test
     fun `first import from environment stores the exact node and declared alias`() {
-        ConfigurationBootDatabase("configuration_environment").boot(ConfigurationBootInputs("21")).use {
-            assertConfigurationImport(it, 21, ConfigurationInputKind.ENVIRONMENT, CONFIGURATION_TEST_ALIAS)
+        assertWindowFileImport(
+            "bootstrap-window.yml",
+            21,
+            ConfigurationInputKind.ENVIRONMENT,
+            ConfigurationBootInputs(variables = mapOf(CONFIGURATION_TEST_ALIAS to "21")),
+            alias = CONFIGURATION_TEST_ALIAS,
+        )
+    }
+
+    @Test
+    fun `first import resolves a profile placeholder to its default`() {
+        assertWindowFileImport(
+            "bootstrap-window-configuration-bootstrap-test.yml",
+            9,
+            ConfigurationInputKind.PROFILE,
+            profile = "configuration-bootstrap-test",
+        )
+    }
+
+    @Test
+    fun `first import finds a camel case key in a file`() {
+        assertWindowFileImport("bootstrap-window-camel.yml", 30, ConfigurationInputKind.FILE)
+    }
+
+    @Test
+    fun `first import finds a dash free environment name`() {
+        val inputs = ConfigurationBootInputs(variables = mapOf("DATAPIPELINES_FIXTURE_WINDOWDAYS" to "23"))
+        ConfigurationBootDatabase("configuration_dash_free").boot(inputs).use {
+            assertConfigurationImport(it, 23, ConfigurationInputKind.ENVIRONMENT)
+        }
+        inputs.calls.get() shouldBe 1
+    }
+
+    @Test
+    fun `first import resolves a string placeholder to its default`() {
+        ConfigurationBootDatabase("configuration_mode")
+            .boot(overrides = importFile("bootstrap-mode.yml"), setting = ConfigurationTestSetting.MODE)
+            .use { assertConfigurationImport(it, "compact", ConfigurationInputKind.FILE, setting = ConfigurationTestSetting.MODE) }
+    }
+
+    @Test
+    fun `an unresolved string placeholder leaves the seed pristine and retries once`(output: CapturedOutput) {
+        val database = ConfigurationBootDatabase("configuration_unresolved")
+        val unresolved = importFile("bootstrap-mode-unresolved.yml")
+        val message = refusal { database.boot(overrides = unresolved, setting = ConfigurationTestSetting.MODE) }
+        message shouldContain "(input_unavailable)"
+        message shouldNotContain UNRESOLVED_PLACEHOLDER
+        output.all shouldNotContain UNRESOLVED_PLACEHOLDER
+        database.head() shouldBe null
+        database.revisions() shouldBe 0
+        database.imports() shouldBe 0
+        database.configurationDocuments() shouldBe emptyList()
+        database.migrator.queryForObject(
+            "SELECT first_run AND generation IS NULL AND head_revision IS NULL AND initialized_at IS NULL " +
+                "FROM public.system_config_state WHERE singleton_key = 1",
+            Boolean::class.java,
+        ) shouldBe true
+
+        database
+            .boot(overrides = importFile("bootstrap-mode.yml"), setting = ConfigurationTestSetting.MODE)
+            .use { assertConfigurationImport(it, "compact", ConfigurationInputKind.FILE, setting = ConfigurationTestSetting.MODE) }
+        database.revisions() shouldBe 1
+        database.imports() shouldBe 1
+        output.all shouldNotContain UNRESOLVED_PLACEHOLDER
+        database.configurationDocuments().forEach { it shouldNotContain UNRESOLVED_PLACEHOLDER }
+    }
+
+    @Test
+    fun `first import leaves an unwired declared alias out of deployment input`() {
+        val inputs = ConfigurationBootInputs(variables = mapOf(CONFIGURATION_TEST_ALIAS to "21"))
+        ConfigurationBootDatabase("configuration_unwired").boot(inputs).use {
+            assertConfigurationImport(it, 14, ConfigurationInputKind.PACKAGED_DEFAULT)
+        }
+        inputs.calls.get() shouldBe 1
+    }
+
+    @Test
+    fun `first import resolves the shipped activity entry to its file default`() {
+        check(System.getenv(CONFIGURATION_ACTIVITY_ALIAS) == null) {
+            "Unset $CONFIGURATION_ACTIVITY_ALIAS before running the shipped activity default case"
+        }
+        ConfigurationBootDatabase("configuration_activity_default").boot(setting = ConfigurationTestSetting.ACTIVITY).use {
+            assertConfigurationImport(it, 14, ConfigurationInputKind.FILE, setting = ConfigurationTestSetting.ACTIVITY)
+            Binder.get(it.environment).bind(ConfigurationTestSetting.ACTIVITY.key, String::class.java).get() shouldBe "14"
+        }
+    }
+
+    @Test
+    fun `first import uses the file default when a relaxed reference is missing`() {
+        assertWindowFileImport("bootstrap-window-relaxed.yml", 11, ConfigurationInputKind.FILE)
+    }
+
+    @Test
+    fun `first import uses a relaxed reference relayed by Boot`() {
+        assertWindowFileImport(
+            "bootstrap-window-relaxed.yml",
+            21,
+            ConfigurationInputKind.UNKNOWN,
+            ConfigurationBootInputs(variables = mapOf("DATAPIPELINES_FIXTURE_SOURCEVALUE" to "21")),
+        )
+    }
+
+    @Test
+    fun `first import records the activity variable from the Compose deployment`() {
+        val inputs = ConfigurationBootInputs(variables = mapOf(CONFIGURATION_ACTIVITY_ALIAS to "21"))
+        ConfigurationBootDatabase("configuration_activity_environment").boot(inputs, setting = ConfigurationTestSetting.ACTIVITY).use {
+            assertConfigurationImport(
+                it,
+                21,
+                ConfigurationInputKind.ENVIRONMENT,
+                CONFIGURATION_ACTIVITY_ALIAS,
+                setting = ConfigurationTestSetting.ACTIVITY,
+            )
+            Binder.get(it.environment).bind(ConfigurationTestSetting.ACTIVITY.key, String::class.java).get() shouldBe "21"
         }
     }
 
@@ -138,21 +258,34 @@ class ConfigurationBootstrapIntegrationTest {
         database.revisions() shouldBe 0
         database.imports() shouldBe 0
 
-        database.boot(ConfigurationBootInputs("21")).use {
+        val retry = ConfigurationBootInputs("21")
+        database.boot(retry).use {
             assertConfigurationImport(it, 21, ConfigurationInputKind.ENVIRONMENT, CONFIGURATION_TEST_ALIAS)
         }
+        retry.calls.get() shouldBe 1
         database.imports() shouldBe 1
         database.configurationDocuments().forEach { it shouldNotContain MALFORMED_INPUT }
     }
 
-    @Test
-    fun `missing managed state and pending local releases refuse without an environment fallback`() {
-        val database = ConfigurationBootDatabase("configuration_incompatible")
-        database.boot().use { observed(it).window shouldBe 14 }
+    @ParameterizedTest(name = "{displayName} with Business={0}")
+    @ValueSource(booleans = [false, true])
+    fun `missing managed state and pending local releases refuse without an environment fallback`(business: Boolean) {
+        val overrides = mapOf("datapipelines.business.enabled" to business.toString())
+        val control = ConfigurationBootDatabase("configuration_fallback_$business")
+        val controlInput = wiredFallback()
+        control.boot(controlInput, overrides).use {
+            assertConfigurationImport(it, 21, ConfigurationInputKind.ENVIRONMENT, CONFIGURATION_TEST_ALIAS)
+        }
+        controlInput.calls.get() shouldBe 1
+        control.revisions() shouldBe 1
+        control.imports() shouldBe 1
+
+        val database = ConfigurationBootDatabase("configuration_incompatible_$business")
+        database.boot(overrides = overrides).use { observed(it).value shouldBe 14 }
         val saved = database.saveWindow(7)
         val original = database.configurationDocuments()
-        val pendingInput = ConfigurationBootInputs("21")
-        refusal { database.boot(pendingInput, nextVersion = true) } shouldContain "(pending_local_release)"
+        val pendingInput = wiredFallback()
+        refusal { database.boot(pendingInput, overrides, nextVersion = true) } shouldContain "(pending_local_release)"
         pendingInput.calls.get() shouldBe 0
         database.head() shouldBe saved
         database.configurationDocuments() shouldBe original
@@ -163,18 +296,20 @@ class ConfigurationBootstrapIntegrationTest {
             saved.revision,
         ) shouldBe 1
         val missing = database.configurationDocuments()
-        val fallback = ConfigurationBootInputs("21")
-        refusal { database.boot(fallback) } shouldContain "(missing_managed_value)"
+        val fallback = wiredFallback()
+        refusal { database.boot(fallback, overrides) } shouldContain "(missing_managed_value)"
         fallback.calls.get() shouldBe 0
         database.configurationDocuments() shouldBe missing
         database.head() shouldBe saved
         database.imports() shouldBe 1
     }
 
+    private fun wiredFallback(): ConfigurationBootInputs = ConfigurationBootInputs("21")
+
     @Test
     fun `contradictory and missing singleton state both stop startup`() {
         val database = ConfigurationBootDatabase("configuration_corrupt_marker")
-        database.boot().use { observed(it).window shouldBe 14 }
+        database.boot().use { observed(it).value shouldBe 14 }
         val original = database.configurationDocuments()
         val input = ConfigurationBootInputs("21")
         database.migrator.update(
@@ -284,7 +419,7 @@ class ConfigurationBootstrapIntegrationTest {
         val retryInput = ConfigurationBootInputs("9")
         database.boot(retryInput).use { context ->
             val firstRead = observed(context)
-            firstRead.window shouldBe if (committed) 21 else 9
+            firstRead.value shouldBe if (committed) 21 else 9
             if (committed) firstRead.head shouldBe interruptedHead
         }
         retryInput.calls.get() shouldBe if (committed) 0 else 1
@@ -292,8 +427,27 @@ class ConfigurationBootstrapIntegrationTest {
         database.imports() shouldBe 1
     }
 
+    private fun assertWindowFileImport(
+        resource: String,
+        expected: Int,
+        kind: ConfigurationInputKind,
+        input: ConfigurationBootInputs = ConfigurationBootInputs(),
+        alias: String? = null,
+        profile: String? = null,
+    ) {
+        val overrides = importFile(resource) + if (profile == null) emptyMap() else mapOf("spring.profiles.include" to profile)
+        val name = resource.removePrefix("bootstrap-").substringBeforeLast('.').replace('-', '_')
+        ConfigurationBootDatabase("config_${name}_$expected").boot(input, overrides).use {
+            assertConfigurationImport(it, expected, kind, alias)
+        }
+        input.calls.get() shouldBe 1
+    }
+
+    private fun importFile(resource: String): Map<String, String> = mapOf("spring.config.import" to "classpath:/configuration/$resource")
+
     private companion object {
         const val MALFORMED_INPUT = "configuration-malformed-synthetic-1360"
         const val REJECTED_CREDENTIAL = "configuration-rejected-login-synthetic-1360"
+        const val UNRESOLVED_PLACEHOLDER = "DP_TEST_UNSET_1360"
     }
 }

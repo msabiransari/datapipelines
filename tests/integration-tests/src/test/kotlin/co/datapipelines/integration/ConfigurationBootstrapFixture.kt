@@ -5,6 +5,7 @@ import co.datapipelines.application.configuration.ConfigurationHead
 import co.datapipelines.application.configuration.ConfigurationInputKind
 import co.datapipelines.application.configuration.ConfigurationSnapshotProvider
 import co.datapipelines.application.configuration.ConfigurationStore
+import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
@@ -35,15 +36,16 @@ internal class ConfigurationBootDatabase(
         overrides: Map<String, String> = emptyMap(),
         nextVersion: Boolean = false,
         managedFixture: Boolean = true,
+        setting: ConfigurationTestSetting = ConfigurationTestSetting.WINDOW,
     ): ConfigurableApplicationContext =
         SpringApplicationBuilder(DatapipelinesApplication::class.java)
             .registerShutdownHook(false)
             .initializers(
                 ApplicationContextInitializer<GenericApplicationContext> { context ->
-                    context.environment.propertySources.addFirst(input.source)
-                    if (managedFixture) installBootstrapFixture(context, nextVersion)
+                    input.install(context.environment.propertySources)
+                    if (managedFixture) installBootstrapFixture(context, nextVersion, setting)
                 },
-            ).run(*(bootProperties() + overrides).map { (key, value) -> "--$key=$value" }.toTypedArray())
+            ).run(*(bootProperties() + input.properties + overrides).map { (key, value) -> "--$key=$value" }.toTypedArray())
 
     fun bootProperties(): Map<String, String> =
         mapOf(
@@ -171,23 +173,24 @@ internal class ConfigurationBootDatabase(
 
 internal fun assertConfigurationImport(
     context: ConfigurableApplicationContext,
-    expected: Int,
+    expected: Any,
     kind: ConfigurationInputKind,
     alias: String? = null,
+    setting: ConfigurationTestSetting = ConfigurationTestSetting.WINDOW,
 ) {
     val firstRead = observed(context)
-    firstRead.window shouldBe expected
+    firstRead.value shouldBe expected
     val published = requireNotNull(context.getBean(ConfigurationSnapshotProvider::class.java).capture()).target
     val saved =
         context.getBean(ConfigurationStore::class.java).withLockedState {
             requireNotNull(it.readRevision(published.id))
         }
-    val node = ObjectMapper().readTree(expected.toString())
+    val node = ObjectMapper().valueToTree<JsonNode>(expected)
     saved.values shouldBe published.values
-    published.values shouldBe mapOf(CONFIGURATION_TEST_KEY to node)
+    published.values shouldBe mapOf(setting.key to node)
     saved.origins.keys shouldBe published.origins.keys
-    val publishedOrigin = published.origins.getValue(CONFIGURATION_TEST_KEY)
-    val origin = saved.origins.getValue(CONFIGURATION_TEST_KEY)
+    val publishedOrigin = published.origins.getValue(setting.key)
+    val origin = saved.origins.getValue(setting.key)
     publishedOrigin.value shouldBe node
     publishedOrigin.inputKind shouldBe kind
     publishedOrigin.alias shouldBe alias

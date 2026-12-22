@@ -1,6 +1,6 @@
 # Deployment & Packaging Specification
 
-**Status:** v1.96
+**Status:** v1.97
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
 **Last updated:** 2026-12-16
@@ -1294,8 +1294,10 @@ Operators should run a quarterly restore drill: restore metadata DB from backup 
 **Configuration first import (V78).** Back up the metadata database and drain and stop every pre-module server before
 starting the coordinated upgrade. Give the new servers matching deployment inputs. Startup validates the bootstrap
 connection, runs the guarded public migrations and any enabled Business migrations, then initializes configuration
-before application readiness. When several servers start together, one commits the catalog, revision 1, the initial
-origins and the completion marker. The other servers load that committed generation and revision.
+before application readiness. The first import takes the values the deployment resolves from environment variables,
+configuration files and active profiles. An entry for a managed setting that cannot be resolved stops the first start.
+When several servers start together, one commits the catalog, revision 1, the initial origins and the completion
+marker. The other servers load that committed generation and revision.
 
 After completion PostgreSQL supplies managed settings at startup. Correct invalid database access or incompatible
 configuration before restarting. The bootstrap connection and other early infrastructure still use deployment
@@ -2096,6 +2098,7 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-22 | v1.97 | configuration bootstrap (#1360) | **§5.1 and §8.2** cover guarded startup and the V78 first import, including resolved deployment values and refusal before startup when a managed entry cannot be resolved. |
 | 2026-12-18 | v1.96 | 1293 (#1293, provider registry, round 5) | **§5.1, Business bullets:** the start-up order with Business enabled — public migration, provider configuration import, Business migration — and what an operator configures before enabling Business on an installation with identity links. |
 | 2026-12-16 | v1.95 | 1289 (#1289, R02b result recovery) | **§7.2:** what an operator does after restoring PostgreSQL or Redis while results are shared. Nothing changes for the shipped configuration. |
 | 2026-12-13 | v1.94 | 1265 (#1265) — renumbered at merge after #1237's v1.93 | **§6.6:** the process memory admission gains the *writer* term with the lake on: each open delivery's append writer database, `min(staging-memory-limit, 512 MiB)` (2 × 512 MiB = 1 GiB at the shipped defaults), so the enabled non-heap terms total 5 GiB. A container that admitted 4 GiB plus the heap within 90 % of its limit with no more than 1 GiB to spare now refuses to start: raise the limit, or lower `scratch-bytes`, `max-delivery-bytes` or `staging-memory-limit`. |

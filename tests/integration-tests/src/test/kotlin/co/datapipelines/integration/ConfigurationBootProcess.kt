@@ -127,7 +127,13 @@ internal class ConfigurationBootProcess(
             val fixture = Files.createTempDirectory(directory, "configuration-crash-fixture-")
             val target = Files.createDirectories(fixture.resolve(packagePath))
             val classNames =
-                setOf("ConfigurationCrashProbe", "ConfigurationBootInputs", "ConfigurationFirstRead", "ConfigurationProbeWiringKt")
+                setOf(
+                    "ConfigurationCrashProbe",
+                    "ConfigurationBootInputs",
+                    "ConfigurationFirstRead",
+                    "ConfigurationProbeWiringKt",
+                    "ConfigurationTestSetting",
+                )
 
             // Copy only probe classes. The application must not discover other suites' Spring configuration.
             Files.list(classes.resolve(packagePath)).use { paths ->
@@ -176,14 +182,15 @@ internal object ConfigurationCrashProbe {
     @JvmStatic
     fun main(args: Array<String>) {
         val boundary = args.first()
+        val input = ConfigurationBootInputs("21")
         SpringApplicationBuilder(DatapipelinesApplication::class.java)
             .initializers(
                 ApplicationContextInitializer<GenericApplicationContext> { context ->
-                    context.environment.propertySources.addFirst(ConfigurationBootInputs("21").source)
+                    input.install(context.environment.propertySources)
                     installBootstrapFixture(context)
                     installPause(context, boundary)
                 },
-            ).run(*args.drop(1).toTypedArray())
+            ).run(*(args.drop(1) + input.properties.map { (key, value) -> "--$key=$value" }).toTypedArray())
     }
 
     private fun installPause(
