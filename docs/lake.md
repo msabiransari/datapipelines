@@ -1069,7 +1069,7 @@ reassignment applies at the next append, with no restart. It rolls files at `mai
 the smallest of `write.row_group_bytes`, the file target and 8 MiB as DuckDB's row-group byte setting. A saved group
 target of 512 MiB with a 512 MiB file target therefore gives an 8 MiB row-group setting.
 
-**Compaction's writer** (#1264) uses the same DuckDB `COPY` settings with the profile read for each group. Both writers
+**Compaction's writer** (#1264) uses the same DuckDB `COPY` settings with the table profile it reads for the run. Both writers
 also use DuckDB's native 122,880-row target, so narrow groups may fill by row count first. Encoding and batch
 boundaries can produce footer sizes above the byte setting. The setting applies to new output only. Legacy input files
 keep their original row groups until rewritten, and compaction must read those groups within its memory and scratch
