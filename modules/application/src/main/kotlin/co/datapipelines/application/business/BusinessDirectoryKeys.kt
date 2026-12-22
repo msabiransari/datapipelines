@@ -32,7 +32,8 @@ internal class BusinessDirectoryKeys(
         facts: CommandFacts,
     ): Boolean =
         directory == null ||
-            locked == requestOf(facts.attempt.command, facts.principals::get) { id ->
+            locked ==
+            requestOf(facts.attempt.command, facts.principals::get) { id ->
                 facts.link?.takeIf { it.id == id } ?: facts.restored.links.find { it.id == id }
             }
 

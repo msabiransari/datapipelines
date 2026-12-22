@@ -475,8 +475,7 @@ internal class BusinessLinkIntentIntegrationTest : BusinessPortSuite() {
                 "ORDER BY result_revision DESC, id LIMIT 1",
         ).singleOrNull()
 
-    private fun receiptState(receiptId: UUID): String? =
-        text("SELECT state FROM business_auth.command_receipts WHERE id = ?", receiptId)
+    private fun receiptState(receiptId: UUID): String? = text("SELECT state FROM business_auth.command_receipts WHERE id = ?", receiptId)
 
     private fun storedReceipt(receipt: BusinessAdminReceipt): String? =
         text("SELECT state || ':' || result_ref FROM business_auth.command_receipts WHERE id = ?", receipt.receiptId)

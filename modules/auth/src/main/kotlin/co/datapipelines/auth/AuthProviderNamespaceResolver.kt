@@ -150,7 +150,8 @@ fun interface ProviderNamespaceAdapter {
  *   `sub` as the subject. A provider without that pin, or whose pin names another issuer, has no contract. The pin holds no
  *   evidence that subjects are independent of the client, so the client ID can not change while a credential is reserved.
  * - OAuth 2.0: GitHub, the one OAuth 2.0 provider the product documents (`docs/auth.md` §5.1), for its exact three
- *   endpoints and the subject attribute `id`, which does not depend on the client. Every other OAuth 2.0 entry, and every alias, is [Unclassified] here.
+ *   endpoints and the subject attribute `id`, which does not depend on the client. Every other OAuth 2.0 entry, and every
+ *   alias, is [Unclassified] here.
  */
 object ReviewedProviderContracts : ProviderNamespaceAdapter {
     const val GITHUB_CONTRACT = "oauth2:github:v1"

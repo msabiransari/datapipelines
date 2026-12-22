@@ -2,7 +2,6 @@ package co.datapipelines.config
 
 import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.MetadataLogins
-import co.datapipelines.OidcDiscoveryStub
 import co.datapipelines.SharedPostgres
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
@@ -11,8 +10,6 @@ import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
-import org.flywaydb.core.Flyway
-import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
@@ -33,14 +30,8 @@ import java.util.UUID
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
-class ProviderRegistryUpgradeStartupTest {
-    private val postgres get() = SharedPostgres.postgres
-    private val stub = OidcDiscoveryStub()
-    private val issuerX get() = stub.issuerFor(PROVIDER_X)
+internal class ProviderRegistryUpgradeStartupTest : ProviderUpgradeStartupBed() {
     private lateinit var upgraded: String
-
-    @AfterAll
-    fun stopStub() = stub.close()
 
     @Test
     @Order(1)
@@ -604,104 +595,6 @@ class ProviderRegistryUpgradeStartupTest {
         count(owner(url), "public.auth_identity_bindings") shouldBe 0L
     }
 
-    private fun onlyLink(url: String): UUID =
-        requireNotNull(owner(url).queryForObject("SELECT id FROM business_auth.identity_links", UUID::class.java))
-
-    private fun migrator(url: String) = JdbcTemplate(DriverManagerDataSource(url, MetadataLogins.MIGRATOR, postgres.password))
-
-    private fun legacySystemUser(
-        url: String,
-        email: String,
-        provider: String,
-        subject: String,
-    ): UUID {
-        val id = UUID.randomUUID()
-        owner(url).update(
-            "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES (?, ?, 'Legacy', ?, ?, TRUE, FALSE)",
-            id,
-            email,
-            provider,
-            subject,
-        )
-        return id
-    }
-
-    private fun dispositions(
-        url: String,
-        vararg sources: UUID,
-    ): List<String?> =
-        sources.map {
-            owner(url)
-                .queryForList("SELECT disposition FROM public.auth_directory_inventory WHERE source_id = ?", String::class.java, it)
-                .singleOrNull()
-        }
-
-    private fun held(url: String): String? =
-        owner(url).queryForObject(
-            "SELECT phase || ':' || COALESCE(hold_reason, '-') || ':expected=' || expected_system_count || '/' || " +
-                "expected_business_count || " +
-                "':conflicts=' || outstanding_conflicts FROM public.auth_directory_readiness",
-            String::class.java,
-        )
-
-    /** The documented repair (docs/metadata-db.md §7.17), as the migration login. */
-    private fun runbook(url: String) = DirectoryRepairRunbook(DriverManagerDataSource(url, MetadataLogins.MIGRATOR, postgres.password))
-
-    private fun principalOf(
-        url: String,
-        link: UUID,
-    ): UUID =
-        requireNotNull(
-            owner(url).queryForObject("SELECT principal_id FROM business_auth.identity_links WHERE id = ?", UUID::class.java, link),
-        )
-
-    /** Every binding a second connection sees, with its ID: who holds which credential. */
-    private fun bindings(url: String): List<String> =
-        owner(url).queryForList(
-            "SELECT concat_ws(':', id, side, local_account_id, subject, state) FROM public.auth_identity_bindings ORDER BY subject",
-            String::class.java,
-        )
-
-    private fun phase(url: String): String? =
-        owner(url).queryForObject("SELECT phase FROM public.auth_directory_readiness WHERE singleton_key = 1", String::class.java)
-
-    /** A database at public V76 and Business V1, seeded as V1 data with one link per issuer in [issuers]. */
-    private fun prepared(
-        name: String,
-        issuers: List<String>,
-    ): String {
-        val url = SharedPostgres.scratchDatabase(name)
-        MetadataLogins.provision(url, postgres.username, postgres.password)
-        flyway(url).target("76").load().migrate()
-        businessFlyway(url).target("1").load().migrate()
-        val owner = owner(url)
-        val principal = UUID.randomUUID()
-        val client = UUID.randomUUID()
-        owner.update("INSERT INTO business_auth.principals (id, kind) VALUES (?, 'human')", principal)
-        owner.update("INSERT INTO business_auth.clients (id, code, kind) VALUES (?, 'legacy-client', 'confidential')", client)
-        owner.update(
-            "INSERT INTO business_auth.client_admissions (id, client_id, principal_id, audience) " +
-                "VALUES (?, ?, ?, 'https://api.example/legacy')",
-            UUID.randomUUID(),
-            client,
-            principal,
-        )
-        issuers.forEachIndexed { index, issuer ->
-            owner.update(
-                "INSERT INTO business_auth.identity_links (id, principal_id, issuer, subject, status) VALUES (?, ?, ?, ?, 'ACTIVE')",
-                UUID.randomUUID(),
-                principal,
-                issuer,
-                if (index == 0) "sub-x" else "sub-$index",
-            )
-        }
-        return url
-    }
-
-    private fun seededCounts(url: String): List<Long> =
-        listOf("principals", "clients", "client_admissions", "identity_links").map { count(owner(url), "business_auth.$it") }
-
     private fun privileges(
         owner: JdbcTemplate,
         table: String,
@@ -714,76 +607,7 @@ class ProviderRegistryUpgradeStartupTest {
             table,
         )
 
-    private fun boot(
-        url: String,
-        business: Boolean,
-    ) = SpringApplicationBuilder(DatapipelinesApplication::class.java).run(*settings(url, business)).close()
-
-    private fun settings(
-        url: String,
-        business: Boolean,
-    ) = arrayOf(
-        "--server.port=0",
-        "--management.server.port=0",
-        "--spring.datasource.url=$url",
-        "--spring.datasource.username=${MetadataLogins.RUNTIME}",
-        "--spring.datasource.password=${postgres.password}",
-        "--spring.flyway.user=${MetadataLogins.MIGRATOR}",
-        "--spring.flyway.password=${postgres.password}",
-        "--datapipelines.redis.host=${SharedRedis.host}",
-        "--datapipelines.redis.port=${SharedRedis.port}",
-        "--datapipelines.redis.password=${SharedRedis.PASSWORD}",
-        "--datapipelines.jwt.secret=$SECRET",
-        "--datapipelines.db.encryption-key=$SECRET",
-        "--datapipelines.auth.local.enabled=true",
-        "--datapipelines.auth.base-url=http://localhost:8080",
-        "--datapipelines.auth.oidc.providers[0].name=$PROVIDER_X",
-        "--datapipelines.auth.oidc.providers[0].client-id=client-x",
-        "--datapipelines.auth.oidc.providers[0].client-secret=secret-x",
-        "--datapipelines.auth.oidc.providers[0].issuer-uri=$issuerX",
-        "--datapipelines.auth.oidc.providers[0].display-name=Corp X",
-        "--datapipelines.business.enabled=$business",
-    )
-
-    private fun flyway(url: String) =
-        Flyway
-            .configure()
-            .dataSource(DriverManagerDataSource(url, MetadataLogins.MIGRATOR, postgres.password))
-            .locations("classpath:db/migration")
-            .placeholders(mapOf("runtimeRole" to MetadataLogins.RUNTIME))
-
-    private fun businessFlyway(url: String) =
-        Flyway
-            .configure()
-            .dataSource(DriverManagerDataSource(url, MetadataLogins.MIGRATOR, postgres.password))
-            .locations("classpath:db/business-auth")
-            .schemas("business_auth")
-            .defaultSchema("business_auth")
-            .createSchemas(true)
-            .table("flyway_schema_history")
-            .placeholders(mapOf("runtimeRole" to MetadataLogins.RUNTIME))
-
-    private fun owner(url: String) = JdbcTemplate(DriverManagerDataSource(url, postgres.username, postgres.password))
-
-    private fun count(
-        jdbc: JdbcTemplate,
-        from: String,
-    ): Long = jdbc.queryForObject("SELECT count(*) FROM $from", Long::class.java) ?: -1L
-
-    private fun publicVersions(url: String): List<String> =
-        owner(url).queryForList(
-            "SELECT version FROM public.flyway_schema_history WHERE success AND version IS NOT NULL",
-            String::class.java,
-        )
-
-    private fun businessVersions(url: String): List<String> =
-        owner(url).queryForList(
-            "SELECT version FROM business_auth.flyway_schema_history WHERE success AND version IS NOT NULL ORDER BY installed_rank",
-            String::class.java,
-        )
-
     private companion object {
-        const val PROVIDER_X = "corp-x"
         const val RESTARTS = 2
         val BUSINESS_TABLES =
             listOf(
@@ -798,6 +622,5 @@ class ProviderRegistryUpgradeStartupTest {
         val PUBLIC_READ_WRITE = listOf("auth_providers", "auth_registry_state", "auth_registry_commands", "auth_provider_namespaces")
         val PUBLIC_READ_ONLY = listOf("auth_directory_readiness", "auth_directory_inventory")
         val APPEND_ONLY = listOf("auth_registry_audit", "auth_provider_versions", "auth_directory_audit")
-        private val SECRET = ConfigSnapshots.secret(32)
     }
 }

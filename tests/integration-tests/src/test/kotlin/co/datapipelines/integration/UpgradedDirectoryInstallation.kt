@@ -400,7 +400,11 @@ internal class DirectoryObserver(
 
     /** The stored address, registration and subject, byte for byte. */
     fun storedLogin(user: UUID): String? =
-        jdbc.queryForObject("SELECT concat_ws('|', email, provider, provider_subject) FROM public.users WHERE id = ?", String::class.java, user)
+        jdbc.queryForObject(
+            "SELECT concat_ws('|', email, provider, provider_subject) FROM public.users WHERE id = ?",
+            String::class.java,
+            user,
+        )
 
     fun counts(): String? =
         jdbc.queryForObject(

@@ -988,7 +988,7 @@ This is a construction rule, not a filter — the redacting encoder covers logs,
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-22 | v1.108 | 1337 (#1337, shared login directory) | New **§3.4AD**: the three `auth.directory.*` lines. |
+| 2026-12-22 | v1.108 | 1337 (#1337, shared login directory) | New **§3.4AD**: the three `auth.directory.*` lines, and the details of the upgrade audit rows. |
 | 2026-12-16 | v1.107 | 1306 (#1306) — renumbered at merge after #1291's v1.106 | **§3.4S** gains INFO `lake.append.ordered_scan_batched` (`cause=memory_limit`, `engine_reading`): the primary ordered scan exhausted the staging database's memory limit before opening a cursor and the batched wide-row fallback begins. |
 | 2026-12-17 | v1.106 | 1291 (#1291, P01b promotion transport) | **§3.4D**'s promotion lines name the operation: `plan_ready`, `step` and `run_ended` carry `operation_id` (and `step` its `step_id`) in place of `run_id`; `step` gains the outcome `settled_stopped`, `run_ended` the state `unknown`. The receiver's line carries `operation_id`, `step_id`, `family`, `added`, `unchanged` and `staged` in place of `run_id`, `objects`, the per-arm counts and `actor`. |
 | 2026-12-16 | v1.105 | 1289 (#1289, R02b result recovery) | New **§3.4AC**: the `result.*` events of shared computations, their recovery and the restore quarantine; `result` joins the enforced namespaces. **§4.1** gains `datapipelines.result.coordination`; `datapipelines.result.reuse` gains the outcome `joined` and loses `not_published`, which the coordination counter replaces. `retention.step_failed` may name `result_fills`. No id, locator or digest is a tag. |
