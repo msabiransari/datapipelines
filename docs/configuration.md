@@ -1,8 +1,8 @@
 # Configuration Reference
 
-**Status:** v1.130 (operator reference; source-traced configuration authority)
+**Status:** v1.131 (operator reference; source-traced configuration authority)
 **Owner:** datapipelines.co core
-**Last updated:** 2026-12-21
+**Last updated:** 2026-12-22
 
 ---
 
@@ -2110,6 +2110,27 @@ The setting tables and example lists of §§2–3 are generated. To add or chang
 
 The catalog describes settings. It is not application configuration, and Spring never reads it. A default is changed in the code or in `application.yml` first, and the entry then has to agree with it. The §3.23 posture comparison and the YAML blocks of §§5–6 stay hand-written.
 
+**What a new entry does to an installation (#1361).** The first entry of a setting is `BOTH`. Each later entry has one
+of three policies. They matter for a managed setting, whose value is stored in PostgreSQL:
+
+| Policy | Definition (type, limits, default, help) | Stored value |
+|---|---|---|
+| `DEFINITION_ONLY` | Replaced by the entry. | Kept, and checked against the new definition. If it no longer fits, startup refuses the upgrade. |
+| `VALUE_ONLY` | Kept from the preceding entry. | Replaced by the entry's value, including a value an administrator saved. |
+| `BOTH` | Replaced by the entry. | Replaced by the entry's value, checked against the new definition. |
+
+- An installation that is several entries behind applies all of them in order. A new installation takes the latest
+  definition and its own deployment value, and replays no earlier replacement.
+- A changed default never changes a stored value. Only `VALUE_ONLY` and `BOTH` do that. The default applies on the first
+  import, when the deployment supplies no value.
+- No later entry moves the value a reset returns to. It is set once: by the first import, or by the entry that makes the
+  setting managed.
+- An entry that makes a published setting managed is `BOTH` and carries the value to store. An initialized installation
+  takes that value and not its own environment.
+- A managed setting stays managed, and a published key is not removed or renamed.
+
+[Deployment §8.2](deployment.md#82-database-migrations) covers the preview command and what a release must disclose.
+
 `ConfigurationReferenceSpecDriftTest` runs in the normal app test/build lifecycle. It independently flattens packaged YAML with Spring's loader and discovers compiled `@ConfigurationProperties` annotations (including constant prefixes), recursively walking constructor-bound fields and list/map members. It checks:
 
 - Exact key/value equality between §5 and packaged base YAML, including complete environment placeholder expressions. A changed default, alias, nested fallback, added key or removed key fails.
@@ -2215,6 +2236,7 @@ The Helm input reference already lives in the commented `deploy/helm/datapipelin
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-22 | v1.131 | configuration upgrades (#1361) | **§9** explains what each entry policy does to the definition, the stored value and the reset value of an installation. No key, default or template change. |
 | 2026-12-21 | v1.130 | 1358 (#1358, settings catalog) | §§2–3: the setting tables are generated from `config/settings.yml`, and each is followed by a list of safe examples and change instructions. §§1, 9: where to edit and how to regenerate. No key, default or template change. |
 | 2026-12-18 | v1.129 | 1293 (#1293 round 5) | **§3.37** gains `datapipelines.business.auth.managed-jwks-origins` and `datapipelines.business.auth.native-redirect-origins` (default empty: no managed key set is fetched and no native client is registered until an origin is listed). **§7:** each entry must be one exact `https` origin, else startup refuses. |
 | 2026-12-16 | v1.128 | 1289 (#1289, R02b result recovery) | §3.5: `max-concurrent-fills` counts one shared computation once, however many executions wait for it. No key added. |
