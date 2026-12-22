@@ -15,13 +15,11 @@ internal class AuthTestDirectoryPort(
     override fun readReadiness(): AuthDirectoryReadinessRow? = repository.readReadiness()
 
     /** System suites in this module never pre-lock Business keys; the double locks what the coordinator would. */
-    override fun lockKeys(request: DirectoryKeyLock): DirectoryKeySet {
+    override fun lockKeys(request: DirectoryKeyLock) {
         repository.lockReadinessForShare()
-        val accountId = request.accountId ?: return DirectoryKeySet(emptySet(), emptySet())
-        return DirectoryKeySet(
-            repository.findIdentitiesByAccountForUpdate(request.side, accountId).map { it.id }.toSet(),
-            repository.findBindingsByAccountForUpdate(request.side, accountId).map { it.id }.toSet(),
-        )
+        val accountId = request.accountId ?: return
+        repository.findIdentitiesByAccountForUpdate(request.side, accountId)
+        repository.findBindingsByAccountForUpdate(request.side, accountId)
     }
 
     override fun findSystemIdentityByAccount(userId: UUID): AuthIdentityRow? =

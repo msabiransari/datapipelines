@@ -88,7 +88,6 @@ CREATE TABLE business_auth.identity_link_attempts (
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
     CONSTRAINT pk_business_identity_link_attempts PRIMARY KEY (attempt_id),
-    CONSTRAINT uq_business_identity_link_attempts_link UNIQUE (link_id),
     CONSTRAINT fk_business_identity_link_attempts_human FOREIGN KEY (principal_id, principal_kind)
         REFERENCES business_auth.principals (id, kind) ON DELETE RESTRICT,
     CONSTRAINT fk_business_identity_link_attempts_provider FOREIGN KEY (provider_id)
@@ -106,6 +105,11 @@ CREATE TABLE business_auth.identity_link_attempts (
     CONSTRAINT chk_business_identity_link_attempts_pins CHECK (jsonb_typeof(expected_pins_json) = 'object')
 );
 
+-- One attempt at a time holds a link ID; an aborted one stays as history and leaves the ID to a fresh attempt.
+CREATE UNIQUE INDEX uq_business_identity_link_attempts_link
+    ON business_auth.identity_link_attempts (link_id)
+    WHERE state <> 'ABORTED';
+
 CREATE INDEX idx_business_identity_link_attempts_principal
     ON business_auth.identity_link_attempts (principal_id, state);
 
@@ -121,6 +125,7 @@ ALTER TABLE business_auth.identity_links
 DO $backfill$
 DECLARE
     current_gen        BIGINT;
+    held_for           TEXT;
     link_rec           RECORD;
     ns_rec             RECORD;
     existing_binding   RECORD;
@@ -131,14 +136,19 @@ DECLARE
     conflict_count     INTEGER := 0;
     missing_count      INTEGER := 0;
 BEGIN
-    SELECT inventory_generation
-      INTO current_gen
+    SELECT inventory_generation, hold_reason
+      INTO current_gen, held_for
       FROM public.auth_directory_readiness
      WHERE singleton_key = 1
        FOR UPDATE;
 
     IF current_gen IS NULL THEN
         RAISE EXCEPTION 'business_auth V3 backfill stopped: public.auth_directory_readiness row is missing';
+    END IF;
+
+    -- The pass before V3 judges no credential while a released row lacks its repair decision, so nothing may bind.
+    IF held_for = 'repair_unaudited' THEN
+        RAISE EXCEPTION 'business_auth V3 backfill stopped: a released inventory row has no repair decision on record; public readiness remains HELD';
     END IF;
 
     -- Bind each legacy link against its V2 provider and verified namespace revision (#1337 A.1, r3 D1). A link binds only

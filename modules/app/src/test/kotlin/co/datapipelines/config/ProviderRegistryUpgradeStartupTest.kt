@@ -26,7 +26,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource
 import java.util.UUID
 
 /**
- * The upgrade of an installation that predates the provider registry (#1293 round 5, U1 to U5; R5-D9; #1337, U6 to U8): public history at
+ * The upgrade of an installation that predates the provider registry (#1293 round 5, U1 to U5; R5-D9; #1337, U6 to U13): public history at
  * V76 and Business history at V1, with one principal, one client, one admission and one identity link for issuer X.
  * The real start-up path runs; with Business enabled the one-time configuration import commits after the public migration
  * and before the Business migration, so Business V2's issuer backfill finds the configured provider.
@@ -225,7 +225,7 @@ class ProviderRegistryUpgradeStartupTest {
         val owner = owner(url)
         val before = seededCounts(url)
         // V3 creates this table, so a leftover of the same name stops V3 after the import and V2 have committed.
-        val migrator = JdbcTemplate(DriverManagerDataSource(url, MetadataLogins.MIGRATOR, postgres.password))
+        val migrator = migrator(url)
         migrator.execute("CREATE TABLE business_auth.identity_link_intents (id INT)")
 
         val failure = shouldThrow<Exception> { boot(url, business = true) }
@@ -277,7 +277,7 @@ class ProviderRegistryUpgradeStartupTest {
     fun `U9 - a credential named by a System person and a Business link goes to neither until the repair`() {
         val url = prepared("provider_upgrade_u9", listOf(issuerX))
         val person = legacySystemUser(url, "person-x@example.test", PROVIDER_X, "sub-x")
-        val link = owner(url).queryForObject("SELECT id FROM business_auth.identity_links WHERE subject = 'sub-x'", UUID::class.java)
+        val link = onlyLink(url)
 
         repeat(RESTARTS) { attempt ->
             val failure = shouldThrow<Exception> { boot(url, business = true) }
@@ -294,7 +294,7 @@ class ProviderRegistryUpgradeStartupTest {
 
         // The repair, as the migration login: fresh evidence gives the credential to the Business link; the System person
         // keeps the address and loses the external credential, and both decisions are recorded.
-        val migrator = JdbcTemplate(DriverManagerDataSource(url, MetadataLogins.MIGRATOR, postgres.password))
+        val migrator = migrator(url)
         migrator.update("UPDATE public.users SET provider = 'bootstrap', provider_subject = email WHERE id = ?", person) shouldBe 1
         repair(migrator, "system_user", person)
         repair(migrator, "business_identity_link", link)
@@ -327,11 +327,14 @@ class ProviderRegistryUpgradeStartupTest {
     @Order(10)
     fun `U10 - a staged Business row that went missing holds with its own reason until it is restored`() {
         val url = prepared("provider_upgrade_u10", listOf(issuerX, issuerX))
-        val migrator = JdbcTemplate(DriverManagerDataSource(url, MetadataLogins.MIGRATOR, postgres.password))
+        val migrator = migrator(url)
         // V3 creates this table, so a leftover of the same name stops V3 after V78 staged both links.
         migrator.execute("CREATE TABLE business_auth.identity_link_intents (id INT)")
         shouldThrow<Exception> { boot(url, business = true) }
-        val lost = owner(url).queryForObject("SELECT id FROM business_auth.identity_links WHERE subject = 'sub-1'", UUID::class.java)
+        val lost =
+            requireNotNull(
+                owner(url).queryForObject("SELECT id FROM business_auth.identity_links WHERE subject = 'sub-1'", UUID::class.java),
+            )
         migrator.update("DELETE FROM public.auth_directory_inventory WHERE source_id = ?", lost) shouldBe 1
         migrator.execute("DROP TABLE business_auth.identity_link_intents")
 
@@ -356,6 +359,90 @@ class ProviderRegistryUpgradeStartupTest {
         held(url) shouldBe "READY:-:expected=0/2:conflicts=0"
         count(owner(url), "business_auth.identity_links WHERE status = 'QUARANTINED'") shouldBe 2L
     }
+
+    @Test
+    @Order(11)
+    fun `U11 - a person whose address is disputed still disputes the credential a Business link names`() {
+        val url = prepared("provider_upgrade_u11", listOf(issuerX))
+        val person = legacySystemUser(url, "Shared@example.test", PROVIDER_X, "sub-x")
+        val twin = legacySystemUser(url, "shared@example.test", "local", "shared@example.test")
+        val link = onlyLink(url)
+
+        repeat(RESTARTS) {
+            stopsBeforeV3(url)
+            dispositions(url, person, twin, link) shouldBe
+                listOf("CONFLICT_DUPLICATE_EMAIL", "CONFLICT_DUPLICATE_EMAIL", "CONFLICT_DUPLICATE_CREDENTIAL")
+        }
+
+        // The address repaired, the person's credential is judged next: the Business link did not win it meanwhile.
+        val migrator = migrator(url)
+        migrator.update(
+            "UPDATE public.auth_directory_inventory SET normalized_email = 'person@example.test' WHERE source_id = ?",
+            person,
+        ) shouldBe 1
+        listOf(person, twin).forEach { repair(migrator, "system_user", it) }
+        stopsBeforeV3(url)
+        dispositions(url, person, twin, link) shouldBe
+            listOf("CONFLICT_DUPLICATE_CREDENTIAL", "RECONCILED", "CONFLICT_DUPLICATE_CREDENTIAL")
+    }
+
+    @Test
+    @Order(12)
+    fun `U12 - an owner whose staged row went missing still disputes its credential, on either side`() {
+        listOf("system_user", "business_identity_link").forEach { lost ->
+            val url = prepared("provider_upgrade_u12_$lost", listOf(issuerX))
+            val person = legacySystemUser(url, "person-x@example.test", PROVIDER_X, "sub-x")
+            val link = onlyLink(url)
+            flyway(url).target("78").load().migrate()
+            // The Business rows are staged by V78; one owner's row disappears before any pass compared the credentials.
+            migrator(url).update("DELETE FROM public.auth_directory_inventory WHERE source_kind = ?", lost) shouldBe 1
+
+            repeat(RESTARTS) {
+                withClue("lost $lost") {
+                    stopsBeforeV3(url)
+                    dispositions(url, person, link) shouldBe
+                        if (lost == "system_user") {
+                            listOf(null, "CONFLICT_DUPLICATE_CREDENTIAL")
+                        } else {
+                            listOf("CONFLICT_DUPLICATE_CREDENTIAL", null)
+                        }
+                }
+            }
+        }
+    }
+
+    @Test
+    @Order(13)
+    fun `U13 - a disputed Business row released without its decision on record is not bound by V3`() {
+        val url = prepared("provider_upgrade_u13", listOf(issuerX))
+        val person = legacySystemUser(url, "person-x@example.test", PROVIDER_X, "sub-x")
+        val link = onlyLink(url)
+        stopsBeforeV3(url)
+        migrator(url).update(
+            "UPDATE public.auth_directory_inventory SET disposition = 'STAGED', revision = revision + 1 WHERE source_id = ?",
+            link,
+        ) shouldBe 1
+
+        repeat(RESTARTS) {
+            stopsBeforeV3(url)
+            held(url) shouldBe "HELD:repair_unaudited:expected=1/1:conflicts=2"
+            dispositions(url, person, link) shouldBe listOf("CONFLICT_DUPLICATE_CREDENTIAL", "STAGED")
+        }
+    }
+
+    /** One start that must stop at Business V3 with both histories unchanged and nobody bound. */
+    private fun stopsBeforeV3(url: String) {
+        val failure = shouldThrow<Exception> { boot(url, business = true) }
+        generateSequence<Throwable>(failure) { it.cause }.joinToString(" | ") { it.message.orEmpty() } shouldContain
+            "business_auth V3 backfill stopped"
+        businessVersions(url) shouldContainExactly listOf("1", "2")
+        count(owner(url), "public.auth_identity_bindings") shouldBe 0L
+    }
+
+    private fun onlyLink(url: String): UUID =
+        requireNotNull(owner(url).queryForObject("SELECT id FROM business_auth.identity_links", UUID::class.java))
+
+    private fun migrator(url: String) = JdbcTemplate(DriverManagerDataSource(url, MetadataLogins.MIGRATOR, postgres.password))
 
     private fun legacySystemUser(
         url: String,

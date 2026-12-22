@@ -9,6 +9,7 @@ import co.datapipelines.auth.ReservationIntentKind
 import co.datapipelines.auth.SharedLoginDirectoryRepository
 import co.datapipelines.auth.VerifiedCredentialInput
 import co.datapipelines.authorization.SharedLoginDirectoryReasons
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
@@ -31,8 +32,9 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
     @Test
     fun `disputed legacy addresses are staged and held through restarts and replicas until the audited repair`() {
         val db = v77("reconcile_disputed_addresses_1337")
-        val upper = db.legacyUser("Twin@Example.test", "local", "twin-upper")
-        val lower = db.legacyUser("twin@example.test", "local", "twin-lower")
+        // The row that keeps the shared address is judged first, while the other twin's row still stores it.
+        val upper = db.legacyUser("Twin@Example.test", "local", "twin-upper", id = UUID(0L, 1L))
+        val lower = db.legacyUser("twin@example.test", "local", "twin-lower", id = UUID(0L, 2L))
         val robot = db.legacyUser("robot@keys.invalid", "local", "robot")
         val local = db.legacyUser("local@example.test", "local", "local@example.test")
         val returning = db.legacyUser("returning@example.test", "corp", "subject-returning")
@@ -111,6 +113,25 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
             "SELECT count(*) FROM public.auth_directory_audit WHERE action = 'directory.repair' AND actor_side = 'migration'",
             Long::class.java,
         ) shouldBe 4L
+    }
+
+    @Test
+    fun `two repaired persons who each take the other's stored address stay disputed and the script still ends`() {
+        val db = v77("reconcile_swapped_addresses_1337")
+        val people = listOf("One@Example.test", "one@example.test", "Two@Example.test", "two@example.test")
+        val (oneUpper, oneLower, twoUpper, twoLower) = people.mapIndexed { n, it -> db.legacyUser(it, "local", it, id = UUID(0L, n + 1L)) }
+        db.migratePublic("78")
+        db.repair("system_user", oneUpper, "moved away", correctedEmail = "one.upper@example.test")
+        db.repair("system_user", twoUpper, "moved away", correctedEmail = "two.upper@example.test")
+        db.repair("system_user", oneLower, "swapped with two", correctedEmail = "two@example.test")
+        db.repair("system_user", twoLower, "swapped with one", correctedEmail = "one@example.test")
+
+        db.reconcile()
+
+        db.readiness() shouldBe "HELD:inventory_conflicts_outstanding"
+        listOf(oneUpper, twoUpper).map(db::disposition) shouldBe List(2) { "RECONCILED" }
+        listOf(oneLower, twoLower).map(db::disposition) shouldBe List(2) { "CONFLICT_DUPLICATE_EMAIL" }
+        db.secondConnection().storedEmail(oneLower) shouldBe "one@example.test"
     }
 
     @Test
@@ -281,8 +302,8 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
             email: String,
             provider: String,
             subject: String,
+            id: UUID = UUID.randomUUID(),
         ): UUID {
-            val id = UUID.randomUUID()
             jdbc.update(
                 "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
                     "VALUES (?, ?, 'Legacy', ?, ?, TRUE, FALSE)",
@@ -495,7 +516,7 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
     ) : AutoCloseable {
         private val directory =
             SharedLoginDirectoryCoordinator(
-                SharedLoginDirectoryRepository(JdbcTemplate(dataSource)),
+                SharedLoginDirectoryRepository(JdbcTemplate(dataSource), jacksonObjectMapper()),
                 DataSourceTransactionManager(dataSource),
             )
 

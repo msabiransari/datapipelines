@@ -251,12 +251,6 @@ data class DirectoryKeyLock(
     val providerId: UUID? = null,
 )
 
-/** The directory rows [SharedLoginDirectoryPort.lockKeys] locked; a caller compares it once its own rows are locked. */
-data class DirectoryKeySet(
-    val identityIds: Set<UUID>,
-    val bindingIds: Set<UUID>,
-)
-
 /**
  * Single internal transactional writer and scoped reader for the shared human login directory
  * (`public.auth_identities`, `public.auth_identity_bindings`, `public.auth_directory_readiness`).
@@ -271,7 +265,7 @@ interface SharedLoginDirectoryPort {
      * (#1337 r3 D4). An administration command calls it after its installation row and before its own principals and
      * links, so the later [execute] takes no further contested lock.
      */
-    fun lockKeys(request: DirectoryKeyLock): DirectoryKeySet
+    fun lockKeys(request: DirectoryKeyLock)
 
     fun readReadiness(): AuthDirectoryReadinessRow?
 

@@ -91,6 +91,8 @@ class BenchmarkBusinessMetadataContractTest {
         mode: DirectoryMode,
     ) {
         harness.reset()
+        // Seeded through another replica, so the measured pool of a cold run has served nothing yet.
+        harness.openReplica().use { seedDirectory(path, it.systemUserService()) }
         harness.openReplica(poolSize = workers + 2).use { replica ->
             val biz = BusinessContractScenario(harness, replica)
             val runOne = directoryOperation(path, replica.systemUserService(), workers)
@@ -126,6 +128,18 @@ class BenchmarkBusinessMetadataContractTest {
                 "(SELECT count(*) FROM public.auth_identity_bindings) + (SELECT count(*) FROM public.auth_directory_audit)",
         )
 
+    private fun seedDirectory(
+        path: DirectoryPath,
+        users: UserService,
+    ) {
+        val fixed = benchCredential("bench-fixed-sub")
+        when (path) {
+            DirectoryPath.FIRST_PROVISIONING -> Unit
+            DirectoryPath.UNAVAILABLE_HOLD -> harness.migrator.update(HOLD_DIRECTORY)
+            else -> users.claimFederatedLogin(BENCH_EMAIL, "Fixed", null, "idp-example", fixed.subject, fixed)
+        }
+    }
+
     /** One operation of [path]; it answers whether the outcome was the one the path is about. */
     private fun directoryOperation(
         path: DirectoryPath,
@@ -134,11 +148,6 @@ class BenchmarkBusinessMetadataContractTest {
     ): () -> Boolean {
         val sequence = AtomicInteger()
         val fixed = benchCredential("bench-fixed-sub")
-        when (path) {
-            DirectoryPath.FIRST_PROVISIONING -> Unit
-            DirectoryPath.UNAVAILABLE_HOLD -> harness.migrator.update(HOLD_DIRECTORY)
-            else -> users.claimFederatedLogin(BENCH_EMAIL, "Fixed", null, "idp-example", fixed.subject, fixed)
-        }
         return {
             val n = sequence.incrementAndGet()
             val email = "bench-$workers-$n@example.test"

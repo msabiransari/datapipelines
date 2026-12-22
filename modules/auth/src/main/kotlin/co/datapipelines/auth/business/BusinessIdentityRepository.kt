@@ -304,21 +304,6 @@ class BusinessIdentityRepository(
             from,
         ) == 1
 
-    /** The attempt of [linkId], unlocked: which directory rows an activation must lock before the local rows. */
-    fun findIdentityLinkAttemptByLinkId(linkId: UUID): BusinessIdentityLinkAttemptRow? =
-        jdbc
-            .query(
-                """
-                SELECT attempt_id, link_id, principal_id, provider_id, provider_revision,
-                       auth_identity_id, auth_binding_id, generation, state,
-                       domain_receipt_id, expected_pins_json::text AS expected_pins_json
-                  FROM business_auth.identity_link_attempts
-                 WHERE link_id = ?
-                """,
-                IDENTITY_LINK_ATTEMPT_MAPPER,
-                linkId,
-            ).singleOrNull()
-
     @Suppress("LongParameterList")
     fun insertIdentityLinkAttempt(
         attemptId: UUID,
@@ -387,6 +372,7 @@ class BusinessIdentityRepository(
                 attemptId,
             ).singleOrNull()
 
+    /** The one live attempt of [linkId]; an aborted attempt no longer speaks for it. */
     fun findIdentityLinkAttemptByLinkIdForUpdate(linkId: UUID): BusinessIdentityLinkAttemptRow? =
         jdbc
             .query(
@@ -395,7 +381,7 @@ class BusinessIdentityRepository(
                        auth_identity_id, auth_binding_id, generation, state,
                        domain_receipt_id, expected_pins_json::text AS expected_pins_json
                   FROM business_auth.identity_link_attempts
-                 WHERE link_id = ?
+                 WHERE link_id = ? AND state <> 'ABORTED'
                    FOR UPDATE
                 """,
                 IDENTITY_LINK_ATTEMPT_MAPPER,

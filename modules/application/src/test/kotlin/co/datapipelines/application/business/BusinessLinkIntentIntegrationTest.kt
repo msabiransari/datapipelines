@@ -45,8 +45,9 @@ internal class BusinessLinkIntentIntegrationTest : BusinessPortSuite() {
 
         val receipt = biz.applied(BusinessAdminCommand.RevokeIdentityLink(linkId, 1L, "target_withdrawn"), admin)
 
-        receipt.resultRef shouldBe "identity_link:$linkId:REVOKED"
-        storedReceipt(receipt) shouldBe "APPLIED:identity_link:$linkId:REVOKED"
+        // A reduction's receipt pins the state and revision of the row it wrote, here the intent's.
+        receipt.resultRef shouldBe "identity_link:$linkId:REVOKED:2"
+        storedReceipt(receipt) shouldBe "APPLIED:identity_link:$linkId:REVOKED:2"
         intentRow(linkId) shouldBe "REVOKED:2:target_withdrawn:revoked"
         biz.refused(BusinessAdminCommand.RevokeIdentityLink(linkId, 1L, "again"), admin) shouldBe
             conflict(BusinessAdminIdentityOps.ALREADY_APPLIED)

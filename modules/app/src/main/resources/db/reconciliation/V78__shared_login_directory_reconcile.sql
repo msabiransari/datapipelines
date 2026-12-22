@@ -20,9 +20,10 @@
 --   2. Business STAGED rows (Business V2 present): the link's V2 provider and
 --      its namespace must be a VERIFIED OIDC issuer equal to the link's issuer.
 --   3. Every STAGED credential named by another owner (another staged row of
---      either side, a row already disputed for it, or any binding) is marked
---      CONFLICT_DUPLICATE_CREDENTIAL. This runs before any statement below, or
---      Business V3, gives a binding to either side: neither row gets one.
+--      either side, a row already disputed for it, any binding, or a live person
+--      or Business link whose own row is missing or disputed for its address) is
+--      marked CONFLICT_DUPLICATE_CREDENTIAL. This runs before any statement below,
+--      or Business V3, gives a binding to either side: neither row gets one.
 --   4. Remaining System STAGED rows are bound and reconciled.
 --   5. Counts: the expected counts are the baseline V78 wrote for the inventory
 --      generation and are never overwritten here. A staged legacy row that is
@@ -46,6 +47,9 @@ DECLARE
     new_identity_id       UUID;
     person_identity_id    UUID;
     staged_email          TEXT;
+    waiting_rows          BIGINT := 0;
+    settled_rows          BIGINT := 0;
+    waiting_is_final      BOOLEAN := FALSE;
     business_exists       BOOLEAN;
     business_v2_present   BOOLEAN := FALSE;
     business_v3_present   BOOLEAN := FALSE;
@@ -115,124 +119,146 @@ BEGIN
         -- -------------------------------------------------------------------
         -- 1. System STAGED rows: address, then credential namespace
         -- -------------------------------------------------------------------
-        FOR rec IN
-            SELECT inv.source_id, inv.normalized_email AS staged_email,
-                   u.id AS user_id, u.email, u.provider, u.provider_subject, u.is_active, u.auth_identity_id
-              FROM public.auth_directory_inventory inv
-              LEFT JOIN public.users u ON u.id = inv.source_id AND u.kind = 'human'
-             WHERE inv.inventory_generation = readiness.inventory_generation
-               AND inv.source_kind = 'system_user'
-               AND inv.disposition = 'STAGED'
-             ORDER BY inv.source_id
         LOOP
-            IF rec.user_id IS NULL THEN
-                -- The repair removed the source account; nothing is left to own a key.
-                UPDATE public.auth_directory_inventory
-                   SET disposition = 'RECONCILED', conflict_detail = 'source_removed', updated_at = NOW()
-                 WHERE inventory_generation = readiness.inventory_generation
-                   AND source_kind = 'system_user' AND source_id = rec.source_id;
-                CONTINUE;
-            END IF;
-
-            person_identity_id := rec.auth_identity_id;
-            IF person_identity_id IS NULL THEN
-                staged_email := lower(btrim(COALESCE(rec.staged_email, rec.email)));
-                IF staged_email = 'system@system.invalid' OR right(staged_email, 13) = '@keys.invalid' THEN
+            waiting_rows := 0;
+            settled_rows := 0;
+            FOR rec IN
+                SELECT inv.source_id, inv.normalized_email AS staged_email,
+                       u.id AS user_id, u.email, u.provider, u.provider_subject, u.is_active, u.auth_identity_id
+                  FROM public.auth_directory_inventory inv
+                  LEFT JOIN public.users u ON u.id = inv.source_id AND u.kind = 'human'
+                 WHERE inv.inventory_generation = readiness.inventory_generation
+                   AND inv.source_kind = 'system_user'
+                   AND inv.disposition = 'STAGED'
+                 ORDER BY inv.source_id
+            LOOP
+                IF rec.user_id IS NULL THEN
+                    -- The repair removed the source account; nothing is left to own a key.
                     UPDATE public.auth_directory_inventory
-                       SET disposition = 'CONFLICT_RESERVED_EMAIL', conflict_detail = 'reserved address on a person',
+                       SET disposition = 'RECONCILED', conflict_detail = 'source_removed', updated_at = NOW()
+                     WHERE inventory_generation = readiness.inventory_generation
+                       AND source_kind = 'system_user' AND source_id = rec.source_id;
+                    CONTINUE;
+                END IF;
+
+                person_identity_id := rec.auth_identity_id;
+                IF person_identity_id IS NULL THEN
+                    staged_email := lower(btrim(COALESCE(rec.staged_email, rec.email)));
+                    IF staged_email = 'system@system.invalid' OR right(staged_email, 13) = '@keys.invalid' THEN
+                        UPDATE public.auth_directory_inventory
+                           SET disposition = 'CONFLICT_RESERVED_EMAIL', conflict_detail = 'reserved address on a person',
+                               updated_at = NOW()
+                         WHERE inventory_generation = readiness.inventory_generation
+                           AND source_kind = 'system_user' AND source_id = rec.source_id;
+                        CONTINUE;
+                    END IF;
+                    -- Another person's address, as it is staged when it has no directory row yet, or any directory row.
+                    IF EXISTS (
+                           SELECT 1
+                             FROM public.users o
+                             LEFT JOIN public.auth_directory_inventory oi
+                               ON oi.inventory_generation = readiness.inventory_generation
+                              AND oi.source_kind = 'system_user'
+                              AND oi.source_id = o.id
+                            WHERE o.kind = 'human'
+                              AND o.id <> rec.user_id
+                              AND CASE
+                                      WHEN o.auth_identity_id IS NULL THEN COALESCE(oi.normalized_email, lower(btrim(o.email)))
+                                      ELSE o.email
+                                  END = staged_email
+                       )
+                       OR EXISTS (SELECT 1 FROM public.auth_identities ai WHERE ai.normalized_email = staged_email) THEN
+                        UPDATE public.auth_directory_inventory
+                           SET disposition = 'CONFLICT_DUPLICATE_EMAIL', conflict_detail = 'address shared after normalization',
+                               updated_at = NOW()
+                         WHERE inventory_generation = readiness.inventory_generation
+                           AND source_kind = 'system_user' AND source_id = rec.source_id;
+                        CONTINUE;
+                    END IF;
+                    -- The address is free by decision, but another person's row still stores it until that row moves to its
+                    -- own corrected address: take it on a later pass, whatever order the rows come in.
+                    IF EXISTS (SELECT 1 FROM public.users o WHERE o.id <> rec.user_id AND o.email = staged_email) THEN
+                        IF waiting_is_final THEN
+                            UPDATE public.auth_directory_inventory
+                               SET disposition = 'CONFLICT_DUPLICATE_EMAIL', conflict_detail = 'address still stored for another person',
+                                   updated_at = NOW()
+                             WHERE inventory_generation = readiness.inventory_generation
+                               AND source_kind = 'system_user' AND source_id = rec.source_id;
+                        ELSE
+                            waiting_rows := waiting_rows + 1;
+                        END IF;
+                        CONTINUE;
+                    END IF;
+                    settled_rows := settled_rows + 1;
+                    new_identity_id := gen_random_uuid();
+                    INSERT INTO public.auth_identities (
+                        id, normalized_email, side, local_account_id, state, ever_active, generation, revision
+                    ) VALUES (
+                        new_identity_id, staged_email, 'system', rec.user_id,
+                        CASE WHEN rec.is_active THEN 'ACTIVE' ELSE 'DISABLED' END,
+                        TRUE, nextval('public.auth_directory_generation_seq'), 1
+                    );
+                    -- One statement makes the row valid: the address and its directory reference change together.
+                    UPDATE public.users
+                       SET email = staged_email, auth_identity_id = new_identity_id, auth_identity_side = 'system', updated_at = NOW()
+                     WHERE id = rec.user_id;
+                    UPDATE public.auth_directory_inventory
+                       SET identity_id = new_identity_id, normalized_email = staged_email, updated_at = NOW()
+                     WHERE inventory_generation = readiness.inventory_generation
+                       AND source_kind = 'system_user' AND source_id = rec.source_id;
+                    person_identity_id := new_identity_id;
+                END IF;
+
+                IF rec.provider IN ('bootstrap', 'local') THEN
+                    UPDATE public.auth_directory_inventory
+                       SET identity_id = person_identity_id, disposition = 'RECONCILED', conflict_detail = NULL,
                            updated_at = NOW()
                      WHERE inventory_generation = readiness.inventory_generation
                        AND source_kind = 'system_user' AND source_id = rec.source_id;
                     CONTINUE;
                 END IF;
-                -- Another person's address, as it is staged when it has no directory row yet, or any directory row.
-                IF EXISTS (
-                       SELECT 1
-                         FROM public.users o
-                         LEFT JOIN public.auth_directory_inventory oi
-                           ON oi.inventory_generation = readiness.inventory_generation
-                          AND oi.source_kind = 'system_user'
-                          AND oi.source_id = o.id
-                        WHERE o.kind = 'human'
-                          AND o.id <> rec.user_id
-                          AND CASE
-                                  WHEN o.auth_identity_id IS NULL THEN COALESCE(oi.normalized_email, lower(btrim(o.email)))
-                                  ELSE o.email
-                              END = staged_email
-                   )
-                   OR EXISTS (SELECT 1 FROM public.auth_identities ai WHERE ai.normalized_email = staged_email) THEN
+
+                SELECT p.id, p.revision INTO provider_rec FROM public.auth_providers p WHERE p.registration_id = rec.provider;
+                IF NOT FOUND THEN
                     UPDATE public.auth_directory_inventory
-                       SET disposition = 'CONFLICT_DUPLICATE_EMAIL', conflict_detail = 'address shared after normalization',
+                       SET identity_id = person_identity_id, raw_issuer = rec.provider, raw_subject = rec.provider_subject,
+                           disposition = 'CONFLICT_UNMAPPED_NAMESPACE', conflict_detail = 'no provider for registration_id',
                            updated_at = NOW()
                      WHERE inventory_generation = readiness.inventory_generation
                        AND source_kind = 'system_user' AND source_id = rec.source_id;
                     CONTINUE;
                 END IF;
-                new_identity_id := gen_random_uuid();
-                INSERT INTO public.auth_identities (
-                    id, normalized_email, side, local_account_id, state, ever_active, generation, revision
-                ) VALUES (
-                    new_identity_id, staged_email, 'system', rec.user_id,
-                    CASE WHEN rec.is_active THEN 'ACTIVE' ELSE 'DISABLED' END,
-                    TRUE, nextval('public.auth_directory_generation_seq'), 1
-                );
-                -- One statement makes the row valid: the address and its directory reference change together.
-                UPDATE public.users
-                   SET email = staged_email, auth_identity_id = new_identity_id, auth_identity_side = 'system', updated_at = NOW()
-                 WHERE id = rec.user_id;
-                UPDATE public.auth_directory_inventory
-                   SET identity_id = new_identity_id, normalized_email = staged_email, updated_at = NOW()
-                 WHERE inventory_generation = readiness.inventory_generation
-                   AND source_kind = 'system_user' AND source_id = rec.source_id;
-                person_identity_id := new_identity_id;
-            END IF;
 
-            IF rec.provider IN ('bootstrap', 'local') THEN
-                UPDATE public.auth_directory_inventory
-                   SET identity_id = person_identity_id, disposition = 'RECONCILED', conflict_detail = NULL,
-                       updated_at = NOW()
-                 WHERE inventory_generation = readiness.inventory_generation
-                   AND source_kind = 'system_user' AND source_id = rec.source_id;
-                CONTINUE;
-            END IF;
+                SELECT ns.namespace_kind, ns.namespace_value, ns.state, ns.provider_revision
+                  INTO ns_rec
+                  FROM public.auth_provider_namespaces ns
+                 WHERE ns.provider_id = provider_rec.id AND ns.provider_revision = provider_rec.revision;
+                IF NOT FOUND OR ns_rec.state <> 'VERIFIED' THEN
+                    UPDATE public.auth_directory_inventory
+                       SET identity_id = person_identity_id, raw_issuer = rec.provider, raw_subject = rec.provider_subject,
+                           provider_id = provider_rec.id, provider_revision = provider_rec.revision,
+                           disposition = CASE
+                               WHEN FOUND AND ns_rec.state = 'DISPUTED' THEN 'CONFLICT_DISPUTED_NAMESPACE'
+                               ELSE 'CONFLICT_UNMAPPED_NAMESPACE'
+                           END,
+                           conflict_detail = 'provider namespace not verified',
+                           updated_at = NOW()
+                     WHERE inventory_generation = readiness.inventory_generation
+                       AND source_kind = 'system_user' AND source_id = rec.source_id;
+                    CONTINUE;
+                END IF;
 
-            SELECT p.id, p.revision INTO provider_rec FROM public.auth_providers p WHERE p.registration_id = rec.provider;
-            IF NOT FOUND THEN
                 UPDATE public.auth_directory_inventory
                    SET identity_id = person_identity_id, raw_issuer = rec.provider, raw_subject = rec.provider_subject,
-                       disposition = 'CONFLICT_UNMAPPED_NAMESPACE', conflict_detail = 'no provider for registration_id',
+                       provider_id = provider_rec.id, provider_revision = ns_rec.provider_revision,
+                       namespace_kind = ns_rec.namespace_kind, namespace_value = ns_rec.namespace_value,
                        updated_at = NOW()
                  WHERE inventory_generation = readiness.inventory_generation
                    AND source_kind = 'system_user' AND source_id = rec.source_id;
-                CONTINUE;
-            END IF;
-
-            SELECT ns.namespace_kind, ns.namespace_value, ns.state, ns.provider_revision
-              INTO ns_rec
-              FROM public.auth_provider_namespaces ns
-             WHERE ns.provider_id = provider_rec.id AND ns.provider_revision = provider_rec.revision;
-            IF NOT FOUND OR ns_rec.state <> 'VERIFIED' THEN
-                UPDATE public.auth_directory_inventory
-                   SET identity_id = person_identity_id, raw_issuer = rec.provider, raw_subject = rec.provider_subject,
-                       provider_id = provider_rec.id, provider_revision = provider_rec.revision,
-                       disposition = CASE
-                           WHEN FOUND AND ns_rec.state = 'DISPUTED' THEN 'CONFLICT_DISPUTED_NAMESPACE'
-                           ELSE 'CONFLICT_UNMAPPED_NAMESPACE'
-                       END,
-                       conflict_detail = 'provider namespace not verified',
-                       updated_at = NOW()
-                 WHERE inventory_generation = readiness.inventory_generation
-                   AND source_kind = 'system_user' AND source_id = rec.source_id;
-                CONTINUE;
-            END IF;
-
-            UPDATE public.auth_directory_inventory
-               SET identity_id = person_identity_id, raw_issuer = rec.provider, raw_subject = rec.provider_subject,
-                   provider_id = provider_rec.id, provider_revision = ns_rec.provider_revision,
-                   namespace_kind = ns_rec.namespace_kind, namespace_value = ns_rec.namespace_value,
-                   updated_at = NOW()
-             WHERE inventory_generation = readiness.inventory_generation
-               AND source_kind = 'system_user' AND source_id = rec.source_id;
+            END LOOP;
+            EXIT WHEN waiting_rows = 0;
+            -- No row moved, so nobody will free the address: the waiting rows are disputed instead.
+            waiting_is_final := (settled_rows = 0);
         END LOOP;
 
         -- -------------------------------------------------------------------
@@ -300,12 +326,42 @@ BEGIN
                      UNION ALL
                      SELECT b.namespace_kind, b.namespace_value, b.subject, b.side, b.local_account_id
                        FROM public.auth_identity_bindings b
+                     UNION ALL
+                     SELECT ns.namespace_kind, ns.namespace_value, u.provider_subject, 'system', u.id
+                       FROM public.users u
+                       JOIN public.auth_providers p ON p.registration_id = u.provider
+                       JOIN public.auth_provider_namespaces ns
+                         ON ns.provider_id = p.id AND ns.provider_revision = p.revision AND ns.state = 'VERIFIED'
+                      WHERE u.kind = 'human'
                  ) k
                 WHERE k.namespace_kind = inv.namespace_kind
                   AND k.namespace_value = inv.namespace_value
                   AND k.subject = inv.raw_subject
                   AND (k.side <> inv.side OR k.owner_id <> inv.owner_id)
            );
+        IF business_v2_present THEN
+            EXECUTE $links$
+                UPDATE public.auth_directory_inventory inv
+                   SET disposition = 'CONFLICT_DUPLICATE_CREDENTIAL',
+                       conflict_detail = 'credential named by another owner',
+                       updated_at = NOW()
+                 WHERE inv.inventory_generation = $1
+                   AND inv.disposition = 'STAGED'
+                   AND inv.namespace_kind IS NOT NULL
+                   AND EXISTS (
+                       SELECT 1
+                         FROM business_auth.identity_links l
+                         JOIN public.auth_providers p ON p.id = l.provider_id
+                         JOIN public.auth_provider_namespaces ns
+                           ON ns.provider_id = p.id AND ns.provider_revision = p.revision AND ns.state = 'VERIFIED'
+                        WHERE ns.namespace_kind = inv.namespace_kind
+                          AND ns.namespace_value = inv.namespace_value
+                          AND l.issuer = ns.namespace_value
+                          AND l.subject = inv.raw_subject
+                          AND (inv.side <> 'business' OR l.principal_id <> inv.owner_id)
+                   )
+            $links$ USING readiness.inventory_generation;
+        END IF;
 
         -- -------------------------------------------------------------------
         -- 4. Bind the remaining System STAGED rows

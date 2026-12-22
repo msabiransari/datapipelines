@@ -23,6 +23,7 @@ import co.datapipelines.auth.SharedLoginDirectoryRepository
 import co.datapipelines.auth.VerifiedCredentialInput
 import co.datapipelines.authorization.SharedLoginDirectoryReasons
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldStartWith
@@ -127,7 +128,8 @@ class ProviderNamespaceEvidenceIntegrationTest {
                 expectClassified(harness.migrator, ids)
 
                 // A new claim through an unreviewed provider is refused whatever space the caller names.
-                val directory = SharedLoginDirectoryCoordinator(SharedLoginDirectoryRepository(replica.jdbc), replica.transactionManager)
+                val rows = SharedLoginDirectoryRepository(replica.jdbc, jacksonObjectMapper())
+                val directory = SharedLoginDirectoryCoordinator(rows, replica.transactionManager)
                 val generic = ids.getValue(GENERIC)
                 val throughGeneric = VerifiedCredentialInput(generic, 1L, NamespaceKind.OAUTH2_PROVIDER, "$generic", "g-2")
                 val refused = claim(directory, "fresh@example.test", throughGeneric)

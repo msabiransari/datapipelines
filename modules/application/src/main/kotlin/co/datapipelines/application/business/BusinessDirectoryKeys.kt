@@ -1,7 +1,6 @@
 package co.datapipelines.application.business
 
 import co.datapipelines.auth.DirectoryKeyLock
-import co.datapipelines.auth.DirectoryKeySet
 import co.datapipelines.auth.LoginSide
 import co.datapipelines.auth.SharedLoginDirectoryPort
 import co.datapipelines.auth.business.BusinessIdentityLinkRow
@@ -18,27 +17,22 @@ internal class BusinessDirectoryKeys(
     private val repos: BusinessRepositories,
     private val directory: SharedLoginDirectoryPort?,
 ) {
-    /** What was asked and what was locked. */
-    data class Locked(
-        val request: DirectoryKeyLock,
-        val keys: DirectoryKeySet,
-    )
-
-    fun lock(command: BusinessAdminCommand): Locked? {
+    /** Locks the keys [command] names, and answers what it named; null when it names none. */
+    fun lock(command: BusinessAdminCommand): DirectoryKeyLock? {
         val port = directory ?: return null
-        val request = requestOf(command, repos.identity::findPrincipal, repos.identity::findIdentityLink) ?: return null
-        return Locked(request, port.lockKeys(request))
+        return requestOf(command, repos.identity::findPrincipal, repos.identity::findIdentityLink)?.also(port::lockKeys)
     }
 
-    /** True when the locked rows of the command name the same keys as the unlocked reads did. */
+    /**
+     * True when the locked rows of the command name the same keys as the unlocked reads did. The rows behind one request
+     * can not change meanwhile: every writer of a Business key holds the installation row, as this command does.
+     */
     fun unchanged(
-        locked: Locked?,
+        locked: DirectoryKeyLock?,
         facts: CommandFacts,
-    ): Boolean {
-        if (directory == null) return true
-        val now = requestOf(facts.attempt.command, facts.principals::get) { id -> facts.link?.takeIf { it.id == id } }
-        return now == locked?.request
-    }
+    ): Boolean =
+        directory == null ||
+            locked == requestOf(facts.attempt.command, facts.principals::get) { id -> facts.link?.takeIf { it.id == id } }
 
     private fun requestOf(
         command: BusinessAdminCommand,
