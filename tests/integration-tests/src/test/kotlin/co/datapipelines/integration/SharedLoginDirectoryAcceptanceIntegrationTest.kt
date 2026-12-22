@@ -83,7 +83,7 @@ class SharedLoginDirectoryAcceptanceIntegrationTest {
             refusal { claim("other@example.test", throughAlias) } shouldBe SharedLoginDirectoryReasons.CREDENTIAL_UNAVAILABLE
 
             val ownSpace = VerifiedCredentialInput(independent.id, 1L, NamespaceKind.OAUTH2_PROVIDER, "${independent.id}", "opaque-42")
-            claim("other@example.test", ownSpace).user.id shouldNotBe owner.id
+            claim("other@example.test", ownSpace, independent.registrationId).user.id shouldNotBe owner.id
             biz.number("SELECT count(*) FROM public.auth_identity_bindings WHERE subject = 'opaque-42'") shouldBe 2L
         }
     }
@@ -412,7 +412,8 @@ class SharedLoginDirectoryAcceptanceIntegrationTest {
         fun claim(
             email: String,
             credential: VerifiedCredentialInput,
-        ) = users.claimFederatedLogin(email, "Person", null, REGISTRATION, credential.subject, credential)
+            registration: String = REGISTRATION,
+        ) = users.claimFederatedLogin(email, "Person", null, registration, credential.subject, credential)
 
         /** Commits [row] with the mapping the resolver derives from [evidence], as the registry writers do. */
         fun register(

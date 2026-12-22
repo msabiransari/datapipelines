@@ -1,6 +1,6 @@
 package co.datapipelines.integration
 
-import co.datapipelines.auth.DirectoryReservationConflictException
+import co.datapipelines.auth.IdentityMismatchException
 import co.datapipelines.auth.LoginSide
 import co.datapipelines.auth.NamespaceKind
 import co.datapipelines.auth.UserService
@@ -82,7 +82,7 @@ class SharedLoginDirectoryRecoveryIntegrationTest {
             ownedRows() shouldBe OWNED_BY_ONE_SIGN_UP
             unmatchedRows() shouldBe 0L
             users.refreshReturningFederated(credential(SUBJECT), "Kept", null).user.id shouldBe kept.user.id
-            shouldThrow<DirectoryReservationConflictException> { users.signUp(EMAIL, "sub-other") }
+            shouldThrow<IdentityMismatchException> { users.signUp(EMAIL, "sub-other") }
 
             val pin = kept.bindingPin.shouldNotBeNull()
             users.resetIdentity(kept.user.id, UUID.randomUUID()) shouldBe true

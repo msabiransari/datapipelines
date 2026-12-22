@@ -106,15 +106,17 @@ internal class AuthTestDirectoryPort(
 
     private fun <T> handleReturning(command: DirectoryReservationCommand<T>): DirectoryReservationOutcome<T> {
         val cred = command.credential ?: return DirectoryReservationOutcome.Denied("missing_credential", command.correlationId)
-        val binding =
-            repository.findBindingByCredentialForUpdate(cred.namespaceKind, cred.namespaceValue, cred.subject)
+        val probe =
+            repository.findBindingByCredentialAndSide(cred.namespaceKind, cred.namespaceValue, cred.subject, LoginSide.SYSTEM)
                 ?: return DirectoryReservationOutcome.Denied("credential_not_bound", command.correlationId)
-        if (binding.side != LoginSide.SYSTEM || binding.state != DirectoryReservationState.ACTIVE) {
+        // The address row before the credential row, as every claim takes them.
+        val identity =
+            probe.identityId?.let { repository.findIdentityByIdForUpdate(it) }
+                ?: return DirectoryReservationOutcome.Denied("identity_missing", command.correlationId)
+        val binding = repository.findBindingByIdForUpdate(probe.id)
+        if (binding == null || binding.state != DirectoryReservationState.ACTIVE) {
             return DirectoryReservationOutcome.Conflict("credential_unavailable", command.correlationId)
         }
-        val identity =
-            binding.identityId?.let { repository.findIdentityByIdForUpdate(it) }
-                ?: return DirectoryReservationOutcome.Denied("identity_missing", command.correlationId)
         val value =
             command.sideLocalWrite(DirectoryWriteContext(identity, binding, false, false, binding.generation, identity.normalizedEmail))
         return DirectoryReservationOutcome.Owned(receipt(identity, binding, command.correlationId), value, false, false)

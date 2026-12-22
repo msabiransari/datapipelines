@@ -3,6 +3,10 @@ package co.datapipelines.integration
 import co.datapipelines.application.admission.WriteAdmissionDigests
 import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.business.BusinessMetadataRuntime
+import co.datapipelines.application.directory.SharedLoginDirectoryCoordinator
+import co.datapipelines.auth.AuthProviderRepository
+import co.datapipelines.auth.SharedLoginDirectoryPort
+import co.datapipelines.auth.SharedLoginDirectoryRepository
 import co.datapipelines.auth.business.BusinessMetadataConfiguration
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessAdminOutcome
@@ -14,6 +18,7 @@ import co.datapipelines.authorization.BusinessGrantResolution
 import co.datapipelines.authorization.BusinessGrantResolveRequest
 import co.datapipelines.web.config.AuthorityTransitionAutoConfiguration
 import co.datapipelines.web.config.BusinessWebConfiguration
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
@@ -63,6 +68,12 @@ class PackagingBusinessMetadataContractTest {
         ApplicationContextRunner()
             .withBean(JdbcTemplate::class.java, { JdbcTemplate(runtimeLogin) })
             .withBean("metadataTransactionManager", PlatformTransactionManager::class.java, { DataSourceTransactionManager(runtimeLogin) })
+            .withBean(SharedLoginDirectoryPort::class.java, {
+                SharedLoginDirectoryCoordinator(
+                    SharedLoginDirectoryRepository(JdbcTemplate(runtimeLogin), jacksonObjectMapper()),
+                    DataSourceTransactionManager(runtimeLogin),
+                )
+            }).withBean(AuthProviderRepository::class.java, { AuthProviderRepository(JdbcTemplate(runtimeLogin), jacksonObjectMapper()) })
             .withBean(WriteAdmissionRepository::class.java, { WriteAdmissionRepository(NamedParameterJdbcTemplate(runtimeLogin)) })
             .withBean(WriteAdmissionDigests::class.java, { WriteAdmissionDigests(ByteArray(DIGEST_KEY_BYTES) { 1 }) })
             .withConfiguration(AutoConfigurations.of(AuthorityTransitionAutoConfiguration::class.java))

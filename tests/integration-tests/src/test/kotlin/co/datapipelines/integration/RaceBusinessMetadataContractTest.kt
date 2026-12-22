@@ -226,7 +226,7 @@ class RaceBusinessMetadataContractTest {
                 if (systemFirst) {
                     val (sysRes, bizErr) =
                         harness.race(
-                            holdSql = "SELECT singleton_key FROM public.auth_directory_readiness WHERE singleton_key = 1 FOR UPDATE",
+                            holdSql = holdUserInsert(businessEmail),
                             first = { sysService.provisionBootstrapActor() },
                             second = {
                                 runCatching {
@@ -241,7 +241,7 @@ class RaceBusinessMetadataContractTest {
                 } else {
                     val (bizRes, sysErr) =
                         harness.race(
-                            holdSql = "SELECT singleton_key FROM public.auth_directory_readiness WHERE singleton_key = 1 FOR UPDATE",
+                            holdSql = holdPrincipalInsert(targetPrincipal),
                             first = {
                                 second.operators.reserveConfiguredSetup(intent, targetPrincipal, businessEmail) {
                                     second.repositories.identity.insertPrincipal(targetPrincipal, "human")
@@ -293,6 +293,15 @@ class RaceBusinessMetadataContractTest {
         }
     }
 
+    /** Stops a System creation at its `users` row, after it reserved the address: a service row that never commits holds the email. */
+    private fun holdUserInsert(email: String) =
+        "INSERT INTO public.users (id, email, display_name, provider, provider_subject, kind) " +
+            "VALUES (gen_random_uuid(), '$email', 'held', 'held', 'held', 'service') RETURNING id::text"
+
+    /** Stops a configured setup at its principal row, after it reserved the address. */
+    private fun holdPrincipalInsert(id: UUID) =
+        "INSERT INTO business_auth.principals (id, kind, status, revision) VALUES ('$id', 'human', 'ACTIVE', 1) RETURNING id::text"
+
     private fun raceSystemVsBusinessEnrollment(systemFirst: Boolean) {
         harness.reset()
         harness.onTwoReplicas { first, second ->
@@ -318,7 +327,7 @@ class RaceBusinessMetadataContractTest {
             if (systemFirst) {
                 val (won, lost) =
                     harness.race(
-                        holdSql = "SELECT singleton_key FROM public.auth_directory_readiness WHERE singleton_key = 1 FOR UPDATE",
+                        holdSql = holdUserInsert(email),
                         first = { sysService.claimFederatedLogin(email, "Race", null, "idp-example", "race-sub-1", cred) },
                         second = { runCatching { second.enrollment.reservePending(attempt) }.exceptionOrNull() },
                     )
@@ -334,7 +343,7 @@ class RaceBusinessMetadataContractTest {
             } else {
                 val (won, lost) =
                     harness.race(
-                        holdSql = "SELECT singleton_key FROM public.auth_directory_readiness WHERE singleton_key = 1 FOR UPDATE",
+                        holdSql = "SELECT id::text FROM business_auth.principals WHERE id = '$principal' FOR UPDATE",
                         first = { second.enrollment.reservePending(attempt) },
                         second = {
                             runCatching {

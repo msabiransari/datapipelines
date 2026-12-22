@@ -17,8 +17,9 @@
 --      composite FK `fk_users_auth_identity`.
 --   3. Only the migration principal can transition `auth_directory_readiness`
 --      from `HELD` to `READY` after import and reconciliation (the runtime
---      role holds SELECT only on `auth_directory_readiness` and
---      `auth_directory_inventory`).
+--      role holds SELECT on `auth_directory_readiness` and
+--      `auth_directory_inventory`, plus UPDATE of the pinned readiness key,
+--      which `SELECT ... FOR SHARE` needs).
 -- =============================================================================
 
 CREATE SEQUENCE public.auth_directory_generation_seq

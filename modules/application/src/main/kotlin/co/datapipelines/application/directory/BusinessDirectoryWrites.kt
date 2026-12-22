@@ -56,16 +56,23 @@ internal object BusinessDirectoryWrites {
         return session.complete(identity, binding, pending = true)
     }
 
-    /** A target whose setup declared an address enrolls exactly that address; no other one can be put in its place. */
+    /**
+     * A target whose setup declared an address enrolls exactly that address; no other one can be put in its place. A
+     * waiting address that an attempt reserved carries that attempt's own binding and does not limit the next method.
+     */
     private fun requireDeclaredEmail(
         session: DirectoryWriteSession<*>,
         email: String,
     ) {
+        val account = session.command.localAccountId
         val pending =
             session.repository
-                .findIdentitiesByAccount(LoginSide.BUSINESS, session.command.localAccountId)
+                .findIdentitiesByAccount(LoginSide.BUSINESS, account)
                 .filter { it.state == DirectoryReservationState.PENDING }
-        if (pending.isNotEmpty() && pending.none { it.normalizedEmail == email }) {
+        if (pending.isEmpty()) return
+        val bindings = session.repository.findBindingsByAccount(LoginSide.BUSINESS, account)
+        val declared = pending.filter { row -> bindings.none { it.identityId == row.id && it.intentId == row.intentId } }
+        if (declared.isNotEmpty() && declared.none { it.normalizedEmail == email }) {
             session.conflict(SharedLoginDirectoryReasons.PENDING_EMAIL_MISMATCH)
         }
     }

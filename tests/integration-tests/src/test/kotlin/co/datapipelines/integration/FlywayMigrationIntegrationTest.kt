@@ -1624,7 +1624,9 @@ class FlywayMigrationIntegrationTest {
             { columnsOf("api_keys").containsAll(listOf("created_by", "role")) shouldBe true },
             { columnsOf("users").contains("kind") shouldBe true },
         )
-        // users.kind is closed: a fourth kind is refused.
+        // users.kind is closed: the list holds three kinds and a fourth is refused.
+        query("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'chk_users_kind'") { it.getString(1) }
+            .single() shouldBe "CHECK ((kind = ANY (ARRAY['human'::text, 'service'::text, 'system'::text])))"
         dataSource.connection.use { connection ->
             connection.autoCommit = false
             try {
@@ -1639,7 +1641,8 @@ class FlywayMigrationIntegrationTest {
                             )
                         }
                     }.exceptionOrNull()
-                (refused?.message.orEmpty().contains("chk_users_kind")) shouldBe true
+                // PostgreSQL checks CHECKs in name order, so V78's rule (every kind it knows) is the one that answers.
+                (refused?.message.orEmpty().contains("chk_users_human_auth_identity")) shouldBe true
             } finally {
                 connection.rollback()
             }
@@ -1995,6 +1998,9 @@ class FlywayMigrationIntegrationTest {
                 // #1293 round 5 (V77, R5-D3) — the provider pin a provider challenge carries through MFA.
                 "provider_id",
                 "provider_revision",
+                // #1337 (V78) — the login identity binding a provider challenge carries through MFA.
+                "auth_binding_id",
+                "auth_binding_revision",
             )
 
         val runtime = DriverManagerDataSource(postgres.jdbcUrl, MetadataLogins.RUNTIME, postgres.password)
@@ -3216,6 +3222,51 @@ class FlywayMigrationIntegrationTest {
                 // 215b (V34) — a key's role follows its kind (api_caller | promotion_receiver | NULL),
                 // each non-null arm spelled `role IS NOT NULL AND …` (a NULL role would pass otherwise).
                 "chk_api_keys_role",
+                // #1337 (V78) — the shared login directory: audit, inventory, readiness, identities, bindings and provider namespaces.
+                "chk_auth_directory_audit_action",
+                "chk_auth_directory_audit_actor_id",
+                "chk_auth_directory_audit_actor_side",
+                "chk_auth_directory_audit_details",
+                "chk_auth_directory_audit_outcome",
+                "chk_auth_directory_audit_reason",
+                "chk_auth_directory_audit_target_side",
+                "chk_auth_directory_inventory_disp",
+                "chk_auth_directory_inventory_gen",
+                "chk_auth_directory_inventory_kind",
+                "chk_auth_directory_inventory_rev",
+                "chk_auth_directory_inventory_side",
+                "chk_auth_directory_readiness_checkpoint",
+                "chk_auth_directory_readiness_consistency",
+                "chk_auth_directory_readiness_counts",
+                "chk_auth_directory_readiness_gen",
+                "chk_auth_directory_readiness_phase",
+                "chk_auth_directory_readiness_rev",
+                "chk_auth_directory_readiness_schema",
+                "chk_auth_directory_readiness_singleton",
+                "chk_auth_identities_email_format",
+                "chk_auth_identities_ever_active",
+                "chk_auth_identities_generation",
+                "chk_auth_identities_revision",
+                "chk_auth_identities_revoked",
+                "chk_auth_identities_side",
+                "chk_auth_identities_state",
+                "chk_auth_identity_bindings_ever_active",
+                "chk_auth_identity_bindings_generation",
+                "chk_auth_identity_bindings_identity",
+                "chk_auth_identity_bindings_ns_kind",
+                "chk_auth_identity_bindings_ns_val",
+                "chk_auth_identity_bindings_provider_rev",
+                "chk_auth_identity_bindings_revision",
+                "chk_auth_identity_bindings_revoked",
+                "chk_auth_identity_bindings_side",
+                "chk_auth_identity_bindings_state",
+                "chk_auth_identity_bindings_subject",
+                "chk_auth_provider_namespaces_evidence",
+                "chk_auth_provider_namespaces_kind",
+                "chk_auth_provider_namespaces_rev",
+                "chk_auth_provider_namespaces_rule",
+                "chk_auth_provider_namespaces_state",
+                "chk_auth_provider_namespaces_value",
                 // #1293 (V77) — shared identity provider registry CHECK constraints (metadata-db §4.85–§4.89).
                 "chk_auth_provider_versions_digest",
                 "chk_auth_provider_versions_expiry",
@@ -3406,6 +3457,8 @@ class FlywayMigrationIntegrationTest {
                 "chk_member_authenticators_status",
                 "chk_member_mfa_challenges_attempts",
                 "chk_member_mfa_challenges_authorized_epoch",
+                // #1337 (V78) — the binding pin: both columns null, or both set.
+                "chk_member_mfa_challenges_binding_pin",
                 "chk_member_mfa_challenges_expiry",
                 "chk_member_mfa_challenges_login_method",
                 "chk_member_mfa_challenges_pending_seed",
@@ -3541,6 +3594,9 @@ class FlywayMigrationIntegrationTest {
                 "chk_template_versions_via",
                 "chk_triggered_via",
                 "chk_type_dialect",
+                // #1337 (V78) — a human has a System login identity and no address of the reserved kinds.
+                "chk_users_human_auth_identity",
+                "chk_users_human_reserved_email",
                 // 215b (V34) — users.kind is human | service (a key's identity) | system.
                 "chk_users_kind",
                 // #10 L1a (V42) — the test evidence (status list, completion stamp, JSON kinds; media type, the 4 MiB

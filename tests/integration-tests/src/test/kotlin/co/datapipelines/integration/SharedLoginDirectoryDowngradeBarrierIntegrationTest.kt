@@ -152,7 +152,7 @@ class SharedLoginDirectoryDowngradeBarrierIntegrationTest {
         DriverManager.getConnection(db.jdbcUrl, MetadataLogins.MIGRATOR, db.password).use { conn ->
             conn.createStatement().use { st ->
                 st.executeQuery(sql).use { rs ->
-                    generateSequence { if (rs.next()) rs.getString(1) else null }.toList()
+                    buildList { while (rs.next()) add(rs.getString(1)) }
                 }
             }
         }

@@ -291,6 +291,7 @@ class PublishedEndpointRegistryIntegrationTest {
     private fun cleanTables() {
         SharedPostgres.ownerJdbc.execute("TRUNCATE endpoint_key_bindings, published_endpoints, pipelines CASCADE")
         jdbc.jdbcTemplate.update("DELETE FROM users WHERE id = '$USER_ID'")
+        SharedPostgres.ownerJdbc.update("DELETE FROM auth_identities WHERE local_account_id = '$USER_ID'")
     }
 
     /** The FK targets an endpoint row needs: a user and a pipeline (the workspace is V4-seeded). */
