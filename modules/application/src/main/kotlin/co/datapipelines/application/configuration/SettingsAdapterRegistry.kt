@@ -1,6 +1,7 @@
 package co.datapipelines.application.configuration
 
 import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.node.NullNode
 
 /**
  * The code behind one editable setting. An adapter is matched to its setting by exact ID, and the catalog file can neither
@@ -47,6 +48,32 @@ class SettingsAdapterRegistry(
     val settingIds: Set<String> get() = byId.keys
 
     fun find(settingId: String): SettingAdapter<*>? = byId[settingId]
+
+    internal fun accepts(
+        definition: SettingDefinition,
+        value: JsonNode?,
+    ): Boolean {
+        val adapter = editableAdapter(definition) ?: return true
+        return try {
+            adapter.validate(value.copyValue() ?: NullNode.instance).isEmpty()
+        } catch (_: RuntimeException) {
+            false
+        }
+    }
+
+    internal fun prepare(
+        definition: SettingDefinition,
+        value: JsonNode?,
+        previous: ConfigurationBinding?,
+    ): ConfigurationBinding? {
+        val adapter = editableAdapter(definition) ?: return null
+        if (previous?.matches(value, definition.shape) == true) return previous
+        val prepared = adapter.snapshot(value.copyValue() ?: NullNode.instance)
+        return ConfigurationBinding(value.copyValue(), definition.shape, prepared)
+    }
+
+    private fun editableAdapter(definition: SettingDefinition): SettingAdapter<*>? =
+        if (definition.uiEditable) find(definition.key) else null
 
     /** Every editable setting needs its adapter, and every adapter needs its editable setting. */
     internal fun problems(editable: Set<String>): List<CatalogProblem> =
