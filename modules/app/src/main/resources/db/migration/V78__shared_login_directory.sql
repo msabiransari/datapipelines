@@ -222,6 +222,8 @@ CREATE TABLE public.auth_directory_readiness (
     outstanding_conflicts   BIGINT      NOT NULL DEFAULT 0,
     quarantined_count       BIGINT      NOT NULL DEFAULT 0,
     business_schema_detected BOOLEAN    NOT NULL DEFAULT FALSE,
+    -- Signs of an earlier Business installation were staged without its link relation; nothing clears this (#1337 r4 E4).
+    business_inventory_missing BOOLEAN  NOT NULL DEFAULT FALSE,
     hold_reason             TEXT        NULL,
     revision                BIGINT      NOT NULL DEFAULT 1,
     updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -278,6 +280,12 @@ CREATE TABLE public.auth_directory_inventory (
     disposition          TEXT        NOT NULL,
     conflict_detail      TEXT        NULL,
     revision             BIGINT      NOT NULL DEFAULT 1,
+    -- The latest repair decision of this row. Runtime holds SELECT only, so these columns, not the audit row they name,
+    -- are the authority the reconciliation accepts (#1337 r4 E6; docs/metadata-db.md §7.17).
+    decision_audit_id             UUID   NULL,
+    decision_revision             BIGINT NULL,
+    decision_previous_disposition TEXT   NULL,
+    decision_outcome              TEXT   NULL,
     created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
@@ -297,7 +305,16 @@ CREATE TABLE public.auth_directory_inventory (
             'CONFLICT_UNMAPPED_NAMESPACE',
             'CONFLICT_DISPUTED_NAMESPACE',
             'CONFLICT_RESERVED_EMAIL',
+            'CONFLICT_UNREPRESENTABLE_EMAIL',
+            'CONFLICT_UNREPRESENTABLE_CREDENTIAL',
             'CONFLICT_AMBIGUOUS_OWNER'
+        )
+    ),
+    CONSTRAINT chk_auth_directory_inventory_decision CHECK (
+        num_nonnulls(decision_audit_id, decision_revision, decision_previous_disposition, decision_outcome) = 0
+        OR (
+            num_nonnulls(decision_audit_id, decision_revision, decision_previous_disposition, decision_outcome) = 4
+            AND decision_outcome IN ('released', 'source_removed')
         )
     ),
     CONSTRAINT chk_auth_directory_inventory_rev CHECK (revision >= 1)
@@ -369,9 +386,9 @@ ALTER TABLE public.member_mfa_challenges
 -- ---------------------------------------------------------------------------
 -- 7. Stage legacy inventory, classify disputed addresses, backfill the rest, commit HELD
 --
--- Every legacy human is staged before anything is validated (#1337 A.1, r3 D1). A reserved address, or an address
--- that two people normalize to, is staged with its conflict and gets no directory row; its stored address is left byte
--- for byte as it was. No winner is chosen: only the audited repair in docs/metadata-db.md §7.17 moves such a row.
+-- Every legacy human is staged before anything is validated (#1337 A.1, r3 D1, r4 E1). A reserved address, an address
+-- that two people normalize to, or an address or external subject the directory's own CHECKs refuse, is staged with its
+-- conflict and gets no directory row; its stored values are left byte for byte as they were. No winner is chosen: only the audited repair in docs/metadata-db.md §7.17 moves such a row.
 -- Provider namespaces are NOT written here: the start-up backfill writes them with the reviewed adapter (r3 D2).
 -- ---------------------------------------------------------------------------
 
@@ -381,6 +398,7 @@ DECLARE
     system_reconciled BIGINT := 0;
     disputed_rows     BIGINT := 0;
     business_exists   BOOLEAN := FALSE;
+    business_evidence BOOLEAN := FALSE;
     business_total    BIGINT := 0;
 BEGIN
     -- Stage every legacy human, with the address it normalizes to.
@@ -411,7 +429,26 @@ BEGIN
        AND source_kind = 'system_user'
        AND (normalized_email = 'system@system.invalid' OR right(normalized_email, 13) = '@keys.invalid');
 
-    -- Two people whose addresses normalize to one are both disputed.
+    -- An address outside chk_auth_identities_email_format (the old schema had no format rule) can not become a directory row.
+    UPDATE public.auth_directory_inventory
+       SET disposition = 'CONFLICT_UNREPRESENTABLE_EMAIL',
+           conflict_detail = 'address the directory can not hold',
+           updated_at = NOW()
+     WHERE inventory_generation = 1
+       AND source_kind = 'system_user'
+       AND disposition = 'STAGED'
+       AND NOT (
+           normalized_email = lower(btrim(normalized_email))
+           AND btrim(normalized_email) <> ''
+           AND char_length(normalized_email) <= 320
+           AND position('@' IN normalized_email) > 1
+           AND position('@' IN substring(normalized_email FROM position('@' IN normalized_email) + 1)) = 0
+           AND char_length(substring(normalized_email FROM position('@' IN normalized_email) + 1)) > 0
+           AND normalized_email !~ '[[:space:][:cntrl:]]'
+       );
+
+    -- Two people whose addresses normalize to one are both disputed, and so is a person whose address a service or system
+    -- row already stores.
     UPDATE public.auth_directory_inventory inv
        SET disposition = 'CONFLICT_DUPLICATE_EMAIL',
            conflict_detail = 'address shared after normalization',
@@ -419,14 +456,28 @@ BEGIN
      WHERE inv.inventory_generation = 1
        AND inv.source_kind = 'system_user'
        AND inv.disposition = 'STAGED'
-       AND inv.normalized_email IN (
-           SELECT d.normalized_email
-             FROM public.auth_directory_inventory d
-            WHERE d.inventory_generation = 1
-              AND d.source_kind = 'system_user'
-            GROUP BY d.normalized_email
-           HAVING COUNT(*) > 1
+       AND (
+           inv.normalized_email IN (
+               SELECT d.normalized_email
+                 FROM public.auth_directory_inventory d
+                WHERE d.inventory_generation = 1
+                  AND d.source_kind = 'system_user'
+                GROUP BY d.normalized_email
+               HAVING COUNT(*) > 1
+           )
+           OR EXISTS (SELECT 1 FROM public.users o WHERE o.kind <> 'human' AND o.email = inv.normalized_email)
        );
+
+    -- An external subject outside chk_auth_identity_bindings_subject can not be bound under any namespace.
+    UPDATE public.auth_directory_inventory
+       SET disposition = 'CONFLICT_UNREPRESENTABLE_CREDENTIAL',
+           conflict_detail = 'subject the directory can not hold',
+           updated_at = NOW()
+     WHERE inventory_generation = 1
+       AND source_kind = 'system_user'
+       AND disposition = 'STAGED'
+       AND raw_issuer NOT IN ('bootstrap', 'local')
+       AND NOT (btrim(raw_subject) <> '' AND char_length(raw_subject) <= 512);
 
     -- Undisputed humans only: normalize the stored address so the composite FK to normalized_email matches.
     UPDATE public.users u
@@ -491,7 +542,14 @@ BEGIN
        AND source_kind = 'system_user';
 
     -- Stage legacy Business identity links if business_auth.identity_links already exists (V1 or V2).
+    -- Any relation of that schema, its Flyway history included, is evidence of an earlier installation (r4 E4).
     business_exists := (pg_catalog.to_regclass('business_auth.identity_links') IS NOT NULL);
+    business_evidence := business_exists OR EXISTS (
+        SELECT 1
+          FROM pg_catalog.pg_class c
+          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'business_auth'
+    );
     IF business_exists THEN
         EXECUTE $biz$
             INSERT INTO public.auth_directory_inventory (
@@ -525,6 +583,7 @@ BEGIN
         outstanding_conflicts,
         quarantined_count,
         business_schema_detected,
+        business_inventory_missing,
         hold_reason,
         revision
     ) VALUES (
@@ -539,8 +598,10 @@ BEGIN
         0,
         disputed_rows,
         0,
-        business_exists,
+        business_evidence,
+        business_evidence AND NOT business_exists,
         CASE
+            WHEN business_evidence AND NOT business_exists THEN 'missing_prior_business_inventory'
             WHEN disputed_rows > 0 THEN 'inventory_conflicts_outstanding'
             WHEN business_exists THEN 'awaiting_business_reconciliation'
             ELSE 'awaiting_directory_finalization'
@@ -555,12 +616,14 @@ $stage$;
 --
 -- The two CHECKs are added NOT VALID: PostgreSQL enforces them on every later INSERT and UPDATE, so a direct human insert
 -- without a directory reference fails with SQLSTATE 23514 from this commit on, while a disputed legacy row (staged above,
--- with no directory row) can stay for repair. The reconciliation that reaches READY validates both.
+-- with no directory row) can stay for repair. The reconciliation that reaches READY validates both. A CHECK passes when it
+-- is unknown and the MATCH SIMPLE foreign key checks nothing beside a NULL, so the human branch names both columns.
 -- ---------------------------------------------------------------------------
 
 ALTER TABLE public.users
     ADD CONSTRAINT chk_users_human_auth_identity CHECK (
-        (kind = 'human' AND auth_identity_id IS NOT NULL AND auth_identity_side = 'system')
+        (kind = 'human' AND auth_identity_id IS NOT NULL AND auth_identity_side IS NOT NULL
+            AND auth_identity_side = 'system')
         OR (kind IN ('service', 'system') AND auth_identity_id IS NULL AND auth_identity_side IS NULL)
     ) NOT VALID,
     ADD CONSTRAINT chk_users_human_reserved_email CHECK (

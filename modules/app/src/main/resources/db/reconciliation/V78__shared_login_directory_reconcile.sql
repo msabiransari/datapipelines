@@ -8,23 +8,33 @@
 -- `public.auth_directory_inventory`, so it can never run this script or release
 -- a HELD readiness row.
 --
--- One locked transaction (#1337 A.1, r3 D1):
---   0. Lock `public.auth_directory_readiness` FOR UPDATE. A STAGED row released
---      more times than the audit trail records a repair decision for holds
---      everything (`repair_unaudited`).
+-- One locked transaction (#1337 A.1, r3 D1, r4 E1 to E6):
+--   0. Lock `public.auth_directory_readiness` FOR UPDATE. Read the Business
+--      side: relations of an earlier installation without its link relation hold
+--      everything (`missing_prior_business_inventory`) and nobody is bound.
+--      A row released more than once at its source (`revision > 1`) needs an
+--      accepted decision: its own `decision_*` columns, which the runtime login
+--      can not write, describe exactly this release, and the audit row they name
+--      says the same (`repair_unaudited`). A staged row whose person or link is
+--      gone is settled only by a decision with outcome `source_removed`
+--      (`legacy_source_missing`).
 --   1. System STAGED rows: a row with no directory reference takes the address
---      the staged row names (an operator repair may have set it), unless it is
---      reserved or another person or directory row holds it; local/bootstrap rows
---      reconcile; an external credential is resolved against the provider's
---      namespace at its current revision (unmapped and disputed rows hold).
---   2. Business STAGED rows (Business V2 present): the link's V2 provider and
---      its namespace must be a VERIFIED OIDC issuer equal to the link's issuer.
---   3. Every STAGED credential named by another owner (another staged row of
+--      and the credential the staged row names (an operator repair may have set
+--      them), unless the directory can not hold them, the address is reserved or
+--      another row holds one of them; local/bootstrap rows reconcile; an external
+--      credential is resolved against the provider's namespace at its current
+--      revision (unmapped and disputed rows hold).
+--   2. Every STAGED credential named by another owner (another staged row of
 --      either side, a row already disputed for it, any binding, or a live person
---      or Business link whose own row is missing or disputed for its address) is
---      marked CONFLICT_DUPLICATE_CREDENTIAL. This runs before any statement below,
---      or Business V3, gives a binding to either side: neither row gets one.
---   4. Remaining System STAGED rows are bound and reconciled.
+--      or Business link) is marked CONFLICT_DUPLICATE_CREDENTIAL, on both rows. A
+--      Business link is compared by its issuer and subject whatever its status,
+--      on a V1 schema and with Business off too: it can only ever be bound under
+--      the OIDC namespace equal to its own issuer. This runs before any statement
+--      below, or Business V3, gives a binding to either side.
+--   3. Business STAGED rows (Business V2 present): the link's V2 provider and
+--      its namespace must be a VERIFIED OIDC issuer equal to the link's issuer.
+--   4. Remaining System STAGED rows are bound and reconciled, unless a staged
+--      Business link can no longer be compared at all.
 --   5. Counts: the expected counts are the baseline V78 wrote for the inventory
 --      generation and are never overwritten here. A staged legacy row that is
 --      missing, or a Business link with neither an inventory row nor its
@@ -47,6 +57,8 @@ DECLARE
     new_identity_id       UUID;
     person_identity_id    UUID;
     staged_email          TEXT;
+    login_provider        TEXT;
+    login_subject         TEXT;
     waiting_rows          BIGINT := 0;
     settled_rows          BIGINT := 0;
     waiting_is_final      BOOLEAN := FALSE;
@@ -68,7 +80,10 @@ DECLARE
     conflict_rows         BIGINT := 0;
     quarantined_rows      BIGINT := 0;
     disputed_bound        BIGINT := 0;
-    business_gone         BOOLEAN := FALSE;
+    inventory_lost        BOOLEAN := FALSE;
+    gone_links            UUID[] := '{}';
+    missing_sources       BIGINT := 0;
+    live_links            TEXT := '';
     next_hold_reason      TEXT := NULL;
 BEGIN
     SELECT *
@@ -84,7 +99,19 @@ BEGIN
     expected_sys := readiness.expected_system_count;
     expected_biz := readiness.expected_business_count;
 
-    business_exists := (pg_catalog.to_regclass('business_auth.identity_links') IS NOT NULL);
+    -- A relation put in the place of links that were never inventoried is not the inventory, so it is not read.
+    business_exists := (pg_catalog.to_regclass('business_auth.identity_links') IS NOT NULL)
+                       AND NOT readiness.business_inventory_missing;
+    inventory_lost := NOT business_exists AND (
+        readiness.business_inventory_missing
+        OR readiness.business_schema_detected
+        OR EXISTS (
+            SELECT 1
+              FROM pg_catalog.pg_class c
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'business_auth'
+        )
+    );
     IF business_exists THEN
         SELECT EXISTS (
                    SELECT 1 FROM information_schema.columns
@@ -95,27 +122,103 @@ BEGIN
                     WHERE table_schema = 'business_auth' AND table_name = 'identity_links' AND column_name = 'auth_binding_id'
                )
           INTO business_v2_present, business_v3_present;
+
+        EXECUTE $q$
+            SELECT COALESCE(array_agg(inv.source_id), '{}')
+              FROM public.auth_directory_inventory inv
+             WHERE inv.inventory_generation = $1
+               AND inv.source_kind = 'business_identity_link'
+               AND NOT EXISTS (SELECT 1 FROM business_auth.identity_links l WHERE l.id = inv.source_id)
+        $q$ INTO gone_links USING readiness.inventory_generation;
+
+        SELECT COUNT(*)
+          INTO present_biz
+          FROM public.auth_directory_inventory
+         WHERE inventory_generation = readiness.inventory_generation
+           AND source_kind = 'business_identity_link';
+
+        -- A link with no inventory row is admitted only with its enrollment attempt (the only post-cutover writer).
+        EXECUTE $q$
+            SELECT COUNT(*)
+              FROM business_auth.identity_links l
+             WHERE NOT EXISTS (
+                       SELECT 1 FROM public.auth_directory_inventory inv
+                        WHERE inv.inventory_generation = $1
+                          AND inv.source_kind = 'business_identity_link'
+                          AND inv.source_id = l.id
+                   )
+        $q$ || CASE
+            WHEN business_v3_present
+                THEN ' AND NOT EXISTS (SELECT 1 FROM business_auth.identity_link_attempts a WHERE a.link_id = l.id)'
+            ELSE ''
+        END
+        INTO unaccounted_biz_links USING readiness.inventory_generation;
+
+        live_links := $q$
+            UNION ALL
+            SELECT 'oidc_issuer', l.issuer, l.subject, 'business', l.principal_id
+              FROM business_auth.identity_links l
+        $q$;
     END IF;
 
     -- -----------------------------------------------------------------------
-    -- 0. A released row must carry its repair decision
+    -- 0. A released row must carry its accepted repair decision
     -- -----------------------------------------------------------------------
     SELECT COUNT(*)
       INTO unaudited_repairs
       FROM public.auth_directory_inventory inv
      WHERE inv.inventory_generation = readiness.inventory_generation
-       AND inv.disposition = 'STAGED'
        AND inv.revision > 1
        AND (
-           SELECT COUNT(*)
-             FROM public.auth_directory_audit a
-            WHERE a.action = 'directory.repair'
-              AND a.actor_side = 'migration'
-              AND a.details_json ->> 'source_kind' = inv.source_kind
-              AND a.details_json ->> 'source_id' = inv.source_id::text
-       ) < inv.revision - 1;
+           inv.decision_revision IS DISTINCT FROM inv.revision
+           -- A decision that removes a source which is still there describes something else.
+           OR (
+               inv.decision_outcome = 'source_removed'
+               AND CASE inv.source_kind
+                       WHEN 'system_user'
+                           THEN EXISTS (SELECT 1 FROM public.users u WHERE u.id = inv.source_id AND u.kind = 'human')
+                       ELSE business_exists AND NOT inv.source_id = ANY (gone_links)
+                   END
+           )
+           OR NOT EXISTS (
+               SELECT 1
+                 FROM public.auth_directory_audit a
+                WHERE a.id = inv.decision_audit_id
+                  AND a.action = 'directory.repair'
+                  AND a.actor_side = 'migration'
+                  AND a.details_json ->> 'source_kind' = inv.source_kind
+                  AND a.details_json ->> 'source_id' = inv.source_id::text
+                  AND a.details_json ->> 'inventory_generation' = inv.inventory_generation::text
+                  AND a.details_json ->> 'released_revision' = inv.revision::text
+                  AND a.details_json ->> 'previous_disposition' = inv.decision_previous_disposition
+                  AND a.details_json ->> 'decision_outcome' = inv.decision_outcome
+           )
+       );
 
     IF unaudited_repairs = 0 THEN
+        -- The decision removed the source: nothing is left to own a key, and the staged row stays as the record.
+        UPDATE public.auth_directory_inventory inv
+           SET disposition = 'RECONCILED', conflict_detail = 'source_removed', updated_at = NOW()
+         WHERE inv.inventory_generation = readiness.inventory_generation
+           AND inv.disposition = 'STAGED'
+           AND inv.revision > 1
+           AND inv.decision_outcome = 'source_removed'
+           AND (inv.source_kind = 'system_user' OR inv.source_id = ANY (gone_links));
+
+        IF business_exists THEN
+            -- What a link names now is what is compared and classified.
+            EXECUTE $links$
+                UPDATE public.auth_directory_inventory inv
+                   SET raw_issuer = l.issuer, raw_subject = l.subject, updated_at = NOW()
+                  FROM business_auth.identity_links l
+                 WHERE inv.inventory_generation = $1
+                   AND inv.source_kind = 'business_identity_link'
+                   AND inv.disposition = 'STAGED'
+                   AND l.id = inv.source_id
+                   AND (inv.raw_issuer, inv.raw_subject) IS DISTINCT FROM (l.issuer, l.subject)
+            $links$ USING readiness.inventory_generation;
+        END IF;
+
         -- -------------------------------------------------------------------
         -- 1. System STAGED rows: address, then credential namespace
         -- -------------------------------------------------------------------
@@ -123,30 +226,70 @@ BEGIN
             waiting_rows := 0;
             settled_rows := 0;
             FOR rec IN
-                SELECT inv.source_id, inv.normalized_email AS staged_email,
+                SELECT inv.source_id, inv.normalized_email AS staged_email, inv.raw_issuer, inv.raw_subject,
                        u.id AS user_id, u.email, u.provider, u.provider_subject, u.is_active, u.auth_identity_id
                   FROM public.auth_directory_inventory inv
-                  LEFT JOIN public.users u ON u.id = inv.source_id AND u.kind = 'human'
+                  JOIN public.users u ON u.id = inv.source_id AND u.kind = 'human'
                  WHERE inv.inventory_generation = readiness.inventory_generation
                    AND inv.source_kind = 'system_user'
                    AND inv.disposition = 'STAGED'
                  ORDER BY inv.source_id
             LOOP
-                IF rec.user_id IS NULL THEN
-                    -- The repair removed the source account; nothing is left to own a key.
+                person_identity_id := rec.auth_identity_id;
+                -- A person with no directory reference can not be updated while disputed, so the staged row carries the
+                -- repaired login; every other person's own row names it.
+                login_provider := rec.provider;
+                login_subject := rec.provider_subject;
+                IF person_identity_id IS NULL THEN
+                    login_provider := COALESCE(rec.raw_issuer, rec.provider);
+                    login_subject := COALESCE(rec.raw_subject, rec.provider_subject);
+                END IF;
+
+                IF login_provider NOT IN ('bootstrap', 'local')
+                   AND NOT (btrim(login_subject) <> '' AND char_length(login_subject) <= 512) THEN
+                    -- Same predicate as chk_auth_identity_bindings_subject.
                     UPDATE public.auth_directory_inventory
-                       SET disposition = 'RECONCILED', conflict_detail = 'source_removed', updated_at = NOW()
+                       SET disposition = 'CONFLICT_UNREPRESENTABLE_CREDENTIAL',
+                           conflict_detail = 'subject the directory can not hold', updated_at = NOW()
                      WHERE inventory_generation = readiness.inventory_generation
                        AND source_kind = 'system_user' AND source_id = rec.source_id;
                     CONTINUE;
                 END IF;
 
-                person_identity_id := rec.auth_identity_id;
                 IF person_identity_id IS NULL THEN
                     staged_email := lower(btrim(COALESCE(rec.staged_email, rec.email)));
                     IF staged_email = 'system@system.invalid' OR right(staged_email, 13) = '@keys.invalid' THEN
                         UPDATE public.auth_directory_inventory
                            SET disposition = 'CONFLICT_RESERVED_EMAIL', conflict_detail = 'reserved address on a person',
+                               updated_at = NOW()
+                         WHERE inventory_generation = readiness.inventory_generation
+                           AND source_kind = 'system_user' AND source_id = rec.source_id;
+                        CONTINUE;
+                    END IF;
+                    -- Same predicate as chk_auth_identities_email_format.
+                    IF NOT (
+                        staged_email = lower(btrim(staged_email))
+                        AND btrim(staged_email) <> ''
+                        AND char_length(staged_email) <= 320
+                        AND position('@' IN staged_email) > 1
+                        AND position('@' IN substring(staged_email FROM position('@' IN staged_email) + 1)) = 0
+                        AND char_length(substring(staged_email FROM position('@' IN staged_email) + 1)) > 0
+                        AND staged_email !~ '[[:space:][:cntrl:]]'
+                    ) THEN
+                        UPDATE public.auth_directory_inventory
+                           SET disposition = 'CONFLICT_UNREPRESENTABLE_EMAIL', conflict_detail = 'address the directory can not hold',
+                               updated_at = NOW()
+                         WHERE inventory_generation = readiness.inventory_generation
+                           AND source_kind = 'system_user' AND source_id = rec.source_id;
+                        CONTINUE;
+                    END IF;
+                    -- A repaired login another row already stores would break uq_users_provider_subject.
+                    IF EXISTS (
+                        SELECT 1 FROM public.users o
+                         WHERE o.id <> rec.user_id AND o.provider = login_provider AND o.provider_subject = login_subject
+                    ) THEN
+                        UPDATE public.auth_directory_inventory
+                           SET disposition = 'CONFLICT_DUPLICATE_CREDENTIAL', conflict_detail = 'credential named by another owner',
                                updated_at = NOW()
                          WHERE inventory_generation = readiness.inventory_generation
                            AND source_kind = 'system_user' AND source_id = rec.source_id;
@@ -198,9 +341,10 @@ BEGIN
                         CASE WHEN rec.is_active THEN 'ACTIVE' ELSE 'DISABLED' END,
                         TRUE, nextval('public.auth_directory_generation_seq'), 1
                     );
-                    -- One statement makes the row valid: the address and its directory reference change together.
+                    -- One statement makes the row valid: the login and its directory reference change together.
                     UPDATE public.users
-                       SET email = staged_email, auth_identity_id = new_identity_id, auth_identity_side = 'system', updated_at = NOW()
+                       SET email = staged_email, provider = login_provider, provider_subject = login_subject,
+                           auth_identity_id = new_identity_id, auth_identity_side = 'system', updated_at = NOW()
                      WHERE id = rec.user_id;
                     UPDATE public.auth_directory_inventory
                        SET identity_id = new_identity_id, normalized_email = staged_email, updated_at = NOW()
@@ -209,7 +353,7 @@ BEGIN
                     person_identity_id := new_identity_id;
                 END IF;
 
-                IF rec.provider IN ('bootstrap', 'local') THEN
+                IF login_provider IN ('bootstrap', 'local') THEN
                     UPDATE public.auth_directory_inventory
                        SET identity_id = person_identity_id, disposition = 'RECONCILED', conflict_detail = NULL,
                            updated_at = NOW()
@@ -218,10 +362,10 @@ BEGIN
                     CONTINUE;
                 END IF;
 
-                SELECT p.id, p.revision INTO provider_rec FROM public.auth_providers p WHERE p.registration_id = rec.provider;
+                SELECT p.id, p.revision INTO provider_rec FROM public.auth_providers p WHERE p.registration_id = login_provider;
                 IF NOT FOUND THEN
                     UPDATE public.auth_directory_inventory
-                       SET identity_id = person_identity_id, raw_issuer = rec.provider, raw_subject = rec.provider_subject,
+                       SET identity_id = person_identity_id, raw_issuer = login_provider, raw_subject = login_subject,
                            disposition = 'CONFLICT_UNMAPPED_NAMESPACE', conflict_detail = 'no provider for registration_id',
                            updated_at = NOW()
                      WHERE inventory_generation = readiness.inventory_generation
@@ -235,7 +379,7 @@ BEGIN
                  WHERE ns.provider_id = provider_rec.id AND ns.provider_revision = provider_rec.revision;
                 IF NOT FOUND OR ns_rec.state <> 'VERIFIED' THEN
                     UPDATE public.auth_directory_inventory
-                       SET identity_id = person_identity_id, raw_issuer = rec.provider, raw_subject = rec.provider_subject,
+                       SET identity_id = person_identity_id, raw_issuer = login_provider, raw_subject = login_subject,
                            provider_id = provider_rec.id, provider_revision = provider_rec.revision,
                            disposition = CASE
                                WHEN FOUND AND ns_rec.state = 'DISPUTED' THEN 'CONFLICT_DISPUTED_NAMESPACE'
@@ -249,7 +393,7 @@ BEGIN
                 END IF;
 
                 UPDATE public.auth_directory_inventory
-                   SET identity_id = person_identity_id, raw_issuer = rec.provider, raw_subject = rec.provider_subject,
+                   SET identity_id = person_identity_id, raw_issuer = login_provider, raw_subject = login_subject,
                        provider_id = provider_rec.id, provider_revision = ns_rec.provider_revision,
                        namespace_kind = ns_rec.namespace_kind, namespace_value = ns_rec.namespace_value,
                        updated_at = NOW()
@@ -262,7 +406,65 @@ BEGIN
         END LOOP;
 
         -- -------------------------------------------------------------------
-        -- 2. Business STAGED rows: the link's V2 provider and its namespace
+        -- 2. A credential another owner names goes to neither (both sides)
+        -- -------------------------------------------------------------------
+        EXECUTE $compare$
+            WITH staged AS (
+                -- A Business link can only be bound under the OIDC namespace equal to its issuer, so its own columns are its key.
+                SELECT inv.source_kind, inv.source_id, inv.side, inv.owner_id, inv.disposition, inv.raw_issuer,
+                       CASE inv.side WHEN 'business' THEN 'oidc_issuer' ELSE inv.namespace_kind END AS namespace_kind,
+                       CASE inv.side WHEN 'business' THEN inv.raw_issuer ELSE inv.namespace_value END AS namespace_value,
+                       inv.raw_subject AS subject
+                  FROM public.auth_directory_inventory inv
+                 WHERE inv.inventory_generation = $1
+                   AND inv.disposition <> 'RECONCILED'
+            ),
+            named (namespace_kind, namespace_value, subject, side, owner_id) AS (
+                SELECT st.namespace_kind, st.namespace_value, st.subject, st.side, st.owner_id
+                  FROM staged st
+                 WHERE st.namespace_kind IS NOT NULL
+                UNION ALL
+                -- A staged person not classified yet (disputed for the address, or gone) still names a credential.
+                SELECT ns.namespace_kind, ns.namespace_value, st.subject, st.side, st.owner_id
+                  FROM staged st
+                  JOIN public.auth_providers p ON p.registration_id = st.raw_issuer
+                  JOIN public.auth_provider_namespaces ns
+                    ON ns.provider_id = p.id AND ns.provider_revision = p.revision AND ns.state = 'VERIFIED'
+                 WHERE st.side = 'system'
+                   AND st.namespace_kind IS NULL
+                UNION ALL
+                SELECT b.namespace_kind, b.namespace_value, b.subject, b.side, b.local_account_id
+                  FROM public.auth_identity_bindings b
+                UNION ALL
+                SELECT ns.namespace_kind, ns.namespace_value, u.provider_subject, 'system', u.id
+                  FROM public.users u
+                  JOIN public.auth_providers p ON p.registration_id = u.provider
+                  JOIN public.auth_provider_namespaces ns
+                    ON ns.provider_id = p.id AND ns.provider_revision = p.revision AND ns.state = 'VERIFIED'
+                 WHERE u.kind = 'human'
+        $compare$ || live_links || $compare$
+            )
+            UPDATE public.auth_directory_inventory inv
+               SET disposition = 'CONFLICT_DUPLICATE_CREDENTIAL',
+                   conflict_detail = 'credential named by another owner',
+                   updated_at = NOW()
+              FROM staged st
+             WHERE inv.inventory_generation = $1
+               AND inv.source_kind = st.source_kind
+               AND inv.source_id = st.source_id
+               AND st.disposition = 'STAGED'
+               AND EXISTS (
+                   SELECT 1
+                     FROM named k
+                    WHERE k.namespace_kind = st.namespace_kind
+                      AND k.namespace_value = st.namespace_value
+                      AND k.subject = st.subject
+                      AND (k.side <> st.side OR k.owner_id <> st.owner_id)
+               )
+        $compare$ USING readiness.inventory_generation;
+
+        -- -------------------------------------------------------------------
+        -- 3. Business STAGED rows: the link's V2 provider and its namespace
         -- -------------------------------------------------------------------
         IF business_v2_present THEN
             FOR rec IN EXECUTE $links$
@@ -306,65 +508,8 @@ BEGIN
         END IF;
 
         -- -------------------------------------------------------------------
-        -- 3. A credential another owner names goes to neither (both sides)
-        -- -------------------------------------------------------------------
-        UPDATE public.auth_directory_inventory inv
-           SET disposition = 'CONFLICT_DUPLICATE_CREDENTIAL',
-               conflict_detail = 'credential named by another owner',
-               updated_at = NOW()
-         WHERE inv.inventory_generation = readiness.inventory_generation
-           AND inv.disposition = 'STAGED'
-           AND inv.namespace_kind IS NOT NULL
-           AND EXISTS (
-               SELECT 1
-                 FROM (
-                     SELECT o.namespace_kind, o.namespace_value, o.raw_subject AS subject, o.side, o.owner_id
-                       FROM public.auth_directory_inventory o
-                      WHERE o.inventory_generation = readiness.inventory_generation
-                        AND o.disposition IN ('STAGED', 'CONFLICT_DUPLICATE_CREDENTIAL')
-                        AND o.namespace_kind IS NOT NULL
-                     UNION ALL
-                     SELECT b.namespace_kind, b.namespace_value, b.subject, b.side, b.local_account_id
-                       FROM public.auth_identity_bindings b
-                     UNION ALL
-                     SELECT ns.namespace_kind, ns.namespace_value, u.provider_subject, 'system', u.id
-                       FROM public.users u
-                       JOIN public.auth_providers p ON p.registration_id = u.provider
-                       JOIN public.auth_provider_namespaces ns
-                         ON ns.provider_id = p.id AND ns.provider_revision = p.revision AND ns.state = 'VERIFIED'
-                      WHERE u.kind = 'human'
-                 ) k
-                WHERE k.namespace_kind = inv.namespace_kind
-                  AND k.namespace_value = inv.namespace_value
-                  AND k.subject = inv.raw_subject
-                  AND (k.side <> inv.side OR k.owner_id <> inv.owner_id)
-           );
-        IF business_v2_present THEN
-            EXECUTE $links$
-                UPDATE public.auth_directory_inventory inv
-                   SET disposition = 'CONFLICT_DUPLICATE_CREDENTIAL',
-                       conflict_detail = 'credential named by another owner',
-                       updated_at = NOW()
-                 WHERE inv.inventory_generation = $1
-                   AND inv.disposition = 'STAGED'
-                   AND inv.namespace_kind IS NOT NULL
-                   AND EXISTS (
-                       SELECT 1
-                         FROM business_auth.identity_links l
-                         JOIN public.auth_providers p ON p.id = l.provider_id
-                         JOIN public.auth_provider_namespaces ns
-                           ON ns.provider_id = p.id AND ns.provider_revision = p.revision AND ns.state = 'VERIFIED'
-                        WHERE ns.namespace_kind = inv.namespace_kind
-                          AND ns.namespace_value = inv.namespace_value
-                          AND l.issuer = ns.namespace_value
-                          AND l.subject = inv.raw_subject
-                          AND (inv.side <> 'business' OR l.principal_id <> inv.owner_id)
-                   )
-            $links$ USING readiness.inventory_generation;
-        END IF;
-
-        -- -------------------------------------------------------------------
-        -- 4. Bind the remaining System STAGED rows
+        -- 4. Bind the remaining System STAGED rows, unless an earlier Business link can no longer be compared: the
+        --    inventory is lost, or a staged link is neither staged nor live any more
         -- -------------------------------------------------------------------
         FOR rec IN
             SELECT inv.source_id, inv.identity_id, inv.provider_id, inv.provider_revision, inv.namespace_kind,
@@ -375,6 +520,8 @@ BEGIN
                AND inv.source_kind = 'system_user'
                AND inv.disposition = 'STAGED'
                AND inv.namespace_kind IS NOT NULL
+               AND NOT inventory_lost
+               AND present_biz + unaccounted_biz_links >= expected_biz
              ORDER BY inv.source_id
         LOOP
             SELECT b.id, b.side, b.local_account_id
@@ -441,26 +588,13 @@ BEGIN
        AND NOT EXISTS (SELECT 1 FROM public.users u WHERE u.auth_identity_id = ai.id AND u.id = ai.local_account_id);
 
     IF business_exists THEN
-        SELECT COUNT(*), COUNT(*) FILTER (WHERE disposition IN ('RECONCILED', 'QUARANTINED_NO_EMAIL'))
-          INTO present_biz, observed_biz
+        SELECT COUNT(*) FILTER (WHERE disposition IN ('RECONCILED', 'QUARANTINED_NO_EMAIL'))
+          INTO observed_biz
           FROM public.auth_directory_inventory
          WHERE inventory_generation = readiness.inventory_generation
            AND source_kind = 'business_identity_link';
 
-        -- A link with no inventory row is admitted only with its enrollment attempt (the only post-cutover writer).
         IF business_v3_present THEN
-            EXECUTE $q$
-                SELECT COUNT(*)
-                  FROM business_auth.identity_links l
-                 WHERE NOT EXISTS (
-                           SELECT 1 FROM public.auth_directory_inventory inv
-                            WHERE inv.inventory_generation = $1
-                              AND inv.source_kind = 'business_identity_link'
-                              AND inv.source_id = l.id
-                       )
-                   AND NOT EXISTS (SELECT 1 FROM business_auth.identity_link_attempts a WHERE a.link_id = l.id)
-            $q$ INTO unaccounted_biz_links USING readiness.inventory_generation;
-
             EXECUTE $q$
                 SELECT COUNT(*)
                   FROM business_auth.identity_links l
@@ -480,21 +614,20 @@ BEGIN
                  WHERE b.side = 'business'
                    AND NOT EXISTS (SELECT 1 FROM business_auth.identity_links l WHERE l.auth_binding_id = b.id)
             $q$ INTO orphan_biz_bindings;
-        ELSE
-            EXECUTE $q$
-                SELECT COUNT(*)
-                  FROM business_auth.identity_links l
-                 WHERE NOT EXISTS (
-                           SELECT 1 FROM public.auth_directory_inventory inv
-                            WHERE inv.inventory_generation = $1
-                              AND inv.source_kind = 'business_identity_link'
-                              AND inv.source_id = l.id
-                       )
-            $q$ INTO unaccounted_biz_links USING readiness.inventory_generation;
         END IF;
-    ELSE
-        business_gone := readiness.business_schema_detected;
     END IF;
+
+    -- A row that is not settled and whose person or link is gone: a partial restore, or a writer that was not drained.
+    SELECT COUNT(*)
+      INTO missing_sources
+      FROM public.auth_directory_inventory inv
+     WHERE inv.inventory_generation = readiness.inventory_generation
+       AND (inv.disposition = 'STAGED' OR inv.disposition LIKE 'CONFLICT\_%')
+       AND CASE inv.source_kind
+               WHEN 'system_user'
+                   THEN NOT EXISTS (SELECT 1 FROM public.users u WHERE u.id = inv.source_id AND u.kind = 'human')
+               ELSE inv.source_id = ANY (gone_links)
+           END;
 
     SELECT COUNT(*)
       INTO conflict_rows
@@ -515,11 +648,12 @@ BEGIN
 
     next_hold_reason :=
         CASE
+            WHEN inventory_lost THEN 'missing_prior_business_inventory'
             WHEN unaudited_repairs > 0 THEN 'repair_unaudited'
+            WHEN missing_sources > 0 THEN 'legacy_source_missing'
             WHEN conflict_rows > 0 THEN 'inventory_conflicts_outstanding'
             WHEN present_sys <> expected_sys OR (business_exists AND present_biz <> expected_biz)
                  OR unaccounted_biz_links > 0 THEN 'legacy_inventory_missing'
-            WHEN business_gone THEN 'missing_prior_business_inventory'
             WHEN business_exists AND NOT business_v3_present THEN 'business_schema_unreconciled'
             WHEN disputed_bound > 0 THEN 'disputed_provider_namespace'
             WHEN unmatched_sys_users > 0 OR orphan_sys_identities > 0 OR observed_sys <> expected_sys
@@ -538,11 +672,11 @@ BEGIN
                checkpoint = 'reconciliation_held',
                observed_system_count = observed_sys,
                observed_business_count = observed_biz,
-               outstanding_conflicts = unaudited_repairs + conflict_rows + disputed_bound + unmatched_sys_users
+               outstanding_conflicts = unaudited_repairs + missing_sources + conflict_rows + disputed_bound + unmatched_sys_users
                                        + orphan_sys_identities + unaccounted_biz_links + unmatched_biz_links
                                        + orphan_biz_bindings,
                quarantined_count = quarantined_rows,
-               business_schema_detected = (business_exists OR readiness.business_schema_detected),
+               business_schema_detected = (business_exists OR inventory_lost OR readiness.business_schema_detected),
                hold_reason = next_hold_reason,
                revision = revision + 1,
                updated_at = NOW()
@@ -566,7 +700,7 @@ BEGIN
                observed_business_count = observed_biz,
                outstanding_conflicts = 0,
                quarantined_count = quarantined_rows,
-               business_schema_detected = (business_exists OR readiness.business_schema_detected),
+               business_schema_detected = (business_exists OR inventory_lost OR readiness.business_schema_detected),
                hold_reason = NULL,
                revision = revision + 1,
                updated_at = NOW()
@@ -594,6 +728,8 @@ BEGIN
             'present_business', present_biz,
             'observed_business', observed_biz,
             'conflicts', conflict_rows,
+            'missing_sources', missing_sources,
+            'business_inventory_lost', inventory_lost,
             'unaccounted_business_links', unaccounted_biz_links,
             'quarantined', quarantined_rows
         )

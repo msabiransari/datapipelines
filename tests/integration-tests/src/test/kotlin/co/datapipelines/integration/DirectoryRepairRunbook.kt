@@ -1,0 +1,128 @@
+package co.datapipelines.integration
+
+import io.kotest.assertions.withClue
+import io.kotest.matchers.shouldBe
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
+import java.io.File
+import java.util.UUID
+import javax.sql.DataSource
+
+/**
+ * The repair of docs/metadata-db.md §7.17, executed from the document itself: each call runs one marked SQL block with its
+ * `psql` variables bound, and [decide] is the one transaction the document asks for. [dataSource] is the migration login.
+ */
+internal class DirectoryRepairRunbook(
+    dataSource: DataSource,
+) {
+    private val jdbc = JdbcTemplate(dataSource)
+    private val transaction = TransactionTemplate(DataSourceTransactionManager(dataSource))
+
+    fun decide(steps: Decision.() -> Unit) = transaction.executeWithoutResult { Decision().steps() }
+
+    inner class Decision {
+        private val ticket = UUID.randomUUID().toString()
+
+        /** Block A. */
+        fun address(
+            person: UUID,
+            email: String,
+        ) = run("address", "source_id" to person, "email" to email)
+
+        /** Block B. */
+        fun stagedCredential(
+            person: UUID,
+            provider: String,
+            subject: String,
+        ) = run("staged-credential", "source_id" to person, "provider" to provider, "subject" to subject)
+
+        /** Block C: the System person loses the external credential. */
+        fun awardToBusiness(person: UUID) = run("award-business", "source_id" to person)
+
+        /** Block D: the losing Business link is deleted. */
+        fun awardToSystem(link: UUID) = run("award-system", "source_id" to link)
+
+        /** Block E, for a person. */
+        fun restorePerson(
+            person: UUID,
+            email: String,
+            provider: String,
+            subject: String,
+        ) = restore("system_user", "system", person, person, email, provider, subject)
+
+        /** Block E, for a Business link. */
+        fun restoreLink(
+            link: UUID,
+            principal: UUID,
+            issuer: String,
+            subject: String,
+        ) = restore("business_identity_link", "business", link, principal, "", issuer, subject)
+
+        /** Block F. */
+        fun release(
+            sourceKind: String,
+            sourceId: UUID,
+            outcome: String = RELEASED,
+        ) = run(
+            "release",
+            "source_kind" to sourceKind,
+            "source_id" to sourceId,
+            "outcome" to outcome,
+            "ticket" to ticket,
+            "evidence" to "synthetic evidence",
+        )
+
+        private fun restore(
+            sourceKind: String,
+            side: String,
+            sourceId: UUID,
+            owner: UUID,
+            email: String,
+            issuer: String,
+            subject: String,
+        ) = run(
+            "restore-row",
+            "source_kind" to sourceKind,
+            "side" to side,
+            "source_id" to sourceId,
+            "owner_id" to owner,
+            "email" to email,
+            "raw_issuer" to issuer,
+            "raw_subject" to subject,
+        )
+    }
+
+    /** Runs the block `v78-repair-[block]`; every variable must be used and none may stay unset. */
+    private fun run(
+        block: String,
+        vararg variables: Pair<String, Any>,
+    ) {
+        val bound =
+            variables.fold(sqlOf(block)) { sql, (name, value) ->
+                withClue("$block uses $name") { sql.contains(":'$name'") shouldBe true }
+                sql.replace(":'$name'", "'${value.toString().replace("'", "''")}'")
+            }
+        withClue("$block leaves no variable unset") { VARIABLE.find(bound)?.value shouldBe null }
+        withClue(block) { jdbc.update(bound.trimEnd().removeSuffix(";")) shouldBe 1 }
+    }
+
+    private fun sqlOf(name: String): String =
+        document
+            .substringAfter("<!-- v78-repair-$name:start -->", "")
+            .substringBefore("<!-- v78-repair-$name:end -->")
+            .substringAfter("```sql")
+            .substringBefore("```")
+            .trim()
+            .also { withClue("the document's block $name") { it.isNotEmpty() shouldBe true } }
+
+    companion object {
+        const val RELEASED = "released"
+        const val SOURCE_REMOVED = "source_removed"
+        private val VARIABLE = Regex(""":'[a-z_]+'""")
+        private val document: String by lazy {
+            val root = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").isFile }
+            File(root, "docs/metadata-db.md").readText()
+        }
+    }
+}

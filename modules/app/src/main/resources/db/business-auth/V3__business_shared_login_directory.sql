@@ -146,9 +146,10 @@ BEGIN
         RAISE EXCEPTION 'business_auth V3 backfill stopped: public.auth_directory_readiness row is missing';
     END IF;
 
-    -- The pass before V3 judges no credential while a released row lacks its repair decision, so nothing may bind.
-    IF held_for = 'repair_unaudited' THEN
-        RAISE EXCEPTION 'business_auth V3 backfill stopped: a released inventory row has no repair decision on record; public readiness remains HELD';
+    -- The pass before V3 can not have compared every credential while a released row lacks its repair decision, a staged row
+    -- has lost its source, or the earlier Business inventory is unread, so nothing may bind.
+    IF held_for IN ('repair_unaudited', 'legacy_source_missing', 'missing_prior_business_inventory') THEN
+        RAISE EXCEPTION 'business_auth V3 backfill stopped: the directory is held for %; public readiness remains HELD', held_for;
     END IF;
 
     -- Bind each legacy link against its V2 provider and verified namespace revision (#1337 A.1, r3 D1). A link binds only

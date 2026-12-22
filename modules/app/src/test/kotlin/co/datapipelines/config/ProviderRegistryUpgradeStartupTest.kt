@@ -26,7 +26,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource
 import java.util.UUID
 
 /**
- * The upgrade of an installation that predates the provider registry (#1293 round 5, U1 to U5; R5-D9; #1337, U6 to U13): public history at
+ * The upgrade of an installation that predates the provider registry (#1293 round 5, U1 to U5; R5-D9; #1337, U6 to U19): public history at
  * V76 and Business history at V1, with one principal, one client, one admission and one identity link for issuer X.
  * The real start-up path runs; with Business enabled the one-time configuration import commits after the public migration
  * and before the Business migration, so Business V2's issuer backfill finds the configured provider.
@@ -292,12 +292,14 @@ class ProviderRegistryUpgradeStartupTest {
             }
         }
 
-        // The repair, as the migration login: fresh evidence gives the credential to the Business link; the System person
-        // keeps the address and loses the external credential, and both decisions are recorded.
+        // The documented repair: fresh evidence gives the credential to the Business link; the System person keeps the
+        // address and loses the external credential, and both decisions are recorded.
         val migrator = migrator(url)
-        migrator.update("UPDATE public.users SET provider = 'bootstrap', provider_subject = email WHERE id = ?", person) shouldBe 1
-        repair(migrator, "system_user", person)
-        repair(migrator, "business_identity_link", link)
+        runbook(url).decide {
+            awardToBusiness(person)
+            release("system_user", person)
+            release("business_identity_link", link)
+        }
         boot(url, business = true)
 
         businessVersions(url) shouldContainExactly listOf("1", "2", "3")
@@ -346,13 +348,10 @@ class ProviderRegistryUpgradeStartupTest {
             held(url) shouldBe "HELD:legacy_inventory_missing:expected=0/2:conflicts=1"
         }
 
-        migrator.update(
-            "INSERT INTO public.auth_directory_inventory (inventory_generation, source_kind, source_id, side, owner_id, raw_issuer, " +
-                "raw_subject, disposition, revision) SELECT 1, 'business_identity_link', id, 'business', principal_id, issuer, subject, " +
-                "'STAGED', 2 FROM business_auth.identity_links WHERE id = ?",
-            lost,
-        ) shouldBe 1
-        audit(migrator, "business_identity_link", lost, null)
+        runbook(url).decide {
+            restoreLink(lost, principalOf(url, lost), issuerX, "sub-1")
+            release("business_identity_link", lost)
+        }
         boot(url, business = true)
 
         businessVersions(url) shouldContainExactly listOf("1", "2", "3")
@@ -375,12 +374,10 @@ class ProviderRegistryUpgradeStartupTest {
         }
 
         // The address repaired, the person's credential is judged next: the Business link did not win it meanwhile.
-        val migrator = migrator(url)
-        migrator.update(
-            "UPDATE public.auth_directory_inventory SET normalized_email = 'person@example.test' WHERE source_id = ?",
-            person,
-        ) shouldBe 1
-        listOf(person, twin).forEach { repair(migrator, "system_user", it) }
+        runbook(url).decide {
+            address(person, "person@example.test")
+            listOf(person, twin).forEach { release("system_user", it) }
+        }
         stopsBeforeV3(url)
         dispositions(url, person, twin, link) shouldBe
             listOf("CONFLICT_DUPLICATE_CREDENTIAL", "RECONCILED", "CONFLICT_DUPLICATE_CREDENTIAL")
@@ -427,6 +424,174 @@ class ProviderRegistryUpgradeStartupTest {
             stopsBeforeV3(url)
             held(url) shouldBe "HELD:repair_unaudited:expected=1/1:conflicts=2"
             dispositions(url, person, link) shouldBe listOf("CONFLICT_DUPLICATE_CREDENTIAL", "STAGED")
+        }
+    }
+
+    @Test
+    @Order(14)
+    fun `U14 - with Business off a credential both sides name goes to neither and enabling Business picks no winner`() {
+        listOf("ACTIVE", "REVOKED").forEach { status ->
+            val url = prepared("provider_upgrade_u14_${status.lowercase()}", listOf(issuerX))
+            val person = legacySystemUser(url, "person-x@example.test", PROVIDER_X, "sub-x")
+            val link = onlyLink(url)
+            owner(url).update(
+                "UPDATE business_auth.identity_links SET status = ?, revoked_at = CASE WHEN ? = 'REVOKED' THEN NOW() END",
+                status,
+                status,
+            ) shouldBe 1
+
+            repeat(RESTARTS) { attempt ->
+                boot(url, business = false)
+                withClue("$status link, start $attempt with Business off") {
+                    dispositions(url, person, link) shouldBe List(2) { "CONFLICT_DUPLICATE_CREDENTIAL" }
+                    bindings(url) shouldBe emptyList()
+                    businessVersions(url) shouldContainExactly listOf("1")
+                    held(url) shouldBe "HELD:inventory_conflicts_outstanding:expected=1/1:conflicts=2"
+                }
+            }
+
+            withClue("$status link, Business enabled") {
+                stopsBeforeV3(url)
+                dispositions(url, person, link) shouldBe List(2) { "CONFLICT_DUPLICATE_CREDENTIAL" }
+            }
+        }
+    }
+
+    @Test
+    @Order(15)
+    fun `U15 - with Business off a System credential nobody else names is bound and enabling Business leaves it alone`() {
+        val url = prepared("provider_upgrade_u15", listOf(issuerX))
+        val person = legacySystemUser(url, "person-y@example.test", PROVIDER_X, "sub-y")
+        val link = onlyLink(url)
+
+        boot(url, business = false)
+
+        dispositions(url, person, link) shouldBe listOf("RECONCILED", "STAGED")
+        held(url) shouldBe "HELD:business_schema_unreconciled:expected=1/1:conflicts=0"
+        val bound = bindings(url)
+        bound.map { it.substringAfter(':') } shouldBe listOf("system:$person:sub-y:ACTIVE")
+
+        boot(url, business = true)
+
+        phase(url) shouldBe "READY"
+        dispositions(url, person, link) shouldBe listOf("RECONCILED", "QUARANTINED_NO_EMAIL")
+        bindings(url).filter { "sub-y" in it } shouldBe bound
+        bindings(url).map { it.substringAfter(':') } shouldContain "business:${principalOf(url, link)}:sub-x:QUARANTINED"
+    }
+
+    @Test
+    @Order(16)
+    fun `U16 - a Business history without its link relation holds from the first start and on every one after it`() {
+        val url = prepared("provider_upgrade_u16", listOf(issuerX))
+        val person = legacySystemUser(url, "person-x@example.test", PROVIDER_X, "sub-x")
+        migrator(url).execute("DROP TABLE business_auth.identity_links CASCADE")
+
+        val stillHeld = {
+            held(url) shouldBe "HELD:missing_prior_business_inventory:expected=1/0:conflicts=0"
+            owner(url).queryForObject("SELECT business_schema_detected FROM public.auth_directory_readiness", Boolean::class.java) shouldBe
+                true
+            dispositions(url, person) shouldBe listOf("STAGED")
+            bindings(url) shouldBe emptyList()
+        }
+        repeat(RESTARTS) {
+            boot(url, business = false)
+            stillHeld()
+        }
+        // Enabling Business cannot rebuild the lost links; the start stops and the hold keeps its own reason.
+        shouldThrow<Exception> { boot(url, business = true) }
+        stillHeld()
+    }
+
+    @Test
+    @Order(17)
+    fun `U17 - a fresh standalone installation creates no Business table and is ready`() {
+        val url = SharedPostgres.scratchDatabase("provider_upgrade_u17")
+        MetadataLogins.provision(url, postgres.username, postgres.password)
+
+        repeat(RESTARTS) {
+            boot(url, business = false)
+            held(url) shouldBe "READY:-:expected=0/0:conflicts=0"
+            owner(url).queryForObject("SELECT business_schema_detected FROM public.auth_directory_readiness", Boolean::class.java) shouldBe
+                false
+            count(owner(url), "pg_catalog.pg_namespace WHERE nspname = 'business_auth'") shouldBe 0L
+        }
+    }
+
+    @Test
+    @Order(18)
+    fun `U18 - a credential awarded to the System person reaches ready with the losing link removed and on record`() {
+        val url = prepared("provider_upgrade_u18", listOf(issuerX))
+        val person = legacySystemUser(url, "person-x@example.test", PROVIDER_X, "sub-x")
+        val link = onlyLink(url)
+        val principal = principalOf(url, link)
+        stopsBeforeV3(url)
+
+        runbook(url).decide {
+            awardToSystem(link)
+            release("business_identity_link", link, DirectoryRepairRunbook.SOURCE_REMOVED)
+            release("system_user", person)
+        }
+        repeat(RESTARTS) {
+            boot(url, business = true)
+            held(url) shouldBe "READY:-:expected=1/1:conflicts=0"
+            businessVersions(url) shouldContainExactly listOf("1", "2", "3")
+            bindings(url).map { it.substringAfter(':') } shouldBe listOf("system:$person:sub-x:ACTIVE")
+            owner(url).queryForObject(
+                "SELECT concat_ws('|', disposition, conflict_detail, owner_id, raw_issuer, raw_subject) " +
+                    "FROM public.auth_directory_inventory WHERE source_id = ?",
+                String::class.java,
+                link,
+            ) shouldBe "RECONCILED|source_removed|$principal|$issuerX|sub-x"
+        }
+        // The credential is exclusive: a Business binding of it is refused by the directory itself.
+        val taken =
+            shouldThrow<DuplicateKeyException> {
+                migrator(url).update(
+                    "INSERT INTO public.auth_identity_bindings (id, side, local_account_id, provider_id, provider_revision, " +
+                        "namespace_kind, namespace_value, subject, state, generation) SELECT gen_random_uuid(), 'business', ?, " +
+                        "provider_id, provider_revision, namespace_kind, namespace_value, subject, 'QUARANTINED', 1 " +
+                        "FROM public.auth_identity_bindings",
+                    principal,
+                )
+            }
+        taken.message.orEmpty() shouldContain "uq_auth_identity_bindings_namespace_subject"
+    }
+
+    @Test
+    @Order(19)
+    fun `U19 - a staged row whose source is gone stops Business V3 until a decision removed it, on either side`() {
+        listOf("system_user", "business_identity_link").forEach { lost ->
+            val url = prepared("provider_upgrade_u19_$lost", listOf(issuerX))
+            val person = legacySystemUser(url, "person-x@example.test", PROVIDER_X, "sub-x")
+            val link = onlyLink(url)
+            flyway(url).target("78").load().migrate()
+            val gone = if (lost == "system_user") person else link
+            if (lost == "system_user") {
+                // The directory row V78 gave the person goes with them, as a partial restore would leave it.
+                migrator(url).execute("DELETE FROM public.users WHERE id = '$gone'")
+                migrator(url).update("DELETE FROM public.auth_identities WHERE local_account_id = ?", gone) shouldBe 1
+            } else {
+                migrator(url).update("DELETE FROM business_auth.identity_links WHERE id = ?", gone) shouldBe 1
+            }
+
+            repeat(RESTARTS) {
+                withClue("lost $lost") {
+                    stopsBeforeV3(url)
+                    owner(url).queryForObject("SELECT hold_reason FROM public.auth_directory_readiness", String::class.java) shouldBe
+                        "legacy_source_missing"
+                }
+            }
+
+            runbook(url).decide {
+                release(lost, gone, DirectoryRepairRunbook.SOURCE_REMOVED)
+                val other = if (lost == "system_user") link else person
+                release(if (lost == "system_user") "business_identity_link" else "system_user", other)
+            }
+            boot(url, business = true)
+            withClue("lost $lost") {
+                held(url) shouldBe "READY:-:expected=1/1:conflicts=0"
+                bindings(url).size shouldBe 1
+            }
         }
     }
 
@@ -480,43 +645,23 @@ class ProviderRegistryUpgradeStartupTest {
             String::class.java,
         )
 
-    /** The documented repair (docs/metadata-db.md §7.17): release one source row and record the decision. */
-    private fun repair(
-        migrator: JdbcTemplate,
-        sourceKind: String,
-        sourceId: UUID,
-    ) {
-        val previous =
-            migrator.queryForObject(
-                "SELECT disposition FROM public.auth_directory_inventory WHERE source_kind = ? AND source_id = ?",
-                String::class.java,
-                sourceKind,
-                sourceId,
-            )
-        migrator.update(
-            "UPDATE public.auth_directory_inventory SET disposition = 'STAGED', conflict_detail = NULL, revision = revision + 1, " +
-                "updated_at = NOW() WHERE source_kind = ? AND source_id = ?",
-            sourceKind,
-            sourceId,
-        ) shouldBe 1
-        audit(migrator, sourceKind, sourceId, previous)
-    }
+    /** The documented repair (docs/metadata-db.md §7.17), as the migration login. */
+    private fun runbook(url: String) = DirectoryRepairRunbook(DriverManagerDataSource(url, MetadataLogins.MIGRATOR, postgres.password))
 
-    private fun audit(
-        migrator: JdbcTemplate,
-        sourceKind: String,
-        sourceId: UUID,
-        previous: String?,
-    ) = migrator.update(
-        "INSERT INTO public.auth_directory_audit (id, correlation_id, actor_side, actor_id, action, target_account_id, outcome, " +
-            "reason_code, details_json) VALUES (gen_random_uuid(), gen_random_uuid(), 'migration', current_user, 'directory.repair', ?, " +
-            "'RELEASED', 'operator_repair', jsonb_build_object('source_kind', ?::text, 'source_id', ?::text, 'inventory_generation', 1, " +
-            "'previous_disposition', ?::text, 'evidence', 'upgrade test'))",
-        sourceId,
-        sourceKind,
-        sourceId.toString(),
-        previous,
-    )
+    private fun principalOf(
+        url: String,
+        link: UUID,
+    ): UUID =
+        requireNotNull(
+            owner(url).queryForObject("SELECT principal_id FROM business_auth.identity_links WHERE id = ?", UUID::class.java, link),
+        )
+
+    /** Every binding a second connection sees, with its ID: who holds which credential. */
+    private fun bindings(url: String): List<String> =
+        owner(url).queryForList(
+            "SELECT concat_ws(':', id, side, local_account_id, subject, state) FROM public.auth_identity_bindings ORDER BY subject",
+            String::class.java,
+        )
 
     private fun phase(url: String): String? =
         owner(url).queryForObject("SELECT phase FROM public.auth_directory_readiness WHERE singleton_key = 1", String::class.java)

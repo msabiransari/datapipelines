@@ -3167,11 +3167,11 @@ Cross-side external credential ownership keyed by unique `(namespace_kind, names
 
 ### 4.93 `auth_directory_readiness` (#1337, V78)
 
-Singleton (`singleton_key = 1`) migration and reconciliation gate (`phase IN ('HELD', 'READY')`, `inventory_generation`, `checkpoint`, bidirectional System/Business expected and observed counts, `outstanding_conflicts`, `quarantined_count`, `business_schema_detected`, `hold_reason`, `revision`). Every directory writer holds this row `FOR SHARE` until it commits, and PostgreSQL requires `UPDATE` on one column for that lock, so the runtime holds `SELECT` and `UPDATE (singleton_key)`; `chk_auth_directory_readiness_singleton` pins that column to `1`, so the grant changes no value. `phase`, the counts and `hold_reason` are written only by the migration login (`dp_migrator`) through `V78__shared_login_directory_reconcile.sql`. While `HELD`, claiming an address or credential and enabling an account are refused; bound accounts still sign in, and reset, disable, link revoke and principal close still work.
+Singleton (`singleton_key = 1`) migration and reconciliation gate (`phase IN ('HELD', 'READY')`, `inventory_generation`, `checkpoint`, bidirectional System/Business expected and observed counts, `outstanding_conflicts`, `quarantined_count`, `business_schema_detected`, `business_inventory_missing` (signs of an earlier Business installation without its links when V78 staged; never cleared), `hold_reason`, `revision`). Every directory writer holds this row `FOR SHARE` until it commits, and PostgreSQL requires `UPDATE` on one column for that lock, so the runtime holds `SELECT` and `UPDATE (singleton_key)`; `chk_auth_directory_readiness_singleton` pins that column to `1`, so the grant changes no value. `phase`, the counts and `hold_reason` are written only by the migration login (`dp_migrator`) through `V78__shared_login_directory_reconcile.sql`. While `HELD`, claiming an address or credential and enabling an account are refused; bound accounts still sign in, and reset, disable, link revoke and principal close still work.
 
 ### 4.94 `auth_directory_inventory` (#1337, V78)
 
-Migration-staged inventory of legacy human `public.users` and `business_auth.identity_links` rows keyed by `(inventory_generation, source_kind, source_id)` with explicit reconciliation dispositions (`STAGED`, `RECONCILED`, `QUARANTINED_NO_EMAIL`, `CONFLICT_*`). Runtime holds `SELECT` only.
+Migration-staged inventory of legacy human `public.users` and `business_auth.identity_links` rows keyed by `(inventory_generation, source_kind, source_id)` with explicit reconciliation dispositions (`STAGED`, `RECONCILED`, `QUARANTINED_NO_EMAIL`, `CONFLICT_*`). `decision_audit_id`, `decision_revision`, `decision_previous_disposition` and `decision_outcome` (`released`, `source_removed`) hold the row's latest repair decision, all four or none (`chk_auth_directory_inventory_decision`); [§7.17](#717-rolling-back-v78-publicauth_-shared-login-directory-and-business-v3-1337) says how they are accepted. Runtime holds `SELECT` only, so it can neither create nor change a decision.
 
 ### 4.95 `auth_directory_audit` (#1337, V78)
 
@@ -4095,7 +4095,9 @@ V78 ships a repeatable downgrade barrier (`R__shared_login_directory_downgrade_b
 
 **Requirement: old writers are drained and excluded during the backfill.** Stop every application instance of an earlier version, and keep it stopped, before the first instance with V78 starts. V78 reads the existing people and Business links once; a row an old writer adds afterwards is not in that inventory. The barrier and the constraints on `public.users` refuse such a writer, but they do not replace the drain. This holds for every upgrade, whatever order the steps below run in.
 
-**Staging of disputed rows (r3).** V78 stages every existing person in `auth_directory_inventory` before it validates anything. A person whose address is reserved (`system@system.invalid`, `*@keys.invalid`) is staged `CONFLICT_RESERVED_EMAIL`; two people whose addresses are equal after trimming and lowercasing are both staged `CONFLICT_DUPLICATE_EMAIL`. Such a row gets no `auth_identities` row, and its stored address is left byte for byte as it was. No winner is chosen. The two `public.users` CHECKs (`chk_users_human_auth_identity`, `chk_users_human_reserved_email`) are added `NOT VALID`: PostgreSQL still enforces them on every later INSERT and UPDATE, so a direct person insert without a directory reference fails with SQLSTATE 23514 from the V78 commit on, and a disputed row cannot be updated at all (its sign-in is refused generically, before any write). The reconciliation that reaches `READY` validates both CHECKs. The expected counts V78 writes are the baseline of inventory generation 1; no later pass overwrites them.
+**Staging of disputed rows (r3).** V78 stages every existing person in `auth_directory_inventory` before it validates anything. A person whose address is reserved (`system@system.invalid`, `*@keys.invalid`) is staged `CONFLICT_RESERVED_EMAIL`; two people whose addresses are equal after trimming and lowercasing are both staged `CONFLICT_DUPLICATE_EMAIL`. The old schema had no format rule for an address or an external subject, so an address the directory cannot hold (`chk_auth_identities_email_format`: one `@` with text on both sides, at most 320 characters, no white space or control character) is staged `CONFLICT_UNREPRESENTABLE_EMAIL`, and an external person whose subject is blank or longer than 512 characters (`chk_auth_identity_bindings_subject`) is staged `CONFLICT_UNREPRESENTABLE_CREDENTIAL`. Such a row gets no `auth_identities` row and no binding, and its stored values are left byte for byte as they were; the migration never fails on them. No winner is chosen. The two `public.users` CHECKs (`chk_users_human_auth_identity`, `chk_users_human_reserved_email`) are added `NOT VALID`: PostgreSQL still enforces them on every later INSERT and UPDATE, so a direct person insert without a directory reference fails with SQLSTATE 23514 from the V78 commit on, and a disputed row cannot be updated at all (its sign-in is refused generically, before any write). The reconciliation that reaches `READY` validates both CHECKs. The expected counts V78 writes are the baseline of inventory generation 1; no later pass overwrites them.
+
+**Signs of an earlier Business installation.** If the schema `business_auth` holds any relation (its `flyway_schema_history` included) but `business_auth.identity_links` is absent, Business was installed here before and its links cannot be read: a partial restore. V78 records it (`business_schema_detected = TRUE`, `business_inventory_missing = TRUE`) and the directory is `HELD` with `missing_prior_business_inventory` from the first start. No System credential is bound while it stands. With no sign at all the installation is a fresh standalone one: an empty Business inventory, no Business table created, `READY`.
 
 **Start-up order.** Each step commits before the next begins; a failed step leaves the directory `HELD`, and a restart repeats the steps from committed history with the same source IDs (restart checkpoint in brackets):
 
@@ -4103,52 +4105,127 @@ V78 ships a repeatable downgrade barrier (`R__shared_login_directory_downgrade_b
 2. The one-time provider configuration import, on the application pool [`auth_registry_state.initialized`; an initialized registry only compares the configuration for drift].
 3. The namespace backfill, on the migration login: every provider with no `auth_provider_namespaces` row at its current revision gets one from the same resolver and reviewed adapter as the import and System provider management ([Auth §5.1](auth.md#51-provider-configuration-generic)); one `auth_registry_audit` row `provider.namespace_backfill` each [a provider that has its row is never rewritten].
 4. With Business enabled: Business V1 and V2 [`business_auth.flyway_schema_history` version 2].
-5. With Business enabled and V3 pending: a first privileged reconciliation pass. It classifies the staged credentials of BOTH sides before any binding exists: every row whose namespace and subject another owner also names is `CONFLICT_DUPLICATE_CREDENTIAL` (the other owner counts from its live account or link too, so one whose own row is missing or disputed for its address still disputes the credential), a link whose provider namespace is not a verified OIDC issuer equal to its issuer is `CONFLICT_UNMAPPED_NAMESPACE` (or `CONFLICT_DISPUTED_NAMESPACE`); System rows that are clear are bound; the dispositions commit [`checkpoint = 'reconciliation_held'`].
+5. With Business enabled and V3 pending: a first privileged reconciliation pass. It compares the staged credentials of BOTH sides before any binding exists: every row whose namespace and subject another owner also names is `CONFLICT_DUPLICATE_CREDENTIAL` (the other owner counts from its live account or link too, so one whose own row is missing or disputed for its address still disputes the credential; a Business link counts by its own issuer and subject, whatever its status and whether or not its provider is known yet), a link whose provider namespace is not a verified OIDC issuer equal to its issuer is `CONFLICT_UNMAPPED_NAMESPACE` (or `CONFLICT_DISPUTED_NAMESPACE`); System rows that are clear are bound; the dispositions commit [`checkpoint = 'reconciliation_held'`].
 6. Business V3: binds every still-`STAGED` legacy link as an individually `QUARANTINED` email-less binding. It stops, rolled back, when any legacy link is disputed or has no staged row; the dispositions of step 5 stay committed [version 3].
 7. The final privileged reconciliation on the migration login: counts both sides against the baseline and checks both directions of mapping, then sets `READY` (validating the two CHECKs) or keeps `HELD` with the reason [`checkpoint = 'finalized_ready'` or `'reconciliation_held'`].
 
-With Business disabled, steps 4 to 6 do not run. #1327 lifts these seven steps into its controller job.
+With Business disabled, steps 4 to 6 do not run. Step 7 still compares every System credential with every staged Business link before it binds one, on a V1 schema too: a credential both sides name is `CONFLICT_DUPLICATE_CREDENTIAL` on both rows and goes to neither, a System person nobody else names is bound, and the directory stays `HELD` (`business_schema_unreconciled`) until Business is enabled once. #1327 lifts these seven steps into its controller job.
 
 **Privileged offline reconciliation (`V78__shared_login_directory_reconcile.sql`):** run `modules/app/src/main/resources/db/reconciliation/V78__shared_login_directory_reconcile.sql` **only** as the database-owning migration login (`dp_migrator`) while **all System and Business application writers are drained and excluded**, or restart the application, which runs it. The runtime login can read `auth_directory_readiness` and `auth_directory_inventory` and take the readiness row lock, and can never release a hold. The script never moves a `CONFLICT_*` row and never re-creates a missing staged row: **a restart alone changes nothing**.
 
-**Repair of a disputed row or a missing staged row.** Only the migration login, from fresh ownership evidence (or the verified checkpoint), with writers excluded, in one transaction per decision:
+**Repair of a disputed row, a missing staged row or a removed source.** Only the migration login, from fresh ownership evidence (or the verified checkpoint), with writers excluded. One decision is one transaction: `BEGIN;`, the source changes the evidence decides (blocks A to E, as many as needed), block F once for **every** decided source row, `COMMIT;`. The blocks are `psql` statements: set each variable first (`\set source_id '<uuid>'`). Then restart the application (steps 1 to 7), or run the reconciliation script as above.
 
+**A. An address dispute** (`CONFLICT_DUPLICATE_EMAIL`, `CONFLICT_RESERVED_EMAIL`, `CONFLICT_UNREPRESENTABLE_EMAIL`): set the proved address on the staged row. The person's own row cannot be updated while it is disputed; the reconciliation writes the address and its directory reference together. A twin that keeps the shared address needs only block F.
+
+<!-- v78-repair-address:start -->
 ```sql
-BEGIN;
--- 1. Change the source rows the evidence decides. Examples:
---    an address dispute: the staged address the person will hold (the person's row itself cannot be updated while it
---    is disputed; the reconciliation writes the address and its directory reference together)
-UPDATE public.auth_directory_inventory SET normalized_email = '<proved address>'
- WHERE inventory_generation = 1 AND source_kind = 'system_user' AND source_id = '<person>';
---    a credential dispute: the System person loses the external credential, or the Business link is revoked or removed
-UPDATE public.users SET provider = 'bootstrap', provider_subject = email WHERE id = '<person>';
---    a missing staged row: restore it from the verified checkpoint, STAGED, revision 2
--- 2. Release every decided row and record the decision, one audit row per source row:
 UPDATE public.auth_directory_inventory
-   SET disposition = 'STAGED', conflict_detail = NULL, revision = revision + 1, updated_at = NOW()
- WHERE inventory_generation = 1 AND source_kind = '<system_user|business_identity_link>' AND source_id = '<id>';
-INSERT INTO public.auth_directory_audit (id, correlation_id, actor_side, actor_id, action, target_side, target_account_id,
-                                         outcome, reason_code, details_json)
-VALUES (gen_random_uuid(), '<ticket uuid>', 'migration', current_user, 'directory.repair', '<system|business>', '<owner>',
-        'RELEASED', 'operator_repair',
-        jsonb_build_object('source_kind', '<kind>', 'source_id', '<id>', 'inventory_generation', 1,
-                           'previous_disposition', '<CONFLICT_...>', 'evidence', '<reference>'));
-COMMIT;
--- 3. Restart the application (steps 1 to 7), or run the reconciliation script as above.
+   SET normalized_email = :'email', updated_at = NOW()
+ WHERE inventory_generation = (SELECT inventory_generation FROM public.auth_directory_readiness WHERE singleton_key = 1)
+   AND source_kind = 'system_user'
+   AND source_id = :'source_id'::uuid;
 ```
+<!-- v78-repair-address:end -->
 
-A released row (`revision > 1`) without as many `directory.repair` audit rows as it was released holds everything (`repair_unaudited`). A released row whose dispute still stands (the address is still another person's, the credential still named twice) is disputed again: the repair must remove the dispute, not only the mark. Repaired addresses are written in as many passes as they need, because one person may take an address another repaired person still stores; persons who would take each other's stored address are disputed again, so move one of them to a third address first.
+**B. The credential of a person with no directory reference** (`CONFLICT_UNREPRESENTABLE_CREDENTIAL`, or a person who also has an address dispute): set the proved registration and subject on the staged row. `provider` `bootstrap` with the address as `subject` removes the external credential. The reconciliation writes them to the person with the address.
+
+<!-- v78-repair-staged-credential:start -->
+```sql
+UPDATE public.auth_directory_inventory
+   SET raw_issuer = :'provider', raw_subject = :'subject', updated_at = NOW()
+ WHERE inventory_generation = (SELECT inventory_generation FROM public.auth_directory_readiness WHERE singleton_key = 1)
+   AND source_kind = 'system_user'
+   AND source_id = :'source_id'::uuid;
+```
+<!-- v78-repair-staged-credential:end -->
+
+**C. A credential dispute, awarded to the Business link** (`CONFLICT_DUPLICATE_CREDENTIAL`): the System person keeps the address and loses the external credential. Run block F for the person and for the link, both with the outcome `released`.
+
+<!-- v78-repair-award-business:start -->
+```sql
+UPDATE public.users
+   SET provider = 'bootstrap', provider_subject = email, updated_at = NOW()
+ WHERE id = :'source_id'::uuid;
+```
+<!-- v78-repair-award-business:end -->
+
+**D. A credential dispute, awarded to the System person** (`CONFLICT_DUPLICATE_CREDENTIAL`): the losing Business link is deleted. Changing its status to `REVOKED` is not a repair: a revoked link keeps its credential, so it still disputes the System person. Run block F for the link with the outcome `source_removed`, and for the person with `released`. The staged row keeps the link's ID, owner, issuer and subject as the record of the loser.
+
+<!-- v78-repair-award-system:start -->
+```sql
+DELETE FROM business_auth.identity_links
+ WHERE id = :'source_id'::uuid;
+```
+<!-- v78-repair-award-system:end -->
+
+**E. A missing staged row** (`legacy_inventory_missing`): restore it from the verified checkpoint, then run block F for it with the outcome `released`. `source_kind` is `system_user` or `business_identity_link`, `side` is `system` or `business`, and `email` is empty for a link.
+
+<!-- v78-repair-restore-row:start -->
+```sql
+INSERT INTO public.auth_directory_inventory (
+    inventory_generation, source_kind, source_id, side, owner_id, normalized_email, raw_issuer, raw_subject,
+    disposition, conflict_detail
+)
+SELECT inventory_generation, :'source_kind', :'source_id'::uuid, :'side', :'owner_id'::uuid, NULLIF(:'email', ''),
+       :'raw_issuer', :'raw_subject', 'STAGED', 'restored from the verified checkpoint'
+  FROM public.auth_directory_readiness
+ WHERE singleton_key = 1;
+```
+<!-- v78-repair-restore-row:end -->
+
+**F. Release the row and record the decision** (it must answer `INSERT 0 1`). `outcome` is `released`, or `source_removed` when the source row (a person or a link) is deleted by this decision; `ticket` is a UUID that groups the rows of one decision; `evidence` is a reference, never an address or a subject.
+
+<!-- v78-repair-release:start -->
+```sql
+WITH decided AS (
+    UPDATE public.auth_directory_inventory inv
+       SET disposition = 'STAGED',
+           conflict_detail = NULL,
+           revision = inv.revision + 1,
+           decision_audit_id = gen_random_uuid(),
+           decision_revision = inv.revision + 1,
+           decision_previous_disposition = inv.disposition,
+           decision_outcome = :'outcome',
+           updated_at = NOW()
+     WHERE inv.inventory_generation = (SELECT inventory_generation FROM public.auth_directory_readiness WHERE singleton_key = 1)
+       AND inv.source_kind = :'source_kind'
+       AND inv.source_id = :'source_id'::uuid
+    RETURNING inv.*
+)
+INSERT INTO public.auth_directory_audit (
+    id, correlation_id, actor_side, actor_id, action, target_side, target_account_id,
+    before_revision, after_revision, outcome, reason_code, details_json
+)
+SELECT d.decision_audit_id, :'ticket'::uuid, 'migration', current_user, 'directory.repair', d.side, d.owner_id,
+       d.revision - 1, d.revision, 'RELEASED', 'operator_repair',
+       jsonb_build_object(
+           'source_kind', d.source_kind,
+           'source_id', d.source_id,
+           'inventory_generation', d.inventory_generation,
+           'released_revision', d.revision,
+           'previous_disposition', d.decision_previous_disposition,
+           'decision_outcome', d.decision_outcome,
+           'evidence', :'evidence'
+       )
+  FROM decided d;
+```
+<!-- v78-repair-release:end -->
+
+The decision is accepted from the staged row's `decision_*` columns, which only the migration login can write; the audit row they name is the record. A row with `revision > 1` whose columns do not describe exactly its current revision, or whose audit row is missing or names another source, generation, revision, previous disposition or outcome, holds everything (`repair_unaudited`): an audit row alone, which the runtime login could insert, releases nothing. A staged row whose person or link no longer exists settles as `RECONCILED` / `source_removed` only with the outcome `source_removed`; without it the directory holds (`legacy_source_missing`).
+
+A released row whose dispute still stands (the address is still another person's, the credential still named twice, the value still cannot be held) is disputed again: the repair must remove the dispute, not only the mark. Repaired addresses are written in as many passes as they need, because one person may take an address another repaired person still stores; persons who would take each other's stored address are disputed again, so move one of them to a third address first.
 
 | `hold_reason` | What to do |
 |---|---|
 | `awaiting_directory_finalization`, `awaiting_business_reconciliation`, `business_enablement_reconciliation` | The start-up stopped before step 7. Fix what stopped it and start again. |
-| `inventory_conflicts_outstanding` | Read `auth_directory_inventory` where `disposition LIKE 'CONFLICT_%'`: `CONFLICT_DUPLICATE_EMAIL` and `CONFLICT_RESERVED_EMAIL` (addresses), `CONFLICT_DUPLICATE_CREDENTIAL` (a credential two owners name, on either side; it goes to neither), `CONFLICT_UNMAPPED_NAMESPACE` (no provider, or no reviewed contract for it) and `CONFLICT_DISPUTED_NAMESPACE`. Decide from fresh evidence and run the repair above. |
+| `inventory_conflicts_outstanding` | Read `auth_directory_inventory` where `disposition LIKE 'CONFLICT_%'`: `CONFLICT_DUPLICATE_EMAIL`, `CONFLICT_RESERVED_EMAIL` and `CONFLICT_UNREPRESENTABLE_EMAIL` (addresses), `CONFLICT_UNREPRESENTABLE_CREDENTIAL` (a subject the directory cannot hold), `CONFLICT_DUPLICATE_CREDENTIAL` (a credential two owners name, on either side; it goes to neither), `CONFLICT_UNMAPPED_NAMESPACE` (no provider, or no reviewed contract for it) and `CONFLICT_DISPUTED_NAMESPACE`. Decide from fresh evidence and run the repair above. |
 | `legacy_inventory_missing` | A staged legacy row is missing (fewer staged rows than the baseline), or a Business link has neither a staged row nor its enrollment attempt. Restore the staged row from the verified checkpoint with the repair above; a link an old writer added is removed. |
-| `repair_unaudited` | A row was released without its decision on record. Until then no credential is judged and Business V3 stops before it binds a link. Write the missing `directory.repair` audit rows, or put the row back. |
+| `repair_unaudited` | A row was released without an accepted decision. Until then no credential is judged and Business V3 stops before it binds a link. Take the decision again with block F, which releases the row with its record. |
+| `legacy_source_missing` | A staged row that is not settled names a person or a Business link that no longer exists, and no decision removed it: a partial restore, or a writer that was not drained. Business V3 stops. Restore the source from the verified checkpoint, or, if the evidence says the source is gone for good, run block F for the row with the outcome `source_removed`. |
 | `disputed_provider_namespace` | A provider with bound credentials has no verified namespace at the bound revision. Restore its previous trust configuration, rerun. |
 | `system_inventory_count_mismatch`, `business_inventory_count_mismatch`, `business_bindings_unmatched` | Rows exist on one side only. A writer was not drained, or a restore was partial. Find the unmatched rows before anything else. |
 | `business_schema_unreconciled` | Business is installed without V3. Start once with Business enabled. |
-| `missing_prior_business_inventory` | The Business schema that was inventoried is gone. Restore it; dropping it does not free its addresses. |
+| `missing_prior_business_inventory` | Business was installed here and its links cannot be read: the relation went after it was inventoried, or it was already absent when V78 staged (`business_inventory_missing = TRUE`). No repair releases this and dropping the schema does not free its credentials. Restore the **complete** installation, public and Business, from the verified checkpoint and upgrade it again; when the relation went only after V78, restoring the Business schema of that same upgraded database is enough. A first enablement of Business that failed before its first migration also reads so while Business is off again: enable Business to finish it. |
 
 **Rolling back V78 (and optional Business V3) to V77** (when no migration later than V78 has been applied and all application instances are stopped):
 

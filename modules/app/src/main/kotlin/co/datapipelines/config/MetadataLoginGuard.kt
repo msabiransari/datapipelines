@@ -369,7 +369,10 @@ internal class MetadataLoginGuard(
             UPDATE public.auth_directory_readiness
                SET phase = 'HELD',
                    checkpoint = 'business_enablement_in_progress',
-                   hold_reason = 'business_enablement_reconciliation',
+                   hold_reason = CASE
+                       WHEN business_inventory_missing THEN 'missing_prior_business_inventory'
+                       ELSE 'business_enablement_reconciliation'
+                   END,
                    revision = revision + 1,
                    updated_at = NOW()
              WHERE singleton_key = 1

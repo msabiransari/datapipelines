@@ -1,0 +1,544 @@
+package co.datapipelines.integration
+
+import co.datapipelines.application.directory.SharedLoginDirectoryCoordinator
+import co.datapipelines.auth.AuditLogger
+import co.datapipelines.auth.AuthCache
+import co.datapipelines.auth.AuthProperties
+import co.datapipelines.auth.DirectoryReservationCommand
+import co.datapipelines.auth.DirectoryReservationOutcome
+import co.datapipelines.auth.LocalAuthService
+import co.datapipelines.auth.LoginSide
+import co.datapipelines.auth.NamespaceKind
+import co.datapipelines.auth.ReservationIntentKind
+import co.datapipelines.auth.SecretHasher
+import co.datapipelines.auth.SharedLoginDirectoryRepository
+import co.datapipelines.auth.UserRepository
+import co.datapipelines.auth.UserService
+import co.datapipelines.auth.VerifiedCredentialInput
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import io.kotest.matchers.shouldBe
+import org.springframework.dao.DataAccessException
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.jdbc.datasource.DriverManagerDataSource
+import java.io.File
+import java.sql.SQLException
+import java.util.UUID
+
+/** One installation's database, reached with the migration login that owns it. */
+internal class UpgradedInstallation(
+    val ref: SharedE2e.SharedPostgresRef,
+) {
+    val jdbc = JdbcTemplate(DriverManagerDataSource(ref.jdbcUrl, MetadataLogins.MIGRATOR, ref.password))
+
+    fun migratePublic(target: String) = migrate("db/migration", target, schema = null)
+
+    fun migrateBusiness(target: String) = migrate("db/business-auth", target, schema = "business_auth")
+
+    fun reconcile() = jdbc.execute(resource("db/reconciliation/V78__shared_login_directory_reconcile.sql").readText())
+
+    /** The owner's own connection: what another session sees once each step committed. */
+    fun secondConnection() = DirectoryObserver(JdbcTemplate(DriverManagerDataSource(ref.jdbcUrl, ref.username, ref.password)))
+
+    /** A provider row as the V77 import left it, before V78; its namespace is written after V78 by [oidcNamespace]. */
+    fun oidcProviderBeforeV78(
+        registration: String,
+        issuer: String,
+    ) {
+        jdbc.update(
+            """
+            INSERT INTO public.auth_providers (
+                id, registration_id, protocol, system_enabled, display_name, issuer_uri, discovery_uri, jwks_uri,
+                callback_uri, client_id, credential_ref, owner_id
+            ) VALUES (gen_random_uuid(), ?, 'oidc', TRUE, 'Corp', ?, ?, ?, 'http://localhost/callback', 'client', 'ref', 'system')
+            """.trimIndent(),
+            registration,
+            issuer,
+            "$issuer/.well-known/openid-configuration",
+            "$issuer/jwks",
+        )
+    }
+
+    fun oidcNamespace(
+        registration: String,
+        issuer: String,
+    ) = namespace(
+        requireNotNull(
+            jdbc.queryForObject("SELECT id FROM public.auth_providers WHERE registration_id = ?", UUID::class.java, registration),
+        ),
+        issuer,
+        "VERIFIED",
+    )
+
+    /** The documented repair (docs/metadata-db.md §7.17), run as the migration login from the document's own blocks. */
+    val runbook = DirectoryRepairRunbook(DriverManagerDataSource(ref.jdbcUrl, MetadataLogins.MIGRATOR, ref.password))
+
+    fun replica() = WriterReplica(DriverManagerDataSource(ref.jdbcUrl, MetadataLogins.RUNTIME, ref.password))
+
+    /** A session of the login the application runs with. */
+    val runtime = JdbcTemplate(DriverManagerDataSource(ref.jdbcUrl, MetadataLogins.RUNTIME, ref.password))
+
+    fun legacyUser(
+        email: String,
+        provider: String,
+        subject: String,
+        id: UUID = UUID.randomUUID(),
+    ): UUID {
+        jdbc.update(
+            "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                "VALUES (?, ?, 'Legacy', ?, ?, TRUE, FALSE)",
+            id,
+            email,
+            provider,
+            subject,
+        )
+        return id
+    }
+
+    fun oidcProvider(
+        registration: String,
+        issuer: String,
+        state: String = "VERIFIED",
+    ): UUID {
+        val id = UUID.randomUUID()
+        jdbc.update(
+            """
+            INSERT INTO public.auth_providers (
+                id, registration_id, protocol, system_enabled, display_name, issuer_uri, discovery_uri, jwks_uri,
+                callback_uri, client_id, credential_ref, owner_id
+            ) VALUES (?, ?, 'oidc', TRUE, 'Corp', ?, ?, ?, 'http://localhost/callback', 'client', 'ref', 'system')
+            """.trimIndent(),
+            id,
+            registration,
+            issuer,
+            "$issuer/.well-known/openid-configuration",
+            "$issuer/jwks",
+        )
+        namespace(id, issuer, state)
+        return id
+    }
+
+    /** An OAuth registration that a reviewed adapter mapped to the subjects of [issuer]. */
+    fun oauthAlias(
+        registration: String,
+        issuer: String,
+    ) {
+        val id = UUID.randomUUID()
+        jdbc.update(
+            """
+            INSERT INTO public.auth_providers (
+                id, registration_id, protocol, system_enabled, display_name, authorization_uri, token_uri, user_info_uri,
+                user_name_attribute, scopes_json, callback_uri, client_id, credential_ref, owner_id
+            ) VALUES (?, ?, 'oauth2', TRUE, 'Corp OAuth', ?, ?, ?, 'id', '["user"]', 'http://localhost/callback', 'client',
+                      'ref', 'system')
+            """.trimIndent(),
+            id,
+            registration,
+            "$issuer/authorize",
+            "$issuer/token",
+            "$issuer/user",
+        )
+        namespace(id, issuer, "VERIFIED")
+    }
+
+    private fun namespace(
+        provider: UUID,
+        issuer: String,
+        state: String,
+    ) = jdbc.update(
+        "INSERT INTO public.auth_provider_namespaces (provider_id, provider_revision, namespace_kind, namespace_value, " +
+            "subject_rule_id, evidence_revision, state) VALUES (?, 1, 'oidc_issuer', ?, 'test:rule', 'test:1', ?)",
+        provider,
+        issuer,
+        state,
+    )
+
+    /** Releases one disputed or restored person back to STAGED with its decision; the next reconciliation judges it. */
+    fun repair(
+        person: UUID,
+        correctedEmail: String? = null,
+    ) = runbook.decide {
+        correctedEmail?.let { address(person, it) }
+        release("system_user", person)
+    }
+
+    fun provider(registration: String): UUID =
+        requireNotNull(
+            jdbc.queryForObject("SELECT id FROM public.auth_providers WHERE registration_id = ?", UUID::class.java, registration),
+        )
+
+    fun businessHuman(): UUID {
+        val id = UUID.randomUUID()
+        jdbc.update("INSERT INTO business_auth.principals (id, kind) VALUES (?, 'human')", id)
+        return id
+    }
+
+    fun legacyLink(
+        principal: UUID,
+        issuer: String,
+        subject: String,
+        status: String,
+    ): UUID {
+        val id = UUID.randomUUID()
+        jdbc.update(
+            "INSERT INTO business_auth.identity_links (id, principal_id, issuer, subject, status, revoked_at) " +
+                "VALUES (?, ?, ?, ?, ?, CASE WHEN ? = 'REVOKED' THEN NOW() END)",
+            id,
+            principal,
+            issuer,
+            subject,
+            status,
+            status,
+        )
+        return id
+    }
+
+    /** Inserts a person or service with exactly this directory reference; the SQLSTATE that refused it, or null. */
+    fun insertDirectly(reference: DirectReference): String? =
+        runCatching {
+            jdbc.update(
+                "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind, " +
+                    "auth_identity_id, auth_identity_side) VALUES (?, ?, 'Direct', 'local', ?, TRUE, FALSE, ?, ?, ?)",
+                UUID.randomUUID(),
+                "direct@example.test",
+                "direct",
+                reference.kind,
+                reference.identity,
+                reference.side,
+            )
+        }.exceptionOrNull()?.let { ((it as DataAccessException).mostSpecificCause as SQLException).sqlState }
+
+    /** A System identity whose person is not written yet: the identity and the account it is reserved for. */
+    fun reservedSystemIdentity(email: String): Pair<UUID, UUID> {
+        val identity = UUID.randomUUID()
+        val account = UUID.randomUUID()
+        jdbc.update(
+            "INSERT INTO public.auth_identities (id, normalized_email, side, local_account_id, state, ever_active) " +
+                "VALUES (?, ?, 'system', ?, 'ACTIVE', TRUE)",
+            identity,
+            email,
+            account,
+        )
+        return identity to account
+    }
+
+    /** The staged row a settled source leaves behind. */
+    fun stagedRecord(source: UUID): String? =
+        jdbc.queryForObject(
+            "SELECT concat_ws('|', disposition, conflict_detail, owner_id, raw_issuer, raw_subject) " +
+                "FROM public.auth_directory_inventory WHERE source_id = ?",
+            String::class.java,
+            source,
+        )
+
+    /** One person's staged row and its repair record, whole, so a planted mismatch can be undone exactly. */
+    fun decisionOf(person: UUID): Pair<String?, String?> =
+        jdbc.queryForObject(
+            "SELECT to_jsonb(i)::text FROM public.auth_directory_inventory i WHERE source_id = ?",
+            String::class.java,
+            person,
+        ) to
+            jdbc.queryForObject(
+                "SELECT to_jsonb(a)::text FROM public.auth_directory_audit a WHERE target_account_id = ?",
+                String::class.java,
+                person,
+            )
+
+    fun restoreDecision(
+        person: UUID,
+        saved: Pair<String?, String?>,
+    ) {
+        jdbc.update("DELETE FROM public.auth_directory_inventory WHERE source_id = ?", person)
+        jdbc.update("DELETE FROM public.auth_directory_audit WHERE target_account_id = ?", person)
+        listOf("auth_directory_inventory" to saved.first, "auth_directory_audit" to saved.second).forEach { (table, row) ->
+            jdbc.update("INSERT INTO public.$table SELECT * FROM jsonb_populate_record(NULL::public.$table, ?::jsonb)", row) shouldBe 1
+        }
+    }
+
+    fun readiness(): String? =
+        jdbc.queryForObject(
+            "SELECT phase || ':' || COALESCE(hold_reason, '-') FROM public.auth_directory_readiness",
+            String::class.java,
+        )
+
+    fun disposition(user: UUID): String? =
+        jdbc.queryForObject(
+            "SELECT disposition FROM public.auth_directory_inventory WHERE source_id = ?",
+            String::class.java,
+            user,
+        )
+
+    fun userRow(user: UUID): String? =
+        jdbc.queryForObject("SELECT to_jsonb(u)::text FROM public.users u WHERE id = ?", String::class.java, user)
+
+    /** The account each failed password sign-in was recorded against; a dash is nobody. */
+    fun failedSignInUsers(): List<String> =
+        jdbc.queryForList(
+            "SELECT COALESCE(user_id::text, '-') FROM public.audit_log WHERE event = 'auth.login.bad_credentials' ORDER BY id",
+            String::class.java,
+        )
+
+    fun bindings(): List<String> =
+        jdbc.queryForList(
+            "SELECT concat_ws(':', side, local_account_id, namespace_value, subject, state) FROM public.auth_identity_bindings",
+            String::class.java,
+        )
+
+    /** Flyway reaches this module at run time only, so it is configured by name. */
+    private fun migrate(
+        location: String,
+        target: String,
+        schema: String?,
+    ) {
+        val flywayType = Class.forName("org.flywaydb.core.Flyway")
+        val config = flywayType.getMethod("configure").invoke(null)
+
+        fun set(
+            name: String,
+            type: Class<*>,
+            value: Any,
+        ) = config.javaClass.getMethod(name, type).invoke(config, value)
+        config.javaClass
+            .getMethod("dataSource", String::class.java, String::class.java, String::class.java)
+            .invoke(config, ref.jdbcUrl, MetadataLogins.MIGRATOR, ref.password)
+        set("locations", Array<String>::class.java, arrayOf("filesystem:${resource(location).absolutePath}"))
+        set("target", String::class.java, target)
+        set("placeholders", Map::class.java, mapOf("runtimeRole" to MetadataLogins.RUNTIME))
+        if (schema != null) {
+            set("schemas", Array<String>::class.java, arrayOf(schema))
+            set("defaultSchema", String::class.java, schema)
+        }
+        val flyway = config.javaClass.getMethod("load").invoke(config)
+        flywayType.getMethod("migrate").invoke(flyway)
+    }
+
+    private fun resource(relative: String): File {
+        val root = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").isFile }
+        return File(root, "modules/app/src/main/resources/$relative")
+    }
+}
+
+/** Five legacy people upgraded to V78: two who share an address, one on a reserved address, two without a dispute. */
+internal class DisputedInstallation(
+    val db: UpgradedInstallation,
+) {
+    // The row that keeps the shared address is judged first, while the other twin's row still stores it.
+    private val upper = db.legacyUser("Twin@Example.test", "local", "twin-upper", id = UUID(0L, 1L))
+    private val lower = db.legacyUser("twin@example.test", "local", "twin-lower", id = UUID(0L, 2L))
+    private val robot = db.legacyUser("robot@keys.invalid", "local", "robot")
+    val local = db.legacyUser("local@example.test", "local", "local@example.test")
+    val returning = db.legacyUser("returning@example.test", "corp", "subject-returning")
+    val disputedPeople = Triple(upper, lower, robot)
+
+    init {
+        db.oidcProviderBeforeV78("corp", "https://corp.example")
+        db.migratePublic("78")
+        db.oidcNamespace("corp", "https://corp.example")
+    }
+}
+
+/** People as the V77 schema allowed them: five the directory cannot hold as they are, and one ordinary person. */
+internal class UnrepresentableInstallation(
+    val db: UpgradedInstallation,
+) {
+    val noAt = db.legacyUser("no-at-sign", "local", "no-at")
+    val innerSpace = db.legacyUser("Inner Space@example.test", "local", "inner")
+    val tooLong = db.legacyUser("a".repeat(TOO_LONG_EMAIL) + "@example.test", "local", "long")
+    val blankSubject = db.legacyUser("blank.subject@example.test", "corp", "  ")
+    val longSubject = db.legacyUser("Long.Subject@example.test", "corp", "s".repeat(TOO_LONG_SUBJECT))
+    val ordinary = db.legacyUser("ordinary@example.test", "local", "ordinary@example.test")
+    val expected =
+        mapOf(
+            noAt to "CONFLICT_UNREPRESENTABLE_EMAIL",
+            innerSpace to "CONFLICT_UNREPRESENTABLE_EMAIL",
+            tooLong to "CONFLICT_UNREPRESENTABLE_EMAIL",
+            blankSubject to "CONFLICT_UNREPRESENTABLE_CREDENTIAL",
+            longSubject to "CONFLICT_UNREPRESENTABLE_CREDENTIAL",
+        )
+    val stored = expected.keys.associateWith(db.secondConnection()::storedLogin)
+
+    init {
+        db.oidcProviderBeforeV78("corp", "https://corp.example")
+        db.migratePublic("78")
+        db.oidcNamespace("corp", "https://corp.example")
+    }
+
+    private companion object {
+        const val TOO_LONG_EMAIL = 310
+        const val TOO_LONG_SUBJECT = 513
+    }
+}
+
+/** One directory reference as a direct insert would write it. */
+internal data class DirectReference(
+    val kind: String,
+    val identity: UUID?,
+    val side: String?,
+)
+
+/** Reads committed rows from another session. */
+internal class DirectoryObserver(
+    private val jdbc: JdbcTemplate,
+) {
+    fun disposition(user: UUID): String? =
+        jdbc.queryForObject(
+            "SELECT disposition FROM public.auth_directory_inventory WHERE source_id = ?",
+            String::class.java,
+            user,
+        )
+
+    fun identityOf(user: UUID): String? =
+        jdbc
+            .queryForList("SELECT normalized_email FROM public.auth_identities WHERE local_account_id = ?", String::class.java, user)
+            .singleOrNull()
+
+    fun displayName(user: UUID): String? =
+        jdbc.queryForObject("SELECT display_name FROM public.users WHERE id = ?", String::class.java, user)
+
+    fun storedEmail(user: UUID): String? = jdbc.queryForObject("SELECT email FROM public.users WHERE id = ?", String::class.java, user)
+
+    /** The stored address, registration and subject, byte for byte. */
+    fun storedLogin(user: UUID): String? =
+        jdbc.queryForObject("SELECT concat_ws('|', email, provider, provider_subject) FROM public.users WHERE id = ?", String::class.java, user)
+
+    fun counts(): String? =
+        jdbc.queryForObject(
+            "SELECT phase || ':' || COALESCE(hold_reason, '-') || ':expected=' || expected_system_count || ':observed=' || " +
+                "observed_system_count || ':conflicts=' || outstanding_conflicts FROM public.auth_directory_readiness",
+            String::class.java,
+        )
+
+    fun presentSystemRows(): Long? =
+        jdbc.queryForObject("SELECT count(*) FROM public.auth_directory_inventory WHERE source_kind = 'system_user'", Long::class.java)
+
+    fun validatedChecks(): List<String> =
+        jdbc.queryForList(
+            "SELECT conname || ':' || convalidated FROM pg_catalog.pg_constraint WHERE conrelid = 'public.users'::regclass " +
+                "AND conname IN ('chk_users_human_auth_identity', 'chk_users_human_reserved_email') ORDER BY conname",
+            String::class.java,
+        )
+}
+
+/** One more replica of the writer, under the runtime login, as a restarted application would run it. */
+internal class WriterReplica(
+    dataSource: DriverManagerDataSource,
+) : AutoCloseable {
+    private val directory =
+        SharedLoginDirectoryCoordinator(
+            SharedLoginDirectoryRepository(JdbcTemplate(dataSource), jacksonObjectMapper()),
+            DataSourceTransactionManager(dataSource),
+        )
+
+    private val users = UserRepository(NamedParameterJdbcTemplate(dataSource))
+    private val audit = AuditLogger(NamedParameterJdbcTemplate(dataSource), jacksonObjectMapper())
+    private val properties = AuthProperties()
+
+    fun passwordSignIn(email: String) = LocalAuthService(users, TestHasher, properties, audit).authenticate(email, "right", null, null)
+
+    fun federatedClaim(
+        email: String,
+        provider: UUID,
+        issuer: String,
+        subject: String,
+    ) = UserService(users, AuthCache(properties), properties, audit, directory).claimFederatedLogin(
+        email = email,
+        displayName = "Changed",
+        pictureUrl = null,
+        provider = "corp",
+        providerSubject = subject,
+        credential = VerifiedCredentialInput(provider, 1L, NamespaceKind.OIDC_ISSUER, issuer, subject),
+    )
+
+    /** The insert the application writes a reserved person with. */
+    fun insertReserved(
+        account: UUID,
+        identity: UUID,
+        email: String,
+    ) = requireNotNull(
+        users.insertFirstLogin(
+            email = email,
+            displayName = "Reserved",
+            profilePictureUrl = null,
+            provider = "local",
+            providerSubject = email,
+            isAdmin = false,
+            id = account,
+            authIdentityId = identity,
+            authIdentitySide = LoginSide.SYSTEM.wire,
+        ),
+    )
+
+    fun updateProfile(
+        user: UUID,
+        displayName: String,
+    ) = users.updateDisplayProfile(user, displayName, null)
+
+    fun newLocalAccount(email: String) =
+        directory.execute(
+            DirectoryReservationCommand<Unit>(
+                intentKind = ReservationIntentKind.SYSTEM_LOCAL_CREATE,
+                actorSide = "system",
+                actorId = "test",
+                side = LoginSide.SYSTEM,
+                localAccountId = UUID.randomUUID(),
+                rawEmail = email,
+            ) {},
+        )
+
+    fun businessReservation(
+        principal: UUID,
+        email: String,
+        provider: UUID,
+        issuer: String,
+        subject: String,
+    ) = directory.execute(
+        DirectoryReservationCommand<Unit>(
+            intentKind = ReservationIntentKind.BUSINESS_ENROLLMENT_RESERVE,
+            actorSide = "business",
+            actorId = "test",
+            side = LoginSide.BUSINESS,
+            localAccountId = principal,
+            rawEmail = email,
+            credential = VerifiedCredentialInput(provider, 1L, NamespaceKind.OIDC_ISSUER, issuer, subject),
+        ) {},
+    )
+
+    fun returning(
+        issuer: String,
+        subject: String,
+    ): DirectoryReservationOutcome<Unit> {
+        val provider = directory.findSystemBindingByCredential(NamespaceKind.OIDC_ISSUER, issuer, subject)
+        return directory.execute(
+            DirectoryReservationCommand<Unit>(
+                intentKind = ReservationIntentKind.SYSTEM_FEDERATED_RETURNING,
+                actorSide = "system",
+                actorId = "test",
+                side = LoginSide.SYSTEM,
+                localAccountId = UUID.randomUUID(),
+                credential =
+                    VerifiedCredentialInput(
+                        requireNotNull(provider).providerId,
+                        provider.providerRevision,
+                        NamespaceKind.OIDC_ISSUER,
+                        issuer,
+                        subject,
+                    ),
+            ) {},
+        )
+    }
+
+    override fun close() = Unit
+}
+
+/** Accepts one password against one stored value, so a refusal can only come from the account. */
+internal object TestHasher : SecretHasher {
+    const val HASH = "test-hash"
+
+    override fun hash(raw: String): String = HASH
+
+    override fun verify(
+        encodedHash: String,
+        raw: String,
+    ): Boolean = encodedHash == HASH && raw == "right"
+}

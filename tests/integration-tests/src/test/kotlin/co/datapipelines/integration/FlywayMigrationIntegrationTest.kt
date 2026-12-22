@@ -3230,6 +3230,7 @@ class FlywayMigrationIntegrationTest {
                 "chk_auth_directory_audit_outcome",
                 "chk_auth_directory_audit_reason",
                 "chk_auth_directory_audit_target_side",
+                "chk_auth_directory_inventory_decision",
                 "chk_auth_directory_inventory_disp",
                 "chk_auth_directory_inventory_gen",
                 "chk_auth_directory_inventory_kind",
