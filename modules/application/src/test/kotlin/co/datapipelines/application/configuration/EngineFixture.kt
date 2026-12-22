@@ -1,0 +1,186 @@
+package co.datapipelines.application.configuration
+
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.node.JsonNodeFactory
+import io.kotest.matchers.shouldBe
+import java.time.Instant
+import java.util.UUID
+
+internal const val WINDOW = "datapipelines.fixture.window-days"
+internal const val LIMIT = "datapipelines.fixture.ceiling"
+internal const val SUSPENDED = "datapipelines.fixture.suspended"
+internal const val EMPTY = "datapipelines.fixture.empty"
+internal const val EXTRA = "datapipelines.fixture.extra"
+internal const val WINDOW_ALIAS = "FIXTURE_WINDOW_DAYS"
+internal const val CANARY = "canary-invalid-setting-9f3a"
+internal val GEN: UUID = UUID.fromString("00000000-0000-4000-8000-000000000135")
+internal val OTHER_GEN: UUID = UUID.fromString("00000000-0000-4000-8000-000000000136")
+internal val NOW: Instant = Instant.parse("2026-01-01T00:00:00Z")
+internal val json: JsonNodeFactory = JsonNodeFactory.instance
+
+internal fun num(value: Int): JsonNode = json.numberNode(value)
+
+internal class EngineFixture(
+    private val text: String = engineCatalogText,
+    private val editCatalog: (SettingsCatalog) -> SettingsCatalog = { it },
+) {
+    val events = mutableListOf<String>()
+    val window = RecordingAdapter(WINDOW, events)
+    val limit = RecordingAdapter(LIMIT, events)
+    val textAdapter = RecordingAdapter(EMPTY, events)
+    val registry = SettingsAdapterRegistry(listOf(window, limit, textAdapter))
+    val catalog = editCatalog(load(text))
+    val provider = ConfigurationSnapshotProvider()
+    val store = RecordingStore(provider, events)
+    var inputs = FirstRunInputs()
+    var supplierCalls = 0
+    var failSupplier = false
+
+    val engine =
+        ConfigurationEngine(
+            catalog = catalog,
+            adapters = registry,
+            store = store,
+            provider = provider,
+            firstRunInputs = {
+                check(store.locked)
+                supplierCalls++
+                check(!failSupplier) { CANARY }
+                inputs
+            },
+            newGeneration = { GEN },
+            now = { NOW },
+            rules =
+                listOf(
+                    ConfigurationRule { values ->
+                        val windowDays = values[WINDOW]?.intValue()
+                        val ceiling = values[LIMIT]?.intValue()
+                        windowDays != null && ceiling != null && windowDays <= ceiling
+                    },
+                ),
+        )
+
+    fun load(source: String): SettingsCatalog = SettingsCatalogLoader(registry).load(source.toByteArray())
+
+    fun boot(): ConfigurationRevision {
+        val value = (engine.initialize() as ConfigurationOutcome.Applied).snapshot.target
+        store.state?.head?.id shouldBe value.id
+        return value
+    }
+
+    fun set(
+        base: ConfigurationHead,
+        value: Int,
+    ): ConfigurationOutcome = engine.save(base, listOf(ConfigurationEdit.Set(WINDOW, num(value))))
+
+    fun target(): ConfigurationRevision = requireNotNull(store.state?.head)
+}
+
+internal val engineCatalogText: String by lazy {
+    checkNotNull(EngineFixture::class.java.getResourceAsStream("/configuration/engine-catalog.yml"))
+        .use { it.readBytes().decodeToString() }
+}
+
+internal class RecordingAdapter(
+    override val settingId: String,
+    private val events: MutableList<String>,
+) : SettingAdapter<BoundNumber> {
+    var failBind = false
+    var rejectText = false
+    private var active: BoundNumber? = null
+
+    override fun validate(candidate: JsonNode): List<String> {
+        events += "validate:$settingId"
+        return if (rejectText) listOf("refused input $candidate") else emptyList()
+    }
+
+    override fun snapshot(candidate: JsonNode): BoundNumber {
+        events += "bind:$settingId"
+        check(!failBind) { CANARY }
+        return BoundNumber(candidate.intValue())
+    }
+
+    override fun activate(snapshot: BoundNumber) {
+        active = snapshot
+        events += "activate:$settingId"
+    }
+
+    override fun readBack(): BoundNumber? = active
+}
+
+internal class BoundNumber(
+    val value: Int,
+)
+
+internal class RecordingStore(
+    private val provider: ConfigurationSnapshotProvider,
+    private val events: MutableList<String>,
+) : ConfigurationStore {
+    var state: ConfigurationState? = ConfigurationState(firstRun = true)
+    var failCommit = false
+    var failRead = false
+    var locked = false
+        private set
+    val history = mutableMapOf<ConfigurationHead, ConfigurationRevision>()
+    val writes = mutableListOf<ConfigurationRevision>()
+
+    override fun <T> withLockedState(block: (LockedConfiguration) -> T): T {
+        check(!locked)
+        locked = true
+        val before = provider.capture()
+        var pending: ConfigurationRevision? = null
+        val tx =
+            object : LockedConfiguration {
+                override fun readState(): ConfigurationState? {
+                    check(!failRead) { CANARY }
+                    return state
+                }
+
+                override fun readRevision(id: ConfigurationHead): ConfigurationRevision? = history[id]
+
+                override fun append(target: ConfigurationRevision) {
+                    check(pending == null)
+                    events += "stage"
+                    pending = target
+                }
+            }
+        try {
+            val result = block(tx)
+            provider.capture() shouldBe before
+            pending?.let { commit(it) }
+            return result
+        } finally {
+            locked = false
+        }
+    }
+
+    private fun commit(target: ConfigurationRevision) {
+        check(!failCommit) { CANARY }
+        events += "commit"
+        writes += target
+        history[target.id] = target
+        install(target)
+    }
+
+    fun install(target: ConfigurationRevision) {
+        state =
+            ConfigurationState(
+                firstRun = false,
+                generation = target.id.generation,
+                headRevision = target.id.revision,
+                initializedAt = NOW,
+                hasHistory = true,
+                head = target,
+            )
+    }
+}
+
+internal fun ConfigurationRevision.revise(
+    id: ConfigurationHead = this.id,
+    catalog: SettingsCatalog = this.catalog,
+    values: Map<String, JsonNode?> = this.values,
+    origins: Map<String, ConfigurationOrigin> = this.origins,
+    floor: Int = minimumReaderVersion,
+): ConfigurationRevision = ConfigurationRevision(id, NOW, catalog, values, origins, floor)
+
+internal fun ConfigurationOutcome.reason(): ConfigurationReason = (this as ConfigurationOutcome.Refused).reason
