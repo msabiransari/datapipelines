@@ -25,7 +25,10 @@ interface ConfigurationCommandStore {
     /** One consistent read without the lock, in a read-only transaction. */
     fun <T> read(block: (ConfigurationReading) -> T): T
 
-    /** One best-effort insert in a transaction of its own, with no retry. It throws what the storage threw. */
+    /**
+     * One best-effort insert in a transaction of its own, with no retry. It throws what the storage threw. An installation that
+     * never started gets no row, because its first start requires a store without any event.
+     */
     fun recordFailure(failure: CommandFailure)
 }
 

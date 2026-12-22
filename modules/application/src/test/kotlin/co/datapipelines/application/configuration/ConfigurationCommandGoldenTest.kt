@@ -48,7 +48,9 @@ class ConfigurationCommandGoldenTest {
         fixture.generation = SECOND
         val old = fixture.head()
         third.rotate(old, id("0b3")).payload() shouldBe golden("rotation-receipt")
-        third.rotate(old, id("0b3")).payload() shouldBe golden("rotation-receipt").replayed()
+        third.rotate(old, id("0b3")).refusal().reason shouldBe ConfigurationReason.GENERATION_CHANGED
+        val next = fixture.build(CommandFixture.releases(3))
+        next.rotate(old, id("0b3")).payload() shouldBe golden("rotation-receipt").replayed()
     }
 
     private fun JsonNode.replayed(): JsonNode = deepCopy<ObjectNode>().put("replayed", true)

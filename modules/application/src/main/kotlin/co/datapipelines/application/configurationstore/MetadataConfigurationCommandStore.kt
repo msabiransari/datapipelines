@@ -66,12 +66,14 @@ class MetadataConfigurationCommandStore(
         ) == true
     }
 
+    /** Nothing on an installation that never started: the first start imports only into a store that holds no event at all. */
     private fun insertFailure(failure: CommandFailure) {
         jdbc.update(
             """
             INSERT INTO public.system_config_audit
                 (actor, action, generation, revision, changes_json, outcome, reason_code, correlation_id)
-            VALUES (?, ?, CAST(? AS uuid), CAST(? AS bigint), '[]', 'failure', ?, ?)
+            SELECT ?, ?, CAST(? AS uuid), CAST(? AS bigint), '[]', 'failure', ?, CAST(? AS uuid)
+            WHERE EXISTS (SELECT 1 FROM public.system_config_state WHERE NOT first_run)
             """.trimIndent(),
             failure.actor,
             failure.kind.wire,

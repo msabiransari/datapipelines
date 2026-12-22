@@ -65,7 +65,8 @@ internal class CommandFixture {
     var generation: UUID = FIRST
 
     init {
-        owner.execute("TRUNCATE public.system_config_state, public.system_config_revisions, public.system_config_settings CASCADE")
+        val tables = listOf("state", "revisions", "settings", "commands", "audit").joinToString { "public.system_config_$it" }
+        owner.execute("TRUNCATE $tables CASCADE")
         owner.execute("INSERT INTO public.system_config_state (singleton_key, first_run) VALUES (1, TRUE)")
     }
 
