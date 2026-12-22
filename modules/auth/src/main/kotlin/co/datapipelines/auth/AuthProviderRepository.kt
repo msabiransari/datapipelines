@@ -390,6 +390,40 @@ class AuthProviderRepository(
             ).singleOrNull()
 
     /**
+     * The validated metadata pin of [providerId] at [version] (#1293 version row): its digest and the issuer it names.
+     * Null when no such version row exists.
+     */
+    fun findPinnedMetadata(
+        providerId: UUID,
+        version: Long,
+    ): PinnedProviderMetadata? =
+        jdbc
+            .query(
+                """
+                SELECT revision, metadata_digest, metadata_json ->> 'issuer' AS issuer
+                  FROM public.auth_provider_versions
+                 WHERE provider_id = ? AND revision = ?
+                """,
+                { rs, _ -> PinnedProviderMetadata(rs.getLong("revision"), rs.getString("metadata_digest"), rs.getString("issuer")) },
+                providerId,
+                version,
+            ).singleOrNull()
+
+    /** Providers with no namespace row at their current trust revision, oldest first (#1337 r3 D2, offline backfill). */
+    fun findProvidersWithoutNamespace(): List<AuthProviderRow> =
+        jdbc.query(
+            """
+            $SELECT_PROVIDER p
+             WHERE NOT EXISTS (
+                   SELECT 1 FROM public.auth_provider_namespaces n
+                    WHERE n.provider_id = p.id AND n.provider_revision = p.revision
+             )
+             ORDER BY created_at ASC, id ASC
+            """,
+            providerMapper,
+        )
+
+    /**
      * The credential spaces a trust change of [providerId] could split: those of its own bindings and, through its
      * [current] mapping, those an alias of the same space reserved. Inactive, quarantined and revoked bindings count.
      */

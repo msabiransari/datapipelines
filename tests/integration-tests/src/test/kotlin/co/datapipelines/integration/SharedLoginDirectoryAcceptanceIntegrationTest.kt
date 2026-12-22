@@ -112,7 +112,7 @@ class SharedLoginDirectoryAcceptanceIntegrationTest {
 
     @Test
     fun `a client change that moves the subject space is refused while any subject is reserved and a rename commits`() {
-        val pairwise = ProviderNamespaceAdapter { ProviderNamespaceAdapterEvidence.OidcContract(pairwiseByClientId = true) }
+        val pairwise = ProviderNamespaceAdapter { _, _ -> ProviderNamespaceAdapterEvidence.OidcContract(pairwiseByClientId = true) }
         onDeployment {
             RegistryContractReplica(
                 replica,
@@ -418,7 +418,7 @@ class SharedLoginDirectoryAcceptanceIntegrationTest {
         /** Commits [row] with the mapping the resolver derives from [evidence], as the registry writers do. */
         fun register(
             row: AuthProviderRow,
-            evidence: () -> ProviderNamespaceAdapterEvidence = { ProviderNamespaceAdapter.DEFAULT.evidenceFor(row) },
+            evidence: () -> ProviderNamespaceAdapterEvidence = { testContract(row) },
         ) {
             val resolution = AuthProviderNamespaceResolver.resolveNamespace(null, row, evidence())
             replica.authProviders.insertProvider(row)
@@ -488,6 +488,24 @@ class SharedLoginDirectoryAcceptanceIntegrationTest {
         subject: String,
         providerId: UUID = DEFAULT_PROVIDER,
     ) = VerifiedCredentialInput(providerId, 1L, NamespaceKind.OIDC_ISSUER, DEFAULT_ISSUER, subject)
+
+    /** A test contract for a synthetic provider: test adapters live in test sources only (r3 D2). */
+    private fun testContract(row: AuthProviderRow): ProviderNamespaceAdapterEvidence =
+        if (row.protocol == AuthProviderRow.PROTOCOL_OIDC) {
+            ProviderNamespaceAdapterEvidence.OidcContract()
+        } else {
+            independentContract(row)
+        }
+
+    private fun independentContract(row: AuthProviderRow) =
+        ProviderNamespaceAdapterEvidence.IndependentOAuth2Contract(
+            contractVersion = "oauth2:synthetic:v1",
+            providerAdapterId = "synthetic",
+            authorizationUri = requireNotNull(row.authorizationUri),
+            tokenUri = requireNotNull(row.tokenUri),
+            userInfoUri = requireNotNull(row.userInfoUri),
+            subjectAttribute = requireNotNull(row.userNameAttribute),
+        )
 
     private fun aliasContract(row: AuthProviderRow) =
         ProviderNamespaceAdapterEvidence.VerifiedOidcAliasContract(

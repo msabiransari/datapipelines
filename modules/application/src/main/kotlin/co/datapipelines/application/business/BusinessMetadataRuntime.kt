@@ -139,7 +139,6 @@ class BusinessMetadataRuntime private constructor(
                         repos = repos,
                         providerRepository = spec.providerRepository,
                         sharedLoginDirectory = spec.sharedLoginDirectory,
-                        transactionManager = spec.metadataTransactionManager,
                         attemptVerifier = spec.attemptVerifier,
                         receiptVerifier = spec.receiptVerifier,
                     )

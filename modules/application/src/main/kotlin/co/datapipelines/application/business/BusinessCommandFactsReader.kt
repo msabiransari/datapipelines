@@ -2,6 +2,7 @@ package co.datapipelines.application.business
 
 import co.datapipelines.auth.business.BusinessApprovalRow
 import co.datapipelines.auth.business.BusinessAssignmentRow
+import co.datapipelines.auth.business.BusinessIdentityLinkIntentRow
 import co.datapipelines.auth.business.BusinessIdentityLinkRow
 import co.datapipelines.auth.business.BusinessInstallationRow
 import co.datapipelines.auth.business.BusinessPrincipalRow
@@ -10,7 +11,8 @@ import java.util.UUID
 
 /**
  * Reads the rows a command depends on, and locks them in the one order every Business transaction uses: the
- * installation row (already held by the caller), principals by id, role codes, then assignments, links and approvals.
+ * installation row (already held by the caller), the directory keys of the command (#1337 r3 D4, also taken by the
+ * caller), principals by id, role codes, then assignments, links, raw link intents and approvals.
  *
  * A principal that only a row names is read from the row first, locked, and compared once the row itself is locked.
  */
@@ -40,6 +42,7 @@ internal class BusinessCommandFactsReader(
                 assignment = seen.assignment?.let { repos.grants.findAssignmentForUpdate(it.id) },
                 link = seen.link?.let { repos.identity.findIdentityLinkForUpdate(it.id) },
                 approval = seen.approval?.let { repos.installation.findApprovalForUpdate(it.id) },
+                intent = seen.intent?.let { repos.identity.findIdentityLinkIntentForUpdate(it.id) },
             )
         if (locked.principals() != seen.principals()) return null
         return facts(attempt, installation, principals.associateBy { it.id }, locked)
@@ -59,6 +62,7 @@ internal class BusinessCommandFactsReader(
             assignment = rows.assignment,
             link = rows.link,
             approval = rows.approval,
+            intent = rows.intent,
         )
 
     private fun readRows(attempt: CommandAttempt): CommandRows =
@@ -66,6 +70,7 @@ internal class BusinessCommandFactsReader(
             assignment = assignmentId(attempt.command)?.let(repos.grants::findAssignment),
             link = linkId(attempt.command)?.let(repos.identity::findIdentityLink),
             approval = attempt.proof.approvalId?.let(repos.installation::findApproval),
+            intent = revokedLinkId(attempt.command)?.let(repos.identity::findIdentityLinkIntent),
         )
 
     private fun principalIds(
@@ -88,6 +93,9 @@ internal class BusinessCommandFactsReader(
             is BusinessAdminCommand.RevokeIdentityLink -> command.linkId
             else -> null
         }
+
+    /** A revocation names a link lineage: the bound link, or the raw target intent of the same id (#1337 r3 D3). */
+    private fun revokedLinkId(command: BusinessAdminCommand): UUID? = (command as? BusinessAdminCommand.RevokeIdentityLink)?.linkId
 
     private fun namedPrincipals(command: BusinessAdminCommand): Set<UUID> =
         when (command) {
@@ -160,6 +168,7 @@ internal class BusinessCommandFactsReader(
         val assignment: BusinessAssignmentRow?,
         val link: BusinessIdentityLinkRow?,
         val approval: BusinessApprovalRow?,
+        val intent: BusinessIdentityLinkIntentRow? = null,
     ) {
         fun principals(): Set<UUID> =
             setOfNotNull(
@@ -167,6 +176,7 @@ internal class BusinessCommandFactsReader(
                 link?.principalId,
                 approval?.initiatorPrincipalId,
                 approval?.approverPrincipalId,
+                intent?.principalId,
             )
     }
 

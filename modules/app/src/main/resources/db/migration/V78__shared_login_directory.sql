@@ -13,8 +13,9 @@
 --      and commits `public.auth_directory_readiness.phase = 'HELD'`.
 --   2. No pre-migration direct human INSERT into `public.users` can succeed
 --      once V78 commits: `auth_identity_id` and `auth_identity_side` have no
---      default and are enforced by `chk_users_human_auth_identity` and the
---      composite FK `fk_users_auth_identity`.
+--      default and are enforced by `chk_users_human_auth_identity` (added NOT
+--      VALID so disputed legacy rows stay for repair; validated at READY) and
+--      the composite FK `fk_users_auth_identity`.
 --   3. Only the migration principal can transition `auth_directory_readiness`
 --      from `HELD` to `READY` after import and reconciliation (the runtime
 --      role holds SELECT on `auth_directory_readiness` and
@@ -366,69 +367,23 @@ ALTER TABLE public.member_mfa_challenges
     );
 
 -- ---------------------------------------------------------------------------
--- 7. Stage legacy inventory, backfill human users and namespaces, commit HELD
+-- 7. Stage legacy inventory, classify disputed addresses, backfill the rest, commit HELD
+--
+-- Every legacy human is staged before anything is validated (#1337 A.1, r3 D1). A reserved address, or an address
+-- that two people normalize to, is staged with its conflict and gets no directory row; its stored address is left byte
+-- for byte as it was. No winner is chosen: only the audited repair in docs/metadata-db.md §7.17 moves such a row.
+-- Provider namespaces are NOT written here: the start-up backfill writes them with the reviewed adapter (r3 D2).
 -- ---------------------------------------------------------------------------
 
 DO $stage$
 DECLARE
-    dup_human_emails     INTEGER;
-    reserved_human_count INTEGER;
-    system_total         BIGINT := 0;
-    system_reconciled    BIGINT := 0;
-    business_exists      BOOLEAN := FALSE;
-    business_total       BIGINT := 0;
+    system_total      BIGINT := 0;
+    system_reconciled BIGINT := 0;
+    disputed_rows     BIGINT := 0;
+    business_exists   BOOLEAN := FALSE;
+    business_total    BIGINT := 0;
 BEGIN
-    -- Backfill verified namespaces for any providers already present on V77.
-    INSERT INTO public.auth_provider_namespaces (
-        provider_id, provider_revision, namespace_kind, namespace_value,
-        subject_rule_id, evidence_revision, state
-    )
-    SELECT p.id,
-           p.revision,
-           CASE WHEN p.protocol = 'oidc' THEN 'oidc_issuer' ELSE 'oauth2_provider' END,
-           CASE WHEN p.protocol = 'oidc' THEN p.issuer_uri ELSE p.id::text END,
-           CASE WHEN p.protocol = 'oidc' THEN 'oidc:sub:v1' ELSE 'oauth2:independent:v1' END,
-           'v78-backfill:' || p.revision::text,
-           'VERIFIED'
-      FROM public.auth_providers p
-    ON CONFLICT (provider_id, provider_revision) DO NOTHING;
-
-    -- Refuse legacy human rows using reserved service/system addresses or colliding after normalization.
-    SELECT COUNT(*)
-      INTO reserved_human_count
-      FROM public.users
-     WHERE kind = 'human'
-       AND (
-           lower(btrim(email)) = 'system@system.invalid'
-           OR right(lower(btrim(email)), 13) = '@keys.invalid'
-       );
-    IF reserved_human_count > 0 THEN
-        RAISE EXCEPTION 'V78 backfill stopped: % human user row(s) hold reserved system/key email addresses',
-            reserved_human_count;
-    END IF;
-
-    SELECT COUNT(*)
-      INTO dup_human_emails
-      FROM (
-          SELECT lower(btrim(email))
-            FROM public.users
-           WHERE kind = 'human'
-           GROUP BY lower(btrim(email))
-          HAVING COUNT(*) > 1
-      ) d;
-    IF dup_human_emails > 0 THEN
-        RAISE EXCEPTION 'V78 backfill stopped: % duplicate normalized human email group(s) exist in public.users',
-            dup_human_emails;
-    END IF;
-
-    -- Normalize any legacy mixed-case human email so the composite FK to normalized_email matches.
-    UPDATE public.users
-       SET email = lower(btrim(email)),
-           updated_at = NOW()
-     WHERE kind = 'human'
-       AND email <> lower(btrim(email));
-
-    -- Stage all legacy human users into auth_directory_inventory.
+    -- Stage every legacy human, with the address it normalizes to.
     INSERT INTO public.auth_directory_inventory (
         inventory_generation, source_kind, source_id, side, owner_id,
         normalized_email, raw_issuer, raw_subject, disposition
@@ -438,7 +393,7 @@ BEGIN
            u.id,
            'system',
            u.id,
-           u.email,
+           lower(btrim(u.email)),
            u.provider,
            u.provider_subject,
            'STAGED'
@@ -447,7 +402,44 @@ BEGIN
 
     GET DIAGNOSTICS system_total = ROW_COUNT;
 
-    -- Backfill public.auth_identities for all existing human users.
+    -- A reserved service or key address on a person is disputed.
+    UPDATE public.auth_directory_inventory
+       SET disposition = 'CONFLICT_RESERVED_EMAIL',
+           conflict_detail = 'reserved address on a person',
+           updated_at = NOW()
+     WHERE inventory_generation = 1
+       AND source_kind = 'system_user'
+       AND (normalized_email = 'system@system.invalid' OR right(normalized_email, 13) = '@keys.invalid');
+
+    -- Two people whose addresses normalize to one are both disputed.
+    UPDATE public.auth_directory_inventory inv
+       SET disposition = 'CONFLICT_DUPLICATE_EMAIL',
+           conflict_detail = 'address shared after normalization',
+           updated_at = NOW()
+     WHERE inv.inventory_generation = 1
+       AND inv.source_kind = 'system_user'
+       AND inv.disposition = 'STAGED'
+       AND inv.normalized_email IN (
+           SELECT d.normalized_email
+             FROM public.auth_directory_inventory d
+            WHERE d.inventory_generation = 1
+              AND d.source_kind = 'system_user'
+            GROUP BY d.normalized_email
+           HAVING COUNT(*) > 1
+       );
+
+    -- Undisputed humans only: normalize the stored address so the composite FK to normalized_email matches.
+    UPDATE public.users u
+       SET email = lower(btrim(u.email)),
+           updated_at = NOW()
+      FROM public.auth_directory_inventory inv
+     WHERE inv.inventory_generation = 1
+       AND inv.source_kind = 'system_user'
+       AND inv.source_id = u.id
+       AND inv.disposition = 'STAGED'
+       AND u.email <> lower(btrim(u.email));
+
+    -- Backfill public.auth_identities for every undisputed human.
     INSERT INTO public.auth_identities (
         id, normalized_email, side, local_account_id, state, ever_active, generation, revision
     )
@@ -460,9 +452,14 @@ BEGIN
            nextval('public.auth_directory_generation_seq'),
            1
       FROM public.users u
+      JOIN public.auth_directory_inventory inv
+        ON inv.inventory_generation = 1
+       AND inv.source_kind = 'system_user'
+       AND inv.source_id = u.id
+       AND inv.disposition = 'STAGED'
      WHERE u.kind = 'human';
 
-    -- Attach the non-defaulted directory reference onto human users.
+    -- Attach the non-defaulted directory reference onto those humans.
     UPDATE public.users u
        SET auth_identity_id = ai.id,
            auth_identity_side = 'system'
@@ -472,7 +469,7 @@ BEGIN
        AND ai.local_account_id = u.id
        AND ai.normalized_email = u.email;
 
-    -- Mark local/bootstrap human users as reconciled; external-provider users await namespace binding reconciliation.
+    -- Local/bootstrap humans are reconciled; external-provider humans await namespace binding reconciliation.
     UPDATE public.auth_directory_inventory inv
        SET identity_id = u.auth_identity_id,
            disposition = CASE
@@ -483,14 +480,15 @@ BEGIN
       FROM public.users u
      WHERE inv.inventory_generation = 1
        AND inv.source_kind = 'system_user'
-       AND inv.source_id = u.id;
+       AND inv.source_id = u.id
+       AND inv.disposition = 'STAGED';
 
-    SELECT COUNT(*)
-      INTO system_reconciled
+    SELECT COUNT(*) FILTER (WHERE disposition = 'RECONCILED'),
+           COUNT(*) FILTER (WHERE disposition LIKE 'CONFLICT\_%')
+      INTO system_reconciled, disputed_rows
       FROM public.auth_directory_inventory
      WHERE inventory_generation = 1
-       AND source_kind = 'system_user'
-       AND disposition = 'RECONCILED';
+       AND source_kind = 'system_user';
 
     -- Stage legacy Business identity links if business_auth.identity_links already exists (V1 or V2).
     business_exists := (pg_catalog.to_regclass('business_auth.identity_links') IS NOT NULL);
@@ -513,6 +511,7 @@ BEGIN
         GET DIAGNOSTICS business_total = ROW_COUNT;
     END IF;
 
+    -- The expected counts written here are the baseline of inventory generation 1; no later pass overwrites them.
     INSERT INTO public.auth_directory_readiness (
         singleton_key,
         schema_version,
@@ -538,10 +537,11 @@ BEGIN
         system_reconciled,
         business_total,
         0,
-        0,
+        disputed_rows,
         0,
         business_exists,
         CASE
+            WHEN disputed_rows > 0 THEN 'inventory_conflicts_outstanding'
             WHEN business_exists THEN 'awaiting_business_reconciliation'
             ELSE 'awaiting_directory_finalization'
         END,
@@ -552,20 +552,24 @@ $stage$;
 
 -- ---------------------------------------------------------------------------
 -- 8. Trigger-free PostgreSQL constraints on public.users
+--
+-- The two CHECKs are added NOT VALID: PostgreSQL enforces them on every later INSERT and UPDATE, so a direct human insert
+-- without a directory reference fails with SQLSTATE 23514 from this commit on, while a disputed legacy row (staged above,
+-- with no directory row) can stay for repair. The reconciliation that reaches READY validates both.
 -- ---------------------------------------------------------------------------
 
 ALTER TABLE public.users
     ADD CONSTRAINT chk_users_human_auth_identity CHECK (
         (kind = 'human' AND auth_identity_id IS NOT NULL AND auth_identity_side = 'system')
         OR (kind IN ('service', 'system') AND auth_identity_id IS NULL AND auth_identity_side IS NULL)
-    ),
+    ) NOT VALID,
     ADD CONSTRAINT chk_users_human_reserved_email CHECK (
         kind <> 'human'
         OR (
             lower(btrim(email)) <> 'system@system.invalid'
             AND right(lower(btrim(email)), 13) <> '@keys.invalid'
         )
-    ),
+    ) NOT VALID,
     ADD CONSTRAINT uq_users_auth_identity_id UNIQUE (auth_identity_id),
     ADD CONSTRAINT fk_users_auth_identity FOREIGN KEY (auth_identity_id, auth_identity_side, id, email)
         REFERENCES public.auth_identities (id, side, local_account_id, normalized_email)

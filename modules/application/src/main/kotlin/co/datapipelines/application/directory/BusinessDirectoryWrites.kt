@@ -23,6 +23,7 @@ internal object BusinessDirectoryWrites {
         when (session.command.intentKind) {
             ReservationIntentKind.BUSINESS_CONFIGURED_SETUP -> configuredSetup(session)
             ReservationIntentKind.BUSINESS_ENROLLMENT_RESERVE -> enrollmentReserve(session)
+            ReservationIntentKind.BUSINESS_ENROLLMENT_CONFIRM -> enrollmentConfirm(session)
             ReservationIntentKind.BUSINESS_ENROLLMENT_ACTIVATE -> enrollmentActivate(session)
             ReservationIntentKind.BUSINESS_ENROLLMENT_ABORT -> enrollmentAbort(session)
             ReservationIntentKind.BUSINESS_LINK_REVOKE -> linkRevoke(session)
@@ -75,6 +76,19 @@ internal object BusinessDirectoryWrites {
         if (declared.isNotEmpty() && declared.none { it.normalizedEmail == email }) {
             session.conflict(SharedLoginDirectoryReasons.PENDING_EMAIL_MISMATCH)
         }
+    }
+
+    /**
+     * #1337 r3 D4: a confirmation, first or repeated, locks its attempt's email and credential rows before the attempt and
+     * the principal, and finds the binding still waiting at the attempt's generation. It changes no key.
+     */
+    private fun <T> enrollmentConfirm(session: DirectoryWriteSession<T>): DirectoryReservationOutcome<T> {
+        val (identity, binding) = lockTarget(session, missing = SharedLoginDirectoryReasons.INTENT_MISMATCH)
+        if (identity == null) session.denied(SharedLoginDirectoryReasons.BINDING_QUARANTINED)
+        if (binding.state != DirectoryReservationState.PENDING || staleGeneration(session.command, binding)) {
+            session.conflict(SharedLoginDirectoryReasons.BINDING_INACTIVE)
+        }
+        return session.complete(identity.found(), binding.found(), pending = true)
     }
 
     private fun <T> enrollmentActivate(session: DirectoryWriteSession<T>): DirectoryReservationOutcome<T> {

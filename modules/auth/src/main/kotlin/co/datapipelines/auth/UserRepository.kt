@@ -407,6 +407,10 @@ class UserRepository(
      * the account is OIDC-only (`password_hash IS NULL`): the login service collapses
      * both to the same "bad credentials" outcome, so the two are indistinguishable
      * to a caller (and to an attacker probing for valid emails).
+     *
+     * #1337 r3 D1: a person whose legacy address is disputed has no directory reference, and PostgreSQL refuses every
+     * update of that row until the repair. Such a row reads as no credential, so the login is refused generically
+     * before any write to it.
      */
     fun findLocalCredential(email: String): LocalCredential? =
         jdbc
@@ -414,7 +418,7 @@ class UserRepository(
                 """
                 SELECT id, password_hash, failed_login_count, locked_until
                   FROM users
-                 WHERE email = :email AND password_hash IS NOT NULL AND kind = 'human'
+                 WHERE email = :email AND password_hash IS NOT NULL AND kind = 'human' AND auth_identity_id IS NOT NULL
                 """.trimIndent(),
                 MapSqlParameterSource("email", email.trim().lowercase()),
             ) { rs, _ ->

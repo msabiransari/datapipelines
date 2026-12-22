@@ -364,6 +364,10 @@ class SharedLoginDirectoryRepository(
             id,
         ) == 1
 
+    /** Share-locks a provider row, whatever its revision, so its trust cannot change under the caller (#1337 r3 D4). */
+    fun lockProviderForShare(providerId: UUID): Boolean =
+        jdbc.queryForList("SELECT id FROM public.auth_providers WHERE id = ? FOR SHARE", UUID::class.java, providerId).isNotEmpty()
+
     /**
      * The verified namespace of a provider that is still at [providerRevision]. The provider row stays share-locked until
      * the caller's transaction ends, so a change of its trust waits for the claim that relied on it.

@@ -246,6 +246,79 @@ class BusinessIdentityRepository(
                 id,
             ).singleOrNull()
 
+    fun findIdentityLinkIntentForUpdate(id: UUID): BusinessIdentityLinkIntentRow? =
+        jdbc
+            .query(
+                """
+                SELECT id, principal_id, issuer, subject, status, revision, source_revision, revoked_at
+                  FROM business_auth.identity_link_intents
+                 WHERE id = ?
+                   FOR UPDATE
+                """,
+                IDENTITY_LINK_INTENT_MAPPER,
+                id,
+            ).singleOrNull()
+
+    /**
+     * Withdraws a raw target intent (#1337 r3 D3): the row stays as a tombstone with its reason, its revision moves on,
+     * and only a PENDING intent changes. Null when nothing changed.
+     */
+    fun revokeIdentityLinkIntent(
+        id: UUID,
+        sourceRevision: Long,
+        reason: String,
+    ): BusinessIdentityLinkIntentRow? =
+        jdbc
+            .query(
+                """
+                UPDATE business_auth.identity_link_intents
+                   SET status = 'REVOKED',
+                       revision = revision + 1,
+                       source_revision = GREATEST(source_revision, ?),
+                       revoked_at = COALESCE(revoked_at, clock_timestamp()),
+                       revoked_reason = ?,
+                       updated_at = clock_timestamp()
+                 WHERE id = ? AND status IN ('PENDING', 'CONVERTED')
+                RETURNING id, principal_id, issuer, subject, status, revision, source_revision, revoked_at
+                """,
+                IDENTITY_LINK_INTENT_MAPPER,
+                sourceRevision,
+                reason,
+                id,
+            ).singleOrNull()
+
+    /** Moves an intent between PENDING and CONVERTED (#1337 r3 D3): a verified attempt took it, or released it again. */
+    fun moveIdentityLinkIntent(
+        id: UUID,
+        from: String,
+        to: String,
+    ): Boolean =
+        jdbc.update(
+            """
+            UPDATE business_auth.identity_link_intents
+               SET status = ?, revision = revision + 1, updated_at = clock_timestamp()
+             WHERE id = ? AND status = ?
+            """,
+            to,
+            id,
+            from,
+        ) == 1
+
+    /** The attempt of [linkId], unlocked: which directory rows an activation must lock before the local rows. */
+    fun findIdentityLinkAttemptByLinkId(linkId: UUID): BusinessIdentityLinkAttemptRow? =
+        jdbc
+            .query(
+                """
+                SELECT attempt_id, link_id, principal_id, provider_id, provider_revision,
+                       auth_identity_id, auth_binding_id, generation, state,
+                       domain_receipt_id, expected_pins_json::text AS expected_pins_json
+                  FROM business_auth.identity_link_attempts
+                 WHERE link_id = ?
+                """,
+                IDENTITY_LINK_ATTEMPT_MAPPER,
+                linkId,
+            ).singleOrNull()
+
     @Suppress("LongParameterList")
     fun insertIdentityLinkAttempt(
         attemptId: UUID,

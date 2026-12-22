@@ -48,6 +48,13 @@ class AuthProviderNamespaceResolverTest {
             updatedAt = now,
         )
     private val oauth2 = oidc.copy(protocol = AuthProviderRow.PROTOCOL_OAUTH2, issuerUri = null, discoveryUri = null, jwksUri = null)
+    private val github =
+        oauth2.copy(
+            authorizationUri = ReviewedProviderContracts.GITHUB_AUTHORIZATION_URI,
+            tokenUri = ReviewedProviderContracts.GITHUB_TOKEN_URI,
+            userInfoUri = ReviewedProviderContracts.GITHUB_USER_INFO_URI,
+            userNameAttribute = ReviewedProviderContracts.GITHUB_SUBJECT_ATTRIBUTE,
+        )
     private val alias =
         ProviderNamespaceAdapterEvidence.VerifiedOidcAliasContract(
             adapterId = "corp-alias",
@@ -62,12 +69,26 @@ class AuthProviderNamespaceResolverTest {
         )
 
     @Test
-    fun `the default adapter classifies a complete row and leaves an incomplete one unclassified`() {
+    fun `the production adapter answers only from the reviewed contracts pinned in code`() {
         val adapter = ProviderNamespaceAdapter.DEFAULT
-        adapter.evidenceFor(oidc).shouldBeInstanceOf<ProviderNamespaceAdapterEvidence.OidcContract>()
-        adapter.evidenceFor(oauth2).shouldBeInstanceOf<ProviderNamespaceAdapterEvidence.IndependentOAuth2Contract>()
-        listOf(oidc.copy(jwksUri = " "), oauth2.copy(userNameAttribute = null), oidc.copy(protocol = "saml")).forEach {
-            adapter.evidenceFor(it) shouldBe ProviderNamespaceAdapterEvidence.Unclassified
+        val pin = PinnedProviderMetadata(1L, "d".repeat(64), "https://idp.example")
+        val oidcEvidence = adapter.evidenceFor(oidc, pin).shouldBeInstanceOf<ProviderNamespaceAdapterEvidence.OidcContract>()
+        verified(oidc, oidcEvidence).evidenceRevision shouldBe "oidc:oidc:sub:v1:metadata:v1:${"d".repeat(64)}"
+        adapter.evidenceFor(github, null) shouldBe ReviewedProviderContracts.GITHUB
+        verified(github, ReviewedProviderContracts.GITHUB).namespaceKind shouldBe NamespaceKind.OAUTH2_PROVIDER
+
+        // No pin, or a row of an unreviewed provider, is no contract whatever the row looks like.
+        adapter.evidenceFor(oidc, null) shouldBe ProviderNamespaceAdapterEvidence.Unclassified
+        adapter.evidenceFor(oauth2, null) shouldBe ProviderNamespaceAdapterEvidence.Unclassified
+        listOf(
+            github.copy(userNameAttribute = "login"),
+            github.copy(tokenUri = "https://github.example/token"),
+            github.copy(authorizationUri = ReviewedProviderContracts.GITHUB_TOKEN_URI),
+            oidc.copy(protocol = "saml"),
+        ).forEach { adapter.evidenceFor(it, pin) shouldBe ProviderNamespaceAdapterEvidence.Unclassified }
+        // A pin naming another issuer, or another version than the row names, disputes the provider.
+        listOf(pin.copy(issuer = "https://else.example"), pin.copy(version = 2L)).forEach {
+            adapter.evidenceFor(oidc, it) shouldBe ProviderNamespaceAdapterEvidence.DisputedEvidence("oidc_metadata_pin_mismatch")
         }
     }
 
@@ -90,15 +111,15 @@ class AuthProviderNamespaceResolverTest {
         val oidcContract = ProviderNamespaceAdapterEvidence.OidcContract()
         disputed(oidc.copy(issuerUri = " "), oidcContract).reasonCode shouldBe "oidc_issuer_missing"
         disputed(oauth2, oidcContract).reasonCode shouldBe "oidc_issuer_missing"
-        val oauth2Contract = ProviderNamespaceAdapterEvidence.IndependentOAuth2Contract(endpointsPinned = setOf("https://else.example"))
+        val oauth2Contract = ReviewedProviderContracts.GITHUB
         disputed(oidc, oauth2Contract).reasonCode shouldBe "oauth2_protocol_mismatch"
         disputed(oauth2, oauth2Contract).reasonCode shouldBe "oauth2_endpoint_pin_mismatch"
 
         val renamed = "client-2"
         val pairwiseOidc = oidcContract.copy(pairwiseByClientId = true)
         disputed(oidc.copy(clientId = renamed), pairwiseOidc, current = oidc).reasonCode shouldBe "client_id_changes_subject_space"
-        val pairwiseOAuth2 = ProviderNamespaceAdapterEvidence.IndependentOAuth2Contract(pairwiseByClientId = true)
-        disputed(oauth2.copy(clientId = renamed), pairwiseOAuth2, current = oauth2).reasonCode shouldBe "client_id_changes_subject_space"
+        val pairwiseOAuth2 = ReviewedProviderContracts.GITHUB.copy(pairwiseByClientId = true)
+        disputed(github.copy(clientId = renamed), pairwiseOAuth2, current = github).reasonCode shouldBe "client_id_changes_subject_space"
         verified(oidc, pairwiseOidc, current = oidc).namespaceValue shouldBe "https://idp.example"
     }
 

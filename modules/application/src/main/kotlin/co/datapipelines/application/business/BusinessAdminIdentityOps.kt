@@ -5,6 +5,7 @@ import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.business.BusinessAssignmentUsabilityRow
 import co.datapipelines.auth.business.BusinessDomainReceiptVerifier
 import co.datapipelines.auth.business.BusinessIdentityLinkAttemptRow
+import co.datapipelines.auth.business.BusinessIdentityLinkIntentRow
 import co.datapipelines.auth.business.BusinessIdentityLinkRow
 import co.datapipelines.auth.business.BusinessPrincipalRow
 import co.datapipelines.auth.business.BusinessReductionTarget
@@ -285,7 +286,8 @@ internal class BusinessAdminIdentityOps(
     ): OpResult.Fail? {
         val receiptId = attempt.domainReceiptId
         val repo = providerRepository
-        val provider = repo?.findProviderByIdForShare(attempt.providerId)
+        // The provider row was share-locked with the directory keys, before the principals (r3 D4).
+        val provider = repo?.findProviderById(attempt.providerId)
         val ns = provider?.let { repo.findProviderNamespace(it.id, it.revision) }
         val pinsIntact =
             provider != null &&
@@ -317,7 +319,7 @@ internal class BusinessAdminIdentityOps(
         cmd: BusinessAdminCommand.RevokeIdentityLink,
         facts: CommandFacts,
     ): OpResult {
-        val link = facts.link ?: return concealed("identity_link_not_found")
+        val link = facts.link ?: return facts.intent?.let { revokeIntent(cmd, it) } ?: concealed("identity_link_not_found")
         return when {
             cmd.sourceRevision < link.sourceRevision -> {
                 conflict(STALE_SOURCE)
@@ -334,11 +336,45 @@ internal class BusinessAdminIdentityOps(
                     reductionRow = BusinessReductionTarget.IDENTITY_LINK to link.id,
                 ) {
                     revokeWithDirectory(facts, link, cmd.sourceRevision, cmd.reason.trim())
+                    // The administrator's target intent behind this link ends with it (r3 D3); a missing one changes nothing.
+                    facts.intent?.let { identityRepo.revokeIdentityLinkIntent(it.id, cmd.sourceRevision, cmd.reason.trim()) }
                     identityRepo.endSessionsOfPrincipal(link.principalId)
                 }
             }
         }
     }
+
+    /**
+     * #1337 r3 D3: a raw target intent is cancelled on the landed `RevokeIdentityLink` path, with the same authorization,
+     * reduction, receipt and audit a waiting link had: the row becomes a REVOKED tombstone with its reason and next
+     * revision, and is never deleted. It holds no login key, so the directory is not asked.
+     */
+    private fun revokeIntent(
+        cmd: BusinessAdminCommand.RevokeIdentityLink,
+        intent: BusinessIdentityLinkIntentRow,
+    ): OpResult =
+        when {
+            cmd.sourceRevision < intent.sourceRevision -> {
+                conflict(STALE_SOURCE)
+            }
+
+            intent.status == REVOKED -> {
+                conflict(ALREADY_APPLIED)
+            }
+
+            else -> {
+                OpResult.Ok(
+                    "identity_link:${intent.id}:REVOKED",
+                    subjectPrincipalId = intent.principalId,
+                    reductionRow = BusinessReductionTarget.IDENTITY_LINK to intent.id,
+                ) {
+                    checkNotNull(identityRepo.revokeIdentityLinkIntent(intent.id, cmd.sourceRevision, cmd.reason.trim())) {
+                        "A locked waiting intent was not revoked"
+                    }
+                    identityRepo.endSessionsOfPrincipal(intent.principalId)
+                }
+            }
+        }
 
     /** Ends one link and its credential together; a credential once held stays reserved and is never signed in with again. */
     fun revokeWithDirectory(

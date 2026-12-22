@@ -18,12 +18,11 @@ import co.datapipelines.auth.business.BusinessDomainReceiptVerifier
 import co.datapipelines.auth.business.BusinessEnrollmentReservation
 import co.datapipelines.auth.business.BusinessIdentityAttemptVerifier
 import co.datapipelines.auth.business.BusinessIdentityLinkAttemptRow
+import co.datapipelines.auth.business.BusinessIdentityLinkIntentRow
 import co.datapipelines.auth.business.BusinessSetupException
 import co.datapipelines.auth.business.DomainReceiptVerificationResult
 import co.datapipelines.auth.business.VerifiedBusinessEnrollmentAttempt
 import co.datapipelines.authorization.SharedLoginDirectoryReasons
-import org.springframework.transaction.PlatformTransactionManager
-import org.springframework.transaction.support.TransactionTemplate
 import java.util.UUID
 
 /**
@@ -42,12 +41,9 @@ class BusinessIdentityEnrollmentService(
     private val repos: BusinessRepositories,
     private val providerRepository: AuthProviderRepository,
     private val sharedLoginDirectory: SharedLoginDirectoryPort,
-    transactionManager: PlatformTransactionManager,
     private val attemptVerifier: BusinessIdentityAttemptVerifier = BusinessIdentityAttemptVerifier.FAIL_CLOSED,
     private val receiptVerifier: BusinessDomainReceiptVerifier = BusinessDomainReceiptVerifier.FAIL_CLOSED,
 ) {
-    private val tx = TransactionTemplate(transactionManager)
-
     /**
      * #1254 internal entry: locks the exact Business target and reserves verified email + OIDC subject
      * atomically through the ONE shared directory writer. The same attempt asked again answers the same reservation;
@@ -111,7 +107,14 @@ class BusinessIdentityEnrollmentService(
         val identity = requireNotNull(ctx.identity) { "An enrollment reservation has no identity" }
         val binding = requireNotNull(ctx.binding) { "An enrollment reservation has no binding" }
         val staged = repos.identity.findIdentityLinkAttemptByIdForUpdate(attempt.attemptId)
-        if (staged == null) insertStagedLink(attempt, identity, binding) else requireSameReservation(staged, attempt, binding)
+        val intent = repos.identity.findIdentityLinkIntentForUpdate(attempt.linkId)
+        intent?.let { requireMatchingIntent(it, attempt, binding, repeat = staged != null) }
+        if (staged == null) {
+            insertStagedLink(attempt, identity, binding)
+            intent?.let { check(repos.identity.moveIdentityLinkIntent(it.id, INTENT_PENDING, INTENT_CONVERTED)) { "A locked intent moved" } }
+        } else {
+            requireSameReservation(staged, attempt, binding)
+        }
         return BusinessEnrollmentReservation(
             attemptId = attempt.attemptId,
             linkId = attempt.linkId,
@@ -154,6 +157,32 @@ class BusinessIdentityEnrollmentService(
         )
     }
 
+    /**
+     * #1337 r3 D3: an administrator's raw target intent for this link ID decides who and what the link is for. A verified
+     * attempt takes it only while it waits, for the same principal, issuer and exact subject; anything else is refused
+     * and the reservation is rolled back with it.
+     */
+    private fun requireMatchingIntent(
+        intent: BusinessIdentityLinkIntentRow,
+        attempt: VerifiedBusinessEnrollmentAttempt,
+        binding: AuthIdentityBindingRow,
+        repeat: Boolean,
+    ) {
+        val expected = if (repeat) INTENT_CONVERTED else INTENT_PENDING
+        when {
+            intent.status == INTENT_REVOKED -> {
+                refuse(SharedLoginDirectoryReasons.LINK_INTENT_WITHDRAWN, "The target intent for this link was withdrawn.")
+            }
+
+            intent.status != expected ||
+                intent.principalId != attempt.principalId ||
+                intent.issuer != binding.namespaceValue ||
+                intent.subject != binding.subject -> {
+                refuse(SharedLoginDirectoryReasons.LINK_INTENT_MISMATCH, "The attempt does not match the target intent for this link.")
+            }
+        }
+    }
+
     private fun requireSameReservation(
         staged: BusinessIdentityLinkAttemptRow,
         attempt: VerifiedBusinessEnrollmentAttempt,
@@ -171,8 +200,13 @@ class BusinessIdentityEnrollmentService(
 
     /**
      * #1254 / #1300 internal entry: records a verified committed domain receipt against a staged
-     * `PENDING` attempt after checking fresh principal eligibility and unchanged provider/binding pins. The same receipt
-     * confirmed again answers the confirmed attempt.
+     * `PENDING` attempt after checking fresh principal eligibility and unchanged provider/binding pins.
+     *
+     * #1337 r3 D4: the same confirmation asked again is checked exactly like the first one (enabled installation,
+     * generation, active human, provider at the pinned revision, verified namespace, the binding at that generation, the
+     * committed receipt) and only then answers the confirmed attempt unchanged; a different receipt is refused. It locks
+     * through the directory writer, so the attempt's email and credential rows come before the attempt and the principal,
+     * and it joins a caller's open metadata transaction.
      *
      * [BusinessDomainReceiptVerifier] is asked while these rows are locked, so an implementation only reads the receipt
      * committed in this same metadata database and never calls out.
@@ -184,37 +218,59 @@ class BusinessIdentityEnrollmentService(
     ): BusinessIdentityLinkAttemptRow {
         val receiptId = domainReceiptId.trim()
         if (receiptId.isEmpty()) refuse(SharedLoginDirectoryReasons.DOMAIN_RECEIPT_UNCONFIRMED, "Domain receipt ID is required.")
-        return requireNotNull(tx.execute { confirmLocked(attemptId, generation, receiptId) }) { "A confirmation returned nothing" }
+        val probe = repos.identity.findIdentityLinkAttempt(attemptId) ?: refuse(ATTEMPT_NOT_FOUND, "Enrollment attempt not found.")
+        val command =
+            DirectoryReservationCommand(
+                intentKind = ReservationIntentKind.BUSINESS_ENROLLMENT_CONFIRM,
+                intentId = attemptId,
+                actorSide = LoginSide.BUSINESS.wire,
+                actorId = "business:enrollment_confirm",
+                side = LoginSide.BUSINESS,
+                localAccountId = probe.principalId,
+                targetBindingId = probe.authBindingId,
+                targetIdentityId = probe.authIdentityId,
+                expectedGeneration = generation,
+                lockParents = {
+                    requireEnabledInstallation()
+                    requireActiveProvider(probe.providerId, probe.providerRevision)
+                },
+                sideLocalWrite = { confirmLocked(probe, generation, receiptId) },
+            )
+        return owned(sharedLoginDirectory.execute(command)).second
     }
 
     private fun confirmLocked(
-        attemptId: UUID,
+        probe: BusinessIdentityLinkAttemptRow,
         generation: Long,
         receiptId: String,
     ): BusinessIdentityLinkAttemptRow {
-        requireEnabledInstallation()
+        requireActiveHuman(probe.principalId)
         val attempt =
-            repos.identity.findIdentityLinkAttemptByIdForUpdate(attemptId)
-                ?: refuse("attempt_not_found", "Enrollment attempt not found.")
+            repos.identity.findIdentityLinkAttemptByIdForUpdate(probe.attemptId)
+                ?: refuse(ATTEMPT_NOT_FOUND, "Enrollment attempt not found.")
+        val samePins =
+            attempt.principalId == probe.principalId &&
+                attempt.authBindingId == probe.authBindingId &&
+                attempt.providerId == probe.providerId &&
+                attempt.providerRevision == probe.providerRevision
+        if (!samePins) refuse(SharedLoginDirectoryReasons.INTENT_MISMATCH, "Enrollment attempt changed while it was locked.")
         if (attempt.generation != generation) {
             refuse(SharedLoginDirectoryReasons.GENERATION_MISMATCH, "Enrollment generation mismatch.")
         }
-        if (attempt.state == "CONFIRMED" && attempt.domainReceiptId == receiptId) return attempt
-        if (attempt.state != "PENDING") refuse("attempt_not_pending", "Enrollment attempt is not pending.")
-        requireActiveHuman(attempt.principalId)
-        requireActiveProvider(attempt.providerId, attempt.providerRevision)
+        val replay = attempt.state == ATTEMPT_CONFIRMED
+        if (replay && attempt.domainReceiptId != receiptId) {
+            refuse(SharedLoginDirectoryReasons.DOMAIN_RECEIPT_UNCONFIRMED, "The attempt was confirmed with another receipt.")
+        }
+        if (!replay && attempt.state != ATTEMPT_PENDING) refuse("attempt_not_pending", "Enrollment attempt is not pending.")
         if (providerRepository.findProviderNamespace(attempt.providerId, attempt.providerRevision)?.isVerified != true) {
             refuse(PROVIDER_PIN_MISMATCH, "Provider or namespace pins changed.")
-        }
-        val binding = sharedLoginDirectory.findBindingForSide(attempt.authBindingId, LoginSide.BUSINESS)
-        if (binding?.state != DirectoryReservationState.PENDING || binding.generation != generation) {
-            refuse(SharedLoginDirectoryReasons.BINDING_INACTIVE, "Pending directory binding is no longer usable.")
         }
         when (val receipt = receiptVerifier.verifyCommittedReceipt(attempt, receiptId)) {
             DomainReceiptVerificationResult.Confirmed -> Unit
             is DomainReceiptVerificationResult.Refused -> refuse(receipt.reasonCode, "Committed domain receipt not confirmed.")
         }
-        return requireNotNull(repos.identity.confirmIdentityLinkAttempt(attemptId, receiptId)) { "A locked attempt changed state" }
+        if (replay) return attempt
+        return requireNotNull(repos.identity.confirmIdentityLinkAttempt(attempt.attemptId, receiptId)) { "A locked attempt changed state" }
     }
 
     /**
@@ -229,7 +285,7 @@ class BusinessIdentityEnrollmentService(
     ): Long {
         val probe =
             repos.identity.findIdentityLinkAttempt(attemptId)
-                ?: refuse("attempt_not_found", "Enrollment attempt not found.")
+                ?: refuse(ATTEMPT_NOT_FOUND, "Enrollment attempt not found.")
         if (probe.state !in RELEASABLE) {
             refuse(SharedLoginDirectoryReasons.RELEASE_FORBIDDEN_EVER_ACTIVE, "Cannot abort an already activated or aborted attempt.")
         }
@@ -261,6 +317,10 @@ class BusinessIdentityEnrollmentService(
         }
         repos.identity.abortIdentityLinkAttempt(attemptId)
         check(repos.identity.deleteNeverActivePendingIdentityLink(attempt.linkId)) { "A never-active link was not released" }
+        // r3 D3: the administrator did not withdraw the target, so a fresh attempt may take the intent again.
+        repos.identity.findIdentityLinkIntentForUpdate(attempt.linkId)?.let {
+            repos.identity.moveIdentityLinkIntent(it.id, INTENT_CONVERTED, INTENT_PENDING)
+        }
     }
 
     private fun requireEnabledInstallation() {
@@ -302,6 +362,12 @@ class BusinessIdentityEnrollmentService(
 
     private companion object {
         const val PROVIDER_PIN_MISMATCH = "provider_pin_mismatch"
+        const val ATTEMPT_NOT_FOUND = "attempt_not_found"
+        const val ATTEMPT_PENDING = "PENDING"
+        const val ATTEMPT_CONFIRMED = "CONFIRMED"
+        const val INTENT_PENDING = "PENDING"
+        const val INTENT_CONVERTED = "CONVERTED"
+        const val INTENT_REVOKED = "REVOKED"
 
         /** An attempt in one of these states never activated its link, so its keys can be released. */
         val RELEASABLE = setOf("PENDING", "CONFIRMED")

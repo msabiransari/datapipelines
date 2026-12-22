@@ -157,6 +157,7 @@ enum class ReservationIntentKind {
     SYSTEM_ACCOUNT_STATE_CHANGE,
     BUSINESS_CONFIGURED_SETUP,
     BUSINESS_ENROLLMENT_RESERVE,
+    BUSINESS_ENROLLMENT_CONFIRM,
     BUSINESS_ENROLLMENT_ACTIVATE,
     BUSINESS_ENROLLMENT_ABORT,
     BUSINESS_LINK_REVOKE,
@@ -240,12 +241,37 @@ sealed interface DirectoryReservationOutcome<out T> {
 }
 
 /**
+ * The directory rows a command will write, named before its caller locks any side-local row (#1337 r3 D4): every row of
+ * one account, or one binding and the email row it hangs on, and the provider the change is pinned to.
+ */
+data class DirectoryKeyLock(
+    val side: LoginSide,
+    val accountId: UUID? = null,
+    val bindingId: UUID? = null,
+    val providerId: UUID? = null,
+)
+
+/** The directory rows [SharedLoginDirectoryPort.lockKeys] locked; a caller compares it once its own rows are locked. */
+data class DirectoryKeySet(
+    val identityIds: Set<UUID>,
+    val bindingIds: Set<UUID>,
+)
+
+/**
  * Single internal transactional writer and scoped reader for the shared human login directory
  * (`public.auth_identities`, `public.auth_identity_bindings`, `public.auth_directory_readiness`).
  * Declared in `modules/auth`; implemented by `SharedLoginDirectoryCoordinator` in `modules/application` (#1337 §A.2).
  */
 interface SharedLoginDirectoryPort {
     fun <T> execute(command: DirectoryReservationCommand<T>): DirectoryReservationOutcome<T>
+
+    /**
+     * Locks, in the caller's open metadata transaction, the directory rows [request] names in the order every writer
+     * uses: the provider row FOR SHARE, the readiness row FOR SHARE, the email rows, then the credential rows FOR UPDATE
+     * (#1337 r3 D4). An administration command calls it after its installation row and before its own principals and
+     * links, so the later [execute] takes no further contested lock.
+     */
+    fun lockKeys(request: DirectoryKeyLock): DirectoryKeySet
 
     fun readReadiness(): AuthDirectoryReadinessRow?
 

@@ -17,7 +17,8 @@ import java.util.UUID
  * The one sequence every administration command goes through inside a metadata transaction (#1292 §A.3): lock the
  * installation and the command's rows, verify the caller, answer a repeat, check the change, and only then write it.
  *
- * Lock order: the installation row, the principals by id, the role codes, then the grant rows.
+ * Lock order: the installation row, the command's directory keys (#1337 r3 D4), the principals by id, the role codes,
+ * then the grant rows.
  */
 @Suppress("LongParameterList")
 internal class BusinessAdminCore(
@@ -29,6 +30,7 @@ internal class BusinessAdminCore(
     receiptVerifier: BusinessDomainReceiptVerifier,
 ) {
     private val facts = BusinessCommandFactsReader(repos)
+    private val directoryKeys = BusinessDirectoryKeys(repos, sharedLoginDirectory)
     private val callers = BusinessCallerAuthority(repos.grants, controlledAuthority)
     private val rolePins = BusinessRolePins(repos)
     private val approvals = BusinessApprovalGate(repos, rolePins, callers)
@@ -49,10 +51,12 @@ internal class BusinessAdminCore(
         expectReceipt: Boolean = false,
     ): Prepared {
         val installation = repos.installation.lockInstallationForUpdate()
-        val locked = if (isEnabled(installation)) facts.lock(attempt, installation) else null
+        if (!isEnabled(installation)) return refused(BusinessError.IMPAIRED, BUSINESS_DISABLED, installation)
+        // r3 D4: the command's directory keys, read unlocked and locked now, come before its principals and links.
+        val keys = directoryKeys.lock(attempt.command)
+        val locked = facts.lock(attempt, installation)
         return when {
-            !isEnabled(installation) -> refused(BusinessError.IMPAIRED, BUSINESS_DISABLED, installation)
-            locked == null -> refused(BusinessError.CONFLICT, LOCK_SET_DRIFT, installation)
+            locked == null || !directoryKeys.unchanged(keys, locked) -> refused(BusinessError.CONFLICT, LOCK_SET_DRIFT, installation)
             else -> verified(locked, expectReceipt)
         }
     }

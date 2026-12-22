@@ -579,7 +579,16 @@ enum class BusinessReductionTarget(
 ) {
     ASSIGNMENT("assignment", "business_auth.assignments", revisionColumn = "grant_revision"),
     PRINCIPAL("principal", "business_auth.principals"),
-    IDENTITY_LINK("identity_link", "business_auth.identity_links"),
+    /**
+     * One link lineage (#1337 r3 D3): the bound link, or the raw target intent of the same id while no bound link exists.
+     * Revoking either is the same `RevokeIdentityLink` reduction with the same receipt.
+     */
+    IDENTITY_LINK(
+        "identity_link",
+        "(SELECT l.id, l.status, l.revision FROM business_auth.identity_links l " +
+            "UNION ALL SELECT i.id, i.status, i.revision FROM business_auth.identity_link_intents i " +
+            "WHERE NOT EXISTS (SELECT 1 FROM business_auth.identity_links b WHERE b.id = i.id)) AS link_lineage",
+    ),
     MEMBERSHIP("membership", "business_auth.memberships"),
     CLIENT_ADMISSION("client_admission", "business_auth.client_admissions"),
     CLIENT("client", "business_auth.clients", stateExpression = "CASE WHEN enabled THEN 'ENABLED' ELSE 'DISABLED' END"),

@@ -6,6 +6,7 @@ import co.datapipelines.auth.AuthProviderNamespaceRow
 import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.AuthProviderRow
 import co.datapipelines.auth.PinnedOidcMetadata
+import co.datapipelines.auth.PinnedProviderMetadata
 import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.auth.ProviderNamespaceAdapter
 import co.datapipelines.auth.SecretSealer
@@ -114,7 +115,11 @@ internal class SystemProviderPlans(
             AuthProviderNamespaceResolver.resolveNamespace(
                 current = null,
                 proposedTrust = inserted,
-                adapterEvidence = namespaceAdapter.evidenceFor(inserted),
+                adapterEvidence =
+                    namespaceAdapter.evidenceFor(
+                        inserted,
+                        PinnedProviderMetadata(inserted.currentVersion, prepared.metadataDigest, prepared.metadataMap["issuer"] as String?),
+                    ),
             )
         repository.upsertProviderNamespace(AuthProviderNamespaceResolver.toNamespaceRow(inserted, resolution, now))
         return written(inserted, BusinessReductionTarget.PROVIDER)
@@ -173,7 +178,7 @@ internal class SystemProviderPlans(
                 // With nothing reserved there is no subject space to preserve, so nothing to compare against.
                 current = current.takeIf { reserved.isNotEmpty() },
                 proposedTrust = proposed,
-                adapterEvidence = namespaceAdapter.evidenceFor(proposed),
+                adapterEvidence = namespaceAdapter.evidenceFor(proposed, pinnedOf(current, proposed, refresh)),
             )
         val conflict = AuthProviderNamespaceResolver.checkRevisionCompatibility(stored, resolution, reserved)
         val trustUnchanged = refresh !is MetadataRefresh.Fetched && updated.clientId == current.clientId
@@ -183,6 +188,18 @@ internal class SystemProviderPlans(
             else -> NamespacePlan.Refused(conflict)
         }
     }
+
+    /** The metadata pin the next revision carries: the refreshed metadata, or the version row the provider names now. */
+    private fun pinnedOf(
+        current: AuthProviderRow,
+        proposed: AuthProviderRow,
+        refresh: MetadataRefresh,
+    ): PinnedProviderMetadata? =
+        if (refresh is MetadataRefresh.Fetched) {
+            PinnedProviderMetadata(proposed.currentVersion, refresh.pinned.metadataDigest, refresh.pinned.issuerUri)
+        } else {
+            repository.findPinnedMetadata(current.id, current.currentVersion)
+        }
 
     private fun updateRefusal(
         current: AuthProviderRow,

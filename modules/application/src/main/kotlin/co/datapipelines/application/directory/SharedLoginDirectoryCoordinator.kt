@@ -3,6 +3,8 @@ package co.datapipelines.application.directory
 import co.datapipelines.auth.AuthDirectoryReadinessRow
 import co.datapipelines.auth.AuthIdentityBindingRow
 import co.datapipelines.auth.AuthIdentityRow
+import co.datapipelines.auth.DirectoryKeyLock
+import co.datapipelines.auth.DirectoryKeySet
 import co.datapipelines.auth.DirectoryReservationCommand
 import co.datapipelines.auth.DirectoryReservationOutcome
 import co.datapipelines.auth.LoginEmailNormalizer
@@ -85,6 +87,7 @@ class SharedLoginDirectoryCoordinator(
         when (command.intentKind) {
             ReservationIntentKind.SYSTEM_FEDERATED_RETURNING,
             ReservationIntentKind.SYSTEM_IDENTITY_RESET,
+            ReservationIntentKind.BUSINESS_ENROLLMENT_CONFIRM,
             ReservationIntentKind.BUSINESS_LINK_REVOKE,
             ReservationIntentKind.BUSINESS_PRINCIPAL_CLOSE,
             -> false
@@ -193,6 +196,25 @@ class SharedLoginDirectoryCoordinator(
         }
     }
 
+    /**
+     * Runs in the caller's transaction, with the same statements the writer itself uses, so the writer's own reads of
+     * these rows later re-take locks this transaction already holds.
+     */
+    override fun lockKeys(request: DirectoryKeyLock): DirectoryKeySet {
+        request.providerId?.let(repository::lockProviderForShare)
+        repository.lockReadinessForShare()
+        val accountId = request.accountId
+        if (accountId != null) {
+            val identities = repository.findIdentitiesByAccountForUpdate(request.side, accountId)
+            val bindings = repository.findBindingsByAccountForUpdate(request.side, accountId)
+            return DirectoryKeySet(identities.map { it.id }.toSet(), bindings.map { it.id }.toSet())
+        }
+        val probe = request.bindingId?.let { repository.findBindingByIdAndSide(it, request.side) } ?: return NO_KEYS
+        val identity = probe.identityId?.let(repository::findIdentityByIdForUpdate)
+        val binding = repository.findBindingByIdForUpdate(probe.id)
+        return DirectoryKeySet(setOfNotNull(identity?.id), setOfNotNull(binding?.id))
+    }
+
     override fun readReadiness(): AuthDirectoryReadinessRow? = repository.readReadiness()
 
     override fun findSystemIdentityByAccount(userId: UUID): AuthIdentityRow? =
@@ -222,6 +244,7 @@ class SharedLoginDirectoryCoordinator(
         repository.findBindingsByAccount(LoginSide.BUSINESS, principalId)
 
     private companion object {
+        val NO_KEYS = DirectoryKeySet(emptySet(), emptySet())
         const val MAX_SUBJECT_LENGTH = 512
         val NEEDS_CREDENTIAL =
             setOf(

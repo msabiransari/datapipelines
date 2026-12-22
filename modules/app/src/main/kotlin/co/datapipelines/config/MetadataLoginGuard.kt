@@ -30,6 +30,11 @@ internal class MetadataLoginGuard(
      * migration-login reconciliation.
      */
     private val beforeBusinessMigration: () -> Unit = {},
+    /**
+     * #1337 r3 D2: writes the namespace row of every provider that has none, on the MIGRATION login's data source, after
+     * the import and before Business V2/V3 and the directory reconciliation.
+     */
+    private val backfillNamespaces: (DataSource) -> Unit = {},
 ) : FlywayMigrationStrategy {
     private val log = LoggerFactory.getLogger(MetadataLoginGuard::class.java)
 
@@ -39,9 +44,15 @@ internal class MetadataLoginGuard(
         refuseIfAny(problems)
         // Asked second: a pool refused by a database that already refused its login would only bury the reason.
         refuseIfAny(applicationPool.connection.use(::poolLoginProblem))
+        // #1337 start-up order, each step committed on its own (docs/metadata-db.md §7.17, handed to #1327):
+        // 1. public migration (V78 stages the legacy inventory and commits HELD);
         flyway.migrate()
-        // #1337 §A.1: one-time provider config import runs in BOTH modes before Business V2/V3 and finalization.
+        // 2. the one-time provider import, on the application pool, in BOTH modes;
         beforeBusinessMigration()
+        // 3. the namespace backfill of providers that predate V78, on the migration login;
+        backfillNamespaces(migrationDataSource)
+        // 4-7. Business V1/V2, a first reconciliation pass, Business V3 and the final reconciliation (Business on), or
+        //      the final reconciliation alone (Business off).
         if (businessEnabled) {
             migrateBusinessMetadata(migrationDataSource)
         } else {
@@ -53,20 +64,16 @@ internal class MetadataLoginGuard(
     private fun migrateBusinessMetadata(migrationDataSource: DataSource) {
         withBusinessLock(migrationDataSource) { owner ->
             verifyBusinessSchemaPreconditions(owner)
-            val businessFlyway =
-                Flyway
-                    .configure()
-                    .dataSource(migrationDataSource)
-                    .locations(BUSINESS_MIGRATION_LOCATION)
-                    .schemas(BUSINESS_SCHEMA)
-                    .defaultSchema(BUSINESS_SCHEMA)
-                    .createSchemas(true)
-                    .table(FLYWAY_HISTORY_TABLE)
-                    .placeholders(mapOf("runtimeRole" to runtimeLogin))
-                    .cleanDisabled(true)
-                    .load()
-            if (businessFlyway.info().pending().isNotEmpty()) {
+            val businessFlyway = businessFlyway(migrationDataSource)
+            val pending = businessFlyway.info().pending()
+            if (pending.isNotEmpty()) {
                 holdDirectoryForBusinessEnablement(owner)
+            }
+            if (pending.any { it.version?.version == SHARED_DIRECTORY_BUSINESS_VERSION }) {
+                // r3 D1: V2 first, then one committed privileged pass classifies the staged credentials of BOTH sides
+                // before V3 gives any legacy link a binding. Its dispositions survive a V3 that stops.
+                businessFlyway(migrationDataSource, BEFORE_SHARED_DIRECTORY_VERSION).migrate()
+                runDirectoryReconciliation(owner)
             }
             businessFlyway.migrate()
             refuseIfAny(problemsSeenBy(owner))
@@ -74,6 +81,24 @@ internal class MetadataLoginGuard(
             reconcileReenableIfDisabled()
             runDirectoryReconciliation(owner)
         }
+    }
+
+    private fun businessFlyway(
+        migrationDataSource: DataSource,
+        target: String? = null,
+    ): Flyway {
+        val configuration =
+            Flyway
+                .configure()
+                .dataSource(migrationDataSource)
+                .locations(BUSINESS_MIGRATION_LOCATION)
+                .schemas(BUSINESS_SCHEMA)
+                .defaultSchema(BUSINESS_SCHEMA)
+                .createSchemas(true)
+                .table(FLYWAY_HISTORY_TABLE)
+                .placeholders(mapOf("runtimeRole" to runtimeLogin))
+                .cleanDisabled(true)
+        return (if (target == null) configuration else configuration.target(target)).load()
     }
 
     private fun finalizeDirectoryReadiness(migrationDataSource: DataSource) {
@@ -314,6 +339,8 @@ internal class MetadataLoginGuard(
         private const val BUSINESS_SCHEMA = "business_auth"
         private const val BUSINESS_MIGRATION_LOCATION = "classpath:db/business-auth"
         private const val DIRECTORY_RECONCILE_SQL = "db/reconciliation/V78__shared_login_directory_reconcile.sql"
+        private const val SHARED_DIRECTORY_BUSINESS_VERSION = "3"
+        private const val BEFORE_SHARED_DIRECTORY_VERSION = "2"
         private const val FLYWAY_HISTORY_TABLE = "flyway_schema_history"
         private const val INSUFFICIENT_PRIVILEGE = "42501"
         private const val BUSINESS_LOCK_KEY = 7094709172264980595L

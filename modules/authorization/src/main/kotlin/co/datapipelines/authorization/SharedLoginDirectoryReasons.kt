@@ -25,4 +25,10 @@ object SharedLoginDirectoryReasons {
     const val PENDING_EMAIL_MISMATCH = "pending_email_mismatch"
     const val DOMAIN_RECEIPT_UNCONFIRMED = "domain_receipt_unconfirmed"
     const val RAW_LINK_INTENT_UNVERIFIED = "raw_link_intent_unverified"
+
+    /** #1337 r3 D3: the administrator withdrew the target intent of the attempt's link ID. */
+    const val LINK_INTENT_WITHDRAWN = "link_intent_withdrawn"
+
+    /** #1337 r3 D3: the attempt names another principal, issuer or subject than its link's target intent. */
+    const val LINK_INTENT_MISMATCH = "link_intent_mismatch"
 }

@@ -129,7 +129,8 @@ class AuthProviderConfigImporter(
                 validatedAt = now,
                 expiresAt = inserted.metadataExpiresAt,
             )
-            val evidence = namespaceAdapter.evidenceFor(inserted)
+            val pinned = PinnedProviderMetadata(inserted.currentVersion, built.metadataDigest, built.metadataMap["issuer"] as String?)
+            val evidence = namespaceAdapter.evidenceFor(inserted, pinned)
             val resolution = AuthProviderNamespaceResolver.resolveNamespace(null, inserted, evidence)
             val nsRow = repository.upsertProviderNamespace(AuthProviderNamespaceResolver.toNamespaceRow(inserted, resolution, now))
             repository.appendAudit(

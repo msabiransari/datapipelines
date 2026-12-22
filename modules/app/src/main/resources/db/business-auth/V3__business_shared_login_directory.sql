@@ -11,9 +11,11 @@
 --      composite FK verifying `(id, 'business', principal_id, 'oidc_issuer', issuer, subject)`.
 --   2. Direct pre-migration inserts into `business_auth.identity_links` fail at
 --      PostgreSQL NOT NULL / CHECK / FK constraints without triggers.
---   3. Legacy V1/V2 links are backfilled idempotently against V2's `provider_id`
---      and `public.auth_provider_namespaces` before the constraints are added;
+--   3. Legacy V1/V2 links are backfilled against V2's `provider_id` and
+--      `public.auth_provider_namespaces` before the constraints are added;
 --      unambiguous email-less legacy links are bound and individually QUARANTINED.
+--      A link whose staged row the reconciliation pass before V3 disputed, or
+--      that has no staged row, stops V3; the committed dispositions stay.
 --   4. Raw target-only intents (`CreatePendingIdentityLink`) live outside bound
 --      links in `business_auth.identity_link_intents` and cannot occupy a shared
 --      credential or authenticate.
@@ -127,6 +129,7 @@ DECLARE
     target_ever_active BOOLEAN;
     unmapped_count     INTEGER := 0;
     conflict_count     INTEGER := 0;
+    missing_count      INTEGER := 0;
 BEGIN
     SELECT inventory_generation
       INTO current_gen
@@ -138,33 +141,30 @@ BEGIN
         RAISE EXCEPTION 'business_auth V3 backfill stopped: public.auth_directory_readiness row is missing';
     END IF;
 
-    -- Ensure every existing Business link is staged in auth_directory_inventory for this generation.
-    INSERT INTO public.auth_directory_inventory (
-        inventory_generation, source_kind, source_id, side, owner_id,
-        raw_issuer, provider_id, raw_subject, disposition
-    )
-    SELECT current_gen,
-           'business_identity_link',
-           l.id,
-           'business',
-           l.principal_id,
-           l.issuer,
-           l.provider_id,
-           l.subject,
-           'STAGED'
-      FROM business_auth.identity_links l
-    ON CONFLICT (inventory_generation, source_kind, source_id) DO UPDATE
-       SET provider_id = COALESCE(EXCLUDED.provider_id, public.auth_directory_inventory.provider_id),
-           updated_at = NOW();
-
-    -- Backfill each legacy link against its V2 provider and verified namespace revision.
+    -- Bind each legacy link against its V2 provider and verified namespace revision (#1337 A.1, r3 D1). A link binds only
+    -- when its staged inventory row is still STAGED: the committed reconciliation pass before V3 marked every disputed row
+    -- (a credential another owner names, an unmapped namespace) and no pass re-creates a missing staged row.
     FOR link_rec IN
         SELECT l.id, l.principal_id, l.provider_id, l.issuer, l.subject, l.status, l.revoked_at,
-               p.revision AS provider_revision
+               p.revision AS provider_revision,
+               inv.disposition
           FROM business_auth.identity_links l
-          JOIN public.auth_providers p ON p.id = l.provider_id
+          LEFT JOIN public.auth_providers p ON p.id = l.provider_id
+          LEFT JOIN public.auth_directory_inventory inv
+            ON inv.inventory_generation = current_gen
+           AND inv.source_kind = 'business_identity_link'
+           AND inv.source_id = l.id
          ORDER BY l.created_at ASC, l.id ASC
     LOOP
+        IF link_rec.disposition IS NULL THEN
+            missing_count := missing_count + 1;
+            CONTINUE;
+        END IF;
+        IF link_rec.disposition <> 'STAGED' THEN
+            conflict_count := conflict_count + 1;
+            CONTINUE;
+        END IF;
+
         SELECT ns.namespace_kind, ns.namespace_value, ns.state, ns.provider_revision
           INTO ns_rec
           FROM public.auth_provider_namespaces ns
@@ -241,9 +241,9 @@ BEGIN
            AND source_id = link_rec.id;
     END LOOP;
 
-    IF unmapped_count > 0 OR conflict_count > 0 THEN
-        RAISE EXCEPTION 'business_auth V3 backfill stopped: % unmapped/disputed namespace(s), % ownership conflict(s); public readiness remains HELD',
-            unmapped_count, conflict_count;
+    IF unmapped_count > 0 OR conflict_count > 0 OR missing_count > 0 THEN
+        RAISE EXCEPTION 'business_auth V3 backfill stopped: % unmapped namespace(s), % disputed row(s), % unstaged link(s); public readiness remains HELD',
+            unmapped_count, conflict_count, missing_count;
     END IF;
 END
 $backfill$;

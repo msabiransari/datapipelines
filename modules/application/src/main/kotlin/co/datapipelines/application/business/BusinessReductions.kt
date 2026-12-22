@@ -86,7 +86,10 @@ internal class BusinessReductions(
             }
         val unknownClient = command is BusinessAdminCommand.SetClientEnabled && repos.identity.findClient(command.clientId) == null
         return when {
-            command is BusinessAdminCommand.RevokeIdentityLink && facts.link == null -> unknown("identity_link_not_found")
+            command is BusinessAdminCommand.RevokeIdentityLink && facts.link == null && facts.intent == null -> {
+                unknown("identity_link_not_found")
+            }
+
             principalId != null && facts.principals[principalId] == null -> unknown(BusinessAdminIdentityOps.PRINCIPAL_NOT_FOUND)
             unknownClient -> unknown("client_not_found")
             else -> null

@@ -48,22 +48,42 @@ data class ReservedNamespace(
 )
 
 /**
+ * The validated metadata pin of one provider version (the #1293 `public.auth_provider_versions` row): its version number,
+ * the digest of the metadata that was validated, and the issuer that metadata named. Null issuer for OAuth 2.0.
+ */
+data class PinnedProviderMetadata(
+    val version: Long,
+    val metadataDigest: String,
+    val issuer: String?,
+)
+
+/**
  * Trusted provider-adapter evidence establishing a provider's identity namespace and subject rule.
  * Supplied only by reviewed server-side adapters, never from caller request bodies (#1337 §A.1).
  */
 sealed interface ProviderNamespaceAdapterEvidence {
-    /** Standard OIDC provider whose canonical identity space is `(oidc_issuer, issuer_uri, sub)`. */
+    /**
+     * Standard OIDC provider whose canonical identity space is `(oidc_issuer, issuer_uri, sub)`. [metadataPin] names the
+     * validated discovery metadata (version and digest) the issuer was read from; the evidence revision carries it.
+     */
     data class OidcContract(
         val contractVersion: String = DEFAULT_OIDC_RULE,
         val subjectScope: String = "public",
         val pairwiseByClientId: Boolean = false,
+        val metadataPin: String? = null,
     ) : ProviderNamespaceAdapterEvidence
 
-    /** Independent OAuth 2.0 provider whose canonical identity space is its immutable provider UUID. */
+    /**
+     * A reviewed provider-specific OAuth 2.0 contract (#1337 r3 D2): the provider's subjects form their own space, keyed by
+     * its immutable provider UUID, but only for exactly these endpoints and this subject attribute.
+     */
     data class IndependentOAuth2Contract(
-        val contractVersion: String = DEFAULT_OAUTH2_RULE,
-        val providerAdapterId: String = "oauth2:independent",
-        val endpointsPinned: Set<String> = emptySet(),
+        val contractVersion: String,
+        val providerAdapterId: String,
+        val authorizationUri: String,
+        val tokenUri: String,
+        val userInfoUri: String,
+        val subjectAttribute: String,
         val subjectScope: String = "provider_local",
         val pairwiseByClientId: Boolean = false,
     ) : ProviderNamespaceAdapterEvidence
@@ -96,42 +116,84 @@ sealed interface ProviderNamespaceAdapterEvidence {
 
     companion object {
         const val DEFAULT_OIDC_RULE = "oidc:sub:v1"
-        const val DEFAULT_OAUTH2_RULE = "oauth2:independent:v1"
     }
 }
 
-/** Supplies server-side adapter evidence for a proposed provider trust row (#1337 §A.1). */
+/**
+ * Supplies server-side adapter evidence for a proposed provider trust row and the metadata pin it was validated under
+ * (#1337 §A.1). The row says what is configured; only a reviewed contract says what its subjects mean.
+ */
 fun interface ProviderNamespaceAdapter {
-    fun evidenceFor(proposedTrust: AuthProviderRow): ProviderNamespaceAdapterEvidence
+    fun evidenceFor(
+        proposedTrust: AuthProviderRow,
+        pinned: PinnedProviderMetadata?,
+    ): ProviderNamespaceAdapterEvidence
 
     companion object {
-        /** Production default: standard OIDC issuer contract or independent OAuth 2.0 provider contract. */
-        val DEFAULT: ProviderNamespaceAdapter =
-            ProviderNamespaceAdapter { row ->
-                when (row.protocol) {
-                    AuthProviderRow.PROTOCOL_OIDC -> {
-                        if (listOf(row.issuerUri, row.discoveryUri, row.jwksUri).any { it.isNullOrBlank() }) {
-                            ProviderNamespaceAdapterEvidence.Unclassified
-                        } else {
-                            ProviderNamespaceAdapterEvidence.OidcContract()
-                        }
-                    }
-
-                    AuthProviderRow.PROTOCOL_OAUTH2 -> {
-                        val endpoints = listOf(row.authorizationUri, row.tokenUri, row.userInfoUri)
-                        if ((endpoints + row.userNameAttribute).any { it.isNullOrBlank() }) {
-                            ProviderNamespaceAdapterEvidence.Unclassified
-                        } else {
-                            ProviderNamespaceAdapterEvidence.IndependentOAuth2Contract(endpointsPinned = endpoints.filterNotNull().toSet())
-                        }
-                    }
-
-                    else -> {
-                        ProviderNamespaceAdapterEvidence.Unclassified
-                    }
-                }
-            }
+        /** Production adapter: the reviewed contracts shipped in [ReviewedProviderContracts], and nothing else. */
+        val DEFAULT: ProviderNamespaceAdapter = ReviewedProviderContracts
     }
+}
+
+/**
+ * The reviewed provider contracts pinned in code (#1337 r3 D2). Nothing in a request or the configuration can add one.
+ *
+ * - OIDC: the issuer of the provider's validated, pinned discovery metadata (the version row the provider names), with
+ *   `sub` as the subject. A provider without that pin, or whose pin names another issuer, has no contract.
+ * - OAuth 2.0: GitHub, the one OAuth 2.0 provider the product documents (`docs/auth.md` §5.1), for its exact three
+ *   endpoints and the subject attribute `id`. Every other OAuth 2.0 entry, and every alias, is [Unclassified] here.
+ */
+object ReviewedProviderContracts : ProviderNamespaceAdapter {
+    const val GITHUB_CONTRACT = "oauth2:github:v1"
+    const val GITHUB_AUTHORIZATION_URI = "https://github.com/login/oauth/authorize"
+    const val GITHUB_TOKEN_URI = "https://github.com/login/oauth/access_token"
+    const val GITHUB_USER_INFO_URI = "https://api.github.com/user"
+    const val GITHUB_SUBJECT_ATTRIBUTE = "id"
+
+    val GITHUB: ProviderNamespaceAdapterEvidence.IndependentOAuth2Contract =
+        ProviderNamespaceAdapterEvidence.IndependentOAuth2Contract(
+            contractVersion = GITHUB_CONTRACT,
+            providerAdapterId = "github",
+            authorizationUri = GITHUB_AUTHORIZATION_URI,
+            tokenUri = GITHUB_TOKEN_URI,
+            userInfoUri = GITHUB_USER_INFO_URI,
+            subjectAttribute = GITHUB_SUBJECT_ATTRIBUTE,
+        )
+
+    override fun evidenceFor(
+        proposedTrust: AuthProviderRow,
+        pinned: PinnedProviderMetadata?,
+    ): ProviderNamespaceAdapterEvidence =
+        when (proposedTrust.protocol) {
+            AuthProviderRow.PROTOCOL_OIDC -> oidcEvidence(proposedTrust, pinned)
+            AuthProviderRow.PROTOCOL_OAUTH2 -> if (matchesGitHub(proposedTrust)) GITHUB else ProviderNamespaceAdapterEvidence.Unclassified
+            else -> ProviderNamespaceAdapterEvidence.Unclassified
+        }
+
+    private fun oidcEvidence(
+        row: AuthProviderRow,
+        pinned: PinnedProviderMetadata?,
+    ): ProviderNamespaceAdapterEvidence =
+        when {
+            pinned == null || pinned.issuer.isNullOrBlank() || row.issuerUri.isNullOrBlank() -> {
+                ProviderNamespaceAdapterEvidence.Unclassified
+            }
+
+            pinned.issuer != row.issuerUri || pinned.version != row.currentVersion -> {
+                ProviderNamespaceAdapterEvidence.DisputedEvidence("oidc_metadata_pin_mismatch")
+            }
+
+            else -> {
+                ProviderNamespaceAdapterEvidence.OidcContract(metadataPin = "v${pinned.version}:${pinned.metadataDigest}")
+            }
+        }
+
+    private fun matchesGitHub(row: AuthProviderRow): Boolean =
+        row.issuerUri == null &&
+            row.authorizationUri == GITHUB_AUTHORIZATION_URI &&
+            row.tokenUri == GITHUB_TOKEN_URI &&
+            row.userInfoUri == GITHUB_USER_INFO_URI &&
+            row.userNameAttribute == GITHUB_SUBJECT_ATTRIBUTE
 }
 
 /** Result of resolving a provider's canonical identity namespace under trust pins (#1337 §A.1). */
@@ -275,7 +337,9 @@ object AuthProviderNamespaceResolver {
                     namespaceKind = NamespaceKind.OIDC_ISSUER,
                     namespaceValue = issuer,
                     subjectRuleId = contract.contractVersion,
-                    evidenceRevision = "oidc:${contract.contractVersion}:rev:${proposed.revision}",
+                    evidenceRevision =
+                        contract.metadataPin?.let { "oidc:${contract.contractVersion}:metadata:$it" }
+                            ?: "oidc:${contract.contractVersion}:rev:${proposed.revision}",
                     subjectScope = contract.subjectScope,
                     pairwiseByClientId = contract.pairwiseByClientId,
                 )
@@ -288,19 +352,17 @@ object AuthProviderNamespaceResolver {
         proposed: AuthProviderRow,
         contract: ProviderNamespaceAdapterEvidence.IndependentOAuth2Contract,
     ): NamespaceResolution {
-        val endpointsMatch =
-            contract.endpointsPinned.isEmpty() ||
-                (
-                    proposed.authorizationUri in contract.endpointsPinned &&
-                        proposed.tokenUri in contract.endpointsPinned &&
-                        proposed.userInfoUri in contract.endpointsPinned
-                )
+        val pinsMatch =
+            proposed.authorizationUri == contract.authorizationUri &&
+                proposed.tokenUri == contract.tokenUri &&
+                proposed.userInfoUri == contract.userInfoUri &&
+                proposed.userNameAttribute == contract.subjectAttribute
         return when {
             proposed.protocol != AuthProviderRow.PROTOCOL_OAUTH2 || proposed.issuerUri != null -> {
                 disputed("oauth2_protocol_mismatch", contract.contractVersion, proposed.revision)
             }
 
-            !endpointsMatch -> {
+            !pinsMatch -> {
                 disputed("oauth2_endpoint_pin_mismatch", contract.contractVersion, proposed.revision)
             }
 

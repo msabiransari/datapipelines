@@ -7,6 +7,7 @@ import co.datapipelines.auth.business.BusinessCustomRoleRepository
 import co.datapipelines.auth.business.BusinessDefinitionRepository
 import co.datapipelines.auth.business.BusinessDigestSupport
 import co.datapipelines.auth.business.BusinessGrantRepository
+import co.datapipelines.auth.business.BusinessIdentityLinkIntentRow
 import co.datapipelines.auth.business.BusinessIdentityLinkRow
 import co.datapipelines.auth.business.BusinessIdentityRepository
 import co.datapipelines.auth.business.BusinessInstallationRepository
@@ -66,6 +67,8 @@ internal data class CommandFacts(
     val assignment: BusinessAssignmentRow? = null,
     val link: BusinessIdentityLinkRow? = null,
     val approval: BusinessApprovalRow? = null,
+    /** The raw target intent a `RevokeIdentityLink` names when no bound link has that id (#1337 r3 D3). */
+    val intent: BusinessIdentityLinkIntentRow? = null,
 ) {
     /** Active, and for a service also with its active human owner. */
     fun isActivePrincipal(principalId: UUID): Boolean {
