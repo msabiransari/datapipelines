@@ -9,6 +9,11 @@ import co.datapipelines.datasources.pooling.ManagedGenerationPins
 import co.datapipelines.datasources.pooling.ManagedLakeGeneration
 import co.datapipelines.datasources.pooling.PoolCloser
 import co.datapipelines.datasources.pooling.PoolLifecycleMetrics
+import co.datapipelines.datasources.pooling.PoolRetirementCause
+import co.datapipelines.datasources.pooling.PoolRetirementObserver
+import co.datapipelines.datasources.pooling.ProjectionRepairBaseline
+import co.datapipelines.datasources.pooling.ProjectionRepairReadResult
+import co.datapipelines.datasources.pooling.ProjectionRepairSnapshotProvider
 import co.datapipelines.datasources.pooling.ReapOutcome
 import co.datapipelines.datasources.pooling.StaleRetirement
 import co.datapipelines.persistence.FailureShape
@@ -19,7 +24,6 @@ import java.sql.SQLException
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The production [DatasourceRegistry]: validation + encryption + persistence + pooling + the
@@ -134,6 +138,7 @@ class DefaultDatasourceRegistry(
      * validator holds the same instance for the save-time half; a row can predate the rule or bypass the save.
      */
     private val metadataTargets: MetadataTargetPolicy = MetadataTargetPolicy.NONE,
+    private val retirementObserver: PoolRetirementObserver = PoolRetirementObserver.NONE,
 ) : DatasourceRegistry {
     private val log = org.slf4j.LoggerFactory.getLogger(DefaultDatasourceRegistry::class.java)
 
@@ -141,31 +146,14 @@ class DefaultDatasourceRegistry(
     private val managedReads = ManagedLakeReads(managedLake)
 
     /**
-     * The row version (`updated_at`) each LIVE pool was built from — the whole state
-     * [reconcilePools] needs, and the reason it needs no Redis key. Written inside the pool
-     * factory, where the row is already in hand; cleared whenever the pool is retired.
-     *
-     * A name may be absent here while a pool exists only for the instant between
-     * `computeIfAbsent` publishing the pool and the factory's own bookkeeping — reconcile then
-     * skips it and catches it on its next run, which is what "backstop" means.
-     */
-    private val poolRowVersions = ConcurrentHashMap<String, Instant>()
-
-    /**
      * Decrypts inside the pool-build factory only (§7.4). `computeIfAbsent` runs this at most
      * once per datasource, so the credential is decrypted once per pool build, not per lease —
      * and the `pool_build` audit event is emitted exactly there, on the same at-most-once path.
      *
-     * For a LAKE datasource the factory also reads the dp-lake registry ([lakeTables]) and
-     * builds 109 §A's per-table-isolated view init ([LakeViewStatements.planForTables], applied
-     * ONCE per pool generation on the generation's retained DuckDB instance owner — 152, #128 —
-     * a failing view recorded on its registry row through [lakeViewRecorder] and skipped) —
-     * captured into the pool HERE, at pool build, which is exactly why a registry mutation must
-     * retire the pool for a new table to become visible: [retirePool] drops the cached pool and
-     * the next [poolFor] re-runs this factory, opening a NEW instance generation against the
-     * fresh rows. Nothing else caches the init plan — this method bypasses the metadata cache
-     * by design (the credential reason above), so retirement alone is the whole rebuild
-     * mechanism: the old generation's instance drains under §5.2 and is released with it.
+     * Row-version bookkeeping (`row.updatedAt`) and the managed build baseline (#1022) are bound
+     * directly to the built pool instance inside [ConnectionPoolManager], so publication,
+     * projection-repair suppression, reconciliation and retirement share the same per-key atomic
+     * map operation.
      */
     private val poolManager =
         ConnectionPoolManager(
@@ -175,30 +163,18 @@ class DefaultDatasourceRegistry(
                         "datasource '${datasource.name}' not found for pool build"
                     }
                 metadataTargets.requireAllowed(row.toDatasource())
-                poolRowVersions[datasource.name] = row.updatedAt
                 audit(DatasourceAuditEvents.POOL_BUILD, datasource.name, DatasourceAuditEvent.SYSTEM_ACTOR)
                 val withCredential = row.toDatasource(decryptOrNull(row))
-                // 089 phase B, re-shaped by 109 §A: a LAKE datasource's per-table views ride a
-                // per-table-isolated init (each view applied independently, a failure recorded
-                // on the table's registry row and skipped) instead of the joined
-                // connectionInitSql, where one bad view failed the whole pool. 089 §D's bundled
-                // extension directory keeps a hardened deployment INSTALL-free. Both are no-ops
-                // for every other dialect. 094: the row version recorded above is what
-                // reconcile-on-subscribe compares, so a table registered on another instance
-                // rebuilds this pool too.
+                val builtViews = lakeViewInit(row, withCredential)
                 ConnectionPoolManager.buildHikariPool(
                     withCredential,
                     duckdbExtensionDirectory = duckdbExtensionDirectory,
                     duckdbMemoryLimit = duckdbMemoryLimit,
-                    lakeViews = lakeViewInit(withCredential),
-                    // #204 L4 — the roots re-check at the build; and L2's repair wire: a lease
-                    // that fails with the restricted user's 28000 evicts this pool so the next
-                    // acquisition rebuilds it (and re-rotates the password) through this same
-                    // factory. `retirePool` is the registry's own eviction entry point — the
-                    // same one save and delete use — so the evicted pool's row version is
-                    // dropped and the §5.7 reconcile stays consistent.
+                    lakeViews = builtViews.viewInit,
                     fileRoots = fileRoots,
-                    onRestrictedAuthFailure = { retirePool(datasource.name) },
+                    onRestrictedAuthFailure = { retirePool(datasource.name, PoolRetirementCause.RESTRICTED_AUTH_FAILURE) },
+                    projectionRepairBaseline = builtViews.baseline,
+                    builtRowVersion = row.updatedAt,
                 )
             },
             retireCeiling = retireCeiling,
@@ -208,7 +184,13 @@ class DefaultDatasourceRegistry(
             closer = poolCloser,
             pins = generationPins,
             metrics = poolMetrics,
+            retirementObserver = retirementObserver,
         )
+
+    private data class BuiltLakeViews(
+        val viewInit: LakeViewInit?,
+        val baseline: ProjectionRepairBaseline?,
+    )
 
     /**
      * 109 §A — the pool build's per-table-isolated view init for a LAKE datasource; null for
@@ -216,11 +198,14 @@ class DefaultDatasourceRegistry(
      * the pre-109 build. The recorder callback keys the outcome by the registry's
      * (datasource, namespace, table) triple.
      */
-    private fun lakeViewInit(datasource: Datasource): LakeViewInit? {
-        if (datasource.dialect != Dialect.LAKE) return null
-        if (datasource.isManagedLake()) return managedLakeViewInit(datasource)
+    private fun lakeViewInit(
+        row: DatasourceRow,
+        datasource: Datasource,
+    ): BuiltLakeViews {
+        if (datasource.dialect != Dialect.LAKE) return BuiltLakeViews(null, null)
+        if (datasource.isManagedLake()) return managedLakeViewInit(row, datasource)
         val tables = lakeTables.registeredTables(datasource.name)
-        if (tables.isEmpty()) return null
+        if (tables.isEmpty()) return BuiltLakeViews(null, null)
         val plan =
             LakeViewStatements.planForTables(
                 tables,
@@ -231,34 +216,41 @@ class DefaultDatasourceRegistry(
                 duckdbExtensionDirectory,
             )
         refuseAllRefusedRegistry(datasource.name, plan)
-        return LakeViewInit(
-            datasourceName = datasource.name,
-            plan = plan,
-            recorder = { name, namespace, table, error -> lakeViewRecorder.record(name, namespace, table, error) },
+        return BuiltLakeViews(
+            viewInit =
+                LakeViewInit(
+                    datasourceName = datasource.name,
+                    plan = plan,
+                    recorder = { name, namespace, table, error -> lakeViewRecorder.record(name, namespace, table, error) },
+                ),
+            baseline = null,
         )
     }
 
     /**
      * #818 (record §10 "One snapshot per generation") — the managed datasource's view init, ALWAYS
      * built, even with no table, because the generation carries the snapshot the age bound and the
-     * freshness tick judge, and the §15a filesystem lock.
-     *
-     * The catalog read comes FIRST and its failure propagates as `lake.unavailable`: no generation
-     * is built from anything unverified, so the live one (if any) serves until its bound. Managed
-     * rows are planned from the catalog's metadata location; external rows on the same datasource
-     * keep today's path. Unlike [lakeViewInit], an all-refused plan still builds. The managed
-     * generation must exist for the bound and the lock, and each refusal is recorded on its row by
-     * the initializer, as for any failed view.
+     * freshness tick judge, and the §15a filesystem lock. #1022 captures the immutable
+     * [ProjectionRepairBaseline] from the exact [row], registered tables and managed catalog list
+     * consumed here.
      */
-    private fun managedLakeViewInit(datasource: Datasource): LakeViewInit {
+    private fun managedLakeViewInit(
+        row: DatasourceRow,
+        datasource: Datasource,
+    ): BuiltLakeViews {
         val managed = managedReads.read(datasource.name)
-        val tables = managedReads.plannerInput(datasource.name, lakeTables.registeredTables(datasource.name), managed)
+        val registered = lakeTables.registeredTables(datasource.name)
+        val tables = managedReads.plannerInput(datasource.name, registered, managed)
         val plan = LakeViewStatements.planForTables(tables, DialectAdapters.forDialect(datasource.dialect), duckdbExtensionDirectory)
-        return LakeViewInit(
-            datasourceName = datasource.name,
-            plan = plan,
-            recorder = { name, namespace, table, error -> lakeViewRecorder.record(name, namespace, table, error) },
-            managed = ManagedLakeGeneration(datasource.name, managed),
+        return BuiltLakeViews(
+            viewInit =
+                LakeViewInit(
+                    datasourceName = datasource.name,
+                    plan = plan,
+                    recorder = { name, namespace, table, error -> lakeViewRecorder.record(name, namespace, table, error) },
+                    managed = ManagedLakeGeneration(datasource.name, managed),
+                ),
+            baseline = ProjectionRepairBaseline.fromBuild(row, registered, managed),
         )
     }
 
@@ -479,14 +471,14 @@ class DefaultDatasourceRegistry(
             // *decryption*, and retiring nothing decrypted nothing (the subsequent lazy build
             // emits its own `pool_build`). #841: after the guarded transaction COMMITS.
             repository.writes.afterCommit {
-                if (retirePool(toPersist.name)) {
+                if (retirePool(toPersist.name, PoolRetirementCause.POOL_PROPERTY_CHANGE)) {
                     audit(DatasourceAuditEvents.POOL_REBUILD, toPersist.name, actor.toString())
                 }
                 cache.invalidate(toPersist.name)
                 // Cross-instance fan-out (§5.7, 050/R1): AFTER the row write committed
                 // and beside the synchronous local eviction above. The publisher's own instance
                 // does not act on its own message — local eviction stays THIS synchronous call.
-                invalidation.publish(toPersist.name)
+                invalidation.publish(toPersist.name, PoolRetirementCause.POOL_PROPERTY_CHANGE)
             }
             row.toDatasource()
         }
@@ -522,12 +514,12 @@ class DefaultDatasourceRegistry(
             val deleted = repository.softDelete(name)
             if (deleted) {
                 repository.writes.afterCommit {
-                    retirePool(name)
+                    retirePool(name, PoolRetirementCause.DATASOURCE_DELETION)
                     cache.invalidate(name)
                     // Same §5.7 contract as update: peers learn the row is gone and drop their pools,
                     // so a soft-deleted datasource stops serving queries on every instance (M3's
                     // soft-delete tail), not just the one that happened to take the DELETE.
-                    invalidation.publish(name)
+                    invalidation.publish(name, PoolRetirementCause.DATASOURCE_DELETION)
                 }
             }
             DeleteResult(deleted = deleted, name = name)
@@ -617,9 +609,11 @@ class DefaultDatasourceRegistry(
         validator.validate(datasource, isCreate = false, storedKind = storedKind).orThrow()
         repository.update(datasource, datasource.secret?.let { encryptor.encrypt(it, name) })
             ?: error("datasource '$name' vanished during the managed re-sync")
-        if (retirePool(name)) audit(DatasourceAuditEvents.POOL_REBUILD, name, DatasourceAuditEvent.SYSTEM_ACTOR)
+        if (retirePool(name, PoolRetirementCause.MANAGED_RESYNC)) {
+            audit(DatasourceAuditEvents.POOL_REBUILD, name, DatasourceAuditEvent.SYSTEM_ACTOR)
+        }
         cache.invalidate(name)
-        invalidation.publish(name)
+        invalidation.publish(name, PoolRetirementCause.MANAGED_RESYNC)
         return ManagedLakeSync.RESYNCED
     }
 
@@ -656,7 +650,6 @@ class DefaultDatasourceRegistry(
             if (stale == 0) return@forEach
             when (poolManager.retireStaleGeneration(name, pool, stale)) {
                 StaleRetirement.Retired -> {
-                    poolRowVersions.remove(name)
                     retired++
                     log.info(
                         "event=lake.generation_stale datasource={} tables_stale={} " +
@@ -679,11 +672,62 @@ class DefaultDatasourceRegistry(
     /** #818 — the snapshot [name]'s live managed generation was built from, or null (the tick's input; P8). */
     override fun liveManagedGeneration(name: String): ManagedLakeGeneration? = poolManager.liveManagedGenerations()[name]?.managedGeneration
 
-    /** The subscriber's target (§5.7, 050/R1): the same retirement the local save/delete paths run. */
-    override fun retirePool(name: String): Boolean {
-        poolRowVersions.remove(name)
-        return poolManager.retire(name)
+    /** Legacy unattributed local retirement — attributes `unknown` (#1022). */
+    override fun retirePool(name: String): Boolean = retirePool(name, PoolRetirementCause.UNKNOWN)
+
+    /** Cause-aware pool retirement (#1022). */
+    override fun retirePool(
+        name: String,
+        cause: PoolRetirementCause,
+    ): Boolean = poolManager.retire(name, cause)
+
+    /**
+     * #1022 (A4) — compares a live managed generation against a fresh consistent metadata snapshot
+     * outside the pool map lock and applies the decision atomically against the exact observed
+     * pool instance and recorded row version. Zero comparison SQL is issued when no live managed
+     * generation exists.
+     */
+    override fun retirePoolAfterProjectionRepair(
+        name: String,
+        snapshotProvider: ProjectionRepairSnapshotProvider,
+        cause: PoolRetirementCause,
+    ): Boolean {
+        val observed = poolManager.observeLivePool(name) ?: return false
+        val generation = observed.pool.managedGeneration ?: return poolManager.retire(name, cause)
+        val baseline = observed.pool.projectionRepairBaseline
+        val observedVersion = observed.rowVersion
+        val verifiedUpdatedAt =
+            if (baseline != null && observedVersion != null) {
+                verifySnapshotUpdatedAt(name, generation, baseline, snapshotProvider)
+            } else {
+                null
+            }
+        return if (verifiedUpdatedAt != null && observedVersion != null) {
+            poolManager.suppressProjectionRepair(name, observed.pool, observedVersion, verifiedUpdatedAt)
+            false
+        } else {
+            poolManager.retireIfUnchanged(name, observed.pool, observedVersion, cause)
+        }
     }
+
+    private fun verifySnapshotUpdatedAt(
+        name: String,
+        generation: ManagedLakeGeneration,
+        baseline: ProjectionRepairBaseline,
+        snapshotProvider: ProjectionRepairSnapshotProvider,
+    ): Instant? =
+        when (val result = snapshotProvider.read(name)) {
+            is ProjectionRepairReadResult.Available -> {
+                result.snapshot
+                    .takeIf { baseline.matches(generation, it, metadataTargets) }
+                    ?.row
+                    ?.updatedAt
+            }
+
+            is ProjectionRepairReadResult.Failed -> {
+                null
+            }
+        }
 
     /** The assembling layer's scheduled tick (§5.2): close what has drained, and what is over its ceiling. */
     override fun reapRetiredPools(): ReapOutcome = poolManager.reapRetiring()
@@ -691,31 +735,31 @@ class DefaultDatasourceRegistry(
     /**
      * §5.7's reconcile — run on boot and on every (re)subscription to the invalidation channel.
      *
-     * ONE query (`SELECT name, updated_at FROM datasources WHERE is_deleted = FALSE`) against a
-     * table with tens of rows, compared with the versions this instance's live pools were built
-     * from. A pool whose row moved, or whose row is gone, is retired; everything else is left
-     * alone. This is the missed-message backstop, and it is deliberately a comparison rather
-     * than a replayable queue: a queue has to decide how long to keep an unacknowledged message,
-     * and every answer to that is wrong on some deployment (094 ruling 3).
+     * Observes each live pool's identity and recorded row version first, reads `liveRowVersions()`,
+     * and retires only when the pool is still that exact live instance at that exact version
+     * (#1022), so a stale reconcile observation cannot evict a replacement or a newer verified
+     * generation.
      *
      * @return how many pools were retired.
      */
     override fun reconcilePools(): Int {
+        val observed = poolManager.observeLivePools()
+        if (observed.isEmpty()) return 0
         val liveVersions = repository.liveRowVersions()
         var retired = 0
-        poolManager.livePoolNames().forEach { name ->
-            val builtFrom = poolRowVersions[name] ?: return@forEach
-            val current = liveVersions[name]
-            if (current != builtFrom) {
-                if (retirePool(name)) {
-                    retired++
-                    log.info(
-                        "event=datasource.pool_reconciled datasource={} reason=\"{}\" " +
-                            "message=\"a pool built from a row this instance never saw change was retired\"",
-                        name,
-                        if (current == null) "row deleted" else "row updated",
-                    )
-                }
+        observed.forEach { entry ->
+            val builtFrom = entry.rowVersion ?: return@forEach
+            val current = liveVersions[entry.name]
+            if (current != builtFrom &&
+                poolManager.retireIfUnchanged(entry.name, entry.pool, builtFrom, PoolRetirementCause.REGISTRY_RECONCILE)
+            ) {
+                retired++
+                log.info(
+                    "event=datasource.pool_reconciled datasource={} reason=\"{}\" " +
+                        "message=\"a pool built from a row this instance never saw change was retired\"",
+                    entry.name,
+                    if (current == null) "row deleted" else "row updated",
+                )
             }
         }
         return retired
@@ -831,11 +875,11 @@ class DefaultDatasourceRegistry(
         // The credential changed: the same three-step every save does (§5.2/§5.7) — drain the
         // local pool, drop the cached row, tell the peers. A pool built during startup from
         // the OLD ciphertext would otherwise outlive the fix.
-        if (retirePool(name)) {
+        if (retirePool(name, PoolRetirementCause.CREDENTIAL_RESYNC)) {
             audit(DatasourceAuditEvents.POOL_REBUILD, name, DatasourceAuditEvent.SYSTEM_ACTOR)
         }
         cache.invalidate(name)
-        invalidation.publish(name)
+        invalidation.publish(name, PoolRetirementCause.CREDENTIAL_RESYNC)
         return CredentialResync.RESYNCED
     }
 

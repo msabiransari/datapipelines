@@ -6,6 +6,7 @@ import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.LakeIntrospectionCache
 import co.datapipelines.datasources.LakeRegisteredTable
 import co.datapipelines.datasources.PoolInvalidationPublisher
+import co.datapipelines.datasources.pooling.PoolRetirementCause
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.Dialect
@@ -265,8 +266,8 @@ class LakeTableRegistryService(
      */
     private fun refreshConnections(datasourceName: String) {
         introspectionCache.invalidate(datasourceName)
-        datasources.retirePool(datasourceName)
-        invalidation.publish(datasourceName)
+        datasources.retirePool(datasourceName, PoolRetirementCause.LAKE_TABLE_REGISTRY_CHANGE)
+        invalidation.publish(datasourceName, PoolRetirementCause.LAKE_TABLE_REGISTRY_CHANGE)
     }
 
     /**

@@ -6,6 +6,8 @@ import co.datapipelines.datasources.DatasourceProperties
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.LakeDialectAdapter
 import co.datapipelines.datasources.PoolInvalidationPublisher
+import co.datapipelines.datasources.pooling.PoolRetirementCause
+import co.datapipelines.datasources.pooling.ProjectionRepairSnapshotProvider
 import co.datapipelines.lake.LakeProperties
 import co.datapipelines.lake.append.AppendScratchPort
 import co.datapipelines.lake.append.LakeAppendHeartbeat
@@ -123,10 +125,14 @@ class LakeAppendConfiguration {
     fun lakeProjectionInvalidation(
         registry: DatasourceRegistry,
         publisher: PoolInvalidationPublisher,
+        snapshotReader: ProjectionRepairSnapshotProvider,
     ): LakeProjectionInvalidation =
         LakeProjectionInvalidation { name ->
-            registry.retirePool(name)
-            publisher.publish(name)
+            try {
+                registry.retirePoolAfterProjectionRepair(name, snapshotReader, PoolRetirementCause.PROJECTION_REPAIR)
+            } finally {
+                publisher.publish(name, PoolRetirementCause.PROJECTION_REPAIR)
+            }
         }
 
     @Suppress("TooGenericExceptionCaught") // Failed renewal loses authority; no endpoint or credential-bearing exception escapes.
