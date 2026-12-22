@@ -5,7 +5,7 @@ import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
-import com.fasterxml.jackson.databind.node.JsonNodeFactory
+import com.fasterxml.jackson.databind.cfg.JsonNodeFeature
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory
 import com.fasterxml.jackson.dataformat.yaml.YAMLParser
 
@@ -21,7 +21,7 @@ internal object CatalogYaml {
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-            .setNodeFactory(JsonNodeFactory.withExactBigDecimals(true))
+            .configure(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES, false)
 
     fun read(bytes: ByteArray): JsonNode {
         if (bytes.size > MAX_BYTES) throw invalid("the file", "it is larger than $MAX_BYTES bytes")
@@ -29,7 +29,9 @@ internal object CatalogYaml {
             try {
                 refuseTagsAndAnchors(bytes)
                 mapper.readTree(bytes)
-            } catch (e: JsonProcessingException) {
+            } catch (
+                @Suppress("SwallowedException") e: JsonProcessingException, // its message and cause quote the source: refused value-free
+            ) {
                 // The parser's own message quotes the source, so only the position is passed on.
                 throw invalid("line ${e.location?.lineNr ?: "unknown"}", "it is not one plain YAML document with unique mapping keys")
             }

@@ -41,6 +41,17 @@ This is the official reference for configuring the shipped application. Each row
 | `datapipelines.jwt.secret` | `DATAPIPELINES_JWT_SECRET` | Internal session-JWT signing secret: valid base64 decoding to at least 32 random bytes. Also derives the MAC key for the OAuth authorization-request cookie. HS256 is fixed in code. Changing this secret invalidates previously signed sessions and in-flight authorization cookies; keep it consistent across replicas. Since #1039 it also derives the published-mutation replay digest key: changing it makes a retry of a request admitted under the old secret a NEW request — rotate with mutations drained ([Deployment §8](deployment.md)). |
 | `datapipelines.db.encryption-key` | `DATAPIPELINES_DB_ENCRYPTION_KEY` | AES-256 data key for datasource password encryption. Exactly 32 bytes, base64-encoded. **Required — there is no fallback source.** It is **key version 1**, forever: every credential written under it carries `0x01` as its first byte ([Datasources §7.1](datasources.md#71-encryption-at-rest)). Rotation and KMS-backed sources are §3.20's `key-provider` seam. |
 
+Examples and how to change these settings:
+
+- `spring.datasource.url`: for example `jdbc:postgresql://db.example.com:5432/datapipelines`. Names the host, port and database that hold the product's own metadata. To change it: Set `SPRING_DATASOURCE_URL` when you install. The metadata database stays the same for the life of the installation.
+- `spring.datasource.username`: for example `dp_runtime`. The application signs in as `dp_runtime`, which reads and writes rows and owns nothing. To change it: Set `SPRING_DATASOURCE_USERNAME` in the deployment environment, then restart every instance.
+- `spring.datasource.password`: for example `<runtime-login-password>`. Replace the placeholder in the deployment's secret source with the password of the runtime login. To change it: Change the password of the runtime login in PostgreSQL, put the new one in the secret source as `SPRING_DATASOURCE_PASSWORD`, then restart every instance.
+- `spring.flyway.user`: for example `dp_migrator`. The startup migrations sign in as `dp_migrator`, a different login from the runtime one. To change it: Set `SPRING_FLYWAY_USER` in the deployment environment, then restart every instance.
+- `spring.flyway.password`: for example `<migration-login-password>`. Replace the placeholder in the deployment's secret source with the password of the migration login. To change it: Change the password of the migration login in PostgreSQL, put the new one in the secret source as `SPRING_FLYWAY_PASSWORD`, then restart every instance.
+- `datapipelines.redis.host`: for example `redis.example.com`. Every instance connects to the Redis server at this host name. To change it: Set `DATAPIPELINES_REDIS_HOST` in the deployment environment, then restart every instance.
+- `datapipelines.jwt.secret`: for example `<base64-of-32-random-bytes>`. Replace the placeholder with your own random bytes, at least 32 of them, encoded as base64. To change it: Put a new secret in the secret source as `DATAPIPELINES_JWT_SECRET`, then restart every instance together. Everyone signs in again.
+- `datapipelines.db.encryption-key`: for example `<base64-of-exactly-32-random-bytes>`. Replace the placeholder with your own 32 random bytes, encoded as base64. This is key version 1. To change it: Leave version 1 in place, because stored credentials still need it. Add a new version under `datapipelines.db.encryption-keys` and make that one current.
+
 [//]: # (settings required end)
 
 **Provider configuration** is also required — at least one OIDC or OAuth 2.0 provider must be configured in `datapipelines.auth.oidc.providers` (in `application.yml`), unless local accounts are enabled. An OIDC provider requires `client-id`, `client-secret`, and `issuer-uri`; an OAuth 2.0 provider (`protocol: oauth2`, GitHub, #655) requires `client-id`, `client-secret`, its three endpoints, `user-name-attribute` and `scopes` instead (§3.4). The client-id and client-secret are typically referenced from env vars. See [Auth spec §11.1](auth.md#111-oidc-provider-configuration) for the full format.
@@ -72,6 +83,13 @@ The deployment defines these env var names in `application.yml` — they're not 
 | `datapipelines.redis.command-timeout` | `2s` | (#482) The Redis client's per-command READ timeout in `RedisClientProperties`, the binding Lettuce reads. Lettuce's own default is 60 s, which made a Redis outage stall every rate-limited request on the order of a minute per call before the documented `429 rate_limit.unavailable` ([REST API §12.3](rest-api.md#123-when-the-limiter-itself-is-unavailable)). Sized at ≥ 10× headroom over the slowest legitimate command the suites exercise (the replay log's 7,000-entry Lua append — the #482 evidence records the measurement). **Validated at boot (§7, #488): a duration above 0 and at most `60s`** — Lettuce reads a command timeout of `0` as NO bound (and as an immediate connection-handshake deadline), so `0s` is refused rather than silently restoring the stall; a blank value is refused too |
 | `datapipelines.redis.connect-timeout` | `2s` | (#482) The TCP connect timeout in `RedisClientProperties`, the binding Lettuce reads — bounds the client's (re)connect attempt against a Redis host that drops packets instead of refusing. **Validated at boot (§7, #488): a duration above 0 and at most `60s`**; a blank value is refused too. Lettuce's own connect default is 10 s |
 
+Examples and how to change these settings:
+
+- `datapipelines.redis.port`: for example `6380`. Connects to a Redis server that listens on port 6380. To change it: Set `DATAPIPELINES_REDIS_PORT` in the deployment environment, then restart every instance.
+- `datapipelines.redis.password`: for example `<redis-password>`. Replace the placeholder in the deployment's secret source with the password your Redis server expects. To change it: Change the password on the Redis server, put the new one in the secret source as `DATAPIPELINES_REDIS_PASSWORD`, then restart every instance.
+- `datapipelines.redis.command-timeout`: for example `3s`. A command that has not answered after 3 seconds fails. To change it: Set `DATAPIPELINES_REDIS_COMMAND_TIMEOUT` in the deployment environment, then restart every instance.
+- `datapipelines.redis.connect-timeout`: for example `3s`. A connection attempt that has not completed after 3 seconds fails. To change it: Set `DATAPIPELINES_REDIS_CONNECT_TIMEOUT` in the deployment environment, then restart every instance.
+
 [//]: # (settings redis end)
 
 > Where an Env var column is omitted, §5 gives the exact shipped placeholder (for example, `DATAPIPELINES_REDIS_PORT`).
@@ -99,6 +117,25 @@ The deployment defines these env var names in `application.yml` — they're not 
 | `datapipelines.executor.heartbeat-seconds` | `15` | How often a running execution stamps `pipeline_executions.heartbeat_at` (V21). The crash sweep reaps a `RUNNING` row whose stamp is older than **three** of these — one missed beat is a slow tick, two a loaded box, three an instance that is gone — so this also sets how fast a dead instance's rows are reaped: ~45 s plus one 15 s sweep tick, against the sixty MINUTES `datapipelines.executions.stale-timeout-minutes` alone gave. That key survives as the backstop for rows a pre-V21 instance left with no stamp at all |
 | `datapipelines.executor.lifecycle-write-timeout-seconds` | `10` | (#311) The bound on the two `pipeline_executions` lifecycle writes: the RUNNING insert (on `execution_started`) and the terminal UPDATE. Two layers read the one value: a JDBC `queryTimeout` on exactly those two statements (`ExecutionRepository` — a database that answers slowly is cancelled at the statement and its thread freed), and the emitter's caller-side wait (`WebEventEmitter` — the layer that bounds a database that never answers, which a statement timeout cannot reach; measured, pgjdbc's cancel is undeliverable to a paused Postgres). A write past the bound is STATED, never fabricated: the insert's failure is the existing `recorded = false` path (fail-closed for scheduled runs, WARN-and-continue for interactive ones), the terminal UPDATE past the bound is counted (`datapipelines.executions.lifecycle_write_failed`, [Observability §4.1](observability.md#41-metric-naming)), and one behind a still-unconfirmed insert is dispatched only after that insert succeeds, without another caller-side wait (#325, [DAG Executor §10.1](dag-executor.md#101-how-an-emitted-event-becomes-durable-266)). **At most 25** (#325): the scheduler's start barrier waits 30 s for the RUNNING row, less 5 s for the launch's own setup; a larger value refuses startup naming the key (§7), because past it a scheduled run whose row cannot be written ends `unknown` instead of `record_unwritable`. Mirrored in `application.yml`, `defaults.env`, `secrets.env.example`, `compose.yml`; `WebPropertiesSpecDriftTest` pins the default |
 
+Examples and how to change these settings:
+
+- `datapipelines.executor.max-parallel-nodes`: for example `8`. A pipeline with 20 eligible nodes runs at most 8 of them at a time. To change it: Set `DATAPIPELINES_EXECUTOR_MAX_PARALLEL_NODES` in the deployment environment, then restart the instance.
+- `datapipelines.executor.max-concurrent-executions-per-user`: for example `5`. A user with 5 executions running on an instance is refused a sixth there. To change it: Set `DATAPIPELINES_EXECUTOR_MAX_CONCURRENT_EXECUTIONS_PER_USER` in the deployment environment, then restart the instance.
+- `datapipelines.executor.max-concurrent-executions-per-instance`: for example `50`. Three replicas at 50 admit up to 150 executions in total. To change it: Set `DATAPIPELINES_EXECUTOR_MAX_CONCURRENT_EXECUTIONS_PER_INSTANCE` in the deployment environment, then restart the instance.
+- `datapipelines.executor.max-concurrent-executions-global`: for example `50`. Has the same effect as setting the per-instance limit to 50, with a startup warning. To change it: Remove `datapipelines.executor.max-concurrent-executions-global` and set `DATAPIPELINES_EXECUTOR_MAX_CONCURRENT_EXECUTIONS_PER_INSTANCE`, then restart the instance.
+- `datapipelines.executor.node-query-timeout-seconds`: for example `120` seconds. A query still running after 2 minutes is timed out, unless its datasource sets its own limit. To change it: Set `DATAPIPELINES_EXECUTOR_NODE_QUERY_TIMEOUT_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.executor.execution-timeout-seconds`: for example `1200` seconds. A pipeline still running after 20 minutes is cancelled. To change it: Set `DATAPIPELINES_EXECUTOR_EXECUTION_TIMEOUT_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.executor.node-timeout-seconds`: for example `600` seconds. A node gets 10 minutes for all of its steps together, staging included. To change it: Set `DATAPIPELINES_EXECUTOR_NODE_TIMEOUT_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.executor.node-timeout-max-seconds`: for example `1800` seconds. A pipeline may declare a node timeout of up to 30 minutes. A longer one is refused at save. To change it: Set `DATAPIPELINES_EXECUTOR_NODE_TIMEOUT_MAX_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.executor.node-query-timeout-max-seconds`: for example `1800` seconds. A pipeline or node may declare a query timeout of up to 30 minutes. A longer one is refused at save. To change it: Set `DATAPIPELINES_EXECUTOR_NODE_QUERY_TIMEOUT_MAX_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.executor.node-query-timeout-seconds-by-dialect.<dialect>`: for example `LAKE: 240`. Lake queries get 4 minutes by default while every other dialect keeps the flat timeout. To change it: Set `DATAPIPELINES_EXECUTOR_NODE_QUERY_TIMEOUT_SECONDS_BY_DIALECT_LAKE` for the lake, or add another dialect in the deployment YAML, then restart the instance.
+- `datapipelines.executor.cancel-grace-seconds`: for example `10` seconds. A cancelled statement gets 10 seconds to return before the node stops waiting for it. To change it: Set `DATAPIPELINES_EXECUTOR_CANCEL_GRACE_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.executor.source-fetch-size`: for example `5000`. The driver reads source rows in chunks of 5,000. To change it: Set `DATAPIPELINES_EXECUTOR_SOURCE_FETCH_SIZE` in the deployment environment, then restart the instance.
+- `datapipelines.executor.progress-write-interval-seconds`: for example `10` seconds. A long staging drain writes its live progress at most once every 10 seconds. To change it: Set `DATAPIPELINES_EXECUTOR_PROGRESS_WRITE_INTERVAL_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.executor.progress-sample-interval-seconds`: for example `2` seconds. A running node reports refreshed counts at most once every 2 seconds. To change it: Set `DATAPIPELINES_EXECUTOR_PROGRESS_SAMPLE_INTERVAL_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.executor.heartbeat-seconds`: for example `20` seconds. An execution whose last stamp is older than 60 seconds, three beats, is treated as lost. To change it: Set `DATAPIPELINES_EXECUTOR_HEARTBEAT_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.executor.lifecycle-write-timeout-seconds`: for example `15` seconds. Recording the start or the end of an execution gives up after 15 seconds. To change it: Set `DATAPIPELINES_EXECUTOR_LIFECYCLE_WRITE_TIMEOUT_SECONDS` in the deployment environment, then restart the instance.
+
 [//]: # (settings executor end)
 
 **Three budgets, one precedence** (the same table appears in [pipeline-contract §4.11](pipeline-contract.md#411-settingstimeout_seconds--settingsquery_timeout_seconds--a-nodes-own-deadline-and-statement-budget) and [dag-executor §5.3](dag-executor.md)):
@@ -125,6 +162,15 @@ Read downward. The statement bound is the driver's and drivers honour it unevenl
 | `datapipelines.staging.h2.result-batch-size` | `10000` | Positive JDBC fetch size for staging `withQuery` reads; also the SCRIPT node's staged-input read batch size. This is a fetch/batch setting, not a result row cap |
 | `datapipelines.staging.h2.query-timeout-seconds` | `60` | Nonnegative JDBC statement timeout on every statement staging's own `withQuery` and `execute` run; `close()` also cancels those still running ([Staging §3.3](staging.md#33-querying)). `0` disables that driver's timeout. Statements a caller runs through `withConnection`, including the executor's tempdb SQL, are bounded by the executor's own statement and wall-clock budgets instead |
 | `datapipelines.staging.h2.max-connections` | `4` | Cap on the **operational** H2 connections one execution's staging pool may hold open at once ([Staging §9](staging.md#9-connection-model)). A ceiling, not an allocation: the pool starts with one connection and grows on demand. `1` is legal and is the diagnosis/comparison setting — every tempdb operation then queues behind one connection |
+
+Examples and how to change these settings:
+
+- `datapipelines.staging.h2.mode`: for example `MySQL`. Each execution's temporary database opens in H2's MySQL compatibility mode. To change it: Set `DATAPIPELINES_STAGING_H2_MODE` in the deployment environment, then restart the instance.
+- `datapipelines.staging.h2.max-memory-mb`: for example `2048` MB. The memory guard compares the JVM's used heap with 2 GB. To change it: Set `DATAPIPELINES_STAGING_H2_MAX_MEMORY_MB` in the deployment environment, then restart the instance.
+- `datapipelines.staging.h2.insert-batch-size`: for example `2000`. Source rows are written to staging 2,000 at a time. To change it: Set `DATAPIPELINES_STAGING_H2_INSERT_BATCH_SIZE` in the deployment environment, then restart the instance.
+- `datapipelines.staging.h2.result-batch-size`: for example `5000`. Staged rows are read back 5,000 at a time. This does not limit the size of a result. To change it: Set `DATAPIPELINES_STAGING_H2_RESULT_BATCH_SIZE` in the deployment environment, then restart the instance.
+- `datapipelines.staging.h2.query-timeout-seconds`: for example `120` seconds. A staging statement is stopped after 2 minutes. Zero turns the timeout off. To change it: Set `DATAPIPELINES_STAGING_H2_QUERY_TIMEOUT_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.staging.h2.max-connections`: for example `1`. With one connection every temporary database operation of an execution waits its turn. To change it: Set `DATAPIPELINES_STAGING_H2_MAX_CONNECTIONS` in the deployment environment, then restart the instance.
 
 [//]: # (settings staging end)
 
@@ -176,6 +222,40 @@ Provider-field defaults below describe a new list entry. The shipped YAML declar
 | `datapipelines.auth.oidc.providers[].trust-email-without-verified-claim` | `false` | Per-provider (auth.md §5.1, #187): set `true` only for an IdP trusted to supply a verified email without the `email_verified` claim. A missing or unrecognized claim is then accepted and audited (`auth.login.email_verified_assumed`). Boolean/string `false` is refused regardless; boolean/string `true` verifies without this exception. Ignored when `emails-uri` supplies the verified-primary address. The default refuses missing/unrecognized claims ([Auth §4.2](auth.md#42-user-provisioning)). |
 | `datapipelines.auth.oidc.providers[].picture-hosts` | (empty) | Per-provider (auth.md §11.1, #197): bare hostnames the avatar proxy may fetch the stored `users.profile_picture_url` from, so the browser never loads an image from an identity provider's host and the CSP `img-src` stays `'self' data:` ([Deployment §6.2](deployment.md#62-multi-instance-horizontal-scaling-production)). NOT derivable from `issuer-uri` (Google: `accounts.google.com` issues, `lh3.googleusercontent.com` serves pictures) — the operator names the hosts the deployment trusts. **Empty = no fetch**: every avatar falls back to initials. Each entry must be a bare hostname (no scheme, port, path, userinfo or wildcard); anything else refuses startup. Only providers with a non-blank `client-id` contribute; a dormant entry's hosts are validated for shape but never allowlisted (#651). **No port**: an entry names a host, never a port, and a stored picture URL that names one is refused (#246) — as are non-raster answers and a fetch past its 5 s budget (auth.md §11.1) |
 
+Examples and how to change these settings:
+
+- `datapipelines.auth.base-url`: for example `https://dp.example.com`. Sign-in callbacks become `https://dp.example.com/login/oauth2/code/<provider-name>`. To change it: Set `DATAPIPELINES_AUTH_BASE_URL` in the deployment environment, then restart every instance.
+- `datapipelines.auth.jwt.ttl-hours`: for example `12` hours. A person who signs in at 08:00 stays signed in until 20:00. To change it: Set `DATAPIPELINES_AUTH_JWT_TTL_HOURS` in the deployment environment, then restart every instance.
+- `datapipelines.auth.allowlist.domains`: for example `example.com,example.org`. Only addresses at these two domains can be provisioned at sign-in. To change it: Set `DATAPIPELINES_AUTH_ALLOWLIST_DOMAINS` in the deployment environment, then restart every instance.
+- `datapipelines.auth.api-keys.cache-ttl-seconds`: for example `30` seconds. Another replica notices a revoked key after at most about 30 seconds. To change it: Set `DATAPIPELINES_AUTH_API_KEYS_CACHE_TTL_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.auth.rate-limit.login-per-minute`: for example `20`. One client address gets 20 sign-in requests in a minute. The next one receives 429. To change it: Set `DATAPIPELINES_AUTH_RATE_LIMIT_LOGIN_PER_MINUTE` in the deployment environment, then restart every instance.
+- `datapipelines.auth.trusted-proxies`: for example `10.0.0.0/8`. A proxy at 10.1.2.3 is believed when it names the real client address. To change it: Set `DATAPIPELINES_AUTH_TRUSTED_PROXIES` in the deployment environment, then restart every instance.
+- `datapipelines.auth.bootstrap-admin-email`: for example `admin@example.com`. The account created for this address receives the instance administrator grant. To change it: Set `DATAPIPELINES_AUTH_BOOTSTRAP_ADMIN_EMAIL` in the deployment environment, then restart every instance.
+- `datapipelines.auth.local.enabled`: for example `true`. People can sign in with a local user name and password. To change it: Set `DATAPIPELINES_AUTH_LOCAL_ENABLED` in the deployment environment, then restart every instance.
+- `datapipelines.auth.local.bootstrap-password-hash`: for example `<argon2id-hash-of-your-password>`. Replace the placeholder with the hash that the `hashPassword` Gradle task prints for your own password. To change it: Set `DATAPIPELINES_AUTH_LOCAL_BOOTSTRAP_PASSWORD_HASH` before the first start. Once the account exists, change its password in the application.
+- `datapipelines.auth.local.bootstrap-password`: for example `<one-time-password>`. Replace the placeholder for a local trial. The administrator must change it at first sign-in. To change it: Set `DATAPIPELINES_AUTH_LOCAL_BOOTSTRAP_PASSWORD` before the first start. Once the account exists, change its password in the application.
+- `datapipelines.auth.local.lockout.max-failures`: for example `3`. The third wrong password in a row locks the account. To change it: Set `DATAPIPELINES_AUTH_LOCAL_LOCKOUT_MAX_FAILURES` in the deployment environment, then restart every instance.
+- `datapipelines.auth.local.lockout.duration-minutes`: for example `30` minutes. A locked account can try again after 30 minutes. To change it: Set `DATAPIPELINES_AUTH_LOCAL_LOCKOUT_DURATION_MINUTES` in the deployment environment, then restart every instance.
+- `datapipelines.auth.cookie-secure`: for example `true`. Browsers send the session cookie over HTTPS only. To change it: Set `DATAPIPELINES_AUTH_COOKIE_SECURE` in the deployment environment, then restart every instance.
+- `datapipelines.auth.allow-local-only`: for example `true`. Records that a hardened deployment runs on local accounts without an identity provider. To change it: Set `DATAPIPELINES_AUTH_ALLOW_LOCAL_ONLY` in the deployment environment, then restart every instance.
+- `datapipelines.auth.oauth.enabled`: for example `true`. Turns on the authorization server. The external address must then be an `https://` origin. To change it: Set `DATAPIPELINES_AUTH_OAUTH_ENABLED` in the deployment environment, then restart every instance.
+- `datapipelines.auth.oauth.mfa-per-account`: for example `3`. An account's fourth verification attempt within 60 seconds is refused. To change it: Set `DATAPIPELINES_AUTH_OAUTH_MFA_PER_ACCOUNT` in the deployment environment, then restart every instance.
+- `datapipelines.auth.oidc.provider-read-timeout-seconds`: for example `5` seconds. A sign-in fails when the provider takes longer than 5 seconds to answer a call. To change it: Set `DATAPIPELINES_AUTH_OIDC_PROVIDER_READ_TIMEOUT_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.auth.oidc.providers[].name`: for example `google`. The callback path of this provider ends in `/google`. To change it: Before the first start, set it on a provider entry in the deployment YAML. Afterwards use the identity provider administration, because startup imports the entries only once.
+- `datapipelines.auth.oidc.providers[].client-id`: for example `<client-id-from-the-provider>`. Copy the identifier that the provider shows for your registered application. To change it: Before the first start, set it on a provider entry in the deployment YAML. Afterwards use the identity provider administration, because startup imports the entries only once.
+- `datapipelines.auth.oidc.providers[].client-secret`: for example `<client-secret-from-the-provider>`. Replace the placeholder in the deployment's secret source with the secret the provider issued. To change it: Issue a new secret at the provider, then rotate it in the identity provider administration. The deployment value is imported only once.
+- `datapipelines.auth.oidc.providers[].issuer-uri`: for example `https://accounts.google.com`. Startup reads the provider's endpoints from this issuer's discovery document. To change it: Before the first start, set it on a provider entry in the deployment YAML. Afterwards use the identity provider administration, because startup imports the entries only once.
+- `datapipelines.auth.oidc.providers[].display-name`: for example `Google Workspace`. The sign-in button shows this name. To change it: Before the first start, set it on a provider entry in the deployment YAML. Afterwards use the identity provider administration, because startup imports the entries only once.
+- `datapipelines.auth.oidc.providers[].protocol`: for example `oauth2`. Builds the provider from explicit endpoints, as GitHub needs. To change it: Before the first start, set it on a provider entry in the deployment YAML. Afterwards use the identity provider administration, because startup imports the entries only once.
+- `datapipelines.auth.oidc.providers[].authorization-uri`: for example `https://github.com/login/oauth/authorize`. The browser is sent here to grant access. To change it: Before the first start, set it on a provider entry in the deployment YAML. Afterwards use the identity provider administration, because startup imports the entries only once.
+- `datapipelines.auth.oidc.providers[].token-uri`: for example `https://github.com/login/oauth/access_token`. The server exchanges the sign-in code for a token here. To change it: Before the first start, set it on a provider entry in the deployment YAML. Afterwards use the identity provider administration, because startup imports the entries only once.
+- `datapipelines.auth.oidc.providers[].user-info-uri`: for example `https://api.github.com/user`. The server reads the signed-in person's profile here. To change it: Before the first start, set it on a provider entry in the deployment YAML. Afterwards use the identity provider administration, because startup imports the entries only once.
+- `datapipelines.auth.oidc.providers[].user-name-attribute`: for example `id`. GitHub's numeric `id` identifies the person even after a user name change. To change it: Before the first start, set it on a provider entry in the deployment YAML. Afterwards use the identity provider administration, because startup imports the entries only once.
+- `datapipelines.auth.oidc.providers[].scopes`: for example `read:user,user:email`. Asks GitHub for the profile and the email addresses. To change it: Before the first start, set it on a provider entry in the deployment YAML. Afterwards use the identity provider administration, because startup imports the entries only once.
+- `datapipelines.auth.oidc.providers[].emails-uri`: for example `https://api.github.com/user/emails`. The verified primary address in this list becomes the person's email. To change it: Before the first start, set it on a provider entry in the deployment YAML. Afterwards use the identity provider administration, because startup imports the entries only once.
+- `datapipelines.auth.oidc.providers[].trust-email-without-verified-claim`: for example `true`. Accepts this provider's address when it sends no `email_verified` claim. Risk: Set this only for a provider you trust to verify every address it supplies. To change it: Before the first start, set it on a provider entry in the deployment YAML. Afterwards use the identity provider administration, because startup imports the entries only once.
+- `datapipelines.auth.oidc.providers[].picture-hosts`: for example `lh3.googleusercontent.com`. Profile pictures may be fetched from this host and from no other. To change it: Before the first start, set it on a provider entry in the deployment YAML. Afterwards use the identity provider administration, because startup imports the entries only once.
+
 [//]: # (settings auth end)
 
 ### 3.5 Results
@@ -206,6 +286,28 @@ Every completed execution's caller result is stored in Redis and read through th
 | `datapipelines.result.retention-bindings.<workspace>.<pipeline>.body-hash` | (none) | Optional canonical `body_hash` pin for this binding (#1287). A mismatched version is refused without fallback |
 | `datapipelines.result.retention-bindings.<workspace>.<pipeline>.expires-at` | (none) | Optional absolute ISO-8601 UTC deadline for this binding (#1287). Caps effective result expiry; an expired deadline is refused without fallback |
 
+Examples and how to change these settings:
+
+- `datapipelines.result.ttl-default-seconds`: for example `600` seconds. A result stays available for 10 minutes when the client asks for nothing else. To change it: Set `DATAPIPELINES_RESULT_TTL_DEFAULT_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.result.ttl-min-seconds`: for example `30` seconds. A client that asks for 5 seconds gets 30. To change it: Set `DATAPIPELINES_RESULT_TTL_MIN_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.result.ttl-max-seconds`: for example `7200` seconds. A client that asks for a day gets 2 hours. To change it: Set `DATAPIPELINES_RESULT_TTL_MAX_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.result.max-size-bytes`: for example `209715200` bytes. An execution whose serialized result passes 200 MiB fails. To change it: Set `DATAPIPELINES_RESULT_MAX_SIZE_BYTES` in the deployment environment, then restart every instance.
+- `datapipelines.result.page-size-rows`: for example `500`. The first page carries 500 rows and later reads default to 500. To change it: Set `DATAPIPELINES_RESULT_PAGE_SIZE_ROWS` in the deployment environment, then restart every instance.
+- `datapipelines.result.page-max-rows`: for example `50000`. A client can read at most 50,000 rows in one page. To change it: Set `DATAPIPELINES_RESULT_PAGE_MAX_ROWS` in the deployment environment, then restart every instance.
+- `datapipelines.result.extended-enabled`: for example `true`. Pipelines may use the `EXTENDED` profile once each has its own retention binding. To change it: Set `DATAPIPELINES_RESULT_EXTENDED_ENABLED` in the deployment environment, then restart every instance.
+- `datapipelines.result.retention.short`: for example `600` seconds. A `SHORT` result is kept for 10 minutes. To change it: Set `DATAPIPELINES_RESULT_RETENTION_SHORT` in the deployment environment, then restart every instance.
+- `datapipelines.result.retention.standard`: for example `7200` seconds. A `STANDARD` result is kept for 2 hours. To change it: Set `DATAPIPELINES_RESULT_RETENTION_STANDARD` in the deployment environment, then restart every instance.
+- `datapipelines.result.retention.long`: for example `172800` seconds. A `LONG` result is kept for 2 days. To change it: Set `DATAPIPELINES_RESULT_RETENTION_LONG` in the deployment environment, then restart every instance.
+- `datapipelines.result.retention.extended`: for example `1209600` seconds. An `EXTENDED` result is kept for 14 days. To change it: Set `DATAPIPELINES_RESULT_RETENTION_EXTENDED` in the deployment environment, then restart every instance.
+- `datapipelines.result.retention.<profile>`: for example `{SHORT: 300, STANDARD: 3600, LONG: 86400, EXTENDED: 604800}`. Each profile keeps results longer than the one before it. To change it: Add the entry to the deployment YAML, then restart every instance.
+- `datapipelines.result.workspace-budgets.<workspace>.max-bytes`: for example `{default: 419430400}`. Every workspace without its own entry may hold 400 MiB of retained results. To change it: Add the entry to the deployment YAML, then restart every instance.
+- `datapipelines.result.workspace-budgets.<workspace>.max-concurrent-fills`: for example `{default: 4}`. Up to four retained results per workspace are written at the same time. To change it: Add the entry to the deployment YAML, then restart every instance.
+- `datapipelines.result.workspace-budgets.<workspace>.max-results`: for example `{default: 128}`. A workspace may hold 128 retained results, counting those still being written. To change it: Add the entry to the deployment YAML, then restart every instance.
+- `datapipelines.result.retention-bindings.<workspace>.<pipeline>.data-class`: for example `internal-reporting`. Labels the results of one pipeline in one workspace for your own records. To change it: Add the entry to the deployment YAML, then restart every instance.
+- `datapipelines.result.retention-bindings.<workspace>.<pipeline>.allowed-profiles[]`: for example `[SHORT, LONG]`. This pipeline may use the short and long profiles and no other. To change it: Add the entry to the deployment YAML, then restart every instance.
+- `datapipelines.result.retention-bindings.<workspace>.<pipeline>.body-hash`: for example `<body-hash-of-the-approved-version>`. Only the pipeline version with this hash is covered by the binding. To change it: Add the entry to the deployment YAML, then restart every instance.
+- `datapipelines.result.retention-bindings.<workspace>.<pipeline>.expires-at`: for example `2027-06-30T00:00:00Z`. The binding stops working at the end of June 2027, and no result outlives it. To change it: Add the entry to the deployment YAML, then restart every instance.
+
 [//]: # (settings results end)
 
 **Offline replacement procedure for result retention changes (#1287).** Changes to `datapipelines.result.retention.*`, `extended-enabled`, `workspace-budgets`, or `retention-bindings` take effect only on restart — there is no live reload or mixed-version cutover:
@@ -227,6 +329,14 @@ Every completed execution's caller result is stored in Redis and read through th
 | `datapipelines.sse.max-streams-per-end-user` | `6` | `1..1000`. The most dashboard refresh streams one caller may hold open for one end user **on one instance**: a bound `dashboard` key, or a member using "View as", whose request names the person in `DP-End-User-Id`. At the limit that person's next refresh is `429` and nobody else's is ([REST API §12.1](rest-api.md#121-limits)) |
 | `datapipelines.sse.max-streams-per-dashboard-key` | `500` | `1..100000`. The most dashboard refresh streams one `dashboard` key may hold open **on one instance** for all the end users it names together. It stands in place of `max-streams-per-user` for those streams; the streams a key opens without naming anybody stay under `max-streams-per-user` ([REST API §12.1](rest-api.md#121-limits)) |
 
+Examples and how to change these settings:
+
+- `datapipelines.sse.heartbeat-interval-seconds`: for example `10` seconds. An idle stream sends a comment every 10 seconds, which keeps proxies from closing it. To change it: Set `DATAPIPELINES_SSE_HEARTBEAT_INTERVAL_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.sse.disconnect-grace-seconds`: for example `60` seconds. A client that reconnects within a minute finds its execution still running. To change it: Set `DATAPIPELINES_SSE_DISCONNECT_GRACE_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.sse.max-streams-per-user`: for example `20`. A user's twenty-first open stream on an instance is refused. To change it: Set `DATAPIPELINES_SSE_MAX_STREAMS_PER_USER` in the deployment environment, then restart the instance.
+- `datapipelines.sse.max-streams-per-end-user`: for example `4`. One person viewing through a dashboard key can have four refreshes streaming at once on an instance. To change it: Set `DATAPIPELINES_SSE_MAX_STREAMS_PER_END_USER` in the deployment environment, then restart the instance.
+- `datapipelines.sse.max-streams-per-dashboard-key`: for example `1000`. One dashboard key can serve 1,000 end-user refresh streams at once on an instance. To change it: Set `DATAPIPELINES_SSE_MAX_STREAMS_PER_DASHBOARD_KEY` in the deployment environment, then restart the instance.
+
 [//]: # (settings sse end)
 
 ### 3.7 Rate Limiting
@@ -240,6 +350,11 @@ Limits are **per user** (an API key inherits its owner's budget — minting more
 | `datapipelines.rate-limit.requests-per-second` | `100` | Positive per-user request budget in a Redis counter keyed by epoch second. Both the second and minute windows are consumed on every limiter call; exceeding either refuses the request |
 | `datapipelines.rate-limit.requests-per-minute` | `1000` | Positive per-user request budget in a Redis counter keyed by epoch minute. Instances sharing Redis share these fixed-window counters |
 
+Examples and how to change these settings:
+
+- `datapipelines.rate-limit.requests-per-second`: for example `50`. A user's fifty-first request within the same second is refused. To change it: Set `DATAPIPELINES_RATE_LIMIT_REQUESTS_PER_SECOND` in the deployment environment, then restart every instance.
+- `datapipelines.rate-limit.requests-per-minute`: for example `600`. A user averaging more than 10 requests a second is refused before the minute ends. To change it: Set `DATAPIPELINES_RATE_LIMIT_REQUESTS_PER_MINUTE` in the deployment environment, then restart every instance.
+
 [//]: # (settings rate-limiting end)
 
 There is deliberately **no fail-open key**. When the limiter's Redis is unreachable the limiter refuses the request (`429 rate_limit.unavailable`, [REST API §12.3](rest-api.md#123-when-the-limiter-itself-is-unavailable)); a per-deployment toggle would only ever be reached for at exactly the moment the refusal is the correct answer.
@@ -251,6 +366,10 @@ There is deliberately **no fail-open key**. When the limiter's Redis is unreacha
 | YAML path | Default | Description |
 |---|---|---|
 | `datapipelines.idempotency.ttl-seconds` | `86400` | Lifetime, from reservation, of the Redis `Idempotency-Key` record containing user, request hash and execution ID. A matching replay attaches to that execution while the record exists; after expiry a new reservation may execute again. Use positive seconds: this binding has no startup range check and the value is passed directly to Redis expiry |
+
+Examples and how to change these settings:
+
+- `datapipelines.idempotency.ttl-seconds`: for example `3600` seconds. A request repeated with the same key within an hour attaches to the first execution. To change it: Set `DATAPIPELINES_IDEMPOTENCY_TTL_SECONDS` in the deployment environment, then restart every instance.
 
 [//]: # (settings idempotency end)
 
@@ -264,6 +383,12 @@ There is deliberately **no fail-open key**. When the limiter's Redis is unreacha
 | `datapipelines.templates.render-timeout-ms` | `5000` | Maximum caller wait for one FreeMarker render, in milliseconds. On timeout the engine cancels the worker and returns a render failure; injected interruption checks let the render stop cooperatively |
 | `datapipelines.templates.max-body-chars` | `262144` | Max template `body` length accepted at save (256K chars); over-cap bodies are rejected with `template.validation.syntax_error` before parsing ([Templates §4.2](templates.md#42-allowed-freemarker-constructs)) — bounds parse cost and heap against an adversarial body |
 
+Examples and how to change these settings:
+
+- `datapipelines.templates.cache-size`: for example `1000`. Each workspace keeps about 1,000 parsed templates before its cache is cleared. To change it: Set `DATAPIPELINES_TEMPLATES_CACHE_SIZE` in the deployment environment, then restart the instance.
+- `datapipelines.templates.render-timeout-ms`: for example `10000` milliseconds. A template that has not rendered after 10 seconds fails. To change it: Set `DATAPIPELINES_TEMPLATES_RENDER_TIMEOUT_MS` in the deployment environment, then restart the instance.
+- `datapipelines.templates.max-body-chars`: for example `131072` characters. A template longer than 128K characters is refused at save. To change it: Set `DATAPIPELINES_TEMPLATES_MAX_BODY_CHARS` in the deployment environment, then restart every instance.
+
 [//]: # (settings templates end)
 
 ### 3.10 UI
@@ -274,6 +399,11 @@ There is deliberately **no fail-open key**. When the limiter's Redis is unreacha
 |---|---|---|
 | `datapipelines.ui.theme` | `dark` | Deployment-default design-system theme. An authenticated user's saved theme preference overrides it; unauthenticated pages and users without a preference use this value. Validated at startup against the vendored themes in `modules/web/src/main/resources/static/vendor/design-system/` |
 | `datapipelines.ui.actively-developed-days` | `14` | Days since a draft's last write within which an object counts as actively developed on every lifecycle home (Pipelines since #598; Templates, Dashboards, Visualizations and Parameter Sets since #599). Integer ≥ 1. |
+
+Examples and how to change these settings:
+
+- `datapipelines.ui.theme`: for example `light`. Sign-in pages and people without a saved preference see the light theme. To change it: Set `DATAPIPELINES_UI_THEME` in the deployment environment, then restart every instance.
+- `datapipelines.ui.actively-developed-days`: for example `7` days. A draft edited 10 days ago counts with a 14-day window and drops out with a 7-day window. To change it: Set `DATAPIPELINES_UI_ACTIVELY_DEVELOPED_DAYS` in the deployment environment, then restart every instance.
 
 [//]: # (settings ui end)
 
@@ -286,6 +416,12 @@ There is deliberately **no fail-open key**. When the limiter's Redis is unreacha
 | `datapipelines.executions.error-detail` | `full` | How much of a failure's detail travels to every surface that carries an error (the SSE `node_failed`/`pipeline_failed` `error` objects, `pipeline_executions.error_json`, the editor's failure panel, MCP). `full` includes the exception chain with stack frames and the rendered SQL in `:name` form; `structured` omits both. Choose `structured` for a deployment whose pipeline authors are not trusted to see driver internals ([DAG executor §8.4](dag-executor.md#84-the-failure-record)) |
 | `datapipelines.executions.event-retention-days` | `7` | Positive retention period after completion for `execution_events`, finished dashboard-refresh records and observed parameter-evaluation history, enforced by the hourly retention job. Related child records cascade with their parent history. `pipeline_executions` rows are not deleted. The post-completion Redis event log has its separate fixed one-hour lifetime |
 | `datapipelines.executions.stale-timeout-minutes` | `60` | Positive age-from-start cutoff for marking a RUNNING execution ABORTED **only when its heartbeat is null**. Rows with a heartbeat instead use three times `datapipelines.executor.heartbeat-seconds`; this setting is the legacy-row fallback, not the normal crash-detection interval |
+
+Examples and how to change these settings:
+
+- `datapipelines.executions.error-detail`: for example `structured`. Failures keep their code and message and omit stack frames and rendered SQL. To change it: Set `DATAPIPELINES_EXECUTIONS_ERROR_DETAIL` in the deployment environment, then restart every instance.
+- `datapipelines.executions.event-retention-days`: for example `30` days. The step-by-step events of an execution are deleted 30 days after it completes. To change it: Set `DATAPIPELINES_EXECUTIONS_EVENT_RETENTION_DAYS` in the deployment environment, then restart every instance.
+- `datapipelines.executions.stale-timeout-minutes`: for example `120` minutes. A running execution that never recorded a heartbeat is marked aborted after 2 hours. To change it: Set `DATAPIPELINES_EXECUTIONS_STALE_TIMEOUT_MINUTES` in the deployment environment, then restart every instance.
 
 [//]: # (settings execution-history end)
 
@@ -301,6 +437,10 @@ There is deliberately **no fail-open key**. When the limiter's Redis is unreacha
 |---|---|---|
 | `datapipelines.audit.retention-days` | `365` | How long an `audit_log` row is kept. Enforced by the retention sweep's last step, hourly (#310, [Metadata DB §8.2](metadata-db.md#82-audit-log-retention), [Auth §10.3](auth.md#103-retention)): a row whose `timestamp` is older than the database's `NOW()` minus this many days is deleted — every event alike, one cutoff read from the database's clock once per tick. **Bounds 30–3650**, refused at startup outside them: a `1` stops the deployment rather than erasing the trail, and there is no "off" — a deployment that wants the trail longer sets a larger value. The delete is batched: at most 5,000 rows per statement and 50 statements or 2 seconds per tick, whichever comes first; a tick that stops with rows left logs `event=audit.retention_incomplete` (WARN) and the next tick continues ([Observability §7](observability.md#7-audit-log)). The hourly cadence and the batch bounds are code constants, not keys |
 
+Examples and how to change these settings:
+
+- `datapipelines.audit.retention-days`: for example `730` days. Audit entries are kept for about two years. To change it: Set `DATAPIPELINES_AUDIT_RETENTION_DAYS` in the deployment environment, then restart every instance.
+
 [//]: # (settings audit end)
 
 ### 3.13 Server
@@ -313,6 +453,13 @@ There is deliberately **no fail-open key**. When the limiter's Redis is unreacha
 | `spring.datasource.hikari.maximum-pool-size` | `SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE` | `10` | Metadata DB connection pool size |
 | `spring.datasource.hikari.connection-timeout` | `SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT` | `10000` | How long, in **milliseconds**, a caller waits for a metadata DB connection before the pool refuses it (#837; HikariCP's own default is 30 000). The only bound on the acquire: HikariCP has no per-call timeout and a statement's `queryTimeout` starts after it. A request handler that cannot get a connection within it fails through the existing error path instead of hanging up to 30 s, and a `@Scheduled` job's tick fails at it with its failed-tick line (`CannotGetJdbcConnectionException`). HikariCP refuses a value below 250 ms at startup, and treats `0` as no bound at all (about 24 days): do not set it. The scheduled jobs' other wall-clock bound, a socket read bound on every bounded statement, is a code constant, not a key ([Observability §3.4H](observability.md#34h-the-scheduled-jobs-thread-316)) |
 | `server.tomcat.max-swallow-size` | `SERVER_TOMCAT_MAX_SWALLOW_SIZE` | `2MB` | How much unread request body Tomcat may drain for non-413 responses before closing (#279), including skipped GET/HEAD/OPTIONS bodies and other 4xx responses with unread bodies. Every 413 skips this swallow. Before closing a declared-over-cap 413, the request-body filter drains declared-over-cap screenshots up to 6 MiB and platform bodies up to the effective `max-request-bytes` + 2 MiB (#467, #559, #561). This key moves neither filter byte bound. The filter shares eight refuse-at-once drain permits across screenshots and platform routes, with a 10 s monotonic budget checked after every read. An in-progress read can add the connector timeout (60 s by default): an expired declared-body drain holds its thread for at most 10 + 60 = 70 s, or 8 × 70 = 560 thread-seconds for eight concurrent drains. Expiry, saturation and declarations above the byte bound flush the 413 then return normally. A context-wide TomcatContextCustomizer fixes swallowAbortedUploads=false and installs a context valve for committed 413 read failures (#561, #559): every 413 the app sends closes its connection without reading the remainder, without throwing. The valve marks an already-latched IOException on a committed 413 as reported before host error handling, preventing a client reset or read timeout from reaching /error; it preserves the error flag and all other error handling. Saturated and over-bound refusals read no body and close within at most one connector timeout (60 s by default). Completed drains have no declared remainder; client_gone has already failed I/O. These fixed code bounds and this safety flag are not configuration keys. |
+
+Examples and how to change these settings:
+
+- `server.port`: for example `8081`. The application answers on port 8081. To change it: Set `SERVER_PORT` in the deployment environment, then restart the instance.
+- `spring.datasource.hikari.maximum-pool-size`: for example `20`. An instance opens at most 20 connections to the metadata database. To change it: Set `SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE` in the deployment environment, then restart the instance.
+- `spring.datasource.hikari.connection-timeout`: for example `5000` milliseconds. A request that gets no metadata connection within 5 seconds is refused. To change it: Set `SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT` in the deployment environment, then restart the instance.
+- `server.tomcat.max-swallow-size`: for example `4MB`. Tomcat reads and discards up to 4 MB of an unwanted body before it closes the connection. To change it: Set `SERVER_TOMCAT_MAX_SWALLOW_SIZE` in the deployment environment, then restart the instance.
 
 [//]: # (settings server end)
 
@@ -345,6 +492,27 @@ These framework key paths appear in `application.yml` as internal wiring. They a
 | `management.endpoints.web.exposure.include` | `"health,prometheus"` — served on the **management port** only, both anonymously there: the port, not a credential, is the boundary ([Observability §4.2](observability.md#42-exposure), [§6.4](observability.md#64-actuator-security)). Widening it does not widen the anonymous surface — the permit names the two paths (auth.md §8.6.1), so any further endpoint needs a session. **Must not be set to `""` or `exclude: "*"`:** Spring's `@ConditionalOnAvailableEndpoint` keys bean creation off exposure, so an empty include falls back to Boot's default set (re-exposing health on whatever port serves actuator), and excluding everything deletes the `HealthEndpoint` bean the root `/health` controller injects — context startup fails outright. |
 | `management.health.diskspace.enabled` | `false` — the health contract has no disk component ([REST API §11.1](rest-api.md#111-health-check)) |
 
+Examples and how to change these settings:
+
+- `spring.application.name`: for example `datapipelines`. Logs and metrics carry this name. To change it: Part of the packaged wiring. Leave it as shipped.
+- `spring.flyway.enabled`: for example `true`. Pending metadata migrations run before the application starts serving. To change it: Part of the packaged wiring. Leave it as shipped.
+- `spring.flyway.locations`: for example `classpath:db/migration,classpath:db/downgrade-barrier`. Startup applies the scripts packaged at these two places. To change it: Part of the packaged wiring. Leave it as shipped.
+- `spring.flyway.baseline-on-migrate`: for example `false`. Startup refuses a nonempty schema that has no migration history. To change it: Part of the packaged wiring. Leave it as shipped.
+- `spring.flyway.placeholders.runtimeRole`: for example `dp_runtime`. With `dp_runtime` as the runtime login, the migrations grant their privileges to `dp_runtime`. To change it: Leave this as shipped. Change `spring.datasource.username` instead.
+- `spring.profiles.active`: for example `hardened`. A deployment whose posture is `hardened` loads the hardened profile. To change it: Leave this as shipped. Set `DATAPIPELINES_POSTURE` instead.
+- `server.shutdown`: for example `graceful`. Requests that are already running finish before the server stops. To change it: Part of the packaged wiring. Leave it as shipped.
+- `server.tomcat.use-relative-redirects`: for example `true`. A redirect to `/login` keeps the `https://` address the browser used. To change it: Part of the packaged wiring. Leave it as shipped.
+- `management.health.db-scheduler.enabled`: for example `false`. An instance that dispatches no schedules still reports itself healthy. To change it: Part of the packaged wiring. Leave it as shipped.
+- `db-scheduler.threads`: for example `3`. With 3 scheduler threads configured, the library receives 3. To change it: Leave this as shipped. Change `datapipelines.scheduler.threads` instead.
+- `db-scheduler.polling-interval`: for example `10s`. A polling interval of 10 reaches the library as `10s`. To change it: Leave this as shipped. Change `datapipelines.scheduler.polling-interval-seconds` instead.
+- `db-scheduler.heartbeat-interval`: for example `30s`. A heartbeat interval of 30 reaches the library as `30s`. To change it: Leave this as shipped. Change `datapipelines.scheduler.heartbeat-interval-seconds` instead.
+- `db-scheduler.missed-heartbeats-limit`: for example `6`. A task whose instance misses six heartbeats is revived elsewhere. To change it: Part of the packaged wiring. Leave it as shipped.
+- `db-scheduler.shutdown-max-wait`: for example `5s`. A shutdown wait of 5 reaches the library as `5s`. To change it: Leave this as shipped. Change `datapipelines.scheduler.shutdown-wait-seconds` instead.
+- `db-scheduler.table-name`: for example `scheduled_tasks`. The library keeps its tasks in the `scheduled_tasks` metadata table. To change it: Part of the packaged wiring. Leave it as shipped.
+- `db-scheduler.immediate-execution-enabled`: for example `true`. A run requested now starts without waiting for the next poll. To change it: Part of the packaged wiring. Leave it as shipped.
+- `management.endpoints.web.exposure.include`: for example `health,prometheus`. The management port serves the health and Prometheus endpoints. To change it: Part of the packaged wiring. Leave it as shipped.
+- `management.health.diskspace.enabled`: for example `false`. A nearly full disk does not change the health answer. To change it: Part of the packaged wiring. Leave it as shipped.
+
 [//]: # (settings framework end)
 
 **Operator-tunable exception:**
@@ -356,6 +524,11 @@ These framework key paths appear in `application.yml` as internal wiring. They a
 | `management.server.port` | `MANAGEMENT_SERVER_PORT` | `9090` | Separate management port serving `/actuator/health` and `/actuator/prometheus`, both anonymously ([Observability §4.2](observability.md#42-exposure)) — never publish it; nothing actuator is routable on the application port. |
 | `management.server.address` | `MANAGEMENT_SERVER_ADDRESS` | `127.0.0.1` | **Loopback by default** — the management surface is silently-public on no deployment shape. Kubernetes scraping (scraper → pod IP) requires explicitly setting `0.0.0.0`, paired with a NetworkPolicy limiting management-port access to the declared scraper peers ([Deployment §9](deployment.md#9-security-hardening-checklist-deployment)). Explicit opt-open, never default-open. The reference Helm chart ships this opt-open as the `management` block (chart 0.2.1): `management.expose` pins `0.0.0.0` and the management port, and `management.networkPolicy.enabled` adds a complete ingress NetworkPolicy: the scraper rule plus a required app-port declaration (`management.networkPolicy.appIngress.from` or an explicit `allowAll: true`). Its allowances are unioned with every other policy selecting the pods — [Deployment §6.4](deployment.md#64-kubernetes-recommended-for-production). |
 
+Examples and how to change these settings:
+
+- `management.server.port`: for example `9091`. Health and metrics are served on port 9091, apart from the application. To change it: Set `MANAGEMENT_SERVER_PORT` in the deployment environment, then restart the instance.
+- `management.server.address`: for example `0.0.0.0`. A scraper on another host can reach the management port. Restrict who can with a network policy. Risk: The management port answers without credentials, so never publish it. To change it: Set `MANAGEMENT_SERVER_ADDRESS` in the deployment environment, then restart the instance.
+
 [//]: # (settings framework-2 end)
 
 ### 3.15 Observability
@@ -366,6 +539,10 @@ These framework key paths appear in `application.yml` as internal wiring. They a
 |---|---|---|---|
 | `datapipelines.observability.logging.format` | `DATAPIPELINES_OBSERVABILITY_LOGGING_FORMAT` | `json` (prod), `console` (dev) | Log output format — the closed set `json` \| `console` ([Observability §3.1](observability.md#31-format)). **Bound at startup (#337)**: resolved before logging initialises, and an unknown value refuses startup with the offending value named. `console` is the human-readable development output (`defaults.env` ships it for local runs); `json` is the structured §3.1 line a log collector parses (compose passes `json`, the VPS included, until an operator sets the env otherwise). `json` also switches Spring's startup banner off, so stdout carries JSON lines only; `console` keeps it (#337-b). |
 
+Examples and how to change these settings:
+
+- `datapipelines.observability.logging.format`: for example `console`. Log lines are written for a person to read instead of as JSON. To change it: Set `DATAPIPELINES_OBSERVABILITY_LOGGING_FORMAT` in the deployment environment, then restart the instance.
+
 [//]: # (settings observability end)
 
 ### 3.16 Pipelines
@@ -375,6 +552,10 @@ These framework key paths appear in `application.yml` as internal wiring. They a
 | YAML path | Default | Description |
 |---|---|---|
 | `datapipelines.pipelines.max-composition-depth` | `5` | Deepest admitted chain of pipelines executing pipelines (a PIPELINE node spawning a child execution). Enforced at save time and again at runtime; must be ≥ 1 |
+
+Examples and how to change these settings:
+
+- `datapipelines.pipelines.max-composition-depth`: for example `3`. A pipeline may start a pipeline that starts one more. A fourth level is refused. To change it: Set `DATAPIPELINES_PIPELINES_MAX_COMPOSITION_DEPTH` in the deployment environment, then restart every instance.
 
 [//]: # (settings pipelines end)
 
@@ -387,6 +568,10 @@ Workspaces are created by **super admins** ([auth.md §4.2/§5.6](auth.md#56-wor
 | YAML path | Default | Description |
 |---|---|---|
 | `datapipelines.workspaces.member-datasources-enabled` | `false` | May a workspace ADMIN register a datasource bound to their own workspace? `false` makes datasource registration a super-admin-only act instance-wide. Visibility is still the grant either way ([auth.md §11A](auth.md#11a-roles)). **In-process engines (H2 `mem:`/`file:`, DuckDB, SQLite) and any file-backed URL are super-admin-only regardless of this flag (#186)** — see [`file-roots`](#326-datasource-pools) |
+
+Examples and how to change these settings:
+
+- `datapipelines.workspaces.member-datasources-enabled`: for example `true`. A workspace administrator can register a networked datasource for their own workspace. To change it: Set `DATAPIPELINES_WORKSPACES_MEMBER_DATASOURCES_ENABLED` in the deployment environment, then restart every instance.
 
 [//]: # (settings workspaces end)
 
@@ -405,6 +590,12 @@ Both values are **comma-separated LISTS of paths** (one entry per sample-data fa
 | `datapipelines.bootstrap.datasources-file` | (none) | Path(s) to YAML file(s) of datasource definitions registered **create-if-absent** at startup ([Datasources §8A](datasources.md#8a-bootstrap-registration-config-declared-datasources)). Files are read and entries registered in order; unreadable/unparseable files or a new entry failing [§9 validation](datasources.md#9-validation-rules) stop startup. Existing names, including soft-deleted names, are not recreated. There is one credential-only reconciliation exception: if the stored credential fails to connect and the file's credential succeeds, the stored credential is updated. Other fields stay unchanged; if neither credential works or the stored one cannot be decrypted, startup logs the fault and keeps the row. LAKE table seeds are reapplied idempotently to live entries on every boot. |
 | `datapipelines.bootstrap.examples-file` | (none) | Path(s) to JSON files loaded and structurally checked at startup. Content is imported when startup **creates** the `demo` workspace, as the system actor; an existing workspace is not reseeded. Optional arrays are `templates`, `parameter_sets` and `pipelines`: all templates across files import first, then all parameter sets, then pipelines. Optional `requires_datasources` lists names that must be visible to the target workspace; otherwise that file is skipped with a log entry. Import validation failures stop this startup seeding. Each entry — one template, one parameter set's import envelope, one pipeline's import body — is held to `datapipelines.web.max-request-bytes` (§3.31), the cap the REST import applies: an entry of more UTF-8 bytes than the cap refuses startup with `ExampleContentFileException`, naming the file, the entry's kind and name, its size and the limit, and no part of its content (#523). Files are deployment fixtures, not an update mechanism for an already-created demo workspace. |
 | `datapipelines.bootstrap.demo-api-key` | `dpk_DEMOPUBLIC42.THISKEYISPUBLICBYDESIGNDEMOONLYREADONLY222222222` | The full `dpk_<id>.<secret>` plaintext the demo workspace's public `api_caller` key is minted from (#224, rest-api §19). Public by design: the key's whole reach is the demo endpoints bound to it, and the same value renders on the site's demo-data page. **Blank = off** (no key minted, no demo endpoints, the page section hidden); a changed value rotates the key on the next boot (the old key is revoked, the configured one minted and bound). A malformed value, or an operator-selected non-default value under `hardened`, is a startup refusal (§7). |
+
+Examples and how to change these settings:
+
+- `datapipelines.bootstrap.datasources-file`: for example `/etc/datapipelines/datasources.yml`. Startup registers the datasources in this file that do not exist yet. To change it: Set `DATAPIPELINES_BOOTSTRAP_DATASOURCES_FILE` in the deployment environment, then restart every instance.
+- `datapipelines.bootstrap.examples-file`: for example `/etc/datapipelines/examples.json`. Startup imports this content when it creates the `demo` workspace. To change it: Set `DATAPIPELINES_BOOTSTRAP_EXAMPLES_FILE` in the deployment environment, then restart every instance.
+- `datapipelines.bootstrap.demo-api-key`: for example `<dpk-id-dot-secret>`. Set your own key to replace the shipped public one, or set it blank to turn the demo endpoints off. To change it: Put the replacement in the secret source as `DATAPIPELINES_DEMO_API_KEY`, then restart every instance.
 
 [//]: # (settings bootstrap end)
 
@@ -427,6 +618,11 @@ The deployment-role settings ([Versioning §5.5](versioning.md#55-drafts-are-a-d
 | `datapipelines.deployment.authoring-enabled` | `DATAPIPELINES_DEPLOYMENT_AUTHORING_ENABLED` | `true` (`false` under the `hardened` posture — §3.23) | The authoring capability for pipelines, templates, parameter sets, visualizations and dashboards. `false` refuses their authoring writes with the family's `authoring.disabled` error and refuses startup if any of those families still holds drafts. Reads, released execution and import remain available; draft-pointer eligibility also follows this capability. A promotion receiver must set it to `false`: inbound pushes to an authoring-enabled deployment are refused. It also decides API version pins (#786): where it is `true` an API version may pin an eligible DRAFT pipeline version, where `false` only RELEASED ones. And it decides whether a stored namespace-writes opt-in on an endpoint key's GET binding admits writes (#1111, §3.22): read per request, so a restart with `false` suspends every opt-in and a restart with `true` reactivates the ones still stored. `true` under the `hardened` posture **refuses startup** (§3.23, §7). |
 | `datapipelines.deployment.name` | `DATAPIPELINES_DEPLOYMENT_NAME` | (unset) | Deprecated alias of `datapipelines.env`. Used, with a warning, when the new key is blank or still `local`; a different non-default new value and a different alias refuse startup. This alias is deliberately absent from the shipped YAML; use `datapipelines.env` for new deployments. |
 
+Examples and how to change these settings:
+
+- `datapipelines.deployment.authoring-enabled`: for example `false`. People can run and import released work here but cannot edit drafts. To change it: Set `DATAPIPELINES_DEPLOYMENT_AUTHORING_ENABLED` in the deployment environment, then restart every instance.
+- `datapipelines.deployment.name`: for example `uat`. Use `datapipelines.env` instead. This older name still works, with a startup warning. To change it: Remove `DATAPIPELINES_DEPLOYMENT_NAME` and set `DATAPIPELINES_ENV`, then restart every instance.
+
 [//]: # (settings deployment end)
 
 #### Promotion (the deployment-to-deployment channel)
@@ -448,6 +644,17 @@ Promotion is one deployment writing RELEASED content into exactly one configured
 | `datapipelines.deployment.promotion.run-budget-seconds` | `DATAPIPELINES_DEPLOYMENT_PROMOTION_RUN_BUDGET_SECONDS` | `45` | **Sender half (#523).** How long one press may go on STARTING steps: read before each step, the first included; a step in flight is never cut. When it is spent the press ends `paused`, says how many steps remain, and the next press continues from a fresh inventory. An integer in `1..120`, the same ceiling as the planning deadline: that validation has no longer request-long wait to copy, and the budget bounds only when a step may start (§7) |
 | `datapipelines.deployment.promotion.max-target-response-bytes` | `DATAPIPELINES_DEPLOYMENT_PROMOTION_MAX_TARGET_RESPONSE_BYTES` | `16777216` | **Sender half (#1168, #1169).** The most bytes the sender reads of ONE answer from its target, for every exchange (the inventory, the lake question, a push) and every status: no more than this plus one byte is taken from the stream, whatever the answer's `Content-Length` says, and a declared length over it is refused before the first read. Over it the inventory and the lake question are refused `pipeline.promotion.target_unreachable` with the reason `answer_too_large`, and a push is `unknown` (`unreadable_answer`). The deadline of an exchange is the request wait (120 s), counted from the start of the send: it covers the connection, the headers AND the body, so a body that stalls or dribbles past it is refused `answer_deadline` (a push: `unknown`, `no_answer`). This bounds one answer, not the sender's memory as a whole: readers that miss the inventory cache at once each hold an answer, and one answer is held more than once while it is decoded. An integer in `1048576..268435456` (1 MiB to 256 MiB). No environment needs to set it: the default admits about 41,000 objects of a measured shape (about 400 bytes per released object) |
 
+Examples and how to change these settings:
+
+- `datapipelines.deployment.promotion.server-key`: for example `<promotion-key>`. Create a `server` API key on this deployment instead of setting this value. To change it: Create a `server` API key on this deployment, give it to the sender, then remove `DATAPIPELINES_DEPLOYMENT_PROMOTION_SERVER_KEY` and restart.
+- `datapipelines.deployment.promotion.target.base-url`: for example `https://uat.example.com`. This deployment promotes releases to the UAT deployment. To change it: Set `DATAPIPELINES_DEPLOYMENT_PROMOTION_TARGET_URL` in the deployment environment, then restart every instance.
+- `datapipelines.deployment.promotion.target.server-key`: for example `<server-api-key-from-the-target>`. Replace the placeholder with a `server` API key created on the target deployment. To change it: Create a second `server` API key on the target, set it here as `DATAPIPELINES_DEPLOYMENT_PROMOTION_TARGET_KEY`, restart the sender, then revoke the first key.
+- `datapipelines.deployment.promotion.inventory-cache-ttl-seconds`: for example `30` seconds. A promoter sees a change on the target after at most about 30 seconds. To change it: Set `DATAPIPELINES_DEPLOYMENT_PROMOTION_INVENTORY_CACHE_TTL_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.deployment.promotion.max-plan-versions`: for example `500`. One press that needs 501 releases is refused and nothing is sent. To change it: Set `DATAPIPELINES_DEPLOYMENT_PROMOTION_MAX_PLAN_VERSIONS` in the deployment environment, then restart every instance.
+- `datapipelines.deployment.promotion.plan-deadline-seconds`: for example `40` seconds. Planning a large promotion stops after about 40 seconds. To change it: Set `DATAPIPELINES_DEPLOYMENT_PROMOTION_PLAN_DEADLINE_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.deployment.promotion.run-budget-seconds`: for example `90` seconds. After 90 seconds no new step starts, and the next press continues from there. To change it: Set `DATAPIPELINES_DEPLOYMENT_PROMOTION_RUN_BUDGET_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.deployment.promotion.max-target-response-bytes`: for example `33554432` bytes. An answer over 32 MiB from the target is refused. To change it: Set `DATAPIPELINES_DEPLOYMENT_PROMOTION_MAX_TARGET_RESPONSE_BYTES` in the deployment environment, then restart every instance.
+
 [//]: # (settings deployment-2 end)
 
 **On the SENDER, the value is whatever the receiver issued**: the `dpk_<id>.<secret>` plaintext of the receiver's `server` key, shown exactly once at minting. To rotate, mint a second server key on the receiver, update the sender's secret and restart the sender, verify promotion, then revoke the first key. The receiver needs no restart for stored-key minting or revocation. For the deprecated config secret, generate it with `openssl rand -base64 32`, configure the same value at both ends and restart both. Stored server keys authenticate as their own key identities, not the human who created them; revocation, expiration, a deactivated identity or a deactivated pinned workspace can refuse the credential.
@@ -467,6 +674,12 @@ Where the AES data keys for every store covered by the shared-key encryption lay
 | `datapipelines.db.key-provider` | `DATAPIPELINES_DB_KEY_PROVIDER` | `env` | Which provider supplies data keys. `env` is the only one this build ships and is today's behaviour, so a deployment that predates the seam needs **no config edit**. An unknown name refuses startup, listing what is shipped (§7) |
 | `datapipelines.db.encryption-keys` | Explicit YAML placeholder per entry | (unset) | `env` only. Additional keys as `version: base64`, for a rotation — e.g. `2: ${DATAPIPELINES_DB_ENCRYPTION_KEY_V2}`. Supply the map in YAML (or another structured Spring property source) and explicitly pass any referenced secret variable into the process. Each value is exactly 32 bytes base64-encoded; additional versions are integers `2..255`. Version `1` may **not** appear here: that version is `datapipelines.db.encryption-key` and has exactly one spelling. |
 | `datapipelines.db.encryption-key-current` | `DATAPIPELINES_DB_ENCRYPTION_KEY_CURRENT` | the highest configured version | `env` only. Which configured version NEW encryptions use. Existing rows keep decrypting under the version they carry, so flipping this rotates lazily rather than all at once ([Datasources §7.3](datasources.md#73-key-rotation)) |
+
+Examples and how to change these settings:
+
+- `datapipelines.db.key-provider`: for example `env`. Encryption keys come from the deployment environment. To change it: Set `DATAPIPELINES_DB_KEY_PROVIDER` in the deployment environment, then restart every instance.
+- `datapipelines.db.encryption-keys`: for example `{2: <base64-of-exactly-32-random-bytes>}`. Adds key version 2 next to version 1, so both can decrypt. To change it: Add the new version to every instance first, then set `datapipelines.db.encryption-key-current` to it. Remove an old version only when no credential uses it.
+- `datapipelines.db.encryption-key-current`: for example `2`. New credentials are encrypted with key version 2 while older ones stay readable. To change it: Set `DATAPIPELINES_DB_ENCRYPTION_KEY_CURRENT` in the deployment environment, then restart every instance.
 
 [//]: # (settings credential-key-provider end)
 
@@ -489,6 +702,16 @@ These settings define the deployment's locale, currency, fiscal year, week and t
 | `datapipelines.org.timezone` | `UTC` | An IANA zone id. `current_date` is evaluated in it, so a deployment in Sydney on a UTC host still sees its own today. Context key `org_timezone` |
 | `datapipelines.org.locale` | `en-US` | Deployment language and region, exposed as `org_locale`. Accepts `en-US` and `ar-AE` case-insensitively and exposes the canonical tag. An explicitly empty tag, spaces, scripts and extensions are invalid. |
 | `datapipelines.org.currency.code` | `empty` | Optional ISO 4217 code such as `AED`. Use three uppercase ASCII letters and a currency with defined minor units. Omitting it or setting it empty omits `org_currency_code` from Context. The legacy name and symbol remain independently configured. |
+
+Examples and how to change these settings:
+
+- `datapipelines.org.currency.name`: for example `Dirham`. Templates that show the currency name print `Dirham`. To change it: Set `DATAPIPELINES_ORG_CURRENCY_NAME` in the deployment environment, then restart every instance.
+- `datapipelines.org.currency.symbol`: for example `€`. Templates that render amounts can put the euro sign next to them. To change it: Set `DATAPIPELINES_ORG_CURRENCY_SYMBOL` in the deployment environment, then restart every instance.
+- `datapipelines.org.fiscal-start-date`: for example `04-01`. The fiscal year runs from 1 April to 31 March. To change it: Set `DATAPIPELINES_ORG_FISCAL_START_DATE` in the deployment environment, then restart every instance.
+- `datapipelines.org.week-start`: for example `sunday`. Calculators that take the organisation's week start count weeks from Sunday. To change it: Set `DATAPIPELINES_ORG_WEEK_START` in the deployment environment, then restart every instance.
+- `datapipelines.org.timezone`: for example `Australia/Sydney`. The current date is the date in Sydney, even when the server runs in UTC. To change it: Set `DATAPIPELINES_ORG_TIMEZONE` in the deployment environment, then restart every instance.
+- `datapipelines.org.locale`: for example `ar-AE`. Exposes Arabic as used in the United Arab Emirates to templates. To change it: Set `DATAPIPELINES_ORG_LOCALE` in the deployment environment, then restart every instance.
+- `datapipelines.org.currency.code`: for example `AED`. Templates can read the ISO code of the United Arab Emirates dirham. To change it: Set `DATAPIPELINES_ORG_CURRENCY_CODE` in the deployment environment, then restart every instance.
 
 [//]: # (settings organisation end)
 
@@ -515,6 +738,20 @@ The timeout bounds for a released pipeline published as a `GET` endpoint at `/ap
 | `datapipelines.endpoints.body-max-depth` | `32` | (#1038) The structured request body's nesting cap, `1`–`64`; the root object or array counts as depth 1. Applies on the same surfaces as `body-max-bytes`, and to an authored body fixture (template test case, release/test run, `templates/evaluate`); neither key imposes a property schema or a row count |
 | `datapipelines.endpoints.capture-window-seconds` | `900` | (#1043, published-mutation-apis §6, [REST API §26](rest-api.md#26-runtime-capture-of-published-mutations)) A positive integer: how long a runtime capture window a workspace administrator opens on one published POST, PUT or DELETE route admits new executions, unless stopped early. The deadline is stored when the window opens, so a later change never extends an open window. The window itself is a runtime administrator action, never configuration: there is no key that turns capture on |
 | `datapipelines.endpoints.capture-detail-retention-hours` | `24` | (#1043) A positive integer: how long a captured execution's private detail stays readable, counted from the execution's ADMISSION (not its finish, so a late-finishing run expires on the same clock). The expiry is stored at admission, so a later change never extends existing detail; every read refuses expired detail with `410 execution.capture.expired` whether or not the hourly retention tick has deleted it yet. Independent of result TTLs, execution history and reservation expiry |
+
+Examples and how to change these settings:
+
+- `datapipelines.endpoints.timeout-default-seconds`: for example `60` seconds. An endpoint published without a timeout is stored with 60 seconds. To change it: Set `DATAPIPELINES_ENDPOINTS_TIMEOUT_DEFAULT_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.endpoints.timeout-min-seconds`: for example `5` seconds. An endpoint published with 1 second gets 5. To change it: Set `DATAPIPELINES_ENDPOINTS_TIMEOUT_MIN_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.endpoints.timeout-max-seconds`: for example `120` seconds. A call answers `202` after 2 minutes at the latest and the execution carries on. To change it: Set `DATAPIPELINES_ENDPOINTS_TIMEOUT_MAX_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.endpoints.key-request-budget.window-seconds`: for example `10` seconds. Each API key's request count starts again every 10 seconds. To change it: Set `DATAPIPELINES_ENDPOINTS_KEY_REQUEST_BUDGET_WINDOW_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.endpoints.key-request-budget.max-requests`: for example `120`. With a 60-second window an API key can make 120 calls a minute on an instance. To change it: Set `DATAPIPELINES_ENDPOINTS_KEY_REQUEST_BUDGET_MAX_REQUESTS` in the deployment environment, then restart every instance.
+- `datapipelines.endpoints.mutations-enabled`: for example `true`. Published POST, PUT and DELETE endpoints accept new requests. To change it: Set `datapipelines.endpoints.mutations-enabled` in the deployment YAML, then restart every instance.
+- `datapipelines.endpoints.mutation-start-window-seconds`: for example `120` seconds. An identical retry may take over a request that has not started after 2 minutes. To change it: Set `datapipelines.endpoints.mutation-start-window-seconds` in the deployment YAML, then restart every instance.
+- `datapipelines.endpoints.body-max-bytes`: for example `524288` bytes. A structured request body over 512 KiB is refused. To change it: Set `datapipelines.endpoints.body-max-bytes` in the deployment YAML, then restart every instance.
+- `datapipelines.endpoints.body-max-depth`: for example `16`. A request body nested 17 levels deep is refused. To change it: Set `datapipelines.endpoints.body-max-depth` in the deployment YAML, then restart every instance.
+- `datapipelines.endpoints.capture-window-seconds`: for example `1800` seconds. A capture an administrator opens on a route takes new executions for 30 minutes. To change it: Set `datapipelines.endpoints.capture-window-seconds` in the deployment YAML, then restart every instance.
+- `datapipelines.endpoints.capture-detail-retention-hours`: for example `48` hours. Captured detail stays readable for 2 days after the execution was admitted. To change it: Set `datapipelines.endpoints.capture-detail-retention-hours` in the deployment YAML, then restart every instance.
 
 [//]: # (settings published-endpoints end)
 
@@ -546,6 +783,12 @@ The two variables an organisation sets (round 075). [Environments](environments.
 | `datapipelines.env` | `DATAPIPELINES_ENV` | `local` | The org's label for this deployment. Grammar: `[a-z0-9][a-z0-9_-]{0,31}` — lowercase letters, digits, `_` and `-`, at most 32 characters. It is the boot line's identity and the `source_env` a promotion receiver records; **nothing branches on it** (pinned by a guard test) and it is deliberately not on `/info`, which is permitAll |
 | `datapipelines.posture` | `DATAPIPELINES_POSTURE` | (none) | The product's stance: `development` or `hardened`. **There is no shipped default.** §7 supplies `development` only when `datapipelines.env` is `local`; any other environment with no posture refuses to start, naming both variables — explicit beats guessed |
 | `datapipelines.demo` | `DATAPIPELINES_DEMO` | (empty) | Comma-separated sample-data families selected by the launcher: `nyc`, `trade`, `lake`. `app.sh` uses this selection to choose Compose profiles, mounts and bootstrap file paths; the JVM itself logs the parsed names and refuses a non-empty selection under `hardened`. Setting this property alone on a bare jar does not download files or provision demo databases: configure the bootstrap paths and registered datasources separately. Empty = no launcher-selected demo families. |
+
+Examples and how to change these settings:
+
+- `datapipelines.env`: for example `uat`. Startup logs and promotion records call this deployment `uat`. To change it: Set `DATAPIPELINES_ENV` in the deployment environment, then restart every instance.
+- `datapipelines.posture`: for example `hardened`. Startup enforces the hardened rules and refuses the development conveniences. To change it: Set `DATAPIPELINES_POSTURE` in the deployment environment, then restart every instance.
+- `datapipelines.demo`: for example `nyc,trade`. The launcher loads the New York and trade sample data. To change it: Set `DATAPIPELINES_DEMO`, then deploy again through the launcher so that the sample services and files are mounted.
 
 [//]: # (settings environment-and-posture end)
 
@@ -620,6 +863,11 @@ A `LAKE` datasource whose data is on S3 needs DuckDB's `httpfs` and `aws` extens
 | `datapipelines.duckdb.extension-directory` | `DATAPIPELINES_DUCKDB_EXTENSION_DIRECTORY` | (empty) | A directory holding pre-populated DuckDB extensions in the engine's own layout (`<dir>/v<core-version>/<platform>/<name>.duckdb_extension`). Must be an absolute path with no quotes, backslashes, whitespace or control characters (it is interpolated into a `SET` statement; a value that would need escaping is refused, matching the `temp_directory` grammar) |
 | `datapipelines.duckdb.memory-limit` | `DATAPIPELINES_DUCKDB_MEMORY_LIMIT` | (empty) | (153, #136) The deployment-wide default `memory_limit` every `LAKE` engine build gets when a datasource declares no `properties.dialect.memory_limit` of its own — likewise **operator-level**, restart-to-change, deliberately not a datasource property: it is a capacity decision about the box, not row data. Empty keeps §3.24's derived 25 %-of-container default exactly. A non-empty value is a DuckDB size string, the same grammar as `properties.dialect.memory_limit` (`512MB`, `2GB`, …; a `%` is refused), used **verbatim, with no cap** — the operator's own number. **Validated at startup**: an invalid value fails fast at context start naming this key and the grammar, rather than silently falling back to the derived default. Precedence is §3.24's per-datasource `properties.dialect.memory_limit` first, then this key, then the derived default |
 
+Examples and how to change these settings:
+
+- `datapipelines.duckdb.extension-directory`: for example `/opt/duckdb/extensions`. DuckDB loads its extensions from this directory. To change it: Set `DATAPIPELINES_DUCKDB_EXTENSION_DIRECTORY` in the deployment environment, then restart the instance.
+- `datapipelines.duckdb.memory-limit`: for example `2GB`. Every lake engine gets 2 GB unless its datasource declares its own limit. To change it: Set `DATAPIPELINES_DUCKDB_MEMORY_LIMIT` in the deployment environment, then restart the instance.
+
 [//]: # (settings duckdb-extension-directory end)
 
 **Operator instruction:** set `DATAPIPELINES_DUCKDB_MEMORY_LIMIT=8GB` in `deploy/secrets.env` (or the deployment's own env file) and restart the app — the value is read once at wiring, not per pool build, so every `LAKE` datasource without its own `properties.dialect.memory_limit` picks it up on its next pool build after the restart (a fresh cold engine; the first query after restart is cold, the next warm). Confirm it took effect over a `LAKE` connection with `SELECT current_setting('memory_limit')` (reports the exact configured value, e.g. `8.0GB`) or `SELECT * FROM duckdb_memory()` (the engine's own memory-accounting view, `docs/staging.md` §"Memory accounting" — its buffer manager budget reflects the same limit). Helm operators (`deploy/helm/`) set these two keys through the chart's `duckdb.memoryLimit` and `duckdb.extensionDirectory` values instead of an env file — the chart renders them as these env vars when non-empty (an empty value renders no entry, inheriting the image's bundled extension directory), and an `extraEnv` double mapping of either is refused at render time (#140, deployment.md §6.4).
@@ -647,6 +895,13 @@ How long a **retired** connection pool may keep connections out before it is clo
 | `datapipelines.datasources.file-roots` | (none) | Comma-separated absolute directories a **file-backed** in-process datasource (H2 `file:`/bare path, SQLite, DuckDB file) may live under (#186). **Empty = no file-backed datasource is registrable by anyone, super admin included** — in-process engines run their SQL inside the server's JVM, so their files live only where the deployment declares. Each root must exist and be a directory or startup refuses, naming the key. Registration normalizes the path (symlinked parents AND the file itself resolved — a final-component symlink aimed outside every root, or a dangling one, is refused; the parent must exist; `..`, `~` and URL-encoded separators are refused before normalization is trusted) and requires it under a root — re-checked at every pool build, so a file moved out of its roots refuses its next build ([Datasources §4.2A](datasources.md#42a-connect-time-setup-and-typed-dialect-configuration)). The demo's sample datasources need the read-only sample volume: `app.sh --demo …` exports `/srv/sample` for you ([Datasources §9](datasources.md#9-validation-rules)) |
 | `datapipelines.datasources.metadata-host-aliases` | (none) | Comma-separated other names for the host in `spring.datasource.url` (#1236): DNS names or IP addresses, no port. A datasource whose connection reaches the metadata database under any of them is refused, at save and before every connection ([Datasources §5.10](datasources.md#510-the-metadata-database-is-never-a-datasource)). Set it when the database answers to more than one name: the container's service name and the host's published address, a primary and its pooler, an IP and a DNS name. The application resolves no name itself, so a name it has not been told about is not recognised |
 
+Examples and how to change these settings:
+
+- `datapipelines.datasources.retire-ceiling-seconds`: for example `300` seconds. A replaced connection pool is closed after 5 minutes even if a query still uses it. To change it: Set `DATAPIPELINES_DATASOURCES_RETIRE_CEILING_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.datasources.managed-retire-ceiling-seconds`: for example `1200` seconds. A replaced lake reader is closed after 20 minutes even if a query still uses it. To change it: Set `DATAPIPELINES_DATASOURCES_MANAGED_RETIRE_CEILING_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.datasources.file-roots`: for example `/srv/datapipelines/data`. A SQLite file under this directory can be registered. One anywhere else is refused. To change it: Set `DATAPIPELINES_DATASOURCES_FILE_ROOTS` in the deployment environment, then restart every instance.
+- `datapipelines.datasources.metadata-host-aliases`: for example `db-internal.example.com`. A datasource that reaches the metadata database through this name is refused. To change it: Set `DATAPIPELINES_DATASOURCES_METADATA_HOST_ALIASES` in the deployment environment, then restart every instance.
+
 [//]: # (settings datasource-pools end)
 
 **Why the default is derived rather than a number.** The ceiling and the node query timeout are the same fact seen twice: a deployment that raises `node-query-timeout-seconds` to 600 and leaves a literal `90` here would start hard-closing pools out from under statements that are still legitimately running, and nothing would tell it. Deriving makes the two move together; an explicit value opts out.
@@ -670,6 +925,18 @@ Outbound mail ([Auth §5A.8](auth.md#5a8-mail-the-welcome-mail-and-the-new-user-
 | `datapipelines.mail.reply-to` | (none) | `Reply-To` on every message — the human a user writes back to. Empty = `from` |
 | `datapipelines.mail.ops-to` | (none) | The sys-ops sink for the "New user" notice — one address or a comma list. Empty = no new-user notices, even with mail on. Set without `host` = refused (a sink nobody can reach is a misconfiguration, not a preference) |
 | `datapipelines.mail.message-stream` | (none) | Postmark's `X-PM-Message-Stream` header. Set = added to every message; empty = nothing is added |
+
+Examples and how to change these settings:
+
+- `datapipelines.mail.host`: for example `smtp.example.com`. Outgoing mail is handed to this server. To change it: Set `DATAPIPELINES_MAIL_HOST` in the deployment environment, then restart every instance.
+- `datapipelines.mail.port`: for example `2525`. Submits mail on port 2525, for a relay that listens there. To change it: Set `DATAPIPELINES_MAIL_PORT` in the deployment environment, then restart every instance.
+- `datapipelines.mail.username`: for example `mailer`. Signs in to the mail server as `mailer`. To change it: Set `DATAPIPELINES_MAIL_USERNAME` in the deployment environment, then restart every instance.
+- `datapipelines.mail.password`: for example `<smtp-password>`. Replace the placeholder in the deployment's secret source with the relay's password or server token. To change it: Issue a new password at the mail relay, put it in the secret source as `DATAPIPELINES_MAIL_PASSWORD`, then restart every instance.
+- `datapipelines.mail.starttls`: for example `false`. Sends mail unencrypted to a local test relay. A hardened deployment refuses this. Risk: Without STARTTLS, mail and its credentials cross the network in plain text. To change it: Set `DATAPIPELINES_MAIL_STARTTLS` in the deployment environment, then restart every instance.
+- `datapipelines.mail.from`: for example `Datapipelines <no-reply@example.com>`. Messages arrive from this name and address. To change it: Set `DATAPIPELINES_MAIL_FROM` in the deployment environment, then restart every instance.
+- `datapipelines.mail.reply-to`: for example `support@example.com`. A reply goes to the support mailbox instead of the sender. To change it: Set `DATAPIPELINES_MAIL_REPLY_TO` in the deployment environment, then restart every instance.
+- `datapipelines.mail.ops-to`: for example `ops@example.com`. The operations mailbox is told about each new user. To change it: Set `DATAPIPELINES_MAIL_OPS_TO` in the deployment environment, then restart every instance.
+- `datapipelines.mail.message-stream`: for example `outbound`. Postmark files every message under its `outbound` stream. To change it: Set `DATAPIPELINES_MAIL_MESSAGE_STREAM` in the deployment environment, then restart every instance.
 
 [//]: # (settings mail end)
 
@@ -704,6 +971,27 @@ The budgets every script evaluation runs under — the save/release test suite o
 | `datapipelines.script.js.max-result-mb` | `64` | Serialized result budget, MiB, at least 1; measured before host parsing. |
 | `datapipelines.script.js.max-input-mb` | `64` | Serialized input budget, MiB, at least 1; refused before the Context starts. |
 
+Examples and how to change these settings:
+
+- `datapipelines.script.evaluate-timeout-seconds`: for example `5` seconds. One script test case is stopped after 5 seconds. To change it: Set `DATAPIPELINES_SCRIPT_EVALUATE_TIMEOUT_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.script.suite-timeout-seconds`: for example `120` seconds. All the test cases of one script share 2 minutes. To change it: Set `DATAPIPELINES_SCRIPT_SUITE_TIMEOUT_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.script.pool-size`: for example `8`. Eight scripts evaluate at the same time on an instance. To change it: Set `DATAPIPELINES_SCRIPT_POOL_SIZE` in the deployment environment, then restart the instance.
+- `datapipelines.script.pool-queue`: for example `32`. With 8 running, 24 more may wait. The next one is refused. To change it: Set `DATAPIPELINES_SCRIPT_POOL_QUEUE` in the deployment environment, then restart the instance.
+- `datapipelines.script.abandon-grace-seconds`: for example `10` seconds. A script that ignores its timeout is given up 10 seconds later. To change it: Set `DATAPIPELINES_SCRIPT_ABANDON_GRACE_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.script.max-input-rows`: for example `50000` rows. A script that is handed 50,001 rows is refused. To change it: Set `DATAPIPELINES_SCRIPT_MAX_INPUT_ROWS` in the deployment environment, then restart the instance.
+- `datapipelines.script.max-value-bytes`: for example `262144` bytes. A single output value over 256 KiB is refused. To change it: Set `DATAPIPELINES_SCRIPT_MAX_VALUE_BYTES` in the deployment environment, then restart the instance.
+- `datapipelines.script.max-string-bytes`: for example `262144` bytes. A single string over 256 KiB is refused. To change it: Set `DATAPIPELINES_SCRIPT_MAX_STRING_BYTES` in the deployment environment, then restart the instance.
+- `datapipelines.script.max-depth`: for example `50`. A function that calls itself 51 levels deep is refused. To change it: Set `DATAPIPELINES_SCRIPT_MAX_DEPTH` in the deployment environment, then restart the instance.
+- `datapipelines.script.js.isolate-dir`: for example `/app/js-isolate`. Loads `js-isolate.jar` from this directory, which must also be on the loader path. To change it: Set `DATAPIPELINES_SCRIPT_JS_ISOLATE_DIR` in the deployment environment, then restart the instance.
+- `datapipelines.script.js.max-heap-mb`: for example `128` MiB. Each running script may use about 128 MiB of JavaScript heap. To change it: Set `DATAPIPELINES_SCRIPT_JS_MAX_HEAP_MB` in the deployment environment, then restart the instance.
+- `datapipelines.script.js.isolate-memory-mb`: for example `2048` MiB. All concurrent scripts share 2 GiB, more than 4 scripts at 256 MiB each need. To change it: Set `DATAPIPELINES_SCRIPT_JS_ISOLATE_MEMORY_MB` in the deployment environment, then restart the instance.
+- `datapipelines.script.js.max-statements`: for example `50000000`. A script is stopped after 50 million statements. To change it: Set `DATAPIPELINES_SCRIPT_JS_MAX_STATEMENTS` in the deployment environment, then restart the instance.
+- `datapipelines.script.js.max-ast-depth`: for example `500`. Source nested more than 500 levels deep is refused before it runs. To change it: Set `DATAPIPELINES_SCRIPT_JS_MAX_AST_DEPTH` in the deployment environment, then restart the instance.
+- `datapipelines.script.js.max-stack-frames`: for example `500`. A script is stopped at 500 nested calls, or earlier if the recursion depth is lower. To change it: Set `DATAPIPELINES_SCRIPT_JS_MAX_STACK_FRAMES` in the deployment environment, then restart the instance.
+- `datapipelines.script.js.max-output-bytes`: for example `65536` bytes. A script that prints more than 64 KiB to one console stream is refused. To change it: Set `DATAPIPELINES_SCRIPT_JS_MAX_OUTPUT_BYTES` in the deployment environment, then restart the instance.
+- `datapipelines.script.js.max-result-mb`: for example `32` MiB. A script result over 32 MiB is refused. To change it: Set `DATAPIPELINES_SCRIPT_JS_MAX_RESULT_MB` in the deployment environment, then restart the instance.
+- `datapipelines.script.js.max-input-mb`: for example `32` MiB. Input over 32 MiB is refused before the script starts. To change it: Set `DATAPIPELINES_SCRIPT_JS_MAX_INPUT_MB` in the deployment environment, then restart the instance.
+
 [//]: # (settings script-evaluation end)
 
 **Operator instruction:** Helm operators (`deploy/helm/`) set these nine keys through the chart's `script.js.*` values instead of an env file (deployment.md §6.4) — all nine empty by default, an empty value rendering no env entry (the image's own isolate directory and the app's derived isolate memory stay in force), an `isolateDir` outside the image's launcher-path entries refused at render time, and an `extraEnv` double mapping of any of the nine refused like the DuckDB keys.
@@ -737,6 +1025,27 @@ The scheduler's knobs ([Scheduler](scheduler.md)). Every instance serves the sch
 | `datapipelines.scheduler.notifications.batch-size` | `20` | Maximum deliveries the sender claims and settles per tick. The sender task uses `tick-interval-seconds` as its fixed delay and runs on a dispatching instance only. 1–200 |
 | `datapipelines.scheduler.notifications.backlog-max` | `1000` | Hard cap on pending deliveries per deployment, with serialized admission (enqueue and resend share one transaction-scoped advisory lock). Resend at the cap is refused with `409 schedule.notification.backlog_full`. Beyond it a new delivery is written `failed` / `backlog_full` — visible on the run, never dropped silently. ≥ 1 |
 
+Examples and how to change these settings:
+
+- `datapipelines.scheduler.enabled`: for example `false`. People can edit schedules on this instance while another instance runs them. To change it: Set `DATAPIPELINES_SCHEDULER_ENABLED` in the deployment environment, then restart the instance.
+- `datapipelines.scheduler.threads`: for example `5`. Five scheduler tasks can run at once on an instance. To change it: Set `DATAPIPELINES_SCHEDULER_THREADS` in the deployment environment, then restart the instance.
+- `datapipelines.scheduler.polling-interval-seconds`: for example `5` seconds. The scheduler looks for due work every 5 seconds. To change it: Set `DATAPIPELINES_SCHEDULER_POLLING_INTERVAL_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.scheduler.heartbeat-interval-seconds`: for example `20` seconds. Work from a lost instance is picked up after about 2 minutes, six missed heartbeats. To change it: Set `DATAPIPELINES_SCHEDULER_HEARTBEAT_INTERVAL_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.scheduler.tick-interval-seconds`: for example `5` seconds. The dispatcher starts again 5 seconds after its previous pass ended. To change it: Set `DATAPIPELINES_SCHEDULER_TICK_INTERVAL_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.scheduler.max-concurrent-runs`: for example `8`. An instance runs at most 8 scheduled executions at a time. To change it: Set `DATAPIPELINES_SCHEDULER_MAX_CONCURRENT_RUNS` in the deployment environment, then restart the instance.
+- `datapipelines.scheduler.lateness-seconds`: for example `1800` seconds. A run due at 09:00 may still start until 09:30. To change it: Set `DATAPIPELINES_SCHEDULER_LATENESS_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.scheduler.catch-up-max-age-seconds`: for example `43200` seconds. After an outage a missed run is caught up only if it was due within the last 12 hours. To change it: Set `DATAPIPELINES_SCHEDULER_CATCH_UP_MAX_AGE_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.scheduler.shutdown-wait-seconds`: for example `10` seconds. A stopping instance waits up to 10 seconds for launches that are in progress. To change it: Set `DATAPIPELINES_SCHEDULER_SHUTDOWN_WAIT_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.scheduler.min-interval-seconds`: for example `900` seconds. A schedule that fires more often than every 15 minutes is refused. To change it: Set `DATAPIPELINES_SCHEDULER_MIN_INTERVAL_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.scheduler.max-schedules-per-workspace`: for example `50`. A workspace's fifty-first live schedule is refused. To change it: Set `DATAPIPELINES_SCHEDULER_MAX_SCHEDULES_PER_WORKSPACE` in the deployment environment, then restart every instance.
+- `datapipelines.scheduler.notifications.max-recipients`: for example `10`. One schedule can notify at most 10 addresses. To change it: Set `DATAPIPELINES_SCHEDULER_NOTIFICATIONS_MAX_RECIPIENTS` in the deployment environment, then restart every instance.
+- `datapipelines.scheduler.notifications.enabled`: for example `true`. Schedules can send mail about their runs. To change it: Set `DATAPIPELINES_SCHEDULER_NOTIFICATIONS_ENABLED` in the deployment environment, then restart every instance.
+- `datapipelines.scheduler.notifications.recipient-domains`: for example `example.com,*.example.com`. Allows addresses at the domain itself and at every subdomain. To change it: Set `DATAPIPELINES_SCHEDULER_NOTIFICATIONS_RECIPIENT_DOMAINS` in the deployment environment, then restart every instance.
+- `datapipelines.scheduler.notifications.max-attempts`: for example `5`. A notice the relay never received is tried up to five times. To change it: Set `DATAPIPELINES_SCHEDULER_NOTIFICATIONS_MAX_ATTEMPTS` in the deployment environment, then restart every instance.
+- `datapipelines.scheduler.notifications.retry-backoff-seconds`: for example `60,300`. Waits 1 minute before the second attempt and 5 minutes before each later one. To change it: Set `DATAPIPELINES_SCHEDULER_NOTIFICATIONS_RETRY_BACKOFF_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.scheduler.notifications.batch-size`: for example `50`. The sender handles up to 50 notices on each pass. To change it: Set `DATAPIPELINES_SCHEDULER_NOTIFICATIONS_BATCH_SIZE` in the deployment environment, then restart every instance.
+- `datapipelines.scheduler.notifications.backlog-max`: for example `500`. Once 500 notices are waiting, a resend is refused. To change it: Set `DATAPIPELINES_SCHEDULER_NOTIFICATIONS_BACKLOG_MAX` in the deployment environment, then restart every instance.
+
 [//]: # (settings scheduler end)
 
 Scheduled runs keep the instance's execution timeout (`datapipelines.executor.execution-timeout-seconds`) and ask for the maximum result TTL (`datapipelines.result.ttl-max-seconds`); there is no scheduler-specific budget in v1. One Spring Boot key is set with them: `management.health.db-scheduler.enabled: false` — the library's health indicator reports DOWN on an API-mode instance (it never starts there), and a dispatcher stall must not restart a pod; watch the scheduler's metrics instead ([Observability §4](observability.md#4-metrics)).
@@ -765,6 +1074,24 @@ The parameter engine's limits ([the design record](superpowers/specs/2026-09-21-
 | `datapipelines.parameters.max-waiting-selector-queries` | `64` | Selector statements admitted beyond the running ones per JVM. Once running plus waiting capacity is full, admission refuses immediately. `0` permits no waiting capacity. 0..1024 |
 | `datapipelines.parameters.max-evaluate-response-bytes` | `4194304` | An evaluate response's byte budget. 65536..67108864 |
 
+Examples and how to change these settings:
+
+- `datapipelines.parameters.max-parameters-per-set`: for example `32`. A set with 33 parameters is refused. To change it: Set `DATAPIPELINES_PARAMETERS_MAX_PARAMETERS_PER_SET` in the deployment environment, then restart every instance.
+- `datapipelines.parameters.max-options-per-selector`: for example `500`. A drop-down list can offer 500 choices. To change it: Set `DATAPIPELINES_PARAMETERS_MAX_OPTIONS_PER_SELECTOR` in the deployment environment, then restart every instance.
+- `datapipelines.parameters.max-multi-bind-values`: for example `200`. A person can select up to 200 values in one multi-select. To change it: Set `DATAPIPELINES_PARAMETERS_MAX_MULTI_BIND_VALUES` in the deployment environment, then restart every instance.
+- `datapipelines.parameters.max-binds-per-statement`: for example `1000`. A selector query that expands to 1,001 placeholders is refused. To change it: Set `DATAPIPELINES_PARAMETERS_MAX_BINDS_PER_STATEMENT` in the deployment environment, then restart every instance.
+- `datapipelines.parameters.max-option-value-chars`: for example `512` characters. An option value longer than 512 characters is refused. To change it: Set `DATAPIPELINES_PARAMETERS_MAX_OPTION_VALUE_CHARS` in the deployment environment, then restart every instance.
+- `datapipelines.parameters.max-option-label-chars`: for example `128` characters. An option label longer than 128 characters is refused. To change it: Set `DATAPIPELINES_PARAMETERS_MAX_OPTION_LABEL_CHARS` in the deployment environment, then restart every instance.
+- `datapipelines.parameters.max-input-length`: for example `1024` characters. A text input that declares no maximum accepts 1,024 characters. To change it: Set `DATAPIPELINES_PARAMETERS_MAX_INPUT_LENGTH` in the deployment environment, then restart every instance.
+- `datapipelines.parameters.max-expression-depth`: for example `8`. A visibility rule nested nine levels deep is refused. To change it: Set `DATAPIPELINES_PARAMETERS_MAX_EXPRESSION_DEPTH` in the deployment environment, then restart every instance.
+- `datapipelines.parameters.max-expression-nodes`: for example `64`. A visibility rule with 65 operators is refused. To change it: Set `DATAPIPELINES_PARAMETERS_MAX_EXPRESSION_NODES` in the deployment environment, then restart every instance.
+- `datapipelines.parameters.max-regex-steps`: for example `50000`. Checking an input against its pattern stops after 50,000 steps. To change it: Set `DATAPIPELINES_PARAMETERS_MAX_REGEX_STEPS` in the deployment environment, then restart every instance.
+- `datapipelines.parameters.evaluate-timeout-seconds`: for example `60` seconds. Loading the choices of a whole parameter set may take up to a minute. To change it: Set `DATAPIPELINES_PARAMETERS_EVALUATE_TIMEOUT_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.parameters.selector-query-timeout-seconds`: for example `5` seconds. A query that fills a drop-down list is stopped after 5 seconds. To change it: Set `DATAPIPELINES_PARAMETERS_SELECTOR_QUERY_TIMEOUT_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.parameters.max-concurrent-selector-queries`: for example `8`. An instance runs at most 8 drop-down queries at once. To change it: Set `DATAPIPELINES_PARAMETERS_MAX_CONCURRENT_SELECTOR_QUERIES` in the deployment environment, then restart every instance.
+- `datapipelines.parameters.max-waiting-selector-queries`: for example `0`. A drop-down query that finds no free slot is refused at once. To change it: Set `DATAPIPELINES_PARAMETERS_MAX_WAITING_SELECTOR_QUERIES` in the deployment environment, then restart every instance.
+- `datapipelines.parameters.max-evaluate-response-bytes`: for example `8388608` bytes. The choices returned for one parameter set may total 8 MiB. To change it: Set `DATAPIPELINES_PARAMETERS_MAX_EVALUATE_RESPONSE_BYTES` in the deployment environment, then restart every instance.
+
 [//]: # (settings parameter-engine end)
 
 No options cache in round one (`selector-cache-ttl-seconds` is deliberately absent — the record's §11: authority-aware keys and invalidation are its price, and it lands when a measured query count says it must).
@@ -782,6 +1109,10 @@ The bound below is enforced at boot (§7, `checkRequestLimits`) and again when t
 | YAML path | Default | Description |
 |---|---|---|
 | `datapipelines.web.max-request-bytes` | `2097152` | Request-body limit in bytes (2 MiB) on `/api/v1` and `/mcp`, refused with `413 request.body_too_large` (`details.limit_bytes`). GET, HEAD and OPTIONS bypass the filter. The visualization-test screenshot upload route uses its fixed 4 MiB limit and `visualization.test.screenshot_too_large` instead; this key does not change that limit or UI form limits. It also bounds each entry of a `datapipelines.bootstrap.examples-file` (§3.18), measured as that entry's import body at startup (#523). 65536..67108864 |
+
+Examples and how to change these settings:
+
+- `datapipelines.web.max-request-bytes`: for example `4194304` bytes. A request body over 4 MiB is refused. To change it: Set `DATAPIPELINES_WEB_MAX_REQUEST_BYTES` in the deployment environment, then restart every instance.
 
 [//]: # (settings web-request-limits end)
 
@@ -806,6 +1137,19 @@ The batching writers in front of three stores ([DAG Executor §10](dag-executor.
 | `datapipelines.persistence.writers` | `4` | Writer threads per store (= partitions; one execution's, or one key's, items always share one). It also sizes the `dp-event-persist` pool that the execution row's RUNNING insert, its terminal UPDATE and every writer's direct fallback share — so `1` serialises all three behind one fallback whose JDBC call outlives its bound (the bound stops the wait, not the driver call). ≥ 1 |
 | `datapipelines.persistence.shutdown-drain-ms` | `10000` | How long the shutdown drain flushes — all writers in parallel, after the web server's graceful drain — before it reports what it could not write. 0..25000 (inside Spring's 30 s shutdown phase) |
 
+Examples and how to change these settings:
+
+- `datapipelines.persistence.enabled`: for example `false`. Every event is written on its own by the request that produced it. To change it: Set `DATAPIPELINES_PERSISTENCE_ENABLED` in the deployment environment, then restart the instance.
+- `datapipelines.persistence.audit.enabled`: for example `true`. Audit rows are written in batches along with the event writers. To change it: Set `DATAPIPELINES_PERSISTENCE_AUDIT_ENABLED` in the deployment environment, then restart the instance.
+- `datapipelines.persistence.batch-max-events`: for example `500`. One database commit carries up to 500 events. To change it: Set `DATAPIPELINES_PERSISTENCE_BATCH_MAX_EVENTS` in the deployment environment, then restart the instance.
+- `datapipelines.persistence.batch-max-bytes`: for example `2097152` bytes. One database commit carries up to 2 MiB of events. To change it: Set `DATAPIPELINES_PERSISTENCE_BATCH_MAX_BYTES` in the deployment environment, then restart the instance.
+- `datapipelines.persistence.linger-ms`: for example `5` milliseconds. A busy writer waits 5 milliseconds for more events before it commits. To change it: Set `DATAPIPELINES_PERSISTENCE_LINGER_MS` in the deployment environment, then restart the instance.
+- `datapipelines.persistence.queue-max-events`: for example `5000`. A writer holds at most 5,000 events that are not yet written. To change it: Set `DATAPIPELINES_PERSISTENCE_QUEUE_MAX_EVENTS` in the deployment environment, then restart the instance.
+- `datapipelines.persistence.queue-max-bytes`: for example `67108864` bytes. A writer holds about 64 MiB of events that are not yet written. To change it: Set `DATAPIPELINES_PERSISTENCE_QUEUE_MAX_BYTES` in the deployment environment, then restart the instance.
+- `datapipelines.persistence.record-max-wait-ms`: for example `1000` milliseconds. A request waits 1 second for its batch and then writes the event itself. To change it: Set `DATAPIPELINES_PERSISTENCE_RECORD_MAX_WAIT_MS` in the deployment environment, then restart the instance.
+- `datapipelines.persistence.writers`: for example `2`. Two threads per store write batches in parallel. To change it: Set `DATAPIPELINES_PERSISTENCE_WRITERS` in the deployment environment, then restart the instance.
+- `datapipelines.persistence.shutdown-drain-ms`: for example `20000` milliseconds. A stopping instance spends up to 20 seconds writing the events it still holds. To change it: Set `DATAPIPELINES_PERSISTENCE_SHUTDOWN_DRAIN_MS` in the deployment environment, then restart the instance.
+
 [//]: # (settings persistence-batching end)
 
 What these keys never change: an audit row written inside the caller's transaction joins that transaction (it commits and rolls back with it; [Auth §10](auth.md)); per-key and per-execution order; the retry dedup (the event record's `ON CONFLICT (execution_id, event_id)`, the replay's first-copy-per-event-id); the loss window, which exists only for the non-awaited `submit` path — no production caller yet ([Observability §7](observability.md)).
@@ -828,6 +1172,17 @@ The bounds of the two dashboard documents' strict readers ([Dashboards §2](dash
 | `datapipelines.visualization.max-inputs-per-visualization` | `8` | Named inputs of one visualization — refused before any input contract is read. 1..64 |
 | `datapipelines.visualization.max-columns-per-input` | `256` | Columns of one input contract — refused before any column is read; the fixture check is rows × this. 1..4096 |
 | `datapipelines.visualization.session-ttl-minutes` | `60` | A visualization test session's TTL in minutes (the spec's §11.2, owner-confirmed 2026-09-28): the run's `expires_at`, the preview capability's deadline, and the latest deadline the submit-minted upload capability may carry. 1..1440 |
+
+Examples and how to change these settings:
+
+- `datapipelines.visualization.max-visualizations-per-dashboard`: for example `30`. A dashboard with 31 visualizations is refused at save. To change it: Set `DATAPIPELINES_VISUALIZATION_MAX_VISUALIZATIONS_PER_DASHBOARD` in the deployment environment, then restart every instance.
+- `datapipelines.visualization.max-cases-per-visualization`: for example `10`. A visualization can carry 10 test cases. To change it: Set `DATAPIPELINES_VISUALIZATION_MAX_CASES_PER_VISUALIZATION` in the deployment environment, then restart every instance.
+- `datapipelines.visualization.max-fixture-rows-per-case`: for example `500` rows. All the inputs of one test case may hold 500 rows together. To change it: Set `DATAPIPELINES_VISUALIZATION_MAX_FIXTURE_ROWS_PER_CASE` in the deployment environment, then restart every instance.
+- `datapipelines.visualization.max-config-bytes`: for example `524288` bytes. A visualization's configuration may take up to 512 KiB. To change it: Set `DATAPIPELINES_VISUALIZATION_MAX_CONFIG_BYTES` in the deployment environment, then restart every instance.
+- `datapipelines.visualization.max-bindings-per-visualization`: for example `32`. A visualization with 33 bindings is refused. To change it: Set `DATAPIPELINES_VISUALIZATION_MAX_BINDINGS_PER_VISUALIZATION` in the deployment environment, then restart every instance.
+- `datapipelines.visualization.max-inputs-per-visualization`: for example `4`. A visualization can combine four named inputs. To change it: Set `DATAPIPELINES_VISUALIZATION_MAX_INPUTS_PER_VISUALIZATION` in the deployment environment, then restart every instance.
+- `datapipelines.visualization.max-columns-per-input`: for example `100`. An input that declares 101 columns is refused. To change it: Set `DATAPIPELINES_VISUALIZATION_MAX_COLUMNS_PER_INPUT` in the deployment environment, then restart every instance.
+- `datapipelines.visualization.session-ttl-minutes`: for example `30` minutes. A visualization preview stops working after 30 minutes. To change it: Set `DATAPIPELINES_VISUALIZATION_SESSION_TTL_MINUTES` in the deployment environment, then restart every instance.
 
 [//]: # (settings visualizations-and-dashboards end)
 
@@ -855,6 +1210,19 @@ The server side of a dashboard refresh ([Dashboards §5](dashboards.md), the [im
 | `datapipelines.dashboards.timeouts.max-refresh-seconds` | `900` | The cap on any refresh deadline — the dashboard validator's bound on `timeouts.refresh_seconds` and on every occurrence's `timeout_seconds`. 1..7200 |
 | `datapipelines.dashboards.timeouts.parameter-lock-seconds` | `30` | How long the client holds the parameter lock while a parent change evaluates. 1..600 |
 | `datapipelines.dashboards.timeouts.render-seconds` | `20` | The browser dashboard runtime's default render allowance per visualization, supplied in its runtime config. A host's positive `renderTimeoutMs` mount option overrides it. This is not the server's pipeline execution deadline. 1..600 |
+
+Examples and how to change these settings:
+
+- `datapipelines.dashboards.admission.max-concurrent-refreshes-per-workspace`: for example `8`. A ninth refresh in the same workspace waits for a free place on the instance. To change it: Set `DATAPIPELINES_DASHBOARDS_MAX_CONCURRENT_REFRESHES_PER_WORKSPACE` in the deployment environment, then restart the instance.
+- `datapipelines.dashboards.admission.max-executions-per-refresh`: for example `8`. A dashboard that needs 9 different pipeline runs is refused at save. To change it: Set `DATAPIPELINES_DASHBOARDS_MAX_EXECUTIONS_PER_REFRESH` in the deployment environment, then restart the instance.
+- `datapipelines.dashboards.admission.max-concurrent-dashboard-executions-per-instance`: for example `60`. Dashboards may use 60 execution places on an instance at once. To change it: Set `DATAPIPELINES_DASHBOARDS_MAX_CONCURRENT_DASHBOARD_EXECUTIONS_PER_INSTANCE` in the deployment environment, then restart the instance.
+- `datapipelines.dashboards.admission.max-wait-seconds`: for example `0` seconds. A refresh that finds no free place is refused at once. To change it: Set `DATAPIPELINES_DASHBOARDS_MAX_WAIT_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.dashboards.results.max-bytes-per-source`: for example `8388608` bytes. One pipeline result on a dashboard may take 8 MiB. To change it: Set `DATAPIPELINES_DASHBOARDS_MAX_BYTES_PER_SOURCE` in the deployment environment, then restart every instance.
+- `datapipelines.dashboards.results.max-bytes-per-refresh`: for example `67108864` bytes. All the results of one refresh may take 64 MiB together. To change it: Set `DATAPIPELINES_DASHBOARDS_MAX_BYTES_PER_REFRESH` in the deployment environment, then restart every instance.
+- `datapipelines.dashboards.timeouts.default-refresh-seconds`: for example `300` seconds. A dashboard that sets no deadline gets 5 minutes per refresh. To change it: Set `DATAPIPELINES_DASHBOARDS_DEFAULT_REFRESH_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.dashboards.timeouts.max-refresh-seconds`: for example `1800` seconds. A dashboard may ask for up to 30 minutes per refresh. To change it: Set `DATAPIPELINES_DASHBOARDS_MAX_REFRESH_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.dashboards.timeouts.parameter-lock-seconds`: for example `15` seconds. Dependent controls stay locked for at most 15 seconds while their choices load. To change it: Set `DATAPIPELINES_DASHBOARDS_PARAMETER_LOCK_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.dashboards.timeouts.render-seconds`: for example `10` seconds. The browser gives each visualization 10 seconds to draw. To change it: Set `DATAPIPELINES_DASHBOARDS_RENDER_SECONDS` in the deployment environment, then restart every instance.
 
 [//]: # (settings dashboard-runtime end)
 
@@ -905,6 +1273,18 @@ other family lifecycle paths that receive `ReleaseBounds`.
 | `datapipelines.release.dependencies.max-resolve-batch-size` | `256` | (#786, record §25.4) At most this many requests of one family per provider call while a release plan is read; a larger closure is read in more batches, never refused for its batch count. 1..256 |
 | `datapipelines.release.dependencies.metadata-timeout-seconds` | `30` | (#786, record §25.4 erratum 6) The ONE cumulative deadline of a release plan's metadata reads, opened when the plan starts: no provider batch starts after it, and an expired plan is refused `<family>.release.metadata_unavailable` (503, `Retry-After: 5`, nothing released, no partial plan; logged at WARN without a stack). 1..120 |
 | `datapipelines.release.dependencies.statement-timeout-seconds` | `5` | (#786, record §25.4) The ceiling of one provider statement inside that deadline, handed to the planning walk's limits. 1..30, and never above `metadata-timeout-seconds` (startup refuses naming the key). Every release provider reads through the one statement ceiling's own template (`PostgresStatementCeiling`), inside the plan's transaction: immediately before EACH statement it sets PostgreSQL's `statement_timeout` for that transaction (`SET LOCAL`) to the smaller of this ceiling and the time left of the plan's deadline (rounded up to 1 ms, never to the unbounded 0), so a later statement of one read gets only what is left at its start; a spent budget refuses the statement instead of running it, and a cancelled one ends the plan by time. The setting in force before the read is put back after it. The ceiling's own two short statements — the one that reads that setting and the one that sets it — run before the bound is live; the metadata pool sets no `statement_timeout`, so nothing of ours bounds them, and each reads or sets one setting and takes no lock. |
+
+Examples and how to change these settings:
+
+- `datapipelines.release.dependencies.max-depth`: for example `16`. A release whose dependencies chain 17 levels deep is refused. To change it: Set `DATAPIPELINES_RELEASE_DEPENDENCIES_MAX_DEPTH` in the deployment environment, then restart every instance.
+- `datapipelines.release.dependencies.max-versions`: for example `512`. A release may involve 512 different versions, its own included. To change it: Set `DATAPIPELINES_RELEASE_DEPENDENCIES_MAX_VERSIONS` in the deployment environment, then restart every instance.
+- `datapipelines.release.dependencies.max-edges`: for example `2048`. All the pinned references of one release may number 2,048. To change it: Set `DATAPIPELINES_RELEASE_DEPENDENCIES_MAX_EDGES` in the deployment environment, then restart every instance.
+- `datapipelines.release.dependencies.max-blockers`: for example `50`. A refused release names its first 50 unreleased dependencies. To change it: Set `DATAPIPELINES_RELEASE_DEPENDENCIES_MAX_BLOCKERS` in the deployment environment, then restart every instance.
+- `datapipelines.release.dependencies.max-wire-bytes`: for example `2097152` bytes. A release plan may take up to 2 MiB. To change it: Set `DATAPIPELINES_RELEASE_DEPENDENCIES_MAX_WIRE_BYTES` in the deployment environment, then restart every instance.
+- `datapipelines.release.dependencies.lock-wait-seconds`: for example `10` seconds. A save that waits more than 10 seconds in total for other writers is refused. To change it: Set `DATAPIPELINES_RELEASE_DEPENDENCIES_LOCK_WAIT_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.release.dependencies.max-resolve-batch-size`: for example `128`. Dependencies are read 128 at a time. To change it: Set `DATAPIPELINES_RELEASE_DEPENDENCIES_MAX_RESOLVE_BATCH_SIZE` in the deployment environment, then restart every instance.
+- `datapipelines.release.dependencies.metadata-timeout-seconds`: for example `60` seconds. Reading everything a release plan needs may take a minute. To change it: Set `DATAPIPELINES_RELEASE_DEPENDENCIES_METADATA_TIMEOUT_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.release.dependencies.statement-timeout-seconds`: for example `10` seconds. One query of a release plan is stopped after 10 seconds. To change it: Set `DATAPIPELINES_RELEASE_DEPENDENCIES_STATEMENT_TIMEOUT_SECONDS` in the deployment environment, then restart every instance.
 
 [//]: # (settings release-dependencies end)
 
@@ -1000,6 +1380,52 @@ neither is a LAKE datasource other than the managed one; leave room for them in 
 | `datapipelines.lake.retention.protection-days` | `7` | How long a superseded catalog revision stays protected, which is also the replay horizon (P6/P7). **The one authority for the protection window** (#939): the settle sweep's stamp, the reader lease deadline and the boot rule all read it, and the sweep keeps `lake_control.protection_interval` equal to it as a mirror ([Lake §8](lake.md#8-settlement-and-recovery)). Read at start-up, with no live reload: after the instances are restarted or recreated with a new value, their next normal-mode sweep uses it for revisions finalised afterwards; a deadline already stamped is never changed. Every instance must carry the same value. ≥ 1 |
 | `datapipelines.lake.retention.orphan-grace-hours` | `72` | The age past which an unreferenced file may be removed (P6). A safety premise: `orphan-grace-hours × 3600` must exceed `job-timeout` + `statement-timeout-seconds` + 3600, or startup is refused |
 
+Examples and how to change these settings:
+
+- `datapipelines.lake.enabled`: for example `true`. This server keeps tables in its own lake. A bucket is then required. To change it: Set `DATAPIPELINES_LAKE_ENABLED` in the deployment environment, then restart every instance.
+- `datapipelines.lake.name`: for example `analytics`. Tables are addressed as `analytics.<namespace>.<table>`. To change it: Set `DATAPIPELINES_LAKE_NAME` in the deployment environment, then restart every instance.
+- `datapipelines.lake.mode`: for example `restoring`. Marks the lake as being recovered. Risk: Change this only as a step of the recovery procedure. To change it: Set `DATAPIPELINES_LAKE_MODE` as the recovery procedure directs, then restart every instance.
+- `datapipelines.lake.storage.kind`: for example `s3`. Tables are stored in an S3-compatible bucket. To change it: Set `DATAPIPELINES_LAKE_STORAGE_KIND` in the deployment environment, then restart every instance.
+- `datapipelines.lake.storage.bucket`: for example `example-datapipelines-lake`. Table files are written to this bucket. To change it: Set `DATAPIPELINES_LAKE_S3_BUCKET` in the deployment environment, then restart every instance.
+- `datapipelines.lake.storage.prefix`: for example `warehouse/`. Table files are stored under `warehouse/` in the bucket. To change it: Set `DATAPIPELINES_LAKE_S3_PREFIX` in the deployment environment, then restart every instance.
+- `datapipelines.lake.storage.landing-prefix`: for example `incoming/`. Deliveries are placed under `incoming/` before they are loaded. To change it: Set `DATAPIPELINES_LAKE_S3_LANDING_PREFIX` in the deployment environment, then restart every instance.
+- `datapipelines.lake.storage.region`: for example `eu-central-1`. The bucket is in the AWS region Europe (Frankfurt). To change it: Set `DATAPIPELINES_LAKE_S3_REGION` in the deployment environment, then restart every instance.
+- `datapipelines.lake.storage.endpoint`: for example `https://s3.example.com`. Uses an S3-compatible store at this address instead of AWS. To change it: Set `DATAPIPELINES_LAKE_S3_ENDPOINT` in the deployment environment, then restart every instance.
+- `datapipelines.lake.storage.path-style`: for example `true`. Requests name the bucket in the path, as most self-hosted stores need. To change it: Set `DATAPIPELINES_LAKE_S3_PATH_STYLE` in the deployment environment, then restart every instance.
+- `datapipelines.lake.storage.access-key`: for example `<writer-access-key>`. Replace the placeholder in the deployment's secret source with the writer's access key. To change it: Issue a new key pair at the object store, set both halves of it (this one is `DATAPIPELINES_LAKE_S3_ACCESS_KEY`), restart every instance, then revoke the old pair.
+- `datapipelines.lake.storage.secret-key`: for example `<writer-secret-key>`. Replace the placeholder in the deployment's secret source with the writer's secret key. To change it: Issue a new key pair at the object store, set both halves of it (this one is `DATAPIPELINES_LAKE_S3_SECRET_KEY`), restart every instance, then revoke the old pair.
+- `datapipelines.lake.storage.reader-access-key`: for example `<reader-access-key>`. Replace the placeholder with the access key of a login that can only read the bucket. To change it: Issue a new key pair at the object store, set both halves of it (this one is `DATAPIPELINES_LAKE_S3_READER_ACCESS_KEY`), restart every instance, then revoke the old pair.
+- `datapipelines.lake.storage.reader-secret-key`: for example `<reader-secret-key>`. Replace the placeholder with the secret key of a login that can only read the bucket. To change it: Issue a new key pair at the object store, set both halves of it (this one is `DATAPIPELINES_LAKE_S3_READER_SECRET_KEY`), restart every instance, then revoke the old pair.
+- `datapipelines.lake.admission.max-concurrent-ingestions`: for example `4`. Four executions can load deliveries into the lake at once. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_MAX_CONCURRENT_INGESTIONS` in the deployment environment, then restart the instance.
+- `datapipelines.lake.admission.max-concurrent-maintenance`: for example `2`. Two maintenance runs can proceed at once. With scheduling on, that needs at least 4 scheduler threads. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_MAX_CONCURRENT_MAINTENANCE` in the deployment environment, then restart the instance.
+- `datapipelines.lake.admission.max-delivery-bytes`: for example `2GB`. A delivery whose files total more than 2 GB is refused. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_MAX_DELIVERY_BYTES` in the deployment environment, then restart the instance.
+- `datapipelines.lake.admission.staging-expansion-factor`: for example `12`. A 1 GB delivery reserves 12 GB of scratch space. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_STAGING_EXPANSION_FACTOR` in the deployment environment, then restart the instance.
+- `datapipelines.lake.admission.scratch-bytes`: for example `40GB`. Staging databases, writers and compaction share 40 GB of disk. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_SCRATCH_BYTES` in the deployment environment, then restart the instance.
+- `datapipelines.lake.admission.staging-memory-limit`: for example `2GB`. Each DuckDB staging database may use 2 GB of memory. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_STAGING_MEMORY_LIMIT` in the deployment environment, then restart the instance.
+- `datapipelines.lake.admission.process-reserve`: for example `2GB`. Startup sets aside 2 GB for the process outside its heap and engines. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_PROCESS_RESERVE` in the deployment environment, then restart the instance.
+- `datapipelines.lake.admission.memory-headroom`: for example `0.2`. Startup keeps a fifth of the container's memory limit free. The value must stay below 1. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_MEMORY_HEADROOM` in the deployment environment, then restart the instance.
+- `datapipelines.lake.admission.max-open-partitions-per-append`: for example `128`. One append can write to 128 partitions at the same time. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_MAX_OPEN_PARTITIONS_PER_APPEND` in the deployment environment, then restart the instance.
+- `datapipelines.lake.admission.job-timeout`: for example `4h`. A load or maintenance attempt must finish within 4 hours. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_JOB_TIMEOUT` in the deployment environment, then restart the instance.
+- `datapipelines.lake.admission.lease-wait-seconds`: for example `30` seconds. An operation gives up after waiting 30 seconds for a busy table. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_LEASE_WAIT_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.lake.catalog.lock-timeout-seconds`: for example `10` seconds. A lake catalog statement waits at most 10 seconds for a lock. To change it: Set `DATAPIPELINES_LAKE_CATALOG_LOCK_TIMEOUT_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.lake.catalog.statement-timeout-seconds`: for example `60` seconds. A lake catalog statement is stopped after a minute. To change it: Set `DATAPIPELINES_LAKE_CATALOG_STATEMENT_TIMEOUT_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.lake.reads.max-generation-age-seconds`: for example `1800` seconds. A lake reader is replaced after 30 minutes at most. To change it: Set `DATAPIPELINES_LAKE_READS_MAX_GENERATION_AGE_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.lake.reads.freshness-tick-seconds`: for example `30` seconds. A lake reader notices a table change after about 30 seconds. To change it: Set `DATAPIPELINES_LAKE_READS_FRESHNESS_TICK_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.lake.reads.memory-limit`: for example `1GB`. A lake query fails when it needs more than 1 GB of memory. To change it: Set `DATAPIPELINES_LAKE_READS_MEMORY_LIMIT` in the deployment environment, then restart the instance.
+- `datapipelines.lake.reads.max-retired-generations`: for example `2`. Up to two replaced readers may still be closing while a new one serves. To change it: Set `DATAPIPELINES_LAKE_READS_MAX_RETIRED_GENERATIONS` in the deployment environment, then restart the instance.
+- `datapipelines.lake.reads.egress-proxy`: for example `egress-proxy:3128`. Every lake read leaves through the proxy at this host and port. To change it: Set `DATAPIPELINES_LAKE_READS_EGRESS_PROXY` in the deployment environment, then restart the instance.
+- `datapipelines.lake.reads.egress-max-age-seconds`: for example `1200` seconds. The proxy closes any storage connection older than 20 minutes. To change it: Set `DATAPIPELINES_LAKE_READS_EGRESS_MAX_AGE_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.lake.maintenance.window`: for example `22:00-04:00`. A new lake's production profile allows maintenance from 22:00 to 04:00 UTC. To change it: Set `DATAPIPELINES_LAKE_MAINTENANCE_WINDOW` before the lake is first enabled. Afterwards edit the `production` maintenance profile.
+- `datapipelines.lake.maintenance.max-bytes-rewritten-per-run`: for example `100GB`. A new lake's production profile lets one run rewrite up to 100 GB. To change it: Set `DATAPIPELINES_LAKE_MAINTENANCE_MAX_BYTES_REWRITTEN_PER_RUN` before the lake is first enabled. Afterwards edit the `production` maintenance profile.
+- `datapipelines.lake.maintenance.plan-interval`: for example `30m`. The next plan starts 30 minutes after the previous one ended. To change it: Set `DATAPIPELINES_LAKE_MAINTENANCE_PLAN_INTERVAL` in the deployment environment, then restart every instance.
+- `datapipelines.lake.maintenance.plan-page-size`: for example `100`. One plan measures at most 100 tables, starting with those waiting longest. To change it: Set `DATAPIPELINES_LAKE_MAINTENANCE_PLAN_PAGE_SIZE` in the deployment environment, then restart every instance.
+- `datapipelines.lake.maintenance.plan-table-timeout`: for example `120s`. Measuring one table is given up after 2 minutes. To change it: Set `DATAPIPELINES_LAKE_MAINTENANCE_PLAN_TABLE_TIMEOUT` in the deployment environment, then restart every instance.
+- `datapipelines.lake.maintenance.plan-max-abandoned-reads`: for example `2`. With two abandoned measurements still running, a plan measures nothing more. To change it: Set `DATAPIPELINES_LAKE_MAINTENANCE_PLAN_MAX_ABANDONED_READS` in the deployment environment, then restart every instance.
+- `datapipelines.lake.maintenance.compaction-scratch-factor`: for example `9`. Rewriting 1 GB of table files reserves 9 GB of scratch space. To change it: Set `DATAPIPELINES_LAKE_MAINTENANCE_COMPACTION_SCRATCH_FACTOR` in the deployment environment, then restart every instance.
+- `datapipelines.lake.maintenance.compaction-bytes-per-second`: for example `4MB`. Planning assumes that 4 MB of table files are rewritten every second. To change it: Set `DATAPIPELINES_LAKE_MAINTENANCE_COMPACTION_BYTES_PER_SECOND` in the deployment environment, then restart every instance.
+- `datapipelines.lake.retention.protection-days`: for example `14` days. Older table versions stay readable for two weeks. Risk: Every instance must carry the same value. To change it: Set `DATAPIPELINES_LAKE_RETENTION_PROTECTION_DAYS` in the deployment environment, then restart every instance.
+- `datapipelines.lake.retention.orphan-grace-hours`: for example `96` hours. A file that no table refers to can be removed after 4 days. To change it: Set `DATAPIPELINES_LAKE_RETENTION_ORPHAN_GRACE_HOURS` in the deployment environment, then restart every instance.
+
 [//]: # (settings managed-lake end)
 
 ### 3.37 Optional Business identities and authorization (#1292)
@@ -1011,6 +1437,12 @@ neither is a LAKE datasource other than the managed one; leave room for them in 
 | `datapipelines.business.enabled` | `false` | (#1292, env `DATAPIPELINES_BUSINESS_ENABLED`) Enables optional Business identities and authorization metadata in the separate `business_auth` schema. Off by default: when `false`, startup creates no `business_auth` schema or Flyway history and loads no Business beans; an existing Business installation is kept inert and may be disabled only when zero Business write admissions, transitions, or pending command receipts remain unsettled. When `true`, startup runs the isolated `business_auth` Flyway history under a PostgreSQL advisory lock, enforces runtime-login privilege isolation (including denying `SELECT` on `business_auth.flyway_schema_history`), verifies built-in seeds, and on re-enable rotates `restore_epoch`, bumps `authorization_revision`, revokes prior active sessions, and quarantines pending identity links. Must be `true` or `false` when set (§7) |
 | `datapipelines.business.auth.managed-jwks-origins` | empty | (#1293 round 5, R5-D5) The origins a Business service key's `managed_jwks` set may be fetched from: a list of exact `https` origins (`https://host[:port]`, no user info, path, query or fragment), each canonicalized as the provider metadata client does. Empty means no managed key set is fetched and every `managed_jwks` pin is refused `400 managed_jwks_origin_not_approved` before any request. The request carries no origin list: an `approved_origins` field in a key pin body is an unknown field (`400`). A bad entry refuses startup (§7) |
 | `datapipelines.business.auth.native-redirect-origins` | empty | (#1293 round 5, R5-D5, R5-D7) The origins a `native` Business client may return to: a list of exact `https` origins, same form and canonicalization as above. A native redirect must be an exact `https` URI with a host whose origin is listed, checked on create and on every `PUT` that submits redirects (`400 invalid_native_redirect`, `400 native_redirect_not_approved`). Empty means no native client can be registered. A browser client is unaffected. A bad entry refuses startup (§7) |
+
+Examples and how to change these settings:
+
+- `datapipelines.business.enabled`: for example `true`. Startup creates the separate `business_auth` schema and loads the Business services. To change it: Set `DATAPIPELINES_BUSINESS_ENABLED` in the deployment environment, then restart every instance.
+- `datapipelines.business.auth.managed-jwks-origins`: for example `https://keys.example.com`. A Business service key may load its public keys from this origin only. To change it: Set `datapipelines.business.auth.managed-jwks-origins` in the deployment YAML, then restart every instance.
+- `datapipelines.business.auth.native-redirect-origins`: for example `https://app.example.com`. A native Business client may return to addresses at this origin only. To change it: Set `datapipelines.business.auth.native-redirect-origins` in the deployment YAML, then restart every instance.
 
 [//]: # (settings business-identities end)
 

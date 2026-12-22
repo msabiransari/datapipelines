@@ -179,8 +179,24 @@ internal class CatalogReader(
         val STEP_FIELDS = setOf("key", "version", "policy", "minimum_reader_version", "value")
         val DEFINITION_FIELDS =
             setOf(
-                "category", "label", "description", "example", "example_help", "default", "aliases", "type", "unit", "constraints",
-                "scope", "owner", "change_via", "apply_mode", "help_anchor", "dependencies", "risk", "instructions",
+                "category",
+                "label",
+                "description",
+                "example",
+                "example_help",
+                "default",
+                "aliases",
+                "type",
+                "unit",
+                "constraints",
+                "scope",
+                "owner",
+                "change_via",
+                "apply_mode",
+                "help_anchor",
+                "dependencies",
+                "risk",
+                "instructions",
             )
         val DEFAULT_FIELDS = mapOf("literal" to setOf("value"), "derived" to setOf("rule"))
         val RANGE = setOf("min", "max")

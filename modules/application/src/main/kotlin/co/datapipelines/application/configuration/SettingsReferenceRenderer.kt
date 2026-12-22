@@ -74,17 +74,33 @@ object SettingsReferenceRenderer {
 
     private fun defaultText(default: SettingDefault): String =
         when (default) {
-            SettingDefault.Required -> "(required)"
-            SettingDefault.Absent -> "(none)"
-            is SettingDefault.Literal -> plain(default.value).let { if (it.isEmpty()) "(empty)" else "`$it`" }
-            is SettingDefault.Derived -> default.rule
-            is SettingDefault.Profile ->
+            SettingDefault.Required -> {
+                "(required)"
+            }
+
+            SettingDefault.Absent -> {
+                "(none)"
+            }
+
+            is SettingDefault.Literal -> {
+                plain(default.value).let { if (it.isEmpty()) "(empty)" else "`$it`" }
+            }
+
+            is SettingDefault.Derived -> {
+                default.rule
+            }
+
+            is SettingDefault.Profile -> {
                 default.profiles.entries.joinToString("; ") { (name, value) -> "${defaultText(value)} (`$name`)" }
+            }
         }
 
     private fun item(setting: SettingDefinition): String {
         val help = setting.help
-        val unit = setting.shape.unit?.let { " $it" }.orEmpty()
+        val unit =
+            setting.shape.unit
+                ?.let { " $it" }
+                .orEmpty()
         val risk = help.risk?.let { " Risk: $it" }.orEmpty()
         val change = setting.change.instructions ?: "Edit it under Configuration."
         return "- `${setting.key}`: for example `${plain(help.example)}`$unit. ${help.exampleHelp}$risk To change it: $change"
@@ -92,7 +108,7 @@ object SettingsReferenceRenderer {
 
     private fun plain(value: JsonNode): String =
         when {
-            value.isObject -> value.fields().asSequence().joinToString(", ", "{", "}") { (key, item) -> "$key: ${plain(item)}" }
+            value.isObject -> value.properties().joinToString(", ", "{", "}") { (key, item) -> "$key: ${plain(item)}" }
             value.isArray -> value.joinToString(", ", "[", "]") { plain(it) }
             value.isBigDecimal -> value.decimalValue().toPlainString()
             else -> value.asText()

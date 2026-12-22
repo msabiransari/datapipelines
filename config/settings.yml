@@ -830,7 +830,7 @@ settings:
     category: Auth
     label: "First administrator password hash"
     description: "Initial credential for the FIRST ADMIN ONLY (the `bootstrap-admin-email` account), as a pre-computed Argon2id hash — the preferred form (produce one with the `hashPassword` Gradle task, [Deployment §5](deployment.md#5-configuration)). Seeding is create-if-absent and idempotent, forces a first-login change, and never applies to ordinary users — passwords are not a config medium"
-    example: "<argon2id-hash-from-hashPassword-task>"
+    example: "<argon2id-hash-of-your-password>"
     example_help: "Replace the placeholder with the hash that the `hashPassword` Gradle task prints for your own password."
     default: {kind: absent}
     minimum_reader_version: 1

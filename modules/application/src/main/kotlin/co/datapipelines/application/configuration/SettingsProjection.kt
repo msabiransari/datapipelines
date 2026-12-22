@@ -1,7 +1,5 @@
 package co.datapipelines.application.configuration
 
-import com.fasterxml.jackson.databind.JsonNode
-
 /**
  * The public view of the catalog: every descriptor by category and then key, with the documented fields and no others. It
  * holds release definitions only, so no installation's value, status or credential can appear in it.
@@ -55,7 +53,7 @@ object SettingsProjection {
         when (default) {
             SettingDefault.Required -> mapOf("kind" to "required")
             SettingDefault.Absent -> mapOf("kind" to "absent")
-            is SettingDefault.Literal -> mapOf<String, Any>("kind" to "literal", "value" to default.value as JsonNode)
+            is SettingDefault.Literal -> mapOf<String, Any>("kind" to "literal", "value" to default.value)
             is SettingDefault.Derived -> mapOf("kind" to "derived", "rule" to default.rule)
             is SettingDefault.Profile -> mapOf("kind" to "profile", "profiles" to default.profiles.mapValues { default(it.value) })
         }

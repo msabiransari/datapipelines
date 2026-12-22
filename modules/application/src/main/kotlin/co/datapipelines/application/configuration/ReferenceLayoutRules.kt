@@ -12,8 +12,16 @@ internal object ReferenceLayoutRules {
         if (tables.isEmpty()) return emptyList()
         val placed = tables.flatMap { it.keys }
         return tables.flatMap { table(it, settings) } +
-            tables.groupBy { it.id }.filterValues { it.size > 1 }.keys.map { invalid("table $it", "its `id` is used twice") } +
-            placed.groupBy { it }.filterValues { it.size > 1 }.keys.map { invalid(it, "it has more than one row") } +
+            tables
+                .groupBy { it.id }
+                .filterValues { it.size > 1 }
+                .keys
+                .map { invalid("table $it", "its `id` is used twice") } +
+            placed
+                .groupBy { it }
+                .filterValues { it.size > 1 }
+                .keys
+                .map { invalid(it, "it has more than one row") } +
             (settings.keys - placed.toSet()).map { invalid(it, "it has no row in any table") }
     }
 

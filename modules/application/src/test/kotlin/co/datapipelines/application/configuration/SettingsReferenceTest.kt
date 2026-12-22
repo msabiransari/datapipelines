@@ -123,8 +123,25 @@ class SettingsReferenceTest {
         projected.filter { it["ui_editable"] == true }.map { it["key"] } shouldContainExactly listOf(EDITABLE)
         projected.single { it["key"] == EDITABLE }.keys shouldBe
             setOf(
-                "key", "version", "policy", "minimum_reader_version", "category", "label", "description", "example", "example_help",
-                "help_anchor", "aliases", "type", "unit", "constraints", "default", "scope", "owner", "change_via", "ui_editable",
+                "key",
+                "version",
+                "policy",
+                "minimum_reader_version",
+                "category",
+                "label",
+                "description",
+                "example",
+                "example_help",
+                "help_anchor",
+                "aliases",
+                "type",
+                "unit",
+                "constraints",
+                "default",
+                "scope",
+                "owner",
+                "change_via",
+                "ui_editable",
                 "apply_mode",
             )
         val json = ObjectMapper().valueToTree<JsonNode>(projected)

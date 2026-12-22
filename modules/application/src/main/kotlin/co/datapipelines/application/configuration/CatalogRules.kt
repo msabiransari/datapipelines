@@ -56,6 +56,12 @@ internal class CatalogRules(
         step: SettingRelease,
         before: SettingDefinition?,
         first: Boolean,
+    ): String? = ownershipProblem(step, before) ?: valuePresenceProblem(step, first)
+
+    /** Who owns the setting before and after [step], and the policy that hand-over requires. */
+    private fun ownershipProblem(
+        step: SettingRelease,
+        before: SettingDefinition?,
     ): String? {
         val wasManaged = before?.change?.owner == SettingOwner.DATABASE
         val isManaged = step.definition?.let { it.change.owner == SettingOwner.DATABASE } ?: wasManaged
@@ -63,12 +69,21 @@ internal class CatalogRules(
             wasManaged && !isManaged -> "a setting the database owns cannot be handed back to files"
             !isManaged && step.policy != SettingPolicy.DEFINITION_ONLY -> "a setting outside the database accepts only DEFINITION_ONLY"
             isManaged && !wasManaged && step.policy != SettingPolicy.BOTH -> "a setting enters the database under BOTH"
+            else -> null
+        }
+    }
+
+    /** Whether [step] carries a `value` exactly when its policy and position require one. */
+    private fun valuePresenceProblem(
+        step: SettingRelease,
+        first: Boolean,
+    ): String? =
+        when {
             step.policy == SettingPolicy.DEFINITION_ONLY && step.value != null -> "DEFINITION_ONLY carries no `value`"
             first && step.value != null -> "version 1 carries no `value`"
             !first && step.policy != SettingPolicy.DEFINITION_ONLY && step.value == null -> "${step.policy.wire} needs a `value`"
             else -> null
         }
-    }
 
     private fun definition(setting: SettingDefinition) {
         val hasMember = '<' in setting.key || "[]" in setting.key
@@ -85,7 +100,10 @@ internal class CatalogRules(
         default: SettingDefault,
     ) {
         when (default) {
-            is SettingDefault.Profile -> default.profiles.values.forEach { default(setting, it) }
+            is SettingDefault.Profile -> {
+                default.profiles.values.forEach { default(setting, it) }
+            }
+
             is SettingDefault.Literal -> {
                 SettingValues.problem(default.value, setting.shape)?.let {
                     report(Code.INVALID_DEFAULT, setting.key, "`default` does not fit because $it")
@@ -96,7 +114,10 @@ internal class CatalogRules(
                     report(Code.USABLE_SECRET, setting.key, "a credential has a literal default")
                 }
             }
-            else -> Unit
+
+            else -> {
+                return
+            }
         }
     }
 
@@ -130,21 +151,37 @@ internal class CatalogRules(
         val change = setting.change
         val fixed = change.via == ChangeVia.FIXED
         when {
-            fixed && setting.key != METADATA_TARGET ->
+            fixed && setting.key != METADATA_TARGET -> {
                 report(Code.SECOND_FIXED_TARGET, setting.key, "only `$METADATA_TARGET` may be fixed")
-            !fixed && setting.key == METADATA_TARGET ->
+            }
+
+            !fixed && setting.key == METADATA_TARGET -> {
                 report(Code.CONTRADICTORY_CHANGE_PATH, setting.key, "the metadata database target must be fixed")
-            fixed != (change.applyMode == ApplyMode.FIXED) ->
+            }
+
+            fixed != (change.applyMode == ApplyMode.FIXED) -> {
                 report(Code.CONTRADICTORY_CHANGE_PATH, setting.key, "`change_via` and `apply_mode` disagree about being fixed")
-            setting.uiEditable -> eligibility(setting)
-            change.instructions == null ->
+            }
+
+            setting.uiEditable -> {
+                eligibility(setting)
+            }
+
+            change.instructions == null -> {
                 report(Code.MISSING_FIELD, setting.key, "`instructions` is required for a setting changed outside the editor")
-            setting.secret && change.via != ChangeVia.ROTATION ->
+            }
+
+            setting.secret && change.via != ChangeVia.ROTATION -> {
                 report(Code.CONTRADICTORY_CHANGE_PATH, setting.key, "a credential is changed by `rotation`")
-            change.via == ChangeVia.DEDICATED_ADMIN && change.owner != SettingOwner.DEDICATED_ADMIN ->
+            }
+
+            change.via == ChangeVia.DEDICATED_ADMIN && change.owner != SettingOwner.DEDICATED_ADMIN -> {
                 report(Code.CONTRADICTORY_CHANGE_PATH, setting.key, "`dedicated_admin` must also own the setting")
-            change.owner != SettingOwner.DATABASE && change.applyMode.live ->
+            }
+
+            change.owner != SettingOwner.DATABASE && change.applyMode.live -> {
                 report(Code.CONTRADICTORY_CHANGE_PATH, setting.key, "only a setting in the database can apply to the next request or run")
+            }
         }
     }
 

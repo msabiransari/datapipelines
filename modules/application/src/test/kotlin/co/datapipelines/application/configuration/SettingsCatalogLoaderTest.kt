@@ -19,7 +19,11 @@ import java.math.BigDecimal
 class SettingsCatalogLoaderTest {
     private fun definition(name: String) = checkNotNull(CatalogFixture.load().find("datapipelines.fixture.$name")).definition
 
-    private fun literal(name: String) = definition(name).shape.default.shouldBeInstanceOf<SettingDefault.Literal>().value
+    private fun literal(name: String) =
+        definition(name)
+            .shape.default
+            .shouldBeInstanceOf<SettingDefault.Literal>()
+            .value
 
     /** Each plant changes one thing in the fixture and must be refused for exactly its own reason. */
     private fun assertRefused(vararg plants: Pair<String, Code>) {
@@ -50,10 +54,18 @@ class SettingsCatalogLoaderTest {
         literal("share").decimalValue() shouldBe BigDecimal("0.10")
         literal("limits.<name>").fieldNames().asSequence().toList() shouldContainExactly listOf("small", "large")
         definition("members[].name").shape.default shouldBe SettingDefault.Derived("The order of the list.")
-        val profiles = definition("stance").shape.default.shouldBeInstanceOf<SettingDefault.Profile>().profiles
+        val profiles =
+            definition("stance")
+                .shape.default
+                .shouldBeInstanceOf<SettingDefault.Profile>()
+                .profiles
         profiles.keys.toList() shouldContainExactly listOf(SettingDefault.FALLBACK, "hardened", "local")
         profiles.getValue("local") shouldBe SettingDefault.Absent
-        profiles.getValue(SettingDefault.FALLBACK).shouldBeInstanceOf<SettingDefault.Literal>().value.textValue() shouldBe "relaxed"
+        profiles
+            .getValue(SettingDefault.FALLBACK)
+            .shouldBeInstanceOf<SettingDefault.Literal>()
+            .value
+            .textValue() shouldBe "relaxed"
     }
 
     @Test
@@ -95,7 +107,11 @@ class SettingsCatalogLoaderTest {
 
     @Test
     fun requiresExactIdAdapter() {
-        CatalogFixture.load().find(EDITABLE)?.definition?.uiEditable shouldBe true
+        CatalogFixture
+            .load()
+            .find(EDITABLE)
+            ?.definition
+            ?.uiEditable shouldBe true
         CatalogFixture.refusal(CatalogFixture.text, SettingsAdapterRegistry.PRODUCTION).map { it.code to it.where } shouldContainExactly
             listOf(Code.MISSING_ADAPTER to EDITABLE)
         val near = SettingsAdapterRegistry(listOf(CatalogFixture.WindowAdapter("$EDITABLE-2")))
@@ -108,7 +124,11 @@ class SettingsCatalogLoaderTest {
         val twice = listOf(CatalogFixture.WindowAdapter(), CatalogFixture.WindowAdapter())
         val refused = shouldThrow<SettingsCatalogException> { SettingsAdapterRegistry(twice) }
         refused.problems.map { it.code to it.where } shouldContainExactly listOf(Code.DUPLICATE_ADAPTER to EDITABLE)
-        CatalogFixture.load(adapters = SettingsAdapterRegistry(twice.take(1))).find(EDITABLE)?.definition?.uiEditable shouldBe true
+        CatalogFixture
+            .load(adapters = SettingsAdapterRegistry(twice.take(1)))
+            .find(EDITABLE)
+            ?.definition
+            ?.uiEditable shouldBe true
     }
 
     @Test
@@ -283,7 +303,11 @@ class SettingsCatalogLoaderTest {
             CatalogFixture.edit("datapipelines.fixture.note", "example: hello", "example: \"a`b\"") to Code.UNSAFE_TEXT,
         )
         val safe = "label: \"See [the manual](deployment.md#4-start), [above](#top), [web](https://example.com/a) and `<name>`\""
-        CatalogFixture.load(CatalogFixture.edit(EDITABLE, label, safe)).find(EDITABLE)?.latest?.version shouldBe 1
+        CatalogFixture
+            .load(CatalogFixture.edit(EDITABLE, label, safe))
+            .find(EDITABLE)
+            ?.latest
+            ?.version shouldBe 1
     }
 
     @Test
