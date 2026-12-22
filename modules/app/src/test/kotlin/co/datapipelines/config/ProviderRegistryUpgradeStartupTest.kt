@@ -25,7 +25,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource
 import java.util.UUID
 
 /**
- * The upgrade of an installation that predates the provider registry (#1293 round 5, U1 to U5; R5-D9): public history at
+ * The upgrade of an installation that predates the provider registry (#1293 round 5, U1 to U5; R5-D9; #1337, U6 to U8): public history at
  * V76 and Business history at V1, with one principal, one client, one admission and one identity link for issuer X.
  * The real start-up path runs; with Business enabled the one-time configuration import commits after the public migration
  * and before the Business migration, so Business V2's issuer backfill finds the configured provider.
@@ -216,6 +216,59 @@ class ProviderRegistryUpgradeStartupTest {
         owner.queryForObject("SELECT phase FROM public.auth_directory_readiness WHERE singleton_key = 1", String::class.java) shouldBe
             "READY"
     }
+
+    @Test
+    @Order(7)
+    fun `U7 - an upgrade stopped between the import and Business V3 resumes with the same provider and no second import`() {
+        val url = prepared("provider_upgrade_u7", listOf(issuerX))
+        val owner = owner(url)
+        val before = seededCounts(url)
+        // V3 creates this table, so a leftover of the same name stops V3 after the import and V2 have committed.
+        owner.execute("CREATE TABLE business_auth.identity_link_intents (id INT)")
+
+        shouldThrow<Exception> { boot(url, business = true) }
+
+        businessVersions(url) shouldContainExactly listOf("1", "2")
+        phase(url) shouldBe "HELD"
+        val provider = owner.queryForObject("SELECT id FROM public.auth_providers WHERE issuer_uri = ?", UUID::class.java, issuerX)
+        count(owner, "public.auth_identity_bindings") shouldBe 0L
+
+        owner.execute("DROP TABLE business_auth.identity_link_intents")
+        boot(url, business = true)
+
+        businessVersions(url) shouldContainExactly listOf("1", "2", "3")
+        phase(url) shouldBe "READY"
+        seededCounts(url) shouldBe before
+        owner.queryForObject("SELECT id FROM public.auth_providers WHERE issuer_uri = ?", UUID::class.java, issuerX) shouldBe provider
+        count(owner, "public.auth_registry_audit WHERE action = 'provider.config_import'") shouldBe 1L
+        owner.queryForObject(
+            "SELECT b.state || ':' || b.provider_id FROM public.auth_identity_bindings b " +
+                "JOIN business_auth.identity_links l ON l.auth_binding_id = b.id AND l.principal_id = b.local_account_id",
+            String::class.java,
+        ) shouldBe "QUARANTINED:$provider"
+    }
+
+    @Test
+    @Order(8)
+    fun `U8 - a restart with changed provider configuration rewrites no trust, mapping or binding`() {
+        val owner = owner(upgraded)
+        val trust =
+            "SELECT p.client_id || ':' || p.revision || ':' || n.namespace_value || ':' || n.evidence_revision || ':' || b.id " +
+                "FROM public.auth_providers p JOIN public.auth_provider_namespaces n ON n.provider_id = p.id " +
+                "JOIN public.auth_identity_bindings b ON b.provider_id = p.id"
+        val before = owner.queryForList(trust, String::class.java)
+        before.size shouldBe 1
+
+        val drifted = settings(upgraded, business = true).map { it.replace("client-id=client-x", "client-id=another-client") }
+        SpringApplicationBuilder(DatapipelinesApplication::class.java).run(*drifted.toTypedArray()).close()
+
+        owner.queryForList(trust, String::class.java) shouldBe before
+        phase(upgraded) shouldBe "READY"
+        count(owner, "public.auth_registry_audit WHERE action = 'provider.config_drift'") shouldBe 1L
+    }
+
+    private fun phase(url: String): String? =
+        owner(url).queryForObject("SELECT phase FROM public.auth_directory_readiness WHERE singleton_key = 1", String::class.java)
 
     /** A database at public V76 and Business V1, seeded as V1 data with one link per issuer in [issuers]. */
     private fun prepared(

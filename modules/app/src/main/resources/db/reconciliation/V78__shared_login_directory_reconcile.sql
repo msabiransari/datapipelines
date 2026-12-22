@@ -158,6 +158,37 @@ BEGIN
             CONTINUE;
         END IF;
 
+        -- Two people with one credential (two registrations of one provider): neither gets it until an operator decides,
+        -- so the order of the rows never picks the owner.
+        IF EXISTS (
+            SELECT 1
+              FROM public.users o
+              JOIN public.auth_providers op ON op.registration_id = o.provider
+              JOIN public.auth_provider_namespaces ons
+                ON ons.provider_id = op.id
+               AND ons.provider_revision = op.revision
+               AND ons.state = 'VERIFIED'
+             WHERE o.kind = 'human'
+               AND o.id <> user_rec.id
+               AND o.provider_subject = user_rec.provider_subject
+               AND ons.namespace_kind = ns_rec.namespace_kind
+               AND ons.namespace_value = ns_rec.namespace_value
+        ) THEN
+            UPDATE public.auth_directory_inventory
+               SET identity_id = user_rec.auth_identity_id,
+                   provider_id = provider_rec.id,
+                   provider_revision = ns_rec.provider_revision,
+                   namespace_kind = ns_rec.namespace_kind,
+                   namespace_value = ns_rec.namespace_value,
+                   disposition = 'CONFLICT_DUPLICATE_CREDENTIAL',
+                   conflict_detail = 'credential named by two accounts',
+                   updated_at = NOW()
+             WHERE inventory_generation = readiness.inventory_generation
+               AND source_kind = 'system_user'
+               AND source_id = user_rec.id;
+            CONTINUE;
+        END IF;
+
         SELECT b.id, b.side, b.local_account_id
           INTO existing_binding
           FROM public.auth_identity_bindings b

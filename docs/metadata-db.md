@@ -4108,7 +4108,7 @@ V78 ships a repeatable downgrade barrier (`R__shared_login_directory_downgrade_b
 | `hold_reason` | What to do |
 |---|---|
 | `awaiting_directory_finalization`, `awaiting_business_reconciliation` | The start-up stopped before step 5. Fix what stopped it and start again. |
-| `inventory_conflicts_outstanding` | Read `auth_directory_inventory` where `disposition LIKE 'CONFLICT_%'`: two owners claim one address or credential, or a provider is missing or disputed. Decide the owner, repair the source row or provider, rerun. |
+| `inventory_conflicts_outstanding` | Read `auth_directory_inventory` where `disposition LIKE 'CONFLICT_%'`: two owners claim one address or credential, or a provider is missing or disputed. A credential that two accounts name is given to neither, whichever row is older. Decide the owner, repair the source row or provider, rerun. |
 | `disputed_provider_namespace` | A provider with bound credentials has no verified namespace at the bound revision. Restore its previous trust configuration, rerun. |
 | `system_inventory_count_mismatch`, `business_inventory_count_mismatch`, `business_binding_count_mismatch`, `business_bindings_unmatched` | Rows exist on one side only. A writer was not drained, or a restore was partial. Find the unmatched rows before anything else. |
 | `business_schema_unreconciled` | Business is installed without V3. Start once with Business enabled. |
@@ -4182,7 +4182,7 @@ COMMIT;
 ```
 <!-- v78-rollback:end -->
 
-`SharedLoginDirectoryDowngradeBarrierIntegrationTest` executes this exact fenced SQL block against PostgreSQL 16 and verifies both V77 validation after rollback and refusal when a later migration exists.
+`SharedLoginDirectoryReconciliationIntegrationTest` runs the reconciliation script over upgraded V77 databases with each kind of undecided row, twice, and then repairs them. `SharedLoginDirectoryDowngradeBarrierIntegrationTest` executes this exact fenced SQL block against PostgreSQL 16 and verifies both V77 validation after rollback and refusal when a later migration exists.
 
 ---
 
