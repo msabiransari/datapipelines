@@ -147,7 +147,8 @@ class CommonConventionsPlugin : Plugin<Project> {
             add("testImplementation", platform(lib("netty-bom")))
 
             // SECURITY OVERRIDE (2026-09-06, GHSA-9xv2-5v5q-p794 / GHSA-gcx9-497g-6cp6 /
-            // GHSA-h3x4-894j-xpx5 — three CRITICALs in tomcat-embed-core < 10.1.58): Tomcat
+            // GHSA-h3x4-894j-xpx5 — three CRITICALs in tomcat-embed-core < 10.1.58; bumped
+            // 2026-12-22 for GHSA-hjgg-fgrg-v37h, a CRITICAL in tomcat-embed-core < 10.1.62): Tomcat
             // ships no BOM, so the three embed artifacts the web starter pulls in are held
             // at one version by constraints — a constraint raises a transitive version the
             // way a BOM would, without adding a direct dependency. Retirement condition is
@@ -155,18 +156,26 @@ class CommonConventionsPlugin : Plugin<Project> {
             for (artifact in listOf("tomcat-embed-core", "tomcat-embed-el", "tomcat-embed-websocket")) {
                 for (configuration in listOf("implementation", "testImplementation")) {
                     constraints.add(configuration, lib(artifact)) {
-                        because("GHSA-9xv2-5v5q-p794 / GHSA-gcx9-497g-6cp6 / GHSA-h3x4-894j-xpx5: tomcat-embed < 10.1.58")
+                        because(
+                            "GHSA-9xv2-5v5q-p794 / GHSA-gcx9-497g-6cp6 / GHSA-h3x4-894j-xpx5 / GHSA-hjgg-fgrg-v37h: " +
+                                "tomcat-embed < 10.1.62",
+                        )
                     }
                 }
             }
             // SECURITY OVERRIDE (2026-09-13, GHSA-hjcp-jmpx-g3qm / GHSA-hf6x-8p5f-cgmf /
-            // GHSA-v3jc-474w-2wm6): httpcomponents 5 ships no BOM either; the three artifacts
-            // the test S3 client pulls transitively are held by the same constraint mechanism.
+            // GHSA-v3jc-474w-2wm6; bumped 2026-12-22 for GHSA-72q8-9rgw-5g6j, a CRITICAL in
+            // httpclient5 < 5.6.4): httpcomponents 5 ships no BOM either; the three artifacts are
+            // held by the same constraint mechanism. It is a floor: iceberg-core already asks for
+            // the fixed httpclient5 on the production runtime, the `datasources` test runtime does not.
             // Rationale + retirement condition on the `httpcomponents-*` entries in libs.versions.toml.
             for (artifact in listOf("httpclient5", "httpcore5", "httpcore5-h2")) {
                 for (configuration in listOf("implementation", "testImplementation")) {
                     constraints.add(configuration, lib(artifact)) {
-                        because("GHSA-hjcp-jmpx-g3qm / GHSA-hf6x-8p5f-cgmf / GHSA-v3jc-474w-2wm6: httpclient5 < 5.6.3, httpcore5 < 5.4.3")
+                        because(
+                            "GHSA-hjcp-jmpx-g3qm / GHSA-72q8-9rgw-5g6j / GHSA-hf6x-8p5f-cgmf / GHSA-v3jc-474w-2wm6: " +
+                                "httpclient5 < 5.6.4, httpcore5 < 5.4.3",
+                        )
                     }
                 }
             }
