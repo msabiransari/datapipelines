@@ -1326,7 +1326,9 @@ The one line on stdout is a JSON report:
   none, and `proposed` is the value that would be stored.
 - An upgrade lists each pending release step in order. `input` is the value held before the upgrade and is repeated on
   every step of that setting. `proposed` is the value after that step. For a setting that becomes managed, `input` on
-  its introducing step is the value the deployment supplies today.
+  its introducing step is the value the deployment supplies today. When the upgrade is refused before any step is
+  planned, `changes` is empty and `errors` gives the reason, with the setting's key when the refusal concerns one
+  setting.
 - `policy` is explained in [Configuration §9](configuration.md#9-keeping-this-reference-current). A setting that is not
   managed shows `null` for both values. So does a secret, and so does supplied input that is not valid.
 - `proposed` is also `null` when the step is refused or the resulting value is absent. `errors` tells the two apart.
@@ -2162,7 +2164,7 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-22 | v1.98 | configuration upgrades (#1361) | **§5.1** states the stdout and exit rule of `dp-admin config-preflight`. **§8.2** adds the preview command, what startup does for each release history, and what a release that replaces managed values must disclose. **§8.3** runs the preview before the upgrade. |
+| 2026-12-22 | v1.98 | configuration upgrades (#1361) | **§5.1** states the stdout and exit rule of `dp-admin config-preflight`. **§8.2** adds the preview command, what startup does for each release history, what a release that replaces managed values must disclose, and why an upgrade refused before any step lists no changes. **§8.3** runs the preview before the upgrade. |
 | 2026-12-22 | v1.97 | configuration bootstrap (#1360) | **§5.1 and §8.2** cover guarded startup and the V78 first import, including resolved deployment values and refusal before startup when a managed entry cannot be resolved. |
 | 2026-12-18 | v1.96 | 1293 (#1293, provider registry, round 5) | **§5.1, Business bullets:** the start-up order with Business enabled — public migration, provider configuration import, Business migration — and what an operator configures before enabling Business on an installation with identity links. |
 | 2026-12-16 | v1.95 | 1289 (#1289, R02b result recovery) | **§7.2:** what an operator does after restoring PostgreSQL or Redis while results are shared. Nothing changes for the shipped configuration. |
