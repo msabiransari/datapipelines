@@ -262,6 +262,122 @@ internal class ProviderRegistryInventoryCompletenessStartupTest : ProviderUpgrad
         (refusal.mostSpecificCause as SQLException).sqlState shouldBe "42501"
     }
 
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(SettledLoss::class)
+    fun `a settled loss holds startup and restart before any further binding`(loss: SettledLoss) {
+        val url = prepared("settled_loss_${loss.name.lowercase()}", listOf(issuerX, issuerX))
+        val person = legacySystemUser(url, Z_EMAIL, PROVIDER_X, Z_SUBJECT)
+        prepareSettledLoss(url, person, loss)
+        val before = bindingIds(url)
+        val stagedBefore = recordedBindings(url)
+        val modes =
+            when (loss) {
+                SettledLoss.S11 -> listOf(false, true)
+                SettledLoss.S9 -> listOf(false)
+                else -> listOf(true)
+            }
+        assertAll(
+            loss.name,
+            modes.flatMap { business ->
+                listOf("first start", "restart").map { attempt ->
+                    { assertSettledLoss(url, loss, business, before, stagedBefore, attempt) }
+                }
+            },
+        )
+    }
+
+    private fun prepareSettledLoss(
+        url: String,
+        person: UUID,
+        loss: SettledLoss,
+    ) {
+        val jdbc = migrator(url)
+        when (loss) {
+            SettledLoss.S11 -> {
+                val local = legacySystemUser(url, "local@example.test", "local", "local@example.test")
+                flyway(url).target("78").load().migrate()
+                dispositions(url, local) shouldBe listOf("RECONCILED")
+                removeSettledPerson(jdbc, local)
+            }
+
+            SettledLoss.S8 -> {
+                boot(url, business = true)
+                phase(url) shouldBe "READY"
+                jdbc.update("DELETE FROM business_auth.identity_links WHERE subject = 'sub-1'") shouldBe 1
+                jdbc.update("DELETE FROM public.auth_identity_bindings WHERE subject = 'sub-1'") shouldBe 1
+            }
+
+            else -> {
+                if (loss == SettledLoss.S9) owner(url).execute("DROP SCHEMA business_auth CASCADE")
+                val business = loss in setOf(SettledLoss.S1, SettledLoss.S2)
+                boot(url, business = business)
+                if (business || loss == SettledLoss.S9) phase(url) shouldBe "READY"
+                dispositions(url, person) shouldBe listOf("RECONCILED")
+                jdbc.update("DELETE FROM public.auth_identity_bindings WHERE subject = ?", Z_SUBJECT) shouldBe 1
+                if (loss in setOf(SettledLoss.S2, SettledLoss.S6, SettledLoss.S10)) removeSettledPerson(jdbc, person)
+                if (loss in setOf(SettledLoss.S5, SettledLoss.S6)) {
+                    jdbc.update("UPDATE business_auth.identity_links SET subject = ? WHERE subject = 'sub-1'", Z_SUBJECT) shouldBe 1
+                }
+            }
+        }
+    }
+
+    private fun removeSettledPerson(
+        jdbc: JdbcTemplate,
+        person: UUID,
+    ) {
+        jdbc.update("DELETE FROM public.users WHERE id = ?", person) shouldBe 1
+        jdbc.update("DELETE FROM public.auth_identities WHERE local_account_id = ?", person) shouldBe 1
+    }
+
+    private fun assertSettledLoss(
+        url: String,
+        loss: SettledLoss,
+        business: Boolean,
+        before: Set<String>,
+        stagedBefore: Set<String>,
+        attempt: String,
+    ) {
+        if (loss == SettledLoss.S5 && attempt == "first start") boot(url, business = false)
+        val result = runCatching { boot(url, business = business) }
+        assertAll(
+            "$loss $attempt Business=$business",
+            {
+                if (business && loss in setOf(SettledLoss.S5, SettledLoss.S6, SettledLoss.S10, SettledLoss.S11)) {
+                    messages(result.exceptionOrNull()) shouldContain "business_auth V3 backfill stopped"
+                    businessVersions(url) shouldContainExactly listOf("1", "2")
+                } else {
+                    result.getOrThrow()
+                }
+            },
+            { (bindingIds(url) - before) shouldBe emptySet() },
+            { (recordedBindings(url) - stagedBefore) shouldBe emptySet() },
+            { phase(url) shouldBe "HELD" },
+            { held(url) shouldContain ":${loss.reason}:" },
+        )
+    }
+
+    private fun bindingIds(url: String): Set<String> = bindings(url).map { it.substringBefore(':') }.toSet()
+
+    private fun recordedBindings(url: String): Set<String> =
+        owner(url)
+            .queryForList(
+                "SELECT source_kind || ':' || source_id || ':' || binding_id " +
+                    "FROM public.auth_directory_inventory WHERE binding_id IS NOT NULL",
+                String::class.java,
+            ).toSet()
+
+    enum class SettledLoss(val reason: String) {
+        S1("legacy_inventory_missing"),
+        S2("legacy_source_missing"),
+        S5("inventory_conflicts_outstanding"),
+        S6("legacy_source_missing"),
+        S8("legacy_source_missing"),
+        S9("legacy_inventory_missing"),
+        S10("legacy_source_missing"),
+        S11("legacy_source_missing"),
+    }
+
     private fun assertHeldUntilRestored(url: String) {
         boot(url, business = false)
         assertNoLegacyBindings(url)
