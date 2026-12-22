@@ -1346,7 +1346,7 @@
    ]
   },
   "/federated-query": {
-   "status": "unchanged",
+   "status": "rewritten",
    "anchors": [
     "fq-title",
     "how-title",
@@ -1362,7 +1362,7 @@
     },
     {
      "level": "H2",
-     "text": "Cross-database joins in an in-memory staging area"
+     "text": "Cross-database joins in a temporary staging database"
     },
     {
      "level": "H3",
@@ -1418,13 +1418,20 @@
     },
     {
      "level": "SUMMARY",
-     "text": "Will staging always be in-memory H2?"
+     "text": "What happens to DuckDB staging files?"
     },
     {
      "level": "H2",
      "text": "Run the join on the demo, then on your databases"
     }
-   ]
+   ],
+   "retired": {
+    "anchors": {},
+    "headings": {
+     "Cross-database joins in an in-memory staging area": "#1181 describes per-run staging for both in-memory H2 and file-backed DuckDB.",
+     "Will staging always be in-memory H2?": "#1181 replaces the obsolete roadmap question with DuckDB cleanup and recovery."
+    }
+   }
   },
   "/dp-lake": {
    "status": "rewritten",

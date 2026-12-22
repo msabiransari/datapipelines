@@ -12,7 +12,7 @@
 
   <section class="section page-hero" aria-labelledby="cmp-title">
     <div class="container">
-      <!-- claim: docs/staging.md §1 -->
+      <!-- claim: docs/staging.md §3.1 — staging database per execution -->
       <p class="eyebrow">No warehouse required · sources read in place · agent as author</p>
       <p class="kicker">Honest comparison</p>
       <h1 id="cmp-title" class="ds-display">datapipelines.co vs dbt</h1>
@@ -45,9 +45,9 @@
       <h2 id="use-us-title" class="ds-headline">Use this instead when…</h2>
       <div class="features-grid features-grid--two">
         <article class="card">
-          <!-- claim: docs/staging.md §1 -->
+          <!-- claim: docs/staging.md §3.1 — staging database per execution -->
           <h3>There is no warehouse, and you do not want one yet</h3>
-          <p>The join across Postgres, MySQL and SQLite happens in a staging database created for that one execution and destroyed with it. Nothing is loaded anywhere first, so there is nothing to keep in sync.</p>
+          <p>The join across Postgres, MySQL and SQLite happens in a temporary staging database created for that execution. Nothing is loaded anywhere first, so there is nothing to keep in sync.</p>
         </article>
         <article class="card">
           <!-- claim: docs/datasources.md §4.1 -->
@@ -86,7 +86,7 @@
   <section class="section band" aria-labelledby="faq-title">
     <div class="container">
       <p class="kicker">Asked before</p>
-      <!-- claim: docs/staging.md §1 — per-execution in-memory staging, not a warehouse prerequisite -->
+      <!-- claim: docs/staging.md §3.1 — staging database per execution -->
       <!-- claim: docs/datasources.md §4.1 — the supported dialect catalog and JDBC drivers -->
       <!-- claim: docs/mcp-server.md §6.2 — tools create templates and pipelines and execute them -->
       <!-- claim: docs/datasources.md §5.7 — what is the credential story -->
