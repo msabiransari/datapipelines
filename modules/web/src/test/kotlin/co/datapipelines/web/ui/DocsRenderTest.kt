@@ -118,6 +118,17 @@ class DocsRenderTest {
         Regex("""(?<![\w/-])#\d{2,}\b""").findAll(source).map { it.value }.toList() shouldBe emptyList()
     }
 
+    /** #1358: the reference's generated sections. Its placeholders and markers must never reach the page as markup or stray text. */
+    @Test
+    fun `the generated configuration reference shows its placeholders as text and hides its markers`() {
+        val html = catalog.render("configuration")?.html ?: error("configuration.md must be packaged")
+        html shouldNotContain "(settings "
+        html shouldContain "<code>&lt;runtime-login-password&gt;</code>"
+        html shouldNotContain "<runtime-login-password>"
+        html shouldContain "<td><code>datapipelines.redis.port</code></td>"
+        html shouldContain "<li><code>datapipelines.redis.port</code>: for example "
+    }
+
     @Test
     fun `the docs index renders all groups and titles with clean chrome`() {
         val html =

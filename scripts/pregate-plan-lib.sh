@@ -207,6 +207,7 @@ GUARDS[":modules:application"]+=" co.datapipelines.application.dependencies.Shor
 GUARDS[":modules:application"]+=" co.datapipelines.application.dependencies.StoredBodyDecodeWorkPostgresTest"  # #523: reads modules/app/src/main/resources/db/migration
 GUARDS[":modules:application"]+=" co.datapipelines.application.dependencies.StoredBodyReadsWorkPostgresTest"  # #523: reads modules/app/src/main/resources/db/migration
 GUARDS[":modules:application"]+=" co.datapipelines.application.dependencies.TemplateProviderWorkPostgresTest"  # #523: reads modules/app/src/main/resources/db/migration
+GUARDS[":modules:app"]+=" co.datapipelines.config.ConfigurationReferenceSpecDriftTest"  # reads docs/configuration.md config/settings.yml
 GUARDS[":modules:app"]+=" co.datapipelines.config.ChartLibraryRemnantGuardTest"  # walks the tree (git ls-files)
 GUARDS[":modules:app"]+=" co.datapipelines.config.ChildJvmTempDirectoryGuardTest"  # walks the tree (git ls-files)
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.AuthErrorSpecDriftTest"  # inventory 995: reads docs/pipeline-contract.md
