@@ -172,6 +172,29 @@ class DeliveryAdmissionTest {
         requireNotNull(admission.acquire { Resource() }).close()
     }
 
+    @Test
+    fun `admission retains lease-wait-seconds as its independent slot wait bound`() {
+        val properties =
+            LakeProperties.Admission(
+                maxConcurrentIngestions = 1,
+                maxDeliveryBytes = DataSize.ofBytes(BYTES),
+                stagingExpansionFactor = 2,
+                leaseWaitSeconds = 1,
+                jobTimeout = Duration.ofHours(2),
+            )
+        val admission = DeliveryAdmission(properties) { clock.plus(it) }
+        val held = requireNotNull(admission.acquire { Resource() })
+        try {
+            val started = System.nanoTime()
+            admission.acquire { Resource() } shouldBe null
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+            (elapsedMs in SLOT_WAIT_MIN_MS..SLOT_WAIT_MAX_MS) shouldBe true
+        } finally {
+            held.close()
+        }
+        requireNotNull(admission.acquire { Resource() }).close()
+    }
+
     private fun admission(): DeliveryAdmission = DeliveryAdmission(1, BYTES, Duration.ZERO, timeout) { clock.plus(it) }
 
     private class Resource : AutoCloseable {
@@ -185,5 +208,7 @@ class DeliveryAdmissionTest {
     private companion object {
         const val BYTES = 1024L
         const val RESERVATION_WORK_MILLIS = 2L
+        const val SLOT_WAIT_MIN_MS = 800L
+        const val SLOT_WAIT_MAX_MS = 10_000L
     }
 }

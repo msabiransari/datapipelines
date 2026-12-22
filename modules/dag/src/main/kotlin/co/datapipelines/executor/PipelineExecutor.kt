@@ -15,6 +15,7 @@ import co.datapipelines.events.NodeStarted
 import co.datapipelines.events.PipelineCompleted
 import co.datapipelines.events.PipelineFailed
 import co.datapipelines.pipeline.CallerNodeResolver
+import co.datapipelines.pipeline.NodeOutput
 import co.datapipelines.pipeline.NodeSource
 import co.datapipelines.pipeline.NodeType
 import co.datapipelines.pipeline.PipelineErrorCodes
@@ -754,7 +755,8 @@ class PipelineExecutor(
         // execution's log context is rebuilt here from the same request, so the node's body and
         // every task it submits log with the execution's ids. Without this the deadline scope's
         // lines are the one gap in the execution's correlation.
-        val scope = CoroutineScope(dispatcher.context + SupervisorJob() + LogContext(run.request.correlationId, run.executionId))
+        val context = dispatcher.context + SupervisorJob() + LogContext(run.request.correlationId, run.executionId)
+        val scope = CoroutineScope(if (isManagedAppend(node, ctx)) context + ManagedAppendUnwind { run.unwinding.get() } else context)
         val lease = ctx.physicalWorker?.invoke()
         // Started only once recorded as the caller body: a body that times out at once is still one the run can see.
         val body = scope.async(start = CoroutineStart.LAZY) { nodeRunner.run(node, ctx, startedAt) }
@@ -770,7 +772,7 @@ class PipelineExecutor(
                 deadlineOutcome(node, ctx, run, seconds, startedAt, body, e)
             }
         } catch (e: CancellationException) {
-            throw if (ctx.physicalWorker != null) e else bodyOutcomeOr(body, e, ctx.handle)
+            throw if (ctx.physicalWorker != null) e else bodyCancellationOutcome(node, ctx, body, e)
         } finally {
             // Every non-timeout exit too: a sibling's failure, a cancel, an ancestor's deadline.
             // The body is done on the success path, so this is a no-op there; on every other it is
@@ -808,10 +810,73 @@ class PipelineExecutor(
         cause: TimeoutCancellationException,
     ): Throwable =
         if (cancelledByAncestor()) {
-            bodyOutcomeOr(body, cause, ctx.handle)
+            bodyCancellationOutcome(node, ctx, body, cause)
         } else {
-            nodeDeadlineExpired(node, ctx, run, seconds, startedAt, body)
+            nodeDeadlineExpired(node, ctx, run, seconds, startedAt, body, cause)
         }
+
+    private fun isManagedAppend(
+        node: ExecutableNode,
+        ctx: NodeExecutionContext,
+    ): Boolean {
+        val output = node.output as? NodeOutput.Datasource ?: return false
+        val session = ctx.lakeAppendSession ?: return false
+        return node.type == NodeType.DQL && node.source is NodeSource.Tempdb && output.datasource == session.datasourceName
+    }
+
+    private suspend fun bodyCancellationOutcome(
+        node: ExecutableNode,
+        ctx: NodeExecutionContext,
+        body: Deferred<NodeResult>,
+        cancellation: CancellationException,
+    ): Throwable =
+        if (isManagedAppend(node, ctx)) {
+            managedBodyOutcomeOr(node, ctx, body, cancellation)
+        } else {
+            bodyOutcomeOr(body, cancellation, ctx.handle)
+        }
+
+    private suspend fun managedBodyOutcomeOr(
+        node: ExecutableNode,
+        ctx: NodeExecutionContext,
+        body: Deferred<NodeResult>,
+        cancellation: CancellationException,
+    ): Throwable {
+        if (!body.isCompleted) {
+            body.cancel(ctx.handle.abortReason?.let(::ExecutionAbortedException) ?: cancellation)
+            ctx.handle.cancelStatements(node.id)
+        }
+        return preservedCancellation(cancellation, bodyOutcomeOr(body, cancellation, ctx.handle), ctx.handle)
+    }
+
+    private fun preservedCancellation(
+        cancellation: CancellationException,
+        bodyError: Throwable,
+        handle: CancellationHandle,
+    ): Throwable {
+        if (bodyError === cancellation) return cancellation
+        if (bodyError is ExecutionAbortedException && handle.abortReason != null) return bodyError
+        if (bodyError is CancellationException) {
+            copySuppressed(cancellation, bodyError)
+            return cancellation
+        }
+        val abortReason = handle.abortReason
+        return if (abortReason != null) {
+            ExecutionAbortedException(abortReason).apply { addSuppressed(bodyError) }
+        } else {
+            if (bodyError !in cancellation.suppressed) cancellation.addSuppressed(bodyError)
+            cancellation
+        }
+    }
+
+    private fun copySuppressed(
+        target: Throwable,
+        source: Throwable,
+    ) {
+        source.suppressed.forEach { suppressed ->
+            if (suppressed !== target && suppressed !in target.suppressed) target.addSuppressed(suppressed)
+        }
+    }
 
     /**
      * What the node ITSELF ended with, when our `await` was cancelled from outside (108 §A).
@@ -882,7 +947,9 @@ class PipelineExecutor(
         seconds: Long,
         startedAt: Instant,
         body: Deferred<NodeResult>,
+        cause: TimeoutCancellationException,
     ): Exception {
+        if (isManagedAppend(node, ctx)) body.cancel(cause)
         val interrupted = ctx.handle.cancelStatements(node.id)
         // A PIPELINE node registers no statement of its own — its work is a CHILD execution with
         // its own registry — so the interrupt above is a no-op there and the only stop signal the
@@ -955,7 +1022,13 @@ class PipelineExecutor(
     ): Exception {
         val signal = cause as? NodeFailedSignal
         val original = signal?.cause ?: cause
-        val rawMapped = disclosed(run, signal?.error ?: ErrorCodeMapper.map(cause, NodePhase.EXECUTE, node.id))
+        val phase =
+            if (cause is NodeTimeoutException && isManagedAppend(node, ctx)) {
+                cause.phase ?: NodePhase.EXECUTE
+            } else {
+                NodePhase.EXECUTE
+            }
+        val rawMapped = disclosed(run, signal?.error ?: ErrorCodeMapper.map(cause, phase, node.id))
         val storageFailure = ResultFailureSanitizer.isStorageFailure(rawMapped, original)
         val mapped = if (storageFailure) ResultFailureSanitizer.sanitizeNodeError(run.executionId, node.id, rawMapped) else rawMapped
         val bounded = run.request.boundedDiagnostics
