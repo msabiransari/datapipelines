@@ -41,6 +41,12 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         // A disputed row can not be updated at all.
         shouldThrow<DataAccessException> { db.jdbc.update("UPDATE public.users SET display_name = 'x' WHERE id = ?", upper) }
 
+        // With complete inventory, the returning person acquires their binding despite the unrelated disputes.
+        db.bindings() shouldBe emptyList()
+        db.reconcile()
+        val returningBinding = db.bindings()
+        returningBinding shouldBe listOf("system:${legacy.returning}:https://corp.example:subject-returning:ACTIVE")
+
         // One staged legacy row disappears after staging.
         db.jdbc.update("DELETE FROM public.auth_directory_inventory WHERE source_id = ?", legacy.local) shouldBe 1
 
@@ -49,6 +55,7 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
             withClue("restart $attempt") {
                 disputed.forEach { (person, disposition) -> second.disposition(person) shouldBe disposition }
                 second.disposition(legacy.returning) shouldBe "RECONCILED"
+                db.bindings() shouldBe returningBinding
                 second.counts() shouldBe "HELD:inventory_conflicts_outstanding:expected=5:observed=1:conflicts=3"
                 second.presentSystemRows() shouldBe 4L
             }
