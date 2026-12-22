@@ -3,9 +3,12 @@ package co.datapipelines.application.configuration
 import co.datapipelines.application.configuration.CatalogProblem.Code
 import com.fasterxml.jackson.databind.JsonNode
 
-/** The rules between fields, between steps and between settings. Runs only on a file whose every field was readable. */
+/**
+ * The rules between fields, between steps and between settings. Runs only on a file whose every field was readable. The last
+ * one measures the file against the adapters of a build and is left out without them, for a file another build published.
+ */
 internal class CatalogRules(
-    private val adapters: SettingsAdapterRegistry,
+    private val adapters: SettingsAdapterRegistry?,
 ) {
     private val problems = mutableListOf<CatalogProblem>()
 
@@ -221,7 +224,8 @@ internal class CatalogRules(
                 report(Code.UNRESOLVED_REFERENCE, setting.key, "`dependencies` names `$it`, which is not another setting of this catalog")
             }
         }
-        problems += adapters.problems(installed.filter { it.uiEditable && !it.secret }.mapTo(mutableSetOf()) { it.key })
+        val editable = installed.filter { it.uiEditable && !it.secret }.mapTo(mutableSetOf()) { it.key }
+        problems += adapters?.problems(editable).orEmpty()
     }
 
     companion object {

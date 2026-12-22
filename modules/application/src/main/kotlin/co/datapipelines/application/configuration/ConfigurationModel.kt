@@ -22,10 +22,14 @@ enum class ConfigurationInputKind(
     UNKNOWN("unknown"),
 }
 
-/** A typed reset baseline and its provenance, copied unchanged to later revisions. */
+/**
+ * A typed reset baseline and its provenance, copied unchanged to later revisions. [initialAbsent] records, once, that the
+ * baseline was created absent. No definition can tell that later, so a null baseline without it is a lost one.
+ */
 class ConfigurationOrigin(
     value: JsonNode?,
     val inputKind: ConfigurationInputKind,
+    val initialAbsent: Boolean,
     val alias: String? = null,
 ) {
     private val baseline = value.copyValue()
@@ -70,12 +74,33 @@ class ResolvedConfigurationInput(
     val value: JsonNode? get() = resolved.copyValue()
 }
 
-/** Inputs resolved under the state lock for the eligible first-run path. */
+/**
+ * What one attempt to read a key's deployment input gave. A failure carries a fixed token, never the text that failed or the
+ * message of an exception.
+ */
+sealed interface ConfigurationInputReading {
+    data object Absent : ConfigurationInputReading
+
+    class Resolved(
+        val input: ResolvedConfigurationInput,
+    ) : ConfigurationInputReading
+
+    data class Failed(
+        val token: String,
+    ) : ConfigurationInputReading
+}
+
+/**
+ * Inputs for the eligible first-run path. The installer resolves them under the state lock and fails as a whole. A preview
+ * reads key by key and names the ones it could not read in [unreadable].
+ */
 class FirstRunInputs(
     activeProfiles: List<String> = emptyList(),
     values: Map<String, ResolvedConfigurationInput> = emptyMap(),
+    unreadable: Set<String> = emptySet(),
 ) {
     val activeProfiles: List<String> = activeProfiles.toList()
+    val unreadable: Set<String> = unreadable.toSet()
     private val inputs = values.toMap()
 
     fun find(key: String): ResolvedConfigurationInput? = inputs[key]
@@ -119,13 +144,16 @@ interface LockedConfiguration {
      * markers atomically. A save adapter owns receipt and audit metadata in the same transaction.
      */
     fun append(target: ConfigurationRevision)
+
+    /** Stage the pending release entries, their one revision, its audit and the head transition atomically. */
+    fun install(upgrade: ConfigurationUpgrade)
 }
 
 internal fun JsonNode?.copyValue(): JsonNode? = this?.takeUnless { it.isNull }?.deepCopy<JsonNode>()
 
 internal fun SettingsCatalog.detached(): SettingsCatalog =
     SettingsCatalog(
-        releases = releases.map { it.copy(definition = it.definition?.detached(), value = it.value?.deepCopy<JsonNode>()) },
+        releases = releases.map { it.detached() },
         reference =
             reference.map { table ->
                 table.copy(
@@ -136,6 +164,9 @@ internal fun SettingsCatalog.detached(): SettingsCatalog =
                 )
             },
     )
+
+private fun SettingRelease.detached(): SettingRelease =
+    copy(definition = definition?.detached(), value = value?.deepCopy<JsonNode>(), authored = authored.deepCopy())
 
 private fun SettingDefinition.detached(): SettingDefinition =
     copy(

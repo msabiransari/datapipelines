@@ -2,6 +2,7 @@ package co.datapipelines.application.configurationstore
 
 import co.datapipelines.application.configuration.CatalogProblem
 import co.datapipelines.application.configuration.CatalogReader
+import co.datapipelines.application.configuration.ConfigurationHistoryException
 import co.datapipelines.application.configuration.SettingConstraints
 import co.datapipelines.application.configuration.SettingDefault
 import co.datapipelines.application.configuration.SettingDefinition
@@ -10,17 +11,8 @@ import co.datapipelines.application.configuration.SettingsCatalog
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ObjectNode
 
-/** Stored release entries use catalog field names and resolved optional fields. */
+/** The resolved descriptor stored beside each authored release entry, and the reader of both. */
 internal object ConfigurationReleaseJson {
-    fun encode(release: SettingRelease): ObjectNode {
-        val node = release.definition?.let(::definition) ?: ConfigurationJson.objectNode().put("key", release.key)
-        node.put("version", release.version)
-        node.put("policy", release.policy.wire)
-        node.put("minimum_reader_version", release.minimumReaderVersion)
-        release.value?.let { node.set<JsonNode>("value", it) }
-        return node
-    }
-
     fun definition(value: SettingDefinition): ObjectNode =
         ConfigurationJson.objectNode().apply {
             val help = value.help
@@ -62,7 +54,8 @@ internal object ConfigurationReleaseJson {
         require(steps.zip(rows).all { (step, row) -> step.key == row.key && step.version == row.version && step.policy.wire == row.policy })
         checkResolvedDefinitions(steps.zip(rows))
         val catalog = SettingsCatalog(steps, emptyList())
-        require(catalog.settings.associate { it.definition.key to it.latest.version } == versions) { "missing_installed_release" }
+        val held = catalog.settings.associate { it.definition.key to it.latest.version }
+        (held.keys + versions.keys).sorted().firstOrNull { held[it] != versions[it] }?.let { throw ConfigurationHistoryException(it) }
         return catalog
     }
 
@@ -70,7 +63,7 @@ internal object ConfigurationReleaseJson {
         val definitions = mutableMapOf<String, SettingDefinition>()
         val lastVersions = mutableMapOf<String, Int>()
         for ((step, row) in rows) {
-            require(step.version == (lastVersions.put(step.key, step.version) ?: 0) + 1)
+            if (step.version != (lastVersions.put(step.key, step.version) ?: 0) + 1) throw ConfigurationHistoryException(step.key)
             step.definition?.let { definitions[step.key] = it }
             val effective = definitions.getValue(step.key)
             val stored = ConfigurationJson.readDocument(row.descriptorJson, row.exactNumbers.path("descriptor"))

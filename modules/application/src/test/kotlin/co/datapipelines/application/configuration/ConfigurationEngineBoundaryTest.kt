@@ -102,7 +102,13 @@ class ConfigurationEngineBoundaryTest {
                 ?.default as SettingDefault.Literal
         ).value.get("small") shouldBe num(2)
 
-        val changed = fixture.load(engineCatalogText.replaceFirst("min: 1, max: 36500", "min: 1, max: 36000"))
+        val published =
+            engineCatalogText
+                .substringAfter("  - key: $WINDOW\n")
+                .substringBefore("\n\n")
+                .replace("version: 1\n    policy: BOTH\n    value: 6\n", "version: 2\n    policy: DEFINITION_ONLY\n")
+                .replace("max: 36500", "max: 36000")
+        val changed = fixture.load("$engineCatalogText\n  - key: $WINDOW\n$published\n")
         val head = first.revise(id = first.id.copy(revision = 2), catalog = changed)
         fixture.store.install(head)
         val next = (fixture.engine.initialize() as ConfigurationOutcome.Applied).snapshot
@@ -135,7 +141,7 @@ class ConfigurationEngineBoundaryTest {
         val catalog = CatalogFixture.load(adapters = adapters)
         val provider = ConfigurationSnapshotProvider()
         val store = RecordingStore(provider, mutableListOf())
-        val engine = ConfigurationEngine(catalog, adapters, store, provider, { FirstRunInputs() }, { GEN }, { NOW })
+        val engine = ConfigurationEngine(catalog, adapters, store, provider, { FirstRunInputs() }, { GEN }, { NOW }, ConfigurationChangeNotifier.NONE)
         val target = (engine.initialize() as ConfigurationOutcome.Applied).snapshot.target
         target.values shouldBe mapOf(WINDOW to num(14), CatalogFixture.SECRET to null)
         target.origins.keys shouldBe target.values.keys

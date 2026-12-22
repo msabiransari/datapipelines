@@ -76,8 +76,8 @@ object ConfigurationJson {
         }
 
     /**
-     * PostgreSQL JSONB expands positive exponents and Jackson then sees an integer token. Retain those
-     * decimal spellings by JSON Pointer so they can be reconstructed through the same typed reader.
+     * PostgreSQL JSONB expands positive exponents and Jackson then sees an integer token. The canonical release form drops
+     * trailing zeros. Retain those decimal spellings by JSON Pointer so they can be reconstructed through the same typed reader.
      */
     internal fun exactNumbers(vararg documents: Pair<String, JsonNode>): ObjectNode {
         val result = objectNode()
@@ -95,7 +95,7 @@ object ConfigurationJson {
         formats: ObjectNode,
     ) {
         when {
-            node.isBigDecimal && node.decimalValue().scale() <= 0 -> {
+            node.isBigDecimal && node.decimalValue().losesSpelling() -> {
                 val number = node.decimalValue()
                 val spelling = if (number.scale() == 0) "${number.toPlainString()}e0" else number.toString()
                 formats.put(path, spelling)
@@ -113,6 +113,8 @@ object ConfigurationJson {
             }
         }
     }
+
+    private fun BigDecimal.losesSpelling(): Boolean = scale() <= 0 || stripTrailingZeros().scale() != scale()
 
     internal fun readDocument(
         text: String,
@@ -141,7 +143,12 @@ object ConfigurationJson {
     internal fun origins(origins: Map<String, ConfigurationOrigin>): JsonNode =
         mapper.valueToTree(
             origins.mapValues { (_, origin) ->
-                mapOf("value" to origin.value, "input_kind" to origin.inputKind.wire, "alias" to origin.alias)
+                mapOf(
+                    "value" to origin.value,
+                    "input_kind" to origin.inputKind.wire,
+                    "alias" to origin.alias,
+                    "initial_absent" to origin.initialAbsent,
+                )
             },
         )
 
@@ -150,8 +157,10 @@ object ConfigurationJson {
             require(node.properties().map { it.key }.toSet() == ORIGIN_FIELDS)
             val kind = ConfigurationInputKind.entries.single { it.wire == node.path("input_kind").textValue() }
             val alias = node.path("alias")
-            require(alias.isNull || alias.isTextual)
-            ConfigurationOrigin(node.path("value").takeUnless(JsonNode::isNull), kind, alias.textValue())
+            val initialAbsent = node.path("initial_absent")
+            require((alias.isNull || alias.isTextual) && initialAbsent.isBoolean)
+            // Taken from the row and never worked out from the value: the engine compares the two.
+            ConfigurationOrigin(node.path("value").takeUnless(JsonNode::isNull), kind, initialAbsent.booleanValue(), alias.textValue())
         }
 
     internal fun versions(text: String): Map<String, Int> =
@@ -167,5 +176,5 @@ object ConfigurationJson {
         return node.properties().associate { it.key to it.value }
     }
 
-    private val ORIGIN_FIELDS = setOf("value", "input_kind", "alias")
+    private val ORIGIN_FIELDS = setOf("value", "input_kind", "alias", "initial_absent")
 }

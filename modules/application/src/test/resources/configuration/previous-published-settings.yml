@@ -1,0 +1,4 @@
+# What the last published release shipped, for ConfigurationReleaseHistoryTest. The empty list means no published release
+# contains this module. Only the release owner replaces it, with the exact catalog of a release after its history was
+# checked against this file. Never copy a development tip here.
+settings: []

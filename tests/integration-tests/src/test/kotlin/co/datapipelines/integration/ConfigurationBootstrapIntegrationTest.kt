@@ -269,7 +269,7 @@ class ConfigurationBootstrapIntegrationTest {
 
     @ParameterizedTest(name = "{displayName} with Business={0}")
     @ValueSource(booleans = [false, true])
-    fun `missing managed state and pending local releases refuse without an environment fallback`(business: Boolean) {
+    fun `a pending release installs over saved state and missing managed state refuses without an environment fallback`(business: Boolean) {
         val overrides = mapOf("datapipelines.business.enabled" to business.toString())
         val control = ConfigurationBootDatabase("configuration_fallback_$business")
         val controlInput = wiredFallback()
@@ -283,24 +283,40 @@ class ConfigurationBootstrapIntegrationTest {
         val database = ConfigurationBootDatabase("configuration_incompatible_$business")
         database.boot(overrides = overrides).use { observed(it).value shouldBe 14 }
         val saved = database.saveWindow(7)
-        val original = database.configurationDocuments()
+        val before = database.configurationDocuments()
+        val upgraded = saved.copy(revision = saved.revision + 1)
         val pendingInput = wiredFallback()
-        refusal { database.boot(pendingInput, overrides, nextVersion = true) } shouldContain "(pending_local_release)"
+        database.boot(pendingInput, overrides, nextVersion = true).use {
+            observed(it) shouldBe ConfigurationFirstRead(upgraded, 7)
+            val target = requireNotNull(it.getBean(ConfigurationSnapshotProvider::class.java).capture()).target
+            requireNotNull(target.catalog.find(CONFIGURATION_TEST_KEY)).latest.version shouldBe 2
+            target.origins
+                .getValue(CONFIGURATION_TEST_KEY)
+                .value
+                ?.intValue() shouldBe 14
+        }
+        database.head() shouldBe upgraded
+        val installed = database.configurationDocuments()
+        installed.containsAll(before) shouldBe true
+        // One release entry, one revision and one audit.
+        installed.size shouldBe before.size + 3
+        database.revisions() shouldBe 3
+        database.boot(pendingInput, overrides, nextVersion = true).use { observed(it) shouldBe ConfigurationFirstRead(upgraded, 7) }
         pendingInput.calls.get() shouldBe 0
-        database.head() shouldBe saved
-        database.configurationDocuments() shouldBe original
+        database.head() shouldBe upgraded
+        database.configurationDocuments() shouldBe installed
 
         database.migrator.update(
             "UPDATE public.system_config_revisions SET values_json = '{}' WHERE generation = ? AND revision = ?",
-            saved.generation,
-            saved.revision,
+            upgraded.generation,
+            upgraded.revision,
         ) shouldBe 1
         val missing = database.configurationDocuments()
         val fallback = wiredFallback()
-        refusal { database.boot(fallback, overrides) } shouldContain "(missing_managed_value)"
+        refusal { database.boot(fallback, overrides, nextVersion = true) } shouldContain "(missing_managed_value)"
         fallback.calls.get() shouldBe 0
         database.configurationDocuments() shouldBe missing
-        database.head() shouldBe saved
+        database.head() shouldBe upgraded
         database.imports() shouldBe 1
     }
 

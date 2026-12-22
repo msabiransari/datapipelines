@@ -126,7 +126,7 @@ class ConfigurationEngineTest {
                 id = first.id.copy(revision = 2),
                 catalog = newer,
                 values = first.values + (EXTRA to num(3)),
-                origins = first.origins + (EXTRA to ConfigurationOrigin(num(3), ConfigurationInputKind.PACKAGED_DEFAULT)),
+                origins = first.origins + (EXTRA to ConfigurationOrigin(num(3), ConfigurationInputKind.PACKAGED_DEFAULT, initialAbsent = false)),
             )
         fixture.store.install(current)
         val applied = (fixture.engine.initialize(first.id) as ConfigurationOutcome.Applied).snapshot
@@ -266,5 +266,98 @@ class ConfigurationEngineTest {
         diagnostic.toString().contains("refused input") shouldBe false
         fixture.target() shouldBe first
         fixture.store.writes.size shouldBe 1
+    }
+
+    @Test
+    fun anAbsentBaselineSurvivesALaterLiteralDefault() {
+        val absent = windowDefault("{kind: absent}")
+        val literal = "{kind: literal, value: 14}"
+        val recorded = listOf(null, ConfigurationInputKind.PACKAGED_DEFAULT, null, true)
+
+        val saved = fixtureWithoutRules(absent)
+        val first = saved.boot()
+        first.baseline(WINDOW) shouldBe recorded
+        saved.set(first.id, 7).shouldBeSaved()
+        val corrected = saved.load(withRelease(absent, WINDOW, 2, SettingPolicy.DEFINITION_ONLY, literal))
+        (saved.engine(corrected).initialize() is ConfigurationOutcome.Applied) shouldBe true
+        val upgraded = saved.target()
+        upgraded.id.revision shouldBe 3
+        upgraded.values[WINDOW] shouldBe num(7)
+        upgraded.baseline(WINDOW) shouldBe recorded
+        saved.shouldLoad(corrected)
+        val reset = saved.engine(corrected).preview(upgraded.id, listOf(ConfigurationEdit.Reset(WINDOW)))
+        reset shouldBe ConfigurationOutcome.Refused(MISSING_MANAGED_VALUE, WINDOW)
+        saved.store.writes.size shouldBe 3
+        saved.signals shouldBe listOf(upgraded.id)
+
+        val unsaved = fixtureWithoutRules(absent)
+        unsaved.boot()
+        unsaved.shouldRefuseValue(corrected)
+
+        val replaced = fixtureWithoutRules(absent)
+        replaced.boot()
+        val both = replaced.load(withRelease(absent, WINDOW, 2, SettingPolicy.BOTH, literal, value = 12))
+        (replaced.engine(both).initialize() is ConfigurationOutcome.Applied) shouldBe true
+        replaced.target().values[WINDOW] shouldBe num(12)
+        replaced.target().baseline(WINDOW) shouldBe recorded
+        replaced.shouldLoad(both)
+    }
+
+    @Test
+    fun aLostOrInventedBaselineIsRefusedWhateverTheHistoryAllows() {
+        val history = withRelease(windowDefault("{kind: absent}"), WINDOW, 2, SettingPolicy.DEFINITION_ONLY, "{kind: literal, value: 14}")
+        val fixture = fixtureWithoutRules(history)
+        val first = fixture.boot()
+        first.baseline(WINDOW) shouldBe listOf(num(14), ConfigurationInputKind.PACKAGED_DEFAULT, null, false)
+        fixture.set(first.id, 7).shouldBeSaved()
+        val intact = fixture.target()
+        fixture.reviseBaseline(WINDOW, value = null, initialAbsent = false)
+        fixture.shouldRefuseValue(fixture.catalog)
+        fixture.store.install(intact)
+        fixture.shouldLoad(fixture.catalog)
+        fixture.reviseBaseline(WINDOW, value = num(14), initialAbsent = true)
+        fixture.shouldRefuseValue(fixture.catalog)
+    }
+
+    @Test
+    fun oneProfileDefaultRecordsAbsenceForTheProfileThatWasAbsent() {
+        val text =
+            windowDefault(
+                "{kind: profile, profiles: {default: {kind: literal, value: 14}, a: {kind: absent}, b: {kind: literal, value: 14}}}",
+            )
+        val (absent, literal) =
+            listOf("a", "b").map { profile ->
+                fixtureWithoutRules(text).also { fixture ->
+                    fixture.inputs = FirstRunInputs(activeProfiles = listOf(profile))
+                    fixture.set(fixture.boot().id, 7).shouldBeSaved()
+                }
+            }
+        val lost = absent.target().baseline(WINDOW)
+        lost shouldBe listOf(null, ConfigurationInputKind.PROFILE, null, true)
+        absent.shouldLoad(absent.catalog)
+
+        literal.target().baseline(WINDOW) shouldBe listOf(num(14), ConfigurationInputKind.PROFILE, null, false)
+        literal.reviseBaseline(WINDOW, value = null, initialAbsent = false)
+        literal.target().values[WINDOW] shouldBe absent.target().values[WINDOW]
+        literal.target().baseline(WINDOW) shouldBe lost.dropLast(1) + false
+        literal.shouldRefuseValue(literal.catalog)
+    }
+
+    @Test
+    fun aPromotedKeyTakesItsSeedAsTargetAndBaseline() {
+        val fixture = fixtureWithoutRules(catalogWithExternalExtra)
+        (EXTRA in fixture.boot().values) shouldBe false
+        val managed =
+            withRelease(catalogWithExternalExtra, EXTRA, 2, SettingPolicy.BOTH, "{kind: absent}", value = 14)
+                .let { it.substringBeforeLast("owner: deployment") + "owner: database" + it.substringAfterLast("owner: deployment") }
+        val promoted = fixture.load(managed)
+        fixture.failSupplier = true
+        (fixture.engine(promoted).initialize() is ConfigurationOutcome.Applied) shouldBe true
+        fixture.supplierCalls shouldBe 1
+        fixture.target().values[EXTRA] shouldBe num(14)
+        fixture.target().baseline(EXTRA) shouldBe listOf(num(14), ConfigurationInputKind.RELEASE_SEED, null, false)
+        fixture.shouldLoad(promoted)
+        fixture.reviseBaseline(EXTRA, value = null, initialAbsent = false)
+        fixture.shouldRefuseValue(promoted, EXTRA)
     }
 }
