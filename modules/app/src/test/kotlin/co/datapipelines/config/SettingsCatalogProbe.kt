@@ -1,7 +1,9 @@
 package co.datapipelines.config
 
+import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.cfg.JsonNodeFeature
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 import java.net.JarURLConnection
@@ -14,6 +16,12 @@ import java.util.jar.JarFile
 internal object SettingsCatalogProbe {
     private const val PACKAGE = "co.datapipelines.application.configuration"
     const val RESOURCE = "config/settings.yml"
+
+    /** Keeps a decimal as written, so a default of `0.10` is compared as `0.10` and not as `0.1`. */
+    private val JSON =
+        ObjectMapper()
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .configure(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES, false)
 
     /** One descriptor of the catalog's public projection, read as JSON. */
     data class Setting(
@@ -51,7 +59,7 @@ internal object SettingsCatalogProbe {
     fun settings(catalog: Any): List<Setting> {
         val projection = type("SettingsProjection").getField("INSTANCE").get(null)
         val projected = invoke { projection.javaClass.getMethod("of", type("SettingsCatalog")).invoke(projection, catalog) }
-        return ObjectMapper().valueToTree<JsonNode>(projected).map { node ->
+        return JSON.valueToTree<JsonNode>(projected).map { node ->
             Setting(
                 key = node.get("key").textValue(),
                 aliases = node.get("aliases").map { it.textValue() },

@@ -7,7 +7,17 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.cfg.JsonNodeFeature
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory
-import com.fasterxml.jackson.dataformat.yaml.YAMLParser
+import org.yaml.snakeyaml.LoaderOptions
+import org.yaml.snakeyaml.error.YAMLException
+import org.yaml.snakeyaml.events.CollectionStartEvent
+import org.yaml.snakeyaml.events.Event
+import org.yaml.snakeyaml.events.NodeEvent
+import org.yaml.snakeyaml.events.ScalarEvent
+import org.yaml.snakeyaml.events.StreamEndEvent
+import org.yaml.snakeyaml.parser.ParserImpl
+import org.yaml.snakeyaml.reader.StreamReader
+import java.io.ByteArrayInputStream
+import java.io.InputStreamReader
 
 /**
  * Reads the catalog's bytes as plain data: one document, no repeated mapping key, no tag, no anchor and no alias. A tag is
@@ -27,7 +37,6 @@ internal object CatalogYaml {
         if (bytes.size > MAX_BYTES) throw invalid("the file", "it is larger than $MAX_BYTES bytes")
         val root =
             try {
-                refuseTagsAndAnchors(bytes)
                 mapper.readTree(bytes)
             } catch (
                 @Suppress("SwallowedException") e: JsonProcessingException, // its message and cause quote the source: refused value-free
@@ -35,18 +44,29 @@ internal object CatalogYaml {
                 // The parser's own message quotes the source, so only the position is passed on.
                 throw invalid("line ${e.location?.lineNr ?: "unknown"}", "it is not one plain YAML document with unique mapping keys")
             }
+        refuseTagsAndAnchors(bytes)
         return root
     }
 
+    /**
+     * Walks the parser's own events, because Jackson's token stream drops the anchor of a scalar value (`key: &a text`). Only
+     * a document Jackson has already read reaches this, so the events are those of that one document.
+     */
     private fun refuseTagsAndAnchors(bytes: ByteArray) {
-        (mapper.factory.createParser(bytes) as YAMLParser).use { parser ->
-            var token = parser.nextToken()
-            while (token != null) {
-                if (parser.typeId != null || parser.objectId != null || parser.isCurrentAlias) {
-                    throw invalid("line ${parser.currentTokenLocation().lineNr}", "YAML tags, anchors and aliases are not allowed")
+        val parser = ParserImpl(StreamReader(InputStreamReader(ByteArrayInputStream(bytes), Charsets.UTF_8)), LoaderOptions())
+        try {
+            var event: Event = parser.event
+            while (event !is StreamEndEvent) {
+                val tag = (event as? ScalarEvent)?.tag ?: (event as? CollectionStartEvent)?.tag
+                if (tag != null || (event as? NodeEvent)?.anchor != null) {
+                    throw invalid("line ${event.startMark.line + 1}", "YAML tags, anchors and aliases are not allowed")
                 }
-                token = parser.nextToken()
+                event = parser.event
             }
+        } catch (
+            @Suppress("SwallowedException") e: YAMLException, // its message quotes the source: refused value-free
+        ) {
+            throw invalid("the file", "it is not one plain YAML document with unique mapping keys")
         }
     }
 
