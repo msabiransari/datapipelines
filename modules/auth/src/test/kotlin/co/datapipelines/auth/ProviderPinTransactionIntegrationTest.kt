@@ -198,7 +198,6 @@ class ProviderPinTransactionIntegrationTest {
                 any(),
                 any(),
                 any(),
-                any(),
             )
         } throws IllegalStateException("challenge insert refused by test")
 

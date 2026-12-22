@@ -67,6 +67,9 @@ class LocalPasswordService(
         ) : CreateResult
 
         data object EmailTaken : CreateResult
+
+        /** The login directory is held or unreadable (#1337); nothing was written and a later retry may succeed. */
+        data object DirectoryUnavailable : CreateResult
     }
 
     /**
@@ -181,6 +184,10 @@ class LocalPasswordService(
             } catch (duplicate: DuplicateKeyException) {
                 log.debug("local account creation lost the race (duplicate key)", duplicate)
                 return CreateResult.EmailTaken
+            } catch (impaired: DirectoryUnavailableException) {
+                // Not the address's fault: the caller must not tell the admin it is taken.
+                log.warn("local account creation held by the shared login directory: reason={}", impaired.reasonCode)
+                return CreateResult.DirectoryUnavailable
             } catch (conflict: DirectoryReservationConflictException) {
                 log.debug("local account creation refused by shared directory: reason={}", conflict.reasonCode)
                 return CreateResult.EmailTaken

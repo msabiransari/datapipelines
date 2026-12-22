@@ -31,8 +31,8 @@ import org.springframework.security.web.authentication.SimpleUrlAuthenticationSu
  * |---|---|---|
  * | no `email` claim | `auth.login.oidc_error` | `/login?error=oidc_error` |
  * | `email_verified: false` | `auth.login.oidc_error` | `/login?error=oidc_error` |
- * | `email_verified` MISSING (unless the provider's trust knob, §5.1) | `auth.login.oidc_error` | `/login?error=oidc_error` |
- * | `emails-uri` entry: primary row missing or unverified (knob ignored) | `auth.login.oidc_error` | `/login?error=oidc_error` |
+ * | `email_verified` missing or not a boolean `true` (#1337) | `auth.login.oidc_error` | `/login?error=oidc_error` |
+ * | `emails-uri` entry: primary row missing or unverified | `auth.login.oidc_error` | `/login?error=oidc_error` |
  * | stored identity differs from the incoming one (#187) | `auth.login.identity_mismatch` | `/login?error=identity_mismatch` |
  * | domain not allowlisted | `auth.login.domain_not_allowed` | `/login?error=domain_not_allowed` |
  * | `is_active = false` | `auth.login.user_inactive` | `/login?error=inactive` |
@@ -40,16 +40,15 @@ import org.springframework.security.web.authentication.SimpleUrlAuthenticationSu
  * The `email_verified` gate (§4.2) is the one that is easy to miss and expensive to
  * get wrong: provisioning is keyed on email, so an unverified self-registered account
  * at the provider would **take over** the existing row for that address. Since #187
- * a MISSING claim counts as UNVERIFIED (fail closed); an IdP that never emits the
- * claim must be trusted explicitly, per provider, with
- * `trust-email-without-verified-claim` (§5.1) — and each such acceptance is audited
- * (`auth.login.email_verified_assumed`). The link-once rule (#187) lives in
+ * a MISSING claim counts as UNVERIFIED (fail closed), and since #1337 (A13) no configuration
+ * stands in for it: `trust-email-without-verified-claim` (§5.1) no longer opens a first
+ * sign-in. The link-once rule (#187) lives in
  * [UserService]: a login whose identity does not match the stored row refuses — an
  * identity is re-linked only by the super admin's explicit reset, never by a login.
  *
  * An `oauth2` entry (#655) reaches the same rows through [OAuth2IdentityUserService]: with
  * `emails-uri` the endpoint's primary row decides (`missing_email` / `email_not_verified`)
- * and the knob is not consulted; without it, the first three rows apply, knob included.
+ * and otherwise the user-info claim does, under the same rule.
  */
 class OidcSuccessHandler(
     private val userService: UserService,
@@ -111,7 +110,7 @@ class OidcSuccessHandler(
             return
         }
         // Slice/unit-test path without a shared directory: enforce A13 verification rules on unknown OIDC claims.
-        val email = validatedEmailOrReject(claims, registrationId, isOAuth2 = isOAuth2Provider(registrationId), request, response) ?: return
+        val email = validatedEmailOrReject(claims, registrationId, request, response) ?: return
         val displayName = claims["name"] as String? ?: email
         val pictureUrl = claims["picture"] as String?
         val provisioned =
@@ -135,8 +134,7 @@ class OidcSuccessHandler(
             handleReturningBoundCredential(existingBinding, claims, registrationId, pin, credential, request, response)
             return
         }
-        val isOAuth2 = isOAuth2Provider(registrationId)
-        val email = validatedEmailOrReject(claims, registrationId, isOAuth2 = isOAuth2, request, response) ?: return
+        val email = validatedEmailOrReject(claims, registrationId, request, response) ?: return
         val displayName = claims["name"] as String? ?: email
         val pictureUrl = claims["picture"] as String?
         val provisioned =
@@ -194,16 +192,9 @@ class OidcSuccessHandler(
         )
     }
 
-    private fun isOAuth2Provider(registrationId: String): Boolean {
-        val registryRow = providerRepository?.findProviderByRegistrationId(registrationId)
-        if (registryRow != null) return registryRow.protocol == AuthProviderRow.PROTOCOL_OAUTH2
-        return authProperties.oidcProvider(registrationId)?.protocol == AuthProperties.Provider.PROTOCOL_OAUTH2
-    }
-
     private fun validatedEmailOrReject(
         claims: Map<String, Any>,
         registrationId: String,
-        isOAuth2: Boolean,
         request: HttpServletRequest,
         response: HttpServletResponse,
     ): String? {
@@ -215,7 +206,7 @@ class OidcSuccessHandler(
                     false
                 }
 
-                claimsUnverifiedOrRedirect(claims, registrationId, isOAuth2, request, response) -> {
+                claimsUnverifiedOrRedirect(claims, registrationId, request, response) -> {
                     false
                 }
 
@@ -259,28 +250,17 @@ class OidcSuccessHandler(
     }
 
     /**
-     * #1337 R6.1/A13 `email_verified` gate for unknown credentials (including first claim of a
-     * bootstrap/reset reservation):
-     * - OIDC strictly requires boolean `email_verified == true` and ignores `trust_email_without_verified_claim`.
-     * - OAuth 2.0 preserves independent verified email evidence (including the verified primary email
-     *   from `emails_uri`, where [OAuth2IdentityUserService] produces boolean `true`).
+     * #1337 R6.1/A13 `email_verified` gate for unknown credentials (including the first claim of a bootstrap/reset
+     * reservation): only a JSON boolean `true` counts, and `trust_email_without_verified_claim` is ignored. An OAuth 2.0
+     * provider passes through its own evidence, for which [OAuth2IdentityUserService] produces that same boolean.
      */
     private fun claimsUnverifiedOrRedirect(
         claims: Map<String, Any>,
         registrationId: String,
-        isOAuth2: Boolean,
         request: HttpServletRequest,
         response: HttpServletResponse,
     ): Boolean {
-        val claim = claims["email_verified"]
-        val verified =
-            if (isOAuth2) {
-                claim == true
-            } else {
-                // OIDC unknown claim: strictly boolean true; trust_email_without_verified_claim is ignored (A13).
-                claim == true
-            }
-        if (!verified) {
+        if (claims["email_verified"] != true) {
             rejectOidc(request, response, registrationId, reason = "email_not_verified")
             return true
         }
@@ -362,8 +342,7 @@ class OidcSuccessHandler(
                 loginMethod = LoginMethod.OIDC,
                 provider = registrationId,
                 providerPin = pin,
-                authBindingId = provisioned.bindingId,
-                authBindingRevision = provisioned.bindingRevision,
+                bindingPin = provisioned.bindingPin,
             )
         response.addCookie(MfaTokens.transactionCookie(started.rawToken, authProperties))
         redirectStrategy.sendRedirect(request, response, started.redirectPath)

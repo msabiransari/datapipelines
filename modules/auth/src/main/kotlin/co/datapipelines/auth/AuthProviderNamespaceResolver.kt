@@ -41,6 +41,12 @@ data class AuthProviderNamespaceRow(
     }
 }
 
+/** One credential space in which at least one subject is reserved, whatever the binding's state. */
+data class ReservedNamespace(
+    val kind: NamespaceKind,
+    val value: String,
+)
+
 /**
  * Trusted provider-adapter evidence establishing a provider's identity namespace and subject rule.
  * Supplied only by reviewed server-side adapters, never from caller request bodies (#1337 §A.1).
@@ -157,6 +163,8 @@ sealed interface NamespaceResolution {
  * adapter evidence (#1337 §A.1). Never compares emails, labels, URLs or sample subject strings.
  */
 object AuthProviderNamespaceResolver {
+    const val NAMESPACE_SPLIT_FORBIDDEN = "namespace_split_forbidden"
+
     fun resolveNamespace(
         current: AuthProviderRow?,
         proposedTrust: AuthProviderRow,
@@ -230,32 +238,27 @@ object AuthProviderNamespaceResolver {
         }
 
     /**
-     * Checks whether transitioning [currentNamespace] to [proposed] would split or invalidate any
-     * existing reserved credentials (including inactive/tombstoned bindings) for this provider.
+     * Compares the [proposed] mapping with every credential space already [reserved] under this provider, tombstones
+     * included. Returns the refusal reason when the change would dispute or split them, null when it may commit.
      */
     fun checkRevisionCompatibility(
         currentNamespace: AuthProviderNamespaceRow?,
         proposed: NamespaceResolution,
-        existingBindingCount: Long,
-    ): String? =
-        when {
-            proposed is NamespaceResolution.Disputed -> {
+        reserved: Set<ReservedNamespace>,
+    ): String? {
+        if (reserved.isEmpty()) return null
+        return when (proposed) {
+            is NamespaceResolution.Disputed -> {
                 proposed.reasonCode
             }
 
-            existingBindingCount > 0L && currentNamespace != null && currentNamespace.isVerified -> {
-                val verified = proposed as NamespaceResolution.VerifiedNamespace
-                val sameNamespace =
-                    currentNamespace.namespaceKind == verified.namespaceKind &&
-                        currentNamespace.namespaceValue == verified.namespaceValue &&
-                        currentNamespace.subjectRuleId == verified.subjectRuleId
-                if (sameNamespace) null else "namespace_split_forbidden"
-            }
-
-            else -> {
-                null
+            is NamespaceResolution.VerifiedNamespace -> {
+                val sameSpace = reserved.all { it == ReservedNamespace(proposed.namespaceKind, proposed.namespaceValue) }
+                val sameRule = currentNamespace?.isVerified != true || currentNamespace.subjectRuleId == proposed.subjectRuleId
+                if (sameSpace && sameRule) null else NAMESPACE_SPLIT_FORBIDDEN
             }
         }
+    }
 
     private fun resolveOidc(
         current: AuthProviderRow?,

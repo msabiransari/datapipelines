@@ -43,27 +43,25 @@ class AuthProviderConfigImporter(
         val digest = configDigest(enabledProviders)
         // Obtain remote discovery/JWKS metadata BEFORE acquiring the registry lock (#1337 §A.1),
         // then recheck the initialized state under the lock.
-        val prepared =
-            if (isLikelyUninitialized() && enabledProviders.isNotEmpty()) {
-                val baseUrl = requireBaseUrl()
-                val now = clock()
-                enabledProviders.map { p -> buildProviderRow(p, baseUrl, now) }
-            } else {
-                emptyList()
-            }
+        val prepared = if (repository.isRegistryInitialized()) null else prepare(enabledProviders)
         return tx.execute {
             repository.ensureRegistryStateSeeded()
             val state = repository.lockRegistryStateForUpdate()
             if (state.initialized) {
                 handleSubsequentBoot(state, digest)
             } else {
-                handleInitialImport(enabledProviders, prepared, digest)
+                // The marker only ever moves to initialized, so a set marker that reads unset here is a damaged registry.
+                handleInitialImport(checkNotNull(prepared) { "The provider registry lost its import marker during startup" }, digest)
             }
         }!!
     }
 
-    private fun isLikelyUninitialized(): Boolean =
-        runCatching { !repository.readRegistryState().initialized }.getOrDefault(true)
+    private fun prepare(providers: List<AuthProperties.Provider>): List<BuiltProvider> {
+        if (providers.isEmpty()) return emptyList()
+        val baseUrl = requireBaseUrl()
+        val now = clock()
+        return providers.map { buildProviderRow(it, baseUrl, now) }
+    }
 
     private fun handleSubsequentBoot(
         state: AuthRegistryStateRow,
@@ -103,11 +101,10 @@ class AuthProviderConfigImporter(
     }
 
     private fun handleInitialImport(
-        providers: List<AuthProperties.Provider>,
         prepared: List<BuiltProvider>,
         digest: String,
     ): ImportSummary {
-        if (providers.isEmpty()) {
+        if (prepared.isEmpty()) {
             if (!authProperties.local.enabled) {
                 error(
                     "No OIDC providers configured. Set datapipelines.auth.oidc.providers in config, " +
@@ -119,15 +116,8 @@ class AuthProviderConfigImporter(
             return ImportSummary(importedCount = 0, alreadyCompleted = false, driftDetected = false, configDigest = digest)
         }
         val now = clock()
-        val toInsert =
-            if (prepared.size == providers.size) {
-                prepared
-            } else {
-                val baseUrl = requireBaseUrl()
-                providers.map { buildProviderRow(it, baseUrl, now) }
-            }
         var imported = 0
-        for (built in toInsert) {
+        for (built in prepared) {
             if (repository.findProviderByRegistrationId(built.row.registrationId) != null) continue
             val inserted = repository.insertProvider(built.row)
             repository.insertProviderVersion(

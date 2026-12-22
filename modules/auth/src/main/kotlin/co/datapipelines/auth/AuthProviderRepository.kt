@@ -39,6 +39,12 @@ class AuthProviderRepository(
                 ).singleOrNull(),
         ) { "public.auth_registry_state singleton row is missing" }
 
+    /** Whether the one-time import committed; a registry not seeded yet has not. Unlocked, so recheck under the lock. */
+    fun isRegistryInitialized(): Boolean =
+        jdbc
+            .queryForList("SELECT initialized FROM public.auth_registry_state WHERE singleton_key = 1", Boolean::class.java)
+            .singleOrNull() == true
+
     fun lockRegistryStateForUpdate(): AuthRegistryStateRow =
         requireNotNull(
             jdbc
@@ -398,15 +404,27 @@ class AuthProviderRepository(
                 providerId,
             ).singleOrNull()
 
-    /** Count of ALL shared credential bindings (including inactive, quarantined and revoked) for [providerId]. */
-    fun countBindingsForProvider(providerId: UUID): Long =
-        requireNotNull(
-            jdbc.queryForObject(
-                "SELECT count(*) FROM public.auth_identity_bindings WHERE provider_id = ?",
-                Long::class.java,
+    /**
+     * The credential spaces a trust change of [providerId] could split: those of its own bindings and, through its
+     * [current] mapping, those an alias of the same space reserved. Inactive, quarantined and revoked bindings count.
+     */
+    fun findReservedNamespaces(
+        providerId: UUID,
+        current: AuthProviderNamespaceRow?,
+    ): Set<ReservedNamespace> =
+        jdbc
+            .query(
+                """
+                SELECT DISTINCT namespace_kind, namespace_value
+                  FROM public.auth_identity_bindings
+                 WHERE provider_id = ?
+                    OR (namespace_kind = ? AND namespace_value = ?)
+                """,
+                { rs, _ -> ReservedNamespace(NamespaceKind.fromWire(rs.getString(1)), rs.getString(2)) },
                 providerId,
-            ),
-        )
+                current?.namespaceKind?.wire,
+                current?.namespaceValue,
+            ).toSet()
 
     fun findLatestProviderVersion(providerId: UUID): AuthProviderVersionRow? =
         jdbc

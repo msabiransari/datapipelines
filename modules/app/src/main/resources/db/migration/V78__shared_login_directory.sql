@@ -600,6 +600,12 @@ GRANT SELECT ON TABLE
     public.auth_directory_inventory
 TO "${runtimeRole}";
 
+-- A directory writer holds the readiness row FOR SHARE, and PostgreSQL requires UPDATE on at least one column for that
+-- lock. singleton_key is pinned to 1 by its CHECK, so this grant allows the lock and changes no value, phase or count.
+GRANT UPDATE (singleton_key) ON TABLE
+    public.auth_directory_readiness
+TO "${runtimeRole}";
+
 -- Directory audit: append-only for runtime.
 GRANT SELECT, INSERT ON TABLE
     public.auth_directory_audit

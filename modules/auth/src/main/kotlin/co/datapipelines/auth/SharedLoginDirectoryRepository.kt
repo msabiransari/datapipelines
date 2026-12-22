@@ -9,8 +9,8 @@ import java.util.UUID
 
 /**
  * Primary-PostgreSQL JDBC repository for the shared human login directory tables created by V78 (#1337).
- * Bypasses [AuthCache] on every read and write. Runtime holds SELECT only on `auth_directory_readiness`
- * and `auth_directory_inventory`, and INSERT+SELECT only on `auth_directory_audit`.
+ * Bypasses [AuthCache] on every read and write. Runtime only reads `auth_directory_readiness` and
+ * `auth_directory_inventory`, and only appends to and reads `auth_directory_audit`.
  */
 @Suppress("TooManyFunctions")
 class SharedLoginDirectoryRepository(
@@ -22,7 +22,10 @@ class SharedLoginDirectoryRepository(
             .query("SELECT $READINESS_COLUMNS FROM public.auth_directory_readiness WHERE singleton_key = 1", READINESS_MAPPER)
             .singleOrNull()
 
-    /** Locks the primary readiness row `FOR SHARE` so concurrent migrations/holds serialize cleanly. */
+    /**
+     * Locks the primary readiness row `FOR SHARE`, so a hold and a claim never interleave. PostgreSQL asks for UPDATE on
+     * one column to take that lock; runtime holds it on `singleton_key` alone, which a CHECK pins to its only value.
+     */
     fun lockReadinessForShare(): AuthDirectoryReadinessRow? =
         jdbc
             .query(
@@ -165,6 +168,27 @@ class SharedLoginDirectoryRepository(
                AND state = 'PENDING'
                AND ever_active = FALSE
                AND NOT EXISTS (SELECT 1 FROM public.auth_identity_bindings b WHERE b.identity_id = ?)
+            """,
+            id,
+            id,
+        ) == 1
+
+    /** Hands a waiting email whose reserving attempt ended over to another attempt still bound to it. */
+    fun handOverIdentityIntent(id: UUID): Boolean =
+        jdbc.update(
+            """
+            UPDATE public.auth_identities ai
+               SET intent_id = b.intent_id,
+                   revision = ai.revision + 1,
+                   updated_at = clock_timestamp()
+              FROM (
+                  SELECT intent_id
+                    FROM public.auth_identity_bindings
+                   WHERE identity_id = ? AND intent_id IS NOT NULL
+                   ORDER BY generation
+                   LIMIT 1
+              ) b
+             WHERE ai.id = ? AND ai.state = 'PENDING'
             """,
             id,
             id,
@@ -333,24 +357,31 @@ class SharedLoginDirectoryRepository(
                 id,
             ).singleOrNull()
 
-    /** Deletes ONLY a proven never-active PENDING binding row (#1337 §A.2). */
+    /** Deletes ONLY a proven never-active binding row that still waits, quarantined or not (#1337 §A.2). */
     fun deleteNeverActiveBinding(id: UUID): Boolean =
         jdbc.update(
-            "DELETE FROM public.auth_identity_bindings WHERE id = ? AND state = 'PENDING' AND ever_active = FALSE",
+            "DELETE FROM public.auth_identity_bindings WHERE id = ? AND state IN ('PENDING', 'QUARANTINED') AND ever_active = FALSE",
             id,
         ) == 1
 
-    fun findVerifiedNamespace(
+    /**
+     * The verified namespace of a provider that is still at [providerRevision]. The provider row stays share-locked until
+     * the caller's transaction ends, so a change of its trust waits for the claim that relied on it.
+     */
+    fun lockVerifiedNamespace(
         providerId: UUID,
         providerRevision: Long,
     ): AuthProviderNamespaceRow? =
         jdbc
             .query(
                 """
-                SELECT provider_id, provider_revision, namespace_kind, namespace_value,
-                       subject_rule_id, evidence_revision, state, created_at, updated_at
-                  FROM public.auth_provider_namespaces
-                 WHERE provider_id = ? AND provider_revision = ? AND state = 'VERIFIED'
+                SELECT ns.provider_id, ns.provider_revision, ns.namespace_kind, ns.namespace_value,
+                       ns.subject_rule_id, ns.evidence_revision, ns.state, ns.created_at, ns.updated_at
+                  FROM public.auth_providers p
+                  JOIN public.auth_provider_namespaces ns
+                    ON ns.provider_id = p.id AND ns.provider_revision = p.revision
+                 WHERE p.id = ? AND p.revision = ? AND ns.state = 'VERIFIED'
+                   FOR SHARE OF p
                 """,
                 NAMESPACE_MAPPER,
                 providerId,

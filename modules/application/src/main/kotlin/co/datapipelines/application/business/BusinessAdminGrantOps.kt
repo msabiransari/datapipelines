@@ -229,7 +229,7 @@ internal class BusinessAdminGrantOps(
                 if (it.status != "REVOKED") grantRepo.updateAssignmentStatus(it.id, "REVOKED", it.sourceRevision + 1, reason)
             }
             cmd.revokedLinkIds.sortedBy { it.toString() }.mapNotNull(identityRepo::findIdentityLinkForUpdate).forEach {
-                if (it.status != "REVOKED") identityRepo.revokeIdentityLink(it.id, it.sourceRevision + 1, reason)
+                if (it.status != "REVOKED") identityOps.revokeWithDirectory(facts, it, it.sourceRevision + 1, reason)
             }
             identityRepo.quarantinePendingLinks()
             identityRepo.revokeAllActiveSessions()

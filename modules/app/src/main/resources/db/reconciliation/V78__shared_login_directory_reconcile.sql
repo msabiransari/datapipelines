@@ -49,6 +49,7 @@ DECLARE
     observed_biz           BIGINT := 0;
     unmatched_biz_links    BIGINT := 0;
     biz_binding_rows       BIGINT := 0;
+    orphan_biz_bindings    BIGINT := 0;
     conflict_rows          BIGINT := 0;
     quarantined_rows       BIGINT := 0;
     disputed_bound         BIGINT := 0;
@@ -71,6 +72,20 @@ BEGIN
         SELECT u.id, u.email, u.provider, u.provider_subject, u.is_active, u.auth_identity_id
           FROM public.users u
          WHERE u.kind = 'human'
+           -- A restart repeats this script: users already reconciled to their current credential need no second write.
+           AND NOT EXISTS (
+               SELECT 1
+                 FROM public.auth_directory_inventory inv
+                 LEFT JOIN public.auth_identity_bindings b ON b.id = inv.binding_id
+                WHERE inv.inventory_generation = readiness.inventory_generation
+                  AND inv.source_kind = 'system_user'
+                  AND inv.source_id = u.id
+                  AND inv.disposition = 'RECONCILED'
+                  AND (
+                      u.provider IN ('bootstrap', 'local')
+                      OR (b.side = 'system' AND b.local_account_id = u.id AND b.subject = u.provider_subject)
+                  )
+           )
          ORDER BY u.created_at ASC, u.id ASC
     LOOP
         INSERT INTO public.auth_directory_inventory (
@@ -287,14 +302,22 @@ BEGIN
                 $q2$ INTO observed_biz;
             END IF;
 
-            IF unmatched_biz_links > 0 THEN
+            -- The other direction: every shared Business binding is carried by exactly one Business link.
+            EXECUTE $q3$
+                SELECT COUNT(*)
+                  FROM public.auth_identity_bindings b
+                 WHERE b.side = 'business'
+                   AND NOT EXISTS (SELECT 1 FROM business_auth.identity_links l WHERE l.auth_binding_id = b.id)
+            $q3$ INTO orphan_biz_bindings;
+
+            IF unmatched_biz_links > 0 OR orphan_biz_bindings > 0 THEN
                 next_hold_reason := 'business_bindings_unmatched';
             ELSIF biz_binding_rows < expected_biz THEN
                 next_hold_reason := 'business_binding_count_mismatch';
             END IF;
         END IF;
     ELSE
-        IF readiness.business_schema_detected AND readiness.expected_business_count > 0 THEN
+        IF readiness.business_schema_detected THEN
             expected_biz := readiness.expected_business_count;
             observed_biz := 0;
             next_hold_reason := 'missing_prior_business_inventory';
@@ -350,7 +373,8 @@ BEGIN
                observed_system_count = observed_sys,
                expected_business_count = expected_biz,
                observed_business_count = observed_biz,
-               outstanding_conflicts = conflict_rows + disputed_bound + unmatched_sys_users + unmatched_biz_links,
+               outstanding_conflicts = conflict_rows + disputed_bound + unmatched_sys_users + unmatched_biz_links
+                                       + orphan_biz_bindings,
                quarantined_count = quarantined_rows,
                business_schema_detected = (business_exists OR readiness.business_schema_detected),
                hold_reason = next_hold_reason,

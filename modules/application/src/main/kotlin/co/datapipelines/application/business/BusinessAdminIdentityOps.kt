@@ -2,13 +2,9 @@ package co.datapipelines.application.business
 
 import co.datapipelines.application.business.BusinessAdminPolicy.interval
 import co.datapipelines.auth.AuthProviderRepository
-import co.datapipelines.auth.DirectoryReservationCommand
-import co.datapipelines.auth.DirectoryReservationOutcome
-import co.datapipelines.auth.LoginSide
-import co.datapipelines.auth.ReservationIntentKind
-import co.datapipelines.auth.SharedLoginDirectoryPort
 import co.datapipelines.auth.business.BusinessAssignmentUsabilityRow
 import co.datapipelines.auth.business.BusinessDomainReceiptVerifier
+import co.datapipelines.auth.business.BusinessIdentityLinkAttemptRow
 import co.datapipelines.auth.business.BusinessIdentityLinkRow
 import co.datapipelines.auth.business.BusinessPrincipalRow
 import co.datapipelines.auth.business.BusinessReductionTarget
@@ -35,9 +31,9 @@ import java.util.UUID
 internal class BusinessAdminIdentityOps(
     private val repos: BusinessRepositories,
     private val domainOccupancy: BusinessDomainOccupancy,
-    private val sharedLoginDirectory: SharedLoginDirectoryPort? = null,
-    private val providerRepository: AuthProviderRepository? = null,
-    private val receiptVerifier: BusinessDomainReceiptVerifier = BusinessDomainReceiptVerifier.FAIL_CLOSED,
+    private val directory: BusinessDirectoryCommands,
+    private val providerRepository: AuthProviderRepository?,
+    private val receiptVerifier: BusinessDomainReceiptVerifier,
 ) {
     private val installationRepo = repos.installation
     private val identityRepo = repos.identity
@@ -189,23 +185,8 @@ internal class BusinessAdminIdentityOps(
                         identityRepo.updatePrincipalStatus(principal.id, cmd.status.wire)
                         if (ending) identityRepo.endSessionsOfPrincipal(principal.id)
                     }
-                    val dir = sharedLoginDirectory
-                    if (dir != null && principal.kind == "human" && cmd.status != BusinessPrincipalStatus.REVOKED) {
-                        val outcome =
-                            dir.execute(
-                                DirectoryReservationCommand(
-                                    intentKind = ReservationIntentKind.BUSINESS_PRINCIPAL_STATE_CHANGE,
-                                    correlationId = facts.attempt.proof.correlationId,
-                                    actorSide = "business",
-                                    actorId = facts.attempt.proof.callerPrincipalId.toString(),
-                                    side = LoginSide.BUSINESS,
-                                    localAccountId = principal.id,
-                                    desiredActive = (cmd.status == BusinessPrincipalStatus.ACTIVE),
-                                ) { syncStatus() },
-                            )
-                        if (outcome !is DirectoryReservationOutcome.Owned) {
-                            error("Shared directory principal status synchronization failed: $outcome")
-                        }
+                    if (principal.kind == HUMAN) {
+                        directory.setPrincipalStatus(facts, principal.id, cmd.status, syncStatus)
                     } else {
                         syncStatus()
                     }
@@ -233,7 +214,7 @@ internal class BusinessAdminIdentityOps(
     ): OpResult {
         val principal = facts.principals[cmd.principalId] ?: return concealed(PRINCIPAL_NOT_FOUND)
         return when {
-            principal.kind != "human" || principal.status == REVOKED -> {
+            principal.kind != HUMAN || principal.status == REVOKED -> {
                 conflict("principal_ineligible_for_link")
             }
 
@@ -272,34 +253,16 @@ internal class BusinessAdminIdentityOps(
         }
         val basicRefusal = basicLinkActivationRefusal(cmd, link, facts)
         if (basicRefusal != null) return basicRefusal
-        val attempt = identityRepo.findIdentityLinkAttemptByLinkIdForUpdate(link.id)
-            ?: return conflict(SharedLoginDirectoryReasons.RAW_LINK_INTENT_UNVERIFIED)
-        val attemptRefusal = verifyStagedAttemptForActivation(link, attempt)
-        if (attemptRefusal != null) return attemptRefusal
-        val dir = sharedLoginDirectory ?: return OpResult.Fail(BusinessError.IMPAIRED, SharedLoginDirectoryReasons.DIRECTORY_UNAVAILABLE)
-        return OpResult.Ok("identity_link:${link.id}:ACTIVE", subjectPrincipalId = link.principalId) {
-            val outcome =
-                dir.execute(
-                    DirectoryReservationCommand(
-                        intentKind = ReservationIntentKind.BUSINESS_ENROLLMENT_ACTIVATE,
-                        intentId = attempt.attemptId,
-                        correlationId = facts.attempt.proof.correlationId,
-                        actorSide = "business",
-                        actorId = facts.attempt.proof.callerPrincipalId.toString(),
-                        side = LoginSide.BUSINESS,
-                        localAccountId = link.principalId,
-                        targetBindingId = attempt.authBindingId,
-                        targetIdentityId = attempt.authIdentityId,
-                        expectedGeneration = attempt.generation,
-                    ) {
-                        identityRepo.activateIdentityLink(link.id, cmd.sourceRevision)
-                        identityRepo.activateIdentityLinkAttempt(attempt.attemptId)
-                    },
-                )
-            if (outcome !is DirectoryReservationOutcome.Owned) {
-                error("Shared directory link activation failed: $outcome")
+        val attempt =
+            identityRepo.findIdentityLinkAttemptByLinkIdForUpdate(link.id)
+                ?: return conflict(SharedLoginDirectoryReasons.RAW_LINK_INTENT_UNVERIFIED)
+        return verifyStagedAttemptForActivation(link, attempt)
+            ?: OpResult.Ok("identity_link:${link.id}:ACTIVE", subjectPrincipalId = link.principalId) {
+                directory.activateLink(facts, attempt) {
+                    identityRepo.activateIdentityLink(link.id, cmd.sourceRevision)
+                    identityRepo.activateIdentityLinkAttempt(attempt.attemptId)
+                }
             }
-        }
     }
 
     private fun basicLinkActivationRefusal(
@@ -318,7 +281,7 @@ internal class BusinessAdminIdentityOps(
 
     private fun verifyStagedAttemptForActivation(
         link: BusinessIdentityLinkRow,
-        attempt: co.datapipelines.auth.business.BusinessIdentityLinkAttemptRow,
+        attempt: BusinessIdentityLinkAttemptRow,
     ): OpResult.Fail? {
         val receiptId = attempt.domainReceiptId
         val repo = providerRepository
@@ -370,35 +333,20 @@ internal class BusinessAdminIdentityOps(
                     subjectPrincipalId = link.principalId,
                     reductionRow = BusinessReductionTarget.IDENTITY_LINK to link.id,
                 ) {
-                    val revokeLocal: () -> Unit = {
-                        identityRepo.revokeIdentityLink(link.id, cmd.sourceRevision, cmd.reason.trim())
-                        identityRepo.endSessionsOfPrincipal(link.principalId)
-                    }
-                    val dir = sharedLoginDirectory
-                    val bindingId = link.authBindingId
-                    if (dir != null && bindingId != null) {
-                        val outcome =
-                            dir.execute(
-                                DirectoryReservationCommand(
-                                    intentKind = ReservationIntentKind.BUSINESS_LINK_REVOKE,
-                                    correlationId = facts.attempt.proof.correlationId,
-                                    actorSide = "business",
-                                    actorId = facts.attempt.proof.callerPrincipalId.toString(),
-                                    side = LoginSide.BUSINESS,
-                                    localAccountId = link.principalId,
-                                    targetBindingId = bindingId,
-                                ) { revokeLocal() },
-                            )
-                        if (outcome !is DirectoryReservationOutcome.Owned) {
-                            error("Shared directory link revocation failed: $outcome")
-                        }
-                    } else {
-                        revokeLocal()
-                    }
+                    revokeWithDirectory(facts, link, cmd.sourceRevision, cmd.reason.trim())
+                    identityRepo.endSessionsOfPrincipal(link.principalId)
                 }
             }
         }
     }
+
+    /** Ends one link and its credential together; a credential once held stays reserved and is never signed in with again. */
+    fun revokeWithDirectory(
+        facts: CommandFacts,
+        link: BusinessIdentityLinkRow,
+        sourceRevision: Long,
+        reason: String,
+    ) = directory.revokeLink(facts, link) { identityRepo.revokeIdentityLink(link.id, sourceRevision, reason) }
 
     private fun upsertMembership(
         cmd: BusinessAdminCommand.UpsertMembership,
@@ -656,5 +604,6 @@ internal class BusinessAdminIdentityOps(
         private const val ACTIVE = "ACTIVE"
         private const val DISABLED = "DISABLED"
         private const val REVOKED = "REVOKED"
+        private const val HUMAN = "human"
     }
 }

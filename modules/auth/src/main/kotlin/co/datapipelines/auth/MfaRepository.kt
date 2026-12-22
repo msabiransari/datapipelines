@@ -378,8 +378,7 @@ class MfaRepository(
         createdAt: Instant,
         expiresAt: Instant,
         providerPin: ProviderPin? = null,
-        authBindingId: UUID? = null,
-        authBindingRevision: Long? = null,
+        bindingPin: LoginBindingPin? = null,
     ) {
         jdbc.update(
             """
@@ -415,8 +414,8 @@ class MfaRepository(
                 .addValue("createdAt", Timestamp.from(createdAt))
                 .addValue("providerId", providerPin?.id)
                 .addValue("providerRevision", providerPin?.revision)
-                .addValue("authBindingId", authBindingId)
-                .addValue("authBindingRevision", authBindingRevision),
+                .addValue("authBindingId", bindingPin?.id)
+                .addValue("authBindingRevision", bindingPin?.revision),
         )
     }
 
@@ -864,8 +863,11 @@ class MfaRepository(
                     createdAt = rs.getTimestamp("created_at").toInstant(),
                     providerPin =
                         ProviderPin.of(rs.getObject("provider_id", UUID::class.java), rs.getObject("provider_revision") as Number?),
-                    authBindingId = rs.getObject("auth_binding_id", UUID::class.java),
-                    authBindingRevision = (rs.getObject("auth_binding_revision") as? Number)?.toLong(),
+                    bindingPin =
+                        LoginBindingPin.of(
+                            rs.getObject("auth_binding_id", UUID::class.java),
+                            rs.getObject("auth_binding_revision") as Number?,
+                        ),
                 )
             }
     }

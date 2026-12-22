@@ -205,7 +205,7 @@ open class WorkspaceService(
             // were born one statement ago, so the cache must never see the pre-materialise
             // snapshot. The audit carries the INVITER (auth.md §10) — the actor who made the
             // decision being executed here is the new user's login, not the login itself.
-            authCache.invalidateMemberships(user.id)
+            invalidateMembershipsWithTransaction(user.id)
             materialised.forEach { row ->
                 auditLogger.log(
                     event = "workspace.invitation_materialised",
@@ -229,8 +229,22 @@ open class WorkspaceService(
         // the seeder answers a plain member context; a super admin's stamp keeps its authority.
         return demoWorkspaceSeeder
             ?.joinDemoIfUnaffiliated(user.id)
-            ?.also { authCache.invalidateMemberships(user.id) }
+            ?.also { invalidateMembershipsWithTransaction(user.id) }
             ?.let { joined -> context(user.isAdmin, joined) }
+    }
+
+    /**
+     * Sign-in completion resolves the workspace inside its own transaction (#1337): what this call caches before that
+     * transaction ends is uncommitted, so the entry is dropped again when it commits or rolls back.
+     */
+    private fun invalidateMembershipsWithTransaction(userId: UUID) {
+        authCache.invalidateMemberships(userId)
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) return
+        TransactionSynchronizationManager.registerSynchronization(
+            object : TransactionSynchronization {
+                override fun afterCompletion(status: Int) = authCache.invalidateMemberships(userId)
+            },
+        )
     }
 
     /**
@@ -528,8 +542,13 @@ open class WorkspaceService(
         val normalized = email.trim().lowercase()
         val workspace = read(principal, name)
         requirePermission(principal, workspace, Permission.WORKSPACE_MEMBERS_MANAGE)
+        // §B.5: a deactivated workspace refuses invites. A member never gets here (their 404
+        // rule answered already); this is the super admin, who CAN see the greyed workspace,
+        // being told the same thing the members-verbs would tell any other role.
         if (!workspace.isActive) throw WorkspaceInactiveException(name)
-        // #215 A.6 & #1337: service/system identities and reserved service domains are never members or invitees.
+        // #215 A.6 & #1337: only a PERSON is a member. The System row and a key's identity have no membership by design
+        // (record §3.3 — an identity's authority is its key's role), so their reserved addresses are refused as "no such
+        // person" before anything is written, and never turned into an invitation nobody can accept.
         val reserved = normalized == UserService.SYSTEM_ACTOR_EMAIL || normalized.endsWith("@${UserService.KEY_IDENTITY_DOMAIN}")
         val user = userRepository.findByEmail(normalized)
         if (reserved || (user != null && !user.isHuman)) throw UnknownMemberEmailException(normalized)
@@ -549,6 +568,8 @@ open class WorkspaceService(
             )
             return AddMemberOutcome.Added(row)
         }
+        // The invitation branch. Refuse emails the allowlist would refuse at login BEFORE storing anything (§B.1), then
+        // upsert — the latest admin decision wins, and the upsert is audited every time it fires.
         if (!authProperties.isDomainAllowed(normalized)) {
             throw InvitationDomainNotAllowedException(normalized)
         }

@@ -95,7 +95,8 @@ internal class AuthTestDirectoryPort(
                 return DirectoryReservationOutcome.Conflict("email_already_registered", command.correlationId)
             }
         }
-        val value = command.sideLocalWrite(DirectoryWriteContext(identity, null, created, false, identity.generation, identity.normalizedEmail))
+        val value =
+            command.sideLocalWrite(DirectoryWriteContext(identity, null, created, false, identity.generation, identity.normalizedEmail))
         return DirectoryReservationOutcome.Owned(receipt(identity, null, command.correlationId), value, created, false)
     }
 
@@ -110,7 +111,8 @@ internal class AuthTestDirectoryPort(
         val identity =
             binding.identityId?.let { repository.findIdentityByIdForUpdate(it) }
                 ?: return DirectoryReservationOutcome.Denied("identity_missing", command.correlationId)
-        val value = command.sideLocalWrite(DirectoryWriteContext(identity, binding, false, false, binding.generation, identity.normalizedEmail))
+        val value =
+            command.sideLocalWrite(DirectoryWriteContext(identity, binding, false, false, binding.generation, identity.normalizedEmail))
         return DirectoryReservationOutcome.Owned(receipt(identity, binding, command.correlationId), value, false, false)
     }
 
@@ -149,7 +151,9 @@ internal class AuthTestDirectoryPort(
                 intentId = command.intentId,
             )
         val createdBinding = insertedBind != null
-        val binding = insertedBind ?: checkNotNull(repository.findBindingByCredentialForUpdate(cred.namespaceKind, cred.namespaceValue, cred.subject))
+        val binding =
+            insertedBind
+                ?: checkNotNull(repository.findBindingByCredentialForUpdate(cred.namespaceKind, cred.namespaceValue, cred.subject))
         if (!createdBinding && (binding.side != LoginSide.SYSTEM || binding.localAccountId != identity.localAccountId)) {
             return DirectoryReservationOutcome.Conflict("credential_owned_by_other_account", command.correlationId)
         }
@@ -203,7 +207,6 @@ internal class AuthTestDirectoryPort(
         bindingRevision = binding?.revision,
         bindingState = binding?.state,
         generation = binding?.generation ?: identity.generation,
-        ownerEpoch = identity.revision,
         correlationId = correlationId,
     )
 }

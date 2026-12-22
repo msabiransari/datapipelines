@@ -193,7 +193,8 @@ BEGIN
         ELSE
             chosen_binding_id := gen_random_uuid();
             target_state := CASE WHEN link_rec.status = 'REVOKED' THEN 'REVOKED' ELSE 'QUARANTINED' END;
-            target_ever_active := (link_rec.status = 'ACTIVE');
+            -- A revoked or quarantined link may have been active once, so only a waiting one is known never to have been.
+            target_ever_active := (link_rec.status <> 'PENDING');
 
             INSERT INTO public.auth_identity_bindings (
                 id, identity_id, side, local_account_id,

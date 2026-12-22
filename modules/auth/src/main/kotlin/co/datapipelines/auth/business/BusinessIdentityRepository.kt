@@ -202,9 +202,12 @@ class BusinessIdentityRepository(
         )
     }
 
-    /** Deletes ONLY a never-active PENDING bound link row during terminal `abortPending` (#1337 §A.2). */
+    /**
+     * Deletes the never-active link of an enrollment attempt during terminal `abortPending` (#1337 §A.2). A restore turns
+     * a waiting link QUARANTINED without ever activating it, so both states are released.
+     */
     fun deleteNeverActivePendingIdentityLink(linkId: UUID): Boolean =
-        jdbc.update("DELETE FROM business_auth.identity_links WHERE id = ? AND status = 'PENDING'", linkId) == 1
+        jdbc.update("DELETE FROM business_auth.identity_links WHERE id = ? AND status IN ('PENDING', 'QUARANTINED')", linkId) == 1
 
     fun insertIdentityLinkIntent(
         id: UUID,
@@ -304,6 +307,21 @@ class BusinessIdentityRepository(
                     expectedPinsJson,
                 ).singleOrNull(),
         )
+
+    /** Reads an attempt without locking it, to learn which directory rows must be locked before the attempt is. */
+    fun findIdentityLinkAttempt(attemptId: UUID): BusinessIdentityLinkAttemptRow? =
+        jdbc
+            .query(
+                """
+                SELECT attempt_id, link_id, principal_id, provider_id, provider_revision,
+                       auth_identity_id, auth_binding_id, generation, state,
+                       domain_receipt_id, expected_pins_json::text AS expected_pins_json
+                  FROM business_auth.identity_link_attempts
+                 WHERE attempt_id = ?
+                """,
+                IDENTITY_LINK_ATTEMPT_MAPPER,
+                attemptId,
+            ).singleOrNull()
 
     fun findIdentityLinkAttemptByIdForUpdate(attemptId: UUID): BusinessIdentityLinkAttemptRow? =
         jdbc

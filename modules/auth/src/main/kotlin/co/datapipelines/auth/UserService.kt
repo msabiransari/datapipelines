@@ -11,10 +11,26 @@ import java.util.UUID
  * Typed generic conflict raised when the shared login directory refuses a System claim or reservation
  * (#1337 §A.2). Carries only a generic reason code and correlation ID — never the address or other side.
  */
-class DirectoryReservationConflictException(
+open class DirectoryReservationConflictException(
     val reasonCode: String,
     val correlationId: UUID,
 ) : IllegalStateException("Login reservation unavailable ($reasonCode)")
+
+/** The directory could not decide at all: it is held or unreachable, and nothing was changed (#1337 §A.1). */
+class DirectoryUnavailableException(
+    reasonCode: String,
+    correlationId: UUID,
+) : DirectoryReservationConflictException(reasonCode, correlationId)
+
+/** Runs a System command; every answer but ownership is one typed refusal, so no caller mistakes it for "nothing changed". */
+internal fun <T> SharedLoginDirectoryPort.executeOwned(command: DirectoryReservationCommand<T>): DirectoryReservationOutcome.Owned<T> =
+    when (val outcome = execute(command)) {
+        is DirectoryReservationOutcome.Owned -> outcome
+        is DirectoryReservationOutcome.Conflict -> throw DirectoryReservationConflictException(outcome.reasonCode, outcome.correlationId)
+        is DirectoryReservationOutcome.Denied -> throw DirectoryReservationConflictException(outcome.reasonCode, outcome.correlationId)
+        is DirectoryReservationOutcome.Impaired -> throw DirectoryUnavailableException(outcome.reasonCode, outcome.correlationId)
+        is DirectoryReservationOutcome.Pending -> error("A System command never answers with a pending reservation")
+    }
 
 /**
  * User provisioning from an OIDC identity (auth.md §4.2), the per-request liveness
@@ -43,31 +59,9 @@ class UserService(
     data class Provisioned(
         val user: User,
         val created: Boolean,
-        val bindingId: UUID? = null,
-        val bindingRevision: Long? = null,
+        val bindingPin: LoginBindingPin? = null,
     )
 
-    /**
-     * Find-or-create by email (auth.md §4.2). On an existing account the OIDC identity is
-     * linked **only when it is compatible** (#187): the stored row is the bootstrap
-     * placeholder (this login COMPLETES a pre-provisioned identity), or its
-     * `(provider, provider_subject)` equals the incoming pair (the same person signing in
-     * again — display name and picture refresh). Anything else — a different provider, a
-     * different subject under the same provider, or a `local`/`system` row — refuses with
-     * [IdentityMismatchException]: NO row is updated, and the caller redirects to
-     * `/login?error=identity_mismatch`. An identity is linked once; re-linking is the super
-     * admin's explicit [resetIdentity], never a side effect of a login.
-     *
-     * Bootstrap-admin (§4.4) fires **only when the row is created**: a later login
-     * changes nothing, and after an admin deliberately revokes admin
-     * (`auth.user.admin_revoked`) this path never re-grants it. Re-instating admin is
-     * an explicit administrative operation ([grantAdmin]), not a side effect of
-     * logging in.
-     *
-     * Returns [Provisioned] so the caller knows which branch ran: `created` is true exactly
-     * when this call's insert won. The loser of the two-replica first-login race (below)
-     * answers `created = false`. The winning insert records the notice for the member's first verified MFA completion.
-     */
     /**
      * Returning System login by verified namespace + exact subject (#1337 R6.1/A13).
      * Retains the user's UUID and canonical login email even if the IdP contact email changed.
@@ -94,32 +88,8 @@ class UserService(
                 evictUserCache(accountId)
                 checkNotNull(userRepository.findById(accountId)) { "User $accountId vanished during returning login" }
             }
-        return when (val outcome = dir.execute(command)) {
-            is DirectoryReservationOutcome.Owned -> {
-                Provisioned(
-                    user = outcome.value,
-                    created = false,
-                    bindingId = outcome.receipt.bindingId,
-                    bindingRevision = outcome.receipt.bindingRevision,
-                )
-            }
-
-            is DirectoryReservationOutcome.Conflict -> {
-                throw DirectoryReservationConflictException(outcome.reasonCode, outcome.correlationId)
-            }
-
-            is DirectoryReservationOutcome.Denied -> {
-                throw DirectoryReservationConflictException(outcome.reasonCode, outcome.correlationId)
-            }
-
-            is DirectoryReservationOutcome.Impaired -> {
-                throw DirectoryReservationConflictException(outcome.reasonCode, outcome.correlationId)
-            }
-
-            is DirectoryReservationOutcome.Pending -> {
-                throw DirectoryReservationConflictException("unexpected_pending_system_login", outcome.receipt.correlationId)
-            }
-        }
+        val owned = dir.executeOwned(command)
+        return Provisioned(owned.value, created = false, owned.receipt.bindingPin())
     }
 
     /**
@@ -137,9 +107,6 @@ class UserService(
         correlationId: UUID = UUID.randomUUID(),
     ): Provisioned {
         val dir = sharedLoginDirectory ?: return findOrCreateByEmail(email, displayName, pictureUrl, provider, providerSubject)
-        val normalized = LoginEmailNormalizer.normalizeOrNull(email)
-            ?: throw DirectoryReservationConflictException("invalid_or_reserved_email", correlationId)
-        val proposedUserId = UUID.randomUUID()
         val command =
             DirectoryReservationCommand(
                 intentKind = ReservationIntentKind.SYSTEM_FEDERATED_CLAIM,
@@ -147,29 +114,14 @@ class UserService(
                 actorSide = "system",
                 actorId = "system:federated_login",
                 side = LoginSide.SYSTEM,
-                localAccountId = proposedUserId,
-                rawEmail = normalized,
+                localAccountId = UUID.randomUUID(),
+                rawEmail = email,
                 credential = credential,
                 allowExistingSystemBootstrapClaim = true,
             ) { ctx ->
                 val identity = checkNotNull(ctx.identity) { "Missing directory identity on federated claim" }
                 if (ctx.createdIdentity) {
-                    val inserted =
-                        userRepository.insert(
-                            email = identity.normalizedEmail,
-                            displayName = displayName,
-                            profilePictureUrl = pictureUrl,
-                            provider = provider,
-                            providerSubject = providerSubject,
-                            isAdmin = isBootstrapAdmin(identity.normalizedEmail),
-                            kind = UserKind.HUMAN,
-                            newUserNoticePending = true,
-                            id = identity.localAccountId,
-                            authIdentityId = identity.id,
-                            authIdentitySide = LoginSide.SYSTEM.wire,
-                        )
-                    auditBootstrapGrant(inserted)
-                    inserted
+                    insertReservedHuman(identity, displayName, pictureUrl, provider, providerSubject, newUserNoticePending = true)
                 } else {
                     val stored =
                         checkNotNull(userRepository.findByIdForUpdate(identity.localAccountId)) {
@@ -178,34 +130,31 @@ class UserService(
                     linkIfCompatible(stored, displayName, pictureUrl, provider, providerSubject)
                 }
             }
-        return when (val outcome = dir.execute(command)) {
-            is DirectoryReservationOutcome.Owned -> {
-                Provisioned(
-                    user = outcome.value,
-                    created = outcome.createdIdentity,
-                    bindingId = outcome.receipt.bindingId,
-                    bindingRevision = outcome.receipt.bindingRevision,
-                )
-            }
-
-            is DirectoryReservationOutcome.Conflict -> {
-                throw DirectoryReservationConflictException(outcome.reasonCode, outcome.correlationId)
-            }
-
-            is DirectoryReservationOutcome.Denied -> {
-                throw DirectoryReservationConflictException(outcome.reasonCode, outcome.correlationId)
-            }
-
-            is DirectoryReservationOutcome.Impaired -> {
-                throw DirectoryReservationConflictException(outcome.reasonCode, outcome.correlationId)
-            }
-
-            is DirectoryReservationOutcome.Pending -> {
-                throw DirectoryReservationConflictException("unexpected_pending_system_login", outcome.receipt.correlationId)
-            }
-        }
+        val owned = dir.executeOwned(command)
+        return Provisioned(owned.value, owned.createdIdentity, owned.receipt.bindingPin())
     }
 
+    /**
+     * Find-or-create by email (auth.md §4.2). On an existing account the OIDC identity is
+     * linked **only when it is compatible** (#187): the stored row is the bootstrap
+     * placeholder (this login COMPLETES a pre-provisioned identity), or its
+     * `(provider, provider_subject)` equals the incoming pair (the same person signing in
+     * again — display name and picture refresh). Anything else — a different provider, a
+     * different subject under the same provider, or a `local`/`system` row — refuses with
+     * [IdentityMismatchException]: NO row is updated, and the caller redirects to
+     * `/login?error=identity_mismatch`. An identity is linked once; re-linking is the super
+     * admin's explicit [resetIdentity], never a side effect of a login.
+     *
+     * Bootstrap-admin (§4.4) fires **only when the row is created**: a later login
+     * changes nothing, and after an admin deliberately revokes admin
+     * (`auth.user.admin_revoked`) this path never re-grants it. Re-instating admin is
+     * an explicit administrative operation ([grantAdmin]), not a side effect of
+     * logging in.
+     *
+     * Returns [Provisioned] so the caller knows which branch ran: `created` is true exactly
+     * when this call's insert won. The loser of the two-replica first-login race (below)
+     * answers `created = false`. The winning insert records the notice for the member's first verified MFA completion.
+     */
     fun findOrCreateByEmail(
         email: String,
         displayName: String,
@@ -292,20 +241,15 @@ class UserService(
             provider = provider,
             providerSubject = providerSubject,
         )
-        authCache.invalidateUser(id)
-        // A concurrent reader can reload the prior committed row while this write is still open.
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(
-                object : TransactionSynchronization {
-                    override fun afterCommit() = authCache.invalidateUser(id)
-                },
-            )
-        }
+        evictUserCache(id)
         return checkNotNull(userRepository.findById(id)) { "User $id vanished mid-provisioning" }
     }
 
+    private fun DirectoryOwnershipReceipt.bindingPin(): LoginBindingPin? = LoginBindingPin.of(bindingId, bindingRevision)
+
     private fun evictUserCache(id: UUID) {
         authCache.invalidateUser(id)
+        // A concurrent reader can reload the prior committed row while this write is still open.
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(
                 object : TransactionSynchronization {
@@ -358,54 +302,41 @@ class UserService(
         }
     }
 
+    /**
+     * Every replica derives the same intent from the configured address, so the loser of a first-boot race joins the
+     * winner's row. An address reserved by anything else is a typed conflict: this path never adopts a foreign row.
+     */
     private fun provisionBootstrapActorGuarded(
         dir: SharedLoginDirectoryPort,
         configured: String,
     ): User {
-        val normalized = LoginEmailNormalizer.normalizeOrNull(configured)
-            ?: throw DirectoryReservationConflictException("invalid_or_reserved_email", UUID.randomUUID())
-        val existingSystem = userRepository.findByEmail(normalized)
-        if (existingSystem != null && existingSystem.isHuman) return existingSystem
-        val proposedId = UUID.randomUUID()
+        userRepository.findByEmail(configured)?.takeIf { it.isHuman }?.let { return it }
         val command =
             DirectoryReservationCommand(
                 intentKind = ReservationIntentKind.SYSTEM_BOOTSTRAP_PROVISION,
+                intentId = UUID.nameUUIDFromBytes("system-bootstrap:$configured".toByteArray()),
                 actorSide = "system",
                 actorId = "system:bootstrap_seeder",
                 side = LoginSide.SYSTEM,
-                localAccountId = proposedId,
-                rawEmail = normalized,
+                localAccountId = UUID.randomUUID(),
+                rawEmail = configured,
             ) { ctx ->
                 val identity = checkNotNull(ctx.identity) { "Missing directory identity on bootstrap provision" }
                 if (ctx.createdIdentity) {
-                    val created =
-                        userRepository.insert(
-                            email = identity.normalizedEmail,
-                            displayName = identity.normalizedEmail.substringBefore('@'),
-                            profilePictureUrl = null,
-                            provider = BOOTSTRAP_PROVIDER,
-                            providerSubject = identity.normalizedEmail,
-                            isAdmin = isBootstrapAdmin(identity.normalizedEmail),
-                            kind = UserKind.HUMAN,
-                            id = identity.localAccountId,
-                            authIdentityId = identity.id,
-                            authIdentitySide = LoginSide.SYSTEM.wire,
-                        )
-                    auditBootstrapGrant(created)
-                    created
+                    insertReservedHuman(
+                        identity,
+                        displayName = identity.normalizedEmail.substringBefore('@'),
+                        pictureUrl = null,
+                        provider = BOOTSTRAP_PROVIDER,
+                        providerSubject = identity.normalizedEmail,
+                    )
                 } else {
                     checkNotNull(userRepository.findById(identity.localAccountId)) {
                         "Bootstrap actor missing for existing System identity ${identity.id}"
                     }
                 }
             }
-        return when (val outcome = dir.execute(command)) {
-            is DirectoryReservationOutcome.Owned -> outcome.value
-            is DirectoryReservationOutcome.Conflict -> throw DirectoryReservationConflictException(outcome.reasonCode, outcome.correlationId)
-            is DirectoryReservationOutcome.Denied -> throw DirectoryReservationConflictException(outcome.reasonCode, outcome.correlationId)
-            is DirectoryReservationOutcome.Impaired -> throw DirectoryReservationConflictException(outcome.reasonCode, outcome.correlationId)
-            is DirectoryReservationOutcome.Pending -> throw DirectoryReservationConflictException("unexpected_pending", outcome.receipt.correlationId)
-        }
+        return dir.executeOwned(command).value
     }
 
     /**
@@ -600,42 +531,53 @@ class UserService(
         rawEmail: String,
         displayName: String,
     ): User {
-        val normalized = LoginEmailNormalizer.normalizeOrNull(rawEmail)
-            ?: throw IllegalArgumentException("Invalid or reserved local login address")
-        val proposedId = UUID.randomUUID()
         val command =
             DirectoryReservationCommand(
                 intentKind = ReservationIntentKind.SYSTEM_LOCAL_CREATE,
                 actorSide = "system",
                 actorId = "system:local_account_create",
                 side = LoginSide.SYSTEM,
-                localAccountId = proposedId,
-                rawEmail = normalized,
+                localAccountId = UUID.randomUUID(),
+                rawEmail = rawEmail,
             ) { ctx ->
                 val identity = checkNotNull(ctx.identity) { "Missing directory identity on local account create" }
-                val created =
-                    userRepository.insert(
-                        email = identity.normalizedEmail,
-                        displayName = displayName,
-                        profilePictureUrl = null,
-                        provider = LOCAL_PROVIDER,
-                        providerSubject = identity.normalizedEmail,
-                        isAdmin = isBootstrapAdmin(identity.normalizedEmail),
-                        kind = UserKind.HUMAN,
-                        id = identity.localAccountId,
-                        authIdentityId = identity.id,
-                        authIdentitySide = LoginSide.SYSTEM.wire,
-                    )
-                auditBootstrapGrant(created)
-                created
+                insertReservedHuman(
+                    identity,
+                    displayName,
+                    pictureUrl = null,
+                    provider = LOCAL_PROVIDER,
+                    providerSubject = identity.normalizedEmail,
+                )
             }
-        return when (val outcome = dir.execute(command)) {
-            is DirectoryReservationOutcome.Owned -> outcome.value
-            is DirectoryReservationOutcome.Conflict -> throw DirectoryReservationConflictException(outcome.reasonCode, outcome.correlationId)
-            is DirectoryReservationOutcome.Denied -> throw DirectoryReservationConflictException(outcome.reasonCode, outcome.correlationId)
-            is DirectoryReservationOutcome.Impaired -> throw DirectoryReservationConflictException(outcome.reasonCode, outcome.correlationId)
-            is DirectoryReservationOutcome.Pending -> throw DirectoryReservationConflictException("unexpected_pending", outcome.receipt.correlationId)
-        }
+        return dir.executeOwned(command).value
+    }
+
+    /** Inserts the human that owns [identity]: the reserved UUID and address, tied to the directory row. */
+    @Suppress("LongParameterList")
+    private fun insertReservedHuman(
+        identity: AuthIdentityRow,
+        displayName: String,
+        pictureUrl: String?,
+        provider: String,
+        providerSubject: String,
+        newUserNoticePending: Boolean = false,
+    ): User {
+        val created =
+            userRepository.insert(
+                email = identity.normalizedEmail,
+                displayName = displayName,
+                profilePictureUrl = pictureUrl,
+                provider = provider,
+                providerSubject = providerSubject,
+                isAdmin = isBootstrapAdmin(identity.normalizedEmail),
+                kind = UserKind.HUMAN,
+                newUserNoticePending = newUserNoticePending,
+                id = identity.localAccountId,
+                authIdentityId = identity.id,
+                authIdentitySide = LoginSide.SYSTEM.wire,
+            )
+        auditBootstrapGrant(created)
+        return created
     }
 
     /** Cached (D13, ~60s) `users.is_active` — read on every authenticated request. */
@@ -766,10 +708,7 @@ class UserService(
                 }
                 didReset
             }
-        return when (val outcome = dir.execute(command)) {
-            is DirectoryReservationOutcome.Owned -> outcome.value
-            else -> false
-        }
+        return dir.executeOwned(command).value
     }
 
     /** Stores the user's theme choice (metadata-db §4.1); `null` = follow the deployment default. */
@@ -805,10 +744,7 @@ class UserService(
                 }
                 changed
             }
-        return when (val outcome = dir.execute(command)) {
-            is DirectoryReservationOutcome.Owned -> outcome.value
-            else -> false
-        }
+        return dir.executeOwned(command).value
     }
 
     /**

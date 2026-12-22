@@ -140,6 +140,8 @@ data class AuthenticatedPrincipal(
      * request; null for a local password session and for every non-session principal. A reissue copies it unchanged.
      */
     val providerPin: ProviderPin? = null,
+    /** #1337: the shared login directory credential a provider session came from; checked and copied like [providerPin]. */
+    val bindingPin: LoginBindingPin? = null,
 ) {
     /**
      * True when this principal is an `endpoint` key (§7.7): its authority is [KeyRole.API_CALLER]

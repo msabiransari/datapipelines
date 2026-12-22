@@ -162,6 +162,7 @@ enum class ReservationIntentKind {
     BUSINESS_ENROLLMENT_ACTIVATE,
     BUSINESS_ENROLLMENT_ABORT,
     BUSINESS_LINK_REVOKE,
+    BUSINESS_PRINCIPAL_CLOSE,
     BUSINESS_PRINCIPAL_STATE_CHANGE,
 }
 
@@ -180,9 +181,7 @@ data class DirectoryReservationCommand<T>(
     val targetIdentityId: UUID? = null,
     val desiredActive: Boolean? = null,
     val expectedGeneration: Long? = null,
-    val expectedIdentityRevision: Long? = null,
     val expectedBindingRevision: Long? = null,
-    val requireExactPendingEmail: Boolean = false,
     val allowExistingSystemBootstrapClaim: Boolean = false,
     val lockParents: () -> Unit = {},
     val sideLocalWrite: (DirectoryWriteContext) -> T,
@@ -209,7 +208,6 @@ data class DirectoryOwnershipReceipt(
     val bindingRevision: Long?,
     val bindingState: DirectoryReservationState?,
     val generation: Long,
-    val ownerEpoch: Long,
     val correlationId: UUID,
 )
 

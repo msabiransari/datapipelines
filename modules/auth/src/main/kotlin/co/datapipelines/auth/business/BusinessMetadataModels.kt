@@ -68,7 +68,7 @@ data class BusinessIdentityLinkRow(
     val sourceRevision: Long,
     val revokedAt: Instant?,
     val providerId: UUID? = null,
-    val authBindingId: UUID? = null,
+    val authBindingId: UUID,
 )
 
 /** Non-authenticating raw target intent (`CreatePendingIdentityLink`, V3 `business_auth.identity_link_intents`). */

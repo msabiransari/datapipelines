@@ -78,8 +78,7 @@ class MfaLoginCompletion(
 
     /**
      * #1337 §A.2: under the completing transaction lock, verify the System human is still active,
-     * its directory identity is ACTIVE at the canonical email, and (for provider logins carrying a
-     * binding pin) the binding is still ACTIVE at the exact pinned revision — before consuming any
+     * its directory identity is ACTIVE at the canonical email, and (for provider logins) the binding is still ACTIVE at the exact pinned revision — before consuming any
      * pending workspace invitation or issuing a session JWT.
      */
     private fun verifyLiveLoginIdentity(
@@ -95,15 +94,9 @@ class MfaLoginCompletion(
         if (identity == null || identity.state != DirectoryReservationState.ACTIVE || identity.normalizedEmail != live.email) {
             throw SessionInvalidException("System login directory reservation is no longer active")
         }
-        val bindingId = challenge.authBindingId
-        if (bindingId != null) {
-            val binding = dir.findBindingForSide(bindingId, LoginSide.SYSTEM)
-            val bindingValid =
-                binding != null &&
-                    binding.state == DirectoryReservationState.ACTIVE &&
-                    binding.localAccountId == live.id &&
-                    (challenge.authBindingRevision == null || binding.revision == challenge.authBindingRevision)
-            if (!bindingValid) {
+        if (challenge.loginMethod == LoginMethod.OIDC) {
+            val pin = challenge.bindingPin
+            if (pin == null || !pin.matches(dir.findBindingForSide(pin.id, LoginSide.SYSTEM), live.id)) {
                 throw SessionInvalidException("Identity binding for this sign-in is no longer active")
             }
         }
@@ -155,8 +148,8 @@ class MfaLoginCompletion(
                 primaryAtEpochSeconds = challenge.primaryAuthenticatedAt.epochSecond,
                 providerId = challenge.providerPin?.id,
                 providerRevision = challenge.providerPin?.revision,
-                bindingId = challenge.authBindingId,
-                bindingRevision = challenge.authBindingRevision,
+                bindingId = challenge.bindingPin?.id,
+                bindingRevision = challenge.bindingPin?.revision,
             )
         return CompletedSession(
             jwt = jwt,
@@ -187,6 +180,7 @@ class MfaLoginCompletion(
         now: Instant,
         returnTo: String,
         providerPin: ProviderPin? = null,
+        bindingPin: LoginBindingPin? = null,
     ): CompletedSession {
         val jwt =
             jwtService.issue(
@@ -198,6 +192,8 @@ class MfaLoginCompletion(
                 primaryAtEpochSeconds = primaryAuthenticatedAt.epochSecond,
                 providerId = providerPin?.id,
                 providerRevision = providerPin?.revision,
+                bindingId = bindingPin?.id,
+                bindingRevision = bindingPin?.revision,
             )
         return CompletedSession(
             jwt = jwt,
