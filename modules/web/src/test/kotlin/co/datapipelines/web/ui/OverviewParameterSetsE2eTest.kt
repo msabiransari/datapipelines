@@ -90,7 +90,7 @@ class OverviewParameterSetsE2eTest {
             jdbc,
             id = actor,
             email = "$actor@overview582.test",
-            displayName = "T",
+            displayName = "Overview",
             provider = "google",
             providerSubject = "$actor@overview582.test",
         )

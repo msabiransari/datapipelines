@@ -501,7 +501,7 @@ class LifecycleWriteBoundIntegrationTest {
                 seedJdbc,
                 id = userId,
                 email = "p306-$userId@example.com",
-                displayName = "T",
+                displayName = "P",
                 provider = "google",
                 providerSubject = "p306-$userId",
             )

@@ -57,7 +57,7 @@ class FamilyInventoryE2eTest {
             jdbc,
             id = actor,
             email = "$actor@inventory.test",
-            displayName = "T",
+            displayName = "Inventory",
             provider = "google",
             providerSubject = "$actor@inventory.test",
         )

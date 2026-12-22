@@ -67,7 +67,7 @@ class OverviewTemplatesE2eTest {
             jdbc,
             id = actor,
             email = "$actor@overview-templates.test",
-            displayName = "T",
+            displayName = "Overview",
             provider = "google",
             providerSubject = "$actor@overview-templates.test",
         )

@@ -229,7 +229,7 @@ class EmitterDegradedDiagnosticsIntegrationTest {
                 jdbc,
                 id = userId,
                 email = "d5-$userId@example.com",
-                displayName = "T",
+                displayName = "P",
                 provider = "google",
                 providerSubject = "d5-$userId",
             )

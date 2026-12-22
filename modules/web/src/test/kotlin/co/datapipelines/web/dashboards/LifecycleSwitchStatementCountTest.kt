@@ -101,7 +101,7 @@ class LifecycleSwitchStatementCountTest {
             jdbc,
             id = author,
             email = "p$author@example.com",
-            displayName = "T",
+            displayName = "P",
             provider = "google",
             providerSubject = "sub-$author",
         )

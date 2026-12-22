@@ -78,7 +78,7 @@ class PromotionSourceMaterializationDeadlineTest {
             jdbc,
             id = actor,
             email = "$actor@r11.test",
-            displayName = "T",
+            displayName = "R11",
             provider = "google",
             providerSubject = "$actor@r11.test",
         )

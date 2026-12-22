@@ -142,10 +142,10 @@ class ReleaseStatementCeilingPostgresTest {
                         SharedPostgres.insertHumanUser(
                             jdbc,
                             id = marker,
-                            email = "u${UUID.randomUUID()}@example.com",
-                            displayName = "T",
+                            email = "m$marker@example.com",
+                            displayName = "M",
                             provider = "google",
-                            providerSubject = "sub-${UUID.randomUUID()}",
+                            providerSubject = "m-$marker",
                         )
                         walk(statementLimit = Duration.ofSeconds(1)).walkInCurrentTransaction(apiRoot(), userId)
                     }

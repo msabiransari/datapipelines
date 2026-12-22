@@ -797,7 +797,7 @@ class PersistenceBatchingIntegrationTest {
                 jdbc,
                 id = userId,
                 email = "p266-$userId@example.com",
-                displayName = "T",
+                displayName = "P",
                 provider = "google",
                 providerSubject = "p266-$userId",
             )

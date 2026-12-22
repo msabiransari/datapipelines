@@ -41,7 +41,7 @@ class PromotionStoredReleasesStatementCountTest {
             jdbc,
             id = actor,
             email = "$actor@counts.test",
-            displayName = "T",
+            displayName = "Counts",
             provider = "google",
             providerSubject = "$actor@counts.test",
         )

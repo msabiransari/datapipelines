@@ -48,10 +48,10 @@ class CompleteAnswerSeed(
         SharedPostgres.insertHumanUser(
             jdbc,
             id = userId,
-            email = "u${UUID.randomUUID()}@example.com",
+            email = "seed@example.com",
             displayName = "T",
             provider = "google",
-            providerSubject = "u${UUID.randomUUID()}@example.com",
+            providerSubject = "seed",
         )
         jdbc.update(
             "INSERT INTO workspaces (id, name, display_name, created_by) VALUES (:id, 'w_seed', 'W', :owner)",

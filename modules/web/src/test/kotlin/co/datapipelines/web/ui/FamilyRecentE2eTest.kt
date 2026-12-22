@@ -63,7 +63,7 @@ class FamilyRecentE2eTest {
             jdbc,
             id = actor,
             email = "$actor@recent.test",
-            displayName = "T",
+            displayName = "Recent",
             provider = "google",
             providerSubject = "$actor@recent.test",
         )

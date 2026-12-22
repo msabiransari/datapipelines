@@ -268,7 +268,7 @@ private class InventoryDatabase {
             jdbc,
             id = actor,
             email = "$actor@inventory.test",
-            displayName = "T",
+            displayName = "Inv",
             provider = "google",
             providerSubject = "$actor@inventory.test",
         )

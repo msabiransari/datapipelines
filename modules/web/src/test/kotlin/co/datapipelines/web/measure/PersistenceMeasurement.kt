@@ -520,7 +520,7 @@ class PersistenceMeasurement {
                 jdbc,
                 id = userId,
                 email = "m$userId@example.com",
-                displayName = "T",
+                displayName = "M",
                 provider = "google",
                 providerSubject = "sub-$userId",
             )

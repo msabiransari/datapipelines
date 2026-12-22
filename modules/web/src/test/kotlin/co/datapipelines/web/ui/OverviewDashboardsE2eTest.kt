@@ -83,7 +83,7 @@ class OverviewDashboardsE2eTest {
             jdbc,
             id = actor,
             email = "$actor@boards.test",
-            displayName = "T",
+            displayName = "Boards",
             provider = "google",
             providerSubject = "$actor@boards.test",
         )

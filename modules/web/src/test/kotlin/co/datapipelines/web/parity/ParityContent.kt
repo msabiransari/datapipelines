@@ -39,10 +39,10 @@ internal class ParityContent(
         SharedPostgres.insertHumanUser(
             jdbc,
             id = ACTOR,
-            email = "u${UUID.randomUUID()}@example.com",
-            displayName = "T",
+            email = "parity@example.com",
+            displayName = "Parity",
             provider = "google",
-            providerSubject = "u${UUID.randomUUID()}@example.com",
+            providerSubject = "parity",
         )
     }
 

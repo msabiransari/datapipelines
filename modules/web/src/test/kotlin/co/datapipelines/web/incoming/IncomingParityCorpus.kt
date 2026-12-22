@@ -146,10 +146,10 @@ class IncomingParityCorpus(
         SharedPostgres.insertHumanUser(
             jdbc,
             id = userId,
-            email = "u${UUID.randomUUID()}@example.com",
+            email = "parity@example.com",
             displayName = "T",
             provider = "google",
-            providerSubject = "u${UUID.randomUUID()}@example.com",
+            providerSubject = "parity",
         )
         jdbc.update(
             "INSERT INTO workspaces (id, name, display_name, created_by) VALUES (:id, 'w_parity', 'W', :owner)",
