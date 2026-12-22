@@ -127,7 +127,7 @@
         <!-- claim: docs/staging.md §3 -->
         <p>
           Both join across sources without a warehouse. Prep does it in memory on the machine running the flow;
-          datapipelines does it in a scratch database created for the run, where each source node's rows are staged
+          datapipelines uses a temporary staging database for the run, where each source node's rows are staged
           under a stable table name and the join is ordinary SQL any reviewer can read. When a source is slow, the
           node's query timeout and the SQL probe say which node and why. The agent fixes the shape from the plan, not
           from a spinner.

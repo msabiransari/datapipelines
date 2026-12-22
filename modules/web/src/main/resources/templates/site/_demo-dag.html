@@ -9,9 +9,9 @@
   decoration.
 */-->
 <!-- claim: docs/deployment.md Appendix B — the demo showcase pipeline this graph runs;
-     docs/staging.md §3 — the per-run in-memory staging the middle column is -->
+     docs/staging.md §3.1 — the demo's per-run in-memory H2 staging database -->
 <div th:fragment="dag(demo)" xmlns:th="http://www.thymeleaf.org">
-  <svg class="dag" viewBox="0 0 700 360" role="img" aria-label="The pipeline the agent built: three sources staged into one in-memory database, one answer node, one published endpoint">
+  <svg class="dag" viewBox="0 0 700 360" role="img" aria-label="The pipeline the agent built: three sources staged into one in-memory H2 database, one answer node, one published endpoint">
     <text class="lbl" x="24" y="30">SOURCES</text>
     <text class="lbl" x="290" y="30">STAGING · H2 IN MEMORY</text>
     <text class="lbl" x="556" y="30">ANSWER</text>

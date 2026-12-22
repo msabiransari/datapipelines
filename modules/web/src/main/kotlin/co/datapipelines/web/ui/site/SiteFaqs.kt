@@ -40,10 +40,11 @@ object SiteFaqs {
             ),
             FaqEntry(
                 "Do I need a data warehouse?",
-                "No. Every node runs at its source and streams its result into a per-run scratch engine, H2, created for " +
-                    "the run and dropped after it, where the joining and shaping happen. The demo joins Postgres trips, MySQL " +
-                    "weather, SQLite zones and Parquet rideshare data in one run. How staging works is docs/staging.md §3.",
-                "docs/staging.md §3",
+                "No. The pipeline joins source results in a temporary staging database for that run. It can use " +
+                    "in-memory H2 or file-backed DuckDB. The demo joins Postgres trips, MySQL weather, SQLite zones " +
+                    "and Parquet rideshare data in one run. Engine selection is in docs/staging.md §3.1 and " +
+                    "DuckDB storage is in docs/staging.md §10.1.",
+                "docs/staging.md §3.1, docs/staging.md §10.1",
             ),
             FaqEntry(
                 "Is it open source, and what may I do with it?",
@@ -205,9 +206,9 @@ object SiteFaqs {
                 "Does datapipelines replace Tableau Prep?",
                 "For teams who would rather have their preparation as reviewable code than as a flow: a pipeline is a " +
                     "JSON document of SQL nodes with explicit dependencies, versioned, diffable, and runnable by an agent. " +
-                    "It joins across engines in a scratch database the way Prep joins in memory, without a warehouse. " +
-                    "The contract is docs/pipeline-contract.md §3.",
-                "docs/pipeline-contract.md §3",
+                    "Both can join across sources without a warehouse. Prep joins in memory and a pipeline joins in its " +
+                    "temporary staging database. See docs/pipeline-contract.md §3 and docs/staging.md §3.1.",
+                "docs/pipeline-contract.md §3, docs/staging.md §3.1",
             ),
         )
 
