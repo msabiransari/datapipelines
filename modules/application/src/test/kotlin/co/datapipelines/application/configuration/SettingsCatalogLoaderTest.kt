@@ -4,6 +4,8 @@ import co.datapipelines.application.configuration.CatalogFixture.EDITABLE
 import co.datapipelines.application.configuration.CatalogFixture.SECRET
 import co.datapipelines.application.configuration.CatalogFixture.once
 import co.datapipelines.application.configuration.CatalogProblem.Code
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.IntNode
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
@@ -32,6 +34,9 @@ class SettingsCatalogLoaderTest {
             withClue(problems) { problems.map { it.code }.toSet() shouldBe setOf(code) }
         }
     }
+
+    /** The code and position of every problem with which the loader refuses [text]. */
+    private fun refusal(text: String): List<Pair<Code, String>> = CatalogFixture.refusal(text).map { it.code to it.where }
 
     @Test
     fun roundTripsEveryDefaultTagAndType() {
@@ -276,12 +281,52 @@ class SettingsCatalogLoaderTest {
                 CatalogFixture.edit(SECRET, "example: <fixture-token>", "example: $CANARY"),
                 CatalogFixture.edit(SECRET, "default: {kind: absent}", "default: {kind: literal, value: $CANARY}"),
                 CatalogFixture.append("{key: $SECRET, version: 2, policy: VALUE_ONLY, minimum_reader_version: 1, value: $CANARY}"),
+                CatalogFixture.edit(SECRET, "minimum_reader_version: 1", "minimum_reader_version: 1\n    value: $CANARY"),
             )
         plants.forEach { plant ->
             val refused = shouldThrow<SettingsCatalogException> { CatalogFixture.load(plant) }
             withClue(refused.message) { refused.problems.map { it.code } shouldContainExactly listOf(Code.USABLE_SECRET) }
             refused.message.orEmpty() shouldNotContain CANARY
         }
+    }
+
+    @Test
+    fun `rejectsDurationWithoutUnit`() {
+        val wait = "datapipelines.fixture.wait-seconds"
+        val step2 =
+            """
+            {key: $wait, version: 2, policy: DEFINITION_ONLY, minimum_reader_version: 1, category: Fixture deployment,
+            label: Fixture wait, description: Zero means no wait., example: 5, example_help: Waits 5 seconds.,
+            default: {kind: literal, value: 0}, aliases: [], type: duration, unit: seconds, constraints: {min: 0, max: 60},
+            scope: instance, owner: deployment, change_via: deployment, apply_mode: restart, instructions: Set it and restart.}
+            """
+        val noUnit = CatalogFixture.edit(wait, "\n    unit: seconds", "")
+        val missing = listOf(Code.MISSING_FIELD to wait)
+
+        refusal(noUnit) shouldContainExactly missing
+        val twoSteps = CatalogFixture.load(CatalogFixture.append(step2))
+        twoSteps.releases
+            .filter { it.key == wait }
+            .mapNotNull { it.definition }
+            .map { it.shape.unit } shouldContainExactly
+            listOf("seconds", "seconds")
+        refusal(CatalogFixture.append(step2, noUnit)) shouldContainExactly missing
+        refusal(CatalogFixture.append(step2.once("unit: seconds, ", ""))) shouldContainExactly missing
+        refusal(CatalogFixture.edit(wait, "unit: seconds", "unit: \"\"")) shouldContainExactly listOf(Code.UNSAFE_TEXT to wait)
+
+        checkNotNull(CatalogFixture.load().find(wait)).definition.shape.unit shouldBe "seconds"
+        val descriptor = SettingsProjection.of(CatalogFixture.load()).single { it["key"] == wait }
+        descriptor["type"] shouldBe "duration"
+        descriptor["unit"] shouldBe "seconds"
+        val json = ObjectMapper().valueToTree<JsonNode>(descriptor)
+        json["example"].let { it.isInt to it.intValue() } shouldBe (true to 5)
+        json["default"].toString() shouldBe """{"kind":"literal","value":0}"""
+        json["default"]["value"].let { it.isInt to it.intValue() } shouldBe (true to 0)
+
+        val integer = CatalogFixture.load(CatalogFixture.edit(EDITABLE, "\n    unit: days", ""))
+        checkNotNull(integer.find(EDITABLE)).definition.shape.unit shouldBe null
+        val projected = ObjectMapper().valueToTree<JsonNode>(SettingsProjection.of(integer))
+        projected.associateBy { it["key"].textValue() }.getValue(EDITABLE).has("unit") shouldBe false
     }
 
     @Test

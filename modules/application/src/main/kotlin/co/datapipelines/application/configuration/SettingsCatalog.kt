@@ -33,7 +33,11 @@ data class InstalledSetting(
     val latest: SettingRelease,
 )
 
-/** One step of one key. A `VALUE_ONLY` step carries no [definition], and a `DEFINITION_ONLY` step no [value]. */
+/**
+ * One step of one key. A `VALUE_ONLY` step carries no [definition], and a `DEFINITION_ONLY` step no [value]. A version 1
+ * `BOTH` step may carry a typed seed in [value], the seed for existing installations of a key added to an initialized one.
+ * A seed is a release input: never the default, and never shown by the projection or the manual.
+ */
 data class SettingRelease(
     val key: String,
     val version: Int,

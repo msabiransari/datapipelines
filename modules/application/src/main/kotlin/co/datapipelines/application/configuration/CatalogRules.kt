@@ -73,14 +73,17 @@ internal class CatalogRules(
         }
     }
 
-    /** Whether [step] carries a `value` exactly when its policy and position require one. */
+    /**
+     * Whether [step] carries a `value` exactly when its policy and position require one. The first step of a key the
+     * database owns may carry a seed under `BOTH` and needs none: this loader reads one file and no earlier release, so it
+     * cannot tell a key present when the module first ships from one added to an initialized installation.
+     */
     private fun valuePresenceProblem(
         step: SettingRelease,
         first: Boolean,
     ): String? =
         when {
             step.policy == SettingPolicy.DEFINITION_ONLY && step.value != null -> "DEFINITION_ONLY carries no `value`"
-            first && step.value != null -> "version 1 carries no `value`"
             !first && step.policy != SettingPolicy.DEFINITION_ONLY && step.value == null -> "${step.policy.wire} needs a `value`"
             else -> null
         }

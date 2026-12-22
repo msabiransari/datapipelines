@@ -75,7 +75,7 @@ internal class CatalogReader(
         val type = fields.token("type", SettingType.entries)
         return SettingShape(
             type = type,
-            unit = fields.optionalText("unit"),
+            unit = if (type == SettingType.DURATION) fields.text("unit") else fields.optionalText("unit"),
             constraints = fields.nested("constraints")?.let { constraints(it, type) } ?: SettingConstraints(),
             default = fields.nested("default")?.let(::default) ?: SettingDefault.Absent,
         )
