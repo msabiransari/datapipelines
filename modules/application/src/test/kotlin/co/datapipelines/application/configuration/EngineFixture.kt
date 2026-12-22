@@ -99,11 +99,14 @@ internal class RecordingAdapter(
 ) : SettingAdapter<BoundNumber> {
     var failBind = false
     var rejectText = false
+
+    /** One value this adapter refuses, while it accepts every other. */
+    var rejectValue: JsonNode? = null
     private var active: BoundNumber? = null
 
     override fun validate(candidate: JsonNode): List<String> {
         events += "validate:$settingId"
-        return if (rejectText) listOf("refused input $candidate") else emptyList()
+        return if (rejectText || candidate == rejectValue) listOf("refused input $candidate") else emptyList()
     }
 
     override fun snapshot(candidate: JsonNode): BoundNumber {

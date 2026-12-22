@@ -361,4 +361,68 @@ class ConfigurationEngineTest {
         fixture.reviseBaseline(EXTRA, value = null, initialAbsent = false)
         fixture.shouldRefuseValue(promoted, EXTRA)
     }
+
+    @Test
+    fun anUpgradeThatReplacesASavedValueOutsideItsLimitsIsRefused() {
+        val fixture = EngineFixture()
+        fixture.boot()
+        fixture.reviseValues(WINDOW to num(OUT_OF_RANGE))
+        fixture.shouldRefuseValue(fixture.load(replacingWindow), reason = INVALID_VALUE).version shouldBe null
+    }
+
+    @Test
+    fun anUpgradeThatWidensTheLimitsOverASavedValueOutsideThemIsRefused() {
+        val fixture = EngineFixture()
+        fixture.boot()
+        fixture.reviseValues(WINDOW to num(0))
+        val definition = windowRelease(engineCatalogText, SettingPolicy.DEFINITION_ONLY)
+        val limits = "constraints: {min: 1, max: 36500}"
+        val lowered = definition.substringBeforeLast(limits) + "constraints: {min: 0, max: 36500}" + definition.substringAfterLast(limits)
+        fixture.shouldRefuseValue(fixture.load(lowered), reason = INVALID_VALUE).version shouldBe null
+    }
+
+    @Test
+    fun theSameUpgradeInstallsOverAValidSavedValue() {
+        val fixture = EngineFixture()
+        fixture.boot()
+        fixture.shouldInstall(fixture.load(replacingWindow), 10)
+    }
+
+    @Test
+    fun theSavedHeadIsNotCheckedByThisBuildsRules() {
+        val fixture = EngineFixture()
+        fixture.boot()
+        fixture.reviseValues(LIMIT to num(5))
+        fixture.shouldInstall(fixture.load(windowRelease(engineCatalogText, SettingPolicy.BOTH, value = 3)), 3)
+    }
+
+    @Test
+    fun theSavedHeadIsNotCheckedByThisBuildsAdapters() {
+        val fixture = EngineFixture()
+        fixture.boot()
+        fixture.window.rejectValue = num(14)
+        fixture.shouldInstall(fixture.load(replacingWindow), 10)
+    }
+
+    @Test
+    fun theFirstSavedValueRefusedIsTheFirstByKey() {
+        val (fixture, shipped) = twoInvalidValues()
+        val keys = fixture.catalog.settings.map { it.definition.key }
+        (keys.indexOf(WINDOW) < keys.indexOf(LIMIT)) shouldBe true
+        fixture.shouldRefuseValue(shipped, LIMIT, INVALID_VALUE).version shouldBe null
+    }
+
+    /** A new process installs [catalog] over the head: one revision, one upgrade and one signal, with the window at [value]. */
+    private fun EngineFixture.shouldInstall(
+        catalog: SettingsCatalog,
+        value: Int,
+    ) {
+        val writes = store.writes.size
+        val outcome = engine(catalog).initialize()
+        check(outcome is ConfigurationOutcome.Applied) { "Expected the release to install, received $outcome" }
+        target().values[WINDOW] shouldBe num(value)
+        store.writes.size shouldBe writes + 1
+        store.upgrades.size shouldBe 1
+        signals shouldBe listOf(target().id)
+    }
 }

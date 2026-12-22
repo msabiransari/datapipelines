@@ -62,20 +62,68 @@ internal fun EngineFixture.shouldLoad(catalog: SettingsCatalog) {
     store.writes.size shouldBe writes
 }
 
-/** A new process over the store of this fixture is refused for [key], writes nothing and publishes nothing. */
+/** A new process over the store of this fixture is refused for [key] with [reason], writes nothing and publishes nothing. */
 internal fun EngineFixture.shouldRefuseValue(
     catalog: SettingsCatalog,
     key: String = WINDOW,
-) {
+    reason: ConfigurationReason = MISSING_MANAGED_VALUE,
+): ConfigurationOutcome.Refused {
     val writes = store.writes.size
+    val upgrades = store.upgrades.size
+    val signalled = signals.size
     val head = target()
     val provider = ConfigurationSnapshotProvider()
-    val refusal = engine(catalog, provider).initialize() as ConfigurationOutcome.Refused
-    (refusal.reason to refusal.key) shouldBe (MISSING_MANAGED_VALUE to key)
+    val outcome = engine(catalog, provider).initialize()
+    check(outcome is ConfigurationOutcome.Refused) {
+        "Expected a refusal, received ${outcome.javaClass.simpleName} with $key at ${target().values[key]}"
+    }
+    val refusal = outcome
+    (refusal.reason to refusal.key) shouldBe (reason to key)
     provider.capture() shouldBe null
     store.writes.size shouldBe writes
+    store.upgrades.size shouldBe upgrades
+    signals.size shouldBe signalled
     target() shouldBe head
+    return refusal
 }
+
+/** Replaces saved values in the head and nothing else, as a store edited by hand would hold them. */
+internal fun EngineFixture.reviseValues(vararg values: Pair<String, JsonNode?>) {
+    val head = target()
+    store.install(head.revise(values = head.values + values))
+}
+
+/** [text] with the window at version 2 under [policy], its default unchanged and [value] as the release value. */
+internal fun windowRelease(
+    text: String,
+    policy: SettingPolicy,
+    value: Int? = null,
+): String = withRelease(text, WINDOW, 2, policy, "{kind: literal, value: 14}", value)
+
+/** The fixture catalog with a second release that replaces the window with 10. */
+internal val replacingWindow: String by lazy { windowRelease(engineCatalogText, SettingPolicy.BOTH, value = 10) }
+
+/**
+ * The fixture catalog with the window in the category that sorts first. In the catalog's own order the window then comes before
+ * the ceiling, and in key order after it.
+ */
+internal val windowBeforeCeiling: String by lazy {
+    val first = "category: Fixture editing"
+    val at = engineCatalogText.indexOf(first)
+    check(engineCatalogText.substring(0, at).substringAfterLast("  - key: ").startsWith("$WINDOW\n"))
+    engineCatalogText.replaceRange(at, at + first.length, "category: Fixture deployment")
+}
+
+/** A booted fixture whose head holds a window and a ceiling outside their limits, and a build that changes only the note. */
+internal fun twoInvalidValues(): Pair<EngineFixture, SettingsCatalog> {
+    val fixture = EngineFixture(windowBeforeCeiling)
+    fixture.boot()
+    fixture.reviseValues(WINDOW to num(OUT_OF_RANGE), LIMIT to num(OUT_OF_RANGE))
+    val shipped = withRelease(windowBeforeCeiling, EMPTY, 2, SettingPolicy.DEFINITION_ONLY, "{kind: literal, value: \"hello\"}")
+    return fixture to fixture.load(shipped)
+}
+
+internal const val OUT_OF_RANGE = 987_654_321
 
 /** Replaces the stored baseline of [key] in the head and nothing else. */
 internal fun EngineFixture.reviseBaseline(

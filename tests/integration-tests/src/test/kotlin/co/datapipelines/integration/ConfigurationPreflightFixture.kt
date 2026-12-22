@@ -4,6 +4,7 @@ import co.datapipelines.integration.ShippedSettings.Companion.definitionOnly
 import co.datapipelines.integration.ShippedSettings.Companion.history
 import co.datapipelines.integration.ShippedSettings.Companion.narrowed
 import co.datapipelines.integration.ShippedSettings.Companion.note
+import co.datapipelines.integration.ShippedSettings.Companion.seededNote
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -24,7 +25,10 @@ internal const val MANAGED_CANARY = "canary-managed-input"
 internal const val STORED_CANARY = "canary-stored-kind"
 private const val SECRET_CANARY = "canary-unrelated-secret"
 private const val OUT_OF_RANGE = "987654321"
-internal val PREFLIGHT_CANARIES = listOf(MANAGED_CANARY, STORED_CANARY, SECRET_CANARY, OUT_OF_RANGE)
+
+/** The message of an adapter that fails to bind a value it accepted. */
+internal const val BIND_CANARY = "canary-bind-failure"
+internal val PREFLIGHT_CANARIES = listOf(MANAGED_CANARY, STORED_CANARY, SECRET_CANARY, OUT_OF_RANGE, BIND_CANARY)
 
 /** One state, build and input, the report they give and what starting that build on a copy then does. */
 internal class PreflightCase(
@@ -106,6 +110,18 @@ internal class PreflightCase(
                     reads = 1,
                     baseline = listOf(21, "environment", "TEST_WINDOW_DAYS", false),
                 ),
+            ) + bindFailure()
+
+        /** A valid input whose binding fails: the report keeps the input and refuses the target. */
+        private fun bindFailure(): PreflightCase =
+            PreflightCase(
+                "valid input that does not bind",
+                "import-bind-failed",
+                history(1).failingBind(),
+                preModule("bind"),
+                { preflightInput("21") },
+                reads = 1,
+                refusal = "bind_failed",
             )
 
         private fun upgrades(): List<PreflightCase> =
@@ -135,7 +151,26 @@ internal class PreflightCase(
                     { installed("retained", history(1), saved = 7) },
                     refusal = "invalid_value",
                 ),
+                PreflightCase(
+                    "invalid saved value",
+                    "upgrade-invalid-saved-value",
+                    replacedAndSeeded,
+                    {
+                        installed("invalid_saved", ShippedSettings.valueFirst.first(1), saved = 7)
+                            .also { it.reviseHeadValue(UPGRADE_TEST_KEY, OUT_OF_RANGE.toInt()) }
+                    },
+                    refusal = "invalid_value",
+                ),
+                PreflightCase(
+                    "replaced and seeded",
+                    "upgrade-replaced-and-seeded",
+                    replacedAndSeeded,
+                    { installed("replaced_seeded", ShippedSettings.valueFirst.first(1), saved = 7) },
+                ),
             )
+
+        /** The review's build: the replacement of [UPGRADE_TEST_KEY] at version 2 and the seeded [UPGRADE_NOTE_KEY]. */
+        private val replacedAndSeeded: ShippedSettings get() = ShippedSettings.valueFirst.first(2).plus(seededNote())
 
         private fun promotion(
             name: String,

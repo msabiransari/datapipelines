@@ -13,6 +13,7 @@ import co.datapipelines.integration.ShippedSettings.Companion.definitionOnly
 import co.datapipelines.integration.ShippedSettings.Companion.history
 import co.datapipelines.integration.ShippedSettings.Companion.narrowed
 import co.datapipelines.integration.ShippedSettings.Companion.note
+import co.datapipelines.integration.ShippedSettings.Companion.seededNote
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.IntNode
 import com.fasterxml.jackson.databind.node.NullNode
@@ -240,6 +241,33 @@ class ConfigurationUpgradeIntegrationTest {
         refusal { gap.open(history(3)) } shouldContain "(version_gap). Refused at setting $UPGRADE_TEST_KEY."
         gap.stored() shouldBe broken
     }
+
+    /** Each build starts over its own installation, whose saved head holds a value its installed definition refuses. */
+    @TestFactory
+    fun anInvalidSavedValueStopsEveryRelease(): List<DynamicTest> =
+        listOf(
+            "equal" to ShippedSettings.valueFirst.first(1),
+            "replaced" to ShippedSettings.valueFirst.first(2),
+            "widened" to history(1).plus(definitionOnly(2).replacingOnce("{min: 1, max: 36500}", "{min: 1, max: 999999999}")),
+            "skipped" to ShippedSettings.valueFirst,
+            "seeded" to ShippedSettings.valueFirst.first(2).plus(seededNote()),
+        ).map { (name, build) ->
+            dynamicTest(name) {
+                val installation = UpgradeInstallation.create("invalid_head_$name")
+                installation.open(ShippedSettings.valueFirst.first(1)).use { running ->
+                    installation.database.saveWindow(7, UPGRADE_TEST_KEY)
+                    val served = StartedConfiguration(running).snapshot
+                    installation.reviseHeadValue(UPGRADE_TEST_KEY, INVALID_SAVED_VALUE)
+                    val stored = installation.stored()
+                    val message = refusal { installation.open(build) }
+                    message shouldContain "(invalid_value). Refused at setting $UPGRADE_TEST_KEY."
+                    PREFLIGHT_CANARIES.forEach { message shouldNotContain it }
+                    installation.stored() shouldBe stored
+                    installation.signals.heads.size shouldBe 0
+                    StartedConfiguration(running).snapshot shouldBe served
+                }
+            }
+        }
 
     @Test
     fun aDatabaseAheadOfTheBuildServesKnownKeysAndRefusesChanges() {
@@ -500,6 +528,8 @@ class ConfigurationUpgradeIntegrationTest {
     private fun json(text: String): JsonNode = UpgradeInstallation.JSON.readTree(text)
 
     private companion object {
+        /** One of [PREFLIGHT_CANARIES], above the installed upper limit of [UPGRADE_TEST_KEY]. */
+        const val INVALID_SAVED_VALUE = 987_654_321
         const val NOTE_WITHOUT_SEED =
             """{"mode":"upgrade","changes":[{"key":"test.window-note","version":1,"policy":"BOTH","input":null,"proposed":null}],""" +
                 """"errors":[{"key":"test.window-note","reason":"missing_managed_value"}]}"""

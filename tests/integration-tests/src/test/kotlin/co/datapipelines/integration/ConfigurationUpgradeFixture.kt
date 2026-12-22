@@ -6,6 +6,7 @@ import co.datapipelines.application.configuration.ConfigurationSnapshot
 import co.datapipelines.application.configuration.ConfigurationSnapshotProvider
 import co.datapipelines.application.configuration.ConfigurationStore
 import co.datapipelines.application.configuration.LockedConfiguration
+import co.datapipelines.application.configuration.SettingAdapter
 import co.datapipelines.application.configuration.SettingDefinition
 import co.datapipelines.application.configuration.SettingsAdapterRegistry
 import co.datapipelines.application.configuration.SettingsCatalog
@@ -29,13 +30,13 @@ import javax.sql.DataSource
 /** One build's settings catalog. It is loaded when the build starts, as the packaged one is. */
 internal class ShippedSettings(
     private val entries: List<String>,
-    private val editable: Boolean = true,
+    private val adapters: ShippedAdapters = ShippedAdapters.EDITABLE,
 ) {
     val text: String get() = "settings:\n" + entries.joinToString("\n\n") + "\n"
 
-    fun first(count: Int): ShippedSettings = ShippedSettings(entries.take(count), editable)
+    fun first(count: Int): ShippedSettings = ShippedSettings(entries.take(count), adapters)
 
-    fun plus(vararg more: String): ShippedSettings = ShippedSettings(entries + more, editable)
+    fun plus(vararg more: String): ShippedSettings = ShippedSettings(entries + more, adapters)
 
     /** The build with [old] replaced in entry [index], where it occurs exactly once. */
     fun edit(
@@ -43,14 +44,22 @@ internal class ShippedSettings(
         old: String,
         new: String,
     ): ShippedSettings =
-        ShippedSettings(entries.mapIndexed { at, entry -> if (at == index) entry.replacingOnce(old, new) else entry }, editable)
+        ShippedSettings(entries.mapIndexed { at, entry -> if (at == index) entry.replacingOnce(old, new) else entry }, adapters)
 
-    fun external(): ShippedSettings = ShippedSettings(entries, editable = false)
+    fun external(): ShippedSettings = ShippedSettings(entries, ShippedAdapters.EXTERNAL)
+
+    /** The build whose adapter for [UPGRADE_TEST_KEY] accepts every value and fails to bind any. */
+    fun failingBind(): ShippedSettings = ShippedSettings(entries, ShippedAdapters.FAILING_BIND)
 
     fun entry(index: Int): String = entries[index]
 
     fun register(context: GenericApplicationContext) {
-        val registry = if (editable) bootstrapTestRegistry(ConfigurationTestSetting.UPGRADE) else SettingsAdapterRegistry(emptyList())
+        val registry =
+            when (adapters) {
+                ShippedAdapters.EDITABLE -> bootstrapTestRegistry(ConfigurationTestSetting.UPGRADE)
+                ShippedAdapters.EXTERNAL -> SettingsAdapterRegistry(emptyList())
+                ShippedAdapters.FAILING_BIND -> SettingsAdapterRegistry(listOf(FailingBind))
+            }
         context.registerBean("shippedAdapters", SettingsAdapterRegistry::class.java, Supplier { registry }, { it.isPrimary = true })
         context.registerBean(
             "shippedCatalog",
@@ -83,6 +92,9 @@ internal class ShippedSettings(
         /** [UPGRADE_NOTE_KEY], which the database owns, no page edits and a deployment may leave absent. */
         fun note(): String = firstWriter.entry(1)
 
+        /** [note] as a key that a release brings under the database with the seed `hello`. */
+        fun seededNote(): String = note().replacingOnce("    policy: BOTH\n", "    policy: BOTH\n    value: hello\n")
+
         fun text(name: String): String =
             requireNotNull(ShippedSettings::class.java.getResourceAsStream("/upgrade/$name")).use { it.readBytes().decodeToString() }
 
@@ -97,6 +109,31 @@ internal fun String.replacingOnce(
 ): String {
     check(split(old).size == 2) { "`$old` does not occur exactly once" }
     return replace(old, new)
+}
+
+/** Which adapters a build registers for its catalog. */
+internal enum class ShippedAdapters {
+    /** The adapter of [UPGRADE_TEST_KEY], which the configuration page edits. */
+    EDITABLE,
+
+    /** None: the build leaves [UPGRADE_TEST_KEY] to the deployment. */
+    EXTERNAL,
+
+    /** An adapter of [UPGRADE_TEST_KEY] that accepts every value and throws when it binds one. */
+    FAILING_BIND,
+}
+
+/** Accepts every value of [UPGRADE_TEST_KEY] and fails to bind it, with a message that no stream may show. */
+private object FailingBind : SettingAdapter<Any> {
+    override val settingId: String = UPGRADE_TEST_KEY
+
+    override fun validate(candidate: JsonNode): List<String> = emptyList()
+
+    override fun snapshot(candidate: JsonNode): Any = throw IllegalStateException(BIND_CANARY)
+
+    override fun activate(snapshot: Any) = Unit
+
+    override fun readBack(): Any? = null
 }
 
 /** Committed changes as other instances would hear of them. */
@@ -205,6 +242,25 @@ internal class UpgradeInstallation(
     ): JsonNode = JSON.readTree(database.migrator.queryForObject("SELECT $column FROM public.$table WHERE $where", String::class.java))
 
     fun copy(name: String): UpgradeInstallation = UpgradeInstallation(ConfigurationBootDatabase(clone(name, database.database)))
+
+    /** Sets [key] to [value] in the saved values of the head revision alone, as a store edited by hand would hold it. */
+    fun reviseHeadValue(
+        key: String,
+        value: Int,
+    ) {
+        val head = "public.system_config_state s WHERE r.generation = s.generation AND r.revision = s.head_revision"
+        database.migrator.update(
+            "UPDATE public.system_config_revisions r " +
+                "SET values_json = jsonb_set(r.values_json, ARRAY[CAST(? AS text)], to_jsonb(CAST(? AS integer))) FROM $head",
+            key,
+            value,
+        ) shouldBe 1
+        database.migrator.queryForObject(
+            "SELECT (r.values_json -> CAST(? AS text))::text FROM public.system_config_revisions r, $head",
+            String::class.java,
+            key,
+        ) shouldBe value.toString()
+    }
 
     companion object {
         val JSON = ObjectMapper()
