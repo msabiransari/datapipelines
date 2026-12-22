@@ -70,7 +70,7 @@ class PipelineReleaseFactsReaderRecordIntegrationTest {
     fun setUp() {
         // The discipline every suite on this shared database follows: clean what it touches,
         // re-seed the V4-seeded default workspace sibling specs truncate away.
-        SharedPostgres.ownerJdbc.execute("TRUNCATE pipelines, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE pipelines, auth_identity_bindings, auth_identities, users CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name) " +
                 "VALUES ('defa0000-0000-0000-0000-000000000001', 'default', 'Default') ON CONFLICT (id) DO NOTHING",
@@ -159,15 +159,12 @@ class PipelineReleaseFactsReaderRecordIntegrationTest {
             .single()
 
     private fun insertUser(): UUID =
-        checkNotNull(
-            jdbc.queryForObject(
-                """
-                INSERT INTO users (email, display_name, provider, provider_subject)
-                VALUES (:email, 'Owner', 'google', :subject) RETURNING id
-                """.trimIndent(),
-                mapOf("email" to "e328-${UUID.randomUUID()}@example.com", "subject" to "sub-${UUID.randomUUID()}"),
-                UUID::class.java,
-            ),
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            email = "e328-${UUID.randomUUID()}@example.com",
+            displayName = "Owner",
+            provider = "google",
+            providerSubject = "sub-${UUID.randomUUID()}",
         )
 
     private companion object {

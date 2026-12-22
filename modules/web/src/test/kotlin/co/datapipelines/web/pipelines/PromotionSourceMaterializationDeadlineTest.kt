@@ -74,10 +74,7 @@ class PromotionSourceMaterializationDeadlineTest {
 
     @BeforeEach
     fun seed() {
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'R11', 'google', :email)",
-            mapOf("id" to actor, "email" to "$actor@r11.test"),
-        )
+        SharedPostgres.insertHumanUser(jdbc, id = actor, email = "$actor@r11.test", displayName = "T", provider = "google", providerSubject = "$actor@r11.test")
         jdbc.update(
             "INSERT INTO workspaces (id, name, display_name) VALUES (:id, :name, 'R11')",
             mapOf("id" to workspace, "name" to "r11_$workspace"),

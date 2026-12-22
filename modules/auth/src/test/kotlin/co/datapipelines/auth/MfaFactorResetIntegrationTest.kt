@@ -38,10 +38,10 @@ class MfaFactorResetIntegrationTest {
     @ValueSource(strings = [MfaService.ISSUED_VIA_ADMIN_RECOVERY, MfaService.ISSUED_VIA_HOST_BOOTSTRAP])
     fun `shared reset invokes hooks inside the transaction and rolls everything back when a hook throws`(issuedVia: String) {
         val suffix = UUID.randomUUID().toString().take(8)
-        val member = users.insert("reset-hook-$suffix@example.test", "Member", null, "local", "reset-$suffix", isAdmin = false)
+        val member = users.insertHumanFixture("reset-hook-$suffix@example.test", "Member", null, "local", "reset-$suffix", isAdmin = false)
         val actor =
             if (issuedVia == MfaService.ISSUED_VIA_ADMIN_RECOVERY) {
-                users.insert("reset-admin-$suffix@example.test", "Admin", null, "local", "reset-admin-$suffix", isAdmin = true)
+                users.insertHumanFixture("reset-admin-$suffix@example.test", "Admin", null, "local", "reset-admin-$suffix", isAdmin = true)
             } else {
                 null
             }
@@ -83,7 +83,7 @@ class MfaFactorResetIntegrationTest {
         val suffix = UUID.randomUUID().toString().take(8)
         val lower = "mixed-lookup-$suffix@example.test"
         val mixed = "Mixed.Lookup-$suffix@Example.Test"
-        val admin = users.insert(lower, "Mixed Admin", null, "local", "mixed-$suffix", isAdmin = true)
+        val admin = users.insertHumanFixture(lower, "Mixed Admin", null, "local", "mixed-$suffix", isAdmin = true)
         try {
             jdbc.jdbcTemplate.update("UPDATE public.users SET email = ? WHERE id = ?", mixed, admin.id)
 
@@ -106,11 +106,11 @@ class MfaFactorResetIntegrationTest {
     @Test
     fun `isEligibleBootstrapMember admits active human admins, active workspace members and invitees only`() {
         val suffix = UUID.randomUUID().toString().take(8)
-        val superAdmin = users.insert("boot-admin-$suffix@example.test", "Admin", null, "local", "ba-$suffix", isAdmin = true)
-        val activeMember = users.insert("boot-member-$suffix@example.test", "Member", null, "local", "bm-$suffix", isAdmin = false)
-        val invitee = users.insert("boot-invitee-$suffix@example.test", "Invitee", null, "local", "bi-$suffix", isAdmin = false)
-        val deactivatedOnly = users.insert("boot-deact-$suffix@example.test", "Deact", null, "local", "bd-$suffix", isAdmin = false)
-        val inactiveUser = users.insert("boot-inactive-$suffix@example.test", "Inactive", null, "local", "bin-$suffix", isAdmin = true)
+        val superAdmin = users.insertHumanFixture("boot-admin-$suffix@example.test", "Admin", null, "local", "ba-$suffix", isAdmin = true)
+        val activeMember = users.insertHumanFixture("boot-member-$suffix@example.test", "Member", null, "local", "bm-$suffix", isAdmin = false)
+        val invitee = users.insertHumanFixture("boot-invitee-$suffix@example.test", "Invitee", null, "local", "bi-$suffix", isAdmin = false)
+        val deactivatedOnly = users.insertHumanFixture("boot-deact-$suffix@example.test", "Deact", null, "local", "bd-$suffix", isAdmin = false)
+        val inactiveUser = users.insertHumanFixture("boot-inactive-$suffix@example.test", "Inactive", null, "local", "bin-$suffix", isAdmin = true)
         val serviceUser =
             users.insert(
                 "boot-svc-$suffix@example.test",

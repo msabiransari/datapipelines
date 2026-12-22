@@ -67,9 +67,9 @@ class DashboardLookupTransferE2eTest {
     @BeforeAll
     fun seed() {
         sql(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+            SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
                 "('$ADMIN_ID', 'admin@dltx.test', 'admin', 'test', 'dltx-admin', TRUE, TRUE)," +
-                "('$VIEWER_ID', 'viewer@dltx.test', 'viewer', 'test', 'dltx-viewer', TRUE, FALSE)",
+                "('$VIEWER_ID', 'viewer@dltx.test', 'viewer', 'test', 'dltx-viewer', TRUE, FALSE)"),
         )
         customer(
             "CREATE TABLE accounts (account_id INTEGER NOT NULL, display_name TEXT NOT NULL)",

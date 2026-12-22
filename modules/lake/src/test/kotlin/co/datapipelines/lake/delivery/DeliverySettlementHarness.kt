@@ -65,12 +65,13 @@ internal class DeliverySettlementHarness(
     fun reset() {
         resetDatabase()
         LakeTestDb.ownerJdbc.execute("TRUNCATE lake_delivery_attempts, lake_deliveries, lake_tables_managed, lake_namespaces CASCADE")
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (?, ?, 'Lane 799', 'google', ?) " +
-                "ON CONFLICT (id) DO NOTHING",
-            actor,
-            "lane799@example.com",
-            "sub-799",
+        LakeTestDb.insertHumanUser(
+            jdbc = jdbc,
+            email = "lane799@example.com",
+            displayName = "Lane 799",
+            provider = "google",
+            providerSubject = "sub-799",
+            id = actor,
         )
         val definitions = LakeDefinitionRepository(named)
         definitions.insertTable(tableId, definitions.namespaceId("settle", actor), "orders", actor)

@@ -675,9 +675,9 @@ class PromotionTwoDeploymentE2eTest {
         // The wrong-kind probe is an mcp key of its own identity (keys v2 A13/A19: the `user`
         // kind is renamed `mcp`; a kind that is not `server` is the promotion peer's wrong kind).
         uatJdbc.execute(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)" +
+            SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)" +
                 " VALUES ('$WRONG_KIND_USER_ID', 'e2e-wrong-kind@datapipelines.test', 'E2E WrongKind'," +
-                " 'test', 'e2e-wrong-sub', TRUE, FALSE)",
+                " 'test', 'e2e-wrong-sub', TRUE, FALSE)"),
         )
         val wrongKind = seedServerKeyOnUat("an ordinary agent key", kind = "mcp", ownerId = WRONG_KIND_USER_ID)
         val revoked = seedServerKeyOnUat("revoked receiver", revoked = true)
@@ -878,8 +878,8 @@ class PromotionTwoDeploymentE2eTest {
         role: String,
     ): String {
         uatJdbc.execute(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)" +
-                " VALUES ('$id', 'e2e-$role-792@datapipelines.test', 'E2E $role', 'test', 'e2e-$role-792', TRUE, FALSE)",
+            SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)" +
+                " VALUES ('$id', 'e2e-$role-792@datapipelines.test', 'E2E $role', 'test', 'e2e-$role-792', TRUE, FALSE)"),
         )
         uatJdbc.execute("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WORKSPACE_ID_TEXT', '$id', '$role')")
         return E2eSession.jwt(SECRET, id, "e2e-$role-792@datapipelines.test", WORKSPACE)

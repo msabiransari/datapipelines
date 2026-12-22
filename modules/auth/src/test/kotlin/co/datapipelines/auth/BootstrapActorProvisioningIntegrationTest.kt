@@ -39,7 +39,7 @@ class BootstrapActorProvisioningIntegrationTest {
 
     @BeforeEach
     fun setUp() {
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE public.auth_identity_bindings, public.auth_identities, users CASCADE")
         // The CASCADE takes `workspaces` with it (by constraint, not data); both go back (#146).
         DefaultWorkspaceFixture.ensure(jdbc)
         SharedPostgres.ownerJdbc.execute("TRUNCATE audit_log")
@@ -49,7 +49,14 @@ class BootstrapActorProvisioningIntegrationTest {
     /** The production wiring, with the real audit writer. [bootstrapAdmin] mirrors the config key. */
     private fun service(bootstrapAdmin: String? = ADMIN_EMAIL_MIXED_CASE): UserService {
         val properties = AuthProperties(bootstrapAdminEmail = bootstrapAdmin)
-        return UserService(users, AuthCache(properties), properties, AuditLogger(jdbc, ObjectMapper()))
+        val ds = requireNotNull(jdbc.jdbcTemplate.dataSource)
+        return UserService(
+            users,
+            AuthCache(properties),
+            properties,
+            AuditLogger(jdbc, ObjectMapper()),
+            sharedLoginDirectory = SharedPostgres.testDirectoryPort(ds),
+        )
     }
 
     // -------------------------------------------------------------------- pre-provisioning

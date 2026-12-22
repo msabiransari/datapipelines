@@ -55,7 +55,7 @@ class WorkspaceInvitationMaterialiseIntegrationTest {
         users = UserRepository(jdbc)
         workspaces = WorkspaceRepository(jdbc)
         invitations = WorkspaceInvitationRepository(jdbc)
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE public.auth_identity_bindings, public.auth_identities, users CASCADE")
         // The CASCADE takes `workspaces` with it (by constraint, not data); both go back (#146).
         DefaultWorkspaceFixture.ensure(jdbc)
         alice("inviter@company.com")
@@ -63,7 +63,7 @@ class WorkspaceInvitationMaterialiseIntegrationTest {
         inviter = users.findByEmail("inviter@company.com").shouldNotBeNull()
     }
 
-    private fun alice(email: String): User = users.insert(email, email.substringBefore('@'), null, "google", "sub-$email", isAdmin = false)
+    private fun alice(email: String): User = users.insertHumanFixture(email, email.substringBefore('@'), null, "google", "sub-$email", isAdmin = false)
 
     private fun insertWorkspace(name: String): Workspace {
         jdbc.jdbcTemplate.update(

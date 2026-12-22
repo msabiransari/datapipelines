@@ -432,16 +432,16 @@ class PipelineRestoreAuditE2eTest : SharedOneProviderNoSchedulerE2eBase() {
                             "('$OTHER_WORKSPACE_ID', '$OTHER_WORKSPACE', 'Pipeline restore audit E2E other') ON CONFLICT (id) DO NOTHING",
                     )
                     statement.execute(
-                        """
+                        SharedE2e.withHumanDirectory("""
                         INSERT INTO users (id, email, display_name, provider, provider_subject, is_active) VALUES
                             ('$ADMIN_ID', 'pra-admin@e2e.test', 'PRA Admin', 'test', 'pra-admin-sub', TRUE)
-                        """.trimIndent(),
+                        """.trimIndent()),
                     )
                     statement.execute(
-                        """
+                        SharedE2e.withHumanDirectory("""
                         INSERT INTO users (id, email, display_name, provider, provider_subject, is_active) VALUES
                             ('$OTHER_ADMIN_ID', 'pra-other@e2e.test', 'PRA Other', 'test', 'pra-other-sub', TRUE)
-                        """.trimIndent(),
+                        """.trimIndent()),
                     )
                     statement.execute(
                         "INSERT INTO workspace_members (workspace_id, user_id, role)" +

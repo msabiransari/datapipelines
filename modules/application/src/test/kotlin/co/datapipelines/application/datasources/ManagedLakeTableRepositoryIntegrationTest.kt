@@ -48,10 +48,7 @@ class ManagedLakeTableRepositoryIntegrationTest {
         )
         jdbc.update(DEFAULT_PROFILE, emptyMap<String, Any>())
         userId = UUID.randomUUID()
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'T', 'google', :sub)",
-            mapOf("id" to userId, "email" to "u$userId@example.com", "sub" to "sub-$userId"),
-        )
+        SharedPostgres.insertHumanUser(jdbc, id = userId, email = "u$userId@example.com", displayName = "T", provider = "google", providerSubject = "sub-$userId")
         listOf(LAKE, "other_lake").forEach { name ->
             jdbc.update(
                 "INSERT INTO datasources (name, display_name, dialect, jdbc_url, credential_kind, created_by) " +
@@ -258,7 +255,7 @@ class ManagedLakeTableRepositoryIntegrationTest {
 
         /**
          * V61's `production` profile (the default), re-inserted after the truncation: `lake_profiles.created_by`
-         * references `users`, so `TRUNCATE users CASCADE` empties it, and a managed table's INSERT takes the default
+         * references `users`, so `TRUNCATE auth_identity_bindings, auth_identities, users CASCADE` empties it, and a managed table's INSERT takes the default
          * profile by a sub-select (brief 956 D5). Nothing here reads its values; they are the built-ins so the row stays
          * a valid profile for any later reader of this database.
          */

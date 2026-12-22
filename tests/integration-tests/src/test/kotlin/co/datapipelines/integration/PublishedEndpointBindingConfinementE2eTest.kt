@@ -342,10 +342,10 @@ class PublishedEndpointBindingConfinementE2eTest : SharedLocalAuthE2eBase() {
             .use { connection ->
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        """
+                        SharedE2e.withHumanDirectory("""
                         INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
                         VALUES ('$ADMIN_USER', 'conf-admin@datapipelines.test', 'Conf Admin', 'test', 'conf-admin', TRUE, TRUE)
-                        """.trimIndent(),
+                        """.trimIndent()),
                     )
                     statement.execute(
                         """

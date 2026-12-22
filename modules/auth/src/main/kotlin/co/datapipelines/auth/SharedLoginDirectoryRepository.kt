@@ -1,0 +1,496 @@
+package co.datapipelines.auth
+
+import com.fasterxml.jackson.databind.ObjectMapper
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.core.RowMapper
+import java.sql.ResultSet
+import java.sql.Timestamp
+import java.util.UUID
+
+/**
+ * Primary-PostgreSQL JDBC repository for the shared human login directory tables created by V78 (#1337).
+ * Bypasses [AuthCache] on every read and write. Runtime holds SELECT only on `auth_directory_readiness`
+ * and `auth_directory_inventory`, and INSERT+SELECT only on `auth_directory_audit`.
+ */
+@Suppress("TooManyFunctions")
+class SharedLoginDirectoryRepository(
+    private val jdbc: JdbcTemplate,
+    private val objectMapper: ObjectMapper,
+) {
+    fun readReadiness(): AuthDirectoryReadinessRow? =
+        jdbc
+            .query("SELECT $READINESS_COLUMNS FROM public.auth_directory_readiness WHERE singleton_key = 1", READINESS_MAPPER)
+            .singleOrNull()
+
+    /** Locks the primary readiness row `FOR SHARE` so concurrent migrations/holds serialize cleanly. */
+    fun lockReadinessForShare(): AuthDirectoryReadinessRow? =
+        jdbc
+            .query(
+                "SELECT $READINESS_COLUMNS FROM public.auth_directory_readiness WHERE singleton_key = 1 FOR SHARE",
+                READINESS_MAPPER,
+            ).singleOrNull()
+
+    fun nextGeneration(): Long =
+        requireNotNull(jdbc.queryForObject("SELECT nextval('public.auth_directory_generation_seq')", Long::class.java))
+
+    fun findIdentityByEmailForUpdate(normalizedEmail: String): AuthIdentityRow? =
+        jdbc
+            .query(
+                "SELECT $IDENTITY_COLUMNS FROM public.auth_identities WHERE normalized_email = ? FOR UPDATE",
+                IDENTITY_MAPPER,
+                normalizedEmail,
+            ).singleOrNull()
+
+    fun findIdentityByIdForUpdate(id: UUID): AuthIdentityRow? =
+        jdbc
+            .query("SELECT $IDENTITY_COLUMNS FROM public.auth_identities WHERE id = ? FOR UPDATE", IDENTITY_MAPPER, id)
+            .singleOrNull()
+
+    fun findIdentityByEmailAndSide(
+        normalizedEmail: String,
+        side: LoginSide,
+    ): AuthIdentityRow? =
+        jdbc
+            .query(
+                "SELECT $IDENTITY_COLUMNS FROM public.auth_identities WHERE normalized_email = ? AND side = ?",
+                IDENTITY_MAPPER,
+                normalizedEmail,
+                side.wire,
+            ).singleOrNull()
+
+    fun findIdentitiesByAccountForUpdate(
+        side: LoginSide,
+        localAccountId: UUID,
+    ): List<AuthIdentityRow> =
+        jdbc.query(
+            "SELECT $IDENTITY_COLUMNS FROM public.auth_identities WHERE side = ? AND local_account_id = ? ORDER BY id FOR UPDATE",
+            IDENTITY_MAPPER,
+            side.wire,
+            localAccountId,
+        )
+
+    fun findIdentitiesByAccount(
+        side: LoginSide,
+        localAccountId: UUID,
+    ): List<AuthIdentityRow> =
+        jdbc.query(
+            "SELECT $IDENTITY_COLUMNS FROM public.auth_identities WHERE side = ? AND local_account_id = ? ORDER BY created_at, id",
+            IDENTITY_MAPPER,
+            side.wire,
+            localAccountId,
+        )
+
+    /**
+     * Serializes an absent-key race on `normalized_email` via unique insert (`ON CONFLICT DO NOTHING`):
+     * returns the newly inserted row if this transaction won, or null if another transaction owns the key.
+     */
+    @Suppress("LongParameterList")
+    fun insertIdentityIfAbsent(
+        id: UUID,
+        normalizedEmail: String,
+        side: LoginSide,
+        localAccountId: UUID,
+        state: DirectoryReservationState,
+        everActive: Boolean,
+        generation: Long,
+        intentId: UUID?,
+    ): AuthIdentityRow? =
+        jdbc
+            .query(
+                """
+                INSERT INTO public.auth_identities (
+                    id, normalized_email, side, local_account_id, state, ever_active, generation, revision, intent_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                ON CONFLICT (normalized_email) DO NOTHING
+                RETURNING $IDENTITY_COLUMNS
+                """,
+                IDENTITY_MAPPER,
+                id,
+                normalizedEmail,
+                side.wire,
+                localAccountId,
+                state.wire,
+                everActive,
+                generation,
+                intentId,
+            ).singleOrNull()
+
+    fun updateIdentityState(
+        id: UUID,
+        state: DirectoryReservationState,
+        everActive: Boolean,
+        intentId: UUID? = null,
+    ): AuthIdentityRow? =
+        jdbc
+            .query(
+                """
+                UPDATE public.auth_identities
+                   SET state = ?,
+                       ever_active = ever_active OR ?,
+                       intent_id = COALESCE(?, intent_id),
+                       revoked_at = CASE WHEN ? = 'REVOKED' THEN COALESCE(revoked_at, clock_timestamp()) ELSE NULL END,
+                       revision = revision + 1,
+                       updated_at = clock_timestamp()
+                 WHERE id = ?
+                RETURNING $IDENTITY_COLUMNS
+                """,
+                IDENTITY_MAPPER,
+                state.wire,
+                everActive,
+                intentId,
+                state.wire,
+                id,
+            ).singleOrNull()
+
+    fun bumpIdentityRevision(id: UUID): AuthIdentityRow? =
+        jdbc
+            .query(
+                """
+                UPDATE public.auth_identities
+                   SET revision = revision + 1,
+                       updated_at = clock_timestamp()
+                 WHERE id = ?
+                RETURNING $IDENTITY_COLUMNS
+                """,
+                IDENTITY_MAPPER,
+                id,
+            ).singleOrNull()
+
+    /** Deletes ONLY a proven never-active PENDING identity row with no remaining bindings (#1337 §A.2). */
+    fun deleteNeverActiveIdentity(id: UUID): Boolean =
+        jdbc.update(
+            """
+            DELETE FROM public.auth_identities
+             WHERE id = ?
+               AND state = 'PENDING'
+               AND ever_active = FALSE
+               AND NOT EXISTS (SELECT 1 FROM public.auth_identity_bindings b WHERE b.identity_id = ?)
+            """,
+            id,
+            id,
+        ) == 1
+
+    fun findBindingByCredentialForUpdate(
+        namespaceKind: NamespaceKind,
+        namespaceValue: String,
+        subject: String,
+    ): AuthIdentityBindingRow? =
+        jdbc
+            .query(
+                """
+                SELECT $BINDING_COLUMNS
+                  FROM public.auth_identity_bindings
+                 WHERE namespace_kind = ? AND namespace_value = ? AND subject = ?
+                   FOR UPDATE
+                """,
+                BINDING_MAPPER,
+                namespaceKind.wire,
+                namespaceValue,
+                subject,
+            ).singleOrNull()
+
+    fun findBindingByCredentialAndSide(
+        namespaceKind: NamespaceKind,
+        namespaceValue: String,
+        subject: String,
+        side: LoginSide,
+    ): AuthIdentityBindingRow? =
+        jdbc
+            .query(
+                """
+                SELECT $BINDING_COLUMNS
+                  FROM public.auth_identity_bindings
+                 WHERE namespace_kind = ? AND namespace_value = ? AND subject = ? AND side = ?
+                """,
+                BINDING_MAPPER,
+                namespaceKind.wire,
+                namespaceValue,
+                subject,
+                side.wire,
+            ).singleOrNull()
+
+    fun findBindingByIdForUpdate(id: UUID): AuthIdentityBindingRow? =
+        jdbc
+            .query("SELECT $BINDING_COLUMNS FROM public.auth_identity_bindings WHERE id = ? FOR UPDATE", BINDING_MAPPER, id)
+            .singleOrNull()
+
+    fun findBindingByIdAndSide(
+        id: UUID,
+        side: LoginSide,
+    ): AuthIdentityBindingRow? =
+        jdbc
+            .query(
+                "SELECT $BINDING_COLUMNS FROM public.auth_identity_bindings WHERE id = ? AND side = ?",
+                BINDING_MAPPER,
+                id,
+                side.wire,
+            ).singleOrNull()
+
+    fun findActiveBindingForAccount(
+        side: LoginSide,
+        localAccountId: UUID,
+    ): AuthIdentityBindingRow? =
+        jdbc
+            .query(
+                """
+                SELECT $BINDING_COLUMNS
+                  FROM public.auth_identity_bindings
+                 WHERE side = ? AND local_account_id = ? AND state = 'ACTIVE'
+                 ORDER BY created_at DESC, id DESC
+                 LIMIT 1
+                """,
+                BINDING_MAPPER,
+                side.wire,
+                localAccountId,
+            ).singleOrNull()
+
+    fun findBindingsByAccountForUpdate(
+        side: LoginSide,
+        localAccountId: UUID,
+    ): List<AuthIdentityBindingRow> =
+        jdbc.query(
+            "SELECT $BINDING_COLUMNS FROM public.auth_identity_bindings WHERE side = ? AND local_account_id = ? ORDER BY id FOR UPDATE",
+            BINDING_MAPPER,
+            side.wire,
+            localAccountId,
+        )
+
+    fun findBindingsByAccount(
+        side: LoginSide,
+        localAccountId: UUID,
+    ): List<AuthIdentityBindingRow> =
+        jdbc.query(
+            "SELECT $BINDING_COLUMNS FROM public.auth_identity_bindings WHERE side = ? AND local_account_id = ? ORDER BY created_at, id",
+            BINDING_MAPPER,
+            side.wire,
+            localAccountId,
+        )
+
+    /** Serializes an absent-key race on `(namespace_kind, namespace_value, subject)` via unique insert. */
+    @Suppress("LongParameterList")
+    fun insertBindingIfAbsent(
+        id: UUID,
+        identityId: UUID?,
+        side: LoginSide,
+        localAccountId: UUID,
+        credential: VerifiedCredentialInput,
+        state: DirectoryReservationState,
+        everActive: Boolean,
+        generation: Long,
+        intentId: UUID?,
+    ): AuthIdentityBindingRow? =
+        jdbc
+            .query(
+                """
+                INSERT INTO public.auth_identity_bindings (
+                    id, identity_id, side, local_account_id,
+                    provider_id, provider_revision, namespace_kind, namespace_value, subject,
+                    state, ever_active, generation, revision, intent_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                ON CONFLICT (namespace_kind, namespace_value, subject) DO NOTHING
+                RETURNING $BINDING_COLUMNS
+                """,
+                BINDING_MAPPER,
+                id,
+                identityId,
+                side.wire,
+                localAccountId,
+                credential.providerId,
+                credential.providerRevision,
+                credential.namespaceKind.wire,
+                credential.namespaceValue,
+                credential.subject,
+                state.wire,
+                everActive,
+                generation,
+                intentId,
+            ).singleOrNull()
+
+    fun updateBindingState(
+        id: UUID,
+        state: DirectoryReservationState,
+        everActive: Boolean,
+        providerRevision: Long? = null,
+    ): AuthIdentityBindingRow? =
+        jdbc
+            .query(
+                """
+                UPDATE public.auth_identity_bindings
+                   SET state = ?,
+                       ever_active = ever_active OR ?,
+                       provider_revision = COALESCE(?, provider_revision),
+                       revoked_at = CASE WHEN ? = 'REVOKED' THEN COALESCE(revoked_at, clock_timestamp()) ELSE NULL END,
+                       revision = revision + 1,
+                       updated_at = clock_timestamp()
+                 WHERE id = ?
+                RETURNING $BINDING_COLUMNS
+                """,
+                BINDING_MAPPER,
+                state.wire,
+                everActive,
+                providerRevision,
+                state.wire,
+                id,
+            ).singleOrNull()
+
+    /** Deletes ONLY a proven never-active PENDING binding row (#1337 §A.2). */
+    fun deleteNeverActiveBinding(id: UUID): Boolean =
+        jdbc.update(
+            "DELETE FROM public.auth_identity_bindings WHERE id = ? AND state = 'PENDING' AND ever_active = FALSE",
+            id,
+        ) == 1
+
+    fun findVerifiedNamespace(
+        providerId: UUID,
+        providerRevision: Long,
+    ): AuthProviderNamespaceRow? =
+        jdbc
+            .query(
+                """
+                SELECT provider_id, provider_revision, namespace_kind, namespace_value,
+                       subject_rule_id, evidence_revision, state, created_at, updated_at
+                  FROM public.auth_provider_namespaces
+                 WHERE provider_id = ? AND provider_revision = ? AND state = 'VERIFIED'
+                """,
+                NAMESPACE_MAPPER,
+                providerId,
+                providerRevision,
+            ).singleOrNull()
+
+    /** Append-only audit row in `public.auth_directory_audit`. Never logs raw emails or credentials. */
+    @Suppress("LongParameterList")
+    fun appendAudit(
+        correlationId: UUID,
+        actorSide: String,
+        actorId: String,
+        action: String,
+        targetSide: LoginSide?,
+        targetAccountId: UUID?,
+        identityId: UUID?,
+        bindingId: UUID?,
+        generation: Long?,
+        beforeRevision: Long?,
+        afterRevision: Long?,
+        outcome: String,
+        reasonCode: String,
+        details: Map<String, Any?> = emptyMap(),
+    ) {
+        jdbc.update(
+            """
+            INSERT INTO public.auth_directory_audit (
+                id, correlation_id, actor_side, actor_id, action,
+                target_side, target_account_id, identity_id, binding_id,
+                generation, before_revision, after_revision, outcome, reason_code, details_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+            """,
+            UUID.randomUUID(),
+            correlationId,
+            actorSide,
+            actorId,
+            action,
+            targetSide?.wire,
+            targetAccountId,
+            identityId,
+            bindingId,
+            generation,
+            beforeRevision,
+            afterRevision,
+            outcome,
+            reasonCode,
+            objectMapper.writeValueAsString(details),
+        )
+    }
+
+    private companion object {
+        const val IDENTITY_COLUMNS =
+            "id, normalized_email, side, local_account_id, state, ever_active, generation, revision, " +
+                "intent_id, created_at, updated_at, revoked_at"
+
+        const val BINDING_COLUMNS =
+            "id, identity_id, side, local_account_id, provider_id, provider_revision, namespace_kind, " +
+                "namespace_value, subject, state, ever_active, generation, revision, intent_id, " +
+                "created_at, updated_at, revoked_at"
+
+        const val READINESS_COLUMNS =
+            "schema_version, phase, inventory_generation, checkpoint, expected_system_count, " +
+                "observed_system_count, expected_business_count, observed_business_count, " +
+                "outstanding_conflicts, quarantined_count, business_schema_detected, hold_reason, " +
+                "revision, updated_at"
+
+        val IDENTITY_MAPPER =
+            RowMapper { rs: ResultSet, _: Int ->
+                AuthIdentityRow(
+                    id = rs.getObject("id", UUID::class.java),
+                    normalizedEmail = rs.getString("normalized_email"),
+                    side = LoginSide.fromWire(rs.getString("side")),
+                    localAccountId = rs.getObject("local_account_id", UUID::class.java),
+                    state = DirectoryReservationState.fromWire(rs.getString("state")),
+                    everActive = rs.getBoolean("ever_active"),
+                    generation = rs.getLong("generation"),
+                    revision = rs.getLong("revision"),
+                    intentId = rs.getObject("intent_id", UUID::class.java),
+                    createdAt = rs.getTimestamp("created_at").toInstant(),
+                    updatedAt = rs.getTimestamp("updated_at").toInstant(),
+                    revokedAt = rs.getTimestamp("revoked_at")?.toInstant(),
+                )
+            }
+
+        val BINDING_MAPPER =
+            RowMapper { rs: ResultSet, _: Int ->
+                AuthIdentityBindingRow(
+                    id = rs.getObject("id", UUID::class.java),
+                    identityId = rs.getObject("identity_id", UUID::class.java),
+                    side = LoginSide.fromWire(rs.getString("side")),
+                    localAccountId = rs.getObject("local_account_id", UUID::class.java),
+                    providerId = rs.getObject("provider_id", UUID::class.java),
+                    providerRevision = rs.getLong("provider_revision"),
+                    namespaceKind = NamespaceKind.fromWire(rs.getString("namespace_kind")),
+                    namespaceValue = rs.getString("namespace_value"),
+                    subject = rs.getString("subject"),
+                    state = DirectoryReservationState.fromWire(rs.getString("state")),
+                    everActive = rs.getBoolean("ever_active"),
+                    generation = rs.getLong("generation"),
+                    revision = rs.getLong("revision"),
+                    intentId = rs.getObject("intent_id", UUID::class.java),
+                    createdAt = rs.getTimestamp("created_at").toInstant(),
+                    updatedAt = rs.getTimestamp("updated_at").toInstant(),
+                    revokedAt = rs.getTimestamp("revoked_at")?.toInstant(),
+                )
+            }
+
+        val READINESS_MAPPER =
+            RowMapper { rs: ResultSet, _: Int ->
+                AuthDirectoryReadinessRow(
+                    schemaVersion = rs.getInt("schema_version"),
+                    phase = rs.getString("phase"),
+                    inventoryGeneration = rs.getLong("inventory_generation"),
+                    checkpoint = rs.getString("checkpoint"),
+                    expectedSystemCount = rs.getLong("expected_system_count"),
+                    observedSystemCount = rs.getLong("observed_system_count"),
+                    expectedBusinessCount = rs.getLong("expected_business_count"),
+                    observedBusinessCount = rs.getLong("observed_business_count"),
+                    outstandingConflicts = rs.getLong("outstanding_conflicts"),
+                    quarantinedCount = rs.getLong("quarantined_count"),
+                    businessSchemaDetected = rs.getBoolean("business_schema_detected"),
+                    holdReason = rs.getString("hold_reason"),
+                    revision = rs.getLong("revision"),
+                    updatedAt = rs.getTimestamp("updated_at").toInstant(),
+                )
+            }
+
+        val NAMESPACE_MAPPER =
+            RowMapper { rs: ResultSet, _: Int ->
+                AuthProviderNamespaceRow(
+                    providerId = rs.getObject("provider_id", UUID::class.java),
+                    providerRevision = rs.getLong("provider_revision"),
+                    namespaceKind = NamespaceKind.fromWire(rs.getString("namespace_kind")),
+                    namespaceValue = rs.getString("namespace_value"),
+                    subjectRuleId = rs.getString("subject_rule_id"),
+                    evidenceRevision = rs.getString("evidence_revision"),
+                    state = rs.getString("state"),
+                    createdAt = rs.getTimestamp("created_at").toInstant(),
+                    updatedAt = rs.getTimestamp("updated_at").toInstant(),
+                )
+            }
+    }
+}

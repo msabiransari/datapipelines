@@ -475,13 +475,13 @@ class DashboardRefreshAbortWindowE2eTest : SharedLocalAuthE2eBase() {
             "INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Abort window E2E')",
         )
         sql(
-            """
+            SharedE2e.withHumanDirectory("""
             INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
                 ('$SUPER_ID', 'dw-super@e2e.test', 'DW Super', 'test', 'dw-super-sub', TRUE, TRUE),
                 ('$ADMIN_ID', 'dw-admin@e2e.test', 'DW Admin', 'test', 'dw-admin-sub', TRUE, FALSE),
                 ('$OWNER_ID', 'dw-owner@e2e.test', 'DW Owner', 'test', 'dw-owner-sub', TRUE, FALSE),
                 ('$STRANGER_ID', 'dw-stranger@e2e.test', 'DW Stranger', 'test', 'dw-stranger-sub', TRUE, FALSE)
-            """.trimIndent(),
+            """.trimIndent()),
         )
         sql(
             """

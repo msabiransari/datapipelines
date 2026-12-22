@@ -462,10 +462,10 @@ class ApiKeyMintingTest {
         DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, password_hash, " +
+                    SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, password_hash, " +
                         "password_changed_at, must_change_password) VALUES " +
                         "(gen_random_uuid(), '$email', '${email.substringBefore('@')}', 'local', '$email', TRUE, '$hash', NOW(), FALSE)" +
-                        " ON CONFLICT (email) DO NOTHING",
+                        " ON CONFLICT (email) DO NOTHING"),
                 )
                 statement.execute(
                     "INSERT INTO workspace_members (workspace_id, user_id, role) " +

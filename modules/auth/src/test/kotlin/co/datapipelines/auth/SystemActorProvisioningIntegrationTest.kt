@@ -42,7 +42,7 @@ class SystemActorProvisioningIntegrationTest {
 
     @BeforeEach
     fun setUp() {
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE public.auth_identity_bindings, public.auth_identities, users CASCADE")
         // The CASCADE takes `workspaces` with it (by constraint, not data); both go back (#146).
         DefaultWorkspaceFixture.ensure(jdbc)
         SharedPostgres.ownerJdbc.execute("TRUNCATE audit_log")
@@ -52,7 +52,14 @@ class SystemActorProvisioningIntegrationTest {
     /** The production wiring, with the real audit writer. */
     private fun service(bootstrapAdmin: String? = null): UserService {
         val properties = AuthProperties(bootstrapAdminEmail = bootstrapAdmin)
-        return UserService(users, AuthCache(properties), properties, AuditLogger(jdbc, ObjectMapper()))
+        val ds = requireNotNull(jdbc.jdbcTemplate.dataSource)
+        return UserService(
+            users,
+            AuthCache(properties),
+            properties,
+            AuditLogger(jdbc, ObjectMapper()),
+            sharedLoginDirectory = SharedPostgres.testDirectoryPort(ds),
+        )
     }
 
     // -------------------------------------------------------------------- provisioning

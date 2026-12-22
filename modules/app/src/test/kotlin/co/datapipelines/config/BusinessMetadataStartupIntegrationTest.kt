@@ -55,7 +55,7 @@ class BusinessMetadataStartupIntegrationTest {
         admin.queryForObject(
             "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'business_auth' AND table_type = 'BASE TABLE'",
             Int::class.java,
-        ) shouldBe 35 // 34 product tables + flyway_schema_history
+        ) shouldBe 37 // 36 product tables + flyway_schema_history
         admin.queryForObject(
             "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'customer_auth'",
             Int::class.java,
@@ -72,6 +72,11 @@ class BusinessMetadataStartupIntegrationTest {
         assertSqlState42501 { runtime.queryForObject("SELECT count(*) FROM business_auth.flyway_schema_history", Int::class.java) }
         assertSqlState42501 { runtime.execute("CREATE TABLE business_auth.unwanted (id int)") }
         assertSqlState42501 { runtime.execute("TRUNCATE business_auth.audit_events") }
+        assertSqlState42501 { runtime.update("UPDATE public.auth_directory_readiness SET phase = 'HELD'") }
+        runtime.queryForObject(
+            "SELECT phase FROM public.auth_directory_readiness WHERE singleton_key = 1",
+            String::class.java,
+        ) shouldBe "READY"
     }
 
     @Test
@@ -221,6 +226,41 @@ class BusinessMetadataStartupIntegrationTest {
             """.trimIndent(),
             providerId,
         )
+        val identityId = UUID.randomUUID()
+        val bindingId = UUID.randomUUID()
+        runtime.update(
+            """
+            INSERT INTO public.auth_provider_namespaces (
+                provider_id, provider_revision, namespace_kind, namespace_value, subject_rule_id, evidence_revision, state
+            ) VALUES (?, 1, 'oidc_issuer', 'https://idp.example', 'oidc:sub:v1', 'oidc:oidc:sub:v1:rev:1', 'VERIFIED')
+            """.trimIndent(),
+            providerId,
+        )
+        runtime.update(
+            """
+            INSERT INTO public.auth_identities (
+                id, normalized_email, side, local_account_id, state, ever_active, generation, revision
+            ) VALUES (?, 'biz-startup@example.test', 'business', ?, 'PENDING', FALSE, nextval('public.auth_directory_generation_seq'), 1)
+            """.trimIndent(),
+            identityId,
+            principalId,
+        )
+        runtime.update(
+            """
+            INSERT INTO public.auth_identity_bindings (
+                id, identity_id, side, local_account_id, provider_id, provider_revision,
+                namespace_kind, namespace_value, subject, state, ever_active, generation, revision
+            ) VALUES (
+                ?, ?, 'business', ?, ?, 1,
+                'oidc_issuer', 'https://idp.example', 'sub-1', 'PENDING', FALSE,
+                nextval('public.auth_directory_generation_seq'), 1
+            )
+            """.trimIndent(),
+            bindingId,
+            identityId,
+            principalId,
+            providerId,
+        )
         runtime.update("INSERT INTO business_auth.principals (id, kind, status) VALUES (?, 'human', 'ACTIVE')", principalId)
         runtime.update(
             "INSERT INTO business_auth.clients (id, code, display_name, kind, enabled, state, pkce_method, token_endpoint_auth_method) " +
@@ -228,11 +268,13 @@ class BusinessMetadataStartupIntegrationTest {
             clientId,
         )
         runtime.update(
-            "INSERT INTO business_auth.identity_links (id, principal_id, provider_id, issuer, subject, status) " +
-                "VALUES (?, ?, ?, 'https://idp.example', 'sub-1', 'PENDING')",
+            "INSERT INTO business_auth.identity_links " +
+                "(id, principal_id, provider_id, issuer, subject, status, auth_binding_id, auth_binding_side, namespace_kind) " +
+                "VALUES (?, ?, ?, 'https://idp.example', 'sub-1', 'PENDING', ?, 'business', 'oidc_issuer')",
             linkId,
             principalId,
             providerId,
+            bindingId,
         )
         runtime.update(
             "INSERT INTO business_auth.sessions (sid, client_id, subject_principal_id, restore_epoch, state, expires_at) " +

@@ -42,18 +42,17 @@ class LakeReferenceIndexRepositoryIntegrationTest {
 
     @BeforeEach
     fun clean() {
-        SharedPostgres.ownerJdbc.execute("TRUNCATE lake_reference_scans, pipelines, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE lake_reference_scans, pipelines, auth_identity_bindings, auth_identities, users CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE', 'default', 'Default') ON CONFLICT (id) DO NOTHING",
         )
         owner =
-            checkNotNull(
-                jdbc.queryForObject(
-                    "INSERT INTO users (email, display_name, provider, provider_subject) " +
-                        "VALUES (:email, 'Owner', 'google', :sub) RETURNING id",
-                    mapOf("email" to "e778-${UUID.randomUUID()}@example.com", "sub" to "sub-${UUID.randomUUID()}"),
-                    UUID::class.java,
-                ),
+            SharedPostgres.insertHumanUser(
+                jdbc,
+                email = "e778-${UUID.randomUUID()}@example.com",
+                displayName = "Owner",
+                provider = "google",
+                providerSubject = "sub-${UUID.randomUUID()}",
             )
     }
 

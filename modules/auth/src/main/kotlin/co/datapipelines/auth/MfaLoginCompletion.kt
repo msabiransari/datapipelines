@@ -23,6 +23,8 @@ class MfaLoginCompletion(
     private val mailNotices: MailNotices = MailNotices.NONE,
     private val consentReturnEnabled: Boolean = false,
     private val signInGate: ProviderSignInGate? = null,
+    private val sharedLoginDirectory: SharedLoginDirectoryPort? = null,
+    private val userRepository: UserRepository? = null,
 ) {
     private val tx = TransactionTemplate(transactionManager)
 
@@ -58,16 +60,54 @@ class MfaLoginCompletion(
     ): CompletedSession {
         val gate = signInGate
         if (challenge.loginMethod != LoginMethod.OIDC || gate == null) {
-            return issueLogin(user, challenge, factorEpoch, now, sourceIp, userAgent)
+            return tx.execute {
+                val live = verifyLiveLoginIdentity(user, challenge)
+                val workspace = workspaceService.workspaceForLogin(live, live.email, challenge.loginMethod)?.name
+                issueLogin(live, challenge, factorEpoch, now, sourceIp, userAgent, workspace)
+            }!!
         }
-        requireHeld(challenge, gate.underPin(challenge.providerPin, registrationId = null) {})
-        val workspace = workspaceService.workspaceForLogin(user, user.email, challenge.loginMethod)?.name
         return requireHeld(
             challenge,
             gate.underPin(challenge.providerPin, registrationId = null) {
-                issueLogin(user, challenge, factorEpoch, now, sourceIp, userAgent, workspace)
+                val live = verifyLiveLoginIdentity(user, challenge)
+                val workspace = workspaceService.workspaceForLogin(live, live.email, challenge.loginMethod)?.name
+                issueLogin(live, challenge, factorEpoch, now, sourceIp, userAgent, workspace)
             },
         )
+    }
+
+    /**
+     * #1337 §A.2: under the completing transaction lock, verify the System human is still active,
+     * its directory identity is ACTIVE at the canonical email, and (for provider logins carrying a
+     * binding pin) the binding is still ACTIVE at the exact pinned revision — before consuming any
+     * pending workspace invitation or issuing a session JWT.
+     */
+    private fun verifyLiveLoginIdentity(
+        user: User,
+        challenge: MfaChallenge,
+    ): User {
+        val live = userRepository?.findByIdForUpdate(user.id) ?: user
+        if (!live.isHuman || !live.isActive) {
+            throw SessionInvalidException("Account is no longer active for sign-in")
+        }
+        val dir = sharedLoginDirectory ?: return live
+        val identity = dir.findSystemIdentityByAccount(live.id)
+        if (identity == null || identity.state != DirectoryReservationState.ACTIVE || identity.normalizedEmail != live.email) {
+            throw SessionInvalidException("System login directory reservation is no longer active")
+        }
+        val bindingId = challenge.authBindingId
+        if (bindingId != null) {
+            val binding = dir.findBindingForSide(bindingId, LoginSide.SYSTEM)
+            val bindingValid =
+                binding != null &&
+                    binding.state == DirectoryReservationState.ACTIVE &&
+                    binding.localAccountId == live.id &&
+                    (challenge.authBindingRevision == null || binding.revision == challenge.authBindingRevision)
+            if (!bindingValid) {
+                throw SessionInvalidException("Identity binding for this sign-in is no longer active")
+            }
+        }
+        return live
     }
 
     private fun <T> requireHeld(
@@ -115,6 +155,8 @@ class MfaLoginCompletion(
                 primaryAtEpochSeconds = challenge.primaryAuthenticatedAt.epochSecond,
                 providerId = challenge.providerPin?.id,
                 providerRevision = challenge.providerPin?.revision,
+                bindingId = challenge.authBindingId,
+                bindingRevision = challenge.authBindingRevision,
             )
         return CompletedSession(
             jwt = jwt,

@@ -1,5 +1,7 @@
 package co.datapipelines.web.parity
 
+import co.datapipelines.web.SharedPostgres
+
 import co.datapipelines.application.endpoints.EndpointVersionBody
 import co.datapipelines.application.endpoints.PublishedEndpointVersionRepository
 import co.datapipelines.datasources.Datasource
@@ -35,11 +37,7 @@ internal class ParityContent(
     private val jdbc = parityServer.jdbc
 
     fun people() {
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject)" +
-                " VALUES (:id, 'parity@example.com', 'Parity', 'google', 'parity')",
-            mapOf("id" to ACTOR),
-        )
+        SharedPostgres.insertHumanUser(jdbc, id = ACTOR, email = "u${UUID.randomUUID()}@example.com", displayName = "T", provider = "google", providerSubject = "u${UUID.randomUUID()}@example.com")
     }
 
     fun workspace(

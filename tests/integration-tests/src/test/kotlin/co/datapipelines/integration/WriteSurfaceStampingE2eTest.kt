@@ -302,12 +302,12 @@ class WriteSurfaceStampingE2eTest : SharedTwoProviderOidcE2eBase() {
             DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        """
+                        SharedE2e.withHumanDirectory("""
                         INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
                         VALUES ('$ADMIN_USER_ID', 'e2e-via@datapipelines.test', 'Via Probe',
                                 'test', 'e2e-via-sub', TRUE, TRUE)
                         ON CONFLICT (id) DO NOTHING
-                        """.trimIndent(),
+                        """.trimIndent()),
                     )
                     statement.execute(
                         "INSERT INTO workspace_members (workspace_id, user_id, role)" +

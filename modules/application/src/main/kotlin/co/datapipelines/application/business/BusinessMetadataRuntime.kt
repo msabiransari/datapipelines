@@ -2,6 +2,10 @@ package co.datapipelines.application.business
 
 import co.datapipelines.application.authority.AuthorityFenceGate
 import co.datapipelines.application.authority.AuthorityTransitionRuntime
+import co.datapipelines.auth.AuthProviderRepository
+import co.datapipelines.auth.SharedLoginDirectoryPort
+import co.datapipelines.auth.business.BusinessDomainReceiptVerifier
+import co.datapipelines.auth.business.BusinessIdentityAttemptVerifier
 import co.datapipelines.authorization.BusinessAdministration
 import co.datapipelines.authorization.BusinessControlledAuthority
 import co.datapipelines.authorization.BusinessDefinitions
@@ -26,6 +30,10 @@ class BusinessMetadataSpec(
      * null leaves every command that ends an authority refused as impaired.
      */
     val transitions: ((BusinessTransitionAdapters) -> TransitionService)? = null,
+    val sharedLoginDirectory: SharedLoginDirectoryPort? = null,
+    val providerRepository: AuthProviderRepository? = null,
+    val attemptVerifier: BusinessIdentityAttemptVerifier = BusinessIdentityAttemptVerifier.FAIL_CLOSED,
+    val receiptVerifier: BusinessDomainReceiptVerifier = BusinessDomainReceiptVerifier.FAIL_CLOSED,
 ) {
     companion object {
         /**
@@ -36,18 +44,22 @@ class BusinessMetadataSpec(
             repositories: BusinessRepositories,
             metadataTransactionManager: PlatformTransactionManager,
             authority: AuthorityTransitionRuntime,
+            sharedLoginDirectory: SharedLoginDirectoryPort? = null,
+            providerRepository: AuthProviderRepository? = null,
         ): BusinessMetadataSpec =
             BusinessMetadataSpec(
                 repositories = repositories,
                 metadataTransactionManager = metadataTransactionManager,
                 fences = authority.fences,
                 transitions = authority.takeIf { it.isActive }?.let { it::businessTransitions },
+                sharedLoginDirectory = sharedLoginDirectory,
+                providerRepository = providerRepository,
             )
     }
 }
 
 /**
- * The one façade over the Business metadata ports (#1292). `modules/web` declares it by application and auth types only;
+ * The one façade over the Business metadata ports (#1292, #1337). `modules/web` declares it by application and auth types only;
  * later lanes take the ports from its accessors inside `modules/application`. The inactive form has no port at all.
  */
 class BusinessMetadataRuntime private constructor(
@@ -60,6 +72,7 @@ class BusinessMetadataRuntime private constructor(
         val administration: BusinessAdministration,
         val transitionAdapters: BusinessTransitionAdapters,
         val registryAccess: BusinessRegistryAccess,
+        val enrollment: BusinessIdentityEnrollmentService?,
     )
 
     val isActive: Boolean get() = ports != null
@@ -77,6 +90,10 @@ class BusinessMetadataRuntime private constructor(
 
     /** The live caller, scope and approval checks the Business registry shares with these ports (#1293 R2-D7, R2-D8). */
     val registryAccess: BusinessRegistryAccess get() = active().registryAccess
+
+    /** Internal #1254/#1300 Business identity enrollment writer (#1337 §A.2). */
+    val enrollment: BusinessIdentityEnrollmentService
+        get() = checkNotNull(active().enrollment) { "Shared login directory and provider repository are required for enrollment" }
 
     private fun active(): Ports = checkNotNull(ports) { "The Business metadata runtime is inactive" }
 
@@ -97,7 +114,15 @@ class BusinessMetadataRuntime private constructor(
             val repos = spec.repositories
             val transactions = BusinessTransactions(spec.metadataTransactionManager)
             val audit = BusinessAuditTrail(repos.installation, transactions)
-            val core = BusinessAdminCore(repos, spec.domainOccupancy, spec.controlledAuthority)
+            val core =
+                BusinessAdminCore(
+                    repos = repos,
+                    domainOccupancy = spec.domainOccupancy,
+                    controlledAuthority = spec.controlledAuthority,
+                    sharedLoginDirectory = spec.sharedLoginDirectory,
+                    providerRepository = spec.providerRepository,
+                    receiptVerifier = spec.receiptVerifier,
+                )
             val join = BusinessReductionJoin(core, audit, repos.installation)
             val grants = JdbcBusinessGrantStore(repos.grants, spec.controlledAuthority)
             val adapters =
@@ -108,6 +133,19 @@ class BusinessMetadataRuntime private constructor(
                     applier = BusinessTransitionApplier(repos),
                 )
             val reductions = BusinessReductions(repos, core, join, transactions, spec.transitions?.invoke(adapters))
+            val enrollment =
+                if (spec.sharedLoginDirectory != null && spec.providerRepository != null) {
+                    BusinessIdentityEnrollmentService(
+                        repos = repos,
+                        providerRepository = spec.providerRepository,
+                        sharedLoginDirectory = spec.sharedLoginDirectory,
+                        transactionManager = spec.metadataTransactionManager,
+                        attemptVerifier = spec.attemptVerifier,
+                        receiptVerifier = spec.receiptVerifier,
+                    )
+                } else {
+                    null
+                }
             return BusinessMetadataRuntime(
                 Ports(
                     directory = JdbcBusinessDirectory(repos.identity),
@@ -123,6 +161,7 @@ class BusinessMetadataRuntime private constructor(
                         ),
                     transitionAdapters = adapters,
                     registryAccess = BusinessRegistryAccess(repos, BusinessCallerAuthority(repos.grants, spec.controlledAuthority)),
+                    enrollment = enrollment,
                 ),
             )
         }

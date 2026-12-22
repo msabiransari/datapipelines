@@ -2705,8 +2705,8 @@ class PromotionTreeWalkE2eTest {
     /** REPOSITORY FIXTURE — a promoter member of dev's workspace, as `PromotionSenderIntegrationTest.seedMembers` makes one. */
     private fun seedPromoterOnDev() {
         devJdbc.execute(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                "('$PROMOTER_ID', '$PROMOTER_EMAIL', 'promoter', 'test', '$PROMOTER_EMAIL', TRUE, FALSE) ON CONFLICT DO NOTHING",
+            SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                "('$PROMOTER_ID', '$PROMOTER_EMAIL', 'promoter', 'test', '$PROMOTER_EMAIL', TRUE, FALSE) ON CONFLICT DO NOTHING"),
         )
         devJdbc.execute(
             "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WORKSPACE_ID', '$PROMOTER_ID', 'promoter') " +

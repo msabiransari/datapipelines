@@ -43,7 +43,9 @@ class LearnedFactRepositoryIntegrationTest {
     @BeforeEach
     fun setUp() {
         repository = LearnedFactRepository(jdbc)
-        SharedPostgres.ownerJdbc.execute("TRUNCATE learned_facts, datasource_workspaces, datasources, workspaces, users CASCADE")
+        SharedPostgres.ownerJdbc.execute(
+            "TRUNCATE learned_facts, datasource_workspaces, datasources, workspaces, users, auth_identities CASCADE",
+        )
         actor = insertUser("learner@example.com", "sub-learner")
         alpha = insertWorkspace("alpha")
         beta = insertWorkspace("beta")
@@ -167,13 +169,12 @@ class LearnedFactRepositoryIntegrationTest {
         email: String,
         subject: String,
     ): UUID =
-        checkNotNull(
-            jdbc.queryForObject(
-                "INSERT INTO users (email, display_name, provider, provider_subject)" +
-                    " VALUES (:email, 'Learner', 'google', :subject) RETURNING id",
-                mapOf("email" to email, "subject" to subject),
-                UUID::class.java,
-            ),
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc.jdbcTemplate,
+            email = email,
+            displayName = "Learner",
+            provider = "google",
+            providerSubject = subject,
         )
 
     private fun insertWorkspace(name: String): UUID =

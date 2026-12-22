@@ -1,8 +1,11 @@
 package co.datapipelines.application.business
 
 import co.datapipelines.application.business.BusinessAdminPolicy.storedScope
+import co.datapipelines.auth.AuthProviderRepository
+import co.datapipelines.auth.SharedLoginDirectoryPort
 import co.datapipelines.auth.business.BusinessAssignmentRow
 import co.datapipelines.auth.business.BusinessCommandReceiptRow
+import co.datapipelines.auth.business.BusinessDomainReceiptVerifier
 import co.datapipelines.auth.business.BusinessInstallationRow
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessControlledAuthority
@@ -16,16 +19,21 @@ import java.util.UUID
  *
  * Lock order: the installation row, the principals by id, the role codes, then the grant rows.
  */
+@Suppress("LongParameterList")
 internal class BusinessAdminCore(
     private val repos: BusinessRepositories,
     domainOccupancy: BusinessDomainOccupancy,
     controlledAuthority: BusinessControlledAuthority,
+    sharedLoginDirectory: SharedLoginDirectoryPort? = null,
+    providerRepository: AuthProviderRepository? = null,
+    receiptVerifier: BusinessDomainReceiptVerifier = BusinessDomainReceiptVerifier.FAIL_CLOSED,
 ) {
     private val facts = BusinessCommandFactsReader(repos)
     private val callers = BusinessCallerAuthority(repos.grants, controlledAuthority)
     private val rolePins = BusinessRolePins(repos)
     private val approvals = BusinessApprovalGate(repos, rolePins, callers)
-    private val identityOps = BusinessAdminIdentityOps(repos, domainOccupancy)
+    private val identityOps =
+        BusinessAdminIdentityOps(repos, domainOccupancy, sharedLoginDirectory, providerRepository, receiptVerifier)
     private val grantOps = BusinessAdminGrantOps(repos, rolePins, identityOps)
     private val definitionOps = BusinessAdminDefinitionOps(repos, rolePins)
 

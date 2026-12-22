@@ -72,26 +72,26 @@ class ProviderRegistryRepositoriesIntegrationTest {
         runtimeJdbc = JdbcTemplate(runtimeDs)
         tx = TransactionTemplate(DataSourceTransactionManager(runtimeDs))
         val root = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").isFile }
-        val v72 = MetadataLogins.migration(File(root, "modules/app/src/main/resources/db/migration/V72__write_admission.sql").readText())
-        val v73 = MetadataLogins.migration(File(root, "modules/app/src/main/resources/db/migration/V73__write_recovery.sql").readText())
-        val v77 = MetadataLogins.migration(File(root, "modules/app/src/main/resources/db/migration/V77__provider_registry.sql").readText())
         val bizV1 =
             MetadataLogins.migration(File(root, "modules/app/src/main/resources/db/business-auth/V1__business_metadata.sql").readText())
         val bizV2 =
             MetadataLogins.migration(
                 File(root, "modules/app/src/main/resources/db/business-auth/V2__business_provider_registry.sql").readText(),
             )
+        val bizV3 =
+            MetadataLogins.migration(
+                File(root, "modules/app/src/main/resources/db/business-auth/V3__business_shared_login_directory.sql").readText(),
+            )
+        val reconcile =
+            File(root, "modules/app/src/main/resources/db/reconciliation/V78__shared_login_directory_reconcile.sql").readText()
         DriverManager.getConnection(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password).use { conn ->
             conn.createStatement().use { stmt ->
                 stmt.execute("CREATE SCHEMA IF NOT EXISTS business_auth")
-                stmt.execute("CREATE TABLE IF NOT EXISTS public.users (id UUID PRIMARY KEY)")
-                // V77 adds the provider pin to the MFA challenge rows (#1293 round 5); V71 owns the real table.
-                stmt.execute("CREATE TABLE IF NOT EXISTS public.member_mfa_challenges (id UUID PRIMARY KEY)")
-                stmt.execute(v72)
-                stmt.execute(v73)
-                stmt.execute(v77)
+                RepoFiles.MIGRATION_PATHS.forEach { path -> stmt.execute(MetadataLogins.migration(RepoFiles.read(path))) }
                 stmt.execute(bizV1)
                 stmt.execute(bizV2)
+                stmt.execute(bizV3)
+                stmt.execute(reconcile)
             }
         }
         providerRepo = AuthProviderRepository(runtimeJdbc, mapper)
@@ -107,7 +107,9 @@ class ProviderRegistryRepositoriesIntegrationTest {
             TRUNCATE business_auth.provider_bindings, business_auth.client_redirects, business_auth.client_audiences,
                      business_auth.admission_scopes, business_auth.service_keys, business_auth.service_mappings,
                      business_auth.client_admissions, business_auth.clients, business_auth.memberships,
+                     business_auth.identity_link_attempts, business_auth.identity_link_intents,
                      business_auth.identity_links, business_auth.principals, business_auth.sessions,
+                     public.auth_identity_bindings, public.auth_identities, public.auth_provider_namespaces,
                      public.auth_registry_audit, public.auth_registry_commands, public.auth_provider_versions,
                      public.auth_providers, public.users CASCADE;
             UPDATE public.auth_registry_state
@@ -121,8 +123,7 @@ class ProviderRegistryRepositoriesIntegrationTest {
     @Test
     @Suppress("LongMethod")
     fun `auth provider repository round-trips state, versions, commands, audit, and filters`() {
-        val actorId = UUID.randomUUID()
-        migratorJdbc.update("INSERT INTO public.users (id) VALUES (?)", actorId)
+        val actorId = SharedPostgres.insertHumanUser(migratorJdbc, email = "provider-repo-actor@example.com")
 
         providerRepo.ensureRegistryStateSeeded()
         providerRepo.readRegistryState().initialized.shouldBeFalse()
@@ -258,8 +259,7 @@ class ProviderRegistryRepositoriesIntegrationTest {
 
     @Test
     fun `round-2 reads find a receipt by its transition, settle it once, and pin only System rows`() {
-        val actorId = UUID.randomUUID()
-        migratorJdbc.update("INSERT INTO public.users (id) VALUES (?)", actorId)
+        val actorId = SharedPostgres.insertHumanUser(migratorJdbc, email = "provider-repo-actor@example.com")
         providerRepo.ensureRegistryStateSeeded()
         val provider = insertSampleProvider(actorId)
         val transitionId = UUID.randomUUID()

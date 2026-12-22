@@ -42,17 +42,18 @@ class UiBoundaryShotsBrowserTest : BrowserSuite() {
         java.sql.DriverManager
             .getConnection(SharedBrowserE2e.jdbcUrl, SharedBrowserE2e.username, SharedBrowserE2e.password)
             .use { connection ->
-                connection.createStatement().use { statement ->
-                    statement.execute(
-                        """
-                        INSERT INTO users (id, email, display_name, provider, provider_subject,
-                                           is_active, is_admin, password_hash, must_change_password)
-                        VALUES ('$FIXTURE_ID', '$FIXTURE_EMAIL', 'Fixture Row', 'local', '$FIXTURE_EMAIL',
-                                TRUE, FALSE, 'x', FALSE)
-                        ON CONFLICT (email) DO NOTHING
-                        """.trimIndent(),
-                    )
-                }
+                insertHumanUser(
+                    connection = connection,
+                    id = FIXTURE_ID,
+                    email = FIXTURE_EMAIL,
+                    displayName = "Fixture Row",
+                    provider = "local",
+                    providerSubject = FIXTURE_EMAIL,
+                    isActive = true,
+                    isAdmin = false,
+                    passwordHash = "x",
+                    mustChangePassword = false,
+                )
             }
     }
 

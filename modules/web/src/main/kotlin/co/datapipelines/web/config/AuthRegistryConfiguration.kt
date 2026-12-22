@@ -1,6 +1,7 @@
 package co.datapipelines.web.config
 
 import co.datapipelines.application.authority.AuthorityTransitionRuntime
+import co.datapipelines.application.directory.SharedLoginDirectoryCoordinator
 import co.datapipelines.application.registry.ProviderRegistryRuntime
 import co.datapipelines.application.registry.RegistryRequestDigester
 import co.datapipelines.application.registry.SystemAuthProviderService
@@ -10,9 +11,13 @@ import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.JwtService
 import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.ProviderMetadataHttpClient
+import co.datapipelines.auth.ProviderNamespaceAdapter
 import co.datapipelines.auth.SecretSealer
+import co.datapipelines.auth.SharedLoginDirectoryPort
+import co.datapipelines.auth.SharedLoginDirectoryRepository
 import co.datapipelines.auth.UserRepository
 import com.fasterxml.jackson.databind.ObjectMapper
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -28,6 +33,13 @@ import org.springframework.transaction.PlatformTransactionManager
 class AuthRegistryConfiguration {
     @Bean
     fun providerRegistryRuntime(repository: AuthProviderRepository): ProviderRegistryRuntime = ProviderRegistryRuntime.create(repository)
+
+    /** The ONE transactional writer for the shared human login directory, always wired in both deployment modes (#1337). */
+    @Bean
+    fun sharedLoginDirectoryPort(
+        repository: SharedLoginDirectoryRepository,
+        @Qualifier("metadataTransactionManager") transactionManager: PlatformTransactionManager,
+    ): SharedLoginDirectoryPort = SharedLoginDirectoryCoordinator(repository, transactionManager)
 
     /** The request digest key, derived from the signing secret for this purpose only (R2-D9). */
     @Bean
@@ -47,6 +59,7 @@ class AuthRegistryConfiguration {
         @Qualifier("metadataTransactionManager") transactionManager: PlatformTransactionManager,
         authorityTransitionRuntime: AuthorityTransitionRuntime,
         registryRequestDigester: RegistryRequestDigester,
+        namespaceAdapter: ObjectProvider<ProviderNamespaceAdapter>,
     ): SystemAuthProviderService =
         SystemAuthProviderService(
             repository = repository,
@@ -56,5 +69,6 @@ class AuthRegistryConfiguration {
             transactionManager = transactionManager,
             authority = authorityTransitionRuntime,
             digester = registryRequestDigester,
+            namespaceAdapter = namespaceAdapter.getIfAvailable() ?: ProviderNamespaceAdapter.DEFAULT,
         )
 }

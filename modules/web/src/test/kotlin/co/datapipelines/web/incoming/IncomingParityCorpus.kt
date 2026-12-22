@@ -1,5 +1,7 @@
 package co.datapipelines.web.incoming
 
+import co.datapipelines.web.SharedPostgres
+
 import co.datapipelines.application.endpoints.EndpointVersionBody
 import co.datapipelines.application.endpoints.LegacyEndpointColumns
 import co.datapipelines.application.endpoints.PublishedEndpoint
@@ -141,12 +143,8 @@ class IncomingParityCorpus(
     /** Empties the metadata and writes the whole corpus. */
     fun build() {
         planted.clear()
-        owner.execute("TRUNCATE users CASCADE")
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject)" +
-                " VALUES (:id, 'parity@example.com', 'T', 'google', 'parity')",
-            mapOf("id" to userId),
-        )
+        owner.execute("TRUNCATE auth_identity_bindings, auth_identities, users CASCADE")
+        SharedPostgres.insertHumanUser(jdbc, id = userId, email = "u${UUID.randomUUID()}@example.com", displayName = "T", provider = "google", providerSubject = "u${UUID.randomUUID()}@example.com")
         jdbc.update(
             "INSERT INTO workspaces (id, name, display_name, created_by) VALUES (:id, 'w_parity', 'W', :owner)",
             mapOf("id" to workspaceId, "owner" to userId),

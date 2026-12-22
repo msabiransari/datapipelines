@@ -73,16 +73,13 @@ class ChildVersionProbeIntegrationTest {
     fun setUp() {
         repository = PipelineRepository(jdbc)
         // The CASCADE reaches workspaces (created_by) and pipelines, so both workspaces are re-seeded.
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE auth_identity_bindings, auth_identities, users CASCADE")
         for ((id, name) in listOf(WORKSPACE to "default", OTHER_WORKSPACE to "other")) {
             jdbc.jdbcTemplate.execute(
                 "INSERT INTO workspaces (id, name, display_name) VALUES ('$id', '$name', '$name') ON CONFLICT DO NOTHING",
             )
         }
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'T', 'google', :sub)",
-            mapOf("id" to actor, "email" to "u$actor@example.com", "sub" to "sub-$actor"),
-        )
+        SharedPostgres.insertHumanUser(jdbc, id = actor, email = "u$actor@example.com", displayName = "T", provider = "google", providerSubject = "sub-$actor")
         val childBodiesValid = mockk<PipelineValidator>()
         every { childBodiesValid.writesManagedLake(any(), any()) } returns false
         every { childBodiesValid.validate(any(), any(), any()) } returns ValidationResult.VALID

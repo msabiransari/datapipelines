@@ -166,10 +166,22 @@ class ProviderRegistryContractTest {
                 val admin = biz.administrator()
                 val u1 = biz.human(admin)
                 val u2 = biz.human(admin)
-                val link1Id = UUID.randomUUID()
-                val link2Id = UUID.randomUUID()
-                biz.applied(BusinessAdminCommand.CreatePendingIdentityLink(link1Id, u1, p1.issuerUri!!, "shared-sub"), admin)
-                biz.applied(BusinessAdminCommand.CreatePendingIdentityLink(link2Id, u2, p2.issuerUri!!, "shared-sub"), admin)
+                val link1Id =
+                    biz.stageVerifiedPendingLink(
+                        principalId = u1,
+                        email = "u1-iso@example.test",
+                        subject = "shared-sub",
+                        providerId = p1.id,
+                        issuer = p1.issuerUri!!,
+                    )
+                val link2Id =
+                    biz.stageVerifiedPendingLink(
+                        principalId = u2,
+                        email = "u2-iso@example.test",
+                        subject = "shared-sub",
+                        providerId = p2.id,
+                        issuer = p2.issuerUri!!,
+                    )
 
                 val l1 =
                     r2.baseReplica.repositories.identity

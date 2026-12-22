@@ -260,8 +260,8 @@ class PipelineNameImmutableRaceE2eTest {
                             " VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Name immutable race 1158')",
                     )
                     statement.execute(
-                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
-                            " ('$ADMIN_ID', 'e2e-1158-race@datapipelines.test', 'E2E 1158 race', 'test', 'e2e-1158-race-sub', TRUE, TRUE)",
+                        SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
+                            " ('$ADMIN_ID', 'e2e-1158-race@datapipelines.test', 'E2E 1158 race', 'test', 'e2e-1158-race-sub', TRUE, TRUE)"),
                     )
                     statement.execute(
                         "INSERT INTO workspace_members (workspace_id, user_id, role)" +

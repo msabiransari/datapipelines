@@ -1,9 +1,15 @@
 package co.datapipelines.auth
 
+import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DriverManagerDataSource
+import org.springframework.transaction.support.TransactionTemplate
 import org.testcontainers.containers.PostgreSQLContainer
 import java.sql.DriverManager
+import java.util.UUID
+import javax.sql.DataSource
 
 /**
  * ONE Postgres container for this module's whole test JVM (round 060) — the singleton
@@ -104,7 +110,8 @@ internal object SharedPostgres {
     fun resetProviderRegistry() {
         ownerJdbc.execute(
             """
-            TRUNCATE public.auth_registry_audit, public.auth_registry_commands,
+            TRUNCATE public.auth_identity_bindings, public.auth_provider_namespaces,
+                     public.auth_registry_audit, public.auth_registry_commands,
                      public.auth_provider_versions, public.auth_providers CASCADE;
             UPDATE public.auth_registry_state
                SET initialized = FALSE,
@@ -118,6 +125,123 @@ internal object SharedPostgres {
             """.trimIndent(),
         )
     }
+
+    /**
+     * Seeds one human user fixture paired with its shared-directory reservation in `public.auth_identities` (#1337).
+     */
+    @Suppress("LongParameterList")
+    fun insertHumanUser(
+        jdbc: JdbcTemplate = ownerJdbc,
+        id: UUID = UUID.randomUUID(),
+        email: String,
+        displayName: String = "Test User",
+        provider: String = "oidc",
+        providerSubject: String = "sub-$id",
+        isActive: Boolean = true,
+        isAdmin: Boolean = false,
+        passwordHash: String? = null,
+        mustChangePassword: Boolean = false,
+        profilePictureUrl: String? = null,
+    ): UUID {
+        val normalized = email.trim().lowercase()
+        val identityId = UUID.randomUUID()
+        val state = if (isActive) "ACTIVE" else "DISABLED"
+        jdbc.update(
+            """
+            INSERT INTO public.auth_identities (
+                id, normalized_email, side, local_account_id, state, ever_active, generation, revision
+            ) VALUES (?, ?, 'system', ?, ?, TRUE, nextval('public.auth_directory_generation_seq'), 1)
+            """.trimIndent(),
+            identityId,
+            normalized,
+            id,
+            state,
+        )
+        jdbc.update(
+            """
+            INSERT INTO public.users (
+                id, email, display_name, profile_picture_url, provider, provider_subject,
+                is_active, is_admin, password_hash, must_change_password, kind,
+                auth_identity_id, auth_identity_side
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'human', ?, 'system')
+            """.trimIndent(),
+            id,
+            normalized,
+            displayName,
+            profilePictureUrl,
+            provider,
+            providerSubject,
+            isActive,
+            isAdmin,
+            passwordHash,
+            mustChangePassword,
+            identityId,
+        )
+        return id
+    }
+
+    /** Convenience overload for [NamedParameterJdbcTemplate] callers. */
+    @Suppress("LongParameterList")
+    fun insertHumanUser(
+        jdbc: NamedParameterJdbcTemplate,
+        id: UUID = UUID.randomUUID(),
+        email: String,
+        displayName: String = "Test User",
+        provider: String = "oidc",
+        providerSubject: String = "sub-$id",
+        isActive: Boolean = true,
+        isAdmin: Boolean = false,
+        passwordHash: String? = null,
+        mustChangePassword: Boolean = false,
+        profilePictureUrl: String? = null,
+    ): UUID =
+        insertHumanUser(
+            jdbc = jdbc.jdbcTemplate,
+            id = id,
+            email = email,
+            displayName = displayName,
+            provider = provider,
+            providerSubject = providerSubject,
+            isActive = isActive,
+            isAdmin = isAdmin,
+            passwordHash = passwordHash,
+            mustChangePassword = mustChangePassword,
+            profilePictureUrl = profilePictureUrl,
+        )
+
+    /** Convenience overload returning the persisted [User] row for `modules/auth` integration tests. */
+    @Suppress("LongParameterList")
+    fun insertHumanFixture(
+        users: UserRepository,
+        jdbc: NamedParameterJdbcTemplate,
+        email: String,
+        displayName: String,
+        profilePictureUrl: String? = null,
+        provider: String,
+        providerSubject: String,
+        isAdmin: Boolean = false,
+        newUserNoticePending: Boolean = false,
+    ): User =
+        users.insertHumanFixture(
+            email = email,
+            displayName = displayName,
+            profilePictureUrl = profilePictureUrl,
+            provider = provider,
+            providerSubject = providerSubject,
+            isAdmin = isAdmin,
+            newUserNoticePending = newUserNoticePending,
+            jdbc = jdbc.jdbcTemplate,
+        )
+
+    /**
+     * Minimal real-PostgreSQL [SharedLoginDirectoryPort] test harness for `modules/auth` integration tests
+     * that construct [UserService] directly without `modules/application`.
+     */
+    fun testDirectoryPort(dataSource: DataSource): SharedLoginDirectoryPort =
+        AuthTestDirectoryPort(
+            repository = SharedLoginDirectoryRepository(JdbcTemplate(dataSource), ObjectMapper()),
+            tx = TransactionTemplate(DataSourceTransactionManager(dataSource)),
+        )
 
     private fun boot(container: PostgreSQLContainer<*>) {
         container.start()
@@ -143,6 +267,7 @@ internal object SharedPostgres {
         MetadataLogins.provision(container.jdbcUrl, container.username, container.password)
         val jdbc = JdbcTemplate(DriverManagerDataSource(container.jdbcUrl, MetadataLogins.MIGRATOR, container.password))
         RepoFiles.MIGRATION_PATHS.forEach { path -> jdbc.execute(MetadataLogins.migration(RepoFiles.read(path))) }
+        jdbc.execute(RepoFiles.read("modules/app/src/main/resources/db/reconciliation/V78__shared_login_directory_reconcile.sql"))
     }
 
     /** Opens the maintenance database (`postgres`) on [container] as its superuser. */
@@ -160,4 +285,46 @@ internal object SharedPostgres {
         container: PostgreSQLContainer<*>,
         database: String,
     ): String = container.jdbcUrl.substringBeforeLast('/').substringBefore('?') + "/" + database
+}
+
+/**
+ * Seeds a `public.auth_identities` reservation and calls [UserRepository.insert] for a human test fixture (#1337).
+ */
+@Suppress("LongParameterList")
+internal fun UserRepository.insertHumanFixture(
+    email: String,
+    displayName: String,
+    profilePictureUrl: String? = null,
+    provider: String,
+    providerSubject: String,
+    isAdmin: Boolean = false,
+    newUserNoticePending: Boolean = false,
+    jdbc: JdbcTemplate = SharedPostgres.ownerJdbc,
+): User {
+    val normalized = email.trim().lowercase()
+    val userId = UUID.randomUUID()
+    val identityId = UUID.randomUUID()
+    jdbc.update(
+        """
+        INSERT INTO public.auth_identities (
+            id, normalized_email, side, local_account_id, state, ever_active, generation, revision
+        ) VALUES (?, ?, 'system', ?, 'ACTIVE', TRUE, nextval('public.auth_directory_generation_seq'), 1)
+        """.trimIndent(),
+        identityId,
+        normalized,
+        userId,
+    )
+    return insert(
+        email = normalized,
+        displayName = displayName,
+        profilePictureUrl = profilePictureUrl,
+        provider = provider,
+        providerSubject = providerSubject,
+        isAdmin = isAdmin,
+        kind = UserKind.HUMAN,
+        newUserNoticePending = newUserNoticePending,
+        id = userId,
+        authIdentityId = identityId,
+        authIdentitySide = "system",
+    )
 }

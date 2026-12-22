@@ -752,11 +752,11 @@ class DeactivationSweepTest : SharedTwoProviderOidcE2eBase() {
                 connection.autoCommit = false
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                        SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
                             "('$ADMIN_USER', 'admin@dsweep.test', 'Admin', 'test', 'dsweep-admin', TRUE, TRUE), " +
                             "('$LIVE_USER', 'live@dsweep.test', 'Live', 'test', 'dsweep-live', TRUE, FALSE), " +
                             "('$DEAD_USER', 'dead@dsweep.test', 'Dead', 'test', 'dsweep-dead', FALSE, FALSE), " +
-                            "('$REST_CONTROL_USER', 'control@dsweep.test', 'Control', 'test', 'dsweep-control', TRUE, FALSE)",
+                            "('$REST_CONTROL_USER', 'control@dsweep.test', 'Control', 'test', 'dsweep-control', TRUE, FALSE)"),
                     )
                     // Every key's own identity, built as V34/ApiKeyService build one (keys v2 A13).
                     SEEDS.forEach { seed ->

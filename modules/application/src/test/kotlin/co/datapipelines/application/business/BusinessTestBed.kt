@@ -2,6 +2,7 @@ package co.datapipelines.application.business
 
 import co.datapipelines.application.MetadataLogins
 import co.datapipelines.application.SharedPostgres
+import co.datapipelines.application.ShippedMigrations
 import co.datapipelines.application.TestRepoFiles
 import co.datapipelines.application.admission.WriteAdmissionDigests
 import co.datapipelines.application.admission.WriteAdmissionRepository
@@ -14,16 +15,24 @@ import co.datapipelines.application.authority.AuthorityTransitionAdapters
 import co.datapipelines.application.authority.AuthorityTransitionRuntime
 import co.datapipelines.application.authority.AuthorityTransitionSpec
 import co.datapipelines.application.authority.BusinessRegistryRepositories
+import co.datapipelines.application.directory.SharedLoginDirectoryCoordinator
 import co.datapipelines.application.transition.WriteRecoveryAssembly
 import co.datapipelines.application.transition.WriteRecoverySpec
 import co.datapipelines.auth.AuthProviderRepository
+import co.datapipelines.auth.SharedLoginDirectoryRepository
+import co.datapipelines.auth.business.AttemptVerificationResult
 import co.datapipelines.auth.business.BusinessCustomRoleRepository
 import co.datapipelines.auth.business.BusinessDefinitionRepository
+import co.datapipelines.auth.business.BusinessDomainReceiptVerifier
 import co.datapipelines.auth.business.BusinessGrantRepository
+import co.datapipelines.auth.business.BusinessIdentityAttemptVerifier
+import co.datapipelines.auth.business.BusinessIdentityLinkAttemptRow
 import co.datapipelines.auth.business.BusinessIdentityRepository
 import co.datapipelines.auth.business.BusinessInstallationRepository
 import co.datapipelines.auth.business.BusinessSeedConstants
 import co.datapipelines.auth.business.BusinessSetupService
+import co.datapipelines.auth.business.DomainReceiptVerificationResult
+import co.datapipelines.auth.business.VerifiedBusinessEnrollmentAttempt
 import co.datapipelines.authorization.BusinessControlledAuthority
 import co.datapipelines.authorization.BusinessControlledAuthorityAnswer
 import co.datapipelines.authorization.BusinessControlledAuthorityKind
@@ -139,6 +148,18 @@ internal class BusinessTestBed private constructor(
     /** The assignment each write relies on, by its operation id. */
     val selectedAssignments = ConcurrentHashMap<String, BusinessWriteAssignments>()
 
+    val authProviders = AuthProviderRepository(jdbc, ObjectMapper())
+    val sharedDirectoryRepository = SharedLoginDirectoryRepository(jdbc, ObjectMapper())
+    val sharedDirectory = SharedLoginDirectoryCoordinator(sharedDirectoryRepository, transactionManager)
+
+    /** Test-only isolated attempt verifier; never packaged in main sources (#1337). */
+    val attemptVerifier = TestBusinessIdentityAttemptVerifier()
+
+    /** Test-only isolated domain receipt verifier; never packaged in main sources (#1337). */
+    val domainReceiptVerifier = TestBusinessDomainReceiptVerifier()
+
+    val enrollment: BusinessIdentityEnrollmentService get() = runtime.enrollment
+
     val digests = WriteAdmissionDigests(ByteArray(Digest32.BYTE_LENGTH) { (it + 1).toByte() })
     lateinit var admissionStore: WriteAdmissionStore
         private set
@@ -150,7 +171,7 @@ internal class BusinessTestBed private constructor(
     val authority: AuthorityTransitionRuntime =
         AuthorityTransitionRuntime.active(
             AuthorityTransitionSpec(
-                systemRepository = AuthProviderRepository(jdbc, ObjectMapper()),
+                systemRepository = authProviders,
                 business = BusinessRegistryRepositories(repositories.installation, repositories.identity),
                 metadataJdbc = named,
                 digests = digests,
@@ -167,7 +188,12 @@ internal class BusinessTestBed private constructor(
 
     val operators =
         BusinessOperatorFacade(
-            BusinessSetupService(repositories.installation, repositories.identity, repositories.grants),
+            BusinessSetupService(
+                repositories.installation,
+                repositories.identity,
+                repositories.grants,
+                sharedLoginDirectory = sharedDirectory,
+            ),
             repositories.installation,
             transactionManager,
         )
@@ -189,6 +215,10 @@ internal class BusinessTestBed private constructor(
         controlledAuthority = controlled,
         assignments = { selectedAssignments[it.operationId] },
         transitions = transitions,
+        sharedLoginDirectory = sharedDirectory,
+        providerRepository = authProviders,
+        attemptVerifier = attemptVerifier,
+        receiptVerifier = domainReceiptVerifier,
     )
 
     private fun transitionsOver(adapters: AuthorityTransitionAdapters): AssembledAuthority {
@@ -290,6 +320,8 @@ internal class BusinessTestBed private constructor(
         controlled.clear()
         occupancy = BusinessDomainOccupancy.FAIL_CLOSED
         selectedAssignments.clear()
+        attemptVerifier.reset()
+        domainReceiptVerifier.reset()
         migrator.execute(RESET_SQL)
     }
 
@@ -307,16 +339,13 @@ internal class BusinessTestBed private constructor(
             MetadataLogins.provision(scratch.jdbcUrl, scratch.username, scratch.password)
             val owner = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password))
             owner.execute("CREATE SCHEMA IF NOT EXISTS business_auth")
-            owner.execute("CREATE TABLE IF NOT EXISTS public.users (id UUID PRIMARY KEY)")
-            // V77 adds the provider pin to the MFA challenge rows (#1293 round 5); V71 owns the real table.
-            owner.execute("CREATE TABLE IF NOT EXISTS public.member_mfa_challenges (id UUID PRIMARY KEY)")
+            ShippedMigrations.paths().forEach { owner.execute(MetadataLogins.migration(TestRepoFiles.read(it))) }
             listOf(
-                "db/migration/V72__write_admission.sql",
-                "db/migration/V73__write_recovery.sql",
-                "db/migration/V77__provider_registry.sql",
                 "db/business-auth/V1__business_metadata.sql",
                 "db/business-auth/V2__business_provider_registry.sql",
+                "db/business-auth/V3__business_shared_login_directory.sql",
             ).forEach { owner.execute(MetadataLogins.migration(TestRepoFiles.read("modules/app/src/main/resources/$it"))) }
+            owner.execute(TestRepoFiles.read("modules/app/src/main/resources/db/reconciliation/V78__shared_login_directory_reconcile.sql"))
             return BusinessTestBed(scratch)
         }
 
@@ -325,14 +354,17 @@ internal class BusinessTestBed private constructor(
             TRUNCATE public.write_hold_permits, public.write_restore_holds, public.write_recovery_work,
                      public.write_transition_decisions, public.write_transition_fences, public.write_transitions,
                      public.write_admission_fences, public.write_admissions, public.write_fences,
+                     public.auth_directory_audit, public.auth_directory_inventory,
+                     public.auth_identity_bindings, public.auth_identities, public.auth_provider_namespaces,
                      public.auth_registry_audit, public.auth_registry_commands, public.auth_provider_versions,
-                     public.auth_providers,
+                     public.auth_providers, public.users,
                      business_auth.provider_bindings, business_auth.client_redirects, business_auth.client_audiences,
                      business_auth.admission_scopes, business_auth.service_keys,
                      business_auth.audit_events, business_auth.command_receipts, business_auth.setup_proofs,
                      business_auth.approvals, business_auth.sessions, business_auth.assignments,
                      business_auth.service_mappings, business_auth.client_admissions, business_auth.clients,
-                     business_auth.memberships, business_auth.identity_links, business_auth.principals,
+                     business_auth.memberships, business_auth.identity_link_attempts, business_auth.identity_link_intents,
+                     business_auth.identity_links, business_auth.principals,
                      business_auth.datasource_bindings, business_auth.custom_role_permissions,
                      business_auth.custom_role_versions, business_auth.custom_roles CASCADE;
             INSERT INTO public.auth_providers (
@@ -348,12 +380,26 @@ internal class BusinessTestBed private constructor(
                 '["https://dp.example/login/oauth2/code/idp-example"]'::jsonb, '["https://idp.example"]'::jsonb,
                 'https://dp.example/login/oauth2/code/idp-example', 'dp-client', 'sealed:seed:v1', 'system-seed'
             );
+            INSERT INTO public.auth_provider_namespaces (
+                provider_id, provider_revision, namespace_kind, namespace_value, subject_rule_id, evidence_revision, state
+            ) VALUES (
+                '00000000-0000-4000-8000-00000000a001', 1, 'oidc_issuer', 'https://idp.example',
+                'oidc:sub:v1', 'oidc:oidc:sub:v1:rev:1', 'VERIFIED'
+            );
             -- #1293 round 5 (R5-D8): resolve reads the version row the provider names; a provider without one is Unavailable.
             INSERT INTO public.auth_provider_versions (provider_id, revision, metadata_digest, metadata_json)
             VALUES ('00000000-0000-4000-8000-00000000a001', 1, repeat('a', 64), '{}'::jsonb);
             UPDATE public.auth_registry_state
                SET initialized = TRUE, initialized_at = NOW(), config_drift_detected = FALSE,
                    config_drift_summary = NULL, registry_revision = 1
+             WHERE singleton_key = 1;
+            UPDATE public.auth_directory_readiness
+               SET phase = 'READY', checkpoint = 'finalized_ready',
+                   expected_system_count = 0, observed_system_count = 0,
+                   expected_business_count = 0, observed_business_count = 0,
+                   outstanding_conflicts = 0, quarantined_count = 0,
+                   business_schema_detected = TRUE, hold_reason = NULL,
+                   revision = revision + 1, updated_at = NOW()
              WHERE singleton_key = 1;
             DELETE FROM business_auth.active_manifest WHERE kind = 'policy';
             DELETE FROM business_auth.policy_permissions;
@@ -377,5 +423,68 @@ internal class BusinessTestBed private constructor(
                SET restore_epoch = 1, authorization_revision = 1, multi_tenant_enabled = FALSE,
                    setup_completed = FALSE, setup_completed_at = NULL, service_state = 'ENABLED';
             """.trimIndent()
+    }
+}
+
+/** Test-only isolated attempt verifier; lives strictly in test sources (#1337). */
+internal class TestBusinessIdentityAttemptVerifier : BusinessIdentityAttemptVerifier {
+    @Volatile
+    var available: Boolean = true
+
+    private val refusedAttempts = ConcurrentHashMap<UUID, String>()
+
+    fun refuseAttempt(
+        attemptId: UUID,
+        reasonCode: String,
+    ) {
+        refusedAttempts[attemptId] = reasonCode
+    }
+
+    fun reset() {
+        available = true
+        refusedAttempts.clear()
+    }
+
+    override fun verifyAttempt(attempt: VerifiedBusinessEnrollmentAttempt): AttemptVerificationResult {
+        if (!available) return AttemptVerificationResult.Refused("verifier_unavailable")
+        refusedAttempts[attempt.attemptId]?.let { return AttemptVerificationResult.Refused(it) }
+        return AttemptVerificationResult.Verified
+    }
+}
+
+/** Test-only isolated domain receipt verifier; lives strictly in test sources (#1337). */
+internal class TestBusinessDomainReceiptVerifier : BusinessDomainReceiptVerifier {
+    @Volatile
+    var available: Boolean = true
+
+    private val allowedReceipts = ConcurrentHashMap<UUID, String>()
+
+    fun allowReceipt(
+        attemptId: UUID,
+        receiptId: String,
+    ) {
+        allowedReceipts[attemptId] = receiptId
+    }
+
+    fun revokeReceipt(attemptId: UUID) {
+        allowedReceipts.remove(attemptId)
+    }
+
+    fun reset() {
+        available = true
+        allowedReceipts.clear()
+    }
+
+    override fun verifyCommittedReceipt(
+        attempt: BusinessIdentityLinkAttemptRow,
+        domainReceiptId: String,
+    ): DomainReceiptVerificationResult {
+        if (!available) return DomainReceiptVerificationResult.Refused("verifier_unavailable")
+        val expected = allowedReceipts[attempt.attemptId]
+        return if (expected != null && expected == domainReceiptId) {
+            DomainReceiptVerificationResult.Confirmed
+        } else {
+            DomainReceiptVerificationResult.Refused("domain_receipt_unconfirmed")
+        }
     }
 }

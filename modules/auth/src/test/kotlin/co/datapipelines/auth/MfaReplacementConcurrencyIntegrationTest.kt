@@ -32,7 +32,7 @@ class MfaReplacementConcurrencyIntegrationTest {
         val service = createService(users, repository, sealer, audit, DataSourceTransactionManager(dataSource)) { currentTime }
 
         val id = UUID.randomUUID().toString()
-        val user = users.insert("replace-$id@example.test", "Replace Member", null, "test", id, isAdmin = false)
+        val user = users.insertHumanFixture("replace-$id@example.test", "Replace Member", null, "test", id, isAdmin = false)
         try {
             val initialSeed = seedFactor(repository, sealer, user.id, currentTime)
             val initialEpoch = repository.findAuthenticator(user.id).shouldNotBeNull().epoch

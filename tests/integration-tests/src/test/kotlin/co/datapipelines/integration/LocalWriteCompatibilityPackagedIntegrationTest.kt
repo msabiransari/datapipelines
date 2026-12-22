@@ -238,8 +238,8 @@ class LocalWriteCompatibilityPackagedIntegrationTest {
     private fun seedFixtures(connection: Connection) {
         sql(
             connection,
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) " +
-                "VALUES ('$OWNER', 'owner@example.test', 'Owner', 'google', 'sub-$OWNER')",
+            SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject) " +
+                "VALUES ('$OWNER', 'owner@example.test', 'Owner', 'google', 'sub-$OWNER')"),
             "INSERT INTO workspaces (id, name, display_name, created_by) VALUES ('$WORKSPACE', '$WORKSPACE_NAME', 'W', '$OWNER')",
         )
         listOf("wh_a", "wh_b").forEach { name ->

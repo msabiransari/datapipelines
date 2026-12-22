@@ -44,14 +44,18 @@ class StaleSweepCommitEvidenceIntegrationTest {
     @BeforeEach
     fun setUp() {
         executions = ExecutionRepository(jdbc)
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users, auth_identities CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE', 'default', 'Default')",
         )
         userId = UUID.randomUUID()
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'Test User', 'google', :sub)",
-            mapOf("id" to userId, "email" to "u$userId@example.com", "sub" to "sub-$userId"),
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc.jdbcTemplate,
+            email = "u$userId@example.com",
+            displayName = "Test User",
+            provider = "google",
+            providerSubject = "sub-$userId",
+            id = userId,
         )
         pipelineId = UUID.randomUUID()
         jdbc.update(

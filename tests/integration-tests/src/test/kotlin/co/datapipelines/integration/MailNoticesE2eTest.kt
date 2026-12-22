@@ -342,11 +342,11 @@ class MailNoticesE2eTest {
         DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
             connection
                 .prepareStatement(
-                    """
+                    SharedE2e.withHumanDirectory("""
                     INSERT INTO public.users (email, display_name, provider, provider_subject, is_admin)
                     VALUES (?, 'Mail Recovery Admin', 'local', ?, TRUE)
                     ON CONFLICT (email) DO NOTHING
-                    """.trimIndent(),
+                    """.trimIndent()),
                 ).use { statement ->
                     statement.setString(1, RECOVERY_ADMIN_EMAIL)
                     statement.setString(2, RECOVERY_ADMIN_EMAIL)
@@ -881,9 +881,9 @@ class MailNoticesE2eTest {
             DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        "INSERT INTO users (email, display_name, provider, provider_subject, is_active, is_admin, password_hash) " +
+                        SharedE2e.withHumanDirectory("INSERT INTO users (email, display_name, provider, provider_subject, is_active, is_admin, password_hash) " +
                             "VALUES ('$ADMIN_EMAIL', 'Mail Admin', 'local', '$ADMIN_EMAIL', TRUE, TRUE, " +
-                            "'${E2eAuth.argon2Hash(ADMIN_PASSWORD)}')",
+                            "'${E2eAuth.argon2Hash(ADMIN_PASSWORD)}')"),
                     )
                 }
             }

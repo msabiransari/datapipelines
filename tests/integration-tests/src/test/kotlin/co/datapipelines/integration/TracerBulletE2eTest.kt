@@ -409,11 +409,11 @@ class TracerBulletE2eTest : SharedTwoProviderOidcE2eBase() {
         DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    """
+                    SharedE2e.withHumanDirectory("""
                     INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
                     VALUES ('$ADMIN_USER_ID', 'tracer-e2e-admin@datapipelines.test', 'E2E Admin', 'test', 'e2e-admin-sub', TRUE, TRUE),
                            ('$READER_USER_ID', 'tracer-e2e-reader@datapipelines.test', 'E2E Reader', 'test', 'e2e-reader-sub', TRUE, FALSE)
-                    """.trimIndent(),
+                    """.trimIndent()),
                 )
             }
             // #215 B2: REST is walked as SESSIONS (the MCP key reaches `/mcp` only). The admin is

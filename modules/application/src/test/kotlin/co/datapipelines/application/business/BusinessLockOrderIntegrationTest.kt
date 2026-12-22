@@ -30,9 +30,17 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
         GRANT(
             "business_auth.assignments",
             "business_auth.identity_links",
+            "business_auth.identity_link_attempts",
             "business_auth.approvals",
             "business_auth.command_receipts",
             "business_auth.sessions",
+        ),
+        DIRECTORY(
+            "auth_directory_readiness",
+            "auth_identities",
+            "auth_identity_bindings",
+            "auth_providers",
+            "auth_provider_namespaces",
         ),
     }
 
@@ -61,6 +69,7 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
         val roleId = biz.standardRole(admin, biz.ordinaryPermission(admin))
         val service = BusinessAdminCommand.CreatePrincipal(UUID.randomUUID(), BusinessPrincipalKind.SERVICE, user)
         val link = BusinessAdminCommand.CreatePendingIdentityLink(UUID.randomUUID(), user, "https://idp.example", "sub-1")
+        val verifiedLinkId = biz.stageVerifiedPendingLink(user, email = "lock-order@example.test", subject = "sub-lock-1")
         val privileged = biz.adminGrant(user, biz.always())
         val approvalId = { biz.approve(privileged, admin, biz.approver(admin)) }
         val steps =
@@ -69,12 +78,13 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
                     { BusinessAdminCommand.RegisterClient(UUID.randomUUID(), "app", BusinessClientKind.BROWSER) },
                 setOf(Rank.INSTALLATION, Rank.PRINCIPAL) to { service },
                 setOf(Rank.INSTALLATION, Rank.PRINCIPAL) to { link },
-                setOf(Rank.INSTALLATION, Rank.PRINCIPAL, Rank.GRANT) to { BusinessAdminCommand.ActivateIdentityLink(link.linkId, 1L) },
+                setOf(Rank.INSTALLATION, Rank.PRINCIPAL, Rank.GRANT, Rank.DIRECTORY) to
+                    { BusinessAdminCommand.ActivateIdentityLink(verifiedLinkId, 1L) },
                 setOf(Rank.INSTALLATION, Rank.PRINCIPAL, Rank.ROLE) to { biz.grant(user, roleId) },
                 setOf(Rank.INSTALLATION, Rank.PRINCIPAL, Rank.ROLE) to { biz.customVersionOfNewRole() },
             )
         steps.forEach { (expected, command) -> checkOrder(expected, command(), Sender(admin)) }
-        checkOrder(Rank.entries.toSet() - Rank.FENCE, privileged, Sender(admin, approvalId = approvalId()))
+        checkOrder(Rank.entries.toSet() - Rank.FENCE - Rank.DIRECTORY, privileged, Sender(admin, approvalId = approvalId()))
 
         val assignment = biz.granted(admin, biz.grant(biz.human(admin), roleId), approved = false)
         val reduction = BusinessAdminCommand.RevokeAssignment(assignment, BusinessScope.BUSINESS, 2L, "left")
@@ -128,9 +138,8 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
     fun `a link that changes hands before it is locked is a conflict`() {
         val before = biz.human(admin)
         val after = biz.human(admin)
-        val link = BusinessAdminCommand.CreatePendingIdentityLink(UUID.randomUUID(), before, "https://idp.example", "sub-1")
-        biz.applied(link, admin)
-        val activate = BusinessAdminCommand.ActivateIdentityLink(link.linkId, 1L)
+        val linkId = biz.stageVerifiedPendingLink(before, email = "lock-drift@example.test", subject = "sub-drift-1")
+        val activate = BusinessAdminCommand.ActivateIdentityLink(linkId, 1L)
         val sender = Sender(admin, revision = biz.revision())
 
         val outcome =
@@ -141,7 +150,7 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
                 bed.awaitBlockedBy(bed.backendPid(holder))
                 holder.prepareStatement("UPDATE business_auth.identity_links SET principal_id = ? WHERE id = ?").use {
                     it.setObject(1, after)
-                    it.setObject(2, link.linkId)
+                    it.setObject(2, linkId)
                     it.executeUpdate()
                 }
                 holder.commit()

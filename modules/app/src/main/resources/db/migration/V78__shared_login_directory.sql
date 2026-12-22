@@ -1,0 +1,609 @@
+-- =============================================================================
+-- V78 — Shared human login directory, provider namespaces, readiness and
+-- legacy inventory (#1337, implementation §2.2, metadata-db.md §4.90–§4.95 / §5A)
+--
+-- Always-on environment-local tables in `public`, applied on both standalone
+-- and Business-enabled installations under V70's privilege split. No triggers,
+-- no foreign keys into `business_auth`, TIMESTAMPTZ only, `_json` suffix on
+-- JSONB columns, explicitly named constraints and indexes.
+--
+-- Cutover invariant:
+--   1. Public V78 stages legacy human `public.users` and (if present) legacy
+--      `business_auth.identity_links` into `public.auth_directory_inventory`
+--      and commits `public.auth_directory_readiness.phase = 'HELD'`.
+--   2. No pre-migration direct human INSERT into `public.users` can succeed
+--      once V78 commits: `auth_identity_id` and `auth_identity_side` have no
+--      default and are enforced by `chk_users_human_auth_identity` and the
+--      composite FK `fk_users_auth_identity`.
+--   3. Only the migration principal can transition `auth_directory_readiness`
+--      from `HELD` to `READY` after import and reconciliation (the runtime
+--      role holds SELECT only on `auth_directory_readiness` and
+--      `auth_directory_inventory`).
+-- =============================================================================
+
+CREATE SEQUENCE public.auth_directory_generation_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+-- ---------------------------------------------------------------------------
+-- 1. Provider identity namespaces (keyed by provider and trust revision)
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE public.auth_provider_namespaces (
+    provider_id       UUID        NOT NULL,
+    provider_revision BIGINT      NOT NULL,
+    namespace_kind    TEXT        NOT NULL,
+    namespace_value   TEXT        NOT NULL,
+    subject_rule_id   TEXT        NOT NULL,
+    evidence_revision TEXT        NOT NULL,
+    state             TEXT        NOT NULL,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT pk_auth_provider_namespaces PRIMARY KEY (provider_id, provider_revision),
+    CONSTRAINT fk_auth_provider_namespaces_provider FOREIGN KEY (provider_id)
+        REFERENCES public.auth_providers (id) ON DELETE RESTRICT,
+    CONSTRAINT chk_auth_provider_namespaces_rev CHECK (provider_revision >= 1),
+    CONSTRAINT chk_auth_provider_namespaces_kind CHECK (
+        namespace_kind IN ('oidc_issuer', 'oauth2_provider', 'unclassified')
+    ),
+    CONSTRAINT chk_auth_provider_namespaces_value CHECK (
+        (state = 'VERIFIED' AND namespace_kind IN ('oidc_issuer', 'oauth2_provider')
+            AND btrim(namespace_value) <> '' AND char_length(namespace_value) <= 512)
+        OR (state IN ('DISPUTED', 'QUARANTINED') AND char_length(namespace_value) <= 512)
+    ),
+    CONSTRAINT chk_auth_provider_namespaces_rule CHECK (
+        btrim(subject_rule_id) <> '' AND char_length(subject_rule_id) <= 128
+    ),
+    CONSTRAINT chk_auth_provider_namespaces_evidence CHECK (
+        btrim(evidence_revision) <> '' AND char_length(evidence_revision) <= 256
+    ),
+    CONSTRAINT chk_auth_provider_namespaces_state CHECK (
+        state IN ('VERIFIED', 'DISPUTED', 'QUARANTINED')
+    )
+);
+
+CREATE INDEX idx_auth_provider_namespaces_verified_ns
+    ON public.auth_provider_namespaces (namespace_kind, namespace_value)
+    WHERE state = 'VERIFIED';
+
+-- ---------------------------------------------------------------------------
+-- 2. Shared human login directory (unconditional normalized email uniqueness)
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE public.auth_identities (
+    id               UUID        NOT NULL,
+    normalized_email TEXT        NOT NULL,
+    side             TEXT        NOT NULL,
+    local_account_id UUID        NOT NULL,
+    state            TEXT        NOT NULL,
+    ever_active      BOOLEAN     NOT NULL DEFAULT FALSE,
+    generation       BIGINT      NOT NULL DEFAULT 1,
+    revision         BIGINT      NOT NULL DEFAULT 1,
+    intent_id        UUID        NULL,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    revoked_at       TIMESTAMPTZ NULL,
+
+    CONSTRAINT pk_auth_identities PRIMARY KEY (id),
+    CONSTRAINT uq_auth_identities_email UNIQUE (normalized_email),
+    CONSTRAINT uq_auth_identities_id_side_owner_email UNIQUE (id, side, local_account_id, normalized_email),
+    CONSTRAINT uq_auth_identities_id_side_owner UNIQUE (id, side, local_account_id),
+    CONSTRAINT chk_auth_identities_side CHECK (side IN ('system', 'business')),
+    CONSTRAINT chk_auth_identities_state CHECK (
+        state IN ('PENDING', 'ACTIVE', 'DISABLED', 'QUARANTINED', 'REVOKED')
+    ),
+    CONSTRAINT chk_auth_identities_email_format CHECK (
+        normalized_email = lower(btrim(normalized_email))
+        AND btrim(normalized_email) <> ''
+        AND char_length(normalized_email) <= 320
+        AND position('@' IN normalized_email) > 1
+        AND position('@' IN substring(normalized_email FROM position('@' IN normalized_email) + 1)) = 0
+        AND char_length(substring(normalized_email FROM position('@' IN normalized_email) + 1)) > 0
+        AND normalized_email !~ '[[:space:][:cntrl:]]'
+        AND normalized_email <> 'system@system.invalid'
+        AND right(normalized_email, 13) <> '@keys.invalid'
+    ),
+    CONSTRAINT chk_auth_identities_ever_active CHECK (
+        (state = 'ACTIVE' AND ever_active)
+        OR (state = 'PENDING' AND NOT ever_active)
+        OR state IN ('DISABLED', 'QUARANTINED', 'REVOKED')
+    ),
+    CONSTRAINT chk_auth_identities_revoked CHECK (
+        (state = 'REVOKED' AND revoked_at IS NOT NULL)
+        OR (state <> 'REVOKED' AND revoked_at IS NULL)
+    ),
+    CONSTRAINT chk_auth_identities_generation CHECK (generation >= 1),
+    CONSTRAINT chk_auth_identities_revision CHECK (revision >= 1)
+);
+
+-- One canonical System login email per System human account.
+CREATE UNIQUE INDEX uq_auth_identities_system_owner
+    ON public.auth_identities (local_account_id)
+    WHERE side = 'system';
+
+CREATE INDEX idx_auth_identities_side_owner
+    ON public.auth_identities (side, local_account_id);
+
+-- ---------------------------------------------------------------------------
+-- 3. Shared credential bindings (unconditional canonical namespace + subject)
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE public.auth_identity_bindings (
+    id                UUID        NOT NULL,
+    identity_id       UUID        NULL,
+    side              TEXT        NOT NULL,
+    local_account_id  UUID        NOT NULL,
+    provider_id       UUID        NOT NULL,
+    provider_revision BIGINT      NOT NULL,
+    namespace_kind    TEXT        NOT NULL,
+    namespace_value   TEXT        NOT NULL,
+    subject           TEXT        NOT NULL,
+    state             TEXT        NOT NULL,
+    ever_active       BOOLEAN     NOT NULL DEFAULT FALSE,
+    generation        BIGINT      NOT NULL DEFAULT 1,
+    revision          BIGINT      NOT NULL DEFAULT 1,
+    intent_id         UUID        NULL,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    revoked_at        TIMESTAMPTZ NULL,
+
+    CONSTRAINT pk_auth_identity_bindings PRIMARY KEY (id),
+    CONSTRAINT uq_auth_identity_bindings_namespace_subject UNIQUE (namespace_kind, namespace_value, subject),
+    CONSTRAINT uq_auth_identity_bindings_business_ref UNIQUE (
+        id, side, local_account_id, namespace_kind, namespace_value, subject
+    ),
+    CONSTRAINT fk_auth_identity_bindings_identity FOREIGN KEY (identity_id, side, local_account_id)
+        REFERENCES public.auth_identities (id, side, local_account_id) ON DELETE RESTRICT,
+    CONSTRAINT fk_auth_identity_bindings_provider FOREIGN KEY (provider_id)
+        REFERENCES public.auth_providers (id) ON DELETE RESTRICT,
+    CONSTRAINT chk_auth_identity_bindings_side CHECK (side IN ('system', 'business')),
+    CONSTRAINT chk_auth_identity_bindings_ns_kind CHECK (namespace_kind IN ('oidc_issuer', 'oauth2_provider')),
+    CONSTRAINT chk_auth_identity_bindings_ns_val CHECK (
+        btrim(namespace_value) <> '' AND char_length(namespace_value) <= 512
+    ),
+    CONSTRAINT chk_auth_identity_bindings_subject CHECK (
+        btrim(subject) <> '' AND char_length(subject) <= 512
+    ),
+    CONSTRAINT chk_auth_identity_bindings_state CHECK (
+        state IN ('PENDING', 'ACTIVE', 'DISABLED', 'QUARANTINED', 'REVOKED')
+    ),
+    CONSTRAINT chk_auth_identity_bindings_identity CHECK (
+        state IN ('QUARANTINED', 'REVOKED') OR identity_id IS NOT NULL
+    ),
+    CONSTRAINT chk_auth_identity_bindings_ever_active CHECK (
+        (state = 'ACTIVE' AND ever_active)
+        OR (state = 'PENDING' AND NOT ever_active)
+        OR state IN ('DISABLED', 'QUARANTINED', 'REVOKED')
+    ),
+    CONSTRAINT chk_auth_identity_bindings_revoked CHECK (
+        (state = 'REVOKED' AND revoked_at IS NOT NULL)
+        OR (state <> 'REVOKED' AND revoked_at IS NULL)
+    ),
+    CONSTRAINT chk_auth_identity_bindings_provider_rev CHECK (provider_revision >= 1),
+    CONSTRAINT chk_auth_identity_bindings_generation CHECK (generation >= 1),
+    CONSTRAINT chk_auth_identity_bindings_revision CHECK (revision >= 1)
+);
+
+-- Single active external binding per System human (tombstoned REVOKED rows stay for non-reassignment).
+CREATE UNIQUE INDEX uq_auth_identity_bindings_system_active
+    ON public.auth_identity_bindings (local_account_id)
+    WHERE side = 'system' AND state = 'ACTIVE';
+
+CREATE INDEX idx_auth_identity_bindings_side_owner
+    ON public.auth_identity_bindings (side, local_account_id);
+
+CREATE INDEX idx_auth_identity_bindings_provider
+    ON public.auth_identity_bindings (provider_id, state);
+
+CREATE INDEX idx_auth_identity_bindings_identity
+    ON public.auth_identity_bindings (identity_id)
+    WHERE identity_id IS NOT NULL;
+
+-- ---------------------------------------------------------------------------
+-- 4. Readiness singleton and legacy inventory staging
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE public.auth_directory_readiness (
+    singleton_key           SMALLINT    NOT NULL DEFAULT 1,
+    schema_version          INTEGER     NOT NULL DEFAULT 78,
+    phase                   TEXT        NOT NULL,
+    inventory_generation    BIGINT      NOT NULL DEFAULT 1,
+    checkpoint              TEXT        NOT NULL,
+    expected_system_count   BIGINT      NOT NULL DEFAULT 0,
+    observed_system_count   BIGINT      NOT NULL DEFAULT 0,
+    expected_business_count BIGINT      NOT NULL DEFAULT 0,
+    observed_business_count BIGINT      NOT NULL DEFAULT 0,
+    outstanding_conflicts   BIGINT      NOT NULL DEFAULT 0,
+    quarantined_count       BIGINT      NOT NULL DEFAULT 0,
+    business_schema_detected BOOLEAN    NOT NULL DEFAULT FALSE,
+    hold_reason             TEXT        NULL,
+    revision                BIGINT      NOT NULL DEFAULT 1,
+    updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT pk_auth_directory_readiness PRIMARY KEY (singleton_key),
+    CONSTRAINT chk_auth_directory_readiness_singleton CHECK (singleton_key = 1),
+    CONSTRAINT chk_auth_directory_readiness_schema CHECK (schema_version >= 78),
+    CONSTRAINT chk_auth_directory_readiness_phase CHECK (phase IN ('HELD', 'READY')),
+    CONSTRAINT chk_auth_directory_readiness_gen CHECK (inventory_generation >= 1),
+    CONSTRAINT chk_auth_directory_readiness_checkpoint CHECK (
+        btrim(checkpoint) <> '' AND char_length(checkpoint) <= 128
+    ),
+    CONSTRAINT chk_auth_directory_readiness_counts CHECK (
+        expected_system_count >= 0
+        AND observed_system_count >= 0
+        AND expected_business_count >= 0
+        AND observed_business_count >= 0
+        AND outstanding_conflicts >= 0
+        AND quarantined_count >= 0
+    ),
+    CONSTRAINT chk_auth_directory_readiness_consistency CHECK (
+        (
+            phase = 'READY'
+            AND outstanding_conflicts = 0
+            AND expected_system_count = observed_system_count
+            AND expected_business_count = observed_business_count
+            AND hold_reason IS NULL
+        )
+        OR (
+            phase = 'HELD'
+            AND hold_reason IS NOT NULL
+            AND btrim(hold_reason) <> ''
+            AND char_length(hold_reason) <= 256
+        )
+    ),
+    CONSTRAINT chk_auth_directory_readiness_rev CHECK (revision >= 1)
+);
+
+CREATE TABLE public.auth_directory_inventory (
+    inventory_generation BIGINT      NOT NULL,
+    source_kind          TEXT        NOT NULL,
+    source_id            UUID        NOT NULL,
+    side                 TEXT        NOT NULL,
+    owner_id             UUID        NOT NULL,
+    normalized_email     TEXT        NULL,
+    raw_issuer           TEXT        NULL,
+    provider_id          UUID        NULL,
+    provider_revision    BIGINT      NULL,
+    namespace_kind       TEXT        NULL,
+    namespace_value      TEXT        NULL,
+    raw_subject          TEXT        NULL,
+    identity_id          UUID        NULL,
+    binding_id           UUID        NULL,
+    disposition          TEXT        NOT NULL,
+    conflict_detail      TEXT        NULL,
+    revision             BIGINT      NOT NULL DEFAULT 1,
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT pk_auth_directory_inventory PRIMARY KEY (inventory_generation, source_kind, source_id),
+    CONSTRAINT chk_auth_directory_inventory_gen CHECK (inventory_generation >= 1),
+    CONSTRAINT chk_auth_directory_inventory_kind CHECK (
+        source_kind IN ('system_user', 'business_identity_link')
+    ),
+    CONSTRAINT chk_auth_directory_inventory_side CHECK (side IN ('system', 'business')),
+    CONSTRAINT chk_auth_directory_inventory_disp CHECK (
+        disposition IN (
+            'STAGED',
+            'RECONCILED',
+            'QUARANTINED_NO_EMAIL',
+            'CONFLICT_DUPLICATE_CREDENTIAL',
+            'CONFLICT_DUPLICATE_EMAIL',
+            'CONFLICT_UNMAPPED_NAMESPACE',
+            'CONFLICT_DISPUTED_NAMESPACE',
+            'CONFLICT_RESERVED_EMAIL',
+            'CONFLICT_AMBIGUOUS_OWNER'
+        )
+    ),
+    CONSTRAINT chk_auth_directory_inventory_rev CHECK (revision >= 1)
+);
+
+CREATE INDEX idx_auth_directory_inventory_disp
+    ON public.auth_directory_inventory (inventory_generation, disposition);
+
+-- ---------------------------------------------------------------------------
+-- 5. Append-only directory audit log
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE public.auth_directory_audit (
+    id                UUID        NOT NULL,
+    correlation_id    UUID        NOT NULL,
+    actor_side        TEXT        NOT NULL,
+    actor_id          TEXT        NOT NULL,
+    action            TEXT        NOT NULL,
+    target_side       TEXT        NULL,
+    target_account_id UUID        NULL,
+    identity_id       UUID        NULL,
+    binding_id        UUID        NULL,
+    generation        BIGINT      NULL,
+    before_revision   BIGINT      NULL,
+    after_revision    BIGINT      NULL,
+    outcome           TEXT        NOT NULL,
+    reason_code       TEXT        NOT NULL,
+    details_json      JSONB       NOT NULL DEFAULT '{}'::jsonb,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT pk_auth_directory_audit PRIMARY KEY (id),
+    CONSTRAINT chk_auth_directory_audit_actor_side CHECK (actor_side IN ('system', 'business', 'migration')),
+    CONSTRAINT chk_auth_directory_audit_actor_id CHECK (btrim(actor_id) <> '' AND char_length(actor_id) <= 256),
+    CONSTRAINT chk_auth_directory_audit_action CHECK (btrim(action) <> '' AND char_length(action) <= 128),
+    CONSTRAINT chk_auth_directory_audit_target_side CHECK (
+        target_side IS NULL OR target_side IN ('system', 'business')
+    ),
+    CONSTRAINT chk_auth_directory_audit_outcome CHECK (
+        outcome IN ('ALLOWED', 'PENDING', 'CONFLICT', 'DENIED', 'IMPAIRED', 'RELEASED', 'HELD', 'READY')
+    ),
+    CONSTRAINT chk_auth_directory_audit_reason CHECK (
+        btrim(reason_code) <> '' AND char_length(reason_code) <= 128
+    ),
+    CONSTRAINT chk_auth_directory_audit_details CHECK (jsonb_typeof(details_json) = 'object')
+);
+
+CREATE INDEX idx_auth_directory_audit_created
+    ON public.auth_directory_audit (created_at DESC, id);
+
+CREATE INDEX idx_auth_directory_audit_correlation
+    ON public.auth_directory_audit (correlation_id);
+
+-- ---------------------------------------------------------------------------
+-- 6. Extend public.users and public.member_mfa_challenges
+-- ---------------------------------------------------------------------------
+
+ALTER TABLE public.users
+    ADD COLUMN auth_identity_id   UUID NULL,
+    ADD COLUMN auth_identity_side TEXT NULL;
+
+ALTER TABLE public.member_mfa_challenges
+    ADD COLUMN auth_binding_id       UUID   NULL,
+    ADD COLUMN auth_binding_revision BIGINT NULL,
+    ADD CONSTRAINT chk_member_mfa_challenges_binding_pin CHECK (
+        (auth_binding_id IS NULL AND auth_binding_revision IS NULL)
+        OR (auth_binding_id IS NOT NULL AND auth_binding_revision IS NOT NULL AND auth_binding_revision >= 1)
+    );
+
+-- ---------------------------------------------------------------------------
+-- 7. Stage legacy inventory, backfill human users and namespaces, commit HELD
+-- ---------------------------------------------------------------------------
+
+DO $stage$
+DECLARE
+    dup_human_emails     INTEGER;
+    reserved_human_count INTEGER;
+    system_total         BIGINT := 0;
+    system_reconciled    BIGINT := 0;
+    business_exists      BOOLEAN := FALSE;
+    business_total       BIGINT := 0;
+BEGIN
+    -- Backfill verified namespaces for any providers already present on V77.
+    INSERT INTO public.auth_provider_namespaces (
+        provider_id, provider_revision, namespace_kind, namespace_value,
+        subject_rule_id, evidence_revision, state
+    )
+    SELECT p.id,
+           p.revision,
+           CASE WHEN p.protocol = 'oidc' THEN 'oidc_issuer' ELSE 'oauth2_provider' END,
+           CASE WHEN p.protocol = 'oidc' THEN p.issuer_uri ELSE p.id::text END,
+           CASE WHEN p.protocol = 'oidc' THEN 'oidc:sub:v1' ELSE 'oauth2:independent:v1' END,
+           'v78-backfill:' || p.revision::text,
+           'VERIFIED'
+      FROM public.auth_providers p
+    ON CONFLICT (provider_id, provider_revision) DO NOTHING;
+
+    -- Refuse legacy human rows using reserved service/system addresses or colliding after normalization.
+    SELECT COUNT(*)
+      INTO reserved_human_count
+      FROM public.users
+     WHERE kind = 'human'
+       AND (
+           lower(btrim(email)) = 'system@system.invalid'
+           OR right(lower(btrim(email)), 13) = '@keys.invalid'
+       );
+    IF reserved_human_count > 0 THEN
+        RAISE EXCEPTION 'V78 backfill stopped: % human user row(s) hold reserved system/key email addresses',
+            reserved_human_count;
+    END IF;
+
+    SELECT COUNT(*)
+      INTO dup_human_emails
+      FROM (
+          SELECT lower(btrim(email))
+            FROM public.users
+           WHERE kind = 'human'
+           GROUP BY lower(btrim(email))
+          HAVING COUNT(*) > 1
+      ) d;
+    IF dup_human_emails > 0 THEN
+        RAISE EXCEPTION 'V78 backfill stopped: % duplicate normalized human email group(s) exist in public.users',
+            dup_human_emails;
+    END IF;
+
+    -- Normalize any legacy mixed-case human email so the composite FK to normalized_email matches.
+    UPDATE public.users
+       SET email = lower(btrim(email)),
+           updated_at = NOW()
+     WHERE kind = 'human'
+       AND email <> lower(btrim(email));
+
+    -- Stage all legacy human users into auth_directory_inventory.
+    INSERT INTO public.auth_directory_inventory (
+        inventory_generation, source_kind, source_id, side, owner_id,
+        normalized_email, raw_issuer, raw_subject, disposition
+    )
+    SELECT 1,
+           'system_user',
+           u.id,
+           'system',
+           u.id,
+           u.email,
+           u.provider,
+           u.provider_subject,
+           'STAGED'
+      FROM public.users u
+     WHERE u.kind = 'human';
+
+    GET DIAGNOSTICS system_total = ROW_COUNT;
+
+    -- Backfill public.auth_identities for all existing human users.
+    INSERT INTO public.auth_identities (
+        id, normalized_email, side, local_account_id, state, ever_active, generation, revision
+    )
+    SELECT gen_random_uuid(),
+           u.email,
+           'system',
+           u.id,
+           CASE WHEN u.is_active THEN 'ACTIVE' ELSE 'DISABLED' END,
+           TRUE,
+           nextval('public.auth_directory_generation_seq'),
+           1
+      FROM public.users u
+     WHERE u.kind = 'human';
+
+    -- Attach the non-defaulted directory reference onto human users.
+    UPDATE public.users u
+       SET auth_identity_id = ai.id,
+           auth_identity_side = 'system'
+      FROM public.auth_identities ai
+     WHERE u.kind = 'human'
+       AND ai.side = 'system'
+       AND ai.local_account_id = u.id
+       AND ai.normalized_email = u.email;
+
+    -- Mark local/bootstrap human users as reconciled; external-provider users await namespace binding reconciliation.
+    UPDATE public.auth_directory_inventory inv
+       SET identity_id = u.auth_identity_id,
+           disposition = CASE
+               WHEN u.provider IN ('bootstrap', 'local') THEN 'RECONCILED'
+               ELSE 'STAGED'
+           END,
+           updated_at = NOW()
+      FROM public.users u
+     WHERE inv.inventory_generation = 1
+       AND inv.source_kind = 'system_user'
+       AND inv.source_id = u.id;
+
+    SELECT COUNT(*)
+      INTO system_reconciled
+      FROM public.auth_directory_inventory
+     WHERE inventory_generation = 1
+       AND source_kind = 'system_user'
+       AND disposition = 'RECONCILED';
+
+    -- Stage legacy Business identity links if business_auth.identity_links already exists (V1 or V2).
+    business_exists := (pg_catalog.to_regclass('business_auth.identity_links') IS NOT NULL);
+    IF business_exists THEN
+        EXECUTE $biz$
+            INSERT INTO public.auth_directory_inventory (
+                inventory_generation, source_kind, source_id, side, owner_id,
+                raw_issuer, raw_subject, disposition
+            )
+            SELECT 1,
+                   'business_identity_link',
+                   l.id,
+                   'business',
+                   l.principal_id,
+                   l.issuer,
+                   l.subject,
+                   'STAGED'
+              FROM business_auth.identity_links l
+        $biz$;
+        GET DIAGNOSTICS business_total = ROW_COUNT;
+    END IF;
+
+    INSERT INTO public.auth_directory_readiness (
+        singleton_key,
+        schema_version,
+        phase,
+        inventory_generation,
+        checkpoint,
+        expected_system_count,
+        observed_system_count,
+        expected_business_count,
+        observed_business_count,
+        outstanding_conflicts,
+        quarantined_count,
+        business_schema_detected,
+        hold_reason,
+        revision
+    ) VALUES (
+        1,
+        78,
+        'HELD',
+        1,
+        'v78_staged',
+        system_total,
+        system_reconciled,
+        business_total,
+        0,
+        0,
+        0,
+        business_exists,
+        CASE
+            WHEN business_exists THEN 'awaiting_business_reconciliation'
+            ELSE 'awaiting_directory_finalization'
+        END,
+        1
+    );
+END
+$stage$;
+
+-- ---------------------------------------------------------------------------
+-- 8. Trigger-free PostgreSQL constraints on public.users
+-- ---------------------------------------------------------------------------
+
+ALTER TABLE public.users
+    ADD CONSTRAINT chk_users_human_auth_identity CHECK (
+        (kind = 'human' AND auth_identity_id IS NOT NULL AND auth_identity_side = 'system')
+        OR (kind IN ('service', 'system') AND auth_identity_id IS NULL AND auth_identity_side IS NULL)
+    ),
+    ADD CONSTRAINT chk_users_human_reserved_email CHECK (
+        kind <> 'human'
+        OR (
+            lower(btrim(email)) <> 'system@system.invalid'
+            AND right(lower(btrim(email)), 13) <> '@keys.invalid'
+        )
+    ),
+    ADD CONSTRAINT uq_users_auth_identity_id UNIQUE (auth_identity_id),
+    ADD CONSTRAINT fk_users_auth_identity FOREIGN KEY (auth_identity_id, auth_identity_side, id, email)
+        REFERENCES public.auth_identities (id, side, local_account_id, normalized_email)
+        ON DELETE RESTRICT;
+
+-- ---------------------------------------------------------------------------
+-- 9. Least-privilege grants under V70's metadata privilege split
+-- ---------------------------------------------------------------------------
+
+REVOKE ALL ON TABLE
+    public.auth_provider_namespaces,
+    public.auth_identities,
+    public.auth_identity_bindings,
+    public.auth_directory_readiness,
+    public.auth_directory_inventory,
+    public.auth_directory_audit
+FROM PUBLIC, "${runtimeRole}";
+
+-- Provider namespaces: runtime may read, insert and update; no DELETE/TRUNCATE.
+GRANT SELECT, INSERT, UPDATE ON TABLE
+    public.auth_provider_namespaces
+TO "${runtimeRole}";
+
+-- Directory and bindings: runtime may read, insert, update, and delete never-active aborted reservations; no TRUNCATE.
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+    public.auth_identities,
+    public.auth_identity_bindings
+TO "${runtimeRole}";
+
+-- Readiness and legacy inventory: READ-ONLY for runtime; ONLY the migration principal may update or finalize.
+GRANT SELECT ON TABLE
+    public.auth_directory_readiness,
+    public.auth_directory_inventory
+TO "${runtimeRole}";
+
+-- Directory audit: append-only for runtime.
+GRANT SELECT, INSERT ON TABLE
+    public.auth_directory_audit
+TO "${runtimeRole}";
+
+REVOKE ALL ON SEQUENCE public.auth_directory_generation_seq FROM PUBLIC, "${runtimeRole}";
+GRANT SELECT, USAGE ON SEQUENCE public.auth_directory_generation_seq TO "${runtimeRole}";

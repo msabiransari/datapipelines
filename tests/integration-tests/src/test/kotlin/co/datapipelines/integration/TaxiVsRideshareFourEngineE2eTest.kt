@@ -558,12 +558,12 @@ class TaxiVsRideshareFourEngineE2eTest {
         DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    """
+                    SharedE2e.withHumanDirectory("""
                     INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
                     VALUES ('$ADMIN_USER_ID', 'e2e-lake-4eng@datapipelines.test', 'E2E Lake Four-Engine', 'test',
                             'e2e-lake-4eng-sub', TRUE, TRUE)
                     ON CONFLICT (id) DO NOTHING
-                    """.trimIndent(),
+                    """.trimIndent()),
                 )
             }
         }

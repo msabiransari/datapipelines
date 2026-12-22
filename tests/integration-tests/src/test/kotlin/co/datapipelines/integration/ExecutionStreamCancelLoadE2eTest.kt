@@ -385,11 +385,11 @@ class ExecutionStreamCancelLoadE2eTest {
             connection
                 .createStatement()
                 .execute(
-                    """
+                    SharedE2e.withHumanDirectory("""
                     INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
                     VALUES ('$ADMIN_USER_ID', '$ADMIN_EMAIL', 'SSE157 harness', 'test', 'sub-$ADMIN_USER_ID', TRUE, TRUE)
                     ON CONFLICT (id) DO NOTHING
-                    """.trimIndent(),
+                    """.trimIndent()),
                 )
         }
         registerDatasource()

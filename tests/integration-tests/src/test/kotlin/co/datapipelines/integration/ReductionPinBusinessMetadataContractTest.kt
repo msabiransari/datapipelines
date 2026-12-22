@@ -84,8 +84,12 @@ class ReductionPinBusinessMetadataContractTest {
             }
 
             BusinessReductionTarget.IDENTITY_LINK -> {
-                val link = UUID.randomUUID()
-                biz.applied(BusinessAdminCommand.CreatePendingIdentityLink(link, person.id, "https://idp.example", "person-$link"), admin)
+                val link =
+                    biz.stageVerifiedPendingLink(
+                        principalId = person.id,
+                        email = "pin-${UUID.randomUUID()}@example.test",
+                        subject = "person-${UUID.randomUUID()}",
+                    )
                 Target(BusinessAdminCommand.RevokeIdentityLink(link, 2L, "left"), link, "identity_links")
             }
 

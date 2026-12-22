@@ -96,9 +96,7 @@ class OidcSuccessHandlerTest {
     }
 
     @Test
-    fun `an absent claim is accepted under the provider's trust knob, and the assumption is audited (#187)`() {
-        every { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) } returns
-            UserService.Provisioned(user(), created = false)
+    fun `an absent email_verified claim is refused even when trustEmailWithoutVerifiedClaim is true (#1337 A13)`() {
         val props =
             authPropertiesWithProvider(
                 AuthProperties.Provider(
@@ -112,13 +110,14 @@ class OidcSuccessHandlerTest {
 
         val response = run(baseClaims(), props)
 
-        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldNotBeNull()
-        verify(exactly = 1) { auditLogger.log("auth.login.email_verified_assumed", any(), any(), any(), any(), any()) }
+        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldBeNull()
+        response.redirectedUrl shouldBe "/login?error=oidc_error"
+        verify(exactly = 0) { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) }
     }
 
     @Test
-    fun `a string claim that is not true or false is refused by default - it is not a verification (#187 review)`() {
-        for (shape in listOf("yes", "0", "", "verified")) {
+    fun `a string claim that is not boolean true is refused on new OIDC claims (#1337 A13)`() {
+        for (shape in listOf("yes", "0", "", "verified", "TRUE")) {
             val response = run(baseClaims(extra = mapOf("email_verified" to shape)))
 
             response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldBeNull()
@@ -128,9 +127,7 @@ class OidcSuccessHandlerTest {
     }
 
     @Test
-    fun `an unrecognized claim shape is accepted only under the knob, and the assumption is audited (#187 review)`() {
-        every { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) } returns
-            UserService.Provisioned(user(), created = false)
+    fun `an unrecognized claim shape is refused even under trustEmailWithoutVerifiedClaim (#1337 A13)`() {
         val props =
             authPropertiesWithProvider(
                 AuthProperties.Provider(
@@ -144,19 +141,9 @@ class OidcSuccessHandlerTest {
 
         val response = run(baseClaims(extra = mapOf("email_verified" to 1)), props)
 
-        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldNotBeNull()
-        verify(exactly = 1) { auditLogger.log("auth.login.email_verified_assumed", any(), any(), any(), any(), any()) }
-    }
-
-    @Test
-    fun `the string true is a verification - no knob needed, nothing assumed (#187 review)`() {
-        every { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) } returns
-            UserService.Provisioned(user(), created = false)
-
-        val response = run(baseClaims(extra = mapOf("email_verified" to "TRUE")))
-
-        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldNotBeNull()
-        verify(exactly = 0) { auditLogger.log("auth.login.email_verified_assumed", any(), any(), any(), any(), any()) }
+        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldBeNull()
+        response.redirectedUrl shouldBe "/login?error=oidc_error"
+        verify(exactly = 0) { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) }
     }
 
     @Test

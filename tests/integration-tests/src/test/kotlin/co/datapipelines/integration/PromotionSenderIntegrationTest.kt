@@ -3827,8 +3827,8 @@ class PromotionSenderIntegrationTest {
             listOf(Triple(OWNER, "workspace_admin", true), Triple(ADMIN, "workspace_admin", false), Triple(PROMOTER, "promoter", false))
                 .forEach { (user, role, superAdmin) ->
                     jdbc.execute(
-                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                            "('${user.id}', '${user.email}', '$role', 'test', '${user.email}', TRUE, $superAdmin)",
+                        SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                            "('${user.id}', '${user.email}', '$role', 'test', '${user.email}', TRUE, $superAdmin)"),
                     )
                     jdbc.execute(
                         "INSERT INTO workspace_members (workspace_id, user_id, role) " +

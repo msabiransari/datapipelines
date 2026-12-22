@@ -72,8 +72,8 @@ internal class ResultReferenceScenario(
         onMetadata { connection ->
             connection.update("INSERT INTO workspaces (id, name, display_name) VALUES (?, ?, ?)", workspaceId, label, label)
             connection.update(
-                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                    "VALUES (?, ?, 'Admin', 'test', ?, TRUE, TRUE)",
+                SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                    "VALUES (?, ?, 'Admin', 'test', ?, TRUE, TRUE)"),
                 adminId,
                 "$label@test.local",
                 label,
@@ -155,8 +155,8 @@ internal class ResultReferenceScenario(
         val id = UUID.randomUUID()
         onMetadata { connection ->
             connection.update(
-                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                    "VALUES (?, ?, 'Member', 'test', ?, TRUE, FALSE)",
+                SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                    "VALUES (?, ?, 'Member', 'test', ?, TRUE, FALSE)"),
                 id,
                 "$name@test.local",
                 name,

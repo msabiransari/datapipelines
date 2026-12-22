@@ -41,7 +41,7 @@ class PipelineCheckRunRepositoryIntegrationTest {
 
     @BeforeEach
     fun clean() {
-        SharedPostgres.ownerJdbc.execute("TRUNCATE pipeline_check_runs, pipelines, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE pipeline_check_runs, pipelines, auth_identity_bindings, auth_identities, users CASCADE")
         // The default workspace is a migration SEED, and sibling specs on this shared database
         // truncate it away — re-seed rather than assume (the SharedPostgres discipline: each
         // spec restores what it needs).
@@ -52,11 +52,7 @@ class PipelineCheckRunRepositoryIntegrationTest {
         )
         userId = UUID.randomUUID()
         pipelineId = UUID.randomUUID()
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) " +
-                "VALUES (:id, :email, 'T', 'google', :sub)",
-            mapOf("id" to userId, "email" to "u$userId@example.com", "sub" to "sub-$userId"),
-        )
+        SharedPostgres.insertHumanUser(jdbc, id = userId, email = "u$userId@example.com", displayName = "T", provider = "google", providerSubject = "sub-$userId")
         jdbc.update(
             "INSERT INTO pipelines (id, name, display_name, description, owner_id, workspace_id, current_version) " +
                 "VALUES (:id, :name, 'T', '', :owner, 'defa0000-0000-0000-0000-000000000001', NULL)",

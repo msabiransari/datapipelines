@@ -509,17 +509,14 @@ class PersistenceMeasurement {
         fun hikariWaiting(): Int = dataSource.hikariPoolMXBean?.threadsAwaitingConnection ?: 0
 
         fun seed() {
-            SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+            SharedPostgres.ownerJdbc.execute("TRUNCATE auth_identity_bindings, auth_identities, users CASCADE")
             SharedPostgres.ownerJdbc.execute("TRUNCATE audit_log")
             jdbc.jdbcTemplate.execute(
                 "INSERT INTO workspaces (id, name, display_name) VALUES ('$DEFAULT_WORKSPACE_ID', 'default', 'Default')",
             )
             TestRedis.flush(redis)
             userId = UUID.randomUUID()
-            jdbc.update(
-                "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'M', 'google', :sub)",
-                mapOf("id" to userId, "email" to "m$userId@example.com", "sub" to "sub-$userId"),
-            )
+            SharedPostgres.insertHumanUser(jdbc, id = userId, email = "m$userId@example.com", displayName = "T", provider = "google", providerSubject = "sub-$userId")
             pipelineId = UUID.randomUUID()
             jdbc.update(
                 "INSERT INTO pipelines (id, name, display_name, owner_id, current_version, workspace_id) " +

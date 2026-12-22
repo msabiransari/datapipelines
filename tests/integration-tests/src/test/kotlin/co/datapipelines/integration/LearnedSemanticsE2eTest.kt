@@ -400,12 +400,12 @@ class LearnedSemanticsE2eTest : SharedTwoProviderOidcE2eBase() {
                 """.trimIndent(),
             )
             st.execute(
-                """
+                SharedE2e.withHumanDirectory("""
                 INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
                     ('$ALICE', 'alice@acme.test', 'Alice', 'test', 'sem-alice', TRUE, TRUE),
                     ('$BOB', 'bob@globex.test', 'Bob', 'test', 'sem-bob', TRUE, FALSE),
                     ('$VERA', 'vera@globex.test', 'Vera', 'test', 'sem-vera', TRUE, FALSE)
-                """.trimIndent(),
+                """.trimIndent()),
             )
             st.execute(
                 """

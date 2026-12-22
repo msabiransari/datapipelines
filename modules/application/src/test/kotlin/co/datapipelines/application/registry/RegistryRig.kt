@@ -104,7 +104,7 @@ internal class RegistryRig(
 
     fun reset() {
         bed.reset()
-        bed.migrator.execute("TRUNCATE public.users CASCADE")
+        bed.migrator.execute("TRUNCATE public.auth_identity_bindings, public.auth_identities, public.users CASCADE")
         bed.controlled.clear()
         issuerFails.set(false)
         issuerRequests.set(0)
@@ -120,12 +120,19 @@ internal class RegistryRig(
 
     fun superAdmin(): AuthenticatedPrincipal {
         val id = UUID.randomUUID()
-        bed.migrator.update(
-            "INSERT INTO public.users (id, email, display_name, is_admin, is_active, kind) VALUES (?, ?, 'Admin', TRUE, TRUE, 'human')",
-            id,
-            "admin-$id@example.com",
+        co.datapipelines.application.SharedPostgres.insertHumanUser(
+            jdbc = bed.migrator,
+            id = id,
+            email = "admin-$id@example.com",
+            displayName = "Admin",
+            isActive = true,
+            isAdmin = true,
         )
-        bed.migrator.update("INSERT INTO public.member_authenticators (member_id, status, epoch) VALUES (?, 'ACTIVE', 1)", id)
+        bed.migrator.update(
+            "INSERT INTO public.member_authenticators (member_id, status, epoch, secret_sealed, encryption_key_version, enrolled_at) " +
+                "VALUES (?, 'ACTIVE', 1, E'\\\\x01'::bytea, 1, NOW())",
+            id,
+        )
         return AuthenticatedPrincipal(
             userId = id,
             email = "admin-$id@example.com",
@@ -188,26 +195,7 @@ internal class RegistryRig(
     ): String? = bed.migrator.queryForList(sql, String::class.java, *args).singleOrNull()
 
     private fun ensureUserAndMfaTables() {
-        bed.migrator.execute(
-            """
-            ALTER TABLE public.users
-                ADD COLUMN IF NOT EXISTS email TEXT,
-                ADD COLUMN IF NOT EXISTS display_name TEXT,
-                ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT FALSE,
-                ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE,
-                ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'human',
-                ADD COLUMN IF NOT EXISTS password_hash TEXT,
-                ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
-                ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
-            CREATE TABLE IF NOT EXISTS public.member_authenticators (
-                member_id UUID PRIMARY KEY REFERENCES public.users(id) ON DELETE CASCADE,
-                status TEXT NOT NULL,
-                epoch INT NOT NULL DEFAULT 1
-            );
-            GRANT SELECT, INSERT, UPDATE, DELETE ON public.users, public.member_authenticators TO dp_runtime;
-            """.trimIndent(),
-        )
+        // Real public.users and public.member_authenticators are migrated by BusinessTestBed.
     }
 
     private fun startIssuer(): HttpServer {

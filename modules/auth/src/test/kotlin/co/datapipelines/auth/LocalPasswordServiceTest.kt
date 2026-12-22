@@ -43,10 +43,21 @@ class LocalPasswordServiceTest {
         users = UserRepository(jdbc)
         audit = AuditLogger(jdbc, ObjectMapper())
         val cache = AuthCache(AuthProperties())
-        userService = UserService(users, cache, AuthProperties(), audit)
+        val ds = requireNotNull(jdbc.jdbcTemplate.dataSource)
+        userService = UserService(users, cache, AuthProperties(), audit, sharedLoginDirectory = SharedPostgres.testDirectoryPort(ds))
         notices = RecordingNotices()
-        service = LocalPasswordService(users, userService, hasher, cache, audit, AuthProperties(), notices)
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        service =
+            LocalPasswordService(
+                users,
+                userService,
+                hasher,
+                cache,
+                audit,
+                AuthProperties(),
+                notices,
+                transactionManager = org.springframework.jdbc.datasource.DataSourceTransactionManager(ds),
+            )
+        SharedPostgres.ownerJdbc.execute("TRUNCATE public.auth_identity_bindings, public.auth_identities, users CASCADE")
         // The CASCADE takes `workspaces` with it (by constraint, not data); both go back (#146).
         DefaultWorkspaceFixture.ensure(jdbc)
         SharedPostgres.ownerJdbc.execute("TRUNCATE audit_log")
@@ -57,7 +68,7 @@ class LocalPasswordServiceTest {
         password: String,
         mustChange: Boolean = false,
     ): User {
-        val user = users.insert(email, "Local", null, UserService.LOCAL_PROVIDER, email, isAdmin = false)
+        val user = users.insertHumanFixture(email, "Local", null, UserService.LOCAL_PROVIDER, email, isAdmin = false)
         users.setPassword(user.id, hasher.hash(password), mustChange)
         return user
     }
@@ -157,7 +168,7 @@ class LocalPasswordServiceTest {
 
     @Test
     fun `an OIDC-only account has no password to change`() {
-        val user = users.insert("oidc@company.com", "Oidc", null, "google", "sub-1", isAdmin = false)
+        val user = users.insertHumanFixture("oidc@company.com", "Oidc", null, "google", "sub-1", isAdmin = false)
 
         service.changeOwn(user.id, OLD_PASSWORD, NEW_PASSWORD) shouldBe LocalPasswordService.ChangeResult.NoLocalAccount
     }
@@ -188,7 +199,7 @@ class LocalPasswordServiceTest {
 
     @Test
     fun `create hands the welcome and the new-user notice to the notifier, with the actor's email and the workspace`() {
-        val admin = users.insert("admin@company.com", "Admin", null, "google", "sub-admin", isAdmin = true)
+        val admin = users.insertHumanFixture("admin@company.com", "Admin", null, "google", "sub-admin", isAdmin = true)
 
         val result = service.createLocalUser("New@Company.com", "New User", admin.id, workspace = "acme")
 

@@ -65,11 +65,11 @@ internal class PromotionChainFixtures(
         /** The deployment's admin — a super admin, signed in as a session for every REST step. */
         fun seedAdmin() {
             execute(
-                """
+                SharedE2e.withHumanDirectory("""
                 INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
                 VALUES ('$ADMIN_USER_ID', '$ADMIN_EMAIL', 'E2E Promotion Chain', 'test', 'e2e-promo-chain-sub', TRUE, TRUE)
                 ON CONFLICT (id) DO NOTHING
-                """.trimIndent(),
+                """.trimIndent()),
             )
         }
     }

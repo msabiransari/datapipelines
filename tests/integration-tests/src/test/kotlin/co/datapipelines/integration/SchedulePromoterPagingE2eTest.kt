@@ -129,11 +129,11 @@ class SchedulePromoterPagingE2eTest {
             """.trimIndent(),
         )
         sql(
-            """
+            SharedE2e.withHumanDirectory("""
             INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
                 ('$ADMIN_ID', 'pp-admin@e2e.test', 'PP Admin', 'test', 'pp-admin-sub', TRUE, TRUE),
                 ('$PROMOTER_ID', 'pp-promoter@e2e.test', 'PP Promoter', 'test', 'pp-promoter-sub', TRUE, FALSE)
-            """.trimIndent(),
+            """.trimIndent()),
         )
         sql(
             """

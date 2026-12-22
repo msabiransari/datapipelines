@@ -575,9 +575,9 @@ class EntryInventoryE2eTest : SharedOneProviderOidcE2eBase() {
         java.sql.DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { c ->
             c.createStatement().use { s ->
                 s.execute(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                    SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
                         "('$OBSERVER_ID', '$OBSERVER_EMAIL', 'Inventory', 'test', 'inventory-observer', TRUE, FALSE) " +
-                        "ON CONFLICT (id) DO NOTHING",
+                        "ON CONFLICT (id) DO NOTHING"),
                 )
             }
         }

@@ -85,14 +85,14 @@ class ProviderPinTransactionIntegrationTest {
         val lookups = AtomicInteger()
         every { fx.users.findByEmail(email) } answers {
             if (lookups.incrementAndGet() == 1) {
-                fx.owner.update(
-                    "INSERT INTO public.users (id, email, display_name, provider, provider_subject) VALUES (?, ?, ?, ?, ?)",
-                    winner,
-                    email,
-                    "Concurrent winner",
-                    provider.registrationId,
-                    subject,
-                ) shouldBe 1
+                SharedPostgres.insertHumanUser(
+                    jdbc = fx.owner,
+                    id = winner,
+                    email = email,
+                    displayName = "Concurrent winner",
+                    provider = provider.registrationId,
+                    providerSubject = subject,
+                )
                 null
             } else {
                 callOriginal()
@@ -187,6 +187,8 @@ class ProviderPinTransactionIntegrationTest {
                 any(),
                 any(),
                 eq(provider.registrationId),
+                any(),
+                any(),
                 any(),
                 any(),
                 any(),

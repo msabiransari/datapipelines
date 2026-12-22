@@ -892,10 +892,10 @@ class ReleaseCascadeE2eTest : SharedOneProviderOidcE2eBase() {
             DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        """
+                        SharedE2e.withHumanDirectory("""
                         INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
                             ('$ADMIN_USER_ID', 'e2e-142@datapipelines.test', 'E2E 142', 'test', 'e2e-142-sub', TRUE, TRUE)
-                        """.trimIndent(),
+                        """.trimIndent()),
                     )
                     // #215 PK4: a super admin's MCP key with NO membership is a viewer, and the suite
                     // authors over MCP — so the admin is a workspace admin of `default` (an author there).

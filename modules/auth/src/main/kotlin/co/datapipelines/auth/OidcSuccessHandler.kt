@@ -59,6 +59,7 @@ class OidcSuccessHandler(
     private val mfaService: MfaService,
     private val providerRepository: AuthProviderRepository? = null,
     private val signInGate: ProviderSignInGate? = null,
+    private val sharedLoginDirectory: SharedLoginDirectoryPort? = null,
 ) : SimpleUrlAuthenticationSuccessHandler() {
     init {
         require(providerRepository == null || signInGate != null) { "A provider registry needs the sign-in gate (R5-D2)" }
@@ -95,32 +96,126 @@ class OidcSuccessHandler(
         request: HttpServletRequest,
         response: HttpServletResponse,
     ) {
-        // §4.2: lowercase at the boundary, so allowlist, audit and provisioning all
-        // see the one canonical form of the address.
-        val email = validatedEmailOrReject(claims, registrationId, request, response) ?: return
+        val providerSubject = (claims["sub"] as? String)?.takeIf { it.isNotBlank() }
+        if (providerSubject == null) {
+            rejectOidc(request, response, registrationId, reason = "missing_subject")
+            return
+        }
+        val credential = resolveVerifiedCredential(registrationId, pin, providerSubject)
+        if (sharedLoginDirectory != null && providerRepository != null) {
+            if (credential == null) {
+                rejectOidc(request, response, registrationId, reason = "provider_namespace_unverified")
+                return
+            }
+            signInWithSharedDirectory(claims, registrationId, pin, credential, request, response)
+            return
+        }
+        // Slice/unit-test path without a shared directory: enforce A13 verification rules on unknown OIDC claims.
+        val email = validatedEmailOrReject(claims, registrationId, isOAuth2 = isOAuth2Provider(registrationId), request, response) ?: return
         val displayName = claims["name"] as String? ?: email
         val pictureUrl = claims["picture"] as String?
-        val providerSubject = claims["sub"] as String
+        val provisioned =
+            provisionOrRedirect(email, displayName, pictureUrl, registrationId, providerSubject, null, request, response) ?: return
+        completePrimaryLogin(provisioned, registrationId, pin, request, response)
+    }
 
-        val user = provisionOrRedirect(email, displayName, pictureUrl, registrationId, providerSubject, request, response)?.user ?: return
-        completePrimaryLogin(user, registrationId, pin, request, response)
+    private fun signInWithSharedDirectory(
+        claims: Map<String, Any>,
+        registrationId: String,
+        pin: ProviderPin?,
+        credential: VerifiedCredentialInput,
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+    ) {
+        val dir = requireNotNull(sharedLoginDirectory)
+        // R6.1/A13: look up trusted namespace and exact subject FIRST.
+        val existingBinding =
+            dir.findSystemBindingByCredential(credential.namespaceKind, credential.namespaceValue, credential.subject)
+        if (existingBinding != null) {
+            handleReturningBoundCredential(existingBinding, claims, registrationId, pin, credential, request, response)
+            return
+        }
+        val isOAuth2 = isOAuth2Provider(registrationId)
+        val email = validatedEmailOrReject(claims, registrationId, isOAuth2 = isOAuth2, request, response) ?: return
+        val displayName = claims["name"] as String? ?: email
+        val pictureUrl = claims["picture"] as String?
+        val provisioned =
+            provisionOrRedirect(email, displayName, pictureUrl, registrationId, credential.subject, credential, request, response) ?: return
+        completePrimaryLogin(provisioned, registrationId, pin, request, response)
+    }
+
+    private fun handleReturningBoundCredential(
+        binding: AuthIdentityBindingRow,
+        claims: Map<String, Any>,
+        registrationId: String,
+        pin: ProviderPin?,
+        credential: VerifiedCredentialInput,
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+    ) {
+        if (binding.state != DirectoryReservationState.ACTIVE) {
+            rejectOidc(request, response, registrationId, reason = "identity_binding_inactive")
+            return
+        }
+        val identity = sharedLoginDirectory?.findSystemIdentityByAccount(binding.localAccountId)
+        if (identity == null || identity.state != DirectoryReservationState.ACTIVE) {
+            rejectOidc(request, response, registrationId, reason = "identity_inactive")
+            return
+        }
+        // Known active credentials retain their UUID and canonical email on contact change, under current domain checks.
+        if (domainRefused(identity.normalizedEmail, request, response)) return
+        val displayName = claims["name"] as String? ?: identity.normalizedEmail
+        val pictureUrl = claims["picture"] as String?
+        val provisioned =
+            try {
+                userService.refreshReturningFederated(credential, displayName, pictureUrl)
+            } catch (e: DirectoryReservationConflictException) {
+                rejectOidc(request, response, registrationId, reason = e.reasonCode)
+                return
+            }
+        completePrimaryLogin(provisioned, registrationId, pin, request, response)
+    }
+
+    private fun resolveVerifiedCredential(
+        registrationId: String,
+        pin: ProviderPin?,
+        subject: String,
+    ): VerifiedCredentialInput? {
+        val repo = providerRepository ?: return null
+        val row = pin?.let { repo.findProviderById(it.id) } ?: repo.findProviderByRegistrationId(registrationId) ?: return null
+        val ns = repo.findProviderNamespace(row.id, row.revision) ?: return null
+        if (!ns.isVerified) return null
+        return VerifiedCredentialInput(
+            providerId = row.id,
+            providerRevision = row.revision,
+            namespaceKind = ns.namespaceKind,
+            namespaceValue = ns.namespaceValue,
+            subject = subject,
+        )
+    }
+
+    private fun isOAuth2Provider(registrationId: String): Boolean {
+        val registryRow = providerRepository?.findProviderByRegistrationId(registrationId)
+        if (registryRow != null) return registryRow.protocol == AuthProviderRow.PROTOCOL_OAUTH2
+        return authProperties.oidcProvider(registrationId)?.protocol == AuthProperties.Provider.PROTOCOL_OAUTH2
     }
 
     private fun validatedEmailOrReject(
         claims: Map<String, Any>,
         registrationId: String,
+        isOAuth2: Boolean,
         request: HttpServletRequest,
         response: HttpServletResponse,
     ): String? {
-        val email = (claims["email"] as String?)?.trim()?.lowercase()
+        val email = LoginEmailNormalizer.normalizeOrNull(claims["email"] as? String)
         val valid =
             when {
-                email.isNullOrEmpty() -> {
+                email == null -> {
                     rejectOidc(request, response, registrationId, reason = "missing_email")
                     false
                 }
 
-                claimsUnverifiedOrRedirect(claims, registrationId, email, request, response) -> {
+                claimsUnverifiedOrRedirect(claims, registrationId, isOAuth2, request, response) -> {
                     false
                 }
 
@@ -164,71 +259,68 @@ class OidcSuccessHandler(
     }
 
     /**
-     * The §4.2 `email_verified` gate (#187) — false when the login may proceed. Default is
-     * to treat a MISSING claim as unverified; a claim PRESENT and false is refused whatever
-     * the provider's trust knob says. An acceptance UNDER THE KNOB is audited here, once per
-     * login, so an audit can tell "vouched" from "assumed".
+     * #1337 R6.1/A13 `email_verified` gate for unknown credentials (including first claim of a
+     * bootstrap/reset reservation):
+     * - OIDC strictly requires boolean `email_verified == true` and ignores `trust_email_without_verified_claim`.
+     * - OAuth 2.0 preserves independent verified email evidence (including the verified primary email
+     *   from `emails_uri`, where [OAuth2IdentityUserService] produces boolean `true`).
      */
     private fun claimsUnverifiedOrRedirect(
         claims: Map<String, Any>,
         registrationId: String,
-        email: String,
+        isOAuth2: Boolean,
         request: HttpServletRequest,
         response: HttpServletResponse,
     ): Boolean {
-        // #655 & #1293: check registry row first (when backed by DB), falling back to config for slice tests.
-        val registryRow = providerRepository?.findProviderByRegistrationId(registrationId)
-        val trustWithoutClaim =
-            if (registryRow != null) {
-                registryRow.emailsUri.isNullOrBlank() && registryRow.trustEmailWithoutVerifiedClaim
+        val claim = claims["email_verified"]
+        val verified =
+            if (isOAuth2) {
+                claim == true
             } else {
-                val provider = authProperties.oidcProvider(registrationId)
-                provider != null && provider.emailsUri.isNullOrBlank() && provider.trustEmailWithoutVerifiedClaim
+                // OIDC unknown claim: strictly boolean true; trust_email_without_verified_claim is ignored (A13).
+                claim == true
             }
-        if (isEmailUnverified(claims["email_verified"], trustWithoutClaim)) {
-            rejectOidc(request, response, registrationId, reason = "email_not_verified", email = email)
+        if (!verified) {
+            rejectOidc(request, response, registrationId, reason = "email_not_verified")
             return true
-        }
-        if (trustWithoutClaim && !isVerifiedClaim(claims["email_verified"])) {
-            // The knob carried the decision — absent claim OR a shape this code does not
-            // recognise. Both are "the provider did not vouch", and both are audited.
-            auditLogger.log(
-                event = "auth.login.email_verified_assumed",
-                sourceIp = clientAddressResolver.clientAddressOf(request),
-                details =
-                    mapOf(
-                        "provider" to registrationId,
-                        "email" to email,
-                        "claim" to if (claims["email_verified"] == null) "absent" else "unrecognized",
-                    ),
-            )
         }
         return false
     }
 
     /**
-     * Provision-or-refuse (#187): the stored identity must be the bootstrap placeholder or
-     * the SAME `(provider, provider_subject)`. Anything else is the mismatch refusal —
-     * nothing was changed; the audit names the two PROVIDERS and never the subject values.
-     * Null means the redirect has been sent.
+     * Provision-or-refuse (#187, #1337): routes through the shared login directory when wired.
+     * Refuses occupied local-only accounts, wrong-side claims, tombstoned bindings and inactive rows generically.
      */
+    @Suppress("LongParameterList")
     private fun provisionOrRedirect(
         email: String,
         displayName: String,
         pictureUrl: String?,
         provider: String,
         providerSubject: String,
+        credential: VerifiedCredentialInput?,
         request: HttpServletRequest,
         response: HttpServletResponse,
     ): UserService.Provisioned? =
         try {
-            userService.findOrCreateByEmail(
-                email = email,
-                displayName = displayName,
-                pictureUrl = pictureUrl,
-                provider = provider,
-                providerSubject = providerSubject,
-            )
+            if (credential != null && sharedLoginDirectory != null) {
+                userService.claimFederatedLogin(
+                    email = email,
+                    displayName = displayName,
+                    pictureUrl = pictureUrl,
+                    provider = provider,
+                    providerSubject = providerSubject,
+                    credential = credential,
+                )
+            } else {
+                userService.findOrCreateByEmail(
+                    email = email,
+                    displayName = displayName,
+                    pictureUrl = pictureUrl,
+                    provider = provider,
+                    providerSubject = providerSubject,
+                )
+            }
         } catch (e: IdentityMismatchException) {
             auditLogger.log(
                 event = "auth.login.identity_mismatch",
@@ -238,26 +330,26 @@ class OidcSuccessHandler(
                     mapOf(
                         "stored_provider" to e.storedProvider,
                         "incoming_provider" to e.incomingProvider,
-                        "email" to email,
                     ),
             )
             redirectStrategy.sendRedirect(request, response, "/login?error=identity_mismatch")
             null
+        } catch (e: DirectoryReservationConflictException) {
+            rejectOidc(request, response, provider, reason = e.reasonCode)
+            null
         }
 
     /**
-     * Hands off a verified primary OIDC/OAuth2 login into the bound MFA pre-session (#1237,
-     * dp-auth-spec §4): clears any stale `dp_session`, issues `dp_mfa_tx`, and defers
-     * `workspaceForLogin`, new-user notices, `last_login_at`, `auth.login.success`, and
-     * `dp_session` minting until TOTP verification succeeds.
+     * Hands off a verified primary OIDC/OAuth2 login into the bound MFA pre-session (#1237, #1337).
      */
     private fun completePrimaryLogin(
-        user: User,
+        provisioned: UserService.Provisioned,
         registrationId: String,
         pin: ProviderPin?,
         request: HttpServletRequest,
         response: HttpServletResponse,
     ) {
+        val user = provisioned.user
         if (!user.isActive) {
             auditLogger.log("auth.login.user_inactive", userId = user.id, sourceIp = clientAddressResolver.clientAddressOf(request))
             redirectStrategy.sendRedirect(request, response, "/login?error=inactive")
@@ -270,64 +362,23 @@ class OidcSuccessHandler(
                 loginMethod = LoginMethod.OIDC,
                 provider = registrationId,
                 providerPin = pin,
+                authBindingId = provisioned.bindingId,
+                authBindingRevision = provisioned.bindingRevision,
             )
         response.addCookie(MfaTokens.transactionCookie(started.rawToken, authProperties))
         redirectStrategy.sendRedirect(request, response, started.redirectPath)
     }
-
-    /**
-     * True when the login must NOT proceed on the strength of this claim (#187).
-     * Absent → UNVERIFIED by default — the fail-closed reading of §4.2: provisioning is
-     * keyed on email, and a provider that stays silent has not vouched for the address.
-     * An IdP that never emits the claim is trusted only through its explicit
-     * `trust-email-without-verified-claim` knob (§5.1), which this function takes as
-     * [trustWithoutVerifiedClaim]. A claim that is PRESENT and false is refused whatever
-     * the knob says. The claim arrives as a JSON boolean from most providers and as the
-     * string `"true"`/`"false"` from a few, so both are honored; any other shape — a
-     * number, an object, a string such as `"yes"` — is treated as absent (knob-aware),
-     * never as verified.
-     */
-    private fun isEmailUnverified(
-        claim: Any?,
-        trustWithoutVerifiedClaim: Boolean,
-    ): Boolean =
-        when (claim) {
-            null -> !trustWithoutVerifiedClaim
-            is Boolean -> !claim
-            is String -> stringClaimUnverified(claim, trustWithoutVerifiedClaim)
-            else -> !trustWithoutVerifiedClaim
-        }
-
-    /**
-     * `"true"` verifies, `"false"` refuses; any other string (`"yes"`, `"0"`, `""`) is not a
-     * verification — knob-aware like an absent claim, never read as verified (#187 review).
-     */
-    private fun stringClaimUnverified(
-        claim: String,
-        trustWithoutVerifiedClaim: Boolean,
-    ): Boolean =
-        if (claim.equals("true", ignoreCase = true)) {
-            false
-        } else if (claim.equals("false", ignoreCase = true)) {
-            true
-        } else {
-            !trustWithoutVerifiedClaim
-        }
-
-    /** The two shapes that mean "verified": JSON `true` or the string `"true"`. */
-    private fun isVerifiedClaim(claim: Any?): Boolean = claim == true || (claim is String && claim.equals("true", ignoreCase = true))
 
     private fun rejectOidc(
         request: HttpServletRequest,
         response: HttpServletResponse,
         registrationId: String,
         reason: String,
-        email: String? = null,
     ) {
         auditLogger.log(
             event = "auth.login.oidc_error",
             sourceIp = clientAddressResolver.clientAddressOf(request),
-            details = mapOf("reason" to reason, "provider" to registrationId, "email" to email),
+            details = mapOf("reason" to reason, "provider" to registrationId),
         )
         redirectStrategy.sendRedirect(request, response, "/login?error=oidc_error")
     }

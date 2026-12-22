@@ -733,8 +733,8 @@ class DatasourceEdgesE2eTest : SharedOneProviderOidcE2eBase() {
             DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
-                            " ('$ADMIN_ID', 'e2e-873-ds@datapipelines.test', 'E2E 873', 'test', 'e2e-873-ds-sub', TRUE, TRUE)",
+                        SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
+                            " ('$ADMIN_ID', 'e2e-873-ds@datapipelines.test', 'E2E 873', 'test', 'e2e-873-ds-sub', TRUE, TRUE)"),
                     )
                     statement.execute(
                         "INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Datasource edges 873')",
@@ -748,9 +748,9 @@ class DatasourceEdgesE2eTest : SharedOneProviderOidcE2eBase() {
                             " VALUES ('$WORKSPACE_ID', '$ADMIN_ID', 'workspace_admin')",
                     )
                     statement.execute(
-                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
+                        SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
                             " ('$MEMBER_ADMIN_ID', 'e2e-873-ds-member@datapipelines.test', 'E2E 873 member', 'test'," +
-                            " 'e2e-873-ds-member-sub', TRUE, FALSE)",
+                            " 'e2e-873-ds-member-sub', TRUE, FALSE)"),
                     )
                     statement.execute(
                         "INSERT INTO workspace_members (workspace_id, user_id, role)" +

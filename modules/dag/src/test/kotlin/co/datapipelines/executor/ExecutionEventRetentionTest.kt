@@ -53,7 +53,7 @@ class ExecutionEventRetentionTest {
     @BeforeEach
     fun setUp() {
         events = ExecutionEventRepository(jdbc)
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users, auth_identities CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name)" +
                 " VALUES ('defa0000-0000-0000-0000-000000000001', 'default', 'Default')",
@@ -227,13 +227,14 @@ class ExecutionEventRetentionTest {
 
     private fun insertUser(): UUID =
         UUID.randomUUID().also { id ->
-            jdbc.update(
-                """
-                INSERT INTO users (id, email, display_name, provider, provider_subject)
-                VALUES (:id, :email, 'Retention Test', 'google', :sub)
-                """.trimIndent(),
-                mapOf("id" to id, "email" to "ret-$id@example.com", "sub" to "sub-$id"),
-            )
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc.jdbcTemplate,
+            email = "ret-$id@example.com",
+            displayName = "Retention Test",
+            provider = "google",
+            providerSubject = "sub-$id",
+            id = id,
+        )
         }
 
     private fun insertPipelineWithVersion(): UUID =

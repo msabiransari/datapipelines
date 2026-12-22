@@ -150,6 +150,8 @@ class MfaService(
         loginMethod: LoginMethod,
         provider: String,
         providerPin: ProviderPin? = null,
+        authBindingId: UUID? = null,
+        authBindingRevision: Long? = null,
     ): PreSessionStarted {
         val now = clock()
         val liveUser = userRepository.findById(user.id) ?: error("User ${user.id} vanished after primary login")
@@ -164,6 +166,8 @@ class MfaService(
             handoffId = null,
             now = now,
             providerPin = providerPin,
+            authBindingId = authBindingId,
+            authBindingRevision = authBindingRevision,
         )
     }
 
@@ -569,6 +573,8 @@ class MfaService(
         handoffId: UUID?,
         now: Instant,
         providerPin: ProviderPin? = null,
+        authBindingId: UUID? = null,
+        authBindingRevision: Long? = null,
     ): PreSessionStarted {
         val rawToken = MfaTokens.generateOpaqueToken()
         val digest = MfaTokens.sha256Hex(rawToken)
@@ -589,6 +595,8 @@ class MfaService(
             createdAt = now,
             expiresAt = now.plusSeconds(MfaTokens.CHALLENGE_TTL_SECONDS),
             providerPin = providerPin,
+            authBindingId = authBindingId,
+            authBindingRevision = authBindingRevision,
         )
         return PreSessionStarted(rawToken, purpose, pathFor(purpose))
     }

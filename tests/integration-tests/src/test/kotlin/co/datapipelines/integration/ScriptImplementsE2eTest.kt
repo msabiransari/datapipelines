@@ -475,11 +475,11 @@ class ScriptImplementsE2eTest : SharedTwoProviderOidcE2eBase() {
                 "INSERT INTO workspaces (id, name, display_name) VALUES ('$WS_ACME', 'acme', 'Acme'), ('$WS_GLOBEX', 'globex', 'Globex')",
             )
             st.execute(
-                """
+                SharedE2e.withHumanDirectory("""
                 INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
                     ('$ALICE', 'alice@acme.test', 'Alice', 'test', 'impl-alice', TRUE, TRUE),
                     ('$BOB', 'bob@globex.test', 'Bob', 'test', 'impl-bob', TRUE, FALSE)
-                """.trimIndent(),
+                """.trimIndent()),
             )
             st.execute(
                 """

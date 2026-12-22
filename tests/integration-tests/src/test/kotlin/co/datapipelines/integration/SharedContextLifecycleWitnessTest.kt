@@ -121,11 +121,11 @@ class SharedContextLifecycleWitnessTest : SharedTwoProviderOidcE2eBase() {
         DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
             conn.createStatement().use { st ->
                 st.execute(
-                    """
+                    SharedE2e.withHumanDirectory("""
                     INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
                     VALUES ('$userId', '$email', 'Witness Admin', 'google', 'sub-$userId', TRUE, TRUE)
                     ON CONFLICT (id) DO NOTHING
-                    """.trimIndent(),
+                    """.trimIndent()),
                 )
                 st.execute(
                     """

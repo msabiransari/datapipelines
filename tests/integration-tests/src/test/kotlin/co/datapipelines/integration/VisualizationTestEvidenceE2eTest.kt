@@ -156,10 +156,10 @@ class VisualizationTestEvidenceE2eTest : SharedOneProviderNoSchedulerE2eBase() {
     private fun seed() {
         sql("INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Test evidence E2E')")
         sql(
-            """
+            SharedE2e.withHumanDirectory("""
             INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
                 ('$ADMIN_ID', 'te-admin@e2e.test', 'TE Admin', 'test', 'te-admin-sub', TRUE, FALSE)
-            """.trimIndent(),
+            """.trimIndent()),
         )
         sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WORKSPACE_ID', '$ADMIN_ID', 'workspace_admin')")
     }

@@ -30,4 +30,7 @@ class AuthTestApplication {
 
     @Bean
     fun authAdmissionLimiter(): AuthAdmissionLimiter = TestMfaSupport.permissiveLimiter
+
+    @Bean
+    fun sharedLoginDirectoryPort(dataSource: DataSource): SharedLoginDirectoryPort = SharedPostgres.testDirectoryPort(dataSource)
 }

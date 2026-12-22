@@ -21,6 +21,7 @@ class AuthProviderConfigImporter(
     private val objectMapper: ObjectMapper,
     transactionManager: PlatformTransactionManager,
     private val clock: () -> Instant = Instant::now,
+    private val namespaceAdapter: ProviderNamespaceAdapter = ProviderNamespaceAdapter.DEFAULT,
 ) : SmartInitializingSingleton {
     private val log = LoggerFactory.getLogger(AuthProviderConfigImporter::class.java)
     private val tx = TransactionTemplate(transactionManager)
@@ -37,18 +38,32 @@ class AuthProviderConfigImporter(
         importOnceOrCheckDrift()
     }
 
-    fun importOnceOrCheckDrift(): ImportSummary =
-        tx.execute {
+    fun importOnceOrCheckDrift(): ImportSummary {
+        val enabledProviders = effectiveProviders()
+        val digest = configDigest(enabledProviders)
+        // Obtain remote discovery/JWKS metadata BEFORE acquiring the registry lock (#1337 §A.1),
+        // then recheck the initialized state under the lock.
+        val prepared =
+            if (isLikelyUninitialized() && enabledProviders.isNotEmpty()) {
+                val baseUrl = requireBaseUrl()
+                val now = clock()
+                enabledProviders.map { p -> buildProviderRow(p, baseUrl, now) }
+            } else {
+                emptyList()
+            }
+        return tx.execute {
             repository.ensureRegistryStateSeeded()
             val state = repository.lockRegistryStateForUpdate()
-            val enabledProviders = effectiveProviders()
-            val digest = configDigest(enabledProviders)
             if (state.initialized) {
                 handleSubsequentBoot(state, digest)
             } else {
-                handleInitialImport(enabledProviders, digest)
+                handleInitialImport(enabledProviders, prepared, digest)
             }
         }!!
+    }
+
+    private fun isLikelyUninitialized(): Boolean =
+        runCatching { !repository.readRegistryState().initialized }.getOrDefault(true)
 
     private fun handleSubsequentBoot(
         state: AuthRegistryStateRow,
@@ -89,6 +104,7 @@ class AuthProviderConfigImporter(
 
     private fun handleInitialImport(
         providers: List<AuthProperties.Provider>,
+        prepared: List<BuiltProvider>,
         digest: String,
     ): ImportSummary {
         if (providers.isEmpty()) {
@@ -102,12 +118,17 @@ class AuthProviderConfigImporter(
             repository.markConfigImported(digest)
             return ImportSummary(importedCount = 0, alreadyCompleted = false, driftDetected = false, configDigest = digest)
         }
-        val baseUrl = requireBaseUrl()
         val now = clock()
+        val toInsert =
+            if (prepared.size == providers.size) {
+                prepared
+            } else {
+                val baseUrl = requireBaseUrl()
+                providers.map { buildProviderRow(it, baseUrl, now) }
+            }
         var imported = 0
-        for (provider in providers) {
-            if (repository.findProviderByRegistrationId(provider.name) != null) continue
-            val built = buildProviderRow(provider, baseUrl, now)
+        for (built in toInsert) {
+            if (repository.findProviderByRegistrationId(built.row.registrationId) != null) continue
             val inserted = repository.insertProvider(built.row)
             repository.insertProviderVersion(
                 providerId = inserted.id,
@@ -118,6 +139,9 @@ class AuthProviderConfigImporter(
                 validatedAt = now,
                 expiresAt = inserted.metadataExpiresAt,
             )
+            val evidence = namespaceAdapter.evidenceFor(inserted)
+            val resolution = AuthProviderNamespaceResolver.resolveNamespace(null, inserted, evidence)
+            val nsRow = repository.upsertProviderNamespace(AuthProviderNamespaceResolver.toNamespaceRow(inserted, resolution, now))
             repository.appendAudit(
                 correlationId = UUID.randomUUID(),
                 actorUserId = null,
@@ -127,7 +151,13 @@ class AuthProviderConfigImporter(
                 reasonCode = "config_imported",
                 beforeRevision = null,
                 afterRevision = inserted.revision,
-                details = mapOf("registration_id" to inserted.registrationId, "protocol" to inserted.protocol),
+                details =
+                    mapOf(
+                        "registration_id" to inserted.registrationId,
+                        "protocol" to inserted.protocol,
+                        "namespace_kind" to nsRow.namespaceKind.wire,
+                        "namespace_state" to nsRow.state,
+                    ),
             )
             imported++
         }

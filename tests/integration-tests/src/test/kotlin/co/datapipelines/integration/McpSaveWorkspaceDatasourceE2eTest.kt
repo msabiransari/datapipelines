@@ -322,13 +322,13 @@ class McpSaveWorkspaceDatasourceE2eTest : SharedOneProviderOidcE2eBase() {
                     // in-process H2 datasource, which is super-admin-only now; the suite's subject
                     // (cross-workspace visibility) is grant-based and unaffected.
                     statement.execute(
-                        """
+                        SharedE2e.withHumanDirectory("""
                         INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
                             ('$ADMIN_USER_ID', 'e2e-134-default@datapipelines.test', 'E2E 134 Default', 'test',
                              'e2e-134-default-sub', TRUE, TRUE),
                             ('$FOREIGN_USER_ID', 'e2e-134-foreign@datapipelines.test', 'E2E 134 Foreign', 'test',
                              'e2e-134-foreign-sub', TRUE, TRUE)
-                        """.trimIndent(),
+                        """.trimIndent()),
                     )
                     statement.execute(
                         "INSERT INTO workspaces (id, name, display_name)" +

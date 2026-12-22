@@ -56,7 +56,7 @@ class ExecutionRepositoriesIntegrationTest {
         events = ExecutionEventRepository(jdbc)
         // The CASCADE also reaches workspaces (created_by), so the V4-seeded `default`
         // workspace is re-seeded after every truncate.
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users, auth_identities CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name)" +
                 " VALUES ('defa0000-0000-0000-0000-000000000001', 'default', 'Default')",
@@ -788,13 +788,14 @@ class ExecutionRepositoriesIntegrationTest {
 
     private fun insertUser(): UUID =
         UUID.randomUUID().also { id ->
-            jdbc.update(
-                """
-                INSERT INTO users (id, email, display_name, provider, provider_subject)
-                VALUES (:id, :email, 'Test User', 'google', :sub)
-                """.trimIndent(),
-                mapOf("id" to id, "email" to "u$id@example.com", "sub" to "sub-$id"),
-            )
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc.jdbcTemplate,
+            email = "u$id@example.com",
+            displayName = "Test User",
+            provider = "google",
+            providerSubject = "sub-$id",
+            id = id,
+        )
         }
 
     private fun insertPipelineWithVersion(owner: UUID): UUID =

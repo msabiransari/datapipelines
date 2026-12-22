@@ -295,16 +295,20 @@ class PublishedEndpointRegistryIntegrationTest {
 
     /** The FK targets an endpoint row needs: a user and a pipeline (the workspace is V4-seeded). */
     private fun seedFkTargets() {
+        SharedPostgres.insertHumanUser(
+            jdbc = SharedPostgres.ownerJdbc,
+            id = USER_ID,
+            email = "endpoints-registry@datapipelines.test",
+            displayName = "Endpoints",
+            provider = "test",
+            providerSubject = "endpoints-sub",
+            isActive = true,
+            isAdmin = true,
+        )
         DriverManager
             .getConnection(SharedPostgres.postgres.jdbcUrl, SharedPostgres.postgres.username, SharedPostgres.postgres.password)
             .use { connection ->
                 connection.createStatement().use { statement ->
-                    statement.execute(
-                        """
-                        INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
-                        VALUES ('$USER_ID', 'endpoints-registry@datapipelines.test', 'Endpoints', 'test', 'endpoints-sub', TRUE, TRUE)
-                        """.trimIndent(),
-                    )
                     statement.execute(
                         """
                         INSERT INTO pipelines (id, workspace_id, name, display_name, description, owner_id, current_version)

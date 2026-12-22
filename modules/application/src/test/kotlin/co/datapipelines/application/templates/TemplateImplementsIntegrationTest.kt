@@ -99,16 +99,13 @@ class TemplateImplementsIntegrationTest {
     @BeforeEach
     fun seed() {
         // Clean what we touch; the CASCADE reaches templates, versions, citations and facts.
-        SharedPostgres.ownerJdbc.execute("TRUNCATE templates, learned_facts, datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE templates, learned_facts, datasources, auth_identity_bindings, auth_identities, users CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE', 'default', 'Default'), " +
                 "('$OTHER', 'other', 'Other') ON CONFLICT (id) DO NOTHING",
         )
         actor = UUID.randomUUID()
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'T', 'google', :sub)",
-            mapOf("id" to actor, "email" to "u$actor@example.com", "sub" to "sub-$actor"),
-        )
+        SharedPostgres.insertHumanUser(jdbc, id = actor, email = "u$actor@example.com", displayName = "T", provider = "google", providerSubject = "sub-$actor")
         jdbc.update(
             "INSERT INTO datasources (name, display_name, dialect, jdbc_url, credential_kind, created_by) " +
                 "VALUES ('warehouse', 'Warehouse', 'POSTGRES', 'jdbc:postgresql://x/y', 'none', :actor)",

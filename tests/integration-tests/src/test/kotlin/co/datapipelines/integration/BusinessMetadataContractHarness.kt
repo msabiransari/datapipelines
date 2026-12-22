@@ -33,6 +33,7 @@ internal class BusinessMetadataContractHarness(
         DpAdminCli.migrateWithSplitLogins(contractDb)
         migrateBusiness(contractDb)
         seedDefaultProvider()
+        migrator.execute(File(root, "modules/app/src/main/resources/db/reconciliation/V78__shared_login_directory_reconcile.sql").readText())
     }
 
     fun seedDefaultProvider() {
@@ -289,6 +290,20 @@ private const val SEED_CONTRACT_PROVIDER_SQL =
     INSERT INTO public.auth_provider_versions (provider_id, revision, metadata_digest, metadata_json)
     VALUES ('00000000-0000-4000-8000-00000000a001', 1, repeat('a', 64), '{}'::jsonb)
     ON CONFLICT (provider_id, revision) DO NOTHING;
+    INSERT INTO public.auth_provider_namespaces (
+        provider_id, provider_revision, namespace_kind, namespace_value, subject_rule_id, evidence_revision, state
+    ) VALUES (
+        '00000000-0000-4000-8000-00000000a001', 1, 'oidc_issuer', 'https://idp.example',
+        'oidc:sub:v1', 'oidc:oidc:sub:v1:rev:1', 'VERIFIED'
+    ) ON CONFLICT (provider_id, provider_revision) DO NOTHING;
+    UPDATE public.auth_directory_readiness
+       SET phase = 'READY', checkpoint = 'finalized_ready',
+           expected_system_count = 0, observed_system_count = 0,
+           expected_business_count = 0, observed_business_count = 0,
+           outstanding_conflicts = 0, quarantined_count = 0,
+           business_schema_detected = TRUE, hold_reason = NULL,
+           revision = revision + 1, updated_at = NOW()
+     WHERE singleton_key = 1;
     """
 
 /** The seeded manifest stays: a `TRUNCATE … CASCADE` from a definition table would empty it. */
@@ -297,14 +312,17 @@ private const val BUSINESS_RESET_SQL =
     TRUNCATE public.write_hold_permits, public.write_restore_holds, public.write_recovery_work,
              public.write_transition_decisions, public.write_transition_fences, public.write_transitions,
              public.write_admission_fences, public.write_admissions, public.write_fences,
+             public.auth_directory_audit, public.auth_directory_inventory,
+             public.auth_identity_bindings, public.auth_identities, public.auth_provider_namespaces,
              public.auth_registry_audit, public.auth_registry_commands, public.auth_provider_versions,
-             public.auth_providers,
+             public.auth_providers, public.users,
              business_auth.audit_events, business_auth.command_receipts, business_auth.setup_proofs,
              business_auth.approvals, business_auth.sessions, business_auth.assignments,
              business_auth.service_mappings, business_auth.service_keys, business_auth.admission_scopes,
              business_auth.client_admissions, business_auth.client_audiences, business_auth.client_redirects,
              business_auth.clients, business_auth.provider_bindings,
-             business_auth.memberships, business_auth.identity_links, business_auth.principals,
+             business_auth.memberships, business_auth.identity_link_attempts, business_auth.identity_link_intents,
+             business_auth.identity_links, business_auth.principals,
              business_auth.datasource_bindings, business_auth.custom_role_permissions,
              business_auth.custom_role_versions, business_auth.custom_roles CASCADE;
     DELETE FROM business_auth.tenants WHERE NOT is_default;

@@ -384,13 +384,13 @@ class WorkspaceSurfacesFixRoundE2eTest : SharedTwoProviderMemberDatasourcesE2eBa
                         """.trimIndent(),
                     )
                     statement.execute(
-                        """
+                        SharedE2e.withHumanDirectory("""
                         INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
                             ('$ALICE', 'alice@acme.test', 'Alice', 'test', 'alice-sub', TRUE, FALSE),
                             ('$BOB', 'bob@globex.test', 'Bob', 'test', 'bob-sub', TRUE, FALSE),
                             ('$EVE', 'eve@acme.test', 'Eve', 'test', 'eve-sub', TRUE, FALSE),
                             ('$ROOT', 'root@company.test', 'Root', 'test', 'root-sub', TRUE, TRUE)
-                        """.trimIndent(),
+                        """.trimIndent()),
                     )
                     statement.execute(
                         """

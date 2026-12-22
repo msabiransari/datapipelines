@@ -108,7 +108,7 @@ class WebPersistenceIntegrationTest {
         events = ExecutionEventRepository(jdbc)
         // The CASCADE also reaches workspaces (created_by), so the V4-seeded `default`
         // workspace is re-seeded after every truncate.
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE auth_identity_bindings, auth_identities, users CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name)" +
                 " VALUES ('$DEFAULT_WORKSPACE_ID', 'default', 'Default')",
@@ -116,10 +116,7 @@ class WebPersistenceIntegrationTest {
         TestRedis.flush(redis)
         userId =
             UUID.randomUUID().also { id ->
-                jdbc.update(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'T', 'google', :sub)",
-                    mapOf("id" to id, "email" to "u$id@example.com", "sub" to "sub-$id"),
-                )
+                SharedPostgres.insertHumanUser(jdbc, id = id, email = "u$id@example.com", displayName = "T", provider = "google", providerSubject = "sub-$id")
             }
         pipelineId =
             UUID.randomUUID().also { id ->

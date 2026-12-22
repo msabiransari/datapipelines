@@ -918,8 +918,8 @@ class PromotionLakeTableStatesE2eTest {
             workspaces: List<String>,
         ) {
             jdbc.execute(
-                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                    "VALUES ('$ADMIN_USER_ID', '$ADMIN_EMAIL', 'E2E 792', 'test', 'e2e-792-sub', TRUE, TRUE) ON CONFLICT DO NOTHING",
+                SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                    "VALUES ('$ADMIN_USER_ID', '$ADMIN_EMAIL', 'E2E 792', 'test', 'e2e-792-sub', TRUE, TRUE) ON CONFLICT DO NOTHING"),
             )
             workspaces.forEach { name ->
                 val id = UUID.nameUUIDFromBytes(name.toByteArray(Charsets.UTF_8)).toString()

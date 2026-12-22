@@ -337,11 +337,11 @@ class DmlKeyTypeQualificationIntegrationTest : SharedTwoProviderOidcE2eBase() {
         DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    """
+                    SharedE2e.withHumanDirectory("""
                     INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
                     VALUES ('$ADMIN_USER_ID', '$ADMIN_EMAIL', '$ADMIN_EMAIL', 'test', 'sub-$ADMIN_USER_ID', TRUE, TRUE)
                     ON CONFLICT (id) DO NOTHING
-                    """.trimIndent(),
+                    """.trimIndent()),
                 )
                 statement.execute(
                     """

@@ -758,8 +758,8 @@ class VisualizationTestSurfacesE2eTest : SharedOneProviderOidcE2eBase() {
             )
         users.forEach { (userId, handle) ->
             sql(
-                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                    "('$userId', '$handle@e2e.test', '$handle', 'test', '$handle-sub', TRUE, FALSE)",
+                SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                    "('$userId', '$handle@e2e.test', '$handle', 'test', '$handle-sub', TRUE, FALSE)"),
             )
         }
         sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WORKSPACE_ID', '$ADMIN_ID', 'workspace_admin')")

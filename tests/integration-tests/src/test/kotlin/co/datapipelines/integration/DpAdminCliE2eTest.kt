@@ -489,8 +489,8 @@ class DpAdminCliE2eTest {
         DriverManager.getConnection(db.jdbcUrl, db.username, db.password).use { c ->
             c.createStatement().use {
                 it.execute(
-                    "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind) VALUES " +
-                        "('$id', '$email', 'CLI User', '$provider', '$email', $isActive, $isAdmin, '$kind')",
+                    SharedE2e.withHumanDirectory("INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind) VALUES " +
+                        "('$id', '$email', 'CLI User', '$provider', '$email', $isActive, $isAdmin, '$kind')"),
                 )
             }
         }

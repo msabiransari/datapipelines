@@ -505,8 +505,8 @@ class PermissionSeamE2eTest {
                         )}', '${workspaceName(index)}', '$permission')",
                     )
                     s.execute(
-                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                            "('${userId(index)}', '${email(index)}', 'Seam $index', 'test', 'seam-$index', TRUE, FALSE)",
+                        SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                            "('${userId(index)}', '${email(index)}', 'Seam $index', 'test', 'seam-$index', TRUE, FALSE)"),
                     )
                     // The DB role is irrelevant inside a witness workspace — the synthetic grant ignores it — so the least one.
                     s.execute(

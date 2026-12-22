@@ -649,11 +649,11 @@ class IdempotentAttachRowOrderE2eTest {
         DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    """
+                    SharedE2e.withHumanDirectory("""
                     INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
                     VALUES ('$userId', '$email', '${email.substringBefore('@')}', 'test', 'sub-$userId', TRUE, TRUE)
                     ON CONFLICT (id) DO NOTHING
-                    """.trimIndent(),
+                    """.trimIndent()),
                 )
             }
             connection.createStatement().use { statement ->

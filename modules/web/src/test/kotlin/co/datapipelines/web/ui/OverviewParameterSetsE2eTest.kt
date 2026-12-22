@@ -86,10 +86,7 @@ class OverviewParameterSetsE2eTest {
 
     @BeforeEach
     fun seed() {
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'Overview', 'google', :email)",
-            mapOf("id" to actor, "email" to "$actor@overview582.test"),
-        )
+        SharedPostgres.insertHumanUser(jdbc, id = actor, email = "$actor@overview582.test", displayName = "T", provider = "google", providerSubject = "$actor@overview582.test")
         workspaces.forEach { id ->
             jdbc.update(
                 "INSERT INTO workspaces (id, name, display_name) VALUES (:id, :name, 'Overview 582')",

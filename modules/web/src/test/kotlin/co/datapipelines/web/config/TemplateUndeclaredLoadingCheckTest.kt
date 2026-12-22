@@ -57,10 +57,7 @@ class TemplateUndeclaredLoadingCheckTest {
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name) VALUES ('$workspace', 'boot-check', 'boot-check') ON CONFLICT DO NOTHING",
         )
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'T', 'google', :sub)",
-            mapOf("id" to actor, "email" to "u$actor@example.com", "sub" to "sub-$actor"),
-        )
+        SharedPostgres.insertHumanUser(jdbc, id = actor, email = "u$actor@example.com", displayName = "T", provider = "google", providerSubject = "sub-$actor")
     }
 
     @Test

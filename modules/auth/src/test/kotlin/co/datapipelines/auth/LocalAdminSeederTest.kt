@@ -38,8 +38,16 @@ class LocalAdminSeederTest {
         users = UserRepository(jdbc)
         audit = AuditLogger(jdbc, ObjectMapper())
         hasher = RecordingHasher()
-        userService = UserService(users, AuthCache(AuthProperties()), AuthProperties(bootstrapAdminEmail = ADMIN_EMAIL), audit)
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        val ds = requireNotNull(jdbc.jdbcTemplate.dataSource)
+        userService =
+            UserService(
+                users,
+                AuthCache(AuthProperties()),
+                AuthProperties(bootstrapAdminEmail = ADMIN_EMAIL),
+                audit,
+                sharedLoginDirectory = SharedPostgres.testDirectoryPort(ds),
+            )
+        SharedPostgres.ownerJdbc.execute("TRUNCATE public.auth_identity_bindings, public.auth_identities, users CASCADE")
         // The CASCADE takes `workspaces` with it (by constraint, not data); both go back (#146).
         DefaultWorkspaceFixture.ensure(jdbc)
         SharedPostgres.ownerJdbc.execute("TRUNCATE audit_log")
@@ -59,6 +67,7 @@ class LocalAdminSeederTest {
             local = AuthProperties.Local(enabled = enabled, bootstrapPasswordHash = hash, bootstrapPassword = plaintext),
         ),
         audit,
+        transactionManager = org.springframework.jdbc.datasource.DataSourceTransactionManager(requireNotNull(jdbc.jdbcTemplate.dataSource)),
     )
 
     @Test

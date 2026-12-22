@@ -195,11 +195,10 @@ open class WorkspaceService(
         email: String,
         loginMethod: LoginMethod,
     ): WorkspaceContext? {
-        // #215 A.6: only a person logs in. Every login path refuses a non-human row before it
-        // gets here; this is the second line, so no invitation is ever materialised onto — and
-        // no MCP key ever minted for — the System row or a key's identity.
-        if (!user.isHuman) return null
-        val normalized = email.trim().lowercase()
+        // #215 A.6 & #1337 §A.2: only an ACTIVE System human consumes pending invitations.
+        if (!user.isHuman || !user.isActive) return null
+        val normalized = LoginEmailNormalizer.normalizeOrNull(email) ?: return null
+        if (normalized != user.email.trim().lowercase()) return null
         val materialised = invitationRepository.materialiseFor(normalized, user.id)
         if (materialised.isNotEmpty()) {
             // The resolution below reads memberships through the cache; these memberships
@@ -529,17 +528,15 @@ open class WorkspaceService(
         val normalized = email.trim().lowercase()
         val workspace = read(principal, name)
         requirePermission(principal, workspace, Permission.WORKSPACE_MEMBERS_MANAGE)
-        // §B.5: a deactivated workspace refuses invites. A member never gets here (their 404
-        // rule answered already); this is the super admin, who CAN see the greyed workspace,
-        // being told the same thing the members-verbs would tell any other role.
         if (!workspace.isActive) throw WorkspaceInactiveException(name)
+        // #215 A.6 & #1337: service/system identities and reserved service domains are never members or invitees.
+        val reserved = normalized == UserService.SYSTEM_ACTOR_EMAIL || normalized.endsWith("@${UserService.KEY_IDENTITY_DOMAIN}")
         val user = userRepository.findByEmail(normalized)
-        // #215 A.6: only a PERSON is a member. The System row and a key's identity have no
-        // membership by design (record §3.3 — an identity's authority is its key's role), and
-        // they have an email, so without this they were addable. Refused as "no such person",
-        // before anything is written — and never turned into an invitation nobody can accept.
-        if (user != null && !user.isHuman) throw UnknownMemberEmailException(normalized)
-        if (user != null) {
+        if (reserved || (user != null && !user.isHuman)) throw UnknownMemberEmailException(normalized)
+        // #1337 §A.2: ONLY an active System human gets 200 Added (preserving any existing membership role).
+        // Equally valid disabled-System, unreserved and Business-reserved addresses ALL follow the exact
+        // same 202 workspace-local pending invitation path with identical list/retry/revoke behavior.
+        if (user != null && user.isActive) {
             val row =
                 workspaceRepository.addMember(workspace.id, user.id, role)
                     ?: error("membership for $normalized in $name vanished after insert")
@@ -552,9 +549,6 @@ open class WorkspaceService(
             )
             return AddMemberOutcome.Added(row)
         }
-        // The invitation branch: the person does not exist yet. Refuse emails the allowlist
-        // would refuse at login BEFORE storing anything (§B.1), then upsert — the latest
-        // admin decision wins, and the upsert is audited every time it fires.
         if (!authProperties.isDomainAllowed(normalized)) {
             throw InvitationDomainNotAllowedException(normalized)
         }

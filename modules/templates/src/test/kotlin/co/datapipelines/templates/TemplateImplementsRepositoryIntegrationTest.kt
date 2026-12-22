@@ -41,14 +41,18 @@ class TemplateImplementsRepositoryIntegrationTest {
     fun setUp() {
         templates = TemplateRepository(jdbc)
         citations = TemplateImplementsRepository(jdbc)
-        SharedPostgres.ownerJdbc.execute("TRUNCATE templates, learned_facts, datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE templates, learned_facts, datasources, users, auth_identities CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name) VALUES ('$workspaceId', 'default', 'Default') ON CONFLICT (id) DO NOTHING",
         )
         actor = UUID.randomUUID()
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'T', 'google', :sub)",
-            mapOf("id" to actor, "email" to "u$actor@example.com", "sub" to "sub-$actor"),
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc.jdbcTemplate,
+            email = "u$actor@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$actor",
+            id = actor,
         )
         jdbc.update(
             "INSERT INTO datasources (name, display_name, dialect, jdbc_url, credential_kind, created_by) " +

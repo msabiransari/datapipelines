@@ -2178,14 +2178,14 @@ class DashboardErrorReferenceE2eTest : SharedLocalAuthE2eBase() {
         )
         // The loner is a person with no membership at all — the one session no workspace resolves for
         sql(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                "('$LONER_ID', 'loner@dberr.test', 'loner', 'test', 'dberr-loner-sub', TRUE, FALSE)",
+            SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                "('$LONER_ID', 'loner@dberr.test', 'loner', 'test', 'dberr-loner-sub', TRUE, FALSE)"),
         )
         val members = listOf(ADMIN_ID to "admin", VIEWER_ID to "viewer", STREAMER_ID to "streamer", PASSWORD_PENDING_ID to "pending")
         members.forEach { (id, slug) ->
             sql(
-                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                    "('$id', '$slug@dberr.test', '$slug', 'test', 'dberr-$slug-sub', TRUE, ${slug == "admin"})",
+                SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                    "('$id', '$slug@dberr.test', '$slug', 'test', 'dberr-$slug-sub', TRUE, ${slug == ")admin"})",
             )
             sql(
                 "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES " +

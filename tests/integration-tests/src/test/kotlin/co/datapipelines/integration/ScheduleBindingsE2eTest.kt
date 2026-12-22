@@ -313,12 +313,12 @@ class ScheduleBindingsE2eTest {
             """.trimIndent(),
         )
         sql(
-            """
+            SharedE2e.withHumanDirectory("""
             INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
                 ('$ADMIN_ID', 'bind-admin@e2e.test', 'Bind Admin', 'test', 'bind-admin-sub', TRUE, TRUE),
                 ('$AUTHOR_ID', 'bind-author@e2e.test', 'Bind Author', 'test', 'bind-author-sub', TRUE, FALSE),
                 ('$VIEWER_ID', 'bind-viewer@e2e.test', 'Bind Viewer', 'test', 'bind-viewer-sub', TRUE, FALSE)
-            """.trimIndent(),
+            """.trimIndent()),
         )
         sql(
             """

@@ -9,6 +9,7 @@ import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.ProviderMetadataException
 import co.datapipelines.auth.ProviderMetadataHttpClient
+import co.datapipelines.auth.ProviderNamespaceAdapter
 import co.datapipelines.auth.SecretSealer
 import co.datapipelines.auth.UserRepository
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -43,6 +44,7 @@ class SystemAuthProviderService(
     authority: AuthorityTransitionRuntime,
     private val digester: RegistryRequestDigester,
     private val clock: () -> Instant = Instant::now,
+    namespaceAdapter: ProviderNamespaceAdapter = ProviderNamespaceAdapter.DEFAULT,
 ) {
     private val metadataHttpClient = metadata.metadataHttpClient
     private val engine = RegistryCommandEngine(transactionManager, authority)
@@ -63,6 +65,7 @@ class SystemAuthProviderService(
             metadata.secretSealer,
             preparer,
             clock,
+            namespaceAdapter,
         )
 
     fun listProviders(

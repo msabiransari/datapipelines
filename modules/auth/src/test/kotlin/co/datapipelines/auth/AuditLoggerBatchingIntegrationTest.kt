@@ -83,9 +83,13 @@ class AuditLoggerBatchingIntegrationTest {
         logger = AuthConfiguration().auditLogger(jdbc, ObjectMapper(), BATCHED_AUDIT, writer)
         userId =
             UUID.randomUUID().also { id ->
-                jdbc.update(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'A', 'google', :sub)",
-                    mapOf("id" to id, "email" to "audit-$id@example.com", "sub" to "sub-$id"),
+                SharedPostgres.insertHumanUser(
+                    jdbc = jdbc,
+                    id = id,
+                    email = "audit-$id@example.com",
+                    displayName = "A",
+                    provider = "google",
+                    providerSubject = "sub-$id",
                 )
             }
     }

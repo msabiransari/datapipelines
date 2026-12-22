@@ -85,6 +85,8 @@ class JwtService(
         expiresAtMillis: Long? = null,
         providerId: UUID? = null,
         providerRevision: Long? = null,
+        bindingId: UUID? = null,
+        bindingRevision: Long? = null,
     ): String {
         val now = System.currentTimeMillis()
         val exp = expiresAtMillis ?: (now + ttlMillis)
@@ -100,6 +102,8 @@ class JwtService(
                 if (primaryAtEpochSeconds != null) claim(PRIMARY_AT_CLAIM, primaryAtEpochSeconds)
                 if (providerId != null) claim(PROVIDER_ID_CLAIM, providerId.toString())
                 if (providerRevision != null) claim(PROVIDER_REV_CLAIM, providerRevision)
+                if (bindingId != null) claim(BINDING_ID_CLAIM, bindingId.toString())
+                if (bindingRevision != null) claim(BINDING_REV_CLAIM, bindingRevision)
             }
             // RFC 8176 `amr`: which credential opened this session. The forced password
             // change gate (§5A.4) reads it — a session Google opened owes no password change.
@@ -193,5 +197,11 @@ class JwtService(
 
         /** #1293: shared identity provider revision bound into an OIDC/OAuth2 management session. */
         const val PROVIDER_REV_CLAIM = "provider_rev"
+
+        /** #1337: shared directory binding UUID bound into an OIDC/OAuth2 management session. */
+        const val BINDING_ID_CLAIM = "binding_id"
+
+        /** #1337: shared directory binding revision bound into an OIDC/OAuth2 management session. */
+        const val BINDING_REV_CLAIM = "binding_rev"
     }
 }

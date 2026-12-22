@@ -335,6 +335,79 @@ class AuthProviderRepository(
                 providerId,
             ).singleOrNull()
 
+    /** Persists a provider's resolved identity namespace for one trust revision (#1337, V78). */
+    fun upsertProviderNamespace(row: AuthProviderNamespaceRow): AuthProviderNamespaceRow =
+        requireNotNull(
+            jdbc
+                .query(
+                    """
+                    INSERT INTO public.auth_provider_namespaces (
+                        provider_id, provider_revision, namespace_kind, namespace_value,
+                        subject_rule_id, evidence_revision, state
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (provider_id, provider_revision) DO UPDATE
+                       SET namespace_kind = EXCLUDED.namespace_kind,
+                           namespace_value = EXCLUDED.namespace_value,
+                           subject_rule_id = EXCLUDED.subject_rule_id,
+                           evidence_revision = EXCLUDED.evidence_revision,
+                           state = EXCLUDED.state,
+                           updated_at = clock_timestamp()
+                    RETURNING provider_id, provider_revision, namespace_kind, namespace_value,
+                              subject_rule_id, evidence_revision, state, created_at, updated_at
+                    """,
+                    NAMESPACE_MAPPER,
+                    row.providerId,
+                    row.providerRevision,
+                    row.namespaceKind.wire,
+                    row.namespaceValue,
+                    row.subjectRuleId,
+                    row.evidenceRevision,
+                    row.state,
+                ).singleOrNull(),
+        )
+
+    fun findProviderNamespace(
+        providerId: UUID,
+        providerRevision: Long,
+    ): AuthProviderNamespaceRow? =
+        jdbc
+            .query(
+                """
+                SELECT provider_id, provider_revision, namespace_kind, namespace_value,
+                       subject_rule_id, evidence_revision, state, created_at, updated_at
+                  FROM public.auth_provider_namespaces
+                 WHERE provider_id = ? AND provider_revision = ?
+                """,
+                NAMESPACE_MAPPER,
+                providerId,
+                providerRevision,
+            ).singleOrNull()
+
+    fun findCurrentProviderNamespace(providerId: UUID): AuthProviderNamespaceRow? =
+        jdbc
+            .query(
+                """
+                SELECT ns.provider_id, ns.provider_revision, ns.namespace_kind, ns.namespace_value,
+                       ns.subject_rule_id, ns.evidence_revision, ns.state, ns.created_at, ns.updated_at
+                  FROM public.auth_provider_namespaces ns
+                  JOIN public.auth_providers p
+                    ON p.id = ns.provider_id AND p.revision = ns.provider_revision
+                 WHERE ns.provider_id = ?
+                """,
+                NAMESPACE_MAPPER,
+                providerId,
+            ).singleOrNull()
+
+    /** Count of ALL shared credential bindings (including inactive, quarantined and revoked) for [providerId]. */
+    fun countBindingsForProvider(providerId: UUID): Long =
+        requireNotNull(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM public.auth_identity_bindings WHERE provider_id = ?",
+                Long::class.java,
+                providerId,
+            ),
+        )
+
     fun findLatestProviderVersion(providerId: UUID): AuthProviderVersionRow? =
         jdbc
             .query(
@@ -660,6 +733,21 @@ class AuthProviderRepository(
                     configDriftDetected = rs.getBoolean("config_drift_detected"),
                     configDriftSummary = rs.getString("config_drift_summary"),
                     registryRevision = rs.getLong("registry_revision"),
+                    updatedAt = rs.getTimestamp("updated_at").toInstant(),
+                )
+            }
+
+        val NAMESPACE_MAPPER =
+            RowMapper { rs: ResultSet, _: Int ->
+                AuthProviderNamespaceRow(
+                    providerId = rs.getObject("provider_id", UUID::class.java),
+                    providerRevision = rs.getLong("provider_revision"),
+                    namespaceKind = NamespaceKind.fromWire(rs.getString("namespace_kind")),
+                    namespaceValue = rs.getString("namespace_value"),
+                    subjectRuleId = rs.getString("subject_rule_id"),
+                    evidenceRevision = rs.getString("evidence_revision"),
+                    state = rs.getString("state"),
+                    createdAt = rs.getTimestamp("created_at").toInstant(),
                     updatedAt = rs.getTimestamp("updated_at").toInstant(),
                 )
             }

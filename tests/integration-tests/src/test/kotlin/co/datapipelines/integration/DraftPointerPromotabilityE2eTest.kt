@@ -615,11 +615,11 @@ class DraftPointerPromotabilityE2eTest {
     private fun seedAuthRows() {
         sql("INSERT INTO workspaces (id, name, display_name) VALUES ('$WS_ID', '$WORKSPACE', 'D563 E2E')")
         sql(
-            """
+            SharedE2e.withHumanDirectory("""
             INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
                 ('$ADMIN_ID', 'd563-admin@e2e.test', 'D563 Admin', 'test', 'd563-admin-sub', TRUE, TRUE),
                 ('$PROMOTER_ID', 'd563-promoter@e2e.test', 'D563 Promoter', 'test', 'd563-promoter-sub', TRUE, FALSE)
-            """.trimIndent(),
+            """.trimIndent()),
         )
         sql(
             """

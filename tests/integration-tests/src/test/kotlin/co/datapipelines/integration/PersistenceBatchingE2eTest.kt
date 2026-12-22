@@ -816,8 +816,8 @@ class PersistenceBatchingE2eTest : SharedOneProviderOidcE2eBase() {
         DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                        "('$ADMIN_UUID', 'e2e-266-$RUN_ID@datapipelines.test', 'E2E 266', 'test', 'e2e-266-$RUN_ID', TRUE, TRUE)",
+                    SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                        "('$ADMIN_UUID', 'e2e-266-$RUN_ID@datapipelines.test', 'E2E 266', 'test', 'e2e-266-$RUN_ID', TRUE, TRUE)"),
                 )
                 statement.execute(
                     "INSERT INTO workspace_members (workspace_id, user_id, role) " +

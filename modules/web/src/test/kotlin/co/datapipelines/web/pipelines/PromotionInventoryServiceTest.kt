@@ -1,5 +1,7 @@
 package co.datapipelines.web.pipelines
 
+import co.datapipelines.web.SharedPostgres
+
 import co.datapipelines.auth.Workspace
 import co.datapipelines.auth.WorkspaceNotFoundException
 import co.datapipelines.auth.WorkspaceRepository
@@ -263,10 +265,7 @@ private class InventoryDatabase {
             .EndpointVersionBody(PIPELINE, 1, 30, "x two")
 
     fun seed() {
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'Inv', 'google', :email)",
-            mapOf("id" to actor, "email" to "$actor@inventory.test"),
-        )
+        SharedPostgres.insertHumanUser(jdbc, id = actor, email = "$actor@inventory.test", displayName = "T", provider = "google", providerSubject = "$actor@inventory.test")
         jdbc.update(
             "INSERT INTO workspaces (id, name, display_name) VALUES (:id, :name, 'Inv')",
             mapOf("id" to workspace, "name" to "inv_${workspace.toString().replace("-", "")}"),

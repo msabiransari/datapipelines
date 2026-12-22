@@ -1266,10 +1266,10 @@ class VisualizationTransferE2eTest {
             vararg names: String,
         ) {
             jdbc.execute(
-                """
+                SharedE2e.withHumanDirectory("""
                 INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
                 VALUES ('$ADMIN_USER_ID', '$ADMIN_EMAIL', 'E2E L1c', 'test', 'e2e-l1c-sub', TRUE, TRUE)
-                """.trimIndent(),
+                """.trimIndent()),
             )
             names.forEach { name ->
                 val id = UUID.nameUUIDFromBytes(name.toByteArray(Charsets.UTF_8)).toString()

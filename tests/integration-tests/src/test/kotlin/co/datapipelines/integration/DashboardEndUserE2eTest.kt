@@ -2269,14 +2269,14 @@ class DashboardEndUserE2eTest {
     private fun seedPeople() {
         sql("INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'End users')")
         sql(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                "('$SETUP_ID', 'setup@dpend.test', 'setup', 'test', 'dpend-setup', TRUE, TRUE)",
+            SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                "('$SETUP_ID', 'setup@dpend.test', 'setup', 'test', 'dpend-setup', TRUE, TRUE)"),
         )
         sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WORKSPACE_ID', '$SETUP_ID', 'workspace_admin')")
         USERS.forEach { (role, id) ->
             sql(
-                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                    "('$id', '$role@dpend.test', '$role', 'test', 'dpend-$role', TRUE, ${role == SUPER_ADMIN})",
+                SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                    "('$id', '$role@dpend.test', '$role', 'test', 'dpend-$role', TRUE, ${role == SUPER_ADMIN})"),
             )
             // The super admin holds no membership: the role is the platform's, not the workspace's.
             if (role != SUPER_ADMIN) {

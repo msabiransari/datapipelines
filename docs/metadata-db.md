@@ -3150,6 +3150,30 @@ Append-only audit trail for shared provider registry mutations and startup confi
 
 **Grants (#1293 round 2, R2-D10).** The runtime login has no `DELETE` and no `TRUNCATE` on any registry table. `auth_registry_audit` and `auth_provider_versions` are `SELECT, INSERT` only; `auth_registry_state`, `auth_providers` and `auth_registry_commands` are `SELECT, INSERT, UPDATE`.
 
+### 4.90 `auth_provider_namespaces` (#1337, V78)
+
+Verified subject-space classification per `(provider_id, provider_revision)` (`namespace_kind IN ('oidc_issuer', 'oauth2_provider', 'unclassified')`, `namespace_value`, `subject_rule_id`, `evidence_revision`, `state IN ('VERIFIED', 'DISPUTED', 'QUARANTINED')`). Runtime holds `SELECT, INSERT, UPDATE` (no `DELETE`/`TRUNCATE`).
+
+### 4.91 `auth_identities` (#1337, V78)
+
+Cross-side human login email ownership (`normalized_email` unique across System and Business, `side IN ('system', 'business')`, `local_account_id`, `state IN ('PENDING', 'ACTIVE', 'DISABLED', 'QUARANTINED', 'REVOKED')`, `ever_active`, `generation` from `auth_directory_generation_seq`, `revision`, `intent_id`). Refuses reserved service/system domains (`system@system.invalid`, `*@keys.invalid`). Composite unique `(id, side, local_account_id, normalized_email)` is referenced by `public.users(auth_identity_id, auth_identity_side, id, email)` (`fk_users_auth_identity`); human `public.users` rows require non-null `auth_identity_id` and `auth_identity_side = 'system'` (`chk_users_human_auth_identity`).
+
+### 4.92 `auth_identity_bindings` (#1337, V78)
+
+Cross-side external credential ownership keyed by unique `(namespace_kind, namespace_value, subject)` (`identity_id`, `side`, `local_account_id`, `provider_id`, `provider_revision`, `state`, `ever_active`, `generation`, `revision`, `intent_id`). One active System binding per `local_account_id` (`uq_auth_identity_bindings_system_active`); Business allows multiple distinct verified bindings per principal (School A6). Referenced by `business_auth.identity_links(auth_binding_id, auth_binding_side, principal_id, namespace_kind, issuer, subject)` (`fk_business_identity_links_binding`) and pinned on `member_mfa_challenges(auth_binding_id, auth_binding_revision)`.
+
+### 4.93 `auth_directory_readiness` (#1337, V78)
+
+Singleton (`singleton_key = 1`) migration and reconciliation gate (`phase IN ('HELD', 'READY')`, `inventory_generation`, `checkpoint`, bidirectional System/Business expected and observed counts, `outstanding_conflicts`, `quarantined_count`, `business_schema_detected`, `hold_reason`, `revision`). Runtime holds `SELECT` only (`FOR SHARE` during directory writes); only the migration login (`dp_migrator`) can update or finalize readiness via `V78__shared_login_directory_reconcile.sql`.
+
+### 4.94 `auth_directory_inventory` (#1337, V78)
+
+Migration-staged inventory of legacy human `public.users` and `business_auth.identity_links` rows keyed by `(inventory_generation, source_kind, source_id)` with explicit reconciliation dispositions (`STAGED`, `RECONCILED`, `QUARANTINED_NO_EMAIL`, `CONFLICT_*`). Runtime holds `SELECT` only.
+
+### 4.95 `auth_directory_audit` (#1337, V78)
+
+Append-only audit trail for shared login directory reservations, releases, revocations, refusals, and privileged reconciliation transitions (`actor_side IN ('system', 'business', 'migration')`, `action`, `outcome`, `reason_code`, `details_json`). Runtime holds `SELECT, INSERT` only.
+
 ### 4B. Optional Business schema (`business_auth`, #1292)
 
 Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1__business_metadata.sql` ONLY when `datapipelines.business.enabled=true`, under a PostgreSQL session advisory lock on the migration login, with its own `business_auth.flyway_schema_history`. Zero triggers, all timestamps `TIMESTAMPTZ`, every JSONB column suffixed `_json`, all constraints and indexes named, and zero foreign keys to `public.users` or `public.workspace_members`:
@@ -3171,6 +3195,7 @@ Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1
 - **Registry receipts.** Business registry transitions use the same terminal receipt rules as the System registry. `PENDING` and `APPLIED` retain the row's original result reference. `REJECTED` stores `rejected:transition_failed` after a failed or terminated transition.
 - **Post-settlement fence reactivation (#1325, #1293):** Ending a single tenant membership closes only `WriteFenceTargets.membership(ns, principalId, tenantId)` so sibling tenant writes survive. Reactivating a disabled principal, client, provider, binding, admission, or membership locks fences before installation/registry rows, refuses while any transition or admission on those fences remains unsettled (`409 settlement_pending`), and advances fence epochs cleanly after settlement while old sessions, admissions, and terminal rows stay closed.
 - **V1 built-in seed:** Default tenant (`00000000-0000-4000-8000-00000000b001`), singleton installation (`service_state = 'ENABLED'`, `multi_tenant_enabled = FALSE`, `setup_completed = FALSE`), reserved `business.admin` v1 (`00000000-0000-4000-8000-00000000b100`) with six administration permissions (`providers.configure`, `clients.manage`, `services.manage`, `principals.manage`, `tenants.manage`, `assignments.manage`), `(1, 1)` generation, and zero seeded principals or assignments. The role and its six permissions can not be retired, replaced or staged again. Each stored `content_digest` is the SHA-256 of the canonical form of its `content_json`.
+- **V3 shared login directory binding & enrollment staging (`V3__business_shared_login_directory.sql`, #1337):** Adds non-authenticating `business_auth.identity_link_intents` (for raw `CreatePendingIdentityLink` intents) and `business_auth.identity_link_attempts` (for #1254/#1300 verified enrollment staging, domain-receipt confirmation, and terminal abort); extends `business_auth.identity_links` with non-defaulted `auth_binding_id`, `auth_binding_side = 'business'`, and `namespace_kind`, backfills legacy V1/V2 links idempotently into individually `QUARANTINED` email-less bindings in `public.auth_identity_bindings`, and enforces `fk_business_identity_links_binding`. Runtime holds `SELECT, INSERT, UPDATE` on the two V3 tables. **Ordered startup (#1337):** `MetadataLoginGuard` runs public migrations (leaving V78 `HELD`), then runs the one-time provider config import (populating `auth_provider_namespaces` in BOTH deployment modes), then runs optional Business V1–V3 (holding readiness during enablement), and finally runs privileged `V78__shared_login_directory_reconcile.sql` on the migration login to verify bidirectional counts and release `HELD` -> `READY`.
 
 ## 5. Index Strategy Summary
 
@@ -3540,10 +3565,16 @@ table and the test's expected-table list in the same commit.
 | `auth_provider_versions` | environment-local | AuthProviderRegistry | — | — | Immutable metadata and JWKS digest history per provider revision (#1293); environment-local discovery evidence, never promoted |
 | `auth_registry_commands` | environment-local | AuthProviderRegistry | — | — | Local idempotency command receipts and F02 transition links for System provider mutations (#1293); never promoted |
 | `auth_registry_audit` | environment-local | AuthProviderRegistry | — | — | Local append-only System provider registry audit log (#1293); never promoted |
+| `auth_provider_namespaces` | environment-local | SharedLoginDirectory | — | — | Verified per-revision subject-space classification for shared identity providers (#1337); environment-local, never promoted |
+| `auth_identities` | environment-local | SharedLoginDirectory | — | — | Cross-side human login email ownership and reservation lifecycle across System and Business (#1337); never promoted |
+| `auth_identity_bindings` | environment-local | SharedLoginDirectory | — | — | Cross-side verified external credential `(namespace_kind, namespace_value, subject)` ownership and tombstones (#1337); never promoted |
+| `auth_directory_readiness` | environment-local | SharedLoginDirectory | — | — | Singleton migration/reconciliation hold and readiness checkpoint (`HELD`/`READY`) owned by migration login (#1337); never promoted |
+| `auth_directory_inventory` | environment-local | SharedLoginDirectory | — | — | Migration-staged reconciliation inventory of legacy System users and Business identity links (#1337); never promoted |
+| `auth_directory_audit` | environment-local | SharedLoginDirectory | — | — | Append-only audit trail for shared login directory mutations, refusals, and reconciliation (#1337); never promoted |
 
 ### 5A.1 Business schema (`business_auth`, #1292)
 
-All 34 optional `business_auth` product tables (plus Flyway's own `business_auth.flyway_schema_history`, which is unreadable by the runtime login and never promoted, mirroring `public.flyway_schema_history`). Three portable authored definition families are staged locally for **P02** cross-environment transport (`DEFERRED_PORTABLE` in `PromotionFamilyCompletenessTest`, released by `BusinessDefinitionService`); `business_auth.custom_role_versions` is explicitly `LOCAL_ONLY` and never leaves its deployment.
+All 36 optional `business_auth` product tables (plus Flyway's own `business_auth.flyway_schema_history`, which is unreadable by the runtime login and never promoted, mirroring `public.flyway_schema_history`). Three portable authored definition families are staged locally for **P02** cross-environment transport (`DEFERRED_PORTABLE` in `PromotionFamilyCompletenessTest`, released by `BusinessDefinitionService`); `business_auth.custom_role_versions` is explicitly `LOCAL_ONLY` and never leaves its deployment.
 
 | Table | Classification | Resource | Version series | Identity | Notes |
 |---|---|---|---|---|---|
@@ -3581,6 +3612,8 @@ All 34 optional `business_auth` product tables (plus Flyway's own `business_auth
 | `business_auth.client_audiences` | environment-local | BusinessClient | — | — | Local approved audiences per Business client (#1293); never promoted |
 | `business_auth.admission_scopes` | environment-local | BusinessClientAdmission | — | — | Local tenant or Business-wide scope bindings per client admission (#1293); never promoted |
 | `business_auth.service_keys` | environment-local | BusinessServiceKey | — | — | Local pinned public signing keys or managed JWKS pins for confidential service clients (#1293); never promoted |
+| `business_auth.identity_link_intents` | environment-local | BusinessIdentityLink | — | — | Non-authenticating Business operator intents staged by `CreatePendingIdentityLink` prior to verified enrollment (#1337); never promoted |
+| `business_auth.identity_link_attempts` | environment-local | BusinessIdentityLink | — | — | Verified Business enrollment attempts, provider/binding pins, and committed domain-receipt confirmations (#1337); never promoted |
 
 ---
 
@@ -4030,6 +4063,82 @@ No down migration is shipped. Roll back using a verified compatible binary + Pos
 2. **Capture post-checkpoint revocations** from `public.auth_providers`, `public.auth_registry_audit`, `business_auth.clients`, `business_auth.provider_bindings`, `business_auth.client_admissions`, `business_auth.service_keys`, and `business_auth.audit_events` before restoring.
 3. **Restore the verified checkpoint** (`pg_restore`) and re-apply all captured revocations so no revoked provider, client, admission, or service key is resurrected.
 4. **Verify local management recovery** (`datapipelines.auth.local.enabled=true` with an active local super admin) before reopening interactive logins.
+
+### 7.17 Rolling back V78 (`public.auth_*` shared login directory) and Business V3 (#1337)
+
+V78 ships a repeatable downgrade barrier (`R__shared_login_directory_downgrade_barrier.sql`) so any prior binary that does not resolve V78 refuses to start against V78 metadata (`Detected applied migration not resolved locally`).
+
+**Privileged offline reconciliation (`V78__shared_login_directory_reconcile.sql`):** If startup holds `public.auth_directory_readiness.phase = 'HELD'` (for example after an interrupted Business upgrade or a disputed provider namespace), repair the underlying configuration or inventory conflict and re-run `modules/app/src/main/resources/db/reconciliation/V78__shared_login_directory_reconcile.sql` **only** as the database-owning migration login (`dp_migrator`) while **all System and Business application writers are drained and excluded**. The runtime login holds `SELECT` only on `auth_directory_readiness` and `auth_directory_inventory` and can never release a hold.
+
+**Rolling back V78 (and optional Business V3) to V77** (when no migration later than V78 has been applied and all application instances are stopped):
+
+<!-- v78-rollback:start -->
+```sql
+BEGIN;
+
+DO $$
+DECLARE
+    later_versions TEXT;
+BEGIN
+    SELECT string_agg(version, ', ' ORDER BY installed_rank)
+      INTO later_versions
+      FROM public.flyway_schema_history
+     WHERE version IS NOT NULL
+       AND version ~ '^[0-9]+$'
+       AND version::INTEGER > 78;
+    IF later_versions IS NOT NULL THEN
+        RAISE EXCEPTION 'V78 rollback refused: later migrations (%) are applied', later_versions;
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF pg_catalog.to_regclass('business_auth.identity_links') IS NOT NULL THEN
+        ALTER TABLE business_auth.identity_links
+            DROP CONSTRAINT IF EXISTS fk_business_identity_links_binding,
+            DROP CONSTRAINT IF EXISTS chk_business_identity_links_binding_side,
+            DROP CONSTRAINT IF EXISTS chk_business_identity_links_ns_kind,
+            DROP COLUMN IF EXISTS auth_binding_id,
+            DROP COLUMN IF EXISTS auth_binding_side,
+            DROP COLUMN IF EXISTS namespace_kind;
+        DROP TABLE IF EXISTS business_auth.identity_link_attempts;
+        DROP TABLE IF EXISTS business_auth.identity_link_intents;
+        DELETE FROM business_auth.flyway_schema_history WHERE version = '3';
+    END IF;
+END
+$$;
+
+ALTER TABLE public.member_mfa_challenges
+    DROP CONSTRAINT IF EXISTS chk_member_mfa_challenges_binding_pin,
+    DROP COLUMN IF EXISTS auth_binding_id,
+    DROP COLUMN IF EXISTS auth_binding_revision;
+
+ALTER TABLE public.users
+    DROP CONSTRAINT IF EXISTS fk_users_auth_identity,
+    DROP CONSTRAINT IF EXISTS uq_users_auth_identity_id,
+    DROP CONSTRAINT IF EXISTS chk_users_human_reserved_email,
+    DROP CONSTRAINT IF EXISTS chk_users_human_auth_identity,
+    DROP COLUMN IF EXISTS auth_identity_id,
+    DROP COLUMN IF EXISTS auth_identity_side;
+
+DROP TABLE IF EXISTS public.auth_directory_audit;
+DROP TABLE IF EXISTS public.auth_directory_inventory;
+DROP TABLE IF EXISTS public.auth_directory_readiness;
+DROP TABLE IF EXISTS public.auth_identity_bindings;
+DROP TABLE IF EXISTS public.auth_identities;
+DROP TABLE IF EXISTS public.auth_provider_namespaces;
+DROP SEQUENCE IF EXISTS public.auth_directory_generation_seq;
+
+DELETE FROM public.flyway_schema_history
+ WHERE version = '78'
+    OR description = 'shared login directory downgrade barrier';
+
+COMMIT;
+```
+<!-- v78-rollback:end -->
+
+`SharedLoginDirectoryDowngradeBarrierIntegrationTest` executes this exact fenced SQL block against PostgreSQL 16 and verifies both V77 validation after rollback and refusal when a later migration exists.
 
 ---
 

@@ -314,11 +314,11 @@ class SuperAdminRecoveryE2eTest : SharedTwoProviderOidcE2eBase() {
             DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        """
+                        SharedE2e.withHumanDirectory("""
                         INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
                             ('$ROOT', 'root@company.test', 'Root', 'test', 'root-sub', TRUE, TRUE),
                             ('$NOBODY', 'nobody@company.test', 'Nobody', 'test', 'nobody-sub', TRUE, FALSE)
-                        """.trimIndent(),
+                        """.trimIndent()),
                     )
                     // The key's own identity (keys v2 A13) — its own statement: the column list above omits `kind`.
                     statement.execute(

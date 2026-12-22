@@ -163,16 +163,16 @@ class AuditTransactionProbeE2eTest : SharedOneProviderOidcE2eBase() {
         DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                        "('$ADMIN_ID', 'probe-266-$RUN_ID@datapipelines.test', 'Probe 266', 'test', 'probe-266-$RUN_ID', TRUE, TRUE)",
+                    SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                        "('$ADMIN_ID', 'probe-266-$RUN_ID@datapipelines.test', 'Probe 266', 'test', 'probe-266-$RUN_ID', TRUE, TRUE)"),
                 )
                 statement.execute(
                     "INSERT INTO workspace_members (workspace_id, user_id, role) " +
                         "VALUES ('$DEFAULT_WORKSPACE', '$ADMIN_ID', 'workspace_admin')",
                 )
                 statement.execute(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active) VALUES " +
-                        "('$MEMBER_ID', '$MEMBER_EMAIL', 'Probe member', 'test', 'probe-member-$RUN_ID', TRUE)",
+                    SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active) VALUES " +
+                        "('$MEMBER_ID', '$MEMBER_EMAIL', 'Probe member', 'test', 'probe-member-$RUN_ID', TRUE)"),
                 )
                 statement.execute(
                     "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind) VALUES " +

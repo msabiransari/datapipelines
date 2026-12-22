@@ -1,10 +1,13 @@
 package co.datapipelines.application.registry
 
 import co.datapipelines.auth.AuthProperties
+import co.datapipelines.auth.AuthProviderNamespaceResolver
 import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.AuthProviderRow
+import co.datapipelines.auth.NamespaceResolution
 import co.datapipelines.auth.PinnedOidcMetadata
 import co.datapipelines.auth.ProviderMetadataHttpClient
+import co.datapipelines.auth.ProviderNamespaceAdapter
 import co.datapipelines.auth.SecretSealer
 import co.datapipelines.auth.UserRepository
 import co.datapipelines.auth.business.BusinessReductionPin
@@ -36,6 +39,7 @@ internal sealed interface MetadataRefresh {
  * `(shared, UPSTREAM, provider)`; turning off System use closes `(system, UPSTREAM, provider)`; restoring either reopens
  * the same fence, only once its closing transition settled. REVOKED never returns.
  */
+@Suppress("LongParameterList")
 internal class SystemProviderPlans(
     private val repository: AuthProviderRepository,
     private val userRepository: UserRepository,
@@ -44,6 +48,7 @@ internal class SystemProviderPlans(
     private val secretSealer: SecretSealer,
     private val preparer: SystemAuthProviderPreparer,
     private val clock: () -> Instant,
+    private val namespaceAdapter: ProviderNamespaceAdapter = ProviderNamespaceAdapter.DEFAULT,
 ) {
     fun createInputRefusal(cmd: ProviderCreateCommand): RegistryCommandOutcome.Rejected? =
         when {
@@ -94,6 +99,7 @@ internal class SystemProviderPlans(
     }
 
     private fun insert(prepared: PreparedCreate): RegistryWrite<ProviderView> {
+        val now = clock()
         val inserted = repository.insertProvider(prepared.row)
         repository.insertProviderVersion(
             providerId = inserted.id,
@@ -101,9 +107,16 @@ internal class SystemProviderPlans(
             metadataDigest = prepared.metadataDigest,
             metadataMap = prepared.metadataMap,
             jwksDigest = prepared.jwksDigest,
-            validatedAt = clock(),
+            validatedAt = now,
             expiresAt = inserted.metadataExpiresAt,
         )
+        val resolution =
+            AuthProviderNamespaceResolver.resolveNamespace(
+                current = null,
+                proposedTrust = inserted,
+                adapterEvidence = namespaceAdapter.evidenceFor(inserted),
+            )
+        repository.upsertProviderNamespace(AuthProviderNamespaceResolver.toNamespaceRow(inserted, resolution, now))
         return written(inserted, BusinessReductionTarget.PROVIDER)
     }
 
@@ -117,12 +130,30 @@ internal class SystemProviderPlans(
         updateRefusal(current, cmd, refresh)?.let { return RegistryPlan.Refuse(it) }
         val updated = changed(current, cmd, refresh)
         if (updated == current) return RegistryPlan.Unchanged(preparer.toView(current))
+        val proposedForNamespace = updated.copy(revision = current.revision + 1L)
+        val resolution =
+            AuthProviderNamespaceResolver.resolveNamespace(
+                current = current,
+                proposedTrust = proposedForNamespace,
+                adapterEvidence = namespaceAdapter.evidenceFor(proposedForNamespace),
+            )
+        val currentNamespace = repository.findProviderNamespace(current.id, current.revision)
+        val bindingCount = repository.countBindingsForProvider(current.id)
+        val namespaceConflict =
+            AuthProviderNamespaceResolver.checkRevisionCompatibility(
+                currentNamespace = currentNamespace,
+                proposed = resolution,
+                existingBindingCount = bindingCount,
+            )
+        if (namespaceConflict != null) {
+            return refuseConflict(namespaceConflict)
+        }
         val closure = closureOf(current, updated)
         val reopen = reopenOf(current, updated)
         return when {
             closure != null && reopen.isNotEmpty() -> refuseConflict(ONE_AUTHORITY_PER_COMMAND)
             removesSystemLogin(current, updated) && wouldStrandLastSystemAdmin(current.id) -> refuseConflict(LAST_SYSTEM_METHOD)
-            else -> RegistryPlan.Write(closure, reopen) { persist(updated, refresh, closure) }
+            else -> RegistryPlan.Write(closure, reopen) { persist(updated, refresh, resolution, closure) }
         }
     }
 
@@ -199,8 +230,10 @@ internal class SystemProviderPlans(
     private fun persist(
         updated: AuthProviderRow,
         refresh: MetadataRefresh,
+        resolution: NamespaceResolution,
         closure: RegistryClosure?,
     ): RegistryWrite<ProviderView> {
+        val now = clock()
         val persisted = repository.updateProvider(updated)
         if (refresh is MetadataRefresh.Fetched) {
             val pinned = refresh.pinned
@@ -211,10 +244,11 @@ internal class SystemProviderPlans(
                 metadataDigest = pinned.metadataDigest,
                 metadataMap = metadataMap(pinned),
                 jwksDigest = pinned.jwksDigest,
-                validatedAt = clock(),
+                validatedAt = now,
                 expiresAt = persisted.metadataExpiresAt,
             )
         }
+        repository.upsertProviderNamespace(AuthProviderNamespaceResolver.toNamespaceRow(persisted, resolution, now))
         val systemOnly = closure?.authority?.namespace == SYSTEM_NAMESPACE
         return written(persisted, if (systemOnly) BusinessReductionTarget.PROVIDER_SYSTEM else BusinessReductionTarget.PROVIDER)
     }
@@ -241,7 +275,16 @@ internal class SystemProviderPlans(
 
             else -> {
                 val closure = closureOf(current, revoked)
-                RegistryPlan.Write(closure) { written(repository.updateProvider(revoked), BusinessReductionTarget.PROVIDER) }
+                RegistryPlan.Write(closure) {
+                    val persisted = repository.updateProvider(revoked)
+                    val currentNs = repository.findProviderNamespace(current.id, current.revision)
+                    if (currentNs != null) {
+                        repository.upsertProviderNamespace(
+                            currentNs.copy(providerRevision = persisted.revision, updatedAt = clock()),
+                        )
+                    }
+                    written(persisted, BusinessReductionTarget.PROVIDER)
+                }
             }
         }
     }

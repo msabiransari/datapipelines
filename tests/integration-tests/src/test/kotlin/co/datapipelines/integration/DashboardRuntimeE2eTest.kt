@@ -1187,14 +1187,14 @@ class DashboardRuntimeE2eTest {
                 "('$WORKSPACE_B_ID', '$WORKSPACE_B', 'Dashboard runtime E2E positive control')",
         )
         sql(
-            """
+            SharedE2e.withHumanDirectory("""
             INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
                 ('$SUPER_ID', 'dr-super@e2e.test', 'DR Super', 'test', 'dr-super-sub', TRUE, TRUE),
                 ('$ADMIN_ID', 'dr-admin@e2e.test', 'DR Admin', 'test', 'dr-admin-sub', TRUE, FALSE),
                 ('$VIEWER_ID', 'dr-viewer@e2e.test', 'DR Viewer', 'test', 'dr-viewer-sub', TRUE, FALSE),
                 ('$OTHER_VIEWER_ID', 'dr-viewer2@e2e.test', 'DR Viewer 2', 'test', 'dr-viewer2-sub', TRUE, FALSE),
                 ('$PROMOTER_ID', 'dr-promoter@e2e.test', 'DR Promoter', 'test', 'dr-promoter-sub', TRUE, FALSE)
-            """.trimIndent(),
+            """.trimIndent()),
         )
         sql(
             """

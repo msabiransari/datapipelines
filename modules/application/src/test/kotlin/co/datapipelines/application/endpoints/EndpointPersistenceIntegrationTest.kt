@@ -76,7 +76,7 @@ class EndpointPersistenceIntegrationTest {
     fun seed() {
         // Clean what we touch (DEVELOPMENT.md §9.1). The CASCADE from `users` reaches
         // workspaces, pipelines, api_keys, published_endpoints, bindings and the audit rows.
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE auth_identity_bindings, auth_identities, users CASCADE")
         SharedPostgres.ownerJdbc.execute("TRUNCATE audit_log CASCADE")
 
         userId = UUID.randomUUID()
@@ -84,11 +84,7 @@ class EndpointPersistenceIntegrationTest {
         pipelineId = UUID.randomUUID()
         keyId = "dpk_${UUID.randomUUID().toString().replace("-", "").take(12)}"
 
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject)" +
-                " VALUES (:id, :email, 'T', 'google', :sub)",
-            mapOf("id" to userId, "email" to "u$userId@example.com", "sub" to "sub-$userId"),
-        )
+        SharedPostgres.insertHumanUser(jdbc, id = userId, email = "u$userId@example.com", displayName = "T", provider = "google", providerSubject = "sub-$userId")
         jdbc.update(
             "INSERT INTO workspaces (id, name, display_name, created_by) VALUES (:id, :name, 'W', :owner)",
             mapOf("id" to workspaceId, "name" to "w_${workspaceId.toString().replace("-", "")}", "owner" to userId),

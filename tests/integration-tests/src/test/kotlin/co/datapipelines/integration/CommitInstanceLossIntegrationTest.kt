@@ -660,7 +660,7 @@ class CommitInstanceLossIntegrationTest : SharedTwoProviderOidcE2eBase() {
 
     private fun seedAuth() {
         metaUpdate(
-            """
+            SharedE2e.withHumanDirectory("""
             INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
             VALUES ('$ADMIN_USER_ID', '$ADMIN_EMAIL', '$ADMIN_EMAIL', 'test', 'sub-$ADMIN_USER_ID', TRUE, TRUE)
             ON CONFLICT (id) DO NOTHING;
@@ -672,7 +672,7 @@ class CommitInstanceLossIntegrationTest : SharedTwoProviderOidcE2eBase() {
             INSERT INTO api_keys (id, user_id, created_by, name, key_hash, workspace_id, kind, role)
             VALUES ('${MCP_KEY.id}', '$MCP_IDENTITY_ID', '$ADMIN_USER_ID', '${MCP_KEY.name}', '${MCP_KEY.hash}', '$DEFAULT_WORKSPACE', 'mcp', 'workspace_admin')
             ON CONFLICT (id) DO NOTHING
-            """.trimIndent(),
+            """.trimIndent()),
         )
     }
 

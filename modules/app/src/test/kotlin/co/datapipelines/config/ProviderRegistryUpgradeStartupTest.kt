@@ -53,7 +53,27 @@ class ProviderRegistryUpgradeStartupTest {
         val provider = owner.queryForObject("SELECT id FROM public.auth_providers WHERE issuer_uri = ?", UUID::class.java, issuerX)
         owner.queryForObject("SELECT provider_id FROM business_auth.identity_links WHERE subject = 'sub-x'", UUID::class.java) shouldBe
             provider
+        // #1337 V78 + Business V3: verified namespace persisted before V2; legacy Business link individually QUARANTINED
+        // without email; readiness finalized READY with unchanged legacy counts.
+        owner.queryForObject(
+            "SELECT state FROM public.auth_provider_namespaces WHERE provider_id = ? AND provider_revision = 1",
+            String::class.java,
+            provider,
+        ) shouldBe "VERIFIED"
+        owner.queryForObject(
+            "SELECT status FROM business_auth.identity_links WHERE subject = 'sub-x'",
+            String::class.java,
+        ) shouldBe "QUARANTINED"
+        owner.queryForObject(
+            "SELECT state || ':' || (identity_id IS NULL) FROM public.auth_identity_bindings WHERE subject = 'sub-x'",
+            String::class.java,
+        ) shouldBe "QUARANTINED:true"
+        owner.queryForObject(
+            "SELECT phase || ':' || quarantined_count FROM public.auth_directory_readiness WHERE singleton_key = 1",
+            String::class.java,
+        ) shouldBe "READY:1"
         businessVersions(upgraded) shouldContain "2"
+        businessVersions(upgraded) shouldContain "3"
         seededCounts(upgraded) shouldBe before
         count(owner, "public.auth_providers") shouldBe 1L
         count(owner, "public.auth_registry_audit WHERE action = 'provider.config_import'") shouldBe 1L
@@ -78,6 +98,12 @@ class ProviderRegistryUpgradeStartupTest {
             String::class.java,
         ) shouldNotContain "provider_id"
         publicVersions(url) shouldContain "77"
+        publicVersions(url) shouldContain "78"
+        // #1337: a second connection sees public readiness HELD while Business V2/V3 did not complete.
+        owner(url).queryForObject(
+            "SELECT phase FROM public.auth_directory_readiness WHERE singleton_key = 1",
+            String::class.java,
+        ) shouldBe "HELD"
     }
 
     @Test
@@ -108,11 +134,18 @@ class ProviderRegistryUpgradeStartupTest {
     fun `U4 - the runtime role holds exactly the registry grants and can create no table`() {
         val owner = owner(upgraded)
         val readWrite = BUSINESS_TABLES.map { "business_auth.$it" } + PUBLIC_READ_WRITE.map { "public.$it" }
-        (readWrite + APPEND_ONLY.map { "public.$it" }).forEach { table ->
-            val expected = if (table in readWrite) listOf("INSERT", "SELECT", "UPDATE") else listOf("INSERT", "SELECT")
+        val readOnly = PUBLIC_READ_ONLY.map { "public.$it" }
+        (readWrite + APPEND_ONLY.map { "public.$it" } + readOnly).forEach { table ->
+            val expected =
+                when (table) {
+                    in readOnly -> listOf("SELECT")
+                    in readWrite -> listOf("INSERT", "SELECT", "UPDATE")
+                    else -> listOf("INSERT", "SELECT")
+                }
             privileges(owner, table) shouldContainExactly expected
         }
         val runtime = JdbcTemplate(DriverManagerDataSource(upgraded, MetadataLogins.RUNTIME, postgres.password))
+        shouldThrow<DataAccessException> { runtime.update("UPDATE public.auth_directory_readiness SET phase = 'HELD'") }
         listOf("public", "business_auth").forEach { schema ->
             shouldThrow<DataAccessException> { runtime.execute("CREATE TABLE $schema.u4_refused (id INT)") }
         }
@@ -129,17 +162,59 @@ class ProviderRegistryUpgradeStartupTest {
 
         val owner = owner(url)
         publicVersions(url) shouldContain "77"
+        publicVersions(url) shouldContain "78"
+        owner.queryForObject("SELECT phase FROM public.auth_directory_readiness WHERE singleton_key = 1", String::class.java) shouldBe
+            "READY"
         owner.queryForObject("SELECT to_regclass('business_auth.provider_bindings')::text", String::class.java) shouldBe null
         owner.queryForObject(
             "SELECT count(*) FROM public.auth_registry_state WHERE initialized AND config_import_digest IS NOT NULL",
             Long::class.java,
         ) shouldBe 1L
         val providers = count(owner, "public.auth_providers")
+        val providerIdBefore = owner.queryForObject("SELECT id FROM public.auth_providers WHERE issuer_uri = ?", UUID::class.java, issuerX)
 
         boot(url, business = true)
 
-        businessVersions(url) shouldContainExactly listOf("1", "2")
+        businessVersions(url) shouldContainExactly listOf("1", "2", "3")
         count(owner, "public.auth_providers") shouldBe providers
+        owner.queryForObject("SELECT id FROM public.auth_providers WHERE issuer_uri = ?", UUID::class.java, issuerX) shouldBe
+            providerIdBefore
+        count(owner, "public.auth_registry_audit WHERE action = 'provider.config_import'") shouldBe 1L
+        owner.queryForObject("SELECT phase FROM public.auth_directory_readiness WHERE singleton_key = 1", String::class.java) shouldBe
+            "READY"
+    }
+
+    @Test
+    @Order(6)
+    fun `U6 - clean local-only startup without OIDC providers reaches READY and offline reconciliation is idempotent`() {
+        val url = SharedPostgres.scratchDatabase("provider_upgrade_u6_local")
+        MetadataLogins.provision(url, postgres.username, postgres.password)
+        SpringApplicationBuilder(DatapipelinesApplication::class.java)
+            .run(
+                "--server.port=0",
+                "--management.server.port=0",
+                "--spring.datasource.url=$url",
+                "--spring.datasource.username=${MetadataLogins.RUNTIME}",
+                "--spring.datasource.password=${postgres.password}",
+                "--spring.flyway.user=${MetadataLogins.MIGRATOR}",
+                "--spring.flyway.password=${postgres.password}",
+                "--datapipelines.redis.host=${SharedRedis.host}",
+                "--datapipelines.redis.port=${SharedRedis.port}",
+                "--datapipelines.redis.password=${SharedRedis.PASSWORD}",
+                "--datapipelines.jwt.secret=$SECRET",
+                "--datapipelines.db.encryption-key=$SECRET",
+                "--datapipelines.auth.local.enabled=true",
+                "--datapipelines.auth.base-url=http://localhost:8080",
+                "--datapipelines.business.enabled=false",
+            ).close()
+        val owner = owner(url)
+        owner.queryForObject("SELECT phase FROM public.auth_directory_readiness WHERE singleton_key = 1", String::class.java) shouldBe
+            "READY"
+        val reconcileSql =
+            checkNotNull(javaClass.classLoader.getResource("db/reconciliation/V78__shared_login_directory_reconcile.sql")).readText()
+        JdbcTemplate(DriverManagerDataSource(url, MetadataLogins.MIGRATOR, postgres.password)).execute(reconcileSql)
+        owner.queryForObject("SELECT phase FROM public.auth_directory_readiness WHERE singleton_key = 1", String::class.java) shouldBe
+            "READY"
     }
 
     /** A database at public V76 and Business V1, seeded as V1 data with one link per issuer in [issuers]. */
@@ -260,9 +335,19 @@ class ProviderRegistryUpgradeStartupTest {
 
     private companion object {
         const val PROVIDER_X = "corp-x"
-        val BUSINESS_TABLES = listOf("provider_bindings", "client_redirects", "client_audiences", "admission_scopes", "service_keys")
-        val PUBLIC_READ_WRITE = listOf("auth_providers", "auth_registry_state", "auth_registry_commands")
-        val APPEND_ONLY = listOf("auth_registry_audit", "auth_provider_versions")
+        val BUSINESS_TABLES =
+            listOf(
+                "provider_bindings",
+                "client_redirects",
+                "client_audiences",
+                "admission_scopes",
+                "service_keys",
+                "identity_link_intents",
+                "identity_link_attempts",
+            )
+        val PUBLIC_READ_WRITE = listOf("auth_providers", "auth_registry_state", "auth_registry_commands", "auth_provider_namespaces")
+        val PUBLIC_READ_ONLY = listOf("auth_directory_readiness", "auth_directory_inventory")
+        val APPEND_ONLY = listOf("auth_registry_audit", "auth_provider_versions", "auth_directory_audit")
         private val SECRET = ConfigSnapshots.secret(32)
     }
 }

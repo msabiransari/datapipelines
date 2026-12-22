@@ -170,10 +170,10 @@ class MembershipBoundKeysE2eTest : SharedLocalAuthE2eBase() {
                 // the marker behind; start clean so this guard is itself re-runnable.
                 statement.execute("DELETE FROM users WHERE email = '$MARKER_EMAIL'")
                 statement.execute(
-                    "INSERT INTO users (email, display_name, provider, provider_subject, is_active, " +
+                    SharedE2e.withHumanDirectory("INSERT INTO users (email, display_name, provider, provider_subject, is_active, " +
                         "is_admin, password_hash, password_changed_at, must_change_password) " +
                         "VALUES ('$MARKER_EMAIL', 'Keybound Marker', 'local', 'kbound-marker', TRUE, FALSE, " +
-                        "'${E2eAuth.argon2Hash("kbound-marker-password")}', NOW(), FALSE)",
+                        "'${E2eAuth.argon2Hash("kbound-marker-password")}', NOW(), FALSE)"),
                 )
             }
         }
@@ -907,10 +907,10 @@ class MembershipBoundKeysE2eTest : SharedLocalAuthE2eBase() {
         private fun seedAdmin(statement: java.sql.Statement) {
             val adminHash = E2eAuth.argon2Hash(ADMIN_PASSWORD)
             statement.execute(
-                "INSERT INTO users (email, display_name, provider, provider_subject, is_active, is_admin, " +
+                SharedE2e.withHumanDirectory("INSERT INTO users (email, display_name, provider, provider_subject, is_active, is_admin, " +
                     "password_hash, password_changed_at, must_change_password) " +
                     "VALUES ('$ADMIN_EMAIL', 'Keybound Admin', 'local', 'kbound-admin', TRUE, TRUE, " +
-                    "'$adminHash', NOW(), FALSE)",
+                    "'$adminHash', NOW(), FALSE)"),
             )
         }
 

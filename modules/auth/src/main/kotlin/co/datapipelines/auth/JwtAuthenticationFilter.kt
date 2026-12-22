@@ -35,6 +35,7 @@ class JwtAuthenticationFilter(
     private val clock: () -> Instant = Instant::now,
     private val providerRepository: AuthProviderRepository? = null,
     private val businessAuthorizer: BusinessRequestAuthorizer = BusinessRequestAuthorizer.NONE,
+    private val sharedLoginDirectory: SharedLoginDirectoryPort? = null,
 ) : OncePerRequestFilter() {
     private val log = LoggerFactory.getLogger(JwtAuthenticationFilter::class.java)
 
@@ -135,6 +136,7 @@ class JwtAuthenticationFilter(
             val assurance = requireAssuranceClaims(claims)
             val authority = requireLiveAuthority(userId, assurance.mfaEpoch)
             val pin = requireLiveProviderPin(claims)
+            requireLiveBindingPin(userId, claims)
             val principal = buildPrincipal(userId, claims, authority, assurance).copy(providerPin = pin)
             SecurityContextHolder.getContext().authentication =
                 UsernamePasswordAuthenticationToken(principal, null, emptyList())
@@ -217,6 +219,33 @@ class JwtAuthenticationFilter(
             throw SessionInvalidException("Identity provider bound to this session is no longer active")
         }
         return pin
+    }
+
+    /**
+     * #1337: an OIDC/OAuth2 session carrying a shared directory binding pin is valid only while that
+     * binding remains ACTIVE for this System user at the pinned revision on primary PostgreSQL.
+     * `resetIdentity` tombstones the binding, so derived sessions fail immediately on every replica.
+     */
+    private fun requireLiveBindingPin(
+        userId: UUID,
+        claims: Claims,
+    ) {
+        val dir = sharedLoginDirectory ?: return
+        if (LoginMethod.fromAmr(claims[JwtService.AMR_CLAIM] as String?) != LoginMethod.OIDC) return
+        val bindingIdRaw = claims[JwtService.BINDING_ID_CLAIM] as? String ?: return
+        val bindingRev = (claims[JwtService.BINDING_REV_CLAIM] as? Number)?.toLong()
+            ?: throw SessionInvalidException("Provider session carries incomplete binding pin")
+        val bindingId = runCatching { UUID.fromString(bindingIdRaw) }.getOrNull()
+            ?: throw SessionInvalidException("Provider session carries malformed binding pin")
+        val live = dir.findBindingForSide(bindingId, LoginSide.SYSTEM)
+        val valid =
+            live != null &&
+                live.state == DirectoryReservationState.ACTIVE &&
+                live.localAccountId == userId &&
+                live.revision == bindingRev
+        if (!valid) {
+            throw SessionInvalidException("Identity binding for this session is no longer active")
+        }
     }
 
     private fun buildPrincipal(

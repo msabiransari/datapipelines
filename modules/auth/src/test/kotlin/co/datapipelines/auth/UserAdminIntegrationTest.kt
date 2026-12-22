@@ -42,8 +42,17 @@ class UserAdminIntegrationTest {
     fun setUp() {
         users = UserRepository(jdbc)
         cache = AuthCache(AuthProperties())
-        service = UserService(users, cache, AuthProperties(), AuditLogger(jdbc, ObjectMapper()))
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        val ds = requireNotNull(jdbc.jdbcTemplate.dataSource)
+        service =
+            UserService(
+                users,
+                cache,
+                AuthProperties(),
+                AuditLogger(jdbc, ObjectMapper()),
+                sharedLoginDirectory = SharedPostgres.testDirectoryPort(ds),
+                mfaRepository = MfaRepository(jdbc),
+            )
+        SharedPostgres.ownerJdbc.execute("TRUNCATE public.auth_identity_bindings, public.auth_identities, users CASCADE")
         // The CASCADE takes `workspaces` with it (by constraint, not data); both go back (#146).
         DefaultWorkspaceFixture.ensure(jdbc)
         SharedPostgres.ownerJdbc.execute("TRUNCATE audit_log CASCADE")
@@ -55,7 +64,7 @@ class UserAdminIntegrationTest {
         admin: Boolean = false,
     ): User {
         val local = email.substringBefore('@')
-        return users.insert(email, local.replaceFirstChar(Char::titlecase), null, "keycloak", "sub-$local", isAdmin = admin)
+        return users.insertHumanFixture(email, local.replaceFirstChar(Char::titlecase), null, "keycloak", "sub-$local", isAdmin = admin)
     }
 
     private fun events(): List<String> = jdbc.jdbcTemplate.queryForList("SELECT event FROM audit_log", String::class.java)
