@@ -388,6 +388,21 @@ class BusinessIdentityRepository(
                 linkId,
             ).singleOrNull()
 
+    /**
+     * Whether a bound link or a live attempt holds [linkId] (#1337 r4 E8). A plain read is enough under the installation
+     * row: every writer of links and attempts holds that row, so the answer can not change before the caller commits.
+     */
+    fun isLinkIdHeld(linkId: UUID): Boolean =
+        jdbc.queryForObject(
+            """
+            SELECT EXISTS (SELECT 1 FROM business_auth.identity_links WHERE id = ?)
+                OR EXISTS (SELECT 1 FROM business_auth.identity_link_attempts WHERE link_id = ? AND state <> 'ABORTED')
+            """,
+            Boolean::class.java,
+            linkId,
+            linkId,
+        ) == true
+
     fun confirmIdentityLinkAttempt(
         attemptId: UUID,
         domainReceiptId: String,

@@ -183,6 +183,10 @@ class BusinessIdentityEnrollmentService(
                 intent.subject != binding.subject -> {
                 refuse(SharedLoginDirectoryReasons.LINK_INTENT_MISMATCH, "The attempt does not match the target intent for this link.")
             }
+
+            attempt.sourceRevision < intent.sourceRevision -> {
+                refuse(BusinessAdminIdentityOps.STALE_SOURCE, "The attempt is older than the target intent for this link.")
+            }
         }
     }
 

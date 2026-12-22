@@ -207,7 +207,8 @@ internal class BusinessAdminIdentityOps(
     /**
      * #1337 §A.2: `CreatePendingIdentityLink` records an authorized, non-authenticating target intent
      * in `business_auth.identity_link_intents` only. Raw fields never occupy a proved credential in
-     * `public.auth_identity_bindings` or activate a link.
+     * `public.auth_identity_bindings` or activate a link. A link ID an enrollment already holds takes no
+     * intent, whatever the intent names (r4 E8): the bound link or the live attempt keeps the ID.
      */
     private fun createPendingLink(
         cmd: BusinessAdminCommand.CreatePendingIdentityLink,
@@ -217,6 +218,10 @@ internal class BusinessAdminIdentityOps(
         return when {
             principal.kind != HUMAN || principal.status == REVOKED -> {
                 conflict("principal_ineligible_for_link")
+            }
+
+            identityRepo.isLinkIdHeld(cmd.linkId) -> {
+                conflict(LINK_ID_HELD)
             }
 
             else -> {
@@ -633,6 +638,7 @@ internal class BusinessAdminIdentityOps(
     companion object {
         const val ALREADY_APPLIED = "reduction_already_applied"
         const val STALE_SOURCE = "stale_source_revision"
+        const val LINK_ID_HELD = "identity_link_already_claimed"
         const val PRINCIPAL_NOT_FOUND = "principal_not_found"
         private const val SINGLE_TENANT = "single_tenant_mode_active"
         private const val CLIENT_NOT_FOUND = "client_not_found"
