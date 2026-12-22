@@ -32,7 +32,9 @@ internal class BusinessDirectoryKeys(
         facts: CommandFacts,
     ): Boolean =
         directory == null ||
-            locked == requestOf(facts.attempt.command, facts.principals::get) { id -> facts.link?.takeIf { it.id == id } }
+            locked == requestOf(facts.attempt.command, facts.principals::get) { id ->
+                facts.link?.takeIf { it.id == id } ?: facts.restored.links.find { it.id == id }
+            }
 
     private fun requestOf(
         command: BusinessAdminCommand,
@@ -45,11 +47,22 @@ internal class BusinessDirectoryKeys(
             }
 
             is BusinessAdminCommand.ActivateIdentityLink -> {
-                link(command.linkId)?.let { DirectoryKeyLock(LoginSide.BUSINESS, bindingId = it.authBindingId, providerId = it.providerId) }
+                link(command.linkId)?.let {
+                    DirectoryKeyLock(LoginSide.BUSINESS, bindingIds = setOf(it.authBindingId), providerId = it.providerId)
+                }
             }
 
             is BusinessAdminCommand.RevokeIdentityLink -> {
-                link(command.linkId)?.let { DirectoryKeyLock(LoginSide.BUSINESS, bindingId = it.authBindingId) }
+                link(command.linkId)?.let { DirectoryKeyLock(LoginSide.BUSINESS, bindingIds = setOf(it.authBindingId)) }
+            }
+
+            // r4 E9: the one command that ends several links; parking the waiting links changes no login key.
+            is BusinessAdminCommand.RestoreQuarantine -> {
+                command.revokedLinkIds
+                    .mapNotNull { link(it)?.authBindingId }
+                    .toSet()
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { DirectoryKeyLock(LoginSide.BUSINESS, bindingIds = it) }
             }
 
             else -> {

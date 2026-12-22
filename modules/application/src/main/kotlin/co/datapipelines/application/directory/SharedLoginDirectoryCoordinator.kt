@@ -197,7 +197,8 @@ class SharedLoginDirectoryCoordinator(
 
     /**
      * Runs in the caller's transaction, with the same statements the writer itself uses, so the writer's own reads of
-     * these rows later re-take locks this transaction already holds.
+     * these rows later re-take locks this transaction already holds. Several bindings are taken as one set: every email
+     * row by id, then every credential row by id (r4 E9), so no credential is held while an email is still waited for.
      */
     override fun lockKeys(request: DirectoryKeyLock) {
         request.providerId?.let(repository::lockProviderForShare)
@@ -208,10 +209,13 @@ class SharedLoginDirectoryCoordinator(
             repository.findBindingsByAccountForUpdate(request.side, accountId)
             return
         }
-        val probe = request.bindingId?.let { repository.findBindingByIdAndSide(it, request.side) } ?: return
-        probe.identityId?.let(repository::findIdentityByIdForUpdate)
-        repository.findBindingByIdForUpdate(probe.id)
+        val probes = request.bindingIds.mapNotNull { repository.findBindingByIdAndSide(it, request.side) }
+        inLockOrder(probes.mapNotNull { it.identityId }).forEach(repository::findIdentityByIdForUpdate)
+        inLockOrder(probes.map { it.id }).forEach(repository::findBindingByIdForUpdate)
     }
+
+    /** The order PostgreSQL gives `ORDER BY id`, which every other multi-row lock of these tables uses. */
+    private fun inLockOrder(ids: List<UUID>): List<UUID> = ids.distinct().sortedBy(UUID::toString)
 
     override fun readReadiness(): AuthDirectoryReadinessRow? = repository.readReadiness()
 

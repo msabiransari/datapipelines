@@ -10,6 +10,8 @@ import co.datapipelines.authorization.BusinessControlledAuthorityKind
 import co.datapipelines.authorization.BusinessPrincipalKind
 import co.datapipelines.authorization.BusinessPrincipalStatus
 import co.datapipelines.authorization.BusinessScope
+import co.datapipelines.authorization.SharedLoginDirectoryReasons
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
@@ -115,6 +117,8 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
         val reduction = BusinessAdminCommand.RevokeAssignment(assignment, BusinessScope.BUSINESS, 2L, "left")
         checkOrder(setOf(Rank.FENCE, Rank.INSTALLATION, Rank.PRINCIPAL, Rank.GRANT), reduction, Sender(admin))
         checkOrder(setOf(Rank.INSTALLATION, Rank.PRINCIPAL), BusinessAdminCommand.RestoreQuarantine(reason = "drill"), Sender(admin))
+        val restore = BusinessAdminCommand.RestoreQuarantine(twoLinks().map { it.linkId }.toSet(), setOf(assignment), "drill")
+        checkOrder(setOf(Rank.INSTALLATION, Rank.DIRECTORY, Rank.PRINCIPAL, Rank.GRANT), restore, Sender(admin))
     }
 
     @Test
@@ -145,6 +149,63 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
 
         val disable = BusinessAdminCommand.SetPrincipalStatus(person, BusinessPrincipalStatus.DISABLED, "suspended")
         checkOrder(setOf(Rank.FENCE, Rank.INSTALLATION, Rank.DIRECTORY, Rank.PRINCIPAL, Rank.GRANT), disable, Sender(admin))
+
+        val restored = twoLinks()
+        restoreLockSequence(restored) shouldBe
+            listOf("installation", "auth_directory_readiness") +
+            restored.map { "auth_identities ${it.identityId}" }.sorted() +
+            restored.map { "auth_identity_bindings ${it.bindingId}" }.sorted() +
+            listOf("principals") +
+            restored.map { "identity_links ${it.linkId}" }.sorted()
+    }
+
+    @Test
+    fun `a restore waiting for a login email holds no credential a sign-in would take next`() {
+        val (first, second) = twoLinks().sortedBy { it.linkId.toString() }
+        val restore = BusinessAdminCommand.RestoreQuarantine(setOf(first.linkId, second.linkId), emptySet(), "restored")
+        val sender = Sender(admin, revision = biz.revision())
+
+        val outcome =
+            bed.migratorConnection().use { signIn ->
+                signIn.autoCommit = false
+                lockRow(signIn, "public.auth_identities", second.identityId)
+                val restoring = CompletableFuture.supplyAsync { biz.send(restore, sender) }
+                bed.awaitBlockedBy(bed.backendPid(signIn))
+                // Every writer takes emails before credentials, so this one is free; NOWAIT fails the test if it is not.
+                lockRow(signIn, "public.auth_identity_bindings", first.bindingId, "NOWAIT")
+                signIn.commit()
+                restoring.get(WAIT_SECONDS, TimeUnit.SECONDS)
+            }
+
+        outcome.shouldBeInstanceOf<BusinessAdminOutcome.Applied>()
+    }
+
+    @Test
+    fun `a restore ends the named links with their credentials, parks waiting links and ends every session once`() {
+        val restored = twoLinks()
+        val waiting = biz.stageVerifiedPendingLink(biz.human(admin), email = "waiting@example.test", subject = "sub-waiting")
+        val client = biz.client(admin)
+        val user = biz.human(admin)
+        biz.admitted(admin, client, user)
+        val sid = biz.opened(admin, biz.session(client, user, null))
+        val command = BusinessAdminCommand.RestoreQuarantine(restored.map { it.linkId }.toSet(), emptySet(), "restored")
+        val epoch = restoreEpoch()
+
+        val receipt = biz.applied(command, admin)
+
+        restored.forEach { link ->
+            biz.count("business_auth.identity_links", "id = '${link.linkId}' AND status = 'REVOKED'") shouldBe 1L
+            directoryRow(link) shouldBe "REVOKED:${link.principalId}:${link.identityId}"
+        }
+        biz.count("business_auth.identity_links", "id = '$waiting' AND status = 'QUARANTINED'") shouldBe 1L
+        biz.sessionState(sid) shouldBe "REVOKED"
+        restoreEpoch() shouldBe epoch + 1
+        biz.count("business_auth.command_receipts", "command_kind = '${command.commandKind}' AND state = 'APPLIED'") shouldBe 1L
+        receipt.resultRef shouldBe "restore_quarantine:epoch=${epoch + 1}"
+        // The credentials stay reserved: nobody else can take one.
+        val other = enrollmentAttempt(biz.human(admin), restored.first().subject, "other@example.test")
+        shouldThrow<BusinessSetupException> { bed.enrollment.reservePending(other) }.code shouldBe
+            SharedLoginDirectoryReasons.CREDENTIAL_UNAVAILABLE
     }
 
     @Test
@@ -331,6 +392,79 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
         biz.count("business_auth.identity_links", "status = 'PENDING'") shouldBe 1L
     }
 
+    @Test
+    fun `a restored link that changes hands or credentials before it is locked is a conflict`() {
+        listOf(true, false).forEach { samePerson ->
+            bed.reset()
+            val caller = administrator()
+            val before = biz.human(caller)
+            val after = if (samePerson) before else biz.human(caller)
+            val linkId = biz.stageVerifiedPendingLink(before, email = "restore-drift@example.test", subject = "sub-restore-1")
+            val spareEmail = if (samePerson) "restore-drift@example.test" else "restore-drift-2@example.test"
+            val spare = biz.stageVerifiedPendingLink(after, email = spareEmail, subject = "sub-restore-2")
+            val restore = BusinessAdminCommand.RestoreQuarantine(setOf(linkId), emptySet(), "restored")
+            val sender = Sender(caller, revision = biz.revision())
+            val epoch = restoreEpoch()
+
+            val outcome =
+                bed.migratorConnection().use { holder ->
+                    holder.autoCommit = false
+                    lockPrincipal(holder, before)
+                    val running = CompletableFuture.supplyAsync { biz.send(restore, sender) }
+                    bed.awaitBlockedBy(bed.backendPid(holder))
+                    handOver(holder, linkId, spare)
+                    holder.commit()
+                    running.get(WAIT_SECONDS, TimeUnit.SECONDS)
+                }
+
+            withClue("same person: $samePerson") {
+                outcome.shouldBeInstanceOf<BusinessAdminOutcome.Rejected>().reason shouldBe "lock_set_drift"
+                biz.count("business_auth.identity_links", "id = '$linkId' AND status = 'PENDING'") shouldBe 1L
+                biz.count("public.auth_identity_bindings", "state = 'REVOKED'") shouldBe 0L
+                restoreEpoch() shouldBe epoch
+            }
+        }
+    }
+
+    /** One active link of one person, and the directory rows behind it. */
+    private data class HeldLink(
+        val linkId: UUID,
+        val principalId: UUID,
+        val identityId: UUID,
+        val bindingId: UUID,
+        val subject: String,
+    )
+
+    private fun twoLinks(): List<HeldLink> =
+        List(2) {
+            val person = biz.human(admin)
+            val subject = "sub-restore-$person"
+            val linkId = biz.stageVerifiedPendingLink(person, email = "restore-$person@example.test", subject = subject)
+            biz.applied(BusinessAdminCommand.ActivateIdentityLink(linkId, 1L), admin)
+            val binding = bed.sharedDirectory.findBusinessBindingsByPrincipal(person).single()
+            HeldLink(linkId, person, requireNotNull(binding.identityId), binding.id, subject)
+        }
+
+    /** Every lock the restore of [links] takes, in order: the table, and for a row taken by its id the id. */
+    private fun restoreLockSequence(links: List<HeldLink>): List<String> {
+        val command = BusinessAdminCommand.RestoreQuarantine(links.map { it.linkId }.toSet(), emptySet(), "restored")
+        val sender = Sender(admin, revision = biz.revision())
+        return lockedStatements { biz.applied(command, sender) }.first { it.isNotEmpty() }.map { (sql, parameters) ->
+            val table = requireNotNull(Regex("FROM (?:public\\.|business_auth\\.)?(\\w+)").find(sql)) { sql }.groupValues[1]
+            if (table in ROWS_BY_ID) "$table ${parameters.single()}" else table
+        }
+    }
+
+    private fun directoryRow(link: HeldLink): String? =
+        bed.migrator.queryForObject(
+            "SELECT concat_ws(':', state, local_account_id, identity_id) FROM public.auth_identity_bindings WHERE id = ?",
+            String::class.java,
+            link.bindingId,
+        )
+
+    private fun restoreEpoch(): Long =
+        bed.migrator.queryForObject("SELECT restore_epoch FROM business_auth.installation", Long::class.java) ?: 0L
+
     /** Gives [linkId] the person, the subject and the shared binding of [spare], which disappears. */
     private fun handOver(
         holder: Connection,
@@ -360,13 +494,21 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
     private fun lockPrincipal(
         holder: Connection,
         principalId: UUID,
-    ) = holder.prepareStatement("SELECT id FROM business_auth.principals WHERE id = ? FOR UPDATE").use {
-        it.setObject(1, principalId)
+    ) = lockRow(holder, "business_auth.principals", principalId)
+
+    private fun lockRow(
+        holder: Connection,
+        table: String,
+        id: UUID,
+        wait: String = "",
+    ) = holder.prepareStatement("SELECT id FROM $table WHERE id = ? FOR UPDATE $wait").use {
+        it.setObject(1, id)
         it.executeQuery().close()
     }
 
     private companion object {
         const val WAIT_SECONDS = 20L
+        val ROWS_BY_ID = setOf("auth_identities", "auth_identity_bindings", "identity_links")
         const val ISSUER = "https://idp.example"
         val PROVIDER: UUID = UUID.fromString("00000000-0000-4000-8000-00000000a001")
     }

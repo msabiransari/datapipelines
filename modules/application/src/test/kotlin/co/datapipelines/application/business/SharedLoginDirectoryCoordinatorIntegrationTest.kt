@@ -9,6 +9,7 @@ import co.datapipelines.auth.ReservationIntentKind
 import co.datapipelines.auth.VerifiedCredentialInput
 import co.datapipelines.auth.business.BusinessSetupException
 import co.datapipelines.auth.business.VerifiedBusinessEnrollmentAttempt
+import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.SharedLoginDirectoryReasons
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -259,6 +260,98 @@ internal class SharedLoginDirectoryCoordinatorIntegrationTest : BusinessPortSuit
         plant("UPDATE business_auth.installation SET service_state = 'DISABLED'")
         refusedCode { bed.enrollment.confirmPending(attempt.attemptId, reserved.generation, "receipt") } shouldBe "service_disabled"
         plant("UPDATE business_auth.installation SET service_state = 'ENABLED'")
+    }
+
+    // ---- r4 E9: the enrollment calls inside a caller's open transaction ----------------------------------------------
+
+    @Test
+    fun `a caller's transaction commits its own write together with the reservation and its confirmation`() {
+        val enrolling = Enrolling()
+
+        TransactionTemplate(bed.transactionManager).executeWithoutResult { enrolling.reserveAndConfirm() }
+
+        enrolling.callerWrites() shouldBe 1L
+        enrolling.rows() shouldBe "intent CONVERTED:2, link PENDING, attempt CONFIRMED, binding PENDING, email PENDING"
+    }
+
+    @Test
+    fun `a caller's rollback takes the reservation, its confirmation and the caller's write with it`() {
+        val enrolling = Enrolling()
+
+        TransactionTemplate(bed.transactionManager).executeWithoutResult {
+            enrolling.reserveAndConfirm()
+            it.setRollbackOnly()
+        }
+
+        enrolling.callerWrites() shouldBe 0L
+        enrolling.rows() shouldBe "intent PENDING:1, link -, attempt -, binding -, email -"
+        // Both keys are free again for the same attempt.
+        bed.enrollment.reservePending(enrolling.attempt).linkId shouldBe enrolling.attempt.linkId
+    }
+
+    @Test
+    fun `a call refused inside a caller's transaction leaves nothing and the caller still commits`() {
+        val enrolling = Enrolling()
+        claim(UUID.randomUUID(), "taken@example.test", "sub-taken").owned()
+        val reservations = reservations()
+
+        TransactionTemplate(bed.transactionManager).executeWithoutResult {
+            enrolling.callerWrite()
+            // Refused by the directory, on the credential, once the email row was written.
+            refusedCode { bed.enrollment.reservePending(enrolling.attempt.copy(subject = "sub-taken")) } shouldBe
+                SharedLoginDirectoryReasons.CREDENTIAL_UNAVAILABLE
+            // Refused by the Business half, once both directory rows were written.
+            refusedCode { bed.enrollment.reservePending(enrolling.attempt.copy(subject = "sub-unnamed")) } shouldBe
+                SharedLoginDirectoryReasons.LINK_INTENT_MISMATCH
+        }
+
+        enrolling.callerWrites() shouldBe 1L
+        enrolling.rows() shouldBe "intent PENDING:1, link -, attempt -, binding -, email -"
+        reservations() shouldBe reservations
+    }
+
+    private fun reservations() = biz.count("public.auth_identities") to biz.count("public.auth_identity_bindings")
+
+    /** One person with a waiting target intent, the attempt that matches it, and an unrelated write of the caller. */
+    private inner class Enrolling {
+        private val admin = administrator()
+        private val person = biz.human(admin)
+        private val unrelated = UUID.randomUUID()
+        val attempt = enrollment(person, "joined@example.test", "sub-joined")
+
+        init {
+            biz.applied(BusinessAdminCommand.CreatePendingIdentityLink(attempt.linkId, person, ISSUER, attempt.subject, 1L), admin)
+            bed.domainReceiptVerifier.allowReceipt(attempt.attemptId, "receipt-joined")
+        }
+
+        fun callerWrite() = bed.repositories.identity.insertPrincipal(unrelated, "human")
+
+        fun callerWrites() = biz.count("business_auth.principals", "id = '$unrelated'")
+
+        fun reserveAndConfirm() {
+            callerWrite()
+            val reserved = bed.enrollment.reservePending(attempt)
+            bed.enrollment.confirmPending(attempt.attemptId, reserved.generation, "receipt-joined")
+        }
+
+        /** What a second connection sees of the attempt; `-` for a row that is not there. */
+        fun rows(): String {
+            val link = "id = '${attempt.linkId}'"
+            val account = "side = 'business' AND local_account_id = '$person'"
+            return listOf(
+                "intent" to state("status || ':' || revision", "business_auth.identity_link_intents", link),
+                "link" to state("status", "business_auth.identity_links", link),
+                "attempt" to state("state", "business_auth.identity_link_attempts", "attempt_id = '${attempt.attemptId}'"),
+                "binding" to state("state", "public.auth_identity_bindings", account),
+                "email" to state("state", "public.auth_identities", account),
+            ).joinToString { (row, state) -> "$row $state" }
+        }
+
+        private fun state(
+            column: String,
+            table: String,
+            condition: String,
+        ): String = bed.migrator.queryForList("SELECT $column FROM $table WHERE $condition", String::class.java).singleOrNull() ?: "-"
     }
 
     // ---- commands ---------------------------------------------------------------------------------------------------

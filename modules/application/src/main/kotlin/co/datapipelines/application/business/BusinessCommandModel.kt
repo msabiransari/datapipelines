@@ -58,6 +58,14 @@ internal class CommandAttempt(
     val digest: String = BusinessChangeDigest.of(command)
 }
 
+/** The assignments and links one `RestoreQuarantine` names, each list in id order. */
+internal data class RestoredRows(
+    val assignments: List<BusinessAssignmentRow> = emptyList(),
+    val links: List<BusinessIdentityLinkRow> = emptyList(),
+) {
+    fun principals(): Set<UUID> = (assignments.map { it.principalId } + links.map { it.principalId }).toSet()
+}
+
 /** What the primary says about one command's rows; [principals] holds every principal the command involves. */
 internal data class CommandFacts(
     val attempt: CommandAttempt,
@@ -69,6 +77,8 @@ internal data class CommandFacts(
     val approval: BusinessApprovalRow? = null,
     /** The raw target intent a `RevokeIdentityLink` names when no bound link has that id (#1337 r3 D3). */
     val intent: BusinessIdentityLinkIntentRow? = null,
+    /** The rows a `RestoreQuarantine` ends again (#1337 r4 E9). */
+    val restored: RestoredRows = RestoredRows(),
 ) {
     /** Active, and for a service also with its active human owner. */
     fun isActivePrincipal(principalId: UUID): Boolean {

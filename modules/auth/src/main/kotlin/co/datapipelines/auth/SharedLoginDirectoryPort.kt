@@ -242,12 +242,12 @@ sealed interface DirectoryReservationOutcome<out T> {
 
 /**
  * The directory rows a command will write, named before its caller locks any side-local row (#1337 r3 D4): every row of
- * one account, or one binding and the email row it hangs on, and the provider the change is pinned to.
+ * one account, or the named bindings and the email rows they hang on, and the provider the change is pinned to.
  */
 data class DirectoryKeyLock(
     val side: LoginSide,
     val accountId: UUID? = null,
-    val bindingId: UUID? = null,
+    val bindingIds: Set<UUID> = emptySet(),
     val providerId: UUID? = null,
 )
 
