@@ -307,22 +307,23 @@ abstract class EndUserStreamCapE2eBase(
 
     private fun seedPeople() {
         sql("INSERT INTO workspaces (id, name, display_name) VALUES ('$workspaceId', '$tag', 'End-user stream cap E2E')")
-        val people =
+        val (humans, services) =
             listOf(
                 Triple(adminId, "admin", "human"),
                 Triple(authorId, "author", "human"),
                 Triple(viewerId, "viewer", "human"),
                 Triple(keyOne.ownerId, "key-one", "service"),
                 Triple(keyTwo.ownerId, "key-two", "service"),
-            ).joinToString { (id, name, kind) ->
+            ).partition { (_, _, kind) -> kind == "human" }
+        val seedRows = { people: List<Triple<String?, String, String>> ->
+            people.joinToString { (id, name, kind) ->
                 val provider = if (kind == "service") "key" else "test"
                 "('$id', '$tag-$name@e2e.test', '$name', '$provider', '$tag-$name-sub', TRUE, ${name == "admin"}, '$kind')"
             }
-        sql(
-            SharedE2e.withHumanDirectory(
-                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind) VALUES $people",
-            ),
-        )
+        }
+        val insert = "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind) VALUES "
+        sql(SharedE2e.withHumanDirectory(insert + seedRows(humans)))
+        sql(insert + seedRows(services))
         sql(
             "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$workspaceId', '$adminId', 'workspace_admin'), " +
                 "('$workspaceId', '$authorId', 'author'), ('$workspaceId', '$viewerId', 'viewer')",

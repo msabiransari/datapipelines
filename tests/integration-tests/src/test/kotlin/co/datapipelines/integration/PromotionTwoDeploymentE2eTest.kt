@@ -3619,11 +3619,13 @@ class PromotionTwoDeploymentE2eTest {
         /** The deployment's admin — a super admin, signed in as a session for every REST step (#215 B2). */
         fun seedAdmin() {
             execute(
-                """
-                INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
-                VALUES ('$ADMIN_USER_ID', 'e2e-promotion@datapipelines.test', 'E2E Promotion', 'test', 'e2e-promo-sub', TRUE, TRUE)
-                ON CONFLICT (id) DO NOTHING
-                """.trimIndent(),
+                SharedE2e.withHumanDirectory(
+                    """
+                    INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
+                    VALUES ('$ADMIN_USER_ID', 'e2e-promotion@datapipelines.test', 'E2E Promotion', 'test', 'e2e-promo-sub', TRUE, TRUE)
+                    ON CONFLICT (id) DO NOTHING
+                    """.trimIndent(),
+                ),
             )
         }
     }

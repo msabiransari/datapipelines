@@ -8,6 +8,7 @@ import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.response.Response
 import org.hamcrest.Matchers
+import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
@@ -630,6 +631,11 @@ class ApiKeyMintingTest {
             Base64
                 .getEncoder()
                 .encodeToString(ByteArray(32).also { random.nextBytes(it) })
+
+        /** The bootstrap admin is seeded at boot, which needs a READY shared-login directory: clear earlier suites' people first. */
+        @JvmStatic
+        @BeforeAll
+        fun clearTheSharedDatabase() = E2eClean.beforeContext()
 
         @DynamicPropertySource
         @JvmStatic

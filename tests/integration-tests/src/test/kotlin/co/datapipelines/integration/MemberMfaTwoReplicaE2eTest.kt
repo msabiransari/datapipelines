@@ -640,9 +640,11 @@ class MemberMfaTwoReplicaE2eTest {
             DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { c ->
                 c.createStatement().use {
                     it.execute(
-                        "INSERT INTO public.users " +
-                            "(id, email, display_name, provider, provider_subject, is_active, is_admin, password_hash) " +
-                            "VALUES ('$id', '$email', 'Replica Member', 'local', '$email', TRUE, FALSE, '$hash')",
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO public.users " +
+                                "(id, email, display_name, provider, provider_subject, is_active, is_admin, password_hash) " +
+                                "VALUES ('$id', '$email', 'Replica Member', 'local', '$email', TRUE, FALSE, '$hash')",
+                        ),
                     )
                 }
             }

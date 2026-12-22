@@ -873,6 +873,9 @@ class MailNoticesE2eTest {
         init {
             greenmail.start()
             keycloak.start()
+            // One instance per class puts @BeforeAll after the context, and creating people needs the shared-login
+            // directory READY at boot: clear earlier suites' people here, before the context starts (#1337).
+            E2eClean.beforeContext()
         }
 
         private val seeded = AtomicBoolean(false)

@@ -426,6 +426,9 @@ class McpEntryPointChecksE2eTest : SharedOneProviderOidcE2eBase() {
         @JvmStatic
         @BeforeAll
         fun seedAuthRows() {
+            // One instance per class: the context, and with it Flyway, has already run. A reactivation needs the
+            // shared-login directory READY, so no earlier suite's people may be left to hold it (#1337).
+            E2eClean.beforeSeeding()
             DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
                 connection.createStatement().use { statement ->
                     statement.execute(
