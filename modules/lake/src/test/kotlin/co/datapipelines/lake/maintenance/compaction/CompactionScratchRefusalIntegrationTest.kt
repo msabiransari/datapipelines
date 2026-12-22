@@ -3,6 +3,7 @@ package co.datapipelines.lake.maintenance.compaction
 import co.datapipelines.lake.definitions.LakeDefinitionFixtures.body
 import co.datapipelines.lake.definitions.LakeDefinitionFixtures.field
 import co.datapipelines.lake.definitions.LakeDefinitionsHarness
+import co.datapipelines.lake.maintenance.MaintenanceDeclaration
 import co.datapipelines.lake.maintenance.MaintenanceOutcome
 import co.datapipelines.lake.maintenance.MaintenancePartLoop
 import co.datapipelines.lake.maintenance.MaintenanceScratch
@@ -104,6 +105,25 @@ class CompactionScratchRefusalIntegrationTest {
         requests.get() shouldBe 0
         h.reservations.size shouldBe 0
         port.opened.get() shouldBe 0
+    }
+
+    @Test
+    fun `zero ceiling (#1019) - the same due table declares nothing, so nothing is requested, opened or rewritten`() {
+        val table = dueTable("ceiling0")
+        val snapshot = h.load(table).currentSnapshot().snapshotId()
+        val port = DuckDbTestScratch(LakeDefinitionsHarness.BUCKET)
+        val requests = AtomicInteger()
+        val part = h.part(port, settings = CompactionHarness.SETTINGS.copy(declarationCeilingBytes = 0L))
+
+        part.declare(table) shouldBe MaintenanceDeclaration.NONE
+
+        notDue(h.run(table, listOf(part)).getValue(MaintenancePartNames.COMPACTION))
+        notDue(runWith(table, part, refusing(requests)))
+
+        requests.get() shouldBe 0
+        h.reservations.size shouldBe 0
+        port.opened.get() shouldBe 0
+        h.load(table).currentSnapshot().snapshotId() shouldBe snapshot
     }
 
     @Test

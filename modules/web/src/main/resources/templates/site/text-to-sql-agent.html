@@ -82,11 +82,11 @@
   <section class="section" aria-labelledby="cross-title">
     <div class="container">
       <h2 id="cross-title" class="ds-headline">And the question that crosses two databases</h2>
-      <!-- claim: docs/staging.md §1 -->
+      <!-- claim: docs/staging.md §3.1 — staging database per execution -->
       <p class="section-lede text-columns">
         The question that stops a single-database text-to-SQL tool dead, "revenue by borough" where the trips are
         in Postgres and the zone lookup is in SQLite, is an ordinary pipeline here. Each source is read in place,
-        staged into an in-memory database created for that one execution, and joined there.
+        and the results are joined in a temporary staging database for that run.
         <a th:href="@{/federated-query}">The worked example, with its SQL</a>.
       </p>
     </div>
@@ -111,7 +111,7 @@
       <!-- claim: docs/mcp-server.md §6.2 — agent tools accept templates and pipeline definitions -->
       <!-- claim: docs/pipeline-contract.md §3.1 — the saved JSON structure: version, parameters and template references -->
       <!-- claim: docs/pipeline-contract.md §13 — what the agent gets when a query fails -->
-      <!-- claim: docs/staging.md §1 — per-execution in-memory staging holds intermediate result sets -->
+      <!-- claim: docs/staging.md §3.1 — staging database per execution -->
       <div th:replace="~{site/_layout :: faq(${faqEntries}, false, 'Text-to-SQL questions, answered plainly')}"></div>
     </div>
   </section>

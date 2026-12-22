@@ -17,6 +17,7 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.assertAll
+import org.junit.jupiter.api.io.TempDir
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.wait.strategy.Wait
@@ -35,11 +36,14 @@ import java.lang.management.ManagementFactory
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
+import java.sql.Connection
+import java.sql.DriverManager
 import java.time.Duration
 import java.time.Instant
 import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -149,18 +153,24 @@ class ManagedLakeActiveQueryCloseIntegrationTest {
     }
 
     /**
-     * #824 (owner ruling 2026-11-07) — a retired MANAGED generation is held to its own, longer ceiling. The general
-     * ceiling is [CEILING] (2 s), the managed one [MANAGED_CEILING] (10 s); a managed query sized to run about
-     * [QUERY_TARGET] holds a lease when the generation is retired. A reap past the general ceiling closes nothing and
-     * the query completes on its own; the lease is still out, so only a reap past the managed ceiling hard-closes the
-     * generation. Falsified by stamping every retired pool with the general ceiling in
-     * `ConnectionPoolManager.enqueueRetired`: the first reap then hard-closes the generation under the running query.
+     * #824 and #1314 — an HTTP response holds a real managed read across the general retirement deadline.
+     * Once released, the read finishes with the lease still borrowed. Only the managed deadline permits a hard close.
+     * Using the general ceiling for both deadlines makes the first reap report a hard close while the response is held.
      */
     @Test
-    @Suppress("LongMethod") // one timeline is the witness: calibrate, retire, general-ceiling reap, completion, managed reap
-    fun `a retired managed generation is hard-closed at the managed ceiling - never at the general one (#824)`() {
+    @Suppress("NestedBlockDepth") // each use owns a resource through the reaps and releases it in reverse order
+    fun `a retired managed generation is hard-closed at the managed ceiling - never at the general one (#824)`(
+        @TempDir scratch: Path,
+    ) {
         SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users CASCADE")
         val owner = actor()
+        val parquet = scratch.resolve("managed-ceiling.parquet").toFile()
+        DriverManager.getConnection("jdbc:duckdb:").use { writer ->
+            val target = parquet.absolutePath.replace("'", "''")
+            writer.createStatement().use {
+                it.execute("COPY (SELECT $PARQUET_VALUE AS id) TO '$target' (FORMAT PARQUET)")
+            }
+        }
         val registry =
             DefaultDatasourceRegistry(
                 DatasourceRepository(jdbc),
@@ -174,73 +184,156 @@ class ManagedLakeActiveQueryCloseIntegrationTest {
         try {
             registry.syncManagedLake(managed(), owner) shouldBe ManagedLakeSync.CREATED
             val pool = registry.poolFor(registry.get(LAKE).shouldNotBeNull()).shouldBeInstanceOf<HikariConnectionPool>()
-            val lease = pool.leaseConnection()
-            val physical = pool.poolConnectionOf(lease).unwrap(java.sql.Connection::class.java)
-            val rows = calibratedRange(physical)
-            val statement = physical.prepareStatement("SELECT sum(i) FROM range($rows) t(i)")
-            val run = RunningQuery(statement)
-            try {
-                run.start()
-                val retiredAt = Instant.now()
-                registry.retirePool(LAKE) shouldBe true
-                Thread.sleep(Duration.between(Instant.now(), retiredAt.plus(CEILING)).toMillis().coerceAtLeast(0) + CEILING_MARGIN_MS)
-                val pastGeneral = registry.reapRetiredPools()
-                val runningAtGeneral = run.ended.count == 1L
-                val managedDeadline = retiredAt.plus(MANAGED_CEILING)
-                val completed =
-                    run.ended.await(Duration.between(Instant.now(), managedDeadline).toMillis().coerceAtLeast(0), TimeUnit.MILLISECONDS)
-                val beforeManaged = registry.reapRetiredPools()
-                val beforeManagedAt = Instant.now()
-                Thread.sleep(Duration.between(Instant.now(), managedDeadline).toMillis().coerceAtLeast(0) + CEILING_MARGIN_MS)
-                val pastManaged = registry.reapRetiredPools()
-                println(
-                    "MANAGED_CEILING rows=$rows retired=$retiredAt past_general_hard_closed=${pastGeneral.hardClosed} " +
-                        "running_at_general=$runningAtGeneral ended=${run.endedAt.get()} outcome=${run.outcome.get()} " +
-                        "before_managed_at=$beforeManagedAt before_managed_hard_closed=${beforeManaged.hardClosed} " +
-                        "past_managed_hard_closed=${pastManaged.hardClosed} pool_closed=${pool.isClosed}",
-                )
-                assertAll(
-                    {
-                        withClue("a reap past the GENERAL ceiling must not close a managed generation") {
-                            pastGeneral.hardClosed shouldBe 0
+            pool.leaseConnection().use { lease ->
+                val physical = pool.poolConnectionOf(lease).unwrap(Connection::class.java)
+                HeldParquetResponse().use { response ->
+                    CountingParquetServer(parquet, onRequest = response::hold).use { server ->
+                        ParquetRead(physical, server.url, response).use { read ->
+                            verifyManagedCeiling(registry, response, read)
                         }
-                    },
-                    {
-                        withClue("the query must outlive the general ceiling, or the case discriminates nothing") {
-                            runningAtGeneral shouldBe true
-                        }
-                    },
-                    { withClue("the query must complete on its own before the managed ceiling") { completed shouldBe true } },
-                    { run.outcome.get().startsWith("completed:") shouldBe true },
-                    { withClue("still inside the managed ceiling at $beforeManagedAt") { beforeManaged.hardClosed shouldBe 0 } },
-                    {
-                        withClue("the lease is still out: the managed ceiling hard-closes the generation") {
-                            pastManaged.hardClosed shouldBe 1
-                        }
-                    },
-                )
-            } finally {
-                runCatching { statement.cancel() }
-                run.thread.join(CLEANUP_JOIN_MS)
-                runCatching { lease.close() }
+                    }
+                }
             }
         } finally {
             registry.shutdown()
         }
     }
 
-    /**
-     * A `range` length whose sum runs about [QUERY_TARGET] on [connection]: doubled from [CALIBRATION_START_ROWS] until
-     * one sum takes [CALIBRATION_MIN], then scaled. Measured on the generation's own engine, so the box's speed is in it.
-     */
-    private fun calibratedRange(connection: java.sql.Connection): Long {
-        var rows = CALIBRATION_START_ROWS
-        while (true) {
-            val started = System.nanoTime()
-            connection.createStatement().use { it.executeQuery("SELECT sum(i) FROM range($rows) t(i)").use { rs -> rs.next() } }
-            val took = Duration.ofNanos(System.nanoTime() - started)
-            if (took >= CALIBRATION_MIN) return rows * QUERY_TARGET.toMillis() / took.toMillis().coerceAtLeast(1)
-            rows *= 2
+    private fun verifyManagedCeiling(
+        registry: DefaultDatasourceRegistry,
+        response: HeldParquetResponse,
+        read: ParquetRead,
+    ) {
+        val entered = response.awaitEntry()
+        val retiredBefore = Instant.now()
+        val retired = registry.retirePool(LAKE)
+        val retiredAfter = Instant.now()
+        retired shouldBe true
+
+        val generalDeadline = retiredAfter.plus(CEILING)
+        awaitDeadline(generalDeadline)
+        val generalReapStarted = Instant.now()
+        val general = registry.reapRetiredPools()
+        val generalReapReturned = Instant.now()
+        val pending = !read.result.isDone
+        val released = response.release()
+        println(
+            "MANAGED_CEILING entered=$entered retired_before=$retiredBefore retired_after=$retiredAfter " +
+                "general_reap_started=$generalReapStarted general_reap_returned=$generalReapReturned " +
+                "general_hard_closed=${general.hardClosed} pending=$pending released=$released",
+        )
+        assertAll(
+            { (generalReapStarted >= generalDeadline) shouldBe true },
+            { withClue("the first reap at the general ceiling hard-closed ${general.hardClosed} pools") { general.hardClosed shouldBe 0 } },
+            { withClue("the read must still be pending when the first reap returns") { pending shouldBe true } },
+            {
+                withClue("the HTTP response must be released within the shipped read timeout") {
+                    (Duration.between(entered, released) < Duration.ofSeconds(LakeHttpBounds.HTTP_TIMEOUT_SECONDS)) shouldBe true
+                }
+            },
+        )
+
+        val earliestManagedDeadline = retiredBefore.plus(MANAGED_CEILING)
+        val (value, completed) = read.completedBy(earliestManagedDeadline)
+        val beforeManagedStarted = Instant.now()
+        val beforeManaged = registry.reapRetiredPools()
+        val beforeManagedReturned = Instant.now()
+        println(
+            "MANAGED_CEILING value=$value completed=$completed before_managed_reap_started=$beforeManagedStarted " +
+                "before_managed_reap_returned=$beforeManagedReturned before_managed_hard_closed=${beforeManaged.hardClosed}",
+        )
+        value shouldBe PARQUET_VALUE
+        (completed < earliestManagedDeadline) shouldBe true
+        (beforeManagedReturned < earliestManagedDeadline) shouldBe true
+        beforeManaged.hardClosed shouldBe 0
+
+        val latestManagedDeadline = retiredAfter.plus(MANAGED_CEILING)
+        awaitDeadline(latestManagedDeadline)
+        val finalReapStarted = Instant.now()
+        val final = registry.reapRetiredPools()
+        println(
+            "MANAGED_CEILING final_reap_started=$finalReapStarted final_reap_returned=${Instant.now()} " +
+                "final_hard_closed=${final.hardClosed}",
+        )
+        (finalReapStarted >= latestManagedDeadline) shouldBe true
+        withClue("the lease is still out at the managed ceiling") { final.hardClosed shouldBe 1 }
+    }
+
+    private fun awaitDeadline(deadline: Instant) {
+        Thread.sleep(Duration.between(Instant.now(), deadline).toMillis().coerceAtLeast(0) + CEILING_MARGIN_MS)
+    }
+
+    private class HeldParquetResponse : AutoCloseable {
+        private val entered = CountDownLatch(1)
+        private val firstRequest = AtomicReference<Instant>()
+        private val released = CountDownLatch(1)
+        private val hookFailure = AtomicReference<Throwable>()
+
+        fun hold() {
+            runCatching {
+                firstRequest.compareAndSet(null, Instant.now())
+                entered.countDown()
+                val safetyWait = MANAGED_CEILING + TERMINATION_BOUND + CEILING
+                check(released.await(safetyWait.toMillis(), TimeUnit.MILLISECONDS)) { "HTTP response release timed out after $safetyWait" }
+            }.onFailure { hookFailure.compareAndSet(null, it) }.getOrThrow()
+        }
+
+        fun awaitEntry(): Instant {
+            withClue("DuckDB must request the loopback Parquet file") {
+                entered.await(TERMINATION_BOUND.toMillis(), TimeUnit.MILLISECONDS) shouldBe true
+            }
+            return firstRequest.get().shouldNotBeNull()
+        }
+
+        fun release(): Instant {
+            released.countDown()
+            return Instant.now()
+        }
+
+        override fun close() {
+            release()
+            withClue("the HTTP response hook failed") { hookFailure.get()?.let { throw AssertionError(it) } }
+        }
+    }
+
+    private class ParquetRead(
+        physical: Connection,
+        url: String,
+        private val response: HeldParquetResponse,
+    ) : AutoCloseable {
+        val result =
+            FutureTask {
+                val value =
+                    physical.prepareStatement("SELECT id FROM read_parquet(?)").use { statement ->
+                        statement.setString(1, url)
+                        statement.executeQuery().use { rows ->
+                            check(rows.next()) { "Parquet fixture returned no row" }
+                            val id = rows.getLong(1)
+                            check(!rows.wasNull() && !rows.next()) { "Expected exactly one non-null Parquet value" }
+                            id
+                        }
+                    }
+                value to Instant.now()
+            }
+        private val worker =
+            Thread(result, "managed-ceiling-parquet-read").apply {
+                isDaemon = true
+                start()
+            }
+
+        fun completedBy(deadline: Instant): Pair<Long, Instant> =
+            result.get(Duration.between(Instant.now(), deadline).toNanos().coerceAtLeast(0), TimeUnit.NANOSECONDS)
+
+        override fun close() {
+            response.release()
+            worker.join(CLEANUP_JOIN_MS)
+            if (worker.isAlive) {
+                result.cancel(true)
+                worker.join(TERMINATION_BOUND.toMillis())
+            }
+            check(!worker.isAlive) { "Parquet worker did not terminate after the HTTP response was released" }
+            // Surface SQL failures even when the timeline failed first. use preserves the primary failure.
+            result.get(0, TimeUnit.MILLISECONDS)
         }
     }
 
@@ -556,13 +649,9 @@ class ManagedLakeActiveQueryCloseIntegrationTest {
         /** A short ceiling, so the test waits seconds; the production default is 90 s. */
         val CEILING: Duration = Duration.ofSeconds(2)
 
-        /** #824: the managed generation's own ceiling, longer than [CEILING] and than [QUERY_TARGET]. */
+        /** #824: the managed generation's own ceiling, longer than [CEILING]. */
         val MANAGED_CEILING: Duration = Duration.ofSeconds(10)
-
-        /** #824: how long the managed query is sized to run, from a calibration on the generation's own engine. */
-        val QUERY_TARGET: Duration = Duration.ofSeconds(5)
-        val CALIBRATION_MIN: Duration = Duration.ofMillis(400)
-        const val CALIBRATION_START_ROWS = 10_000_000L
+        const val PARQUET_VALUE = 42L
 
         /** How far past a ceiling a reap is called, so the reap is unambiguously past it. */
         const val CEILING_MARGIN_MS = 500L
