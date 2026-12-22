@@ -40,7 +40,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.DynamicTest.dynamicTest
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestFactory
 import org.junit.jupiter.api.io.TempDir
 import java.lang.reflect.Proxy
 import java.nio.file.Path
@@ -388,18 +390,30 @@ class LakeNodeWritebackTest {
             factory.budget.reservedBytes shouldBe 0L
         }
 
-    @Test
+    @TestFactory
     fun `execution timeout stops a waiting managed append before grace release`() =
+        (1..(System.getenv("DP1021_STOP_REPEATS")?.toInt() ?: 1)).map { attempt ->
+            dynamicTest("execution timeout stops a waiting managed append before grace release [$attempt]") {
+                assertExecutionTimeout()
+            }
+        }
+
+    @Test
+    fun `execution sweep stops a waiting managed append before the node cancels its body`() {
+        assertExecutionTimeout(SweepFirstOrder())
+    }
+
+    private fun assertExecutionTimeout(sweepFirst: SweepFirstOrder? = null) =
         runBlocking<Unit> {
             val leaseHeld = AtomicBoolean(true)
             val releaseLease = CountDownLatch(1)
-            val session = BusyWaitSession(leaseHeld, releaseLease)
+            val session = BusyWaitSession(leaseHeld, releaseLease, sweepFirst)
             val factory = DuckDbStagingFactory(DuckDbStagingProperties(scratch, MIB * 64, 2, MIB * 256))
             managedHarness(
                 factory = factory,
                 session = session,
                 cancellations =
-                    observedStop {
+                    observedStop(sweepFirst) {
                         leaseHeld.set(false)
                         releaseLease.countDown()
                     },
@@ -419,6 +433,7 @@ class LakeNodeWritebackTest {
                 ((pipelineFailed.error.details["elapsed_ms"] as Long) >= MIN_TIMEOUT_ELAPSED_MS) shouldBe true
                 h.emitter.count(SseEventType.NODE_FAILED) shouldBe 0
                 h.emitter.count(SseEventType.EXECUTION_ABORTED) shouldBe 0
+                sweepFirst?.assertForced(session)
                 session.published.get() shouldBe 0
                 session.failure shouldBe null
                 session.sawAbort.get() shouldBe false
@@ -719,7 +734,10 @@ private fun managedHarness(
 }
 
 /** Releases the competing lease after the real registry delivers the executor's stop, inside its grace wait. */
-private fun observedStop(onStop: () -> Unit): InMemoryCancellationRegistry {
+private fun observedStop(
+    sweepFirst: SweepFirstOrder? = null,
+    onStop: () -> Unit,
+): InMemoryCancellationRegistry {
     val registry = spyk(InMemoryCancellationRegistry())
     every { registry.register(any()) } answers {
         val handle = callOriginal()
@@ -727,7 +745,9 @@ private fun observedStop(onStop: () -> Unit): InMemoryCancellationRegistry {
             override fun cancelStatements(nodeId: String): Int = handle.cancelStatements(nodeId).also { if (nodeId == "append") onStop() }
 
             override fun cancelStatements() {
+                sweepFirst?.beforeSweep(handle)
                 handle.cancelStatements()
+                sweepFirst?.afterSweep(handle)
                 onStop()
             }
         }
@@ -858,8 +878,15 @@ private class ManagedPort(
 private class BusyWaitSession(
     private val leaseHeld: AtomicBoolean,
     private val releaseLease: CountDownLatch? = null,
+    private val sweepFirst: SweepFirstOrder? = null,
 ) : LakeAppendSession {
-    override val datasourceName = "managed"
+    override val datasourceName: String
+        get() {
+            // After append entry, the executor reads the name to classify the node as it unwinds.
+            if (entered.count == 0L) sweepFirst?.holdNode()
+            return "managed"
+        }
+
     override val deadline: Instant = Instant.now().plusSeconds(60)
     val entered = CountDownLatch(1)
     val enteredCount = AtomicInteger()
@@ -888,7 +915,9 @@ private class BusyWaitSession(
         enteredCount.incrementAndGet()
         entered.countDown()
         try {
-            if (releaseLease != null) {
+            if (sweepFirst != null) {
+                sweepFirst.awaitSweepAndRelease(requireNotNull(releaseLease))
+            } else if (releaseLease != null) {
                 try {
                     check(releaseLease.await(FIXTURE_WAIT_SECONDS, TimeUnit.SECONDS))
                 } catch (interrupted: InterruptedException) {
@@ -914,6 +943,8 @@ private class BusyWaitSession(
         } catch (abort: ExecutionAbortedException) {
             sawAbort.set(true)
             throw abort
+        } finally {
+            sweepFirst?.waiterDecided?.countDown()
         }
     }
 
@@ -922,6 +953,65 @@ private class BusyWaitSession(
     }
 
     override fun close() = Unit
+}
+
+/** Parks the node's cancellation path until the registered waiter decides after the execution-wide sweep. */
+private class SweepFirstOrder {
+    private val nodeHeld = CountDownLatch(1)
+    private val sweepDelivered = CountDownLatch(1)
+    val waiterDecided = CountDownLatch(1)
+    private val nodeReleased = CountDownLatch(1)
+    private val waiterSawSweep = AtomicBoolean(false)
+    private val registeredAtSweep = AtomicInteger()
+    private val abortReasonAtSweep = AtomicReference<AbortReason?>()
+
+    fun holdNode() {
+        nodeHeld.countDown()
+        check(waiterDecided.await(FIXTURE_WAIT_SECONDS, TimeUnit.SECONDS)) { "Waiter did not decide while the node was held" }
+        nodeReleased.countDown()
+    }
+
+    fun beforeSweep(handle: CancellationHandle) {
+        check(nodeHeld.await(FIXTURE_WAIT_SECONDS, TimeUnit.SECONDS)) { "Node never reached its cancellation hold" }
+        registeredAtSweep.set(handle.registeredStatements("append"))
+    }
+
+    fun afterSweep(handle: CancellationHandle) {
+        abortReasonAtSweep.set(handle.abortReason)
+        sweepDelivered.countDown()
+    }
+
+    fun awaitSweepAndRelease(releaseLease: CountDownLatch) {
+        // The real holder can interrupt this thread before the sweep returns. Defer the activity
+        // check until the competing lease is released, then preserve the wake for that check.
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(FIXTURE_WAIT_SECONDS)
+        var wakeup: InterruptedException? = null
+        try {
+            while (true) {
+                try {
+                    check(releaseLease.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) { "Sweep never released the lease" }
+                    break
+                } catch (interrupted: InterruptedException) {
+                    check(System.nanoTime() < deadline) { "Sweep kept interrupting the waiter without releasing the lease" }
+                    wakeup = interrupted
+                }
+            }
+            check(sweepDelivered.count == 0L) { "Lease released before the execution sweep" }
+            waiterSawSweep.set(true)
+        } finally {
+            if (wakeup != null) Thread.currentThread().interrupt()
+        }
+    }
+
+    fun assertForced(session: BusyWaitSession) {
+        session.entered.count shouldBe 0L
+        (registeredAtSweep.get() >= 1) shouldBe true
+        nodeHeld.count shouldBe 0L
+        waiterSawSweep.get() shouldBe true
+        waiterDecided.count shouldBe 0L
+        nodeReleased.count shouldBe 0L
+        abortReasonAtSweep.get() shouldBe null
+    }
 }
 
 /** Pauses on the managed append's second staging connection lease (after materialization, before holder registration). */

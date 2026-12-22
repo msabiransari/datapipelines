@@ -22,6 +22,21 @@ import java.sql.SQLFeatureNotSupportedException
 import java.sql.Statement
 import java.time.Instant
 import java.util.UUID
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+
+/** Carries the execution's unwind state into the managed append's detached body. */
+internal class ManagedAppendUnwind(
+    private val unwinding: () -> Boolean,
+) : AbstractCoroutineContextElement(Key) {
+    fun isUnwinding(): Boolean = unwinding()
+
+    fun ensureActive() {
+        if (isUnwinding()) throw CancellationException("Managed append execution is unwinding.")
+    }
+
+    companion object Key : CoroutineContext.Key<ManagedAppendUnwind>
+}
 
 /** The native managed-append leg: materialize once, then validate and write stable, cancellable scans. */
 internal object LakeNodeWriteback {
@@ -89,16 +104,19 @@ internal object LakeNodeWriteback {
         session: LakeAppendSession,
         op: OperationObserver,
     ): Long {
-        val job = currentCoroutineContext().job
+        val context = currentCoroutineContext()
+        val job = context.job
+        val unwind = context[ManagedAppendUnwind]
         val checkBodyActive = {
             ctx.handle.abortReason?.let { throw ExecutionAbortedException(it) }
             job.ensureActive()
+            unwind?.ensureActive()
         }
         checkBodyActive()
         return ctx.staging.withConnection { connection ->
             // One registration for both scans: the ordered one may need several statements in turn (#1306).
             SwitchingStatement(connection, resolved.seconds) {
-                ctx.handle.abortReason != null || !job.isActive
+                ctx.handle.abortReason != null || !job.isActive || unwind?.isUnwinding() == true
             }.use { holder ->
                 val checkActive = {
                     checkBodyActive()

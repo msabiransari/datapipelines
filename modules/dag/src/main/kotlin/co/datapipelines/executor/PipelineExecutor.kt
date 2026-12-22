@@ -755,7 +755,8 @@ class PipelineExecutor(
         // execution's log context is rebuilt here from the same request, so the node's body and
         // every task it submits log with the execution's ids. Without this the deadline scope's
         // lines are the one gap in the execution's correlation.
-        val scope = CoroutineScope(dispatcher.context + SupervisorJob() + LogContext(run.request.correlationId, run.executionId))
+        val context = dispatcher.context + SupervisorJob() + LogContext(run.request.correlationId, run.executionId)
+        val scope = CoroutineScope(if (isManagedAppend(node, ctx)) context + ManagedAppendUnwind { run.unwinding.get() } else context)
         val lease = ctx.physicalWorker?.invoke()
         // Started only once recorded as the caller body: a body that times out at once is still one the run can see.
         val body = scope.async(start = CoroutineStart.LAZY) { nodeRunner.run(node, ctx, startedAt) }
