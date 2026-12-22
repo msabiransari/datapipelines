@@ -33,6 +33,15 @@ sealed interface Guarded<out T> {
 /** The thread running the part was interrupted (D7): the run ends `failed`, error `interrupted`. */
 class MaintenanceInterrupted : RuntimeException("the maintenance run was interrupted")
 
+/**
+ * What a part had already committed when it failed (#1020): the figures and details its normal answer would carry,
+ * detached from the part's live state.
+ */
+internal data class PartFailureSnapshot(
+    val figures: PartFigures,
+    val details: Map<String, Any>,
+)
+
 /** Test seams of a run; production passes [NONE]. */
 interface MaintenanceRunHooks {
     /** Called inside [MaintenanceRun.commit] after the lease is held and the table loaded, before the catalog write starts. */
@@ -79,6 +88,28 @@ class MaintenanceRun internal constructor(
     private val declared: Map<String, Long> = scratch,
 ) {
     private var held: LeaseHandle? = null
+
+    /** The running parts' failure-snapshot suppliers, by part NAME: a part may reach the loop behind a wrapper. */
+    private val failureSnapshots = mutableMapOf<String, () -> PartFailureSnapshot?>()
+
+    /**
+     * Registers what the part named [part] has committed so far, should it throw (#1020): [snapshot] is evaluated by the
+     * part loop only when the part fails, and answers null while nothing of it is confirmed committed.
+     */
+    internal fun snapshotOnFailure(
+        part: String,
+        snapshot: () -> PartFailureSnapshot?,
+    ) {
+        failureSnapshots[part] = snapshot
+    }
+
+    /** What [part] had committed when it failed; null when it registered nothing or had committed nothing. */
+    internal fun failureSnapshot(part: MaintenancePart): PartFailureSnapshot? = failureSnapshots[part.name]?.invoke()
+
+    /** Forgets [part]'s supplier: the part loop calls it on every exit from the part. */
+    internal fun clearFailureSnapshot(part: MaintenancePart) {
+        failureSnapshots.remove(part.name)
+    }
 
     /** The scratch bytes reserved for [part] at admission: its declaration when the reservation was granted, else 0. */
     fun scratchBytes(part: MaintenancePart): Long = scratch[part.name] ?: 0L

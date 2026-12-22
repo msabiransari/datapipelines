@@ -2,6 +2,8 @@ package co.datapipelines.datasources
 
 import co.datapipelines.datasources.pooling.ConnectionPool
 import co.datapipelines.datasources.pooling.ManagedLakeGeneration
+import co.datapipelines.datasources.pooling.PoolRetirementCause
+import co.datapipelines.datasources.pooling.ProjectionRepairSnapshotProvider
 import co.datapipelines.datasources.pooling.ReapOutcome
 import co.datapipelines.typesystem.Dialect
 import java.time.Instant
@@ -196,6 +198,27 @@ interface DatasourceRegistry {
      * only pool-holder. Read-only test fakes (mcp-server's, dag's) keep compiling untouched.
      */
     fun retirePool(name: String): Boolean = false
+
+    /**
+     * Cause-aware overload of [retirePool] (#1022). Falls back to the one-argument [retirePool]
+     * so existing registry implementations and test fakes keep compiling and behaving identically.
+     */
+    fun retirePool(
+        name: String,
+        cause: PoolRetirementCause,
+    ): Boolean = retirePool(name)
+
+    /**
+     * Evaluates a committed projection-repair invalidation for [name] against a fresh consistent
+     * metadata snapshot from [snapshotProvider] and retires the live pool with [cause] unless the
+     * live managed generation is positively proven unchanged (#1022, A4). Falls back to
+     * [retirePool] for implementations without build-baseline comparison.
+     */
+    fun retirePoolAfterProjectionRepair(
+        name: String,
+        snapshotProvider: ProjectionRepairSnapshotProvider,
+        cause: PoolRetirementCause = PoolRetirementCause.PROJECTION_REPAIR,
+    ): Boolean = retirePool(name, cause)
 
     /**
      * Closes every retired pool that has drained, plus every one past its ceiling (§5.2).
@@ -409,6 +432,15 @@ fun interface DatasourceReferences {
 fun interface PoolInvalidationPublisher {
     /** Fan out "pool for [datasourceName] is stale" to every OTHER instance. */
     fun publish(datasourceName: String)
+
+    /**
+     * Cause-aware fan-out (#1022). Defaulted so this interface remains a one-argument SAM and
+     * existing lambda implementations keep receiving every publish untouched.
+     */
+    fun publish(
+        datasourceName: String,
+        cause: PoolRetirementCause,
+    ) = publish(datasourceName)
 
     companion object {
         val NONE = PoolInvalidationPublisher { }
