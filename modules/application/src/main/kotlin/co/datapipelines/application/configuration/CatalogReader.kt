@@ -13,7 +13,8 @@ internal class CatalogReader(
         val file = CatalogFields("the file", root, problems)
         file.allowOnly(setOf("settings", "reference"))
         val settings = file.required("settings")
-        if (settings != null && (!settings.isArray || (settings.isEmpty && !allowEmpty))) {
+        val listed = settings == null || (settings.isArray && (allowEmpty || !settings.isEmpty))
+        if (!listed) {
             file.report(Code.INVALID_FIELD, "`settings` is not a list of entries")
         }
         return settings?.mapIndexed(::release).orEmpty()

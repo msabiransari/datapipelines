@@ -45,7 +45,8 @@ class ConfigurationUpgradeIntegrationTest {
             installation.json("system_config_settings", "release_json", "version = 1") shouldBe frozen["release_json"]
             installation.json("system_config_settings", "descriptor_json", "version = 1") shouldBe frozen["descriptor_json"]
             installation.database.migrator.update(
-                "UPDATE public.system_config_settings SET release_json = ?::jsonb, descriptor_json = ?::jsonb, exact_numbers_json = ?::jsonb",
+                "UPDATE public.system_config_settings " +
+                    "SET release_json = ?::jsonb, descriptor_json = ?::jsonb, exact_numbers_json = ?::jsonb",
                 frozen["release_json"].toString(),
                 frozen["descriptor_json"].toString(),
                 frozen["exact_numbers_json"].toString(),
@@ -62,7 +63,8 @@ class ConfigurationUpgradeIntegrationTest {
             installation.stored() shouldBe stored
             installation.signals.heads.size shouldBe 0
 
-            refusal { installation.open(shipped.edit(0, "edted", "edited")) } shouldContain "(altered_entry). Refused at setting $UPGRADE_TEST_KEY "
+            refusal { installation.open(shipped.edit(0, "edted", "edited")) } shouldContain
+                "(altered_entry). Refused at setting $UPGRADE_TEST_KEY "
             installation.stored() shouldBe stored
             installation.signals.heads.size shouldBe 0
             StartedConfiguration(running).snapshot shouldBe served
@@ -169,8 +171,7 @@ class ConfigurationUpgradeIntegrationTest {
         return direct
     }
 
-    private fun StartedConfiguration.served(): List<Any?> =
-        listOf(definition, version, snapshot.target.values, baseline(), firstRead.value)
+    private fun StartedConfiguration.served(): List<Any?> = listOf(definition, version, snapshot.target.values, baseline(), firstRead.value)
 
     /** Hashes the committed canonical array, so the expectation owes nothing to product code. */
     private fun identity(file: String): String =
@@ -310,7 +311,13 @@ class ConfigurationUpgradeIntegrationTest {
                 check(release.await(60, TimeUnit.SECONDS)) { "The first starter was not released" }
             })
         Executors.newFixedThreadPool(2).use { executor ->
-            val first = executor.submit<ConfigurationFirstRead> { installation.start(ShippedSettings.window, fault = hold) { it.firstRead } }
+            val first =
+                executor.submit<ConfigurationFirstRead> {
+                    installation.start(
+                        ShippedSettings.window,
+                        fault = hold,
+                    ) { it.firstRead }
+                }
             try {
                 check(holding.await(60, TimeUnit.SECONDS)) { "The first starter did not reach its commit" }
                 val second = executor.submit<ConfigurationFirstRead> { installation.start(ShippedSettings.window) { it.firstRead } }
@@ -392,7 +399,10 @@ class ConfigurationUpgradeIntegrationTest {
             started.baseline() shouldBe case.baseline
             for ((key, changes) in rows.groupBy { it["key"].textValue() }) {
                 (target.values.getValue(key) ?: NullNode.instance) shouldBe changes.last()["proposed"]
-                target.catalog.find(key)?.latest?.version shouldBe changes.last()["version"].intValue()
+                target.catalog
+                    .find(key)
+                    ?.latest
+                    ?.version shouldBe changes.last()["version"].intValue()
             }
         }
         when {
@@ -446,7 +456,8 @@ class ConfigurationUpgradeIntegrationTest {
         val changes =
             mapOf(
                 "invalid_state" to
-                    "UPDATE public.system_config_state SET first_run = TRUE, generation = NULL, head_revision = NULL, initialized_at = NULL",
+                    "UPDATE public.system_config_state " +
+                    "SET first_run = TRUE, generation = NULL, head_revision = NULL, initialized_at = NULL",
                 "missing_singleton" to "DELETE FROM public.system_config_state",
                 "partial_schema" to "DROP TABLE public.system_config_instances",
                 "unreadable_state" to

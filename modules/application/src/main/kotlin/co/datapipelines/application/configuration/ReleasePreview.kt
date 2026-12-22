@@ -67,7 +67,11 @@ class ReleasePreview(
         head: ConfigurationRevision,
     ): List<ReportedChange> {
         val values = head.values
-        val introducing = plan.steps.filter { it.promotes }.distinctBy { it.key }.toSet()
+        val introducing =
+            plan.steps
+                .filter { it.promotes }
+                .distinctBy { it.key }
+                .toSet()
         return plan.steps.map { step ->
             val installed = head.installedCatalog.find(step.key)?.definition
             val input =

@@ -25,7 +25,10 @@ internal fun withRelease(
             .filterNot { it.trimStart().startsWith("value:") }
             .joinToString("\n")
             .once(authored, "    default: $default")
-            .replace(Regex("version: 1\n    policy: \\w+"), "version: $version\n    policy: $policy" + value?.let { "\n    value: $it" }.orEmpty())
+            .replace(
+                Regex("version: 1\n    policy: \\w+"),
+                "version: $version\n    policy: $policy" + value?.let { "\n    value: $it" }.orEmpty(),
+            )
     return "${text.trimEnd()}\n\n  - key: $key\n$step\n"
 }
 

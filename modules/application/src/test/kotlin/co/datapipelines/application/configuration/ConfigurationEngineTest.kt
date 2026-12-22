@@ -126,7 +126,8 @@ class ConfigurationEngineTest {
                 id = first.id.copy(revision = 2),
                 catalog = newer,
                 values = first.values + (EXTRA to num(3)),
-                origins = first.origins + (EXTRA to ConfigurationOrigin(num(3), ConfigurationInputKind.PACKAGED_DEFAULT, initialAbsent = false)),
+                origins =
+                    first.origins + (EXTRA to ConfigurationOrigin(num(3), ConfigurationInputKind.PACKAGED_DEFAULT, initialAbsent = false)),
             )
         fixture.store.install(current)
         val applied = (fixture.engine.initialize(first.id) as ConfigurationOutcome.Applied).snapshot

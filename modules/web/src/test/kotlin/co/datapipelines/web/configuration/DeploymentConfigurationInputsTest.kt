@@ -83,7 +83,8 @@ class DeploymentConfigurationInputsTest {
         val definition = definition(WINDOW_KEY, emptyList())
         val source = LookupRecorder()
         environment.propertySources.addFirst(source)
-        inputs.read(definition.copy(change = definition.change.copy(owner = SettingOwner.DEPLOYMENT))) shouldBe ConfigurationInputReading.Absent
+        inputs.read(definition.copy(change = definition.change.copy(owner = SettingOwner.DEPLOYMENT))) shouldBe
+            ConfigurationInputReading.Absent
         val secret = definition.copy(key = "datapipelines.fixture.password", shape = definition.shape.copy(type = SettingType.STRING))
         secret.secret shouldBe true
         inputs.read(secret) shouldBe ConfigurationInputReading.Absent

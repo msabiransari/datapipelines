@@ -182,7 +182,12 @@ internal class UpgradeInstallation(
     }
 
     fun counts(): ConfigurationCounts =
-        ConfigurationCounts(count("system_config_settings"), count("system_config_revisions"), count("system_config_audit"), signals.heads.size)
+        ConfigurationCounts(
+            count("system_config_settings"),
+            count("system_config_revisions"),
+            count("system_config_audit"),
+            signals.heads.size,
+        )
 
     private fun count(table: String): Int =
         requireNotNull(database.migrator.queryForObject("SELECT count(*) FROM public.$table", Int::class.java))
@@ -228,7 +233,9 @@ internal class UpgradeInstallation(
             DriverManager.getConnection("$server/postgres", source.username, source.password).use { connection ->
                 connection.createStatement().use {
                     it.execute("""DROP DATABASE IF EXISTS "$copy" WITH (FORCE)""")
-                    it.execute("""CREATE DATABASE "$copy" TEMPLATE "${source.jdbcUrl.substringAfterLast('/')}" OWNER "${source.username}"""")
+                    it.execute(
+                        """CREATE DATABASE "$copy" TEMPLATE "${source.jdbcUrl.substringAfterLast('/')}" OWNER "${source.username}"""",
+                    )
                 }
             }
             return source.copy(jdbcUrl = "$server/$copy")

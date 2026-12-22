@@ -141,7 +141,17 @@ class ConfigurationEngineBoundaryTest {
         val catalog = CatalogFixture.load(adapters = adapters)
         val provider = ConfigurationSnapshotProvider()
         val store = RecordingStore(provider, mutableListOf())
-        val engine = ConfigurationEngine(catalog, adapters, store, provider, { FirstRunInputs() }, { GEN }, { NOW }, ConfigurationChangeNotifier.NONE)
+        val engine =
+            ConfigurationEngine(
+                catalog,
+                adapters,
+                store,
+                provider,
+                { FirstRunInputs() },
+                { GEN },
+                { NOW },
+                ConfigurationChangeNotifier.NONE,
+            )
         val target = (engine.initialize() as ConfigurationOutcome.Applied).snapshot.target
         target.values shouldBe mapOf(WINDOW to num(14), CatalogFixture.SECRET to null)
         target.origins.keys shouldBe target.values.keys

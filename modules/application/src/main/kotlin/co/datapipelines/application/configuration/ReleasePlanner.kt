@@ -165,8 +165,8 @@ class ReleasePlanner(
         val steps = replays.flatMap { it.steps }
         val refusals = replays.mapNotNull { it.refusal }
         if (refusals.isNotEmpty()) return ReleasePlan(mode, steps, refusals, relation = relation)
-        val managed = replays.filter { it.steps.last().definition.managed }
-        val targets = values + managed.associate { it.key to it.steps.last().after?.value }
+        val managed = replays.filter { it.last.definition.managed }
+        val targets = values + managed.associate { it.key to it.last.after?.value }
         val baselines = origins + managed.mapNotNull { replay -> replay.origin?.let { replay.key to it } }
         return when (val prepared = preparation.prepare(catalog, targets, baselines, previous)) {
             is Preparation.Refused -> {
@@ -196,6 +196,7 @@ class ReleasePlanner(
         val origin: ConfigurationOrigin?,
         val refusal: ConfigurationOutcome.Refused?,
     ) {
-        val key: String get() = steps.first().key
+        val last: PlannedStep get() = steps.last()
+        val key: String get() = last.key
     }
 }

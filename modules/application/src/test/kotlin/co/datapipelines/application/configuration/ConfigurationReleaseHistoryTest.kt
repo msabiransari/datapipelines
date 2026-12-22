@@ -18,7 +18,8 @@ class ConfigurationReleaseHistoryTest {
 
         val published = published(managed(A), managed(B))
         historyProblems(published, candidate(managed(A), managed(B))) shouldBe emptyList()
-        historyProblems(published, candidate(managed(A).once("Counts drafts", "Counts Drafts"), managed(B))) shouldBe listOf("altered_entry:$A")
+        historyProblems(published, candidate(managed(A).once("Counts drafts", "Counts Drafts"), managed(B))) shouldBe
+            listOf("altered_entry:$A")
         historyProblems(published, candidate(managed(B), adapters = listOf(B))) shouldBe listOf("removed:$A")
         historyProblems(
             published(managed(A), value(A, 2, 9), managed(B)),

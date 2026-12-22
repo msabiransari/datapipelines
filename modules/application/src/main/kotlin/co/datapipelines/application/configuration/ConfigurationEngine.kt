@@ -147,8 +147,10 @@ class ConfigurationEngine(
         val candidate = plan.candidate
         return when {
             candidate != null -> upgrade(head, plan, candidate)
+
             // An older build still serves a newer installation within its reader floor. It only cannot change it.
             plan.problems.isEmpty() || plan.relation == HistoryRelation.InstalledAhead -> reconcileHead(head, prior)
+
             else -> plan.problems.first().copy(requiresFence = prior != null)
         }
     }
@@ -216,9 +218,21 @@ class ConfigurationEngine(
         tx: LockedConfiguration,
     ) {
         when (outcome) {
-            is ConfigurationOutcome.Applied -> outcome.upgrade?.let(tx::install) ?: if (outcome.imported) tx.append(outcome.snapshot.target) else Unit
+            is ConfigurationOutcome.Applied -> writeApplied(outcome, tx)
             is ConfigurationOutcome.Saved -> tx.append(outcome.target)
             else -> Unit
+        }
+    }
+
+    private fun writeApplied(
+        outcome: ConfigurationOutcome.Applied,
+        tx: LockedConfiguration,
+    ) {
+        val upgrade = outcome.upgrade
+        if (upgrade != null) {
+            tx.install(upgrade)
+        } else if (outcome.imported) {
+            tx.append(outcome.snapshot.target)
         }
     }
 

@@ -15,13 +15,14 @@ class CanonicalReleaseTest {
 
     @Test
     fun canonicalReleaseEntryDropsSpellingAndKeepsPresence() {
-        val entry =
-            CatalogYaml.read(
-                "{b: [2, 1.50], a: {z: true, 10: x, 9: null}, \uFF5E: 1.0e+2, \uD83D\uDE00: 0.0, t: \"q\\\"\\\\\\n\\u0001é\"}".toByteArray(),
-            )
+        val text =
+            "{b: [2, 1.50], a: {z: true, 10: x, 9: null}, " +
+                "\uFF5E: 1.0e+2, \uD83D\uDE00: 0.0, t: \"q\\\"\\\\\\n\\u0001é\"}"
+        val entry = CatalogYaml.read(text.toByteArray())
         canonicalReleaseEntry(entry) shouldBe
             "{\"a\":{\"10\":\"x\",\"9\":null,\"z\":true},\"b\":[2,1.5],\"t\":\"q\\\"\\\\\\n\\u0001é\",\"\uFF5E\":100,\"\uD83D\uDE00\":0}"
-        canonicalReleaseEntry(CatalogYaml.read("{a: 1}".toByteArray())) shouldNotBe canonicalReleaseEntry(CatalogYaml.read("{a: '1'}".toByteArray()))
+        canonicalReleaseEntry(CatalogYaml.read("{a: 1}".toByteArray())) shouldNotBe
+            canonicalReleaseEntry(CatalogYaml.read("{a: '1'}".toByteArray()))
         canonicalReleaseEntry(CatalogYaml.read("{a: 1}".toByteArray())) shouldNotBe
             canonicalReleaseEntry(CatalogYaml.read("{a: 1, b: null}".toByteArray()))
     }
@@ -44,7 +45,10 @@ class CanonicalReleaseTest {
                 .once("    label: Test window\n", "")
                 .once("    description: Counts", "    # moved\n    label:   \"Test window\"\n    description: Counts")
         canonicalReleaseEntry(history(moved).releases.first().authored) shouldBe canonicalReleaseEntry(original.authored)
-        val anchored = history(text.once("    dependencies: []\n", "    dependencies: []\n    help_anchor: test.window-days\n")).releases.first()
+        val anchored =
+            history(
+                text.once("    dependencies: []\n", "    dependencies: []\n    help_anchor: test.window-days\n"),
+            ).releases.first()
         anchored.definition shouldBe original.definition
         canonicalReleaseEntry(anchored.authored) shouldNotBe canonicalReleaseEntry(original.authored)
     }

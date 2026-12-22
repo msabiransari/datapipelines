@@ -52,7 +52,10 @@ class ConfigurationPreflight(
         val state =
             try {
                 ConfigurationStateReader(jdbc, lock = false).readState()
-            } catch (failure: RuntimeException) {
+            } catch (
+                // Whatever a decoder throws may quote the stored document.
+                @Suppress("TooGenericExceptionCaught") failure: RuntimeException,
+            ) {
                 throw failure.withoutStoredText()
             }
         return state ?: throw ConfigurationPreflightException("missing_singleton")
@@ -60,7 +63,10 @@ class ConfigurationPreflight(
 
     /** What the decoder says about a stored document may quote it. A storage failure is reported by class and state alone. */
     private fun RuntimeException.withoutStoredText(): RuntimeException =
-        if (this is DataAccessException || this is ConfigurationHistoryException) this else ConfigurationPreflightException("unreadable_state")
+        when (this) {
+            is DataAccessException, is ConfigurationHistoryException -> this
+            else -> ConfigurationPreflightException("unreadable_state")
+        }
 
     private companion object {
         const val TABLE_COUNT = 6

@@ -49,7 +49,8 @@ class ConfigurationStoreIntegrationTest {
     @Test
     fun `refuses an origin without its recorded absence`() {
         val fixture = importEngineCatalog()
-        owner.update("UPDATE public.system_config_revisions SET origins_json = origins_json #- ARRAY[?, 'initial_absent']", WINDOW) shouldBe 1
+        owner.update("UPDATE public.system_config_revisions SET origins_json = origins_json #- ARRAY[?, 'initial_absent']", WINDOW) shouldBe
+            1
         val before = facts()
         val provider = ConfigurationSnapshotProvider()
         engine(fixture.catalog, fixture.registry, provider).initialize().reason() shouldBe ConfigurationReason.STORE_UNAVAILABLE
