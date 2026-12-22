@@ -8,6 +8,7 @@ import co.datapipelines.auth.Permission
 import co.datapipelines.auth.business.BusinessGrantRepository
 import co.datapipelines.auth.business.BusinessIdentityRepository
 import co.datapipelines.auth.business.BusinessInstallationRepository
+import co.datapipelines.auth.decodedAppPath
 import co.datapipelines.authorization.BusinessBrowserCallerOutcome
 import co.datapipelines.authorization.BusinessBrowserCallerPort
 import co.datapipelines.authorization.BusinessSeedPins
@@ -23,6 +24,9 @@ import java.time.Instant
  * Registered ONLY when `datapipelines.business.enabled=true` AND a verified [BusinessBrowserCallerPort]
  * bean exists. Rejects acting/impersonation, non-human/inactive principals, disabled clients or
  * admissions, stale `X-Page-Context` digests, and missing Business administration permissions.
+ *
+ * Both entries read the request path through [decodedAppPath], the text the outer filter and interceptor classify
+ * (#1331). A path that cannot be read is denied here and never reaches the caller port.
  */
 class BusinessRequestAuthorizerAdapter(
     private val callerPort: BusinessBrowserCallerPort,
@@ -34,12 +38,13 @@ class BusinessRequestAuthorizerAdapter(
     override fun isEnabled(): Boolean = true
 
     override fun authenticate(request: HttpServletRequest): BusinessRequestAuthResult {
+        val path = request.decodedAppPath() ?: return offSurface()
         val outcome =
             callerPort.resolve(
                 authorizationHeader = request.getHeader("Authorization"),
                 cookieHeader = request.getHeader("Cookie"),
                 pageContextHeader = request.getHeader(BusinessRequestAuthorizer.PAGE_CONTEXT_HEADER),
-                requestPath = request.requestURI,
+                requestPath = path,
                 requestMethod = request.method,
             )
         return when (outcome) {
@@ -113,7 +118,7 @@ class BusinessRequestAuthorizerAdapter(
         if (inst == null || inst.serviceState != "ENABLED") {
             return denied(HTTP_UNAVAILABLE, BusinessRequestAuthorizer.CODE_UNAVAILABLE, "business_disabled")
         }
-        val path = request.requestURI
+        val path = request.decodedAppPath() ?: return offSurface()
         if (BusinessAuthRoutes.isBusinessApiRoute(path)) {
             val pageCtx = request.getHeader(BusinessRequestAuthorizer.PAGE_CONTEXT_HEADER)?.trim()
             if (pageCtx.isNullOrEmpty()) {
@@ -198,6 +203,8 @@ class BusinessRequestAuthorizerAdapter(
             Permission.BUSINESS_TENANTS_MANAGE -> BusinessSeedPins.TENANTS_MANAGE_CODE
             else -> null
         }
+
+    private fun offSurface() = denied(HTTP_FORBIDDEN, BusinessRequestAuthorizer.CODE_NOT_ALLOWED, "business_off_surface")
 
     private fun denied(
         status: Int,

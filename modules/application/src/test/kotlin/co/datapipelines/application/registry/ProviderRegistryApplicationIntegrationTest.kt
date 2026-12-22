@@ -9,6 +9,7 @@ import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.AuthProviderRow
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.BusinessAuthRoutes
 import co.datapipelines.auth.BusinessBrowserPrincipal
 import co.datapipelines.auth.BusinessRequestAuthResult
 import co.datapipelines.auth.BusinessRequestAuthorizer
@@ -51,6 +52,8 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.mock.web.MockHttpServletRequest
@@ -565,69 +568,10 @@ class ProviderRegistryApplicationIntegrationTest {
     @Test
     @Suppress("LongMethod")
     fun `business request authorizer adapter verifies caller, page context, live session, and Business permissions`() {
-        val admin = biz.bootstrapAdmin()
-        val client = UUID.randomUUID()
-        val sid = UUID.randomUUID()
-        biz.applied(BusinessAdminCommand.RegisterClient(client, "admin-ui", BusinessClientKind.BROWSER, true), admin)
-        biz.applied(
-            BusinessAdminCommand.UpsertClientAdmission(
-                UUID.randomUUID(),
-                client,
-                admin,
-                BusinessScenario.AUDIENCE,
-                BusinessClientAdmissionStatus.ACTIVE,
-            ),
-            admin,
-        )
-        bed.repositories.identity.insertSession(sid, client, admin, null, null, 1L, biz.now().plusSeconds(3600))
-        val digest = Digest32.of(ByteArray(32) { 5 })
-        val port =
-            BusinessBrowserCallerPort { auth, _, _, _, _ ->
-                when (auth) {
-                    "Bearer ok" -> {
-                        BusinessBrowserCallerOutcome.Verified(
-                            VerifiedBusinessBrowserCaller(
-                                subjectPrincipalId = admin,
-                                clientId = client,
-                                audience = BusinessScenario.AUDIENCE,
-                                sessionId = sid,
-                                actorPrincipalId = null,
-                                scope = BusinessScope.BUSINESS,
-                                contextRevision = 1L,
-                                sessionRevision = 1L,
-                                pageContextDigest = digest,
-                            ),
-                        )
-                    }
-
-                    "Bearer acting" -> {
-                        BusinessBrowserCallerOutcome.Verified(
-                            VerifiedBusinessBrowserCaller(
-                                subjectPrincipalId = admin,
-                                clientId = client,
-                                audience = BusinessScenario.AUDIENCE,
-                                sessionId = sid,
-                                actorPrincipalId = UUID.randomUUID(),
-                                scope = BusinessScope.BUSINESS,
-                                contextRevision = 1L,
-                                sessionRevision = 1L,
-                                pageContextDigest = digest,
-                            ),
-                        )
-                    }
-
-                    else -> {
-                        BusinessBrowserCallerOutcome.Absent
-                    }
-                }
-            }
-        val adapter =
-            BusinessRequestAuthorizerAdapter(
-                callerPort = port,
-                installationRepo = bed.repositories.installation,
-                identityRepo = bed.repositories.identity,
-                grantRepo = bed.repositories.grants,
-            )
+        val fixture = AdapterFixture()
+        val admin = fixture.admin
+        val digest = fixture.digest
+        val adapter = fixture.adapter
         adapter.isEnabled().shouldBeTrue()
         adapter.authenticate(MockHttpServletRequest("GET", "/api/business/v1/admin/auth/clients")) shouldBe BusinessRequestAuthResult.Absent
 
@@ -651,12 +595,16 @@ class ProviderRegistryApplicationIntegrationTest {
         adapter
             .authorize(verified, Permission.BUSINESS_CLIENTS_MANAGE, missingCtx)
             .shouldBeInstanceOf<BusinessRequestAuthResult.Denied>()
-            .status shouldBe 409
+            .let { it.status to it.details["reason"] } shouldBe (409 to "page_context_missing")
+        adapter
+            .authorize(verified, Permission.BUSINESS_CLIENTS_MANAGE, PathSpelling.PLAIN.get(CLIENTS_PATH).withProof(STALE_PROOF))
+            .shouldBeInstanceOf<BusinessRequestAuthResult.Denied>()
+            .let { it.status to it.details["reason"] } shouldBe (409 to "page_context_stale")
 
         // Exercise facade factory & all 6 Business permission routes + non-business rejection
         val viaFacade =
             AuthRegistryFacade.createBusinessRequestAuthorizer(
-                callerPortBean = port,
+                callerPortBean = fixture.port,
                 installationRepo = bed.repositories.installation,
                 identityRepo = bed.repositories.identity,
                 grantRepo = bed.repositories.grants,
@@ -682,6 +630,117 @@ class ProviderRegistryApplicationIntegrationTest {
             .authorize(verified.copy(subjectPrincipalId = ungranted), Permission.BUSINESS_CLIENTS_MANAGE, okReq)
             .shouldBeInstanceOf<BusinessRequestAuthResult.Denied>()
             .status shouldBe 403
+    }
+
+    @ParameterizedTest(name = "#1331 caller port path - {0}")
+    @EnumSource(PathSpelling::class)
+    fun `#1331 - the caller port receives the decoded application path once for each spelling`(spelling: PathSpelling) {
+        val fixture = AdapterFixture()
+
+        fixture.adapter
+            .authenticate(fixture.signedIn(spelling.get(CLIENTS_PATH)))
+            .shouldBeInstanceOf<BusinessRequestAuthResult.Verified>()
+
+        fixture.resolvedPaths shouldBe listOf("/api/business/v1/admin/auth/clients")
+    }
+
+    @Test
+    fun `#1331 - the caller port receives a path decoded exactly once`() {
+        val fixture = AdapterFixture()
+
+        fixture.adapter
+            .authenticate(fixture.signedIn(MockHttpServletRequest("GET", "/fixture/%2578")))
+            .shouldBeInstanceOf<BusinessRequestAuthResult.Verified>()
+
+        fixture.resolvedPaths shouldBe listOf("/fixture/%78")
+    }
+
+    @ParameterizedTest(name = "#1331 API page proof - {0}")
+    @EnumSource(PathSpelling::class)
+    fun `#1331 - live authorization requires the current page proof on every spelling of a Business API path`(spelling: PathSpelling) {
+        val fixture = AdapterFixture()
+        val principal = fixture.principal
+        // AUTH_PROVIDERS_MANAGE never authorizes an API child, so a current proof stops at the permission check: the three
+        // reasons tell a request classified as Business API from one that skipped the proof. Compared together, so that
+        // the missing-proof answer cannot hide the stale one.
+        val child = "${BusinessAuthRoutes.BUSINESS_ADMIN_API_PREFIX}/path-fixture"
+
+        fun answer(proof: String?): Pair<Int, Any?> =
+            fixture.adapter
+                .authorize(principal, Permission.AUTH_PROVIDERS_MANAGE, spelling.get(child).withProof(proof))
+                .shouldBeInstanceOf<BusinessRequestAuthResult.Denied>()
+                .let { it.status to it.details["reason"] }
+
+        mapOf(
+            "current" to answer(fixture.digest.hex()),
+            "missing" to answer(null),
+            "stale" to answer(STALE_PROOF),
+        ) shouldBe
+            mapOf(
+                "current" to (403 to "business_permission_required"),
+                "missing" to (409 to "page_context_missing"),
+                "stale" to (409 to "page_context_stale"),
+            )
+    }
+
+    @ParameterizedTest(name = "#1331 clients read - {0}")
+    @EnumSource(PathSpelling::class)
+    fun `#1331 - the clients read stays authorized on every spelling with its permission and current proof`(spelling: PathSpelling) {
+        val fixture = AdapterFixture()
+
+        fixture.adapter
+            .authorize(
+                fixture.principal,
+                Permission.BUSINESS_CLIENTS_MANAGE,
+                spelling.get(CLIENTS_PATH).withProof(fixture.digest.hex()),
+            ).shouldBeInstanceOf<BusinessRequestAuthResult.Verified>()
+    }
+
+    @ParameterizedTest(name = "#1331 shared page - {0}")
+    @EnumSource(PathSpelling::class)
+    fun `#1331 - a Business administrator reads the shared page on every spelling`(spelling: PathSpelling) {
+        val fixture = AdapterFixture()
+
+        fixture.adapter.authorize(
+            fixture.principal,
+            Permission.AUTH_PROVIDERS_MANAGE,
+            spelling.get(BusinessAuthRoutes.SHARED_AUTH_INDEX),
+        ) shouldBe BusinessRequestAuthResult.Verified(fixture.principal.copy(grantedPermissions = SEEDED_ADMIN_CODES))
+    }
+
+    @Test
+    fun `#1331 - authenticate refuses an unreadable path without calling the caller port`() {
+        val fixture = AdapterFixture()
+        val valid = fixture.signedIn(PathSpelling.PLAIN.get(CLIENTS_PATH))
+        fixture.adapter.authenticate(valid).shouldBeInstanceOf<BusinessRequestAuthResult.Verified>()
+        val callsBefore = fixture.resolvedPaths.size
+
+        fixture.adapter.authenticate(fixture.signedIn(MockHttpServletRequest("GET", UNREADABLE_PATH))) shouldBe OFF_SURFACE
+
+        fixture.resolvedPaths.size shouldBe callsBefore
+        fixture.adapter.authenticate(valid).shouldBeInstanceOf<BusinessRequestAuthResult.Verified>()
+        fixture.resolvedPaths.size shouldBe callsBefore + 1
+    }
+
+    @Test
+    fun `#1331 - live authorization refuses an unreadable path after the installation check`() {
+        val fixture = AdapterFixture()
+        val principal = fixture.principal
+        val proof = fixture.digest.hex()
+        val unreadable = MockHttpServletRequest("GET", UNREADABLE_PATH).withProof(proof)
+        val valid = PathSpelling.PLAIN.get(CLIENTS_PATH).withProof(proof)
+
+        fixture.adapter.authorize(principal, Permission.BUSINESS_CLIENTS_MANAGE, unreadable) shouldBe OFF_SURFACE
+        fixture.adapter
+            .authorize(principal, Permission.BUSINESS_CLIENTS_MANAGE, valid)
+            .shouldBeInstanceOf<BusinessRequestAuthResult.Verified>()
+
+        // The next `bed.reset()` enables the installation again.
+        bed.migrator.update("UPDATE business_auth.installation SET service_state = 'DISABLED'") shouldBe 1
+        fixture.adapter
+            .authorize(principal, Permission.BUSINESS_CLIENTS_MANAGE, unreadable)
+            .shouldBeInstanceOf<BusinessRequestAuthResult.Denied>()
+            .details["reason"] shouldBe "business_disabled"
     }
 
     @Test
@@ -1087,6 +1146,105 @@ class ProviderRegistryApplicationIntegrationTest {
                 svcClient.id,
                 RevokeByRevisionCmd(svcUpdated.mapping.revision, "service retired", idempotencyKey = "svc-3"),
             ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+    }
+
+    /** The seeded Business administrator, its live session, and the real adapter over a port that records each path it is given. */
+    private inner class AdapterFixture {
+        val admin: UUID = biz.bootstrapAdmin()
+        val digest: Digest32 = Digest32.of(ByteArray(32) { 5 })
+        val resolvedPaths = mutableListOf<String>()
+        private val client = UUID.randomUUID()
+        private val sid = UUID.randomUUID()
+
+        val port =
+            BusinessBrowserCallerPort { auth, _, _, path, _ ->
+                resolvedPaths += path
+                when (auth) {
+                    "Bearer ok" -> BusinessBrowserCallerOutcome.Verified(caller(actor = null))
+                    "Bearer acting" -> BusinessBrowserCallerOutcome.Verified(caller(actor = UUID.randomUUID()))
+                    else -> BusinessBrowserCallerOutcome.Absent
+                }
+            }
+
+        val adapter =
+            BusinessRequestAuthorizerAdapter(
+                callerPort = port,
+                installationRepo = bed.repositories.installation,
+                identityRepo = bed.repositories.identity,
+                grantRepo = bed.repositories.grants,
+            )
+
+        init {
+            biz.applied(BusinessAdminCommand.RegisterClient(client, "admin-ui", BusinessClientKind.BROWSER, true), admin)
+            biz.applied(
+                BusinessAdminCommand.UpsertClientAdmission(
+                    UUID.randomUUID(),
+                    client,
+                    admin,
+                    BusinessScenario.AUDIENCE,
+                    BusinessClientAdmissionStatus.ACTIVE,
+                ),
+                admin,
+            )
+            bed.repositories.identity.insertSession(sid, client, admin, null, null, 1L, biz.now().plusSeconds(3600))
+        }
+
+        fun signedIn(request: MockHttpServletRequest): MockHttpServletRequest = request.apply { addHeader("Authorization", "Bearer ok") }
+
+        /** The principal the adapter's own authentication yields for the seeded session. */
+        val principal: BusinessBrowserPrincipal by lazy {
+            adapter
+                .authenticate(signedIn(PathSpelling.PLAIN.get(CLIENTS_PATH)))
+                .shouldBeInstanceOf<BusinessRequestAuthResult.Verified>()
+                .principal
+        }
+
+        private fun caller(actor: UUID?) =
+            VerifiedBusinessBrowserCaller(
+                subjectPrincipalId = admin,
+                clientId = client,
+                audience = BusinessScenario.AUDIENCE,
+                sessionId = sid,
+                actorPrincipalId = actor,
+                scope = BusinessScope.BUSINESS,
+                contextRevision = 1L,
+                sessionRevision = 1L,
+                pageContextDigest = digest,
+            )
+    }
+
+    /** The spellings of one application path a servlet container can hand the adapter (#1331). */
+    enum class PathSpelling {
+        PLAIN {
+            override fun get(path: String) = MockHttpServletRequest("GET", path)
+        },
+        PERCENT_ENCODED {
+            override fun get(path: String) =
+                MockHttpServletRequest("GET", path.map { if (it.isLetter()) "%%%02X".format(it.code) else "$it" }.joinToString(""))
+        },
+        MOUNTED_UNDER_DP {
+            override fun get(path: String) = MockHttpServletRequest("GET", "/dp$path").apply { contextPath = "/dp" }
+        }, ;
+
+        abstract fun get(path: String): MockHttpServletRequest
+    }
+
+    private fun MockHttpServletRequest.withProof(proof: String?): MockHttpServletRequest =
+        apply { proof?.let { addHeader(BusinessRequestAuthorizer.PAGE_CONTEXT_HEADER, it) } }
+
+    private companion object {
+        const val CLIENTS_PATH = "/api/business/v1/admin/auth/clients"
+        const val UNREADABLE_PATH = "/fixture/a%2Fb"
+        val STALE_PROOF: String = Digest32.of(ByteArray(32) { 6 }).hex()
+        val SEEDED_ADMIN_CODES: Set<String> = BusinessSeedPins.SEEDED_ADMIN_PERMISSIONS.values.toSet()
+        val OFF_SURFACE =
+            BusinessRequestAuthResult.Denied(
+                status = 403,
+                code = "application.not_allowed",
+                message = "Business request denied: business_off_surface",
+                userMessage = "You do not have permission to perform this action.",
+                details = mapOf("reason" to "business_off_surface"),
+            )
     }
 
     private fun seedSuperAdmin(): AuthenticatedPrincipal {
