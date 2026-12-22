@@ -1329,6 +1329,7 @@ The one line on stdout is a JSON report:
   its introducing step is the value the deployment supplies today.
 - `policy` is explained in [Configuration §9](configuration.md#9-keeping-this-reference-current). A setting that is not
   managed shows `null` for both values. So does a secret, and so does supplied input that is not valid.
+- `proposed` is also `null` when the step is refused or the resulting value is absent. `errors` tells the two apart.
 - `errors` holds `key` and `reason` pairs. A `null` key means the refusal covers the whole release history.
 
 | Exit | stdout | Meaning |

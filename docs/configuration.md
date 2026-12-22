@@ -2110,8 +2110,9 @@ The setting tables and example lists of §§2–3 are generated. To add or chang
 
 The catalog describes settings. It is not application configuration, and Spring never reads it. A default is changed in the code or in `application.yml` first, and the entry then has to agree with it. The §3.23 posture comparison and the YAML blocks of §§5–6 stay hand-written.
 
-**What a new entry does to an installation (#1361).** The first entry of a setting is `BOTH`. Each later entry has one
-of three policies. They matter for a managed setting, whose value is stored in PostgreSQL:
+**What a new entry does to an installation (#1361).** Each entry has one of three policies. A setting that is
+not managed takes only `DEFINITION_ONLY`, because its value stays in the deployment. For a managed setting, whose value
+is stored in PostgreSQL, they mean:
 
 | Policy | Definition (type, limits, default, help) | Stored value |
 |---|---|---|
@@ -2125,8 +2126,8 @@ of three policies. They matter for a managed setting, whose value is stored in P
   import, when the deployment supplies no value.
 - No later entry moves the value a reset returns to. It is set once: by the first import, or by the entry that makes the
   setting managed.
-- An entry that makes a published setting managed is `BOTH` and carries the value to store. An initialized installation
-  takes that value and not its own environment.
+- The entry that brings a setting under PostgreSQL is `BOTH`. On an initialized installation it must carry the value to
+  store, and the installation takes that value and not its own environment.
 - A managed setting stays managed, and a published key is not removed or renamed.
 
 [Deployment §8.2](deployment.md#82-database-migrations) covers the preview command and what a release must disclose.
