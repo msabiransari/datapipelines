@@ -75,38 +75,66 @@ class LakeWritebackRunner(
         if (request.execution.grant == null) throw refusal(Lake.APPEND_GRANT_MISSING, "The execution has no lake append grant.")
         val lease = takeLease(request, checkActive)
         try {
+            checkActive()
             return publishLeased(request, lease, checkActive)
         } finally {
             releaseAndSettle(request)
         }
     }
 
-    @Suppress("LoopWithTooManyJumpStatements") // Both the fixed deadline and bounded busy wait terminate this lease poll.
+    @Suppress("LoopWithTooManyJumpStatements") // Admitted deadline and busy polling terminate this lease wait.
     private fun takeLease(
         request: AppendPublicationInput,
         checkActive: () -> Unit,
     ): LeaseHandle {
-        val waitUntil = minOf(request.deadline, leases.catalogNowPlus(Duration.ofSeconds(properties.admission.leaseWaitSeconds)))
+        val leaseName = LakeNames.tableLeaseName(request.target.namespace, request.target.table)
         while (true) {
             checkActive()
             when (
                 val taken =
                     leases.acquire(
                         LeaseKind.TABLE,
-                        LakeNames.tableLeaseName(request.target.namespace, request.target.table),
+                        leaseName,
                         request.delivery.operationId,
                         LakeApplyLeases.APPLY_LEASE_TTL,
                         request.deadline,
                         "append",
                     )
             ) {
-                is LeaseOutcome.Acquired -> return taken.lease
-                LeaseOutcome.DeadlinePassed -> break
-                LeaseOutcome.Busy -> if (!leases.catalogNowPlus(LakeApplyLeases.DEFAULT_POLL_INTERVAL).isBefore(waitUntil)) break
+                is LeaseOutcome.Acquired -> {
+                    return taken.lease
+                }
+
+                LeaseOutcome.DeadlinePassed -> {
+                    break
+                }
+
+                LeaseOutcome.Busy -> {
+                    val remaining = Duration.between(leases.catalogNowPlus(Duration.ZERO), request.deadline)
+                    if (remaining.isNegative || remaining.isZero) break
+                    sleepBeforeRetry(minOf(LakeApplyLeases.DEFAULT_POLL_INTERVAL, remaining), checkActive)
+                }
             }
-            Thread.sleep(LakeApplyLeases.DEFAULT_POLL_INTERVAL.toMillis())
         }
-        throw refusal(Lake.TABLE_BUSY, "Could not take the table lease before the admitted deadline.")
+        checkActive()
+        throw DatapipelinesException(
+            code = Lake.TABLE_BUSY,
+            message = "Could not take the table lease before the admitted deadline.",
+            details = mapOf("table_lease" to leaseName, "admitted_deadline" to request.deadline.toString()),
+        )
+    }
+
+    private fun sleepBeforeRetry(
+        wait: Duration,
+        checkActive: () -> Unit,
+    ) {
+        try {
+            Thread.sleep(wait)
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            checkActive()
+            throw interrupted
+        }
     }
 
     @Suppress("TooGenericExceptionCaught") // Own the durable verdict on every unwind, including fatal thread termination.
@@ -245,15 +273,20 @@ class LakeWritebackRunner(
 
     @Suppress("TooGenericExceptionCaught") // A deferred release/repair must not replace the durable publication verdict.
     private fun releaseAndSettle(request: AppendPublicationInput) {
+        val interrupted = Thread.interrupted()
         try {
-            leases.release(request.delivery.operationId)
-        } catch (failure: Exception) {
-            logFailure("event=lake.append.lease_release_failed delivery_id={} operation_id={} cause={} sql_state={}", request, failure)
-        }
-        try {
-            settler.settleDelivery(request.delivery.id, request.deadline)
-        } catch (failure: Exception) {
-            logFailure("event=lake.append.settlement_deferred delivery_id={} operation_id={} cause={} sql_state={}", request, failure)
+            try {
+                leases.release(request.delivery.operationId)
+            } catch (failure: Exception) {
+                logFailure("event=lake.append.lease_release_failed delivery_id={} operation_id={} cause={} sql_state={}", request, failure)
+            }
+            try {
+                settler.settleDelivery(request.delivery.id, request.deadline)
+            } catch (failure: Exception) {
+                logFailure("event=lake.append.settlement_deferred delivery_id={} operation_id={} cause={} sql_state={}", request, failure)
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt()
         }
     }
 
