@@ -2,12 +2,18 @@ package co.datapipelines.web.configuration
 
 import co.datapipelines.application.configuration.ConfigurationInputKind.ENVIRONMENT
 import co.datapipelines.application.configuration.ConfigurationInputKind.UNKNOWN
+import co.datapipelines.application.configuration.ConfigurationInputReading
+import co.datapipelines.application.configuration.ResolvedConfigurationInput
 import co.datapipelines.application.configuration.SettingAdapter
+import co.datapipelines.application.configuration.SettingDefinition
+import co.datapipelines.application.configuration.SettingOwner
+import co.datapipelines.application.configuration.SettingType
 import co.datapipelines.application.configuration.SettingsAdapterRegistry
 import co.datapipelines.application.configuration.SettingsCatalog
 import co.datapipelines.application.configuration.SettingsCatalogLoader
 import com.fasterxml.jackson.databind.JsonNode
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldNotContain
 import org.junit.jupiter.api.DynamicTest
@@ -58,6 +64,32 @@ class DeploymentConfigurationInputsTest {
         failure.message shouldBe "invalid_deployment_placeholder"
         failure.message.orEmpty() shouldNotContain "DP_TEST_UNSET_1360"
         failure.cause shouldBe null
+        val reading = readOne(environment, MODE_KEY, listOf(MODE_ALIAS))
+        reading shouldBe ConfigurationInputReading.Failed("invalid_deployment_input")
+        reading.toString() shouldNotContain "DP_TEST_UNSET_1360"
+    }
+
+    @Test
+    fun `one setting that does not convert fails without its text`() {
+        val file = "$WINDOW_KEY: canary-not-a-number"
+        val environment = environment(DeploymentInputCase("text", ExpectedDeploymentInput("", UNKNOWN), file))
+        readOne(environment, WINDOW_KEY, emptyList()) shouldBe ConfigurationInputReading.Failed("invalid_deployment_input")
+    }
+
+    @Test
+    fun `a setting outside the database or a secret one is never looked up`() {
+        val environment = environment(DeploymentInputCase("supplied", ExpectedDeploymentInput("21", UNKNOWN), "$WINDOW_KEY: 21"))
+        val inputs = inputs(environment, WINDOW_KEY, emptyList())
+        val definition = definition(WINDOW_KEY, emptyList())
+        val source = LookupRecorder()
+        environment.propertySources.addFirst(source)
+        inputs.read(definition.copy(change = definition.change.copy(owner = SettingOwner.DEPLOYMENT))) shouldBe ConfigurationInputReading.Absent
+        val secret = definition.copy(key = "datapipelines.fixture.password", shape = definition.shape.copy(type = SettingType.STRING))
+        secret.secret shouldBe true
+        inputs.read(secret) shouldBe ConfigurationInputReading.Absent
+        source.names shouldBe emptyList<String>()
+        (inputs.read(definition) as ConfigurationInputReading.Resolved).input.value?.intValue() shouldBe 21
+        source.names shouldContain WINDOW_KEY
     }
 
     @Test
@@ -115,6 +147,7 @@ class DeploymentConfigurationInputsTest {
             val environment = environment(case)
             Binder.get(environment).bind(WINDOW_KEY, String::class.java).isBound shouldBe false
             inputs(environment, WINDOW_KEY, listOf(WINDOW_ALIAS)).read().find(WINDOW_KEY) shouldBe null
+            readOne(environment, WINDOW_KEY, listOf(WINDOW_ALIAS)) shouldBe ConfigurationInputReading.Absent
         }
     }
 
@@ -128,12 +161,14 @@ class DeploymentConfigurationInputsTest {
         binderEnvironment.propertySources.addLast(binderSource)
         val binderValue = binderText(binderEnvironment, case.key)
 
-        val supplierEnvironment = environment(case)
-        val supplierSource = ChangingSource(name, answers)
-        supplierEnvironment.propertySources.addLast(supplierSource)
-        assertResolved(case, supplierEnvironment, binderValue)
         binderSource.reads shouldBe 2
-        supplierSource.reads shouldBe binderSource.reads
+        for (resolve in listOf(::readAll, ::readSingle)) {
+            val supplierEnvironment = environment(case)
+            val supplierSource = ChangingSource(name, answers)
+            supplierEnvironment.propertySources.addLast(supplierSource)
+            assertInput(case, resolve(supplierEnvironment, case), binderValue)
+            supplierSource.reads shouldBe binderSource.reads
+        }
     }
 
     private fun assertResolved(
@@ -141,8 +176,36 @@ class DeploymentConfigurationInputsTest {
         environment: StandardEnvironment,
         binderValue: String,
     ) {
-        val result = inputs(environment, case.key, case.aliases).read()
-        val value = requireNotNull(result.find(case.key)) { "The supplier omitted ${case.key}" }
+        for (resolve in listOf(::readAll, ::readSingle)) assertInput(case, resolve(environment, case), binderValue)
+    }
+
+    private fun readAll(
+        environment: StandardEnvironment,
+        case: DeploymentInputCase,
+    ): ResolvedConfigurationInput =
+        requireNotNull(inputs(environment, case.key, case.aliases).read().find(case.key)) { "The supplier omitted ${case.key}" }
+
+    private fun readSingle(
+        environment: StandardEnvironment,
+        case: DeploymentInputCase,
+    ): ResolvedConfigurationInput = (readOne(environment, case.key, case.aliases) as ConfigurationInputReading.Resolved).input
+
+    private fun readOne(
+        environment: StandardEnvironment,
+        key: String,
+        aliases: List<String>,
+    ): ConfigurationInputReading = inputs(environment, key, aliases).read(definition(key, aliases))
+
+    private fun definition(
+        key: String,
+        aliases: List<String>,
+    ): SettingDefinition = requireNotNull(catalog(key, aliases).find(key)).definition
+
+    private fun assertInput(
+        case: DeploymentInputCase,
+        value: ResolvedConfigurationInput,
+        binderValue: String,
+    ) {
         value.value?.asText() shouldBe case.expected.text
         value.inputKind shouldBe case.expected.kind
         value.alias shouldBe case.expected.alias
@@ -245,6 +308,15 @@ class DeploymentConfigurationInputsTest {
             val value = answers.getOrNull(reads) ?: "extra read"
             reads++
             return value
+        }
+    }
+
+    private class LookupRecorder : PropertySource<Unit>("lookups", Unit) {
+        val names = mutableListOf<String>()
+
+        override fun getProperty(name: String): Any? {
+            names += name
+            return null
         }
     }
 

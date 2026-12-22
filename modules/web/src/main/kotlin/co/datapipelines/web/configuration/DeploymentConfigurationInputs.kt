@@ -1,6 +1,7 @@
 package co.datapipelines.web.configuration
 
 import co.datapipelines.application.configuration.ConfigurationInputKind
+import co.datapipelines.application.configuration.ConfigurationInputReading
 import co.datapipelines.application.configuration.FirstRunInputs
 import co.datapipelines.application.configuration.ResolvedConfigurationInput
 import co.datapipelines.application.configuration.SettingDefinition
@@ -17,7 +18,7 @@ import org.springframework.core.env.SystemEnvironmentPropertySource
 import org.springframework.util.PropertyPlaceholderHelper
 import org.springframework.util.SystemPropertyUtils
 
-/** Resolves only managed settings, when the engine calls the first-run supplier under the lock. */
+/** Resolves only managed settings: all of them for the first import, or one at a time for the host preview. */
 internal class DeploymentConfigurationInputs(
     private val environment: ConfigurableEnvironment,
     private val catalog: SettingsCatalog,
@@ -27,11 +28,28 @@ internal class DeploymentConfigurationInputs(
         val values =
             catalog.settings
                 .map { it.definition }
-                .filter { it.change.owner == SettingOwner.DATABASE && !it.secret }
+                .filter { it.readable }
                 .mapNotNull { definition -> resolve(definition, profiles)?.let { definition.key to it } }
                 .toMap()
         return FirstRunInputs(profiles, values)
     }
+
+    /**
+     * Resolves one setting as [read] resolves each. Reads nothing for a setting the database does not own or a secret one. A
+     * failure says neither what the text was nor which name it referenced.
+     */
+    fun read(definition: SettingDefinition): ConfigurationInputReading =
+        try {
+            definition
+                .takeIf { it.readable }
+                ?.let { resolve(it, environment.activeProfiles.toList()) }
+                ?.let(ConfigurationInputReading::Resolved)
+                ?: ConfigurationInputReading.Absent
+        } catch (_: RuntimeException) {
+            ConfigurationInputReading.Failed(UNREADABLE)
+        }
+
+    private val SettingDefinition.readable: Boolean get() = change.owner == SettingOwner.DATABASE && !secret
 
     private fun resolve(
         definition: SettingDefinition,
@@ -132,6 +150,8 @@ internal class DeploymentConfigurationInputs(
     )
 
     private companion object {
+        const val UNREADABLE = "invalid_deployment_input"
+
         val placeholders =
             PropertyPlaceholderHelper(
                 SystemPropertyUtils.PLACEHOLDER_PREFIX,
