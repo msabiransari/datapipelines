@@ -38,6 +38,41 @@ internal class UpgradedInstallation(
 
     fun reconcile() = jdbc.execute(resource("db/reconciliation/V78__shared_login_directory_reconcile.sql").readText())
 
+    private val databaseName = ref.jdbcUrl.substringAfterLast('/').substringBefore('?')
+
+    /** A second database with the same rows and IDs. Nothing may be connected to this one. */
+    fun copyTo(name: String): UpgradedInstallation {
+        val database = "scratch_$name"
+        server().run {
+            execute("DROP DATABASE IF EXISTS \"$database\" WITH (FORCE)")
+            execute("CREATE DATABASE \"$database\" TEMPLATE \"$databaseName\" OWNER ${MetadataLogins.MIGRATOR}")
+        }
+        return UpgradedInstallation(ref.copy(jdbcUrl = ref.jdbcUrl.replaceAfterLast('/', database)))
+    }
+
+    /** Writes the whole database to a file inside the PostgreSQL container, as an operator's backup would. */
+    fun checkpoint(): String {
+        val file = "/tmp/$databaseName.dump"
+        inContainer("pg_dump", "-U", ref.username, "-Fc", "-f", file, databaseName)
+        return file
+    }
+
+    /** Drops the database and creates it again from [checkpoint]. Nothing may be connected to it. */
+    fun restore(checkpoint: String) =
+        inContainer("pg_restore", "-U", ref.username, "--clean", "--if-exists", "--create", "--exit-on-error", "-d", "postgres", checkpoint)
+
+    fun drop(vararg files: String) {
+        server().execute("DROP DATABASE IF EXISTS \"$databaseName\" WITH (FORCE)")
+        if (files.isNotEmpty()) inContainer("rm", "-f", *files)
+    }
+
+    private fun server() = JdbcTemplate(DriverManagerDataSource(ref.jdbcUrl.replaceAfterLast('/', "postgres"), ref.username, ref.password))
+
+    private fun inContainer(vararg command: String) {
+        val result = SharedE2e.postgres.execInContainer(*command)
+        check(result.exitCode == 0) { "${command.first()} failed with ${result.exitCode}: ${result.stderr.take(ERROR_CHARS)}" }
+    }
+
     /** The owner's own connection: what another session sees once each step committed. */
     fun secondConnection() = DirectoryObserver(JdbcTemplate(DriverManagerDataSource(ref.jdbcUrl, ref.username, ref.password)))
 
@@ -70,6 +105,12 @@ internal class UpgradedInstallation(
         issuer,
         "VERIFIED",
     )
+
+    /** The namespace of a provider whose reviewed contract is disputed. */
+    fun disputedNamespace(
+        registration: String,
+        issuer: String,
+    ) = namespace(provider(registration), issuer, "DISPUTED")
 
     /** The documented repair (docs/metadata-db.md §7.17), run as the migration login from the document's own blocks. */
     val runbook = DirectoryRepairRunbook(DriverManagerDataSource(ref.jdbcUrl, MetadataLogins.MIGRATOR, ref.password))
@@ -316,6 +357,10 @@ internal class UpgradedInstallation(
     private fun resource(relative: String): File {
         val root = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").isFile }
         return File(root, "modules/app/src/main/resources/$relative")
+    }
+
+    private companion object {
+        const val ERROR_CHARS = 2_000
     }
 }
 
