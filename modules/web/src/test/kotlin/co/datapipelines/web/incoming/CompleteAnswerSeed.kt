@@ -1,7 +1,5 @@
 package co.datapipelines.web.incoming
 
-import co.datapipelines.web.SharedPostgres
-
 import co.datapipelines.pipeline.Node
 import co.datapipelines.pipeline.NodeOutput
 import co.datapipelines.pipeline.NodeType
@@ -20,6 +18,7 @@ import co.datapipelines.visualization.RendererKind
 import co.datapipelines.visualization.RendererSpec
 import co.datapipelines.visualization.TransformBinding
 import co.datapipelines.visualization.VisualizationBody
+import co.datapipelines.web.SharedPostgres
 import com.fasterxml.jackson.databind.node.JsonNodeFactory
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
@@ -46,7 +45,14 @@ class CompleteAnswerSeed(
     /** Empties the metadata (every family cascades from `users`) and seeds the fixed user and workspace. */
     fun reset() {
         owner.execute("TRUNCATE auth_identity_bindings, auth_identities, users CASCADE")
-        SharedPostgres.insertHumanUser(jdbc, id = userId, email = "u${UUID.randomUUID()}@example.com", displayName = "T", provider = "google", providerSubject = "u${UUID.randomUUID()}@example.com")
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = userId,
+            email = "u${UUID.randomUUID()}@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "u${UUID.randomUUID()}@example.com",
+        )
         jdbc.update(
             "INSERT INTO workspaces (id, name, display_name, created_by) VALUES (:id, 'w_seed', 'W', :owner)",
             mapOf("id" to workspaceId, "owner" to userId),

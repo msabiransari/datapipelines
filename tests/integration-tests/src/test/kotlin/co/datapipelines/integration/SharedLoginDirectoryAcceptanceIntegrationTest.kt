@@ -121,7 +121,9 @@ class SharedLoginDirectoryAcceptanceIntegrationTest {
                 namespaceAdapter = pairwise,
             ).use { registry ->
                 val operator = RegistryContractFixtures.seedSuperAdmin(harness)
-                val update = { command: ProviderUpdateCommand -> registry.systemService.updateProvider(operator, DEFAULT_PROVIDER, command) }
+                val update = { command: ProviderUpdateCommand ->
+                    registry.systemService.updateProvider(operator, DEFAULT_PROVIDER, command)
+                }
                 val owner = claim("owner@example.test", credential("pairwise-1")).user
 
                 update(ProviderUpdateCommand(1L, clientId = "other-client"))
@@ -130,7 +132,8 @@ class SharedLoginDirectoryAcceptanceIntegrationTest {
                     "1/contract-client"
                 users.refreshReturningFederated(credential("pairwise-1"), "Owner", null).user.id shouldBe owner.id
 
-                update(ProviderUpdateCommand(1L, displayName = "Renamed")).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ProviderView>>()
+                update(ProviderUpdateCommand(1L, displayName = "Renamed"))
+                    .shouldBeInstanceOf<RegistryCommandOutcome.Applied<ProviderView>>()
                 val rotated = credential("pairwise-1").copy(providerRevision = 2L)
                 users.refreshReturningFederated(rotated, "Owner", null).user.id shouldBe owner.id
                 refusal { users.refreshReturningFederated(credential("pairwise-1"), "Owner", null) } shouldBe
@@ -228,7 +231,10 @@ class SharedLoginDirectoryAcceptanceIntegrationTest {
             harness.reset()
             harness.onTwoReplicas { one, two ->
                 val credential = credential("sub-race")
-                val owner = one.systemUserService().claimFederatedLogin("race@example.test", "R", null, REGISTRATION, "sub-race", credential)
+                val owner =
+                    one
+                        .systemUserService()
+                        .claimFederatedLogin("race@example.test", "R", null, REGISTRATION, "sub-race", credential)
                 val pin = owner.bindingPin.shouldNotBeNull()
                 val reset = { one.systemUserService().resetIdentity(owner.user.id, UUID.randomUUID()) }
                 val signIn = { runCatching { two.systemUserService().refreshReturningFederated(credential, "R", null) } }
@@ -282,8 +288,9 @@ class SharedLoginDirectoryAcceptanceIntegrationTest {
                 withClue(reserved) {
                     shouldThrow<RuntimeException> { users.createLocalAccount(reserved, "Reserved") }
                     refusal { claim(reserved, credential("sub-reserved")) } shouldBe SharedLoginDirectoryReasons.INVALID_OR_RESERVED_EMAIL
-                    shouldThrow<BusinessSetupException> { replica.enrollment.reservePending(attempt(principal, reserved, "sub-r")) }.code shouldBe
-                        SharedLoginDirectoryReasons.INVALID_OR_RESERVED_EMAIL
+                    shouldThrow<BusinessSetupException> {
+                        replica.enrollment.reservePending(attempt(principal, reserved, "sub-r"))
+                    }.code shouldBe SharedLoginDirectoryReasons.INVALID_OR_RESERVED_EMAIL
                     shouldThrow<DataIntegrityViolationException> { insertIdentity(reserved.trim().lowercase()) }
                 }
             }
@@ -306,7 +313,10 @@ class SharedLoginDirectoryAcceptanceIntegrationTest {
             val active = users.createLocalAccount("active@example.test", "Active")
             val disabled = users.createLocalAccount("disabled@example.test", "Disabled")
             users.deactivate(disabled.id, admin.id)
-            harness.migrator.update("INSERT INTO public.workspaces (id, name, display_name) VALUES (gen_random_uuid(), ?, 'Matrix')", MATRIX)
+            harness.migrator.update(
+                "INSERT INTO public.workspaces (id, name, display_name) VALUES (gen_random_uuid(), ?, 'Matrix')",
+                MATRIX,
+            )
             val principal = AuthenticatedPrincipal(admin.id, admin.email, admin.displayName, AuthMethod.OIDC, superAdmin = true)
             val signIn = signIn()
             val workspaces = signIn.workspaces
@@ -314,7 +324,8 @@ class SharedLoginDirectoryAcceptanceIntegrationTest {
             val pending = { workspaces.membersWithInvitations(principal, MATRIX).invitations.map { it.email to it.role } }
 
             listOf(WorkspaceRole.AUTHOR, WorkspaceRole.VIEWER).forEach { asked ->
-                add(active.email, asked).shouldBeInstanceOf<WorkspaceService.AddMemberOutcome.Added>().row.role shouldBe WorkspaceRole.AUTHOR
+                val added = add(active.email, asked).shouldBeInstanceOf<WorkspaceService.AddMemberOutcome.Added>()
+                added.row.role shouldBe WorkspaceRole.AUTHOR
             }
             listOf(disabled.email, "unreserved@example.test", "biz-owned@example.test").forEach { email ->
                 withClue(email) {
@@ -349,7 +360,8 @@ class SharedLoginDirectoryAcceptanceIntegrationTest {
             val newcomer = claim("unreserved@example.test", credential("sub-newcomer"))
             pending().size shouldBe 2
             signIn.complete(newcomer.user, newcomer.bindingPin, ProviderPin(DEFAULT_PROVIDER, 1L)).activeWorkspace shouldBe MATRIX
-            refusal { claim("biz-owned@example.test", credential("sub-other")) } shouldBe SharedLoginDirectoryReasons.LOGIN_EMAIL_UNAVAILABLE
+            refusal { claim("biz-owned@example.test", credential("sub-other")) } shouldBe
+                SharedLoginDirectoryReasons.LOGIN_EMAIL_UNAVAILABLE
             pending() shouldBe listOf("biz-owned@example.test" to WorkspaceRole.PROMOTER)
         }
     }
@@ -372,7 +384,10 @@ class SharedLoginDirectoryAcceptanceIntegrationTest {
 
             biz.applied(BusinessAdminCommand.RevokeIdentityLink(links.first(), 2L, "method_removed"), admin)
 
-            replica.sharedDirectory.findBusinessIdentitiesByPrincipal(person).map { it.normalizedEmail }.sorted() shouldBe
+            replica.sharedDirectory
+                .findBusinessIdentitiesByPrincipal(person)
+                .map { it.normalizedEmail }
+                .sorted() shouldBe
                 listOf("student@personal.test", "student@school.test")
             val states = replica.sharedDirectory.findBusinessBindingsByPrincipal(person).associate { it.subject to it.state.wire }
             states shouldBe mapOf("stu-1" to "REVOKED", "stu-2" to "ACTIVE")

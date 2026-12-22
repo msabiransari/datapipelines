@@ -67,7 +67,14 @@ class EndpointVersionConversionIntegrationTest {
         SharedPostgres.ownerJdbc.execute("TRUNCATE auth_identity_bindings, auth_identities, users CASCADE")
         userId = UUID.randomUUID()
         workspaceId = UUID.randomUUID()
-        SharedPostgres.insertHumanUser(jdbc, id = userId, email = "u$userId@example.com", displayName = "T", provider = "google", providerSubject = "sub-$userId")
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = userId,
+            email = "u$userId@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$userId",
+        )
         workspace(workspaceId)
         logs.list.clear()
         logs.start()

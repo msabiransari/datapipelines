@@ -33,8 +33,10 @@ internal class VisualizationReleaseCascadeFixtures(
     init {
         execute("INSERT INTO workspaces (id, name, display_name) VALUES (?::uuid, ?, ?)", workspaceId, workspace, workspace)
         execute(
-            SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES (?::uuid, ?, ?, 'test', ?, TRUE, FALSE)"),
+            SharedE2e.withHumanDirectory(
+                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                    "VALUES (?::uuid, ?, ?, 'test', ?, TRUE, FALSE)",
+            ),
             userId,
             "$workspace@e2e.test",
             workspace,

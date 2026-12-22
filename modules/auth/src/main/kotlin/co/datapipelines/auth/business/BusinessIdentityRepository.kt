@@ -12,7 +12,7 @@ import java.util.UUID
  * JDBC repository for `business_auth` principals, identity links, memberships, clients,
  * client admissions, service mappings, datasource bindings, and sessions (#1292).
  */
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LargeClass") // one focused SQL statement per Business identity operation
 class BusinessIdentityRepository(
     private val jdbc: JdbcTemplate,
 ) {

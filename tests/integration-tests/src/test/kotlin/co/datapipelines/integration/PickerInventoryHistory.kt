@@ -32,8 +32,10 @@ internal class PickerInventoryHistory(
     /** The people, the two workspaces and the two datasources (one PostgreSQL, one H2) every history uses. */
     private fun people() {
         sql(
-            SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                "('$USER_ID', 'inventory@e2e.test', 'Inventory', 'test', 'inventory-sub', TRUE, TRUE)"),
+            SharedE2e.withHumanDirectory(
+                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                    "('$USER_ID', 'inventory@e2e.test', 'Inventory', 'test', 'inventory-sub', TRUE, TRUE)",
+            ),
         )
         sql("INSERT INTO workspaces (id, name, display_name) VALUES ('$WS_ID', '$WS', 'Inventory'), ('$OTHER_ID', '$OTHER', 'Other')")
         sql(

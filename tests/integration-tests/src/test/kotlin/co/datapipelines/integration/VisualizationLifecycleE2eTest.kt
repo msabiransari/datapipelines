@@ -256,11 +256,13 @@ class VisualizationLifecycleE2eTest : SharedOneProviderNoSchedulerE2eBase() {
     private fun seed() {
         sql("INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Visualization E2E')")
         sql(
-            SharedE2e.withHumanDirectory("""
-            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
-                ('$ADMIN_ID', 'vz-admin@e2e.test', 'VZ Admin', 'test', 'vz-admin-sub', TRUE, FALSE),
-                ('$VIEWER_ID', 'vz-viewer@e2e.test', 'VZ Viewer', 'test', 'vz-viewer-sub', TRUE, FALSE)
-            """.trimIndent()),
+            SharedE2e.withHumanDirectory(
+                """
+                INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
+                    ('$ADMIN_ID', 'vz-admin@e2e.test', 'VZ Admin', 'test', 'vz-admin-sub', TRUE, FALSE),
+                    ('$VIEWER_ID', 'vz-viewer@e2e.test', 'VZ Viewer', 'test', 'vz-viewer-sub', TRUE, FALSE)
+                """.trimIndent(),
+            ),
         )
         sql(
             """

@@ -21,7 +21,15 @@ class MfaSetupFallbackIntegrationTest {
         val users = UserRepository(jdbc)
         val service = createService(users, jdbc, DataSourceTransactionManager(dataSource))
         val identity = UUID.randomUUID().toString()
-        val user = users.insertHumanFixture(identity + "a".repeat(930) + "@example.test", "Long account", null, "test", identity, isAdmin = false)
+        val user =
+            users.insertHumanFixture(
+                identity + "a".repeat(930) + "@example.test",
+                "Long account",
+                null,
+                "test",
+                identity,
+                isAdmin = false,
+            )
 
         try {
             val key = enroll(service, user)

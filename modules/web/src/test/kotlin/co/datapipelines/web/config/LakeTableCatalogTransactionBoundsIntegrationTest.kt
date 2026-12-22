@@ -1,12 +1,11 @@
 package co.datapipelines.web.config
 
-import co.datapipelines.web.SharedPostgres
-
 import co.datapipelines.application.datasources.LakeTableRepository
 import co.datapipelines.datasources.LakeRegisteredTable
 import co.datapipelines.datasources.LakeTableCatalog
 import co.datapipelines.datasources.ManagedLakeTable
 import co.datapipelines.web.MetadataLogins
+import co.datapipelines.web.SharedPostgres
 import co.datapipelines.web.TestRepoFiles
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
@@ -99,7 +98,14 @@ class LakeTableCatalogTransactionBoundsIntegrationTest {
         )
         admin.update(DEFAULT_PROFILE, emptyMap<String, Any>())
         userId = UUID.randomUUID()
-        SharedPostgres.insertHumanUser(admin, id = userId, email = "u$userId@example.com", displayName = "T", provider = "google", providerSubject = "sub-$userId")
+        SharedPostgres.insertHumanUser(
+            admin,
+            id = userId,
+            email = "u$userId@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$userId",
+        )
         admin.update(
             "INSERT INTO datasources (name, display_name, dialect, jdbc_url, credential_kind, created_by) " +
                 "VALUES (:name, 'Lake', 'LAKE', 'jdbc:duckdb::memory:', 'none', :actor)",
@@ -385,7 +391,7 @@ class LakeTableCatalogTransactionBoundsIntegrationTest {
 
         /**
          * V61's `production` profile (the default), re-inserted after the truncation: `lake_profiles.created_by`
-         * references `users`, so `TRUNCATE auth_identity_bindings, auth_identities, users CASCADE` empties it, and a managed table's INSERT takes the default
+         * references `users`, so `TRUNCATE users CASCADE` empties it, and a managed table's INSERT takes the default
          * profile by a sub-select (brief 956 D5). Nothing here reads its values; they are the built-ins so the row stays
          * a valid profile for any later reader of this database.
          */

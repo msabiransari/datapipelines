@@ -109,8 +109,10 @@ class DpAdminBootstrapHookE2eTest {
         val id = UUID.randomUUID()
         sql(
             db,
-            SharedE2e.withHumanDirectory("INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
-                "VALUES ('$id', '$email', 'CLI User', 'local', '$email', TRUE, $isAdmin, 'human')"),
+            SharedE2e.withHumanDirectory(
+                "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
+                    "VALUES ('$id', '$email', 'CLI User', 'local', '$email', TRUE, $isAdmin, 'human')",
+            ),
         )
         return id
     }

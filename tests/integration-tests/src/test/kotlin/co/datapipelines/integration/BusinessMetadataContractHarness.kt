@@ -36,7 +36,9 @@ internal class BusinessMetadataContractHarness(
         DpAdminCli.migrateWithSplitLogins(contractDb)
         migrateBusiness(contractDb)
         seedDefaultProvider()
-        migrator.execute(File(root, "modules/app/src/main/resources/db/reconciliation/V78__shared_login_directory_reconcile.sql").readText())
+        migrator.execute(
+            File(root, "modules/app/src/main/resources/db/reconciliation/V78__shared_login_directory_reconcile.sql").readText(),
+        )
     }
 
     fun seedDefaultProvider() {

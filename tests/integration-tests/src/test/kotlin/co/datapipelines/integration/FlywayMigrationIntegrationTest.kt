@@ -279,8 +279,10 @@ class FlywayMigrationIntegrationTest {
         dataSource.connection.use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject) " +
-                        "VALUES ('$userId', 'v27-$userId@datapipelines.test', 'V27', 'local', 'v27-$userId')"),
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject) " +
+                            "VALUES ('$userId', 'v27-$userId@datapipelines.test', 'V27', 'local', 'v27-$userId')",
+                    ),
                 )
                 statement.execute(
                     "INSERT INTO mail_sends (id, user_id, kind, act_id, recipient) " +
@@ -323,8 +325,10 @@ class FlywayMigrationIntegrationTest {
         dataSource.connection.use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject) " +
-                        "VALUES ('$userId', 'v28-$userId@datapipelines.test', 'V28', 'local', 'v28-$userId')"),
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject) " +
+                            "VALUES ('$userId', 'v28-$userId@datapipelines.test', 'V28', 'local', 'v28-$userId')",
+                    ),
                 )
                 statement.execute(
                     "INSERT INTO pipelines (id, name, display_name, description, owner_id, workspace_id, current_version)" +
@@ -761,8 +765,10 @@ class FlywayMigrationIntegrationTest {
         dataSource.connection.use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject) " +
-                        "VALUES ('$userId', 'v48-$userId@datapipelines.test', 'V48', 'local', 'v48-$userId')"),
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject) " +
+                            "VALUES ('$userId', 'v48-$userId@datapipelines.test', 'V48', 'local', 'v48-$userId')",
+                    ),
                 )
                 statement.execute(
                     "INSERT INTO parameter_sets (id, workspace_id, name, display_name, created_by) " +
@@ -917,9 +923,11 @@ class FlywayMigrationIntegrationTest {
                         " VALUES ('$ws', 'flyway44', 'Flyway44', FALSE, NULL) ON CONFLICT (id) DO NOTHING",
                 )
                 s.execute(
-                    SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, kind) VALUES " +
-                        "('$user', 'flyway44@migration.test', 'Flyway44', 'local', 'flyway44@migration.test', 'human')" +
-                        " ON CONFLICT (id) DO NOTHING"),
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject, kind) VALUES " +
+                            "('$user', 'flyway44@migration.test', 'Flyway44', 'local', 'flyway44@migration.test', 'human')" +
+                            " ON CONFLICT (id) DO NOTHING",
+                    ),
                 )
                 val viz = UUID.randomUUID()
                 s.execute(
@@ -1487,7 +1495,7 @@ class FlywayMigrationIntegrationTest {
      * are seeded REAL rows first (a bogus UUID would fail the FK, not the CHECK — the exact
      * confusion the V17 shape guards against by naming the constraint). Rolled back either way.
      */
-    @Suppress("NestedBlockDepth") // the probe is one transaction's shape: seed, insert, classify, roll back
+    @Suppress("NestedBlockDepth", "LongMethod") // the probe is one transaction's shape: seed, insert, classify, roll back
     private fun viaAccepted(
         table: String,
         value: String,
@@ -1499,8 +1507,10 @@ class FlywayMigrationIntegrationTest {
             try {
                 conn.createStatement().use { statement ->
                     statement.execute(
-                        SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active)" +
-                            " VALUES ('$probeUser', 'v20-probe@datapipelines.test', 'V20 probe', 'test', 'v20-probe', TRUE)"),
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active)" +
+                                " VALUES ('$probeUser', 'v20-probe@datapipelines.test', 'V20 probe', 'test', 'v20-probe', TRUE)",
+                        ),
                     )
                     statement.execute(
                         "INSERT INTO pipelines (id, name, display_name, description, owner_id, workspace_id, current_version)" +
@@ -1622,8 +1632,10 @@ class FlywayMigrationIntegrationTest {
                     runCatching {
                         connection.createStatement().use {
                             it.execute(
-                                SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, kind)" +
-                                    " VALUES (gen_random_uuid(), 'v34-kind@datapipelines.test', 'x', 'test', 'v34-kind', 'robot')"),
+                                SharedE2e.withHumanDirectory(
+                                    "INSERT INTO users (id, email, display_name, provider, provider_subject, kind)" +
+                                        " VALUES (gen_random_uuid(), 'v34-kind@datapipelines.test', 'x', 'test', 'v34-kind', 'robot')",
+                                ),
                             )
                         }
                     }.exceptionOrNull()
@@ -1736,9 +1748,11 @@ class FlywayMigrationIntegrationTest {
             try {
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active)" +
-                            " VALUES ('$KIND_PROBE_USER', 'v17-probe@datapipelines.test', 'V17 probe', 'test', 'v17-probe', TRUE)" +
-                            " ON CONFLICT (id) DO NOTHING"),
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active)" +
+                                " VALUES ('$KIND_PROBE_USER', 'v17-probe@datapipelines.test', 'V17 probe', 'test', 'v17-probe', TRUE)" +
+                                " ON CONFLICT (id) DO NOTHING",
+                        ),
                     )
                     listOf("dpk_V37PROBE01", "dpk_V37PROBE02").forEach { id ->
                         statement.execute(
@@ -1768,9 +1782,11 @@ class FlywayMigrationIntegrationTest {
             try {
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active)" +
-                            " VALUES ('$KIND_PROBE_USER', 'v17-probe@datapipelines.test', 'V17 probe'," +
-                            " 'test', 'v17-probe', TRUE) ON CONFLICT (id) DO NOTHING"),
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active)" +
+                                " VALUES ('$KIND_PROBE_USER', 'v17-probe@datapipelines.test', 'V17 probe'," +
+                                " 'test', 'v17-probe', TRUE) ON CONFLICT (id) DO NOTHING",
+                        ),
                     )
                     statement.execute(
                         "INSERT INTO api_keys (id, user_id, created_by, name, key_hash, workspace_id, kind, role, is_revoked)" +
@@ -1794,9 +1810,11 @@ class FlywayMigrationIntegrationTest {
             try {
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active)" +
-                            " VALUES (\'$KIND_PROBE_USER\', \'v17-probe@datapipelines.test\', \'V17 probe\'," +
-                            " \'test\', \'v17-probe\', TRUE) ON CONFLICT (id) DO NOTHING"),
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active)" +
+                                " VALUES (\'$KIND_PROBE_USER\', \'v17-probe@datapipelines.test\', \'V17 probe\'," +
+                                " \'test\', \'v17-probe\', TRUE) ON CONFLICT (id) DO NOTHING",
+                        ),
                     )
                     statement.execute(
                         // V34: the role follows the kind (chk_api_keys_role), so the probe states
@@ -1853,6 +1871,7 @@ class FlywayMigrationIntegrationTest {
      * text assertion); the row a plain INSERT leaves carries both values with nothing supplied.
      */
     @Test
+    @Suppress("LongMethod") // one linear probe over two seeded rows
     fun `V59 mints a unique incarnation and a generation from 1 on every datasource row`() {
         query(
             """
@@ -1873,8 +1892,10 @@ class FlywayMigrationIntegrationTest {
         dataSource.connection.use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject) " +
-                        "VALUES ('$userId', 'v59-$userId@datapipelines.test', 'V59', 'local', 'v59-$userId')"),
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject) " +
+                            "VALUES ('$userId', 'v59-$userId@datapipelines.test', 'V59', 'local', 'v59-$userId')",
+                    ),
                 )
                 listOf(first, second).forEach { name ->
                     statement.execute(
@@ -2068,10 +2089,12 @@ class FlywayMigrationIntegrationTest {
     ) {
         connection
             .prepareStatement(
-                SharedE2e.withHumanDirectory("""
-                INSERT INTO public.users (id, email, display_name, provider, provider_subject)
-                VALUES (?, ?, 'V71 migration test', 'test', ?) RETURNING new_user_notice_pending
-                """.trimIndent()),
+                SharedE2e.withHumanDirectory(
+                    """
+                    INSERT INTO public.users (id, email, display_name, provider, provider_subject)
+                    VALUES (?, ?, 'V71 migration test', 'test', ?) RETURNING new_user_notice_pending
+                    """.trimIndent(),
+                ),
             ).use { statement ->
                 statement.setObject(1, id)
                 statement.setString(2, "v71-$id@example.test")
@@ -3818,7 +3841,9 @@ class FlywayMigrationIntegrationTest {
         dataSource.connection.use { connection ->
             connection
                 .prepareStatement(
-                    SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (?, ?, 'T', 'google', ?)"),
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (?, ?, 'T', 'google', ?)",
+                    ),
                 ).use {
                     it.setObject(1, userId)
                     it.setString(2, "u$userId@example.com")
@@ -3945,7 +3970,9 @@ class FlywayMigrationIntegrationTest {
         dataSource.connection.use { connection ->
             connection
                 .prepareStatement(
-                    SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (?, ?, 'T', 'google', ?)"),
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (?, ?, 'T', 'google', ?)",
+                    ),
                 ).use {
                     it.setObject(1, userId)
                     it.setString(2, "u$userId@example.com")
@@ -4032,6 +4059,7 @@ class FlywayMigrationIntegrationTest {
         tables.forEach { t -> columnsOf(t).isNotEmpty() shouldBe true }
     }
 
+    @Suppress("LongMethod") // one linear probe in a rolled-back transaction
     private fun probeV76ConstraintsInRolledBackTx() {
         dataSource.connection.use { conn ->
             conn.autoCommit = false
@@ -4042,8 +4070,10 @@ class FlywayMigrationIntegrationTest {
                 val digest = "a".repeat(64)
                 conn.createStatement().use { st ->
                     st.executeUpdate(
-                        SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                            "VALUES ('$userId', 'v76-$userId@example.test', 'V76 Probe', 'test', 'v76-$userId', TRUE, TRUE)"),
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                                "VALUES ('$userId', 'v76-$userId@example.test', 'V76 Probe', 'test', 'v76-$userId', TRUE, TRUE)",
+                        ),
                     )
                     st.executeUpdate(
                         "INSERT INTO promotion_staged_version (" +

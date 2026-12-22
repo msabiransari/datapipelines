@@ -516,7 +516,14 @@ class PersistenceMeasurement {
             )
             TestRedis.flush(redis)
             userId = UUID.randomUUID()
-            SharedPostgres.insertHumanUser(jdbc, id = userId, email = "m$userId@example.com", displayName = "T", provider = "google", providerSubject = "sub-$userId")
+            SharedPostgres.insertHumanUser(
+                jdbc,
+                id = userId,
+                email = "m$userId@example.com",
+                displayName = "T",
+                provider = "google",
+                providerSubject = "sub-$userId",
+            )
             pipelineId = UUID.randomUUID()
             jdbc.update(
                 "INSERT INTO pipelines (id, name, display_name, owner_id, current_version, workspace_id) " +

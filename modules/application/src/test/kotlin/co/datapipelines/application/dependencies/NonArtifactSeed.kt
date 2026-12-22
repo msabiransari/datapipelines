@@ -1,7 +1,6 @@
 package co.datapipelines.application.dependencies
 
 import co.datapipelines.application.SharedPostgres
-
 import co.datapipelines.dependencies.Authority
 import co.datapipelines.dependencies.Deadline
 import co.datapipelines.dependencies.MetadataSnapshot
@@ -48,7 +47,14 @@ class NonArtifactSeed(
         owner.execute("TRUNCATE auth_identity_bindings, auth_identities, users CASCADE")
         userId = UUID.randomUUID()
         workspaceId = UUID.randomUUID()
-        SharedPostgres.insertHumanUser(jdbc, id = userId, email = "u$userId@example.com", displayName = "T", provider = "google", providerSubject = "sub-$userId")
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = userId,
+            email = "u$userId@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$userId",
+        )
         adopt(userId, workspaceId, create = true)
     }
 

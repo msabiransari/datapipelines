@@ -110,7 +110,7 @@ fun interface ProviderNamespaceAdapter {
             ProviderNamespaceAdapter { row ->
                 when (row.protocol) {
                     AuthProviderRow.PROTOCOL_OIDC -> {
-                        if (row.issuerUri.isNullOrBlank() || row.discoveryUri.isNullOrBlank() || row.jwksUri.isNullOrBlank()) {
+                        if (listOf(row.issuerUri, row.discoveryUri, row.jwksUri).any { it.isNullOrBlank() }) {
                             ProviderNamespaceAdapterEvidence.Unclassified
                         } else {
                             ProviderNamespaceAdapterEvidence.OidcContract()
@@ -118,16 +118,11 @@ fun interface ProviderNamespaceAdapter {
                     }
 
                     AuthProviderRow.PROTOCOL_OAUTH2 -> {
-                        val authUri = row.authorizationUri?.takeIf { it.isNotBlank() }
-                        val tokenUri = row.tokenUri?.takeIf { it.isNotBlank() }
-                        val userInfoUri = row.userInfoUri?.takeIf { it.isNotBlank() }
-                        val nameAttr = row.userNameAttribute?.takeIf { it.isNotBlank() }
-                        if (authUri == null || tokenUri == null || userInfoUri == null || nameAttr == null) {
+                        val endpoints = listOf(row.authorizationUri, row.tokenUri, row.userInfoUri)
+                        if ((endpoints + row.userNameAttribute).any { it.isNullOrBlank() }) {
                             ProviderNamespaceAdapterEvidence.Unclassified
                         } else {
-                            ProviderNamespaceAdapterEvidence.IndependentOAuth2Contract(
-                                endpointsPinned = setOf(authUri, tokenUri, userInfoUri),
-                            )
+                            ProviderNamespaceAdapterEvidence.IndependentOAuth2Contract(endpointsPinned = endpoints.filterNotNull().toSet())
                         }
                     }
 

@@ -53,7 +53,14 @@ class RepositoryPipelineResolverTest {
             "INSERT INTO workspaces (id, name, display_name)" +
                 " VALUES ('$DEFAULT_WORKSPACE_ID', 'default', 'Default')",
         )
-        SharedPostgres.insertHumanUser(jdbc, id = userId, email = "u$userId@example.com", displayName = "T", provider = "google", providerSubject = "sub-$userId")
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = userId,
+            email = "u$userId@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$userId",
+        )
     }
 
     private fun childPipeline(name: String) =

@@ -407,11 +407,13 @@ class SiteDocsE2eTest : SharedLocalAuthE2eBase() {
             DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        SharedE2e.withHumanDirectory("""
-                        INSERT INTO users (email, display_name, provider, provider_subject, is_active, password_hash)
-                        VALUES ('$EMAIL', 'Site Docs', 'local', '$EMAIL', TRUE, '$hash')
-                        ON CONFLICT (email) DO NOTHING
-                        """.trimIndent()),
+                        SharedE2e.withHumanDirectory(
+                            """
+                            INSERT INTO users (email, display_name, provider, provider_subject, is_active, password_hash)
+                            VALUES ('$EMAIL', 'Site Docs', 'local', '$EMAIL', TRUE, '$hash')
+                            ON CONFLICT (email) DO NOTHING
+                            """.trimIndent(),
+                        ),
                     )
                     statement.execute(
                         """

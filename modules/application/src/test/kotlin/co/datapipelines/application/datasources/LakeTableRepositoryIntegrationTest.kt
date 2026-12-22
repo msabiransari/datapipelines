@@ -42,7 +42,14 @@ class LakeTableRepositoryIntegrationTest {
     fun clean() {
         SharedPostgres.ownerJdbc.execute("TRUNCATE lake_tables, datasources, auth_identity_bindings, auth_identities, users CASCADE")
         userId = UUID.randomUUID()
-        SharedPostgres.insertHumanUser(jdbc, id = userId, email = "u$userId@example.com", displayName = "T", provider = "google", providerSubject = "sub-$userId")
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = userId,
+            email = "u$userId@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$userId",
+        )
         jdbc.update(
             "INSERT INTO datasources (name, display_name, dialect, jdbc_url, credential_kind, created_by) " +
                 "VALUES ('sample-lake', 'Sample lake', 'LAKE', 'jdbc:duckdb:', 'none', :actor)",

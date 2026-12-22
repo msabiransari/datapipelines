@@ -29,6 +29,7 @@ import java.util.UUID
  * running under the least-privilege [MetadataLogins.RUNTIME] login against the shipped `V1__business_metadata.sql`.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Suppress("LargeClass") // one repository family over one migrated scratch database
 class BusinessSetupAndRepositoriesIntegrationTest {
     private val scratch: SharedPostgres.DatabaseRef by lazy { SharedPostgres.scratchDatabase("business_auth_repos") }
     private lateinit var migratorJdbc: JdbcTemplate
@@ -41,6 +42,7 @@ class BusinessSetupAndRepositoriesIntegrationTest {
     private lateinit var setupService: BusinessSetupService
 
     @BeforeAll
+    @Suppress("LongMethod") // the linear schema build: migrations, one provider, reconciliation, repositories
     fun initSchema() {
         MetadataLogins.provision(scratch.jdbcUrl, scratch.username, scratch.password)
         migratorJdbc = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password))
@@ -64,7 +66,12 @@ class BusinessSetupAndRepositoriesIntegrationTest {
             conn.createStatement().use { stmt ->
                 stmt.execute("CREATE SCHEMA IF NOT EXISTS business_auth")
                 co.datapipelines.auth.RepoFiles.MIGRATION_PATHS.forEach { path ->
-                    stmt.execute(MetadataLogins.migration(co.datapipelines.auth.RepoFiles.read(path)))
+                    stmt.execute(
+                        MetadataLogins.migration(
+                            co.datapipelines.auth.RepoFiles
+                                .read(path),
+                        ),
+                    )
                 }
                 stmt.execute(bizV1)
                 stmt.execute(bizV2)

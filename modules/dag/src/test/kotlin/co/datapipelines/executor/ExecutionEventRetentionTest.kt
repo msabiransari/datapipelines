@@ -227,14 +227,14 @@ class ExecutionEventRetentionTest {
 
     private fun insertUser(): UUID =
         UUID.randomUUID().also { id ->
-        SharedPostgres.insertHumanUser(
-            jdbc = jdbc.jdbcTemplate,
-            email = "ret-$id@example.com",
-            displayName = "Retention Test",
-            provider = "google",
-            providerSubject = "sub-$id",
-            id = id,
-        )
+            SharedPostgres.insertHumanUser(
+                jdbc = jdbc.jdbcTemplate,
+                email = "ret-$id@example.com",
+                displayName = "Retention Test",
+                provider = "google",
+                providerSubject = "sub-$id",
+                id = id,
+            )
         }
 
     private fun insertPipelineWithVersion(): UUID =

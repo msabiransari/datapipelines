@@ -336,7 +336,11 @@ internal object SharedE2e {
         onConflictDoNothing: Boolean = false,
     ): java.util.UUID =
         insertHumanUser(
-            jdbc = JdbcTemplate(org.springframework.jdbc.datasource.SingleConnectionDataSource(connection, true)),
+            jdbc =
+                JdbcTemplate(
+                    org.springframework.jdbc.datasource
+                        .SingleConnectionDataSource(connection, true),
+                ),
             id = id,
             email = email,
             displayName = displayName,
@@ -351,7 +355,7 @@ internal object SharedE2e {
         )
 
     /**
-     * Rewrites human `INSERT INTO [public.]users (...) VALUES ...` fixture SQL into a single-statement PostgreSQL CTE
+     * Rewrites a human `INSERT INTO users` (or `public.users`) fixture statement into a single-statement PostgreSQL CTE
      * that reserves `public.auth_identities` and populates `auth_identity_id`/`auth_identity_side` (#1337).
      *
      * Multi-statement SQL strings are supported; non-human (`'service'`/`'system'`) inserts and unrelated statements
@@ -381,18 +385,23 @@ internal object SharedE2e {
         val hasId = "id" in cols
         val hasActive = "is_active" in cols
 
-        val seedSelects = buildList {
-            if (!hasId) add("gen_random_uuid() AS id")
-            cols.forEach { col -> add(typedSeedProjection(col)) }
-            if (!hasActive) add("TRUE AS _is_active")
-        }
+        val seedSelects =
+            buildList {
+                if (!hasId) add("gen_random_uuid() AS id")
+                cols.forEach { col -> add(typedSeedProjection(col)) }
+                if (!hasActive) add("TRUE AS _is_active")
+            }
         val activeExpr = if (hasActive) "is_active" else "_is_active"
         val reservedConflict = if (hasOnConflict) "ON CONFLICT DO NOTHING" else ""
         val insertCols = (if (hasId) cols else listOf("id") + cols) + listOf("auth_identity_id", "auth_identity_side")
         val selectCols = (if (hasId) cols else listOf("id") + cols).map { "s.$it" } + listOf("r.id", "'system'")
 
         return buildString {
-            append("WITH raw_seed(").append(cols.joinToString(", ")).append(") AS (VALUES ").append(valuesPart).append("), ")
+            append("WITH raw_seed(")
+                .append(cols.joinToString(", "))
+                .append(") AS (VALUES ")
+                .append(valuesPart)
+                .append("), ")
             append("seed AS (SELECT ").append(seedSelects.joinToString(", ")).append(" FROM raw_seed), ")
             append("reserved AS (")
             append("INSERT INTO public.auth_identities ")

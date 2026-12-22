@@ -74,7 +74,14 @@ class LocalWriteCompatibilityCliIntegrationTest {
                 "VALUES ('defa0000-0000-0000-0000-000000000001', 'default', 'Default') ON CONFLICT (id) DO NOTHING",
         )
         owner = UUID.randomUUID()
-        SharedPostgres.insertHumanUser(jdbc, id = owner, email = "u$owner@example.com", displayName = "T", provider = "google", providerSubject = "sub-$owner")
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = owner,
+            email = "u$owner@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$owner",
+        )
         workspaceId = UUID.randomUUID()
         workspaceName = "w_${workspaceId.toString().replace("-", "")}"
         jdbc.update(

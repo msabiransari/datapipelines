@@ -497,7 +497,14 @@ class LifecycleWriteBoundIntegrationTest {
                 "INSERT INTO workspaces (id, name, display_name) " +
                     "VALUES ('$WORKSPACE', 'default', 'Default') ON CONFLICT DO NOTHING",
             )
-            SharedPostgres.insertHumanUser(seedJdbc, id = userId, email = "p306-$userId@example.com", displayName = "T", provider = "google", providerSubject = "p306-$userId")
+            SharedPostgres.insertHumanUser(
+                seedJdbc,
+                id = userId,
+                email = "p306-$userId@example.com",
+                displayName = "T",
+                provider = "google",
+                providerSubject = "p306-$userId",
+            )
             seedJdbc.update(
                 "INSERT INTO pipelines (id, name, display_name, owner_id, current_version, workspace_id) " +
                     "VALUES (:id, :name, 'P', :owner, 1, '$WORKSPACE')",

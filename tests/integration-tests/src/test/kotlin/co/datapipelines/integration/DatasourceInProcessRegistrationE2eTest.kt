@@ -308,13 +308,15 @@ class DatasourceInProcessRegistrationE2eTest {
             DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        SharedE2e.withHumanDirectory("""
-                        INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
-                            ('$ADMIN_USER_ID', 'e2e-186-admin@datapipelines.test', 'E2E 186 Admin', 'test',
-                             'e2e-186-admin-sub', TRUE, TRUE),
-                            ('$WSADMIN_USER_ID', 'e2e-186-wsadmin@datapipelines.test', 'E2E 186 WsAdmin', 'test',
-                             'e2e-186-wsadmin-sub', TRUE, FALSE)
-                        """.trimIndent()),
+                        SharedE2e.withHumanDirectory(
+                            """
+                            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
+                                ('$ADMIN_USER_ID', 'e2e-186-admin@datapipelines.test', 'E2E 186 Admin', 'test',
+                                 'e2e-186-admin-sub', TRUE, TRUE),
+                                ('$WSADMIN_USER_ID', 'e2e-186-wsadmin@datapipelines.test', 'E2E 186 WsAdmin', 'test',
+                                 'e2e-186-wsadmin-sub', TRUE, FALSE)
+                            """.trimIndent(),
+                        ),
                     )
                     statement.execute(
                         "INSERT INTO workspaces (id, name, display_name)" +

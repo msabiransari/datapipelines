@@ -830,8 +830,10 @@ class RoleWalkE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
                     statement.execute("INSERT INTO workspaces (id, name, display_name) VALUES ('$WS_ID', '$WS_NAME', 'Role Walk')")
                     USERS.forEach { (role, id) ->
                         statement.execute(
-                            SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                                "('$id', '$role@rolewalk.test', '$role', 'test', '$role-sub', TRUE, ${role == "super_admin"})"),
+                            SharedE2e.withHumanDirectory(
+                                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                                    "('$id', '$role@rolewalk.test', '$role', 'test', '$role-sub', TRUE, ${role == "super_admin"})",
+                            ),
                         )
                     }
                     // One membership per workspace role — the super admin holds none (D7).

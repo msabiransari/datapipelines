@@ -115,11 +115,13 @@ class MfaLoginCompletion(
         live: User,
         challenge: MfaChallenge,
     ): Boolean {
-        val identity = dir.findSystemIdentityByAccount(live.id) ?: return false
-        if (identity.state != DirectoryReservationState.ACTIVE || identity.normalizedEmail != live.email) return false
-        if (challenge.loginMethod != LoginMethod.OIDC) return true
-        val pin = challenge.bindingPin ?: return false
-        return pin.matches(dir.findBindingForSide(pin.id, LoginSide.SYSTEM), live.id)
+        val identity = dir.findSystemIdentityByAccount(live.id)
+        val pin = challenge.bindingPin
+        return when {
+            identity?.state != DirectoryReservationState.ACTIVE || identity.normalizedEmail != live.email -> false
+            challenge.loginMethod != LoginMethod.OIDC -> true
+            else -> pin != null && pin.matches(dir.findBindingForSide(pin.id, LoginSide.SYSTEM), live.id)
+        }
     }
 
     private fun <T> requireHeld(

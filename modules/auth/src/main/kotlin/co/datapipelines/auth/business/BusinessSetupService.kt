@@ -1,5 +1,6 @@
 package co.datapipelines.auth.business
 
+import co.datapipelines.auth.DirectoryOwnershipReceipt
 import co.datapipelines.auth.DirectoryReservationCommand
 import co.datapipelines.auth.DirectoryReservationOutcome
 import co.datapipelines.auth.DirectoryWriteContext
@@ -127,40 +128,44 @@ open class BusinessSetupService(
             )
         return when (val outcome = dir.execute(command)) {
             is DirectoryReservationOutcome.Pending -> {
-                BusinessConfiguredSetupResult(
-                    targetPrincipalId = targetUuid,
-                    identityId = requireNotNull(outcome.receipt.identityId),
-                    identityRevision = requireNotNull(outcome.receipt.identityRevision),
-                    generation = outcome.receipt.generation,
-                    value = outcome.value,
-                    correlationId = outcome.receipt.correlationId,
-                )
+                configuredSetupResult(targetUuid, outcome.receipt, outcome.value)
             }
 
             is DirectoryReservationOutcome.Owned -> {
-                BusinessConfiguredSetupResult(
-                    targetPrincipalId = targetUuid,
-                    identityId = requireNotNull(outcome.receipt.identityId),
-                    identityRevision = requireNotNull(outcome.receipt.identityRevision),
-                    generation = outcome.receipt.generation,
-                    value = outcome.value,
-                    correlationId = outcome.receipt.correlationId,
-                )
+                configuredSetupResult(targetUuid, outcome.receipt, outcome.value)
             }
 
             is DirectoryReservationOutcome.Conflict -> {
-                throw BusinessSetupException(outcome.reasonCode, "Declared setup login is unavailable.")
+                refuseSetup(outcome.reasonCode, "Declared setup login is unavailable.")
             }
 
             is DirectoryReservationOutcome.Denied -> {
-                throw BusinessSetupException(outcome.reasonCode, "Configured setup login reservation denied.")
+                refuseSetup(outcome.reasonCode, "Configured setup login reservation denied.")
             }
 
             is DirectoryReservationOutcome.Impaired -> {
-                throw BusinessSetupException(outcome.reasonCode, "Shared login directory is unavailable.")
+                refuseSetup(outcome.reasonCode, "Shared login directory is unavailable.")
             }
         }
     }
+
+    private fun refuseSetup(
+        reasonCode: String,
+        message: String,
+    ): Nothing = throw BusinessSetupException(reasonCode, message)
+
+    private fun <T> configuredSetupResult(
+        targetUuid: UUID,
+        receipt: DirectoryOwnershipReceipt,
+        value: T,
+    ) = BusinessConfiguredSetupResult(
+        targetPrincipalId = targetUuid,
+        identityId = requireNotNull(receipt.identityId),
+        identityRevision = requireNotNull(receipt.identityRevision),
+        generation = receipt.generation,
+        value = value,
+        correlationId = receipt.correlationId,
+    )
 
     private fun requireEnabledInstallation(): BusinessInstallationRow {
         val installation = installationRepo.lockInstallationForUpdate()

@@ -1616,11 +1616,13 @@ class PromotionTransportContractTest {
 
         fun seedAdmin() {
             execute(
-                SharedE2e.withHumanDirectory("""
-                INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
-                VALUES ('$ADMIN_USER_ID', 'transport-contract@datapipelines.test', 'Transport Admin', 'test', 'tx-contract-sub', TRUE, TRUE)
-                ON CONFLICT (id) DO NOTHING
-                """.trimIndent()),
+                SharedE2e.withHumanDirectory(
+                    """
+                    INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
+                    VALUES ('$ADMIN_USER_ID', 'transport-contract@datapipelines.test', 'Transport Admin', 'test', 'tx-contract-sub', TRUE, TRUE)
+                    ON CONFLICT (id) DO NOTHING
+                    """.trimIndent(),
+                ),
             )
         }
     }

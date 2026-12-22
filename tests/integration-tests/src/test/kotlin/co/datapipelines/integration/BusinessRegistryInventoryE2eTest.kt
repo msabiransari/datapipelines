@@ -348,8 +348,10 @@ class BusinessRegistryInventoryE2eTest {
         DriverManager.getConnection(database.jdbcUrl, MetadataLogins.MIGRATOR, database.password).use { conn ->
             conn.createStatement().use { st ->
                 st.execute(
-                    SharedE2e.withHumanDirectory("INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                        "VALUES ('$systemAdminId', 'sysadmin@biz-inv.test', 'Sys Admin', 'local', 'sys-$systemAdminId', TRUE, TRUE)"),
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                            "VALUES ('$systemAdminId', 'sysadmin@biz-inv.test', 'Sys Admin', 'local', 'sys-$systemAdminId', TRUE, TRUE)",
+                    ),
                 )
                 st.execute(
                     "INSERT INTO public.member_authenticators (" +

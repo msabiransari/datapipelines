@@ -510,8 +510,10 @@ class KeyIdentitiesE2eTest : SharedLocalAuthE2eBase() {
     private fun seedRows() {
         metadata { statement ->
             statement.execute(
-                SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)" +
-                    " VALUES ('$ADMIN_USER', '$ADMIN_EMAIL', 'KI Admin', 'test', 'ki-admin', TRUE, TRUE)"),
+                SharedE2e.withHumanDirectory(
+                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)" +
+                        " VALUES ('$ADMIN_USER', '$ADMIN_EMAIL', 'KI Admin', 'test', 'ki-admin', TRUE, TRUE)",
+                ),
             )
             statement.execute(
                 "INSERT INTO workspace_members (workspace_id, user_id, role)" +

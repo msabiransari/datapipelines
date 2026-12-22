@@ -298,13 +298,15 @@ class ExecutionsVisibilityTest : SharedTwoProviderOidcE2eBase() {
         private fun seedRows(): List<String> =
             listOf(
                 "INSERT INTO workspaces (id, name, display_name) VALUES ('$WS_ACME', 'acme', 'Acme')",
-                SharedE2e.withHumanDirectory("""
-                INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
-                    ('$ALICE', '$ALICE@acme.test', 'Alice', 'test', 'alice-sub', TRUE, FALSE),
-                    ('$VERA', '$VERA@acme.test', 'Vera', 'test', 'vera-sub', TRUE, FALSE),
-                    ('$WANDA', '$WANDA@acme.test', 'Wanda', 'test', 'wanda-sub', TRUE, FALSE),
-                    ('$PAM', '$PAM@acme.test', 'Pam', 'test', 'pam-sub', TRUE, FALSE)
-                """.trimIndent()),
+                SharedE2e.withHumanDirectory(
+                    """
+                    INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
+                        ('$ALICE', '$ALICE@acme.test', 'Alice', 'test', 'alice-sub', TRUE, FALSE),
+                        ('$VERA', '$VERA@acme.test', 'Vera', 'test', 'vera-sub', TRUE, FALSE),
+                        ('$WANDA', '$WANDA@acme.test', 'Wanda', 'test', 'wanda-sub', TRUE, FALSE),
+                        ('$PAM', '$PAM@acme.test', 'Pam', 'test', 'pam-sub', TRUE, FALSE)
+                    """.trimIndent(),
+                ),
                 // The API key's identity, built the way V34 and ApiKeyService build one (record §3.3),
                 // and — keys v2 A13 — each mcp key's own identity the same way.
                 """

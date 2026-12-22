@@ -89,6 +89,7 @@ class OidcSuccessHandler(
         }
     }
 
+    @Suppress("ReturnCount") // each refusal answers the browser itself and ends the sign-in
     private fun signIn(
         claims: Map<String, Any>,
         registrationId: String,
@@ -143,6 +144,7 @@ class OidcSuccessHandler(
         completePrimaryLogin(provisioned, registrationId, pin, request, response)
     }
 
+    @Suppress("ReturnCount") // each refusal answers the browser itself and ends the sign-in
     private fun handleReturningBoundCredential(
         binding: AuthIdentityBindingRow,
         claims: Map<String, Any>,
@@ -186,8 +188,7 @@ class OidcSuccessHandler(
     ): VerifiedCredentialInput? {
         val repo = providerRepository ?: return null
         val row = pin?.let { repo.findProviderById(it.id) } ?: repo.findProviderByRegistrationId(registrationId) ?: return null
-        val ns = repo.findProviderNamespace(row.id, row.revision) ?: return null
-        if (!ns.isVerified) return null
+        val ns = repo.findProviderNamespace(row.id, row.revision)?.takeIf { it.isVerified } ?: return null
         return VerifiedCredentialInput(
             providerId = row.id,
             providerRevision = row.revision,

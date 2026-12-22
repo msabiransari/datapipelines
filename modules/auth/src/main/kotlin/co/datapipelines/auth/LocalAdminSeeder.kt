@@ -104,31 +104,37 @@ class LocalAdminSeeder(
         // A losing System bootstrap raises a generic conflict, creates no super admin and never logs the address.
         val encoded = hash ?: secretHasher.hash(checkNotNull(plaintext))
         val form = if (hash != null) "hash" else "plaintext"
-        val user =
-            try {
-                val seedTx: () -> User = {
-                    val created = userService.provisionBootstrapActor()
-                    userRepository.setPassword(created.id, encoded, mustChange = true)
-                    auditLogger.log(
-                        "auth.password.seeded",
-                        userId = created.id,
-                        details = mapOf("actor" to "config", "form" to form),
-                    )
-                    created
-                }
-                tx?.execute { seedTx() } ?: seedTx()
-            } catch (conflict: DirectoryReservationConflictException) {
-                log.warn(
-                    "event=auth.local.seed_conflict reason={} correlation_id={}",
-                    conflict.reasonCode,
-                    conflict.correlationId,
-                )
-                throw conflict
-            }
+        val user = seedAdmin(encoded, form)
         log.warn(
             "event=auth.local.seeded user_id={} " +
                 "message=\"local admin credential seeded from config; it MUST be changed at first login (auth.md §5A.4)\"",
             user.id,
         )
     }
+
+    /** Reservation, user row, password and audit row in one transaction; a lost reservation creates nothing. */
+    private fun seedAdmin(
+        encoded: String,
+        form: String,
+    ): User =
+        try {
+            val seedTx: () -> User = {
+                val created = userService.provisionBootstrapActor()
+                userRepository.setPassword(created.id, encoded, mustChange = true)
+                auditLogger.log(
+                    "auth.password.seeded",
+                    userId = created.id,
+                    details = mapOf("actor" to "config", "form" to form),
+                )
+                created
+            }
+            tx?.execute { seedTx() } ?: seedTx()
+        } catch (conflict: DirectoryReservationConflictException) {
+            log.warn(
+                "event=auth.local.seed_conflict reason={} correlation_id={}",
+                conflict.reasonCode,
+                conflict.correlationId,
+            )
+            throw conflict
+        }
 }

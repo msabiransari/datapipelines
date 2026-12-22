@@ -87,8 +87,10 @@ class PromotionApiStepReceiveIntegrationTest {
     fun seedOnce() {
         if (seeded.compareAndSet(false, true)) {
             jdbc.execute(
-                SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                    "VALUES ('$ADMIN_ID', '$ADMIN_EMAIL', 'API receiver', 'test', 'api-recv', TRUE, TRUE) ON CONFLICT DO NOTHING"),
+                SharedE2e.withHumanDirectory(
+                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                        "VALUES ('$ADMIN_ID', '$ADMIN_EMAIL', 'API receiver', 'test', 'api-recv', TRUE, TRUE) ON CONFLICT DO NOTHING",
+                ),
             )
             jdbc.execute(
                 "INSERT INTO workspace_members (workspace_id, user_id, role) SELECT id, '$ADMIN_ID', 'workspace_admin' " +
@@ -2074,8 +2076,10 @@ class PromotionApiStepReceiveIntegrationTest {
         /** Held case (3): the row holder A locks and the accepted audit insert waits for (a trigger of the test's own). */
         private val HOLD_USER_ID: String = UUID.randomUUID().toString()
         private val HOLD_USER_ROW =
-            SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                "('$HOLD_USER_ID', 'api-hold@datapipelines.test', 'API hold', 'test', 'api-hold', TRUE, FALSE) ON CONFLICT DO NOTHING")
+            SharedE2e.withHumanDirectory(
+                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                    "('$HOLD_USER_ID', 'api-hold@datapipelines.test', 'API hold', 'test', 'api-hold', TRUE, FALSE) ON CONFLICT DO NOTHING",
+            )
         private val AUDIT_HOLD_FUNCTION =
             "CREATE OR REPLACE FUNCTION api_hold_accepted() RETURNS trigger LANGUAGE plpgsql AS " +
                 "\$\$ BEGIN IF NEW.event = '$ACCEPTED' THEN PERFORM 1 FROM users WHERE id = '$HOLD_USER_ID' FOR SHARE; END IF; " +

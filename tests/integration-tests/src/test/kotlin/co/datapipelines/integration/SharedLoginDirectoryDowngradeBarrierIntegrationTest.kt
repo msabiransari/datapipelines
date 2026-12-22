@@ -51,7 +51,12 @@ class SharedLoginDirectoryDowngradeBarrierIntegrationTest {
         shippedBarriers = work.resolve("shipped-barriers").toFile().also(File::mkdirs)
 
         allShipped.listFiles { f -> f.isFile && f.name.endsWith(".sql") }.orEmpty().forEach { file ->
-            val v = VERSION_REGEX.matchEntire(file.name)?.groupValues?.get(1)?.toInt() ?: return@forEach
+            val v =
+                VERSION_REGEX
+                    .matchEntire(file.name)
+                    ?.groupValues
+                    ?.get(1)
+                    ?.toInt() ?: return@forEach
             if (v <= 77) Files.copy(file.toPath(), previousBinary.toPath().resolve(file.name))
             if (v <= 78) Files.copy(file.toPath(), shipped.toPath().resolve(file.name))
         }
@@ -69,7 +74,8 @@ class SharedLoginDirectoryDowngradeBarrierIntegrationTest {
         migrate(db, previousBinary, previousBarriers)
         execute(
             "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES ('11111111-1111-4111-8111-111111111111', 'legacy-v77@example.test', 'Legacy', 'local', 'legacy-v77@example.test', TRUE, FALSE)",
+                "VALUES ('11111111-1111-4111-8111-111111111111', 'legacy-v77@example.test', 'Legacy', 'local'," +
+                " 'legacy-v77@example.test', TRUE, FALSE)",
         )
 
         migrate(db, shipped, shippedBarriers)
@@ -192,7 +198,7 @@ class SharedLoginDirectoryDowngradeBarrierIntegrationTest {
         try {
             target.javaClass.getMethod(method).invoke(target)
         } catch (e: InvocationTargetException) {
-            throw IllegalStateException(e.targetException.message, e.targetException)
+            throw IllegalStateException(e.targetException.message, e)
         }
     }
 

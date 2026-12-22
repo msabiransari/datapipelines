@@ -186,11 +186,13 @@ class ExecutionStartedRowOrderE2eTest : SharedTwoProviderOidcE2eBase() {
         DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    SharedE2e.withHumanDirectory("""
-                    INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
-                    VALUES ('$ADMIN_USER_ID', 'e2e-306-admin@datapipelines.test', 'e2e-306-admin', 'test', 'sub-$ADMIN_USER_ID', TRUE, TRUE)
-                    ON CONFLICT (id) DO NOTHING
-                    """.trimIndent()),
+                    SharedE2e.withHumanDirectory(
+                        """
+                        INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
+                        VALUES ('$ADMIN_USER_ID', 'e2e-306-admin@datapipelines.test', 'e2e-306-admin', 'test', 'sub-$ADMIN_USER_ID', TRUE, TRUE)
+                        ON CONFLICT (id) DO NOTHING
+                        """.trimIndent(),
+                    ),
                 )
             }
             connection.createStatement().use { statement ->

@@ -203,6 +203,7 @@ class BusinessMetadataStartupIntegrationTest {
         }
     }
 
+    @Suppress("LongMethod") // one linear seed: every parent of the pending rows, in foreign-key order
     private fun seedPendingBusinessState(runtime: JdbcTemplate): Triple<UUID, UUID, UUID> {
         val receiptId = UUID.randomUUID()
         val principalId = UUID.randomUUID()

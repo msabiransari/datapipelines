@@ -827,8 +827,10 @@ class RestoreOutboundPinsE2eTest : SharedOneProviderNoSchedulerE2eBase() {
                     )
                     // A super admin (instance datasources) who is also this workspace's admin (an author there).
                     statement.execute(
-                        SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
-                            " ('$ADMIN_ID', 'e2e-517c-$RUN@datapipelines.test', 'E2E 517c', 'test', 'e2e-517c-$RUN', TRUE, TRUE)"),
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
+                                " ('$ADMIN_ID', 'e2e-517c-$RUN@datapipelines.test', 'E2E 517c', 'test', 'e2e-517c-$RUN', TRUE, TRUE)",
+                        ),
                     )
                     statement.execute(
                         "INSERT INTO workspace_members (workspace_id, user_id, role) " +

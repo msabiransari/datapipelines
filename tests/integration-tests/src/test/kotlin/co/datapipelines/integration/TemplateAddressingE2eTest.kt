@@ -392,10 +392,12 @@ class TemplateAddressingE2eTest : SharedTwoProviderOidcE2eBase() {
             DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        SharedE2e.withHumanDirectory("""
-                        INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
-                        VALUES ('$ADMIN_USER_ID', 'e2e-043@datapipelines.test', 'E2E 043', 'test', 'e2e-043-sub', TRUE, TRUE)
-                        """.trimIndent()),
+                        SharedE2e.withHumanDirectory(
+                            """
+                            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
+                            VALUES ('$ADMIN_USER_ID', 'e2e-043@datapipelines.test', 'E2E 043', 'test', 'e2e-043-sub', TRUE, TRUE)
+                            """.trimIndent(),
+                        ),
                     )
                 }
             }

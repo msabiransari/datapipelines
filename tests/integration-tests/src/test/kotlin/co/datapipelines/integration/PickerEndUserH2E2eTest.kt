@@ -633,8 +633,10 @@ class PickerEndUserH2E2eTest : SharedLocalAuthE2eBase() {
             sql("INSERT INTO workspaces (id, name, display_name) VALUES ('$id', '$name', '$name')")
         }
         sql(
-            SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                "('$SETUP_ID', 'setup@h2e.test', 'setup', 'test', 'h2e-setup', TRUE, TRUE)"),
+            SharedE2e.withHumanDirectory(
+                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                    "('$SETUP_ID', 'setup@h2e.test', 'setup', 'test', 'h2e-setup', TRUE, TRUE)",
+            ),
         )
         listOf(WORKSPACE_ID, TARGET_ID).forEach { id ->
             sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$id', '$SETUP_ID', 'workspace_admin')")

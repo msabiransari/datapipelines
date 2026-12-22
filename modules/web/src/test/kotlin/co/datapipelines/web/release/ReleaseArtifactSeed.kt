@@ -1,7 +1,5 @@
 package co.datapipelines.web.release
 
-import co.datapipelines.web.SharedPostgres
-
 import co.datapipelines.pipeline.Node
 import co.datapipelines.pipeline.NodeOutput
 import co.datapipelines.pipeline.NodeType
@@ -25,6 +23,7 @@ import co.datapipelines.visualization.RendererSpec
 import co.datapipelines.visualization.TransformBinding
 import co.datapipelines.visualization.VisualizationBody
 import co.datapipelines.visualization.VisualizationOccurrence
+import co.datapipelines.web.SharedPostgres
 import com.fasterxml.jackson.databind.node.JsonNodeFactory
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
@@ -55,7 +54,14 @@ class ReleaseArtifactSeed(
         owner.execute("TRUNCATE auth_identity_bindings, auth_identities, users CASCADE")
         userId = UUID.randomUUID()
         workspaceId = UUID.randomUUID()
-        SharedPostgres.insertHumanUser(jdbc, id = userId, email = "u$userId@example.com", displayName = "T", provider = "google", providerSubject = "sub-$userId")
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = userId,
+            email = "u$userId@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$userId",
+        )
         jdbc.update(
             "INSERT INTO workspaces (id, name, display_name, created_by) VALUES (:id, :name, 'W', :owner)",
             mapOf("id" to workspaceId, "name" to "w_${workspaceId.toString().replace("-", "")}", "owner" to userId),

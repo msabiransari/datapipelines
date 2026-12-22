@@ -66,7 +66,14 @@ class PromotableViewsStatementCountTest {
             "INSERT INTO workspaces (id, name, display_name) VALUES (:id, :name, 'Ops')",
             mapOf("id" to workspace, "name" to "ops-$workspace"),
         )
-        SharedPostgres.insertHumanUser(jdbc, id = author, email = "p$author@example.com", displayName = "T", provider = "google", providerSubject = "sub-$author")
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = author,
+            email = "p$author@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$author",
+        )
         val repository = DashboardRepository(jdbc)
         SEEDED_NAMES.forEach { name ->
             repository.create(

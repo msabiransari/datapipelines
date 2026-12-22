@@ -116,7 +116,14 @@ class WebPersistenceIntegrationTest {
         TestRedis.flush(redis)
         userId =
             UUID.randomUUID().also { id ->
-                SharedPostgres.insertHumanUser(jdbc, id = id, email = "u$id@example.com", displayName = "T", provider = "google", providerSubject = "sub-$id")
+                SharedPostgres.insertHumanUser(
+                    jdbc,
+                    id = id,
+                    email = "u$id@example.com",
+                    displayName = "T",
+                    provider = "google",
+                    providerSubject = "sub-$id",
+                )
             }
         pipelineId =
             UUID.randomUUID().also { id ->

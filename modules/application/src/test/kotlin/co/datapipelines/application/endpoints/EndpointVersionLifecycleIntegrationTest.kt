@@ -487,7 +487,14 @@ class EndpointVersionLifecycleIntegrationTest {
         listOf(endpoints.findById(id)?.id, pointer(id), versions.list(id).map { it.version to it.status to it.bodyHash }, bindings())
 
     private fun user(id: UUID) {
-        SharedPostgres.insertHumanUser(jdbc, id = id, email = "u$id@example.com", displayName = "T", provider = "google", providerSubject = "sub-$id")
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = id,
+            email = "u$id@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$id",
+        )
     }
 
     private fun workspace(id: UUID) {

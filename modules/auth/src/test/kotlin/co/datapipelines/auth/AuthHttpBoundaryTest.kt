@@ -275,7 +275,7 @@ class AuthHttpBoundaryTest {
 
     @BeforeAll
     fun seed() {
-        // The shared container arrives migrated — but a TRUNCATE public.auth_identity_bindings, public.auth_identities, users CASCADE from an
+        // The shared container arrives migrated — but a TRUNCATE users CASCADE from an
         // earlier suite in this JVM takes `workspaces` with it (the FK cascade is by
         // constraint, not by data), and apiKeyService.issue writes api_keys.workspace_id
         // (the V4 pin). The fixture makes its own world instead of assuming one (#146).
@@ -285,7 +285,10 @@ class AuthHttpBoundaryTest {
         // A13) — the owner named in `created_by` is who may revoke them, and is never consulted
         // at validation. Each key carries its own identity row, so the dead keys this fixture
         // needs belong to OTHER creators; the revoked one is inserted live BEFORE its revoke.
-        val deadKeyOwner = UserRepository(jdbc).insertHumanFixture("agent-dead@company.com", "Agent Dead", null, "keycloak", "sub-2", isAdmin = false)
+        val deadKeyOwner =
+            UserRepository(
+                jdbc,
+            ).insertHumanFixture("agent-dead@company.com", "Agent Dead", null, "keycloak", "sub-2", isAdmin = false)
         val revokedKeyOwner =
             UserRepository(jdbc)
                 .insertHumanFixture("agent-revoked@company.com", "Agent Revoked", null, "keycloak", "sub-3", isAdmin = false)
@@ -300,7 +303,9 @@ class AuthHttpBoundaryTest {
         // A user mid forced-change (§5A.4): the gate reads must_change_password
         // from the row on every request, so seeding it here is enough.
         val mustChangeUser =
-            UserRepository(jdbc).insertHumanFixture("mustchange@company.com", "Must Change", null, "local", "mustchange@company.com", isAdmin = false)
+            UserRepository(
+                jdbc,
+            ).insertHumanFixture("mustchange@company.com", "Must Change", null, "local", "mustchange@company.com", isAdmin = false)
         UserRepository(jdbc).setPassword(mustChangeUser.id, "not-a-real-hash", mustChange = true)
         mustChangeSession = TestMfaSupport.issueAssuredSession(jwtService, mfaRepository, mfaSealer, mustChangeUser)
     }

@@ -206,8 +206,10 @@ class DependenciesBlockedStatementE2eTest {
                 connection.createStatement().use { s ->
                     s.execute("INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Blocked')")
                     s.execute(
-                        SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                            "('$AUTHOR', 'author@blocked875.test', 'author', 'test', 'blocked875-author', TRUE, FALSE)"),
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                                "('$AUTHOR', 'author@blocked875.test', 'author', 'test', 'blocked875-author', TRUE, FALSE)",
+                        ),
                     )
                     s.execute("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WORKSPACE_ID', '$AUTHOR', 'author')")
                     s.execute(

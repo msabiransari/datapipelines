@@ -181,8 +181,10 @@ class DependencyTargetMarksE2eTest {
         /** The one person beside the admin: a VIEWER of the source's workspace, no deployment admin. */
         private fun seedViewerOnSource() {
             devJdbc.execute(
-                SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)" +
-                    " VALUES ('$VIEWER_ID', '$VIEWER_EMAIL', 'E2E Viewer', 'test', 'e2e-viewer-888', TRUE, FALSE)"),
+                SharedE2e.withHumanDirectory(
+                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)" +
+                        " VALUES ('$VIEWER_ID', '$VIEWER_EMAIL', 'E2E Viewer', 'test', 'e2e-viewer-888', TRUE, FALSE)",
+                ),
             )
             devJdbc.execute(
                 "INSERT INTO workspace_members (workspace_id, user_id, role)" +

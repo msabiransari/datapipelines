@@ -1229,10 +1229,12 @@ class PublishedEndpointE2eTest : SharedLocalAuthE2eBase() {
             .use { connection ->
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        SharedE2e.withHumanDirectory("""
-                        INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
-                        VALUES ('$ADMIN_USER', 'ep-admin@datapipelines.test', 'EP Admin', 'test', 'ep-admin', TRUE, TRUE)
-                        """.trimIndent()),
+                        SharedE2e.withHumanDirectory(
+                            """
+                            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
+                            VALUES ('$ADMIN_USER', 'ep-admin@datapipelines.test', 'EP Admin', 'test', 'ep-admin', TRUE, TRUE)
+                            """.trimIndent(),
+                        ),
                     )
                     // A SECOND workspace, so "a user key of another workspace" is a real refusal
                     // rather than a missing membership.

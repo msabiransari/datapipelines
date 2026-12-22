@@ -63,8 +63,10 @@ class SelectorSaturationE2eTest : SharedLocalAuthE2eBase() {
     fun `fixture - an observed source, a key, one picker's set and its board`() {
         sql("INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', '$WORKSPACE')")
         sql(
-            SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                "('$SETUP_ID', 'setup@dsat.test', 'setup', 'test', 'dsat-setup', TRUE, TRUE)"),
+            SharedE2e.withHumanDirectory(
+                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                    "('$SETUP_ID', 'setup@dsat.test', 'setup', 'test', 'dsat-setup', TRUE, TRUE)",
+            ),
         )
         sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WORKSPACE_ID', '$SETUP_ID', 'workspace_admin')")
         sql(

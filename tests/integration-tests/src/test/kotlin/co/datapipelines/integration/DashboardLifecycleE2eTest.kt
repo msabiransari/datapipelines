@@ -314,12 +314,14 @@ class DashboardLifecycleE2eTest {
         val admin = ADMIN_ID
         sql("INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Dashboard E2E')")
         sql(
-            SharedE2e.withHumanDirectory("""
-            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
-                ('$ADMIN_ID', 'db-admin@e2e.test', 'DB Admin', 'test', 'db-admin-sub', TRUE, FALSE),
-                ('$PROMOTER_ID', 'db-promoter@e2e.test', 'DB Promoter', 'test', 'db-promoter-sub', TRUE, FALSE),
-                ('$VIEWER_ID', 'db-viewer@e2e.test', 'DB Viewer', 'test', 'db-viewer-sub', TRUE, FALSE)
-            """.trimIndent()),
+            SharedE2e.withHumanDirectory(
+                """
+                INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
+                    ('$ADMIN_ID', 'db-admin@e2e.test', 'DB Admin', 'test', 'db-admin-sub', TRUE, FALSE),
+                    ('$PROMOTER_ID', 'db-promoter@e2e.test', 'DB Promoter', 'test', 'db-promoter-sub', TRUE, FALSE),
+                    ('$VIEWER_ID', 'db-viewer@e2e.test', 'DB Viewer', 'test', 'db-viewer-sub', TRUE, FALSE)
+                """.trimIndent(),
+            ),
         )
         sql(
             """

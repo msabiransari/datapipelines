@@ -690,8 +690,10 @@ class ResultRetentionE2eTest : SharedOneProviderOidcE2eBase() {
                 }
             conn
                 .prepareStatement(
-                    SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                        "VALUES (?, 'r01-admin@test.local', 'R01 Admin', 'test', 'r01-admin-sub', TRUE, TRUE)"),
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                            "VALUES (?, 'r01-admin@test.local', 'R01 Admin', 'test', 'r01-admin-sub', TRUE, TRUE)",
+                    ),
                 ).use { ps ->
                     ps.setObject(1, adminUserId)
                     ps.executeUpdate()

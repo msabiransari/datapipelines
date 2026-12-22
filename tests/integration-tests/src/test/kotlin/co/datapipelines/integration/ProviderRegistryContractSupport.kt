@@ -158,10 +158,12 @@ internal object RegistryContractFixtures {
     ): AuthenticatedPrincipal {
         val id = UUID.randomUUID()
         harness.migrator.update(
-            SharedE2e.withHumanDirectory("""
-            INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind, password_hash)
-            VALUES (?, ?, 'Super Admin', 'local', ?, TRUE, TRUE, 'human', '${'$'}argon2id${'$'}v=19${'$'}m=19456,t=2,p=1${'$'}stub')
-            """.trimIndent()),
+            SharedE2e.withHumanDirectory(
+                """
+                INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind, password_hash)
+                VALUES (?, ?, 'Super Admin', 'local', ?, TRUE, TRUE, 'human', '${'$'}argon2id${'$'}v=19${'$'}m=19456,t=2,p=1${'$'}stub')
+                """.trimIndent(),
+            ),
             id,
             email,
             "local-$id",

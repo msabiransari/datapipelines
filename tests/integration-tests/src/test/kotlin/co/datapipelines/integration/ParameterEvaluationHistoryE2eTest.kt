@@ -261,12 +261,14 @@ class ParameterEvaluationHistoryE2eTest {
     private fun seedPeople() {
         sql("INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Evaluation history E2E')")
         sql(
-            SharedE2e.withHumanDirectory("""
-            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
-                ('$ADMIN_ID', 'pe376-admin@e2e.test', 'PE Admin', 'test', 'pe376-admin-sub', TRUE, TRUE),
-                ('$VIEWER_ID', 'pe376-viewer@e2e.test', 'PE Viewer', 'test', 'pe376-viewer-sub', TRUE, FALSE),
-                ('$PROMOTER_ID', 'pe376-promoter@e2e.test', 'PE Promoter', 'test', 'pe376-promoter-sub', TRUE, FALSE)
-            """.trimIndent()),
+            SharedE2e.withHumanDirectory(
+                """
+                INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
+                    ('$ADMIN_ID', 'pe376-admin@e2e.test', 'PE Admin', 'test', 'pe376-admin-sub', TRUE, TRUE),
+                    ('$VIEWER_ID', 'pe376-viewer@e2e.test', 'PE Viewer', 'test', 'pe376-viewer-sub', TRUE, FALSE),
+                    ('$PROMOTER_ID', 'pe376-promoter@e2e.test', 'PE Promoter', 'test', 'pe376-promoter-sub', TRUE, FALSE)
+                """.trimIndent(),
+            ),
         )
         sql(
             """

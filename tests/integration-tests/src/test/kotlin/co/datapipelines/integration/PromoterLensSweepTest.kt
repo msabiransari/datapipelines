@@ -1798,8 +1798,10 @@ class PromoterLensSweepTest {
             statement.execute("INSERT INTO workspaces (id, name, display_name) VALUES ('$WS_ID', '$WS_NAME', 'Lens Walk')")
             USERS.forEach { (role, id) ->
                 statement.execute(
-                    SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                        "('$id', '$role@lenswalk.test', '$role', 'test', '$role-lens-sub', TRUE, FALSE)"),
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                            "('$id', '$role@lenswalk.test', '$role', 'test', '$role-lens-sub', TRUE, FALSE)",
+                    ),
                 )
                 statement.execute("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WS_ID', '$id', '$role')")
             }

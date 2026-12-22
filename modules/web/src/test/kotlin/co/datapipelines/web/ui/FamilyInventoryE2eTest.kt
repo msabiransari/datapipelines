@@ -53,7 +53,14 @@ class FamilyInventoryE2eTest {
 
     @BeforeEach
     fun seedContext() {
-        SharedPostgres.insertHumanUser(jdbc, id = actor, email = "$actor@inventory.test", displayName = "T", provider = "google", providerSubject = "$actor@inventory.test")
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = actor,
+            email = "$actor@inventory.test",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "$actor@inventory.test",
+        )
         listOf(workspace, otherWorkspace).forEach { id ->
             jdbc.update(
                 "INSERT INTO workspaces (id, name, display_name) VALUES (:id, :name, 'Inventory')",

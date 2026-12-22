@@ -617,14 +617,18 @@ class DashboardPickerEndUserE2eTest : SharedLocalAuthHighRateLimitE2eBase() {
     private fun seedPeople() {
         sql("INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Pickers')")
         sql(
-            SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                "('$SETUP_ID', 'setup@dpick.test', 'setup', 'test', 'dpick-setup', TRUE, TRUE)"),
+            SharedE2e.withHumanDirectory(
+                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                    "('$SETUP_ID', 'setup@dpick.test', 'setup', 'test', 'dpick-setup', TRUE, TRUE)",
+            ),
         )
         sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WORKSPACE_ID', '$SETUP_ID', 'workspace_admin')")
         USERS.forEach { (role, id) ->
             sql(
-                SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                    "('$id', '$role@dpick.test', '$role', 'test', 'dpick-$role', TRUE, ${role == SUPER_ADMIN})"),
+                SharedE2e.withHumanDirectory(
+                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                        "('$id', '$role@dpick.test', '$role', 'test', 'dpick-$role', TRUE, ${role == SUPER_ADMIN})",
+                ),
             )
             if (role != SUPER_ADMIN) {
                 sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WORKSPACE_ID', '$id', '$role')")

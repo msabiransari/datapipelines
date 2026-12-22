@@ -7,7 +7,7 @@ import java.util.UUID
  * Test-only [SharedLoginDirectoryPort] backed by real PostgreSQL [SharedLoginDirectoryRepository]
  * for `modules/auth` integration suites that construct [UserService] directly without `modules/application`.
  */
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "ReturnCount") // a directory double: one early outcome per refusal
 internal class AuthTestDirectoryPort(
     private val repository: SharedLoginDirectoryRepository,
     private val tx: TransactionTemplate,
@@ -58,9 +58,13 @@ internal class AuthTestDirectoryPort(
                     -> handleEmailOnly(command)
 
                     ReservationIntentKind.SYSTEM_FEDERATED_RETURNING -> handleReturning(command)
+
                     ReservationIntentKind.SYSTEM_FEDERATED_CLAIM -> handleFederatedClaim(command)
+
                     ReservationIntentKind.SYSTEM_IDENTITY_RESET -> handleReset(command)
+
                     ReservationIntentKind.SYSTEM_ACCOUNT_STATE_CHANGE -> handleStatusChange(command)
+
                     else -> DirectoryReservationOutcome.Denied("unsupported_test_intent", command.correlationId)
                 }
             if (result !is DirectoryReservationOutcome.Owned && result !is DirectoryReservationOutcome.Pending) {

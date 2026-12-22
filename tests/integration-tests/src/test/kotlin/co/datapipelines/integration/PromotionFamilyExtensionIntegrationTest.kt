@@ -372,8 +372,10 @@ class PromotionFamilyExtensionIntegrationTest : SharedOneProviderNoSchedulerE2eB
     private fun newUser(): UUID =
         UUID.randomUUID().also { id ->
             jdbc.update(
-                SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)" +
-                    " VALUES (?, ?, 'Promotion peer', 'test', ?, TRUE, FALSE)"),
+                SharedE2e.withHumanDirectory(
+                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)" +
+                        " VALUES (?, ?, 'Promotion peer', 'test', ?, TRUE, FALSE)",
+                ),
                 id,
                 "$id@promotion.invalid",
                 id.toString(),

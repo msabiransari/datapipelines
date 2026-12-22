@@ -502,8 +502,10 @@ class StaticCacheHeadersE2eTest : SharedOneProviderOidcE2eBase() {
         val key = E2eAuth.generateKey("scache-mcp-1023")
         sql("INSERT INTO workspaces (id, name, display_name) VALUES ('$workspace', 'scache-${workspace.take(8)}', 'Static cache E2E')")
         sql(
-            SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                "('$admin', 'scache-$admin@e2e.test', 'SC Admin', 'test', 'scache-$admin', TRUE, FALSE)"),
+            SharedE2e.withHumanDirectory(
+                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                    "('$admin', 'scache-$admin@e2e.test', 'SC Admin', 'test', 'scache-$admin', TRUE, FALSE)",
+            ),
         )
         sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$workspace', '$admin', 'workspace_admin')")
         sql(

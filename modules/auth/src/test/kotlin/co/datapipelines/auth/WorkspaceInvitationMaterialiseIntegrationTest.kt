@@ -63,7 +63,8 @@ class WorkspaceInvitationMaterialiseIntegrationTest {
         inviter = users.findByEmail("inviter@company.com").shouldNotBeNull()
     }
 
-    private fun alice(email: String): User = users.insertHumanFixture(email, email.substringBefore('@'), null, "google", "sub-$email", isAdmin = false)
+    private fun alice(email: String): User =
+        users.insertHumanFixture(email, email.substringBefore('@'), null, "google", "sub-$email", isAdmin = false)
 
     private fun insertWorkspace(name: String): Workspace {
         jdbc.jdbcTemplate.update(

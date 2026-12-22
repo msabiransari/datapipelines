@@ -285,8 +285,10 @@ class McpVisualizationTestsE2eTest : SharedOneProviderNoSchedulerE2eBase() {
                 connection.createStatement().use { st ->
                     st.execute("INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'MCP tests E2E')")
                     st.execute(
-                        SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                            "('$CREATOR_ID', 'mt-creator@e2e.test', 'MT Creator', 'test', 'mt-creator-sub', TRUE, FALSE)"),
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                                "('$CREATOR_ID', 'mt-creator@e2e.test', 'MT Creator', 'test', 'mt-creator-sub', TRUE, FALSE)",
+                        ),
                     )
                     st.execute(
                         "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES " +

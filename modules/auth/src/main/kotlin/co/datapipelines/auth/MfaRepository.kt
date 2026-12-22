@@ -25,7 +25,7 @@ import java.util.UUID
  * 2. `public.member_authenticators` SECOND (one row per member).
  * 3. `public.member_mfa_enrollment_authorizations` THIRD.
  */
-@Suppress("TooManyFunctions") // one focused SQL statement per persistence operation
+@Suppress("TooManyFunctions", "LargeClass") // one focused SQL statement per persistence operation
 class MfaRepository(
     private val jdbc: NamedParameterJdbcTemplate,
 ) {

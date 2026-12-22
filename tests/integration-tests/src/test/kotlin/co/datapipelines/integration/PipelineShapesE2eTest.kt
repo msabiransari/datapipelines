@@ -330,11 +330,13 @@ class PipelineShapesE2eTest : SharedTwoProviderOidcE2eBase() {
                     READER_USER_ID to "e2e-reader@datapipelines.test",
                 )) {
                     statement.execute(
-                        SharedE2e.withHumanDirectory("""
-                        INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
-                        VALUES ('$userId', '$email', '$email', 'test', 'sub-$userId', TRUE, ${userId == ADMIN_USER_ID})
-                        ON CONFLICT (id) DO NOTHING
-                        """.trimIndent()),
+                        SharedE2e.withHumanDirectory(
+                            """
+                            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
+                            VALUES ('$userId', '$email', '$email', 'test', 'sub-$userId', TRUE, ${userId == ADMIN_USER_ID})
+                            ON CONFLICT (id) DO NOTHING
+                            """.trimIndent(),
+                        ),
                     )
                 }
             }

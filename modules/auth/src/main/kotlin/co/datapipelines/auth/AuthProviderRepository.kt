@@ -18,7 +18,7 @@ import java.util.UUID
  * expiry, and revision changes take effect immediately across all replicas.
  * `public.auth_registry_audit` is strictly INSERT-ONLY (`AuthRegistryAuditAppendOnlyTest`).
  */
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LargeClass") // one focused SQL statement per registry or namespace operation
 class AuthProviderRepository(
     private val jdbc: JdbcTemplate,
     private val objectMapper: ObjectMapper,

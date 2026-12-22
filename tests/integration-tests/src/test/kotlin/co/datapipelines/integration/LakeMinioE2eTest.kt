@@ -457,12 +457,14 @@ class LakeMinioE2eTest : SharedOneProviderOidcE2eBase() {
             DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { connection ->
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        SharedE2e.withHumanDirectory("""
-                        INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
-                        VALUES ('$ADMIN_USER_ID', 'e2e-lake-it@datapipelines.test', 'E2E Lake IT', 'test',
-                                'e2e-lake-it-sub', TRUE, TRUE)
-                        ON CONFLICT (id) DO NOTHING
-                        """.trimIndent()),
+                        SharedE2e.withHumanDirectory(
+                            """
+                            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
+                            VALUES ('$ADMIN_USER_ID', 'e2e-lake-it@datapipelines.test', 'E2E Lake IT', 'test',
+                                    'e2e-lake-it-sub', TRUE, TRUE)
+                            ON CONFLICT (id) DO NOTHING
+                            """.trimIndent(),
+                        ),
                     )
                 }
             }

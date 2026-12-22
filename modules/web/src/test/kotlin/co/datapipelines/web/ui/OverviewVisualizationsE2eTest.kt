@@ -68,7 +68,14 @@ class OverviewVisualizationsE2eTest {
 
     @BeforeEach
     fun seed() {
-        SharedPostgres.insertHumanUser(jdbc, id = actor, email = "$actor@overview.test", displayName = "T", provider = "google", providerSubject = "$actor@overview.test")
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = actor,
+            email = "$actor@overview.test",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "$actor@overview.test",
+        )
         listOf(workspace, other).forEach { id ->
             jdbc.update(
                 "INSERT INTO workspaces (id, name, display_name) VALUES (:id, :name, 'Overview')",

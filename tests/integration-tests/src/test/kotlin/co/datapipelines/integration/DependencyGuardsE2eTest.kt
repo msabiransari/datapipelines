@@ -453,11 +453,13 @@ class DependencyGuardsE2eTest {
                 "VALUES ('$OTHER_WORKSPACE_ID', '$OTHER_WORKSPACE', 'Dependency guards E2E (B)')",
         )
         sql(
-            SharedE2e.withHumanDirectory("""
-            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
-                ('$ADMIN_ID', 'dg-admin@e2e.test', 'DG Admin', 'test', 'dg-admin-sub', TRUE, FALSE),
-                ('$PROMOTER_ID', 'dg-promoter@e2e.test', 'DG Promoter', 'test', 'dg-promoter-sub', TRUE, FALSE)
-            """.trimIndent()),
+            SharedE2e.withHumanDirectory(
+                """
+                INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
+                    ('$ADMIN_ID', 'dg-admin@e2e.test', 'DG Admin', 'test', 'dg-admin-sub', TRUE, FALSE),
+                    ('$PROMOTER_ID', 'dg-promoter@e2e.test', 'DG Promoter', 'test', 'dg-promoter-sub', TRUE, FALSE)
+                """.trimIndent(),
+            ),
         )
         sql(
             """

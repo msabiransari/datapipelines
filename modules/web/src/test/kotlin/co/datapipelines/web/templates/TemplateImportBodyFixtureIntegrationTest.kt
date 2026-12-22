@@ -39,7 +39,14 @@ class TemplateImportBodyFixtureIntegrationTest {
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE', 'default', 'default') ON CONFLICT DO NOTHING",
         )
-        SharedPostgres.insertHumanUser(jdbc, id = actor, email = "u$actor@example.com", displayName = "T", provider = "google", providerSubject = "sub-$actor")
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = actor,
+            email = "u$actor@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$actor",
+        )
         val validator = mockk<TemplateValidator>()
         every { validator.validateOrThrow(any(), any()) } answers { firstArg() }
         imports = TemplateImportService(templates, validator, CitableFacts.NONE, TemplateImplementsRepository(jdbc))

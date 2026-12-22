@@ -148,8 +148,10 @@ class ScheduleNotificationMailOffE2eTest {
     private fun seed() {
         sql("INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Notification off E2E')")
         sql(
-            SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                "('$ADMIN_ID', 'notify-off-admin@e2e.test', 'Notify Off Admin', 'test', 'notify-off-admin-sub', TRUE, TRUE)"),
+            SharedE2e.withHumanDirectory(
+                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                    "('$ADMIN_ID', 'notify-off-admin@e2e.test', 'Notify Off Admin', 'test', 'notify-off-admin-sub', TRUE, TRUE)",
+            ),
         )
         sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WORKSPACE_ID', '$ADMIN_ID', 'workspace_admin')")
         DriverManager.getConnection(H2_JDBC_URL, H2_USER, H2_PASSWORD).use { connection ->

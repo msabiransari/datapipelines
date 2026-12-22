@@ -104,13 +104,38 @@ class MfaFactorResetIntegrationTest {
     }
 
     @Test
+    @Suppress("LongMethod") // one account of each kind against one predicate
     fun `isEligibleBootstrapMember admits active human admins, active workspace members and invitees only`() {
         val suffix = UUID.randomUUID().toString().take(8)
         val superAdmin = users.insertHumanFixture("boot-admin-$suffix@example.test", "Admin", null, "local", "ba-$suffix", isAdmin = true)
-        val activeMember = users.insertHumanFixture("boot-member-$suffix@example.test", "Member", null, "local", "bm-$suffix", isAdmin = false)
+        val activeMember =
+            users.insertHumanFixture(
+                "boot-member-$suffix@example.test",
+                "Member",
+                null,
+                "local",
+                "bm-$suffix",
+                isAdmin = false,
+            )
         val invitee = users.insertHumanFixture("boot-invitee-$suffix@example.test", "Invitee", null, "local", "bi-$suffix", isAdmin = false)
-        val deactivatedOnly = users.insertHumanFixture("boot-deact-$suffix@example.test", "Deact", null, "local", "bd-$suffix", isAdmin = false)
-        val inactiveUser = users.insertHumanFixture("boot-inactive-$suffix@example.test", "Inactive", null, "local", "bin-$suffix", isAdmin = true)
+        val deactivatedOnly =
+            users.insertHumanFixture(
+                "boot-deact-$suffix@example.test",
+                "Deact",
+                null,
+                "local",
+                "bd-$suffix",
+                isAdmin = false,
+            )
+        val inactiveUser =
+            users.insertHumanFixture(
+                "boot-inactive-$suffix@example.test",
+                "Inactive",
+                null,
+                "local",
+                "bin-$suffix",
+                isAdmin = true,
+            )
         val serviceUser =
             users.insert(
                 "boot-svc-$suffix@example.test",

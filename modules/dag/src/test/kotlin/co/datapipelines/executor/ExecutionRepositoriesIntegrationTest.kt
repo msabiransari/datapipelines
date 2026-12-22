@@ -788,14 +788,14 @@ class ExecutionRepositoriesIntegrationTest {
 
     private fun insertUser(): UUID =
         UUID.randomUUID().also { id ->
-        SharedPostgres.insertHumanUser(
-            jdbc = jdbc.jdbcTemplate,
-            email = "u$id@example.com",
-            displayName = "Test User",
-            provider = "google",
-            providerSubject = "sub-$id",
-            id = id,
-        )
+            SharedPostgres.insertHumanUser(
+                jdbc = jdbc.jdbcTemplate,
+                email = "u$id@example.com",
+                displayName = "Test User",
+                provider = "google",
+                providerSubject = "sub-$id",
+                id = id,
+            )
         }
 
     private fun insertPipelineWithVersion(owner: UUID): UUID =

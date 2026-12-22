@@ -435,9 +435,12 @@ class DemoApiKeyE2eTest {
         connection().use { c ->
             c.createStatement().use { s ->
                 s.execute(
-                    SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)" +
-                        " VALUES ('$WS_ADMIN_USER', '$WS_ADMIN_EMAIL', 'Demo API E2E workspace admin', 'test', 'demo-api-e2e-ws-admin'," +
-                        " TRUE, FALSE) ON CONFLICT (id) DO NOTHING"),
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)" +
+                            " VALUES ('$WS_ADMIN_USER', '$WS_ADMIN_EMAIL', 'Demo API E2E workspace admin', 'test'," +
+                            " 'demo-api-e2e-ws-admin'," +
+                            " TRUE, FALSE) ON CONFLICT (id) DO NOTHING",
+                    ),
                 )
                 s.execute(
                     "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$demoId', '$WS_ADMIN_USER', 'workspace_admin')" +
@@ -460,9 +463,11 @@ class DemoApiKeyE2eTest {
         connection().use { c ->
             c.createStatement().use { s ->
                 s.execute(
-                    SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)" +
-                        " VALUES ('$OTHER_ADMIN_USER', '$OTHER_ADMIN_EMAIL', 'Demo API E2E other admin', 'test'," +
-                        " 'demo-api-e2e-other-admin', TRUE, FALSE) ON CONFLICT (id) DO NOTHING"),
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)" +
+                            " VALUES ('$OTHER_ADMIN_USER', '$OTHER_ADMIN_EMAIL', 'Demo API E2E other admin', 'test'," +
+                            " 'demo-api-e2e-other-admin', TRUE, FALSE) ON CONFLICT (id) DO NOTHING",
+                    ),
                 )
                 s.execute(
                     "INSERT INTO workspaces (id, name, display_name, created_by)" +

@@ -44,7 +44,8 @@ class JdbcStagedVersionReservationIntegrationTest {
     @BeforeEach
     fun clean() {
         SharedPostgres.ownerJdbc.execute(
-            "TRUNCATE promotion_staged_version, promotion_receipt, promotion_receive, promotion_send, workspaces, auth_identity_bindings, auth_identities, users CASCADE",
+            "TRUNCATE promotion_staged_version, promotion_receipt, promotion_receive, promotion_send, " +
+                "workspaces, auth_identity_bindings, auth_identities, users CASCADE",
         )
         actorId =
             SharedPostgres.insertHumanUser(

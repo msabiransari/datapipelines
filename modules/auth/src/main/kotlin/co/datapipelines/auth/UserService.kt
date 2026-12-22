@@ -43,6 +43,7 @@ internal fun <T> SharedLoginDirectoryPort.executeOwned(command: DirectoryReserva
  * the next must resolve to one row — otherwise one human forks into two accounts and,
  * worse, the §4.4 bootstrap-admin comparison could mint a second admin.
  */
+@Suppress("TooManyFunctions") // the account surface IS this class: sign-in, provisioning, administration
 class UserService(
     private val userRepository: UserRepository,
     private val authCache: AuthCache,

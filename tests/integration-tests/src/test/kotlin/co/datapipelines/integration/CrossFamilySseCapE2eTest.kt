@@ -308,11 +308,13 @@ class CrossFamilySseCapE2eTest : SharedLocalAuthE2eBase() {
     private fun seedPeople() {
         sql("INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Cross-family SSE cap E2E')")
         sql(
-            SharedE2e.withHumanDirectory("""
-            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
-                ('$ADMIN_ID', '$ADMIN_EMAIL', 'XCap Admin', 'test', 'xcap-admin-sub', TRUE, TRUE),
-                ('$OTHER_ID', '$OTHER_EMAIL', 'XCap Other', 'test', 'xcap-other-sub', TRUE, FALSE)
-            """.trimIndent()),
+            SharedE2e.withHumanDirectory(
+                """
+                INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
+                    ('$ADMIN_ID', '$ADMIN_EMAIL', 'XCap Admin', 'test', 'xcap-admin-sub', TRUE, TRUE),
+                    ('$OTHER_ID', '$OTHER_EMAIL', 'XCap Other', 'test', 'xcap-other-sub', TRUE, FALSE)
+                """.trimIndent(),
+            ),
         )
         sql(
             """

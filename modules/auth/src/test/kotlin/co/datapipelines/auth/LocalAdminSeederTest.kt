@@ -67,7 +67,9 @@ class LocalAdminSeederTest {
             local = AuthProperties.Local(enabled = enabled, bootstrapPasswordHash = hash, bootstrapPassword = plaintext),
         ),
         audit,
-        transactionManager = org.springframework.jdbc.datasource.DataSourceTransactionManager(requireNotNull(jdbc.jdbcTemplate.dataSource)),
+        transactionManager =
+            org.springframework.jdbc.datasource
+                .DataSourceTransactionManager(requireNotNull(jdbc.jdbcTemplate.dataSource)),
     )
 
     @Test

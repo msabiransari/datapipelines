@@ -50,7 +50,13 @@ internal class BusinessIdentityIntegrationTest : BusinessPortSuite() {
         val roleId = biz.standardRole(admin, biz.ordinaryPermission(admin))
         val grant = biz.grant(user, roleId).copy(sourceRevision = 7L)
         val link = link(user, sourceRevision = 7L)
-        val verifiedLinkId = biz.stageVerifiedPendingLink(user, email = "fields-$user@example.test", subject = "sub-v-$user", sourceRevision = 7L)
+        val verifiedLinkId =
+            biz.stageVerifiedPendingLink(
+                user,
+                email = "fields-$user@example.test",
+                subject = "sub-v-$user",
+                sourceRevision = 7L,
+            )
         val client = BusinessAdminCommand.RegisterClient(UUID.randomUUID(), "off", BusinessClientKind.NATIVE, enabled = false)
         val binding =
             BusinessAdminCommand.UpsertDatasourceBinding(

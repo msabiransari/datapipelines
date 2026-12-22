@@ -780,9 +780,11 @@ class JarSmokeE2eTest {
         DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { c ->
             c.createStatement().use { s ->
                 s.execute(
-                    SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, " +
-                        "is_active, is_admin) VALUES ('$USER', 'smoke@test', 'Smoke', 'google', " +
-                        "'smoke-sub', TRUE, TRUE)"),
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject, " +
+                            "is_active, is_admin) VALUES ('$USER', 'smoke@test', 'Smoke', 'google', " +
+                            "'smoke-sub', TRUE, TRUE)",
+                    ),
                 )
                 s.execute("INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE', 'smoke', 'Smoke')")
                 s.execute(
@@ -796,8 +798,10 @@ class JarSmokeE2eTest {
                     Triple(PROMOTER_USER, "smoke-promoter@test", "promoter"),
                 ).forEach { (id, email, role) ->
                     s.execute(
-                        SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                            "VALUES ('$id', '$email', 'Smoke', 'google', '$email-sub', TRUE, FALSE)"),
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                                "VALUES ('$id', '$email', 'Smoke', 'google', '$email-sub', TRUE, FALSE)",
+                        ),
                     )
                     s.execute(
                         "INSERT INTO workspace_members (workspace_id, user_id, role) " +

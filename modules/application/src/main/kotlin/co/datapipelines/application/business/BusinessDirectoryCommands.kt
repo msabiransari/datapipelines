@@ -66,7 +66,9 @@ internal class BusinessDirectoryCommands(
         intentKind = kind,
         correlationId = facts.attempt.proof.correlationId,
         actorSide = LoginSide.BUSINESS.wire,
-        actorId = facts.attempt.proof.callerPrincipalId.toString(),
+        actorId =
+            facts.attempt.proof.callerPrincipalId
+                .toString(),
         side = LoginSide.BUSINESS,
         localAccountId = principalId,
     ) { write() }

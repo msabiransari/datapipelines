@@ -180,7 +180,13 @@ class RaceBusinessMetadataContractTest {
                         subject = "shared",
                         verifiedEmail = "two@example.test",
                     )
-                val (leader, follower) = if (swapped) (second to attempt2) to (first to attempt1) else (first to attempt1) to (second to attempt2)
+                val (leader, follower) =
+                    if (swapped) {
+                        (second to attempt2) to (first to attempt1)
+                    } else {
+                        (first to attempt1) to
+                            (second to attempt2)
+                    }
                 val (won, lost) =
                     harness.race(
                         holdSql = "SELECT singleton_key FROM business_auth.installation WHERE singleton_key = 1 FOR UPDATE",
@@ -205,6 +211,7 @@ class RaceBusinessMetadataContractTest {
         }
     }
 
+    @Suppress("LongMethod") // one race in both orders, with the outcome of each order beside it
     private fun raceSystemVsBusinessConfiguredSetup(systemFirst: Boolean) {
         harness.reset()
         harness.onTwoReplicas { first, second ->
@@ -256,10 +263,11 @@ class RaceBusinessMetadataContractTest {
                     sysService.provisionBootstrapActor().email shouldBe businessEmail
                     val distinct = UUID.randomUUID()
                     val distinctIntent = VerifiedConfiguredSetupIntent(UUID.randomUUID(), "op-setup", "ev-setup", "configured_setup")
-                    second.operators.reserveConfiguredSetup(distinctIntent, distinct, "distinct@example.test") {
-                        second.repositories.identity.insertPrincipal(distinct, "human")
-                        distinct
-                    }.targetPrincipalId shouldBe distinct
+                    second.operators
+                        .reserveConfiguredSetup(distinctIntent, distinct, "distinct@example.test") {
+                            second.repositories.identity.insertPrincipal(distinct, "human")
+                            distinct
+                        }.targetPrincipalId shouldBe distinct
                 } else {
                     systemOutcome.shouldBeInstanceOf<DirectoryReservationConflictException>()
                     biz.number("SELECT count(*) FROM public.users WHERE email = '$businessEmail'") shouldBe 0L

@@ -97,7 +97,14 @@ class LifecycleSwitchStatementCountTest {
             "INSERT INTO workspaces (id, name, display_name) VALUES (:id, :name, 'Ops')",
             mapOf("id" to workspace, "name" to "ops-$workspace"),
         )
-        SharedPostgres.insertHumanUser(jdbc, id = author, email = "p$author@example.com", displayName = "T", provider = "google", providerSubject = "sub-$author")
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = author,
+            email = "p$author@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$author",
+        )
         DashboardRepository(jdbc).create(
             workspace,
             dashboardId,

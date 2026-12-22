@@ -593,14 +593,20 @@ class LocalLoginE2eTest : SharedTwoProviderOidcE2eBase() {
             DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        SharedE2e.withHumanDirectory("""
-                        INSERT INTO users (email, display_name, provider, provider_subject, is_active, password_hash)
-                        VALUES
-                          ('$LOCAL_EMAIL', 'Local User', 'local', '$LOCAL_EMAIL', TRUE, '${E2eAuth.argon2Hash(LOCAL_PASSWORD)}'),
-                          ('$INACTIVE_EMAIL', 'Inactive Local', 'local', '$INACTIVE_EMAIL', FALSE, '${E2eAuth.argon2Hash(LOCAL_PASSWORD)}'),
-                          ('$LOCKOUT_EMAIL', 'Lockout User', 'local', '$LOCKOUT_EMAIL', TRUE, '${E2eAuth.argon2Hash(LOCKOUT_PASSWORD)}'),
-                          ('$OIDC_ONLY_EMAIL', 'Oidc Only', 'google', 'sub-oidc-only', TRUE, NULL)
-                        """.trimIndent()),
+                        SharedE2e.withHumanDirectory(
+                            """
+                            INSERT INTO users (email, display_name, provider, provider_subject, is_active, password_hash)
+                            VALUES
+                              ('$LOCAL_EMAIL', 'Local User', 'local', '$LOCAL_EMAIL', TRUE, '${E2eAuth.argon2Hash(LOCAL_PASSWORD)}'),
+                              ('$INACTIVE_EMAIL', 'Inactive Local', 'local', '$INACTIVE_EMAIL', FALSE, '${E2eAuth.argon2Hash(
+                                LOCAL_PASSWORD,
+                            )}'),
+                              ('$LOCKOUT_EMAIL', 'Lockout User', 'local', '$LOCKOUT_EMAIL', TRUE, '${E2eAuth.argon2Hash(
+                                LOCKOUT_PASSWORD,
+                            )}'),
+                              ('$OIDC_ONLY_EMAIL', 'Oidc Only', 'google', 'sub-oidc-only', TRUE, NULL)
+                            """.trimIndent(),
+                        ),
                     )
                 }
             }

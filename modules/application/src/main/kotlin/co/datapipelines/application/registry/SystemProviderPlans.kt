@@ -120,6 +120,7 @@ internal class SystemProviderPlans(
         return written(inserted, BusinessReductionTarget.PROVIDER)
     }
 
+    @Suppress("ReturnCount") // one guarded refusal per rule; a merged expression would hide which rule fired
     fun update(
         providerId: UUID,
         cmd: ProviderUpdateCommand,

@@ -525,8 +525,10 @@ class ParameterCascadeE2eTest : SharedTwoProviderOidcE2eBase() {
                         "INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', 'cascade194', 'Cascade 194')",
                     )
                     statement.execute(
-                        SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                            "('$ADMIN_USER_ID', 'e2e-194d@datapipelines.test', 'E2E 194d', 'test', 'e2e-194d-sub', TRUE, TRUE)"),
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                                "('$ADMIN_USER_ID', 'e2e-194d@datapipelines.test', 'E2E 194d', 'test', 'e2e-194d-sub', TRUE, TRUE)",
+                        ),
                     )
                     statement.execute(
                         "INSERT INTO workspace_members (workspace_id, user_id, role)" +

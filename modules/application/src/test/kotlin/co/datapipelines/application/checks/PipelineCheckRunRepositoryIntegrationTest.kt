@@ -52,7 +52,14 @@ class PipelineCheckRunRepositoryIntegrationTest {
         )
         userId = UUID.randomUUID()
         pipelineId = UUID.randomUUID()
-        SharedPostgres.insertHumanUser(jdbc, id = userId, email = "u$userId@example.com", displayName = "T", provider = "google", providerSubject = "sub-$userId")
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = userId,
+            email = "u$userId@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$userId",
+        )
         jdbc.update(
             "INSERT INTO pipelines (id, name, display_name, description, owner_id, workspace_id, current_version) " +
                 "VALUES (:id, :name, 'T', '', :owner, 'defa0000-0000-0000-0000-000000000001', NULL)",

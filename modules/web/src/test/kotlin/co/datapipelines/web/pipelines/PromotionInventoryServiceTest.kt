@@ -1,7 +1,5 @@
 package co.datapipelines.web.pipelines
 
-import co.datapipelines.web.SharedPostgres
-
 import co.datapipelines.auth.Workspace
 import co.datapipelines.auth.WorkspaceNotFoundException
 import co.datapipelines.auth.WorkspaceRepository
@@ -15,6 +13,7 @@ import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.templates.Template
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.typesystem.Dialect
+import co.datapipelines.web.SharedPostgres
 import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
@@ -265,7 +264,14 @@ private class InventoryDatabase {
             .EndpointVersionBody(PIPELINE, 1, 30, "x two")
 
     fun seed() {
-        SharedPostgres.insertHumanUser(jdbc, id = actor, email = "$actor@inventory.test", displayName = "T", provider = "google", providerSubject = "$actor@inventory.test")
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = actor,
+            email = "$actor@inventory.test",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "$actor@inventory.test",
+        )
         jdbc.update(
             "INSERT INTO workspaces (id, name, display_name) VALUES (:id, :name, 'Inv')",
             mapOf("id" to workspace, "name" to "inv_${workspace.toString().replace("-", "")}"),

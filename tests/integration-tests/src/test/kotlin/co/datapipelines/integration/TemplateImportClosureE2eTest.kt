@@ -356,9 +356,11 @@ class TemplateImportClosureE2eTest : SharedOneProviderNoSchedulerE2eBase() {
                             " VALUES ('$WORKSPACE_ID', '$WORKSPACE-$RUN', 'Template imports 873')",
                     )
                     statement.execute(
-                        SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
-                            " ('$ADMIN_ID', 'e2e-873-imports-$RUN@datapipelines.test', 'E2E 873', 'test'," +
-                            " 'e2e-873-imports-$RUN', TRUE, TRUE)"),
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
+                                " ('$ADMIN_ID', 'e2e-873-imports-$RUN@datapipelines.test', 'E2E 873', 'test'," +
+                                " 'e2e-873-imports-$RUN', TRUE, TRUE)",
+                        ),
                     )
                     statement.execute(
                         "INSERT INTO workspace_members (workspace_id, user_id, role)" +

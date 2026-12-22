@@ -70,7 +70,14 @@ class LookupBundleIntegrationTest {
                 "INSERT INTO workspaces (id, name, display_name) VALUES ('$id', '$name', '$name') ON CONFLICT DO NOTHING",
             )
         }
-        SharedPostgres.insertHumanUser(jdbc, id = actor, email = "u$actor@example.com", displayName = "T", provider = "google", providerSubject = "sub-$actor")
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = actor,
+            email = "u$actor@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$actor",
+        )
         templates = TemplateRepository(jdbc)
         imports = TemplateImportService(templates, validator(), CitableFacts.NONE, TemplateImplementsRepository(jdbc))
         bundle =

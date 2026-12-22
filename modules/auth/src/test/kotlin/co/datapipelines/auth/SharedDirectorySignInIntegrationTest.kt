@@ -163,5 +163,9 @@ class SharedDirectorySignInIntegrationTest {
         rawTx: String,
         memberId: UUID,
         principal: AuthenticatedPrincipal?,
-    ): String = fx.completeChallenge(rawTx, memberId, principal).shouldBeInstanceOf<MfaService.VerifyResult.Verified>().session.jwt
+    ): String =
+        fx
+            .completeChallenge(rawTx, memberId, principal)
+            .shouldBeInstanceOf<MfaService.VerifyResult.Verified>()
+            .session.jwt
 }

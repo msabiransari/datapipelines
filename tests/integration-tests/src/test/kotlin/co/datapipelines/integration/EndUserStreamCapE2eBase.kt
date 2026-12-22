@@ -318,7 +318,11 @@ abstract class EndUserStreamCapE2eBase(
                 val provider = if (kind == "service") "key" else "test"
                 "('$id', '$tag-$name@e2e.test', '$name', '$provider', '$tag-$name-sub', TRUE, ${name == "admin"}, '$kind')"
             }
-        sql(SharedE2e.withHumanDirectory("INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind) VALUES $people"))
+        sql(
+            SharedE2e.withHumanDirectory(
+                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind) VALUES $people",
+            ),
+        )
         sql(
             "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$workspaceId', '$adminId', 'workspace_admin'), " +
                 "('$workspaceId', '$authorId', 'author'), ('$workspaceId', '$viewerId', 'viewer')",

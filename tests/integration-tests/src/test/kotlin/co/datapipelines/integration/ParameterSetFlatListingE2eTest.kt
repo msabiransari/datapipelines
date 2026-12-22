@@ -198,11 +198,13 @@ class ParameterSetFlatListingE2eTest {
     private fun seed() {
         sql("INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Flat listing E2E')")
         sql(
-            SharedE2e.withHumanDirectory("""
-            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
-                ('$ADMIN_ID', 'psfl-admin@e2e.test', 'PSFL Admin', 'test', 'psfl-admin-sub', TRUE, TRUE),
-                ('$PROMOTER_ID', 'psfl-promoter@e2e.test', 'PSFL Promoter', 'test', 'psfl-promoter-sub', TRUE, FALSE)
-            """.trimIndent()),
+            SharedE2e.withHumanDirectory(
+                """
+                INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
+                    ('$ADMIN_ID', 'psfl-admin@e2e.test', 'PSFL Admin', 'test', 'psfl-admin-sub', TRUE, TRUE),
+                    ('$PROMOTER_ID', 'psfl-promoter@e2e.test', 'PSFL Promoter', 'test', 'psfl-promoter-sub', TRUE, FALSE)
+                """.trimIndent(),
+            ),
         )
         sql(
             """

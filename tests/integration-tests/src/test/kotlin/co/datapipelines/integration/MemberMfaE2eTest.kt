@@ -1382,12 +1382,14 @@ class MemberMfaE2eTest : SharedLocalAuthE2eBase() {
         val id = UUID.randomUUID().toString()
         val hash = E2eAuth.argon2Hash(password)
         sqlExec(
-            SharedE2e.withHumanDirectory("""
-            INSERT INTO public.users (
-                id, email, display_name, provider, provider_subject, is_active, is_admin, password_hash, must_change_password
-            )
-            VALUES ('$id', '$email', 'MFA Member', 'local', '$email', TRUE, FALSE, '$hash', $mustChange)
-            """.trimIndent()),
+            SharedE2e.withHumanDirectory(
+                """
+                INSERT INTO public.users (
+                    id, email, display_name, provider, provider_subject, is_active, is_admin, password_hash, must_change_password
+                )
+                VALUES ('$id', '$email', 'MFA Member', 'local', '$email', TRUE, FALSE, '$hash', $mustChange)
+                """.trimIndent(),
+            ),
         )
         return id
     }
@@ -1395,10 +1397,12 @@ class MemberMfaE2eTest : SharedLocalAuthE2eBase() {
     private fun insertOidcUser(email: String): String {
         val id = UUID.randomUUID().toString()
         sqlExec(
-            SharedE2e.withHumanDirectory("""
-            INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin)
-            VALUES ('$id', '$email', 'OIDC Member', 'google', 'sub-$id', TRUE, FALSE)
-            """.trimIndent()),
+            SharedE2e.withHumanDirectory(
+                """
+                INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin)
+                VALUES ('$id', '$email', 'OIDC Member', 'google', 'sub-$id', TRUE, FALSE)
+                """.trimIndent(),
+            ),
         )
         return id
     }
@@ -1507,10 +1511,12 @@ class MemberMfaE2eTest : SharedLocalAuthE2eBase() {
                             "ON CONFLICT (id) DO NOTHING",
                     )
                     s.execute(
-                        SharedE2e.withHumanDirectory("INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                            "('$SUPER_ADMIN_ID', 'mfa-super@e2e.test', 'Super', 'local', 'mfa-super', TRUE, TRUE), " +
-                            "('$WS_ADMIN_ID', 'mfa-wsadmin@e2e.test', 'WsAdmin', 'local', 'mfa-wsadmin', TRUE, FALSE) " +
-                            "ON CONFLICT (id) DO NOTHING"),
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                                "('$SUPER_ADMIN_ID', 'mfa-super@e2e.test', 'Super', 'local', 'mfa-super', TRUE, TRUE), " +
+                                "('$WS_ADMIN_ID', 'mfa-wsadmin@e2e.test', 'WsAdmin', 'local', 'mfa-wsadmin', TRUE, FALSE) " +
+                                "ON CONFLICT (id) DO NOTHING",
+                        ),
                     )
                     s.execute(
                         "INSERT INTO public.users " +

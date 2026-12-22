@@ -335,10 +335,12 @@ class SchedulerShutdownOrderE2eTest : SharedOneProviderOidcE2eBase() {
                     "INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Shutdown order')",
                 )
                 statement.execute(
-                    SharedE2e.withHumanDirectory("""
-                    INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
-                    VALUES ('$ADMIN_ID', 'sched-shutdown@e2e.test', 'Sched Shutdown', 'test', 'sched-shutdown-sub', TRUE, TRUE)
-                    """.trimIndent()),
+                    SharedE2e.withHumanDirectory(
+                        """
+                        INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
+                        VALUES ('$ADMIN_ID', 'sched-shutdown@e2e.test', 'Sched Shutdown', 'test', 'sched-shutdown-sub', TRUE, TRUE)
+                        """.trimIndent(),
+                    ),
                 )
                 statement.execute(
                     "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WORKSPACE_ID', '$ADMIN_ID', 'workspace_admin')",

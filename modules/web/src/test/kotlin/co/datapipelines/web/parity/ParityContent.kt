@@ -1,7 +1,5 @@
 package co.datapipelines.web.parity
 
-import co.datapipelines.web.SharedPostgres
-
 import co.datapipelines.application.endpoints.EndpointVersionBody
 import co.datapipelines.application.endpoints.PublishedEndpointVersionRepository
 import co.datapipelines.datasources.Datasource
@@ -23,6 +21,7 @@ import co.datapipelines.visualization.DashboardBody
 import co.datapipelines.visualization.DashboardRepository
 import co.datapipelines.visualization.VisualizationBody
 import co.datapipelines.visualization.VisualizationRepository
+import co.datapipelines.web.SharedPostgres
 import java.sql.DriverManager
 import java.util.UUID
 
@@ -37,7 +36,14 @@ internal class ParityContent(
     private val jdbc = parityServer.jdbc
 
     fun people() {
-        SharedPostgres.insertHumanUser(jdbc, id = ACTOR, email = "u${UUID.randomUUID()}@example.com", displayName = "T", provider = "google", providerSubject = "u${UUID.randomUUID()}@example.com")
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = ACTOR,
+            email = "u${UUID.randomUUID()}@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "u${UUID.randomUUID()}@example.com",
+        )
     }
 
     fun workspace(

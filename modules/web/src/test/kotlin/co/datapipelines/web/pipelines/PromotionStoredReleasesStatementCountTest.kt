@@ -37,7 +37,14 @@ class PromotionStoredReleasesStatementCountTest {
 
     @BeforeEach
     fun seedContext() {
-        SharedPostgres.insertHumanUser(jdbc, id = actor, email = "$actor@counts.test", displayName = "T", provider = "google", providerSubject = "$actor@counts.test")
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = actor,
+            email = "$actor@counts.test",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "$actor@counts.test",
+        )
         listOf(small, large).forEach { id ->
             jdbc.update(
                 "INSERT INTO workspaces (id, name, display_name) VALUES (:id, :name, 'Counts')",

@@ -55,7 +55,9 @@ class LocalPasswordServiceTest {
                 audit,
                 AuthProperties(),
                 notices,
-                transactionManager = org.springframework.jdbc.datasource.DataSourceTransactionManager(ds),
+                transactionManager =
+                    org.springframework.jdbc.datasource
+                        .DataSourceTransactionManager(ds),
             )
         SharedPostgres.ownerJdbc.execute("TRUNCATE public.auth_identity_bindings, public.auth_identities, users CASCADE")
         // The CASCADE takes `workspaces` with it (by constraint, not data); both go back (#146).
