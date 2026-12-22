@@ -35,6 +35,16 @@ enum class ConfigurationReason(
     BIND_FAILED("bind_failed"),
     COMMIT_FAILED("commit_failed"),
     STORE_UNAVAILABLE("store_unavailable"),
+    NOT_INITIALIZED("not_initialized"),
+    DENIED("denied"),
+    PRECONDITION_REQUIRED("precondition_required"),
+    MALFORMED_TAG("malformed_tag"),
+    MALFORMED_OPERATION_ID("malformed_operation_id"),
+    MALFORMED_PROPOSAL("malformed_proposal"),
+    MALFORMED_CURSOR("malformed_cursor"),
+    LIMIT_OUT_OF_RANGE("limit_out_of_range"),
+    COMMAND_CONFLICT("command_conflict"),
+    AUDIT_FAILED("audit_failed"),
 }
 
 /** The engine's decision, separate from input data or exception text. */
@@ -47,6 +57,11 @@ sealed interface ConfigurationOutcome {
 
     class Preview(
         val target: ConfigurationRevision,
+    ) : ConfigurationOutcome
+
+    /** A checked and bound target that nobody has stored yet. [snapshot] may be published only after its commit. */
+    class Prepared(
+        val snapshot: ConfigurationSnapshot,
     ) : ConfigurationOutcome
 
     /** [prepared] describes this committed target. The provider may already hold a later revision. */

@@ -1,12 +1,9 @@
 package co.datapipelines.application.configuration
 
 import co.datapipelines.application.configuration.ConfigurationReason.COMMIT_FAILED
-import co.datapipelines.application.configuration.ConfigurationReason.GENERATION_CHANGED
 import co.datapipelines.application.configuration.ConfigurationReason.INCOMPATIBLE
 import co.datapipelines.application.configuration.ConfigurationReason.INVALID_STATE
 import co.datapipelines.application.configuration.ConfigurationReason.MISSING_SINGLETON
-import co.datapipelines.application.configuration.ConfigurationReason.READER_FLOOR_INCOMPATIBLE
-import co.datapipelines.application.configuration.ConfigurationReason.REVISION_REGRESSED
 import co.datapipelines.application.configuration.ConfigurationReason.STALE
 import co.datapipelines.application.configuration.ConfigurationReason.STORE_UNAVAILABLE
 import co.datapipelines.application.configuration.ConfigurationReason.UNEXPECTED_FIRST_RUN
@@ -31,6 +28,10 @@ class ConfigurationEngine(
     private val candidates = ConfigurationCandidate(now)
     private val planner = ReleasePlanner(this.catalog, adapters, rules, readerVersion)
     private val preparation = planner.preparation
+
+    /** This build's own definitions. The installed ones belong to each revision. */
+    internal val shippedCatalog: SettingsCatalog get() = catalog
+    internal val commands = CommandPreparation(this.catalog, preparation, readerVersion, now, newGeneration, provider::capture)
 
     /** Imports a new installation, installs the pending release steps of an initialized one, or loads its committed head. */
     fun initialize(prior: ConfigurationHead? = null): ConfigurationOutcome =
@@ -58,6 +59,22 @@ class ConfigurationEngine(
         edits: List<ConfigurationEdit>,
     ): ConfigurationOutcome = change(base, edits, save = true)
 
+    /**
+     * Checks and binds a repair of [state] without writing or publishing. Unlike [save] it accepts a head whose targets are
+     * missing, invalid or in conflict, as long as the baselines, the history and the pointer are whole.
+     */
+    fun prepareRepair(
+        state: ConfigurationState?,
+        base: ConfigurationHead,
+        edits: List<ConfigurationEdit>,
+    ): ConfigurationOutcome = commands.repair(state, base, edits, commands.applied())
+
+    /** For a command that committed its own transaction: publishes to this process and tells the others. */
+    internal fun committed(snapshot: ConfigurationSnapshot) {
+        provider.publish(snapshot)
+        announce(snapshot.target.id)
+    }
+
     private fun change(
         base: ConfigurationHead,
         edits: List<ConfigurationEdit>,
@@ -80,7 +97,7 @@ class ConfigurationEngine(
         base: ConfigurationHead,
     ): ConfigurationOutcome.Refused? =
         when {
-            !canWrite(head.installedCatalog) -> ConfigurationOutcome.Refused(INCOMPATIBLE)
+            !commands.canWrite(head.installedCatalog) -> ConfigurationOutcome.Refused(INCOMPATIBLE)
             head.id != base -> ConfigurationOutcome.Refused(STALE)
             else -> preparation.storedProblem(head)?.copy(requiresFence = prior != null)
         }
@@ -102,9 +119,6 @@ class ConfigurationEngine(
                 result
             }
         }
-
-    /** A catalog that is not this build's own admits no change. Startup installs what is pending before anything is saved. */
-    private fun canWrite(installed: SettingsCatalog): Boolean = compareHistories(installed, catalog) == HistoryRelation.Equal
 
     private fun import(state: ConfigurationState): ConfigurationOutcome {
         val plan = planner.planRelease(state, firstRunInputs, provider.capture())
@@ -158,13 +172,7 @@ class ConfigurationEngine(
     private fun headProblem(
         head: ConfigurationRevision,
         prior: ConfigurationHead?,
-    ): ConfigurationOutcome.Refused? =
-        when {
-            head.minimumReaderVersion > readerVersion -> refusal(READER_FLOOR_INCOMPATIBLE, prior)
-            prior != null && head.id.generation != prior.generation -> refusal(GENERATION_CHANGED, prior)
-            prior != null && head.id.revision < prior.revision -> refusal(REVISION_REGRESSED, prior)
-            else -> null
-        }
+    ): ConfigurationOutcome.Refused? = commands.headProblem(head, prior)?.let { refusal(it, prior) }
 
     private fun reconcileHead(
         head: ConfigurationRevision,

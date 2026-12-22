@@ -18,47 +18,46 @@ enum class CommandKind(
  * receipt, success audit and head move. Reads take a consistent snapshot without the lock. A refused or failed command leaves
  * one failure row in a transaction of its own.
  */
-interface ConfigurationCommandStore : ConfigurationStore {
+interface ConfigurationCommandStore {
     /** Invoke the block once under the singleton lock, commit only when it returns and roll back when it throws. */
     fun <T> withLockedCommands(block: (LockedCommands) -> T): T
 
     /** One consistent read without the lock, in a read-only transaction. */
     fun <T> read(block: (ConfigurationReading) -> T): T
 
-    /** One best-effort insert in a transaction of its own. False when it was not written. Never throws. */
-    fun recordFailure(failure: CommandFailure): Boolean
+    /** One best-effort insert in a transaction of its own, with no retry. It throws what the storage threw. */
+    fun recordFailure(failure: CommandFailure)
+}
+
+/** The state and the revisions one transaction sees. Each call answers from the same snapshot. */
+interface ConfigurationReading {
+    fun readState(): ConfigurationState?
+
+    fun readRevision(id: ConfigurationHead): ConfigurationRevision?
+
+    /** Revisions of the generation of [through], from it down and below [before], newest first, at most [limit]. */
+    fun history(
+        through: ConfigurationHead,
+        before: Long?,
+        limit: Int,
+    ): List<StoredHistoryEntry>
 }
 
 /** The locked state and the receipt table of one command transaction. */
-interface LockedCommands : LockedConfiguration {
+interface LockedCommands : ConfigurationReading {
     fun findCommand(
         requestGeneration: UUID,
         operationId: UUID,
     ): StoredCommand?
 
-    /** Append [target], its receipt and success audit, and move the head from [CommandEntry.replaces] to it. */
+    /**
+     * Append [target], its receipt and its success audit, and move the head from [CommandEntry.base] to it. Throws
+     * [ConfigurationAuditException] when the audit row is what failed.
+     */
     fun commit(
         target: ConfigurationRevision,
         entry: CommandEntry,
     )
-}
-
-/** What a read sees. Each call answers from the same snapshot. */
-interface ConfigurationReading {
-    /** Whether every configuration table exists. False for a database migrated by a release without the module. */
-    fun installed(): Boolean
-
-    fun readState(): ConfigurationState?
-
-    fun readRevision(id: ConfigurationHead): ConfigurationRevision?
-
-    /** Revisions of [generation] at or below [through] and below [before], newest first, at most [limit]. */
-    fun history(
-        generation: UUID,
-        through: Long,
-        before: Long?,
-        limit: Int,
-    ): List<StoredHistoryEntry>
 }
 
 /** One revision row and the changes its success audit row recorded, as stored. A projection reads only the documented names. */
@@ -67,50 +66,35 @@ class StoredHistoryEntry(
     val savedAt: Instant,
     val actor: String,
     val action: String,
-    changes: JsonNode?,
-) {
-    private val stored = changes?.deepCopy<JsonNode>()
-    val changes: JsonNode? get() = stored?.deepCopy()
-}
+    /** Null when the revision has no success audit row, which no supported writer leaves behind. */
+    val changes: JsonNode?,
+)
 
 /** A receipt row. [command] is the normalized request that was accepted and [receipt] what it returned. */
 class StoredCommand(
     val actor: String,
-    val action: String,
-    command: JsonNode,
+    val kind: String,
+    val command: JsonNode,
     val result: ConfigurationHead,
-    receipt: JsonNode,
-) {
-    private val request = command.deepCopy<JsonNode>()
-    private val answer = receipt.deepCopy<JsonNode>()
-    val command: JsonNode get() = request.deepCopy()
-    val receipt: JsonNode get() = answer.deepCopy()
-}
+    val receipt: JsonNode,
+)
 
 /** Everything one accepted command commits beside its revision. */
 class CommandEntry(
     val actor: String,
     val kind: CommandKind,
-    val request: ConfigurationHead,
+    /** The head the pointer must still name, and the parent of the new revision. */
+    val base: ConfigurationHead,
     val operationId: UUID,
-    command: JsonNode,
-    receipt: JsonNode,
-    changes: JsonNode,
+    val command: JsonNode,
+    val receipt: JsonNode,
+    val changes: JsonNode,
     val correlationId: UUID,
-    /** The head the pointer must still name. The revision's parent. */
-    val replaces: ConfigurationHead,
-) {
-    private val normalized = command.deepCopy<JsonNode>()
-    private val answer = receipt.deepCopy<JsonNode>()
-    private val diff = changes.deepCopy<JsonNode>()
-    val command: JsonNode get() = normalized.deepCopy()
-    val receipt: JsonNode get() = answer.deepCopy()
-    val changes: JsonNode get() = diff.deepCopy()
-}
+)
 
 /**
  * One failure row: the safe actor, the action, a stored target identity or none, one closed reason and the correlation ID.
- * No changes, payload, receipt or diagnostic text. [operation] names a receipt whose existence means the command committed.
+ * It carries no changes, payload, receipt or diagnostic text.
  */
 class CommandFailure(
     val actor: String,
@@ -118,8 +102,17 @@ class CommandFailure(
     val target: ConfigurationHead?,
     val reason: String,
     val correlationId: UUID,
-    val operation: Pair<UUID, UUID>? = null,
+    /** Set after an uncertain commit. A receipt under this identity means the command stands, and no failure is recorded. */
+    val uncertain: CommandIdentity? = null,
 )
 
-/** Thrown by a store whose success audit insert failed. The transaction rolls back, and the failure row says `audit_failed`. */
-class ConfigurationAuditException : RuntimeException("configuration_audit_failed")
+/** The key of one receipt. */
+data class CommandIdentity(
+    val requestGeneration: UUID,
+    val operationId: UUID,
+)
+
+/** The success audit row could not be written. The whole transaction rolls back. */
+class ConfigurationAuditException(
+    cause: Throwable,
+) : RuntimeException("configuration_audit_failed", cause)

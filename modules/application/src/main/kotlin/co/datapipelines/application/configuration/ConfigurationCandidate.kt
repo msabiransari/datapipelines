@@ -19,6 +19,7 @@ internal class ConfigurationCandidate(
         head: ConfigurationRevision,
         edits: List<ConfigurationEdit>,
         readRevision: (ConfigurationHead) -> ConfigurationRevision?,
+        eligible: (SettingDefinition) -> Boolean = EDITABLE,
     ): ConfigurationOutcome {
         val catalog = head.installedCatalog
         batchProblem(edits)?.let { return it }
@@ -26,7 +27,7 @@ internal class ConfigurationCandidate(
         val values = before.toMutableMap()
         val origins = head.origins
         for (edit in edits) {
-            eligibility(catalog.find(edit.key)?.definition)?.let { return it }
+            eligibility(catalog.find(edit.key)?.definition, eligible)?.let { return it }
             when (val resolved = resolve(edit, head.id, origins, readRevision)) {
                 is ProposedValue.Value -> values[edit.key] = resolved.value
                 is ProposedValue.Refused -> return ConfigurationOutcome.Refused(resolved.reason, edit.key)
@@ -42,10 +43,13 @@ internal class ConfigurationCandidate(
             else -> null
         }
 
-    private fun eligibility(definition: SettingDefinition?): ConfigurationOutcome.Refused? =
+    private fun eligibility(
+        definition: SettingDefinition?,
+        eligible: (SettingDefinition) -> Boolean,
+    ): ConfigurationOutcome.Refused? =
         when {
             definition == null -> ConfigurationOutcome.Refused(UNKNOWN_KEY)
-            !definition.managed || !definition.uiEditable -> ConfigurationOutcome.Refused(READ_ONLY, definition.key)
+            !eligible(definition) -> ConfigurationOutcome.Refused(READ_ONLY, definition.key)
             else -> null
         }
 
@@ -100,6 +104,14 @@ internal class ConfigurationCandidate(
                 )
             }
         }
+
+    companion object {
+        /** What a session may change. */
+        val EDITABLE: (SettingDefinition) -> Boolean = { it.managed && it.uiEditable }
+
+        /** What the host may repair, which includes a managed setting whose control is suspended. */
+        val REPAIRABLE: (SettingDefinition) -> Boolean = { it.managed && !it.secret }
+    }
 
     private sealed interface ProposedValue {
         class Value(

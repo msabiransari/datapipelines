@@ -77,6 +77,45 @@ internal class ConfigurationPreparation(
     }
 
     /**
+     * What a repair cannot mend in [head]: a baseline that is missing or lost its value. The repaired targets are checked
+     * afterwards, as one whole result.
+     */
+    fun baselineProblem(head: ConfigurationRevision): ConfigurationOutcome.Refused? {
+        val installed = head.installedCatalog
+        if (head.minimumReaderVersion < installed.readerFloor()) return ConfigurationOutcome.Refused(INVALID_STATE)
+        val origins = head.origins
+        return installed
+            .managedSettings()
+            .map { it.definition.key }
+            .firstOrNull { key -> origins[key].let { it == null || (it.value == null) != it.initialAbsent } }
+            ?.let { ConfigurationOutcome.Refused(INVALID_STATE, it) }
+    }
+
+    /**
+     * Why [revision] cannot be shown whole. It judges every managed key under the definition the revision installed, so a key
+     * this build does not define counts too.
+     */
+    fun shownProblem(revision: ConfigurationRevision): ConfigurationOutcome.Refused? {
+        baselineProblem(revision)?.let { return it }
+        val values = revision.values
+        val origins = revision.origins
+        return revision.installedCatalog
+            .managedSettings()
+            .map { it.definition }
+            .firstNotNullOfOrNull { definition ->
+                val value = values[definition.key]
+                val lost = definition.key !in values || (value == null && !definition.allowsAbsent(origins[definition.key]))
+                val reason =
+                    when {
+                        lost -> MISSING_MANAGED_VALUE
+                        value != null && SettingValues.problem(value, definition.shape) != null -> INVALID_VALUE
+                        else -> null
+                    }
+                reason?.let { ConfigurationOutcome.Refused(it, definition.key) }
+            }
+    }
+
+    /**
      * Every saved value of [head] that does not fit the type and limits of the definition the installation holds for it, by
      * key. It asks no adapter, rule or binder of this build: the build that saved a value accepted it, and this build checks
      * the whole candidate it plans. A null value is [storedProblem]'s to judge.

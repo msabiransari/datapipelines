@@ -8,7 +8,6 @@ import co.datapipelines.application.configuration.ConfigurationUpgrade
 import co.datapipelines.application.configuration.InstalledStep
 import co.datapipelines.application.configuration.LockedConfiguration
 import co.datapipelines.application.configuration.SettingDefinition
-import co.datapipelines.application.configuration.SettingOwner
 import co.datapipelines.application.configuration.SettingPolicy
 import co.datapipelines.application.configuration.SettingRelease
 import co.datapipelines.application.configuration.SettingsCatalog
@@ -51,6 +50,7 @@ private class LockedMetadataConfiguration(
     private val jdbc: JdbcTemplate,
 ) : LockedConfiguration {
     private val reader = ConfigurationStateReader(jdbc, lock = true)
+    private val writer = ConfigurationRevisionWriter(jdbc)
 
     override fun readState(): ConfigurationState? = reader.readState()
 
@@ -58,10 +58,10 @@ private class LockedMetadataConfiguration(
 
     override fun append(target: ConfigurationRevision) {
         check(reader.marker?.firstRun == true && target.id.revision == FIRST_REVISION) { "startup_store_requires_first_import" }
-        requireCompleteValues(target)
+        writer.requireCompleteValues(target)
         appendReleases(target.catalog) { true }
-        appendRevision(target, SYSTEM_IMPORT, IMPORT)
-        appendAudit(target.id, SYSTEM_IMPORT, IMPORT, importChanges(target), target.id.generation)
+        writer.appendRevision(target, SYSTEM_IMPORT, IMPORT)
+        writer.appendAudit(target.id, SYSTEM_IMPORT, IMPORT, importChanges(target), target.id.generation)
         check(
             jdbc.update(
                 """
@@ -81,11 +81,11 @@ private class LockedMetadataConfiguration(
         check(reader.marker?.let { !it.firstRun && it.generation == head.generation && it.headRevision == head.revision } == true) {
             "upgrade_requires_the_current_head"
         }
-        requireCompleteValues(target)
+        writer.requireCompleteValues(target)
         val pending = upgrade.steps.mapTo(mutableSetOf()) { it.key to it.version }
         appendReleases(target.catalog) { (it.key to it.version) in pending }
-        appendRevision(target, SYSTEM_UPGRADE, UPGRADE, parent = head)
-        appendAudit(target.id, SYSTEM_UPGRADE, UPGRADE, ConfigurationJson.write(upgradeChanges(upgrade)), UUID.randomUUID())
+        writer.appendRevision(target, SYSTEM_UPGRADE, UPGRADE, parent = head)
+        writer.appendAudit(target.id, SYSTEM_UPGRADE, UPGRADE, ConfigurationJson.write(upgradeChanges(upgrade)), UUID.randomUUID())
         check(
             jdbc.update(
                 """
@@ -97,35 +97,6 @@ private class LockedMetadataConfiguration(
                 head.revision,
             ) == 1,
         ) { "configuration_head_changed" }
-    }
-
-    private fun requireCompleteValues(target: ConfigurationRevision) {
-        val keys =
-            target.catalog.settings
-                .filter { it.definition.change.owner == SettingOwner.DATABASE }
-                .mapTo(mutableSetOf()) { it.definition.key }
-        require(target.values.keys == keys && target.origins.keys == keys) { "incomplete_managed_values" }
-    }
-
-    private fun appendAudit(
-        id: ConfigurationHead,
-        actor: String,
-        action: String,
-        changes: String,
-        correlation: UUID,
-    ) {
-        jdbc.update(
-            """
-            INSERT INTO public.system_config_audit (actor, action, generation, revision, changes_json, outcome, correlation_id)
-            VALUES (?, ?, ?, ?, CAST(? AS jsonb), 'success', ?)
-            """.trimIndent(),
-            actor,
-            action,
-            id.generation,
-            id.revision,
-            changes,
-            correlation,
-        )
     }
 
     /** One element for each installed step, so a release that changed one key several times keeps every version and policy. */
@@ -188,37 +159,6 @@ private class LockedMetadataConfiguration(
             VALUES (?, ?, ?, CAST(? AS jsonb), CAST(? AS jsonb), CAST(? AS jsonb))
             """.trimIndent(),
             args,
-        )
-    }
-
-    private fun appendRevision(
-        target: ConfigurationRevision,
-        actor: String,
-        action: String,
-        parent: ConfigurationHead? = null,
-    ) {
-        val versions = target.catalog.settings.associate { it.definition.key to it.latest.version }
-        val values = ConfigurationJson.valueDocument(target.values)
-        val origins = ConfigurationJson.origins(target.origins)
-        jdbc.update(
-            """
-            INSERT INTO public.system_config_revisions
-                (generation, revision, versions_json, minimum_reader_version, values_json, origins_json, exact_numbers_json,
-                 parent_generation, parent_revision, actor, action, saved_at)
-            VALUES (?, ?, CAST(? AS jsonb), ?, CAST(? AS jsonb), CAST(? AS jsonb), CAST(? AS jsonb), ?, ?, ?, ?, ?)
-            """.trimIndent(),
-            target.id.generation,
-            target.id.revision,
-            ConfigurationJson.write(versions),
-            target.minimumReaderVersion,
-            ConfigurationJson.write(values),
-            ConfigurationJson.write(origins),
-            ConfigurationJson.write(ConfigurationJson.exactNumbers("values" to values, "origins" to origins)),
-            parent?.generation,
-            parent?.revision,
-            actor,
-            action,
-            target.savedAt.atOffset(ZoneOffset.UTC),
         )
     }
 
