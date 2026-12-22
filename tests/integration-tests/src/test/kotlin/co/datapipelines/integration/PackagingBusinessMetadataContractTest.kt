@@ -73,7 +73,8 @@ class PackagingBusinessMetadataContractTest {
                     SharedLoginDirectoryRepository(JdbcTemplate(runtimeLogin), jacksonObjectMapper()),
                     DataSourceTransactionManager(runtimeLogin),
                 )
-            }).withBean(AuthProviderRepository::class.java, { AuthProviderRepository(JdbcTemplate(runtimeLogin), jacksonObjectMapper()) })
+            })
+            .withBean(AuthProviderRepository::class.java, { AuthProviderRepository(JdbcTemplate(runtimeLogin), jacksonObjectMapper()) })
             .withBean(WriteAdmissionRepository::class.java, { WriteAdmissionRepository(NamedParameterJdbcTemplate(runtimeLogin)) })
             .withBean(WriteAdmissionDigests::class.java, { WriteAdmissionDigests(ByteArray(DIGEST_KEY_BYTES) { 1 }) })
             .withConfiguration(AutoConfigurations.of(AuthorityTransitionAutoConfiguration::class.java))

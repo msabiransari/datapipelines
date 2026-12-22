@@ -144,8 +144,7 @@ internal class AuthTestDirectoryPort(
         if (!createdIdentity && identity.side != LoginSide.SYSTEM) {
             return DirectoryReservationOutcome.Conflict("email_reserved_by_other_side", command.correlationId)
         }
-        val active = repository.findActiveBindingForAccount(LoginSide.SYSTEM, identity.localAccountId)
-        if (active != null && (active.namespaceValue != cred.namespaceValue || active.subject != cred.subject)) {
+        if (holdsAnotherCredential(identity.localAccountId, cred)) {
             return DirectoryReservationOutcome.Conflict("credential_unavailable", command.correlationId)
         }
         val insertedBind =
@@ -173,6 +172,14 @@ internal class AuthTestDirectoryPort(
         val ctx = DirectoryWriteContext(identity, binding, createdIdentity, createdBinding, binding.generation, identity.normalizedEmail)
         val value = command.sideLocalWrite(ctx)
         return DirectoryReservationOutcome.Owned(receipt(identity, binding, command.correlationId), value, createdIdentity, createdBinding)
+    }
+
+    private fun holdsAnotherCredential(
+        account: UUID,
+        credential: VerifiedCredentialInput,
+    ): Boolean {
+        val active = repository.findActiveBindingForAccount(LoginSide.SYSTEM, account) ?: return false
+        return active.namespaceValue != credential.namespaceValue || active.subject != credential.subject
     }
 
     private fun <T> handleReset(command: DirectoryReservationCommand<T>): DirectoryReservationOutcome<T> {
