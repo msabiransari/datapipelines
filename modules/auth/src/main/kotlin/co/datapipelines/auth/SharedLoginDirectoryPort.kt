@@ -30,8 +30,6 @@ enum class DirectoryReservationState(
     REVOKED("REVOKED"),
     ;
 
-    val isUsableForLogin: Boolean get() = this == ACTIVE
-
     companion object {
         fun fromWire(value: String): DirectoryReservationState =
             entries.firstOrNull { it.wire == value }

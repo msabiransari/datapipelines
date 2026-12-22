@@ -389,21 +389,6 @@ class AuthProviderRepository(
                 providerRevision,
             ).singleOrNull()
 
-    fun findCurrentProviderNamespace(providerId: UUID): AuthProviderNamespaceRow? =
-        jdbc
-            .query(
-                """
-                SELECT ns.provider_id, ns.provider_revision, ns.namespace_kind, ns.namespace_value,
-                       ns.subject_rule_id, ns.evidence_revision, ns.state, ns.created_at, ns.updated_at
-                  FROM public.auth_provider_namespaces ns
-                  JOIN public.auth_providers p
-                    ON p.id = ns.provider_id AND p.revision = ns.provider_revision
-                 WHERE ns.provider_id = ?
-                """,
-                NAMESPACE_MAPPER,
-                providerId,
-            ).singleOrNull()
-
     /**
      * The credential spaces a trust change of [providerId] could split: those of its own bindings and, through its
      * [current] mapping, those an alias of the same space reserved. Inactive, quarantined and revoked bindings count.

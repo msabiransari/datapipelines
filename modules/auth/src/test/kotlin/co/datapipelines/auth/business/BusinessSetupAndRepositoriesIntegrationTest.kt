@@ -17,9 +17,6 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.jdbc.core.JdbcTemplate
-import org.springframework.jdbc.datasource.DriverManagerDataSource
-import java.io.File
-import java.sql.DriverManager
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -31,7 +28,6 @@ import java.util.UUID
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @Suppress("LargeClass") // one repository family over one migrated scratch database
 class BusinessSetupAndRepositoriesIntegrationTest {
-    private val scratch: SharedPostgres.DatabaseRef by lazy { SharedPostgres.scratchDatabase("business_auth_repos") }
     private lateinit var migratorJdbc: JdbcTemplate
     private lateinit var runtimeJdbc: JdbcTemplate
     private lateinit var installationRepo: BusinessInstallationRepository
@@ -42,68 +38,10 @@ class BusinessSetupAndRepositoriesIntegrationTest {
     private lateinit var setupService: BusinessSetupService
 
     @BeforeAll
-    @Suppress("LongMethod") // the linear schema build: migrations, one provider, reconciliation, repositories
     fun initSchema() {
-        MetadataLogins.provision(scratch.jdbcUrl, scratch.username, scratch.password)
-        migratorJdbc = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password))
-        runtimeJdbc = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.RUNTIME, scratch.password))
-        val root = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").isFile }
-        val bizV1 =
-            MetadataLogins.migration(
-                File(root, "modules/app/src/main/resources/db/business-auth/V1__business_metadata.sql").readText(),
-            )
-        val bizV2 =
-            MetadataLogins.migration(
-                File(root, "modules/app/src/main/resources/db/business-auth/V2__business_provider_registry.sql").readText(),
-            )
-        val bizV3 =
-            MetadataLogins.migration(
-                File(root, "modules/app/src/main/resources/db/business-auth/V3__business_shared_login_directory.sql").readText(),
-            )
-        val reconcile =
-            File(root, "modules/app/src/main/resources/db/reconciliation/V78__shared_login_directory_reconcile.sql").readText()
-        DriverManager.getConnection(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password).use { conn ->
-            conn.createStatement().use { stmt ->
-                stmt.execute("CREATE SCHEMA IF NOT EXISTS business_auth")
-                co.datapipelines.auth.RepoFiles.MIGRATION_PATHS.forEach { path ->
-                    stmt.execute(
-                        MetadataLogins.migration(
-                            co.datapipelines.auth.RepoFiles
-                                .read(path),
-                        ),
-                    )
-                }
-                stmt.execute(bizV1)
-                stmt.execute(bizV2)
-                stmt.execute(bizV3)
-                stmt.execute(
-                    """
-                    INSERT INTO public.auth_providers (
-                        id, registration_id, protocol, state, system_enabled, display_name,
-                        issuer_uri, discovery_uri, jwks_uri, authorization_uri, token_uri,
-                        callback_uri, client_id, credential_ref, owner_id
-                    ) VALUES (
-                        '00000000-0000-4000-8000-00000000a001', 'idp-example', 'oidc', 'ACTIVE', FALSE, 'Example IdP',
-                        'https://idp.example', 'https://idp.example/.well-known/openid-configuration',
-                        'https://idp.example/jwks', 'https://idp.example/authorize', 'https://idp.example/token',
-                        'https://app.example/login/oauth2/code/idp-example', 'cid-example',
-                        'sealed:provider:example:v1', 'test-seed'
-                    ) ON CONFLICT (id) DO NOTHING
-                    """.trimIndent(),
-                )
-                stmt.execute(
-                    """
-                    INSERT INTO public.auth_provider_namespaces (
-                        provider_id, provider_revision, namespace_kind, namespace_value, subject_rule_id, evidence_revision, state
-                    ) VALUES (
-                        '00000000-0000-4000-8000-00000000a001', 1, 'oidc_issuer', 'https://idp.example',
-                        'oidc:sub:v1', 'oidc:oidc:sub:v1:rev:1', 'VERIFIED'
-                    ) ON CONFLICT (provider_id, provider_revision) DO NOTHING
-                    """.trimIndent(),
-                )
-                stmt.execute(reconcile)
-            }
-        }
+        val schema = BusinessAuthSchema.create("business_auth_repos")
+        migratorJdbc = schema.migrator
+        runtimeJdbc = schema.runtime
         val config = BusinessMetadataConfiguration()
         installationRepo = config.businessInstallationRepository(runtimeJdbc)
         identityRepo = config.businessIdentityRepository(runtimeJdbc)

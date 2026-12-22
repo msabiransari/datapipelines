@@ -246,30 +246,6 @@ class BusinessIdentityRepository(
                 id,
             ).singleOrNull()
 
-    fun revokeIdentityLinkIntent(
-        id: UUID,
-        sourceRevision: Long,
-        reason: String,
-    ): BusinessIdentityLinkIntentRow? =
-        jdbc
-            .query(
-                """
-                UPDATE business_auth.identity_link_intents
-                   SET status = 'REVOKED',
-                       revision = revision + 1,
-                       source_revision = GREATEST(source_revision, ?),
-                       revoked_at = COALESCE(revoked_at, clock_timestamp()),
-                       revoked_reason = ?,
-                       updated_at = clock_timestamp()
-                 WHERE id = ?
-                RETURNING id, principal_id, issuer, subject, status, revision, source_revision, revoked_at
-                """,
-                IDENTITY_LINK_INTENT_MAPPER,
-                sourceRevision,
-                reason,
-                id,
-            ).singleOrNull()
-
     @Suppress("LongParameterList")
     fun insertIdentityLinkAttempt(
         attemptId: UUID,
