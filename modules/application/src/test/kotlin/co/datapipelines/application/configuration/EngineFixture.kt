@@ -22,6 +22,7 @@ internal fun num(value: Int): JsonNode = json.numberNode(value)
 
 internal class EngineFixture(
     private val text: String = engineCatalogText,
+    private val rules: List<ConfigurationRule> = listOf(windowWithinCeiling),
     private val editCatalog: (SettingsCatalog) -> SettingsCatalog = { it },
 ) {
     val events = mutableListOf<String>()
@@ -35,8 +36,15 @@ internal class EngineFixture(
     var inputs = FirstRunInputs()
     var supplierCalls = 0
     var failSupplier = false
+    val signals = mutableListOf<ConfigurationHead>()
 
-    val engine =
+    val engine = engine(catalog, provider)
+
+    /** Another process with its own build of the catalog over the same store. */
+    fun engine(
+        catalog: SettingsCatalog,
+        provider: ConfigurationSnapshotProvider = ConfigurationSnapshotProvider(),
+    ): ConfigurationEngine =
         ConfigurationEngine(
             catalog = catalog,
             adapters = registry,
@@ -50,14 +58,11 @@ internal class EngineFixture(
             },
             newGeneration = { GEN },
             now = { NOW },
-            rules =
-                listOf(
-                    ConfigurationRule { values ->
-                        val windowDays = values[WINDOW]?.intValue()
-                        val ceiling = values[LIMIT]?.intValue()
-                        windowDays != null && ceiling != null && windowDays <= ceiling
-                    },
-                ),
+            notifier = { generation, revision ->
+                events += "notify"
+                signals += ConfigurationHead(generation, revision)
+            },
+            rules = rules,
         )
 
     fun load(source: String): SettingsCatalog = SettingsCatalogLoader(registry).load(source.toByteArray())
@@ -76,6 +81,13 @@ internal class EngineFixture(
     fun target(): ConfigurationRevision = requireNotNull(store.state?.head)
 }
 
+private val windowWithinCeiling =
+    ConfigurationRule { values ->
+        val windowDays = values[WINDOW]?.intValue()
+        val ceiling = values[LIMIT]?.intValue()
+        windowDays != null && ceiling != null && windowDays <= ceiling
+    }
+
 internal val engineCatalogText: String by lazy {
     checkNotNull(EngineFixture::class.java.getResourceAsStream("/configuration/engine-catalog.yml"))
         .use { it.readBytes().decodeToString() }
@@ -87,11 +99,14 @@ internal class RecordingAdapter(
 ) : SettingAdapter<BoundNumber> {
     var failBind = false
     var rejectText = false
+
+    /** One value this adapter refuses, while it accepts every other. */
+    var rejectValue: JsonNode? = null
     private var active: BoundNumber? = null
 
     override fun validate(candidate: JsonNode): List<String> {
         events += "validate:$settingId"
-        return if (rejectText) listOf("refused input $candidate") else emptyList()
+        return if (rejectText || candidate == rejectValue) listOf("refused input $candidate") else emptyList()
     }
 
     override fun snapshot(candidate: JsonNode): BoundNumber {
@@ -123,6 +138,7 @@ internal class RecordingStore(
         private set
     val history = mutableMapOf<ConfigurationHead, ConfigurationRevision>()
     val writes = mutableListOf<ConfigurationRevision>()
+    val upgrades = mutableListOf<ConfigurationUpgrade>()
 
     override fun <T> withLockedState(block: (LockedConfiguration) -> T): T {
         check(!locked)
@@ -142,6 +158,11 @@ internal class RecordingStore(
                     check(pending == null)
                     events += "stage"
                     pending = target
+                }
+
+                override fun install(upgrade: ConfigurationUpgrade) {
+                    append(upgrade.target)
+                    upgrades += upgrade
                 }
             }
         try {

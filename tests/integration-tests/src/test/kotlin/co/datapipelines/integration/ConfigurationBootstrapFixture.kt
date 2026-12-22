@@ -20,7 +20,7 @@ import java.util.UUID
 internal fun observed(context: ConfigurableApplicationContext): ConfigurationFirstRead = context.getBean(ConfigurationFirstRead::class.java)
 
 internal class ConfigurationBootDatabase(
-    private val database: SharedE2e.SharedPostgresRef,
+    val database: SharedE2e.SharedPostgresRef,
 ) {
     constructor(name: String) : this(SharedE2e.scratchDatabase(name))
 
@@ -133,7 +133,11 @@ internal class ConfigurationBootDatabase(
         return false
     }
 
-    fun saveWindow(window: Int): ConfigurationHead {
+    /** Saves one target the way an operator's save leaves it: a revision over the head, every baseline kept. */
+    fun saveWindow(
+        window: Int,
+        key: String = CONFIGURATION_TEST_KEY,
+    ): ConfigurationHead {
         val base = requireNotNull(head())
         migrator.update(
             """
@@ -143,7 +147,7 @@ internal class ConfigurationBootDatabase(
                     parent_generation, parent_revision, actor, action
                 )
                 SELECT generation, revision + 1, versions_json, minimum_reader_version,
-                       jsonb_build_object(CAST(? AS text), CAST(? AS integer)), origins_json,
+                       values_json || jsonb_build_object(CAST(? AS text), CAST(? AS integer)), origins_json,
                        generation, revision, 'fixture:operator', 'save'
                 FROM public.system_config_revisions WHERE generation = ? AND revision = ?
                 RETURNING generation, revision
@@ -160,11 +164,11 @@ internal class ConfigurationBootDatabase(
             UPDATE public.system_config_state SET head_revision = audit.revision
             FROM audit WHERE system_config_state.generation = audit.generation
             """.trimIndent(),
-            CONFIGURATION_TEST_KEY,
+            key,
             window,
             base.generation,
             base.revision,
-            CONFIGURATION_TEST_KEY,
+            key,
             window,
         )
         return ConfigurationHead(base.generation, base.revision + 1)

@@ -37,7 +37,8 @@ class ConfigurationValidator(
         return if (rules.all { accepts(it, localValues) }) null else ConfigurationOutcome.Refused(CROSS_FIELD)
     }
 
-    private fun fieldProblem(
+    /** The first problem of one key under [definition], without the rules between keys. */
+    internal fun fieldProblem(
         definition: SettingDefinition,
         values: Map<String, JsonNode?>,
         origin: ConfigurationOrigin?,

@@ -7,12 +7,14 @@ import com.fasterxml.jackson.databind.node.TextNode
 /** Turns the parsed file into typed releases and tables, checking each field on its own. [CatalogRules] checks the rest. */
 internal class CatalogReader(
     private val problems: MutableList<CatalogProblem>,
+    private val allowEmpty: Boolean = false,
 ) {
     fun releases(root: JsonNode): List<SettingRelease> {
         val file = CatalogFields("the file", root, problems)
         file.allowOnly(setOf("settings", "reference"))
         val settings = file.required("settings")
-        if (settings != null && (!settings.isArray || settings.isEmpty)) {
+        val listed = settings == null || (settings.isArray && (allowEmpty || !settings.isEmpty))
+        if (!listed) {
             file.report(Code.INVALID_FIELD, "`settings` is not a list of entries")
         }
         return settings?.mapIndexed(::release).orEmpty()
@@ -40,6 +42,7 @@ internal class CatalogReader(
             minimumReaderVersion = fields.positiveInt("minimum_reader_version"),
             definition = if (defines) definition(fields) else null,
             value = node.get("value"),
+            authored = node.deepCopy(),
         )
     }
 

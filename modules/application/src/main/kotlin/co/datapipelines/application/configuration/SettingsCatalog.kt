@@ -37,6 +37,8 @@ data class InstalledSetting(
  * One step of one key. A `VALUE_ONLY` step carries no [definition], and a `DEFINITION_ONLY` step no [value]. A version 1
  * `BOTH` step may carry a typed seed in [value], the seed for existing installations of a key added to an initialized one.
  * A seed is a release input: never the default, and never shown by the projection or the manual.
+ *
+ * [authored] is the entry as its author wrote it, before any default is resolved. It alone decides whether two histories agree.
  */
 data class SettingRelease(
     val key: String,
@@ -45,6 +47,7 @@ data class SettingRelease(
     val minimumReaderVersion: Int,
     val definition: SettingDefinition?,
     val value: JsonNode?,
+    val authored: JsonNode,
 )
 
 data class SettingDefinition(

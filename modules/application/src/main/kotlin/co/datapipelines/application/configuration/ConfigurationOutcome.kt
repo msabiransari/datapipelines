@@ -12,12 +12,16 @@ enum class ConfigurationReason(
     REVISION_REGRESSED("revision_regressed"),
     READER_FLOOR_INCOMPATIBLE("reader_floor_incompatible"),
     INCOMPATIBLE("incompatible"),
+    ALTERED_ENTRY("altered_entry"),
+    VERSION_GAP("version_gap"),
+    MIXED_HISTORY("mixed_history"),
     INPUT_UNAVAILABLE("input_unavailable"),
     INVALID_ALIAS("invalid_alias"),
     MISSING_REQUIRED_INPUT("missing_required_input"),
     UNRESOLVED_DERIVED_DEFAULT("unresolved_derived_default"),
     UNRESOLVED_PROFILE_DEFAULT("unresolved_profile_default"),
     INVALID_VALUE("invalid_value"),
+    VALIDATION_FAILED("validation_failed"),
     CROSS_FIELD("cross_field"),
     ADAPTER_REJECTED("adapter_rejected"),
     EMPTY_BATCH("empty_batch"),
@@ -38,6 +42,7 @@ sealed interface ConfigurationOutcome {
     class Applied(
         val snapshot: ConfigurationSnapshot,
         internal val imported: Boolean = false,
+        internal val upgrade: ConfigurationUpgrade? = null,
     ) : ConfigurationOutcome
 
     class Preview(
@@ -53,10 +58,11 @@ sealed interface ConfigurationOutcome {
 
     data object Unchanged : ConfigurationOutcome
 
-    /** [key] is populated only with a catalog-approved ID. */
+    /** [key] is populated only with a catalog-approved ID, and [version] with the release step that was refused. */
     data class Refused(
         val reason: ConfigurationReason,
         val key: String? = null,
         val requiresFence: Boolean = false,
+        val version: Int? = null,
     ) : ConfigurationOutcome
 }

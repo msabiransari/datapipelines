@@ -1,9 +1,9 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.92 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.93 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
-**Last updated:** 2026-12-17
+**Last updated:** 2026-12-22
 
 ---
 
@@ -3167,7 +3167,8 @@ to integer tokens. Installation values live in revisions.
 
 Immutable targets keyed by `(generation, revision)` with a database timestamp, actor, action and minimum reader version.
 The version map selects one installed definition per key. The typed target and origin maps hold the managed values and
-initial reset baselines with their input kinds and approved aliases. An `exact_numbers_json` map retains decimal forms
+initial reset baselines with their input kinds and approved aliases. Each origin also records in `initial_absent` whether
+its baseline was absent when it was created. An `exact_numbers_json` map retains decimal forms
 that JSONB would normalize. Import and rotation start at revision 1. Rotation
 references the old generation's head. Upgrade, save and repair reference the preceding revision in their own generation.
 
@@ -3181,7 +3182,8 @@ Both base and result refer to durable revisions.
 
 Append-only events for import, upgrade, save, repair and rotate. Each event includes a safe actor, outcome, optional
 closed reason, affected revision when known, correlation ID and database time. Changes are an ordered JSON array with
-actions set, reset, restore, define or both.
+actions set, reset, restore, define or both. Each element of an upgrade also holds the step's `policy` and the
+`release_identity` of the installed release history.
 
 ### 4.95 `system_config_instances` (#1360, V78)
 
@@ -4283,6 +4285,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-22 | v1.93 | configuration upgrades (#1361) | **§4.92** adds `initial_absent` to the origin of a reset baseline. **§4.94** adds `policy` and `release_identity` to the elements of an upgrade event. No DDL change. |
 | 2026-12-22 | v1.92 | configuration bootstrap (#1360) | **§4.90–§4.95, §5, §5A and §7.17** document the six V78 configuration tables, their local scope and runtime grants, and the first-run singleton. |
 | 2026-12-18 | v1.91 | startup order (#1293 round 5) | §Business V2: the provider configuration import commits between the public and the Business migration; the issuer backfill's ambiguous branch is unreachable under `uq_auth_providers_oidc_issuer`. No DDL change. Status line corrected from v1.89 (v1.90 had not raised it). |
 | 2026-12-18 | v1.90 | V77 / Business V2 (#1293 round 5) | **V77** (edited in place, never applied outside lane scratch databases): `public.member_mfa_challenges` gains `provider_id UUID NULL`, `provider_revision BIGINT NULL` and `chk_member_mfa_challenges_provider_pin` (§8.7). **Business V2** (edited in place): `business_auth.service_keys` gains `managed_jwks_digest TEXT NULL`; `chk_business_service_keys_material` requires it for `managed_jwks` and forbids it for `public_jwk`. |

@@ -17,18 +17,21 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.Supplier
 
 internal const val CONFIGURATION_TEST_KEY = "datapipelines.fixture.window-days"
+internal const val UPGRADE_TEST_KEY = "test.window-days"
+internal const val UPGRADE_NOTE_KEY = "test.window-note"
 internal const val CONFIGURATION_TEST_ALIAS = "DP_TEST_WINDOW"
 internal const val CONFIGURATION_ACTIVITY_ALIAS = "DATAPIPELINES_UI_ACTIVELY_DEVELOPED_DAYS"
 
 internal class ConfigurationBootInputs(
     variables: Map<String, Any> = emptyMap(),
     val properties: Map<String, String> = emptyMap(),
+    countedKey: String = CONFIGURATION_TEST_KEY,
     beforeRead: () -> Unit = {},
 ) {
     constructor(text: String?, beforeRead: () -> Unit = {}) : this(
         text?.let { mapOf(CONFIGURATION_TEST_ALIAS to it) }.orEmpty(),
         if (text == null) emptyMap() else mapOf(CONFIGURATION_TEST_KEY to "\${DP_TEST_WINDOW:11}"),
-        beforeRead,
+        beforeRead = beforeRead,
     )
 
     val calls = AtomicInteger()
@@ -38,7 +41,7 @@ internal class ConfigurationBootInputs(
             override fun getPropertyNames(): Array<String> = emptyArray()
 
             override fun getProperty(name: String): Any? {
-                if (name == CONFIGURATION_TEST_KEY) {
+                if (name == countedKey) {
                     calls.incrementAndGet()
                     beforeRead()
                 }
@@ -54,7 +57,7 @@ internal class ConfigurationBootInputs(
 
 internal data class ConfigurationFirstRead(
     val head: ConfigurationHead,
-    val value: Any,
+    val value: Any?,
 )
 
 internal enum class ConfigurationTestSetting(
@@ -71,6 +74,7 @@ internal enum class ConfigurationTestSetting(
         Int::class.javaObjectType,
         "/configuration/bootstrap-activity-catalog.yml",
     ),
+    UPGRADE(UPGRADE_TEST_KEY, SettingType.INTEGER, Int::class.javaObjectType, "/upgrade/window-history.yml"),
 }
 
 internal fun bootstrapTestRegistry(setting: ConfigurationTestSetting = ConfigurationTestSetting.WINDOW): SettingsAdapterRegistry {

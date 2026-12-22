@@ -86,7 +86,7 @@ internal class ConfigurationSchemaFixture(
                 (generation, revision, versions_json, minimum_reader_version, values_json, origins_json,
                  parent_generation, parent_revision, actor, action)
             VALUES (?, ?, '{"datapipelines.fixture.window-days":1}', 1, '{"datapipelines.fixture.window-days":14}',
-                '{"datapipelines.fixture.window-days":{"value":14,"input_kind":"packaged_default","alias":null}}',
+                '{"datapipelines.fixture.window-days":{"value":14,"input_kind":"packaged_default","alias":null,"initial_absent":false}}',
                 ?, ?, 'fixture:operator', ?)
             """.trimIndent(),
             identity,

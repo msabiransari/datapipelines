@@ -4,15 +4,19 @@ import co.datapipelines.application.configuration.ConfigurationHead
 import co.datapipelines.application.configuration.ConfigurationRevision
 import co.datapipelines.application.configuration.ConfigurationState
 import co.datapipelines.application.configuration.ConfigurationStore
+import co.datapipelines.application.configuration.ConfigurationUpgrade
+import co.datapipelines.application.configuration.InstalledStep
 import co.datapipelines.application.configuration.LockedConfiguration
 import co.datapipelines.application.configuration.SettingDefinition
 import co.datapipelines.application.configuration.SettingOwner
+import co.datapipelines.application.configuration.SettingPolicy
 import co.datapipelines.application.configuration.SettingRelease
+import co.datapipelines.application.configuration.SettingsCatalog
+import co.datapipelines.application.configuration.canonicalReleaseEntry
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.support.TransactionTemplate
-import java.sql.ResultSet
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
@@ -46,127 +50,18 @@ fun metadataConfigurationTime(dataSource: DataSource): Instant =
 private class LockedMetadataConfiguration(
     private val jdbc: JdbcTemplate,
 ) : LockedConfiguration {
-    private val marker =
-        jdbc
-            .query(
-                """
-                SELECT first_run, generation, head_revision, initialized_at
-                FROM public.system_config_state WHERE singleton_key = 1 FOR UPDATE
-                """.trimIndent(),
-            ) { row, _ ->
-                ConfigurationState(
-                    firstRun = row.getBoolean("first_run"),
-                    generation = row.getObject("generation", UUID::class.java),
-                    headRevision = row.getObject("head_revision", Long::class.javaObjectType),
-                    initializedAt = row.getObject("initialized_at", OffsetDateTime::class.java)?.toInstant(),
-                )
-            }.singleOrNull()
+    private val reader = ConfigurationStateReader(jdbc, lock = true)
 
-    override fun readState(): ConfigurationState? {
-        val state = marker ?: return null
-        val head =
-            if (state.generation != null && state.headRevision != null) {
-                readRevision(ConfigurationHead(state.generation, state.headRevision))
-            } else {
-                null
-            }
-        return state.copy(hasHistory = head != null || hasHistory(), head = head)
-    }
+    override fun readState(): ConfigurationState? = reader.readState()
 
-    override fun readRevision(id: ConfigurationHead): ConfigurationRevision? =
-        jdbc
-            .query(
-                """
-                SELECT saved_at, minimum_reader_version, versions_json, values_json, origins_json, exact_numbers_json
-                FROM public.system_config_revisions WHERE generation = ? AND revision = ?
-                """.trimIndent(),
-                { row, _ -> revision(row, id) },
-                id.generation,
-                id.revision,
-            ).singleOrNull()
-
-    private fun revision(
-        row: ResultSet,
-        id: ConfigurationHead,
-    ): ConfigurationRevision {
-        val versionsJson = row.getString("versions_json")
-        val catalog = ConfigurationReleaseJson.decode(releases(versionsJson), ConfigurationJson.versions(versionsJson))
-        val exactNumbers = ConfigurationJson.read(row.getString("exact_numbers_json"))
-        val values = ConfigurationJson.values(ConfigurationJson.readDocument(row.getString("values_json"), exactNumbers.path("values")))
-        val origins =
-            ConfigurationJson.origins(ConfigurationJson.readDocument(row.getString("origins_json"), exactNumbers.path("origins")))
-        val managed = catalog.settings.map { it.definition }.filter { it.change.owner == SettingOwner.DATABASE }
-        val keys = managed.mapTo(mutableSetOf()) { it.key }
-        require(values.keys.all { it in keys } && origins.keys.all { it in keys }) { "unknown_managed_value" }
-        val historicalAliases =
-            catalog.releases.groupBy(SettingRelease::key).mapValues { (_, steps) ->
-                steps.flatMap { it.definition?.aliases.orEmpty() }.toSet()
-            }
-        require(origins.all { (key, origin) -> origin.alias?.let { it in historicalAliases.getValue(key) } != false })
-        return ConfigurationRevision(
-            id,
-            row.getObject("saved_at", OffsetDateTime::class.java).toInstant(),
-            catalog,
-            values,
-            origins,
-            row.getInt("minimum_reader_version"),
-        )
-    }
-
-    private fun releases(versionsJson: String): List<StoredSettingRelease> =
-        jdbc.query(
-            """
-            SELECT history.key, history.version, history.policy, history.release_json, history.descriptor_json, history.exact_numbers_json
-            FROM public.system_config_settings history
-            JOIN jsonb_each_text(CAST(? AS jsonb)) version ON history.key = version.key AND history.version <= CAST(version.value AS int)
-            ORDER BY history.key, history.version
-            """.trimIndent(),
-            { row, _ ->
-                StoredSettingRelease(
-                    row.getString("key"),
-                    row.getInt("version"),
-                    row.getString("policy"),
-                    row.getString("release_json"),
-                    row.getString("descriptor_json"),
-                    ConfigurationJson.read(row.getString("exact_numbers_json")),
-                )
-            },
-            versionsJson,
-        )
-
-    private fun hasHistory(): Boolean =
-        jdbc.queryForObject(
-            """
-            SELECT EXISTS (SELECT 1 FROM public.system_config_settings)
-                OR EXISTS (SELECT 1 FROM public.system_config_revisions)
-                OR EXISTS (SELECT 1 FROM public.system_config_audit)
-            """.trimIndent(),
-            Boolean::class.java,
-        ) == true
+    override fun readRevision(id: ConfigurationHead): ConfigurationRevision? = reader.readRevision(id)
 
     override fun append(target: ConfigurationRevision) {
-        check(marker?.firstRun == true && target.id.revision == FIRST_REVISION) { "startup_store_requires_first_import" }
-        val catalog = target.catalog
-        val values = target.values
-        val origins = target.origins
-        val keys =
-            catalog.settings
-                .filter { it.definition.change.owner == SettingOwner.DATABASE }
-                .map { it.definition.key }
-                .toSet()
-        require(values.keys == keys && origins.keys == keys) { "incomplete_managed_import" }
-        appendReleases(target)
-        appendRevision(target)
-        jdbc.update(
-            """
-            INSERT INTO public.system_config_audit (actor, action, generation, revision, changes_json, outcome, correlation_id)
-            VALUES ('system:import', 'import', ?, ?, CAST(? AS jsonb), 'success', ?)
-            """.trimIndent(),
-            target.id.generation,
-            target.id.revision,
-            importChanges(target),
-            target.id.generation,
-        )
+        check(reader.marker?.firstRun == true && target.id.revision == FIRST_REVISION) { "startup_store_requires_first_import" }
+        requireCompleteValues(target)
+        appendReleases(target.catalog) { true }
+        appendRevision(target, SYSTEM_IMPORT, IMPORT)
+        appendAudit(target.id, SYSTEM_IMPORT, IMPORT, importChanges(target), target.id.generation)
         check(
             jdbc.update(
                 """
@@ -179,6 +74,80 @@ private class LockedMetadataConfiguration(
             ) == 1,
         ) { "initialization_marker_changed" }
     }
+
+    override fun install(upgrade: ConfigurationUpgrade) {
+        val target = upgrade.target
+        val head = target.id.copy(revision = target.id.revision - 1)
+        check(reader.marker?.let { !it.firstRun && it.generation == head.generation && it.headRevision == head.revision } == true) {
+            "upgrade_requires_the_current_head"
+        }
+        requireCompleteValues(target)
+        val pending = upgrade.steps.mapTo(mutableSetOf()) { it.key to it.version }
+        appendReleases(target.catalog) { (it.key to it.version) in pending }
+        appendRevision(target, SYSTEM_UPGRADE, UPGRADE, parent = head)
+        appendAudit(target.id, SYSTEM_UPGRADE, UPGRADE, ConfigurationJson.write(upgradeChanges(upgrade)), UUID.randomUUID())
+        check(
+            jdbc.update(
+                """
+                UPDATE public.system_config_state SET head_revision = ?
+                WHERE singleton_key = 1 AND NOT first_run AND generation = ? AND head_revision = ?
+                """.trimIndent(),
+                target.id.revision,
+                head.generation,
+                head.revision,
+            ) == 1,
+        ) { "configuration_head_changed" }
+    }
+
+    private fun requireCompleteValues(target: ConfigurationRevision) {
+        val keys =
+            target.catalog.settings
+                .filter { it.definition.change.owner == SettingOwner.DATABASE }
+                .mapTo(mutableSetOf()) { it.definition.key }
+        require(target.values.keys == keys && target.origins.keys == keys) { "incomplete_managed_values" }
+    }
+
+    private fun appendAudit(
+        id: ConfigurationHead,
+        actor: String,
+        action: String,
+        changes: String,
+        correlation: UUID,
+    ) {
+        jdbc.update(
+            """
+            INSERT INTO public.system_config_audit (actor, action, generation, revision, changes_json, outcome, correlation_id)
+            VALUES (?, ?, ?, ?, CAST(? AS jsonb), 'success', ?)
+            """.trimIndent(),
+            actor,
+            action,
+            id.generation,
+            id.revision,
+            changes,
+            correlation,
+        )
+    }
+
+    /** One element for each installed step, so a release that changed one key several times keeps every version and policy. */
+    private fun upgradeChanges(upgrade: ConfigurationUpgrade): List<Map<String, Any?>> =
+        upgrade.steps.map { step ->
+            mapOf(
+                "key" to step.key,
+                "action" to
+                    when (step.policy) {
+                        SettingPolicy.DEFINITION_ONLY -> "define"
+                        SettingPolicy.VALUE_ONLY -> "set"
+                        SettingPolicy.BOTH -> "both"
+                    },
+                "before" to step.before?.let(::side),
+                "after" to side(requireNotNull(step.after) { "refused_upgrade_step" }),
+                "policy" to step.policy.wire,
+                "release_identity" to upgrade.releaseIdentity,
+            )
+        }
+
+    private fun side(step: InstalledStep): Map<String, Any?> =
+        if (step.managed) mapOf("version" to step.version, "value" to step.value) else mapOf("version" to step.version)
 
     private fun importChanges(target: ConfigurationRevision): String {
         val values = target.values
@@ -193,22 +162,25 @@ private class LockedMetadataConfiguration(
         return ConfigurationJson.write(changes)
     }
 
-    private fun appendReleases(target: ConfigurationRevision) {
+    /** Stores what each release wrote beside the descriptor it resolves to. Both writers use this one form. */
+    private fun appendReleases(
+        catalog: SettingsCatalog,
+        include: (SettingRelease) -> Boolean,
+    ) {
         val definitions = mutableMapOf<String, SettingDefinition>()
-        val releases = target.catalog.releases.sortedWith(compareBy({ it.key }, { it.version }))
         val args =
-            releases.map { release ->
+            catalog.releases.sortedWith(compareBy({ it.key }, { it.version })).mapNotNull { release ->
                 release.definition?.let { definitions[release.key] = it }
-                val entry = ConfigurationReleaseJson.encode(release)
                 val descriptor = ConfigurationReleaseJson.definition(definitions.getValue(release.key))
+                val exactNumbers = ConfigurationJson.exactNumbers("release" to release.authored, "descriptor" to descriptor)
                 arrayOf<Any>(
                     release.key,
                     release.version,
                     release.policy.wire,
-                    ConfigurationJson.write(entry),
+                    canonicalReleaseEntry(release.authored),
                     ConfigurationJson.write(descriptor),
-                    ConfigurationJson.write(ConfigurationJson.exactNumbers("release" to entry, "descriptor" to descriptor)),
-                )
+                    ConfigurationJson.write(exactNumbers),
+                ).takeIf { include(release) }
             }
         jdbc.batchUpdate(
             """
@@ -219,7 +191,12 @@ private class LockedMetadataConfiguration(
         )
     }
 
-    private fun appendRevision(target: ConfigurationRevision) {
+    private fun appendRevision(
+        target: ConfigurationRevision,
+        actor: String,
+        action: String,
+        parent: ConfigurationHead? = null,
+    ) {
         val versions = target.catalog.settings.associate { it.definition.key to it.latest.version }
         val values = ConfigurationJson.valueDocument(target.values)
         val origins = ConfigurationJson.origins(target.origins)
@@ -227,8 +204,8 @@ private class LockedMetadataConfiguration(
             """
             INSERT INTO public.system_config_revisions
                 (generation, revision, versions_json, minimum_reader_version, values_json, origins_json, exact_numbers_json,
-                 actor, action, saved_at)
-            VALUES (?, ?, CAST(? AS jsonb), ?, CAST(? AS jsonb), CAST(? AS jsonb), CAST(? AS jsonb), 'system:import', 'import', ?)
+                 parent_generation, parent_revision, actor, action, saved_at)
+            VALUES (?, ?, CAST(? AS jsonb), ?, CAST(? AS jsonb), CAST(? AS jsonb), CAST(? AS jsonb), ?, ?, ?, ?, ?)
             """.trimIndent(),
             target.id.generation,
             target.id.revision,
@@ -237,11 +214,19 @@ private class LockedMetadataConfiguration(
             ConfigurationJson.write(values),
             ConfigurationJson.write(origins),
             ConfigurationJson.write(ConfigurationJson.exactNumbers("values" to values, "origins" to origins)),
+            parent?.generation,
+            parent?.revision,
+            actor,
+            action,
             target.savedAt.atOffset(ZoneOffset.UTC),
         )
     }
 
     private companion object {
         const val FIRST_REVISION = 1L
+        const val SYSTEM_IMPORT = "system:import"
+        const val SYSTEM_UPGRADE = "system:upgrade"
+        const val IMPORT = "import"
+        const val UPGRADE = "upgrade"
     }
 }

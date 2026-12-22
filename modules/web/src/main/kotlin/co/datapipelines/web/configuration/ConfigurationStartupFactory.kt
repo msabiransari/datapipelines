@@ -1,5 +1,6 @@
 package co.datapipelines.web.configuration
 
+import co.datapipelines.application.configuration.ConfigurationChangeNotifier
 import co.datapipelines.application.configuration.ConfigurationEngine
 import co.datapipelines.application.configuration.ConfigurationOutcome
 import co.datapipelines.application.configuration.ConfigurationSnapshotProvider
@@ -12,6 +13,7 @@ import co.datapipelines.application.configurationstore.metadataConfigurationTime
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import org.springframework.context.annotation.Import
 import org.springframework.core.env.ConfigurableEnvironment
 import org.springframework.transaction.PlatformTransactionManager
 import java.util.UUID
@@ -22,9 +24,9 @@ class InitializedConfiguration internal constructor(
     internal val provider: ConfigurationSnapshotProvider,
 )
 
-/** Web composition for the configuration engine. The app owns the order of database initialization. */
+/** The release catalog and adapters of this build. Creating them reads neither the database nor a deployment setting. */
 @Configuration(proxyBeanMethods = false)
-class ConfigurationStartupFactory {
+class ConfigurationCatalogConfiguration {
     @Bean
     fun configurationSettingsCatalog(
         @Qualifier("configurationSettingsAdapters") adapters: SettingsAdapterRegistry,
@@ -32,7 +34,12 @@ class ConfigurationStartupFactory {
 
     @Bean
     fun configurationSettingsAdapters(): SettingsAdapterRegistry = SettingsAdapterRegistry.PRODUCTION
+}
 
+/** Web composition for the configuration engine. The app owns the order of database initialization. */
+@Configuration(proxyBeanMethods = false)
+@Import(ConfigurationCatalogConfiguration::class)
+class ConfigurationStartupFactory {
     @Bean
     fun metadataConfigurationStore(
         dataSource: DataSource,
@@ -42,6 +49,10 @@ class ConfigurationStartupFactory {
     @Bean
     fun configurationSnapshotProvider(initialized: InitializedConfiguration): ConfigurationSnapshotProvider = initialized.provider
 
+    /** No transport connects the instances yet. */
+    @Bean
+    fun configurationChangeNotifier(): ConfigurationChangeNotifier = ConfigurationChangeNotifier.NONE
+
     @Bean
     fun configurationInitializer(
         catalog: SettingsCatalog,
@@ -49,7 +60,8 @@ class ConfigurationStartupFactory {
         store: ConfigurationStore,
         environment: ConfigurableEnvironment,
         dataSource: DataSource,
-    ): ConfigurationInitializer = ConfigurationInitializer(catalog, adapters, store, environment, dataSource)
+        notifier: ConfigurationChangeNotifier,
+    ): ConfigurationInitializer = ConfigurationInitializer(catalog, adapters, store, environment, dataSource, notifier)
 }
 
 /** Validates and publishes the committed target before any managed consumer can capture it. */
@@ -59,6 +71,7 @@ class ConfigurationInitializer internal constructor(
     private val store: ConfigurationStore,
     private val environment: ConfigurableEnvironment,
     private val dataSource: DataSource,
+    private val notifier: ConfigurationChangeNotifier,
 ) {
     fun initialize(): InitializedConfiguration {
         val provider = ConfigurationSnapshotProvider()
@@ -71,17 +84,15 @@ class ConfigurationInitializer internal constructor(
                 DeploymentConfigurationInputs(environment, catalog)::read,
                 UUID::randomUUID,
                 { metadataConfigurationTime(dataSource) },
+                notifier,
             )
         val outcome = engine.initialize()
         check(outcome is ConfigurationOutcome.Applied) {
-            val reason = (outcome as? ConfigurationOutcome.Refused)?.reason?.wire ?: "unexpected_outcome"
-            "Configuration startup refused ($reason). Check the metadata connection and installed configuration before restarting."
-        }
-        val installed =
-            outcome.snapshot.target.catalog.releases
-                .mapTo(mutableSetOf()) { it.key to it.version }
-        check(catalog.releases.all { (it.key to it.version) in installed }) {
-            "Configuration startup refused (pending_local_release). Use a build that matches the installed configuration."
+            val refused = outcome as? ConfigurationOutcome.Refused
+            val reason = refused?.reason?.wire ?: "unexpected_outcome"
+            val step = listOfNotNull(refused?.key?.let { "setting $it" }, refused?.version?.let { "version $it" }).joinToString(" ")
+            val where = if (step.isEmpty()) "" else " Refused at $step."
+            "Configuration startup refused ($reason).$where Check the metadata connection and installed configuration before restarting."
         }
         return InitializedConfiguration(provider)
     }

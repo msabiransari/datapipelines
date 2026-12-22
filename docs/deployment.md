@@ -1,9 +1,9 @@
 # Deployment & Packaging Specification
 
-**Status:** v1.97
+**Status:** v1.98
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-16
+**Last updated:** 2026-12-22
 
 ---
 
@@ -375,7 +375,7 @@ The app **fail-fasts** on startup if any of the following is missing. Full defin
    - **First admin (OIDC-only):** sign in once through the configured IdP so the bootstrap admin row is materialized and lands on `/auth/mfa/enroll`, then run `dp-admin mfa-bootstrap --bootstrap-admin` (or `--member <uuid>` for any eligible active human member) on the host. `dp-admin` runs under the existing restricted runtime database login and never creates or elevates users. Issuing the token ends every open sign-in for that member. Sign in again and enter the token on the new `/auth/mfa/enroll` page within 15 minutes.
    - **Subsequent members & assisted recovery:** any enrolled super admin calls `POST /api/v1/auth/mfa/members/{id}/recovery` to reset a member's factor (immediately invalidating all active sessions across replicas) and obtain a 15-minute single-use enrollment token (`Cache-Control: no-store`). If the last super admin loses their authenticator, recover them on the host with `dp-admin mfa-bootstrap --bootstrap-admin` or `dp-admin mfa-bootstrap --member <uuid>`. Issuing the token ends every open sign-in for that member. Sign in again and enter the token on the new `/auth/mfa/enroll` page within 15 minutes.
    - **Encryption key rotation rewrap:** after every replica is running with the new key version as current (for multi-replica rolling restarts, configure the new key everywhere before switching `datapipelines.db.encryption-key-current`), run `dp-admin mfa-rewrap --batch-size 100` until one run exits `0` with stdout `rewrapped=<n> remaining=0 pending=0 current_key_version=<v>`. On exit `0`, stdout prints `rewrapped=<n> remaining=<n> pending=<n> current_key_version=<v>`: `remaining` counts active authenticators still on an older key (run `dp-admin mfa-rewrap` again to rewrap them), and `pending` counts every setup in progress (enrollment or replacement) still open on an older key. Each run first closes the setups on an older key that expired more than a minute ago, waiting for one that is completing at that moment, so a setup leaves `pending` only by completing (its seed is then counted in `remaining`) or by being closed (`pending` above `0` with no failed row is exit `0` — wait until those setups finish or expire, then run `dp-admin mfa-rewrap` again after the minute has passed). Each member's seed is rewrapped in its own transaction. A seed that cannot be opened, resealed or verified is left as it was and passed over; the run then exits `1` with nothing on stdout, and stderr names each such member (`dp-admin: rewrap failed member=<uuid> failure=<class>`) and ends with `dp-admin: rewrap incomplete rewrapped=<n> failed=<n> remaining=<n> pending=<n> current_key_version=<v>`. Seeds rewrapped in that run stay rewrapped. A failed seed keeps `remaining` above `0`, so the old key cannot be retired yet: reset that member's factor with assisted recovery or `dp-admin mfa-bootstrap --member <uuid>` (an inactive factor is no longer counted), then run the rewrap again. Remove an additional version (by deleting its entry from `datapipelines.db.encryption-keys`) only after every replica runs with a newer version as current, one `dp-admin mfa-rewrap` run prints `remaining=0 pending=0`, and every other store in the [shared-key retirement checklist](datasources.md#73-key-rotation) is clear of that version. Version 1 (`datapipelines.db.encryption-key`) stays configured: the shipped `env` provider refuses to start without it.
-   - **Exit codes and stdout:** `dp-admin` writes its one stdout line (the token, or the rewrap summary) as its last step, and only on exit `0`. A nonzero exit means no usable output was delivered: discard anything that reached stdout and run the command again (a second `mfa-bootstrap` revokes the first authorization). A failure while the command shuts down after its result is one stderr line and does not change the exit code.
+   - **Exit codes and stdout:** `dp-admin` writes its one stdout line (the token, the rewrap summary, or the configuration report) as its last step. Every command except `config-preflight` writes it only on exit `0`. For those commands a nonzero exit means no usable output was delivered: discard anything that reached stdout and run the command again (a second `mfa-bootstrap` revokes the first authorization). `config-preflight` also writes its report on exit `1` when the upgrade would be refused, so read that report ([§8.2](#82-database-migrations)). Exit `1` with an empty stdout means it could not produce a report, and stderr says why. Exit `2` is a usage error. A failure while the command shuts down after its result is one stderr line and does not change the exit code.
    - **Optional Business metadata bootstrap and recovery (#1292):** gated on `DATAPIPELINES_BUSINESS_ENABLED=true` (exits `1` when disabled). `dp-admin` exposes three internal host commands using the restricted runtime database login:
      - `dp-admin business-bootstrap --target <uuid> --operator <id> --evidence <ref> --reason <code> --revision <positive-int>` — valid only while setup is incomplete and no usable administrator exists (an active person with an active, currently valid "business.admin" grant at Business scope); persists only the SHA-256 digest of a 256-bit 10-minute one-time proof, supersedes prior pending bootstrap proofs, and writes only the token to stdout on exit `0`.
      - `dp-admin business-recover --target <uuid> --operator <id> --reviewer <id> --evidence <ref> --reason <code> --revision <positive-int>` — break-glass recovery valid only after prior setup and total administrator loss (zero usable administrators), requiring a reviewer distinct from both operator and target; writes only the 10-minute one-time token to stdout on exit `0`.
@@ -1305,6 +1305,72 @@ configuration. For rollback within this module, use a compatible build that unde
 history. Keep pre-module binaries offline once the database enters this rollout. Prefer a compatible forward repair.
 A database restore requires an independent recovery decision and reconciliation of writes made after the backup.
 
+**Preview a configuration change (`dp-admin config-preflight`, #1361).** Run the command from the **new** build against
+the metadata database before starting the new servers, with the same environment, configuration files and profiles they
+will use. It takes no arguments, runs no migration and writes nothing. It reads the database in one read-only
+transaction and takes no lock, so the current servers can keep running. With Compose, once the `datapipelines` service
+names the new image, run it in a separate container:
+
+```bash
+docker compose -f deploy/compose.yml run --rm --no-deps -T --entrypoint dp-admin datapipelines config-preflight
+```
+
+The one line on stdout is a JSON report:
+
+```json
+{"mode":"upgrade","changes":[{"key":"…","version":2,"policy":"BOTH","input":21,"proposed":14}],"errors":[]}
+```
+
+- `mode` is `import` when the database has not completed its first configuration import, otherwise `upgrade`.
+- An import lists each managed setting once. `input` is the value the deployment supplies, or `null` when it supplies
+  none, and `proposed` is the value that would be stored.
+- An upgrade lists each pending release step in order. `input` is the value held before the upgrade and is repeated on
+  every step of that setting. `proposed` is the value after that step. For a setting that becomes managed, `input` on
+  its introducing step is the value the deployment supplies today. When the upgrade is refused before any step is
+  planned, `changes` is empty and `errors` gives the reason, with the setting's key when the refusal concerns one
+  setting.
+- `policy` is explained in [Configuration §9](configuration.md#9-keeping-this-reference-current). A setting that is not
+  managed shows `null` for both values. So does a secret, and so does supplied input that is not valid.
+- `proposed` is also `null` when the step is refused or the resulting value is absent. `errors` tells the two apart.
+- `errors` holds `key` and `reason` pairs. A `null` key means the refusal covers the whole release history.
+
+| Exit | stdout | Meaning |
+|---|---|---|
+| `0` | Report | The change is accepted. Empty `changes` means nothing is pending. |
+| `1` | Report with `errors` | Startup of this build would refuse the change, or this build is older than the database (`incompatible`). |
+| `1` | Empty | No report: the connection failed or the stored configuration is incomplete or contradictory. stderr gives the reason. |
+| `2` | Empty | Usage error. |
+
+The preview describes the database at that moment. Startup reads it again under its lock and decides for itself.
+
+**Configuration changes on later starts (#1361).** Each start compares the release history in the database with the one
+in the build.
+
+| The build compared with the database | What startup does |
+|---|---|
+| Same history | Loads the stored values and writes nothing. |
+| Build has more steps | Applies every pending step in order and commits them as one new revision with one audit event. A refused step stops startup and leaves the database unchanged. |
+| Database has more steps | Installs nothing. The older build starts only when its reader version is high enough and it can read the stored values safely. |
+| Each has steps the other lacks, a shared step differs, or a step is missing | Refuses to start and changes nothing. |
+
+Deployment values for managed settings are read only by the first import. Changing an environment variable afterwards
+does not change a stored value. When several new servers start together, one installs the steps and the others load the
+result.
+
+**When a release changes managed values.** A release that makes an existing setting managed, or replaces the value of
+one that already is, says so in its release notes. For each such setting the notes give:
+
+1. The setting's key.
+2. The exact value the release stores. A setting that becomes managed on an initialized installation starts from this
+   value and not from the installation's own configuration.
+3. The effect on an existing override. An environment variable, file or profile entry for that setting is not carried
+   over and has no effect after the upgrade. A saved value is replaced when the step's policy is `VALUE_ONLY` or `BOTH`.
+4. How to restore a different value. Record `input` from the preview before upgrading, then enter that value again in
+   the configuration editor once the new servers are running. If the build has no configuration editor, treat the new
+   value as final before you upgrade.
+
+This build ships no managed setting, so there is nothing to reapply for it.
+
 **Upgrading to API versions (#786).** This upgrade converts every existing API in place: stop the one server, apply
 the new version, and start it. After Flyway and before it serves a request, the server gives each API that has no
 version a v1 pinning its pipeline's current version — RELEASED when that pipeline version is released, DRAFT
@@ -1345,8 +1411,8 @@ with the instruction to stop every other instance on the database. The success l
 
 ### 8.3 Upgrade procedure (recommended)
 
-1. Review release notes for breaking changes.
-2. Backup metadata DB.
+1. Review release notes for breaking changes and for managed settings whose values the release replaces (§8.2).
+2. Backup metadata DB. Then run `dp-admin config-preflight` from the new build and keep its report. Do not continue while it exits nonzero.
 3. **Pre-deploy check for builds after 2026-09-19 (R-EP5, #274):** a database holding a
    `published_endpoints` row saved under the old two-segment grammar used to refuse the boot.
    Since V41 the migration retires such rows (disabled, `retired_reason = 'pre-R-EP5 path'`,
@@ -2098,6 +2164,7 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-22 | v1.98 | configuration upgrades (#1361) | **§5.1** states the stdout and exit rule of `dp-admin config-preflight`. **§8.2** adds the preview command, what startup does for each release history, what a release that replaces managed values must disclose, and why an upgrade refused before any step lists no changes. **§8.3** runs the preview before the upgrade. |
 | 2026-12-22 | v1.97 | configuration bootstrap (#1360) | **§5.1 and §8.2** cover guarded startup and the V78 first import, including resolved deployment values and refusal before startup when a managed entry cannot be resolved. |
 | 2026-12-18 | v1.96 | 1293 (#1293, provider registry, round 5) | **§5.1, Business bullets:** the start-up order with Business enabled — public migration, provider configuration import, Business migration — and what an operator configures before enabling Business on an installation with identity links. |
 | 2026-12-16 | v1.95 | 1289 (#1289, R02b result recovery) | **§7.2:** what an operator does after restoring PostgreSQL or Redis while results are shared. Nothing changes for the shipped configuration. |

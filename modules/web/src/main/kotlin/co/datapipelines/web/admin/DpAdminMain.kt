@@ -15,6 +15,7 @@ import co.datapipelines.datasources.crypto.CredentialEncryptor
 import co.datapipelines.datasources.crypto.KeyProviderConfig
 import co.datapipelines.datasources.crypto.KeyProviders
 import co.datapipelines.persistence.FailureShape
+import co.datapipelines.web.configuration.ConfigurationCatalogConfiguration
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.boot.Banner
 import org.springframework.boot.WebApplicationType
@@ -51,14 +52,17 @@ import kotlin.system.exitProcess
  * no schedulers, no seeders, and no Redis — using the deployment's existing restricted runtime
  * database credentials. All framework output and diagnostics go to `stderr`. On exit 0,
  * `stdout` carries the single one-time authorization token (or rewrap summary). A nonzero
- * exit means nothing usable was delivered, and callers discard anything on `stdout`.
+ * exit means nothing usable was delivered, and callers discard anything on `stdout`. The one
+ * exception is `config-preflight` (#1361): its report is one JSON line on exit 0 and also on exit 1
+ * when the report itself names a refusal. Its other failures leave `stdout` empty.
  *
  * Order of a run (#1237 r2 C3): the action computes its exit code and its one stdout line without
  * writing it; the context is closed in its own `try` (a close failure is one stderr diagnostic and
- * never changes the exit code); only then, and only for exit 0, the line is written to stdout,
- * flushed and checked with `checkError()`. A failed write is a stderr diagnostic and exit 1. So a
- * nonzero exit means no usable output was delivered: anything that reached stdout is discarded and
- * the operator runs the command again (a second bootstrap revokes the first authorization).
+ * never changes the exit code); only then, and only for exit 0 or a preflight report, the line is
+ * written to stdout, flushed and checked with `checkError()`. A failed write is a stderr diagnostic
+ * and exit 1. So for every other command a nonzero exit means no usable output was delivered:
+ * anything that reached stdout is discarded and the operator runs the command again (a second
+ * bootstrap revokes the first authorization).
  */
 object DpAdminMain {
     private const val EXIT_OK = 0
@@ -143,36 +147,46 @@ object DpAdminMain {
                         val res = DpAdminBusinessCommands.run(ctx, command.business, stdin, err)
                         Outcome(res.exitCode, res.stdoutLine)
                     }
+
+                    Command.ConfigurationPreflight -> {
+                        val report = DpAdminConfigurationPreflight.run(ctx)
+                        Outcome(if (report.errors.isEmpty()) EXIT_OK else EXIT_ERROR, report.json(), reportsRefusal = true)
+                    }
                 }
             }
         return deliver(outcome, out, err)
     }
 
-    /** An action's exit code and the one stdout line it would deliver on exit 0 (never written by the action). */
+    /**
+     * An action's exit code and the one stdout line it would deliver on exit 0 (never written by the action). With
+     * [reportsRefusal] the line is a report that is delivered on a refusal too.
+     */
     private data class Outcome(
         val exitCode: Int,
         val stdoutLine: String? = null,
+        val reportsRefusal: Boolean = false,
     ) {
         override fun toString(): String = "Outcome(exitCode=$exitCode, stdoutLine=${if (stdoutLine == null) "none" else "[REDACTED]"})"
     }
 
     private val FAILED = Outcome(EXIT_ERROR)
 
-    /** The last step of a run: write the line for exit 0 only, flush, and prove it was delivered. */
+    /** The last step of a run: write the line for exit 0 or a preflight report only, flush, and prove it was delivered. */
     private fun deliver(
         outcome: Outcome,
         out: PrintStream,
         err: PrintStream,
     ): Int {
         val line = outcome.stdoutLine
-        if (outcome.exitCode != EXIT_OK || line == null) return outcome.exitCode
+        val delivers = outcome.exitCode == EXIT_OK || outcome.reportsRefusal
+        if (!delivers || line == null) return outcome.exitCode
         out.println(line)
         out.flush()
         if (out.checkError()) {
             err.println("dp-admin: failed to write the result to stdout; nothing usable was delivered. Run the command again.")
             return EXIT_ERROR
         }
-        return EXIT_OK
+        return outcome.exitCode
     }
 
     private sealed interface Command {
@@ -189,6 +203,8 @@ object DpAdminMain {
         data class Business(
             val business: DpAdminBusinessCommands.BusinessCommand,
         ) : Command
+
+        data object ConfigurationPreflight : Command
     }
 
     @Suppress("ReturnCount")
@@ -205,6 +221,10 @@ object DpAdminMain {
 
             "business-bootstrap", "business-recover", "business-confirm" -> {
                 DpAdminBusinessCommands.parse(args[0], args.drop(1))?.let(Command::Business)
+            }
+
+            "config-preflight" -> {
+                Command.ConfigurationPreflight.takeIf { args.size == 1 }
             }
 
             else -> {
@@ -508,6 +528,7 @@ object DpAdminMain {
         err.println("  dp-admin mfa-bootstrap --bootstrap-admin")
         err.println("  dp-admin mfa-rewrap [--batch-size <1..1000>]")
         DpAdminBusinessCommands.printUsageLines(err)
+        err.println("  dp-admin config-preflight")
     }
 
     private class EnvKeyProviderConfig(
@@ -528,6 +549,7 @@ object DpAdminMain {
         JdbcTemplateAutoConfiguration::class,
         JacksonAutoConfiguration::class,
         MfaFactorResetHooksConfiguration::class,
+        ConfigurationCatalogConfiguration::class,
     )
     class DpAdminContext
 }
