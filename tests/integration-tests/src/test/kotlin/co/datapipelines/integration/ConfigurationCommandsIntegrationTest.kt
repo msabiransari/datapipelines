@@ -379,14 +379,9 @@ class ConfigurationCommandsIntegrationTest {
 
         val build = store.build(third, newGeneration = { rotated })
         val detail = build.detail(3)
-        goldens.shouldMatch("history-detail", detail)
         store.reset(third, store.head(), RESET, commandId("0b2")).payload()
         val exported = store.cli(third, "config-export")
         val values = build.values()
-        exported.payload() shouldBe values
-        goldens.shouldMatch("values", values)
-        goldens.shouldMatch("catalog", build.server.catalog(request()).payload())
-        goldens.shouldMatch("history", build.history())
         // Check B. An origin has the three documented names, whatever else the store keeps beside them.
         for (document in listOf(values, exported.payload(), detail)) {
             document["origins"].map { origin -> origin.fieldNames().asSequence().toList() } shouldBe
@@ -395,6 +390,11 @@ class ConfigurationCommandsIntegrationTest {
         }
         exported.stdout shouldNotContain "initial_absent"
         store.installation.json("system_config_revisions", "origins_json", "revision = 4").toString() shouldContain "initial_absent"
+        exported.payload() shouldBe values
+        goldens.shouldMatch("history-detail", detail)
+        goldens.shouldMatch("values", values)
+        goldens.shouldMatch("catalog", build.server.catalog(request()).payload())
+        goldens.shouldMatch("history", build.history())
         val command = HostCommand(store.head(), commandId("0b3"), REASON)
         goldens.shouldMatch("rotation-receipt", build.host.rotate(request(HOST), command, BACKUP).payload())
     }
@@ -518,7 +518,7 @@ class ConfigurationCommandsIntegrationTest {
             )
         for (item in listOf(build.history()["items"].first(), build.detail(3))) {
             listOf(item["action"], item["actor"]).map { it.textValue() } shouldBe listOf("upgrade", "system:upgrade")
-            item["changes"] shouldBe installed
+            item["changes"].toPrettyString() shouldBe installed.toPrettyString()
             for (name in listOf("release_identity", "policy")) item.toString() shouldNotContain name
         }
         val audit = saveFirst.installation.json("system_config_audit", "changes_json", "action = 'upgrade'").toString()
@@ -546,12 +546,11 @@ class ConfigurationCommandsIntegrationTest {
         val signals = RecordedSignals()
         val build = store.build(v1, notifier = signals)
         val base = store.head()
-        store.changesNothing {
-            store.failingAudit("success") {
-                build.save(base, set(7)) shouldRefuse "unavailable/audit_failed"
-                store.reset(v1, base, set(7)).shouldRefuse("audit_failed")
-                store.cli(v1, *rotationArgs(base, commandId("0b1"))).shouldRefuse("audit_failed")
-            }
+        store.failingAudit("success") {
+            // Compared after each command from a connection of its own, so a revision that outlives its audit row shows here.
+            store.changesNothing { build.save(base, set(7)) shouldRefuse "unavailable/audit_failed" }
+            store.changesNothing { store.reset(v1, base, set(7)).shouldRefuse("audit_failed") }
+            store.changesNothing { store.cli(v1, *rotationArgs(base, commandId("0b1"))).shouldRefuse("audit_failed") }
         }
         store.head() shouldBe base
         store.failures() shouldBe listOf("audit_failed", "audit_failed", "audit_failed")

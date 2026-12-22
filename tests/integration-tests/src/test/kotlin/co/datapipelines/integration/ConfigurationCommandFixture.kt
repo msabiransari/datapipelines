@@ -378,9 +378,10 @@ internal class CommandGoldens(
     fun shouldMatch(
         name: String,
         payload: JsonNode,
-    ) = withClue(name) {
+    ) {
         val renamed = generations.entries.fold(payload.toString()) { text, (actual, documented) -> text.replace("$actual", "$documented") }
-        untimed(parsedJson(renamed)) shouldBe untimed(read(name))
+        val given = untimed(parsedJson(renamed))
+        withClue("$name.json is not $given") { given shouldBe untimed(read(name)) }
     }
 
     private fun untimed(node: JsonNode): JsonNode {
