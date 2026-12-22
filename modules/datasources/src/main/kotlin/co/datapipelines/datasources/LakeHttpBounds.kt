@@ -21,8 +21,11 @@ import kotlin.math.pow
  *   answer (a timeout or a cut transfer included) or with status 408, 418 or a 5xx other than 501, 505 and 511.
  * - Before retry `n` the engine sleeps a random time from 0 to `http_retry_wait_ms × http_retry_backoff^(n − 1)`, capped
  *   at 20 s: with two retries, at most [HTTP_RETRY_WAIT_MS] then four times that. Through 1.5 the first was immediate.
- * - A store that answers 429 or 503 gets five retries MORE, each waiting as long as its `Retry-After` says, up to 20 s.
- *   The bounds below count failures without such an answer; a store that keeps asking to slow down outlasts them.
+ * - A store that answers 429 or 503 gets five retries MORE ([THROTTLE_EXTRA_RETRIES]), from the same counter: two
+ *   ordinary errors leave five throttled retries, and an ordinary error after two throttled ones ends the request.
+ *   Each of these waits is at least half its base, and at least the answer's `Retry-After`, itself capped at 20 s.
+ *   Measured through a managed pool on driver 2.0.1.0, 2026-12-21 (`ManagedLakeRetryBudgetIntegrationTest`).
+ *   [throttledRequestMillis] is the model; the silent-store and proxy-cut bounds count failures without such an answer.
  * - Retries of one host share a quota (500 tokens, a failed connection costs 10), so a dead store runs out sooner.
  * - All four are GLOBAL settings and exist only once `httpfs` is loaded — which is why they are emitted only for a
  *   datasource with `catalog.kind` (the adapter's extension statements load `httpfs` exactly then).
@@ -68,6 +71,12 @@ object LakeHttpBounds {
     /** The longest single sleep between attempts, milliseconds: the engine's own cap (`HTTPRetryBudget::MAX_BACKOFF_MS`). */
     private const val MAX_RETRY_SLEEP_MS: Long = 20_000L
 
+    /**
+     * The retries a 429 or 503 may use beyond `http_retries`: the engine's own constant
+     * (`HTTPRetryBudget::THROTTLE_EXTRA_RETRIES`), not a setting.
+     */
+    const val THROTTLE_EXTRA_RETRIES: Int = 5
+
     /** The timeouts one attempt can run in sequence against a stalled store: connect, write, read. */
     const val TIMEOUT_PHASES_PER_ATTEMPT: Int = 3
 
@@ -89,11 +98,13 @@ object LakeHttpBounds {
         retries: Int = HTTP_RETRIES,
         retryWaitMillis: Long = HTTP_RETRY_WAIT_MS,
         backoff: Int = HTTP_RETRY_BACKOFF,
-    ): Long {
-        val attempts = retries + 1L
-        val timeouts = attempts * TIMEOUT_PHASES_PER_ATTEMPT * timeoutSeconds * MILLIS_PER_SECOND
-        return timeouts + retrySleepsMillis(retries, retryWaitMillis, backoff)
-    }
+    ): Long = timeoutPhasesMillis(retries + 1L, timeoutSeconds) + retrySleepsMillis(retries, retryWaitMillis, backoff)
+
+    /** [attempts] attempts that each run every timeout to its end, milliseconds. */
+    private fun timeoutPhasesMillis(
+        attempts: Long,
+        timeoutSeconds: Long,
+    ): Long = attempts * TIMEOUT_PHASES_PER_ATTEMPT * timeoutSeconds * MILLIS_PER_SECOND
 
     /**
      * The longest every sleep between attempts can be, milliseconds: `http_retry_wait_ms × http_retry_backoff^(n − 1)`,
@@ -108,6 +119,63 @@ object LakeHttpBounds {
         (1..retries).sumOf { retry ->
             (retryWaitMillis * backoff.toDouble().pow(retry - 1)).toLong().coerceAtMost(MAX_RETRY_SLEEP_MS)
         }
+
+    /**
+     * #1252 — the most attempts one request makes against a store that answers every one with 429 or 503:
+     * `http_retries + `[THROTTLE_EXTRA_RETRIES]` + 1`, eight at the shipped settings. Zero `http_retries` switches
+     * every retry off, the extra ones too, so one attempt.
+     */
+    fun throttleAttempts(retries: Int = HTTP_RETRIES): Long = throttleRetries(retries) + 1L
+
+    /**
+     * #1252 — the longest every sleep between [throttleAttempts] can be, milliseconds. Without a `Retry-After`,
+     * [retrySleepsMillis] over all of them: `100 + 400 + 1 600 + 6 400 + 3 × 20 000 = 68 500`. A `Retry-After` can raise
+     * EACH sleep, the first included, to [MAX_RETRY_SLEEP_MS] ([retryAfter]): `7 × 20 000 = 140 000`.
+     */
+    fun throttleSleepsMillis(
+        retries: Int = HTTP_RETRIES,
+        retryWaitMillis: Long = HTTP_RETRY_WAIT_MS,
+        backoff: Int = HTTP_RETRY_BACKOFF,
+        retryAfter: Boolean = false,
+    ): Long {
+        require(retryWaitMillis >= 0) { "the retry wait must not be negative" }
+        require(backoff >= 0) { "the retry backoff must not be negative" }
+        val sleeps = throttleRetries(retries)
+        return if (retryAfter) sleeps * MAX_RETRY_SLEEP_MS else retrySleepsMillis(sleeps, retryWaitMillis, backoff)
+    }
+
+    /**
+     * #1252 — the most ONE request to a store that answers every attempt with 429 or 503 can take, milliseconds:
+     * every attempt running each timeout to its end before its answer, plus [throttleSleepsMillis]. At the shipped
+     * settings `8 × 3 × 10 000 + 68 500 = 308 500`, and `240 000 + 140 000 = 380 000` when the store sends a
+     * `Retry-After` ([retryAfter]).
+     *
+     * Its premises: at most one timeout interval each to connect, write and read per attempt, so no trickling answer;
+     * no re-send the engine corrected (credentials, region); and a host quota that admits every retry. The quota
+     * (500 tokens a host, 5 for a throttled retry, refunded when the request succeeds) can only end a request sooner.
+     *
+     * A hygiene estimate for one request, not a reader's end, and never a safety premise: a live reader's lease is
+     * what protects its snapshot. It is below [egressReaderEndByMillis] at the shipped max-age, but does not make that
+     * figure hold for throttling stores: an answer that trickles in and completes with 429 or 503 before the proxy
+     * cuts it is retried up to seven times rather than twice, and one query's many requests add up.
+     */
+    fun throttledRequestMillis(
+        timeoutSeconds: Long = HTTP_TIMEOUT_SECONDS,
+        retries: Int = HTTP_RETRIES,
+        retryWaitMillis: Long = HTTP_RETRY_WAIT_MS,
+        backoff: Int = HTTP_RETRY_BACKOFF,
+        retryAfter: Boolean = false,
+    ): Long {
+        require(timeoutSeconds >= 0) { "the HTTP timeout must not be negative" }
+        return timeoutPhasesMillis(throttleAttempts(retries), timeoutSeconds) +
+            throttleSleepsMillis(retries, retryWaitMillis, backoff, retryAfter)
+    }
+
+    /** The retries a throttled request may use: none when `http_retries` is zero. */
+    private fun throttleRetries(retries: Int): Int {
+        require(retries >= 0) { "the retry count must not be negative" }
+        return if (retries == 0) 0 else retries + THROTTLE_EXTRA_RETRIES
+    }
 
     /**
      * #845 — the slack allowed per proxy cut, milliseconds. Measured: the proxy's reset lands 1.0 s after the max-age
@@ -136,7 +204,8 @@ object LakeHttpBounds {
      * DuckDB's default), so the bound moves with the setting. Why it is not one max-age: a cut transfer is an I/O
      * error and httpfs retries it on a fresh connection, which the proxy cuts again (probe A.0b: three GETs, each cut,
      * the reader ended at 63.1 s for a 20 s max-age; the uncapped control was still reading at 80 s). With the
-     * shipped 960 s: `3 × 960 000 + 6 500 = 2 886 500` ms, about 48 minutes (`LakeHttpBoundsTest` pins it). A
+     * shipped 960 s: `3 × 960 000 + 6 500 = 2 886 500` ms, about 48 minutes (`LakeHttpBoundsTest` pins it). It counts
+     * cut transfers only: a store that answers 429 or 503 is retried more often ([throttledRequestMillis]). A
      * hygiene bound only; the reader lease is the safety bound.
      */
     @JvmStatic
