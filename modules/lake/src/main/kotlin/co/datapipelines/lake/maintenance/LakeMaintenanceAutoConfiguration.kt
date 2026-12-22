@@ -32,6 +32,7 @@ import co.datapipelines.lake.maintenance.plan.TableMeasurer
 import co.datapipelines.lake.maintenance.remove.RunStates
 import co.datapipelines.lake.profiles.LakeProfiles
 import co.datapipelines.scheduler.SystemJobQueue
+import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.autoconfigure.AutoConfiguration
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean
@@ -110,7 +111,12 @@ class LakeMaintenanceAutoConfiguration {
             repository = lakeMaintenancePlanRepository,
             measurer = TableMeasurer(NamedParameterJdbcTemplate(LakeAppendRuntime.statements(dataSource)), properties.name),
             readers = lakeMaintenancePlanReaders,
-            due = MaintenanceDue(Duration.ofHours(properties.retention.orphanGraceHours.toLong())),
+            due =
+                MaintenanceDue(
+                    orphanGrace = Duration.ofHours(properties.retention.orphanGraceHours.toLong()),
+                    // #1019: from the bound admission keys alone, never from live free space or a part's declaration.
+                    compactionAvailable = compactionCeilingBytes(properties) > 0L,
+                ),
             // Looked up per plan: the queue is the scheduler's, built after the job beans its tasks wrap.
             queue = { queue.getObject() },
             worker = lakeMaintenanceWorker,
@@ -210,7 +216,8 @@ class LakeMaintenanceAutoConfiguration {
     /**
      * #969: the `compaction` part, registered wherever the application supplies its scratch database port (the web
      * module, beside the staging factory; D5 step 5). Its scratch is declared from database rows and reserved by the
-     * worker through [MaintenanceScratch]; the part hands the run's reservation to the port.
+     * worker through [MaintenanceScratch]; the part hands the run's reservation to the port. #1019: its declaration
+     * ceiling is the same calculation the planner decides with, and a zero ceiling is warned about here, once.
      */
     @Bean
     @ConditionalOnBean(CompactionScratchPort::class)
@@ -224,6 +231,8 @@ class LakeMaintenanceAutoConfiguration {
         val statements = LakeAppendRuntime.statements(dataSource)
         val leases = LakeLeases(statements, lockTimeout = Duration.ofSeconds(properties.catalog.lockTimeoutSeconds))
         val admission = properties.admission
+        val ceilingBytes = compactionCeilingBytes(properties)
+        warnIfNoCompactionCeiling(properties, ceilingBytes)
         return CompactionPart(
             tables = CompactionTables(NamedParameterJdbcTemplate(statements), properties.name),
             measurements = lakeMaintenancePlanRepository::measurement,
@@ -234,15 +243,46 @@ class LakeMaintenanceAutoConfiguration {
                     scratchFactor = properties.maintenance.compactionScratchFactor,
                     bytesPerSecond = properties.maintenance.compactionBytesPerSecond.toBytes(),
                     jobTimeout = admission.jobTimeout,
-                    declarationCeilingBytes =
-                        CompactionSettings.ceiling(
-                            admission.scratchBytes.toBytes(),
-                            admission.maxDeliveryBytes.toBytes(),
-                            admission.stagingExpansionFactor,
-                        ),
+                    declarationCeilingBytes = ceilingBytes,
                 ),
             catalogNow = { leases.catalogNowPlus(Duration.ZERO) },
             clock = Clock.systemUTC(),
+        )
+    }
+
+    /**
+     * #1019: the most one compaction run may declare, [CompactionSettings.ceiling] over the bound admission keys — the
+     * one calculation the planner's decision and the part's declaration share: `scratch-bytes` less the reservation the
+     * delivery admission charges one delivery, `max-delivery-bytes × staging-expansion-factor`. Zero when the two are
+     * equal, and then no run can be granted anything.
+     */
+    private fun compactionCeilingBytes(properties: LakeProperties): Long {
+        val admission = properties.admission
+        return CompactionSettings.ceiling(
+            admission.scratchBytes.toBytes(),
+            admission.maxDeliveryBytes.toBytes(),
+            admission.stagingExpansionFactor,
+        )
+    }
+
+    /**
+     * #1019: the one startup warning of an enabled compaction bean built with a zero ceiling — numeric admission inputs
+     * and the ceiling only, never a settings object. Nothing at a positive ceiling, and nothing at all while the bean is
+     * absent (the lake disabled, or no [CompactionScratchPort] supplied).
+     */
+    private fun warnIfNoCompactionCeiling(
+        properties: LakeProperties,
+        ceilingBytes: Long,
+    ) {
+        if (ceilingBytes > 0L) return
+        val admission = properties.admission
+        LOG.warn(
+            "event=lake.maintenance.compaction_unavailable ceiling_bytes={} scratch_bytes={} max_delivery_bytes={} " +
+                "staging_expansion_factor={}",
+            ceilingBytes,
+            admission.scratchBytes.toBytes(),
+            admission.maxDeliveryBytes.toBytes(),
+            admission.stagingExpansionFactor,
         )
     }
 
@@ -295,6 +335,7 @@ class LakeMaintenanceAutoConfiguration {
 
     private companion object {
         const val HEARTBEAT_THREAD = "lake-maintenance-heartbeat"
+        private val LOG = LoggerFactory.getLogger(LakeMaintenanceAutoConfiguration::class.java)
     }
 }
 

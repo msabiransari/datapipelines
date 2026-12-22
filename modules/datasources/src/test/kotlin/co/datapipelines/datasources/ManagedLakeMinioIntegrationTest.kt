@@ -3,7 +3,13 @@ package co.datapipelines.datasources
 import co.datapipelines.datasources.pooling.ConnectionPool
 import co.datapipelines.datasources.pooling.HikariConnectionPool
 import co.datapipelines.datasources.pooling.PoolCloser
+import co.datapipelines.datasources.pooling.PoolRetirementCause
+import co.datapipelines.datasources.pooling.PoolRetirementObserver
+import co.datapipelines.datasources.pooling.ProjectionRepairReadResult
+import co.datapipelines.datasources.pooling.ProjectionRepairSnapshot
+import co.datapipelines.datasources.pooling.ProjectionRepairSnapshotProvider
 import co.datapipelines.logcapture.capturingLogs
+import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.Dialect
 import co.datapipelines.typesystem.jdbc.DuckDbAuthorSqlRefusal
 import io.kotest.assertions.throwables.shouldThrow
@@ -103,6 +109,9 @@ class ManagedLakeMinioIntegrationTest {
     private fun registry(
         retireCeiling: Duration = Duration.ofSeconds(DEFAULT_CEILING_SECONDS),
         poolCloser: PoolCloser = PoolCloser.SYNCHRONOUS,
+        maxRetiredGenerations: Int? = null,
+        metadataTargets: MetadataTargetPolicy = MetadataTargetPolicy.NONE,
+        retirementObserver: PoolRetirementObserver = PoolRetirementObserver.NONE,
     ): DefaultDatasourceRegistry =
         DefaultDatasourceRegistry(
             DatasourceRepository(jdbc),
@@ -112,7 +121,10 @@ class ManagedLakeMinioIntegrationTest {
             retireCeiling = retireCeiling,
             managedLake = catalog,
             maxGenerationAge = Duration.ofMinutes(MAX_AGE_MINUTES),
+            maxRetiredGenerations = maxRetiredGenerations,
             poolCloser = poolCloser,
+            metadataTargets = metadataTargets,
+            retirementObserver = retirementObserver,
         )
 
     @Test
@@ -418,6 +430,209 @@ class ManagedLakeMinioIntegrationTest {
             registry.shutdown()
         }
     }
+
+    @Test
+    fun `delayed projection repair at K=1 suppresses duplicate G2 rotation, keeps reconcile clean at T3, and retires on T4 change`() {
+        val observed = mutableListOf<PoolRetirementCause>()
+        manage(table("trips", PREVIOUS))
+        val reg = registry(maxRetiredGenerations = 1, retirementObserver = causeObserver(observed))
+        val repo = DatasourceRepository(jdbc)
+        try {
+            reg.syncManagedLake(managed(), owner) shouldBe ManagedLakeSync.CREATED
+            val ds = reg.get(LAKE).shouldNotBeNull()
+            val g1Pool = reg.poolFor(ds)
+            val g1Id = g1Pool.generation.shouldNotBeNull()
+
+            g1Pool.leaseConnection().use { c1 ->
+                count(c1, "SELECT count(*) FROM trips") shouldBe 1000
+                catalogTables = listOf(table("trips", CURRENT))
+                val logs = capturingLogs { runT3SuppressionAndT4Reconcile(reg, repo, ds, g1Id, observed) }
+
+                observed shouldBe listOf(PoolRetirementCause.CATALOG_FRESHNESS, PoolRetirementCause.REGISTRY_RECONCILE)
+                val retiredLines = logs.filter { it.contains("event=lake.generation_retired") }
+                retiredLines.size shouldBe 2
+                retiredLines[0] shouldContain "generation=$g1Id trigger=catalog_freshness"
+                retiredLines[1] shouldContain "trigger=registry_reconcile"
+            }
+        } finally {
+            reg.shutdown()
+        }
+    }
+
+    private fun runT3SuppressionAndT4Reconcile(
+        reg: DefaultDatasourceRegistry,
+        repo: DatasourceRepository,
+        ds: Datasource,
+        g1Id: String,
+        observed: List<PoolRetirementCause>,
+    ) {
+        reg.refreshManagedGenerations(catalog) shouldBe 1
+        val g2Pool = reg.poolFor(ds)
+        val g2Id = g2Pool.generation.shouldNotBeNull()
+        g2Id shouldNotBe g1Id
+
+        g2Pool.leaseConnection().use { c2 ->
+            count(c2, "SELECT count(*) FROM trips") shouldBe ICEBERG_ROWS
+            projection =
+                listOf(
+                    LakeRegisteredTable(
+                        listOf(LAKE, "sales"),
+                        "trips",
+                        "iceberg",
+                        CURRENT,
+                        lastError = "observation-only-error",
+                        managed = true,
+                    ),
+                )
+            jdbc.update(
+                "UPDATE datasources SET updated_at = updated_at + interval '5 seconds', " +
+                    "last_test_at = now(), last_test_ok = true, last_test_message = 'ok' WHERE name = :name",
+                mapOf("name" to LAKE),
+            )
+            val snapshotAtT3 =
+                ProjectionRepairSnapshotProvider {
+                    ProjectionRepairReadResult.Available(ProjectionRepairSnapshot(repo.findByName(LAKE), projection, catalogTables))
+                }
+            val retiredAtT3 = reg.retirePoolAfterProjectionRepair(LAKE, snapshotAtT3, PoolRetirementCause.PROJECTION_REPAIR)
+            // The third read comes first: an unconditional repair retirement must fail HERE, as lake.unavailable at K=1.
+            val thirdPool = reg.poolFor(ds)
+            thirdPool.generation shouldBe g2Id
+            thirdPool.leaseConnection().use { c3 -> count(c3, "SELECT count(*) FROM trips") shouldBe ICEBERG_ROWS }
+            retiredAtT3 shouldBe false
+            reg.reconcilePools() shouldBe 0
+
+            jdbc.update(
+                "UPDATE datasources SET description = 'changed-out-of-band', " +
+                    "updated_at = updated_at + interval '10 seconds' WHERE name = :name",
+                mapOf("name" to LAKE),
+            )
+            val reconciledAtT4 = reg.reconcilePools()
+            assertAll(
+                { reconciledAtT4 shouldBe 1 },
+                { observed shouldBe listOf(PoolRetirementCause.CATALOG_FRESHNESS, PoolRetirementCause.REGISTRY_RECONCILE) },
+                { shouldThrow<DatapipelinesException> { reg.poolFor(ds) }.code shouldBe ManagedLakeErrorCodes.UNAVAILABLE },
+            )
+        }
+        reg.reapRetiredPools().drained shouldBe 1
+        val g3Pool = reg.poolFor(ds)
+        g3Pool.generation shouldNotBe g2Id
+        g3Pool.leaseConnection().use { c4 -> count(c4, "SELECT count(*) FROM trips") shouldBe ICEBERG_ROWS }
+    }
+
+    @Test
+    fun `projection repair comparison retires mandatorily on every mismatch dimension and attributes managed_resync`() {
+        val observed = mutableListOf<PoolRetirementCause>()
+        val repo = DatasourceRepository(jdbc)
+        val externalRow = LakeRegisteredTable(listOf("ext"), "events", "parquet", "s3://$BUCKET/ext/events.parquet", managed = false)
+        catalogTables = listOf(table("trips", CURRENT))
+        projection =
+            listOf(
+                LakeRegisteredTable(listOf(LAKE, "sales"), "trips", "iceberg", STALE_LOCATION, managed = true),
+                externalRow,
+            )
+        val reg = registry(maxRetiredGenerations = 1, retirementObserver = causeObserver(observed))
+        try {
+            reg.syncManagedLake(managed(), owner) shouldBe ManagedLakeSync.CREATED
+            val ds = reg.get(LAKE).shouldNotBeNull()
+            mismatchCases(repo, externalRow).forEach { (label, provider) ->
+                observed.clear()
+                reg.poolFor(ds).leaseConnection().use { }
+                withClue("expected mandatory retirement for: $label") {
+                    reg.retirePoolAfterProjectionRepair(LAKE, provider, PoolRetirementCause.PROJECTION_REPAIR) shouldBe true
+                    observed shouldBe listOf(PoolRetirementCause.PROJECTION_REPAIR)
+                }
+                reg.reapRetiredPools()
+            }
+
+            observed.clear()
+            reg.poolFor(ds).leaseConnection().use { }
+            reg.syncManagedLake(managed().copy(description = "Resynced description"), owner) shouldBe ManagedLakeSync.RESYNCED
+            observed shouldBe listOf(PoolRetirementCause.MANAGED_RESYNC)
+        } finally {
+            reg.shutdown()
+        }
+    }
+
+    private fun mismatchCases(
+        repo: DatasourceRepository,
+        externalRow: LakeRegisteredTable,
+    ): List<Pair<String, ProjectionRepairSnapshotProvider>> {
+        val baseRow = { repo.findByName(LAKE).shouldNotBeNull() }
+        return listOf(
+            "missing row" to ProjectionRepairSnapshotProvider { available(null, projection, catalogTables) },
+            "config change" to
+                ProjectionRepairSnapshotProvider { available(copyRow(baseRow(), displayName = "Other"), projection, catalogTables) },
+            "encrypted credential bytes" to
+                ProjectionRepairSnapshotProvider {
+                    val r = baseRow()
+                    val mutated = r.credentialEncrypted!!.copyOf().also { it[0] = (it[0].toInt() xor 0xFF).toByte() }
+                    available(copyRow(r, credentialEncrypted = mutated), projection, catalogTables)
+                },
+            "external registration change" to
+                ProjectionRepairSnapshotProvider {
+                    available(baseRow(), listOf(projection.first(), externalRow.copy(partitionColumn = "dt")), catalogTables)
+                },
+            "managed catalog moved" to
+                ProjectionRepairSnapshotProvider { available(baseRow(), projection, listOf(table("trips", PREVIOUS))) },
+            "lifecycle change" to
+                ProjectionRepairSnapshotProvider {
+                    available(
+                        baseRow(),
+                        projection,
+                        listOf(table("trips", CURRENT).copy(status = "deprecated", deprecationMessage = "Use v2.")),
+                    )
+                },
+            "lake disabled" to
+                ProjectionRepairSnapshotProvider {
+                    available(baseRow(), projection, listOf(table("trips", CURRENT).copy(lakeDisabled = true)))
+                },
+            "read failed" to ProjectionRepairSnapshotProvider { ProjectionRepairReadResult.Failed("timeout") },
+        )
+    }
+
+    private fun causeObserver(sink: MutableList<PoolRetirementCause>): PoolRetirementObserver =
+        object : PoolRetirementObserver {
+            override fun onRetired(
+                datasourceName: String,
+                generation: String?,
+                cause: PoolRetirementCause,
+            ) {
+                sink += cause
+            }
+        }
+
+    private fun available(
+        row: DatasourceRow?,
+        registered: List<LakeRegisteredTable>,
+        managed: List<ManagedLakeTable>,
+    ): ProjectionRepairReadResult = ProjectionRepairReadResult.Available(ProjectionRepairSnapshot(row, registered, managed))
+
+    private fun copyRow(
+        row: DatasourceRow,
+        displayName: String = row.displayName,
+        credentialEncrypted: ByteArray? = row.credentialEncrypted,
+    ): DatasourceRow =
+        DatasourceRow(
+            row.name,
+            displayName,
+            row.description,
+            row.dialect,
+            row.jdbcUrl,
+            row.username,
+            row.credentialKind,
+            credentialEncrypted,
+            row.properties,
+            row.queryTimeoutSeconds,
+            row.introspectionIncludeSchemas,
+            row.isReadonly,
+            row.ownerWorkspaceId,
+            row.workspaceName,
+            row.lastTest,
+            row.isDeleted,
+            row.createdAt,
+            row.updatedAt.plusSeconds(1),
+            row.createdBy,
+        )
 
     // ------------------ fixtures
 
