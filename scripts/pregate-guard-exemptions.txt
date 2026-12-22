@@ -125,6 +125,7 @@ waived-for-cost co.datapipelines.application.business.BusinessReductionIntegrati
 waived-for-cost co.datapipelines.application.business.BusinessTenantAndSessionIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.business.BusinessTwoMethodsIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.business.SharedLoginDirectoryCoordinatorIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.business.SystemDirectoryLockOrderIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.ManagedKeyReplayIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.NativeRedirectApprovalIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.ProviderAndClientReplayIntegrationTest  starts a container or context: PostgreSQLContainer

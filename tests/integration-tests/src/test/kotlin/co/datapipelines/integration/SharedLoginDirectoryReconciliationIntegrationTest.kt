@@ -1,12 +1,21 @@
 package co.datapipelines.integration
 
 import co.datapipelines.application.directory.SharedLoginDirectoryCoordinator
+import co.datapipelines.auth.AuditLogger
+import co.datapipelines.auth.AuthCache
+import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.DirectoryReservationCommand
+import co.datapipelines.auth.DirectoryReservationConflictException
 import co.datapipelines.auth.DirectoryReservationOutcome
+import co.datapipelines.auth.DirectoryUnavailableException
+import co.datapipelines.auth.LocalAuthService
 import co.datapipelines.auth.LoginSide
 import co.datapipelines.auth.NamespaceKind
 import co.datapipelines.auth.ReservationIntentKind
+import co.datapipelines.auth.SecretHasher
 import co.datapipelines.auth.SharedLoginDirectoryRepository
+import co.datapipelines.auth.UserRepository
+import co.datapipelines.auth.UserService
 import co.datapipelines.auth.VerifiedCredentialInput
 import co.datapipelines.authorization.SharedLoginDirectoryReasons
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
@@ -14,14 +23,15 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
-import org.junit.jupiter.api.Test
-import org.springframework.dao.DataAccessException
-import org.springframework.jdbc.core.JdbcTemplate
-import org.springframework.jdbc.datasource.DataSourceTransactionManager
-import org.springframework.jdbc.datasource.DriverManagerDataSource
 import java.io.File
 import java.sql.SQLException
 import java.util.UUID
+import org.junit.jupiter.api.Test
+import org.springframework.dao.DataAccessException
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.jdbc.datasource.DriverManagerDataSource
 
 /**
  * The privileged reconciliation script over upgraded installations it can not finish (#1337 A.1): an undecided legacy
@@ -113,6 +123,42 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
             "SELECT count(*) FROM public.auth_directory_audit WHERE action = 'directory.repair' AND actor_side = 'migration'",
             Long::class.java,
         ) shouldBe 4L
+    }
+
+    @Test
+    fun `a disputed person is refused like an unknown one by password and by provider and nothing about them changes`() {
+        val db = v77("reconcile_disputed_sign_in_1337")
+        val twin = db.legacyUser("twin@example.test", "local", "twin-lower")
+        db.legacyUser("Twin@Example.test", "local", "twin-upper")
+        val settled = db.legacyUser("settled@example.test", "local", "settled@example.test")
+        val federated = db.legacyUser("federated@example.test", "corp", "subject-disputed")
+        listOf(twin, settled).forEach { db.jdbc.update("UPDATE public.users SET password_hash = ? WHERE id = ?", TestHasher.HASH, it) }
+        db.migratePublic("78")
+        val provider = db.oidcProvider("corp", "https://corp.example", state = "DISPUTED")
+        db.reconcile()
+        db.disposition(twin) shouldBe "CONFLICT_DUPLICATE_EMAIL"
+        db.disposition(federated) shouldBe "CONFLICT_DISPUTED_NAMESPACE"
+
+        db.replica().use { replica ->
+            val before = listOf(twin, federated).map(db::userRow)
+
+            // The right password of a disputed account answers exactly what an address nobody has answers.
+            replica.passwordSignIn("twin@example.test") shouldBe LocalAuthService.LocalLoginResult.BadCredentials
+            replica.passwordSignIn("nobody@example.test") shouldBe LocalAuthService.LocalLoginResult.BadCredentials
+            replica.passwordSignIn("settled@example.test").shouldBeInstanceOf<LocalAuthService.LocalLoginResult.Success>().user.id shouldBe
+                settled
+            db.failedSignInUsers() shouldBe listOf("-", "-")
+
+            val claim = { replica.federatedClaim("federated@example.test", provider, "https://corp.example", "subject-disputed") }
+            shouldThrow<DirectoryReservationConflictException> { claim() }.reasonCode shouldBe
+                SharedLoginDirectoryReasons.PROVIDER_NAMESPACE_UNVERIFIED
+            // The provider is settled, the person is not: still refused, now by the hold.
+            db.jdbc.update("UPDATE public.auth_provider_namespaces SET state = 'VERIFIED' WHERE provider_id = ?", provider) shouldBe 1
+            shouldThrow<DirectoryUnavailableException> { claim() }.reasonCode shouldBe SharedLoginDirectoryReasons.DIRECTORY_READINESS_HELD
+
+            listOf(twin, federated).map(db::userRow) shouldBe before
+            db.bindings() shouldBe emptyList()
+        }
     }
 
     @Test
@@ -434,6 +480,16 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
                 user,
             )
 
+        fun userRow(user: UUID): String? =
+            jdbc.queryForObject("SELECT to_jsonb(u)::text FROM public.users u WHERE id = ?", String::class.java, user)
+
+        /** The account each failed password sign-in was recorded against; a dash is nobody. */
+        fun failedSignInUsers(): List<String> =
+            jdbc.queryForList(
+                "SELECT COALESCE(user_id::text, '-') FROM public.audit_log WHERE event = 'auth.login.bad_credentials' ORDER BY id",
+                String::class.java,
+            )
+
         fun bindings(): List<String> =
             jdbc.queryForList(
                 "SELECT concat_ws(':', side, local_account_id, namespace_value, subject, state) FROM public.auth_identity_bindings",
@@ -520,6 +576,26 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
                 DataSourceTransactionManager(dataSource),
             )
 
+        private val users = UserRepository(NamedParameterJdbcTemplate(dataSource))
+        private val audit = AuditLogger(NamedParameterJdbcTemplate(dataSource), jacksonObjectMapper())
+        private val properties = AuthProperties()
+
+        fun passwordSignIn(email: String) = LocalAuthService(users, TestHasher, properties, audit).authenticate(email, "right", null, null)
+
+        fun federatedClaim(
+            email: String,
+            provider: UUID,
+            issuer: String,
+            subject: String,
+        ) = UserService(users, AuthCache(properties), properties, audit, directory).claimFederatedLogin(
+            email = email,
+            displayName = "Changed",
+            pictureUrl = null,
+            provider = "corp",
+            providerSubject = subject,
+            credential = VerifiedCredentialInput(provider, 1L, NamespaceKind.OIDC_ISSUER, issuer, subject),
+        )
+
         fun newLocalAccount(email: String) =
             directory.execute(
                 DirectoryReservationCommand<Unit>(
@@ -557,6 +633,18 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         }
 
         override fun close() = Unit
+    }
+
+    /** Accepts one password against one stored value, so a refusal can only come from the account. */
+    private object TestHasher : SecretHasher {
+        const val HASH = "test-hash"
+
+        override fun hash(raw: String): String = HASH
+
+        override fun verify(
+            encodedHash: String,
+            raw: String,
+        ): Boolean = encodedHash == HASH && raw == "right"
     }
 
     private companion object {
