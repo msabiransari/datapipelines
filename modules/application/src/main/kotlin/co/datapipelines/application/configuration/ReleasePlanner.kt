@@ -71,7 +71,7 @@ class ReleasePlanner(
             }
         val baseline = (origin as? OriginResolution.Resolved)?.origin
         val after = if (reason == null) InstalledStep(latest.version, managed = true, value = baseline?.value) else null
-        val step = PlannedStep(definition.key, latest.version, latest.policy, definition, null, after)
+        val step = PlannedStep(definition.key, latest.version, latest.policy, definition, null, after, passedOwnChecks = reason == null)
         return KeyReplay(listOf(step), baseline, reason?.let { ConfigurationOutcome.Refused(it, definition.key, version = latest.version) })
     }
 
@@ -95,6 +95,7 @@ class ReleasePlanner(
         previous: ConfigurationSnapshot?,
     ): ReleasePlan {
         val corrupt = preparation.storedProblem(head)
+        val invalid = preparation.storedValueProblems(head)
         return when {
             catalog.readerFloor() > readerVersion -> {
                 refused(ReleaseMode.UPGRADE, READER_FLOOR_INCOMPATIBLE, relation)
@@ -106,6 +107,11 @@ class ReleasePlanner(
 
             corrupt != null -> {
                 ReleasePlan(ReleaseMode.UPGRADE, problems = listOf(corrupt), relation = relation)
+            }
+
+            // A release never mends a saved value its own definition refuses: a save on a matching build does.
+            invalid.isNotEmpty() -> {
+                ReleasePlan(ReleaseMode.UPGRADE, problems = invalid, relation = relation)
             }
 
             else -> {
@@ -130,14 +136,14 @@ class ReleasePlanner(
         for (release in releases) {
             val current = requireNotNull(release.definition ?: definition) { "missing_release_definition" }
             definition = current
-            val step = PlannedStep(key, release.version, release.policy, current, held, null)
+            val step = PlannedStep(key, release.version, release.policy, current, held, null, passedOwnChecks = false)
             if (refusal == null) {
                 if (step.promotes) origin = ConfigurationOrigin(release.value, ConfigurationInputKind.RELEASE_SEED, initialAbsent = false)
                 val value = if (release.policy == SettingPolicy.DEFINITION_ONLY) held?.value else release.value
                 refusal = stepProblem(step, value, origin)?.let { ConfigurationOutcome.Refused(it, key, version = release.version) }
                 if (refusal == null) held = InstalledStep(release.version, current.managed, value)
             }
-            steps += if (refusal == null) PlannedStep(key, release.version, release.policy, current, step.before, held) else step
+            steps += if (refusal == null) PlannedStep(key, release.version, release.policy, current, step.before, held, true) else step
         }
         return KeyReplay(steps, origin, refusal)
     }

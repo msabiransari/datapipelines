@@ -57,10 +57,11 @@ class ReleasePreview(
         return FirstRunInputs(activeProfiles, values, unreadable)
     }
 
+    /** The input of an import row is shown once its step passed its own checks, even when the whole candidate was refused. */
     private fun importChanges(
         plan: ReleasePlan,
         supplied: Map<String, JsonNode?>,
-    ): List<ReportedChange> = plan.steps.map { step -> step.reported(supplied[step.key].takeIf { step.after != null }) }
+    ): List<ReportedChange> = plan.steps.map { step -> step.reported(supplied[step.key].takeIf { step.passedOwnChecks }) }
 
     private fun upgradeChanges(
         plan: ReleasePlan,

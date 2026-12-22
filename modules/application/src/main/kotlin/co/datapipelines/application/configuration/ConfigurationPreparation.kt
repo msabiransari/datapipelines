@@ -2,6 +2,7 @@ package co.datapipelines.application.configuration
 
 import co.datapipelines.application.configuration.ConfigurationReason.BIND_FAILED
 import co.datapipelines.application.configuration.ConfigurationReason.INVALID_STATE
+import co.datapipelines.application.configuration.ConfigurationReason.INVALID_VALUE
 import co.datapipelines.application.configuration.ConfigurationReason.MISSING_MANAGED_VALUE
 import com.fasterxml.jackson.databind.JsonNode
 
@@ -73,6 +74,20 @@ internal class ConfigurationPreparation(
                 val lostValue = values[definition.key] == null && !definition.allowsAbsent(origin)
                 definition.key !in values || origin == null || lostValue || (origin.value == null) != origin.initialAbsent
             }?.let { ConfigurationOutcome.Refused(MISSING_MANAGED_VALUE, it.key) }
+    }
+
+    /**
+     * Every saved value of [head] that does not fit the type and limits of the definition the installation holds for it, by
+     * key. It asks no adapter, rule or binder of this build: the build that saved a value accepted it, and this build checks
+     * the whole candidate it plans. A null value is [storedProblem]'s to judge.
+     */
+    fun storedValueProblems(head: ConfigurationRevision): List<ConfigurationOutcome.Refused> {
+        val values = head.values
+        return locallyManaged(head.installedCatalog)
+            .map { it.definition }
+            .filter { definition -> values[definition.key].copyValue()?.let { SettingValues.problem(it, definition.shape) } != null }
+            .map { ConfigurationOutcome.Refused(INVALID_VALUE, it.key) }
+            .sortedBy { it.key }
     }
 
     private fun locallyManaged(installed: SettingsCatalog): List<InstalledSetting> =

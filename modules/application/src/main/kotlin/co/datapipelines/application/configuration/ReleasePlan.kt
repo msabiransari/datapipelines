@@ -22,7 +22,8 @@ class InstalledStep(
 
 /**
  * One release step and its effect. [before] is null when the installation held no step of the key, and [after] is null when
- * the step was refused. [definition] is the one in force after the step.
+ * the step was refused. [definition] is the one in force after the step. [passedOwnChecks] says whether the step passed the
+ * checks of its own key; a later refusal of the whole candidate clears [after] and keeps it.
  */
 class PlannedStep internal constructor(
     val key: String,
@@ -31,11 +32,12 @@ class PlannedStep internal constructor(
     val definition: SettingDefinition,
     val before: InstalledStep?,
     val after: InstalledStep?,
+    internal val passedOwnChecks: Boolean,
 ) {
     /** Whether this step brings its key under the database on an initialized installation. */
     val promotes: Boolean get() = definition.managed && before?.managed != true
 
-    internal fun refused(): PlannedStep = PlannedStep(key, version, policy, definition, before, null)
+    internal fun refused(): PlannedStep = PlannedStep(key, version, policy, definition, before, null, passedOwnChecks)
 }
 
 /** The outcome of applying the shipped history to one coherent state. Nothing was written. */
