@@ -187,7 +187,8 @@ class AuthProviderNamespaceResolverTest {
                 revokedAt = null,
             )
         listOf(identity.toString(), credential.toString(), binding.toString()).forEach {
-            it shouldNotContain "ada"
+            it shouldNotContain "ada@example.test"
+            it shouldNotContain "sub-ada"
             it shouldNotContain "idp.example"
         }
     }

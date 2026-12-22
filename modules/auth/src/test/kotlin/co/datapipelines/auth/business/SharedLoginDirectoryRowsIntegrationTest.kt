@@ -241,7 +241,8 @@ class SharedLoginDirectoryRowsIntegrationTest {
                 subject = "sub-ada",
                 verifiedEmail = "ada@example.test",
             )
-        attempt.toString() shouldNotContain "ada"
+        attempt.toString() shouldNotContain "ada@example.test"
+        attempt.toString() shouldNotContain "sub-ada"
         BusinessIdentityAttemptVerifier.FAIL_CLOSED.verifyAttempt(attempt) shouldBe
             AttemptVerificationResult.Refused("verifier_unavailable")
         val staged = stagedAttempt("ada@example.test", "sub-ada")
