@@ -19,8 +19,10 @@ import co.datapipelines.pipeline.LakeAppendGrant
 import co.datapipelines.pipeline.LakeExecutionInput
 import co.datapipelines.pipeline.LakeExecutionLineage
 import co.datapipelines.pipeline.LakeExecutionMetadata
+import co.datapipelines.pipeline.PipelineErrorCodes.Lake
 import co.datapipelines.pipeline.PipelineJson
 import co.datapipelines.pipeline.WriteSurface
+import co.datapipelines.typesystem.DatapipelinesException
 import org.apache.iceberg.Table
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
@@ -106,7 +108,9 @@ internal class AppendPublicationHarness(
                 RecipeWriter(client, properties.storage, RecipeDocument(RecipeRedactor { execution.lineage.childParameters(it) }))
             },
             LakeAppendHeartbeat { _, _, renew ->
-                check(renew())
+                if (!renew()) {
+                    throw DatapipelinesException(Lake.APPEND_AUTHORITY_LOST, "The append lease or admitted deadline is no longer valid.")
+                }
                 watchesStarted++
                 object : LakeAppendWatch {
                     private var renewedAt = System.nanoTime()
@@ -114,7 +118,12 @@ internal class AppendPublicationHarness(
                     override fun checkActive() {
                         val now = System.nanoTime()
                         if (now - renewedAt >= renewInterval.toNanos()) {
-                            check(renew())
+                            if (!renew()) {
+                                throw DatapipelinesException(
+                                    Lake.APPEND_AUTHORITY_LOST,
+                                    "The append lease or admitted deadline is no longer valid.",
+                                )
+                            }
                             renewedAt = now
                         }
                     }
