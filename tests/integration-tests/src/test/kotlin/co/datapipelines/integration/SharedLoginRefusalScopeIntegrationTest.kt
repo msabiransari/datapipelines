@@ -81,7 +81,10 @@ class SharedLoginRefusalScopeIntegrationTest {
 
             shouldThrow<IdentityMismatchException> { users.claim(OWNER, "sub-second") }
             // The directory refuses on its own rows too, even when the account row looks like one waiting for its first login.
-            harness.migrator.update("UPDATE public.users SET provider = 'bootstrap', provider_subject = email WHERE id = ?", owner.id) shouldBe 1
+            harness.migrator.update(
+                "UPDATE public.users SET provider = 'bootstrap', provider_subject = email WHERE id = ?",
+                owner.id,
+            ) shouldBe 1
             shouldThrow<DirectoryReservationConflictException> { users.claim(OWNER, "sub-second") }.reasonCode shouldBe
                 SharedLoginDirectoryReasons.CREDENTIAL_UNAVAILABLE
 
