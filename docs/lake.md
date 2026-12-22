@@ -1,6 +1,6 @@
 # The Managed Lake: Definitions, Deliveries, Publication and Reads
 
-**Status:** v1.52 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #996, the newest storage breakdown stays; #1015, planner isolation of invalid stored profiles; #1016, when large ordered appends are compaction candidates; #820, refuse incompatible field ids against an unapplied current release; #1013, two-CPU ordered delivery deadline measurements under shipped defaults; #1019, compaction at a zero scratch ceiling; #1020, a failed compaction keeps its committed groups; #1022, managed generation retirement triggers and projection-repair comparison; #1252, the retries of a throttled read)
+**Status:** v1.53 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #996, the newest storage breakdown stays; #1015, planner isolation of invalid stored profiles; #1016, when large ordered appends are compaction candidates; #820, refuse incompatible field ids against an unapplied current release; #1013, two-CPU ordered delivery deadline measurements under shipped defaults; #1019, compaction at a zero scratch ceiling; #1020, a failed compaction keeps its committed groups; #1022, managed generation retirement triggers and projection-repair comparison; #1252, the retries of a throttled read; #1273, output row-group settings and legacy inputs)
 **Owner:** datapipelines.co core
 **Purpose:** What a managed lake table's definition is, how it moves through its lifecycle, how an environment brings
 its Iceberg table to the released definition, which schema changes are applied, and how a pipeline publishes an
@@ -1027,7 +1027,7 @@ keys afterwards ([Configuration §3.36](configuration.md#336-managed-lake-dp-lak
 | `maintenance.compact_small_file_ratio` | 0.75 | above 0, below 1 |
 | `maintenance.rewrite_manifests_min_count` | 100 | at least 2 |
 | `maintenance.cleanup_interval_hours` | 24 | at least 1 |
-| `write.row_group_bytes` | 1 MiB | at least 64 KiB, at most the target file size (compaction writes at most 8 MiB, below) |
+| `write.row_group_bytes` | 1 MiB | at least 64 KiB, at most the target file size (both writers apply the effective setting below) |
 | `retention.keep` | `[]` | a list of `{period, keep_for: {n, unit}}`, below |
 | `retention.keep_time_zone` | `UTC` | an IANA zone the JVM resolves |
 | `reporting.lateness_sample` | 20 | 2 – 200 |
@@ -1064,16 +1064,16 @@ change that changes nothing writes nothing. No route, tool or screen reaches it 
 a time with a `lake.table.pause_changed` audit row; a set beyond 7 days is refused `lake.profile.invalid` with the key's
 path, and a `purged` table takes no pause (clearing is always allowed).
 
-**The append writer** reads the table's profile at the start of each append (`LakeProfiles.forTable`): it rolls a data
-file at `maintenance.target_file_bytes` and sets `write.parquet.row-group-size-bytes` from `write.row_group_bytes`. An
-edit or a reassignment applies at the next append, with no restart.
+**The append writer** reads the table's profile at the start of each append (`LakeProfiles.forTable`). An edit or
+reassignment applies at the next append, with no restart. It rolls files at `maintenance.target_file_bytes` and passes
+the smallest of `write.row_group_bytes`, the file target and 8 MiB as DuckDB's row-group byte setting. A saved group
+target of 512 MiB with a 512 MiB file target therefore gives an 8 MiB row-group setting.
 
-**Compaction's writer** (#1264) reads the same two values at each group: it rolls an output at
-`maintenance.target_file_bytes` and ends a row group at the smallest of `write.row_group_bytes`, the target file size
-and 8 MiB. The 8 MiB ceiling is one fixed safety bound of the writer, not a profile value: a stored row-group size above
-it (the save rule admits up to the target) is kept and still governs the append writer, but compaction writes 8 MiB row
-groups. DuckDB also ends a row group at 122,880 rows whatever its bytes, so a narrow table's row groups can be smaller
-than the byte target.
+**Compaction's writer** (#1264) uses the same DuckDB `COPY` settings with the profile read for each group. Both writers
+also use DuckDB's native 122,880-row target, so narrow groups may fill by row count first. Encoding and batch
+boundaries can produce footer sizes above the byte setting. The setting applies to new output only. Legacy input files
+keep their original row groups until rewritten, and compaction must read those groups within its memory and scratch
+budget.
 
 **Lateness** (record §11b call 46; `co.datapipelines.lake.reporting`, #961) is judged per feed from the delivery
 ledger ([§6](#6-deliveries)) with the table's three `reporting.*` values, when asked; nothing is stored and nothing is
@@ -1476,6 +1476,7 @@ aggregate deliveries reserve from) and the part's scratch database.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-21 | v1.53 | 1273 (#1273) | Describe the shared append and compaction row-group setting, its relationship to footer sizes, and how existing inputs retain their original groups. |
 | 2026-12-21 | v1.52 | 1252 (#1252) — renumbered at merge after #1022's v1.51 | §9 Reads: *The egress proxy* replaces "outlasts it" with the measured retries of a request answered 429 or 503 (eight attempts at the shipped settings, against three for a 500) and the modelled time of one such request (308.5 s, or 380 s under a `Retry-After`), and says what neither that figure nor the end-by bound covers. *The bound* names the throttling store beside the silent one. No setting changes. |
 | 2026-12-21 | v1.51 | 1022 (#1022) — renumbered at merge after #1020's v1.50 | §8 projection-repair overrun derivation adds the 1 s local comparison allowance (6 + 1 + 4 + 5 = 16 s, preserving the 16 s permitted overrun and 31 s total) and documents bounded comparison with unconditional peer publication; §9 *When it sees new data* documents duplicate projection-repair suppression, row-version advancement, mandatory fallback even at K, and `lake.generation_retired`. |
 | 2026-12-21 | v1.50 | 1020 (#1020) — renumbered at merge after #1019's v1.49 | §11 Maintenance runs: a failed part's entry keeps the figures of what it had committed, so a compaction run that fails after a confirmed group still counts that group on its run row (*What the run row keeps*); an unexpected scratch-database failure is logged once by category, with the group's input bytes and the grant, and never the engine's text. The planner's history is unchanged: finished runs only. |
