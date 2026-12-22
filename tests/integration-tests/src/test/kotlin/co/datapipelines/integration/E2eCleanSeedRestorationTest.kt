@@ -1,5 +1,6 @@
 package co.datapipelines.integration
 
+import co.datapipelines.application.configuration.ConfigurationSnapshotProvider
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
@@ -54,6 +55,47 @@ class E2eCleanSeedRestorationTest : SharedOneProviderOidcE2eBase() {
 
         jdbc.queryForList(PROFILE_ROWS, String::class.java) shouldBe migrated
     }
+
+    @Autowired private lateinit var provider: ConfigurationSnapshotProvider
+
+    @Test
+    fun `both resets restore the migrated configuration seed and a fresh context imports it`() {
+        val migrated = ConfigurationBootDatabase("configuration_seed_reference")
+        migrated.migrateThrough("78")
+        val literal = listOf(listOf(1, true, null, null, null))
+        configurationSeed(migrated.migrator) shouldBe literal
+
+        val postgres = SharedE2e.postgres
+        val existing =
+            ConfigurationBootDatabase(SharedE2e.SharedPostgresRef(postgres.jdbcUrl, postgres.username, postgres.password))
+        val cached = requireNotNull(provider.capture()).target.id
+        existing.boot(managedFixture = false).close()
+        check(existing.head() != null) { "Expected an initialized shared database before reset" }
+        E2eClean.beforeSeeding()
+        configurationSeed(jdbc) shouldBe configurationSeed(migrated.migrator)
+        requireNotNull(provider.capture()).target.id shouldBe cached
+
+        existing.boot(managedFixture = false).close()
+        val beforeReset = requireNotNull(existing.head())
+        E2eClean.beforeContext()
+        configurationSeed(jdbc) shouldBe literal
+        requireNotNull(provider.capture()).target.id shouldBe cached
+        existing.boot(managedFixture = false).use { fresh ->
+            val head = requireNotNull(fresh.getBean(ConfigurationSnapshotProvider::class.java).capture()).target.id
+            check(head.generation != beforeReset.generation) { "Reset must be followed by a fresh import" }
+            head.revision shouldBe 1L
+            existing.head() shouldBe head
+            existing.imports() shouldBe 1
+        }
+    }
+
+    private fun configurationSeed(reader: JdbcTemplate): List<List<Any?>> =
+        reader.query(
+            """
+            SELECT singleton_key, first_run, generation, head_revision, initialized_at
+            FROM public.system_config_state ORDER BY singleton_key
+            """.trimIndent(),
+        ) { row, _ -> listOf(row.getInt(1), row.getBoolean(2), row.getObject(3), row.getObject(4), row.getObject(5)) }
 
     private companion object {
         /** Every column a fresh migration decides, in one comparable line per profile, byte-ordered. */

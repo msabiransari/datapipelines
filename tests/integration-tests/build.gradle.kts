@@ -2,6 +2,9 @@
 // modules whose types a contract suite composes directly.
 plugins { id("datapipelines.common-conventions") }
 
+// #1360 exercises the shared settings catalog through its typed application port.
+sourceSets["test"].resources.srcDir(rootProject.layout.projectDirectory.dir("modules/application/src/test/resources/configuration"))
+
 dependencies {
     testImplementation(project(":modules:app"))
     // #756 — the shared snapshot log capture (module-structure §5.23); test-only, testImplementation alone.

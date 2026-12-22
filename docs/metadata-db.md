@@ -3150,6 +3150,49 @@ Append-only audit trail for shared provider registry mutations and startup confi
 
 **Grants (#1293 round 2, R2-D10).** The runtime login has no `DELETE` and no `TRUNCATE` on any registry table. `auth_registry_audit` and `auth_provider_versions` are `SELECT, INSERT` only; `auth_registry_state`, `auth_providers` and `auth_registry_commands` are `SELECT, INSERT, UPDATE`.
 
+### 4.90 `system_config_state` (#1360, V78)
+
+The migration seeds singleton 1 with `first_run=true` and NULL generation, head and initialization time. The completed
+marker requires all three fields and a head in its own generation. Startup locks the singleton before it reads the
+marker or resolves deployment inputs. It updates the marker and head in the transaction that appends the first revision.
+
+### 4.91 `system_config_settings` (#1360, V78)
+
+Immutable release entries keyed by `(key, version)`. Each row holds its policy, the release entry in `release_json` and
+its effective definition in `descriptor_json`. The latter carries forward the definition on a value-only step. These
+documents contain release data only. An `exact_numbers_json` map preserves decimal forms that JSONB would normalize
+to integer tokens. Installation values live in revisions.
+
+### 4.92 `system_config_revisions` (#1360, V78)
+
+Immutable targets keyed by `(generation, revision)` with a database timestamp, actor, action and minimum reader version.
+The version map selects one installed definition per key. The typed target and origin maps hold the managed values and
+initial reset baselines with their input kinds and approved aliases. An `exact_numbers_json` map retains decimal forms
+that JSONB would normalize. Import and rotation start at revision 1. Rotation
+references the old generation's head. Upgrade, save and repair reference the preceding revision in their own generation.
+
+### 4.93 `system_config_commands` (#1360, V78)
+
+Immutable receipts keyed by `(request_generation, operation_id)`. Keep the actor, action, normalized accepted command,
+original base and result receipt. A rotation receipt names the old generation and references revision 1 of the destination.
+Both base and result refer to durable revisions.
+
+### 4.94 `system_config_audit` (#1360, V78)
+
+Append-only events for import, upgrade, save, repair and rotate. Each event includes a safe actor, outcome, optional
+closed reason, affected revision when known, correlation ID and database time. Changes are an ordered JSON array with
+actions set, reset, restore, define or both.
+
+### 4.95 `system_config_instances` (#1360, V78)
+
+Local status keyed by generation and boot UUID, with instance and build labels, report sequence, applied and attempted
+revisions, observations, health and reason. The row distinguishes the last successful sample from the last attempt.
+Expiry, pruning and retirement use database timestamps. An index on generation and prune time supports retention.
+
+The metadata runtime login gets `SELECT, UPDATE` on state, `SELECT, INSERT` on settings, revisions, commands and audit,
+and `SELECT, INSERT, UPDATE, DELETE` on instances. The migration login owns the tables. The runtime login has no schema
+creation, truncation or history-rewrite grants on these objects.
+
 ### 4B. Optional Business schema (`business_auth`, #1292)
 
 Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1__business_metadata.sql` ONLY when `datapipelines.business.enabled=true`, under a PostgreSQL session advisory lock on the migration login, with its own `business_auth.flyway_schema_history`. Zero triggers, all timestamps `TIMESTAMPTZ`, every JSONB column suffixed `_json`, all constraints and indexes named, and zero foreign keys to `public.users` or `public.workspace_members`:
@@ -3419,6 +3462,13 @@ Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1
 | `auth_registry_audit` | `idx_auth_registry_audit_created` | explicit | V77 (#1293): chronological audit listing |
 | `auth_registry_audit` | `idx_auth_registry_audit_provider` | explicit (partial) | V77 (#1293): per-provider audit lookup |
 | `auth_registry_audit` | `idx_auth_registry_audit_correlation` | explicit | V77 (#1293): correlation trace lookup |
+| `system_config_state` | `pk_system_config_state` | via PK | Singleton ID |
+| `system_config_settings` | `pk_system_config_settings` | via PK | Setting key and release step |
+| `system_config_revisions` | `pk_system_config_revisions` | via PK | Generation and revision |
+| `system_config_commands` | `pk_system_config_commands` | via PK | Request generation and operation ID |
+| `system_config_audit` | `pk_system_config_audit` | via PK | Event ID |
+| `system_config_instances` | `pk_system_config_instances` | via PK | Generation and boot ID |
+| `system_config_instances` | `idx_system_config_instances_prune` | btree | Generation and prune time |
 
 **Deliberately absent:**
 - `uq_users_email` — this name never existed. The uniqueness rule is a `UNIQUE` *constraint* declared inline in §4, so Postgres names its index `users_email_key`. The old entry would have sent a migration author looking for a `CREATE UNIQUE INDEX` statement that was not there. (`uq_pipelines_name`/`pipelines_name_key` are gone too — V4 replaced the global rule with the explicitly named `uq_pipelines_workspace_name`.)
@@ -3540,6 +3590,13 @@ table and the test's expected-table list in the same commit.
 | `auth_provider_versions` | environment-local | AuthProviderRegistry | — | — | Immutable metadata and JWKS digest history per provider revision (#1293); environment-local discovery evidence, never promoted |
 | `auth_registry_commands` | environment-local | AuthProviderRegistry | — | — | Local idempotency command receipts and F02 transition links for System provider mutations (#1293); never promoted |
 | `auth_registry_audit` | environment-local | AuthProviderRegistry | — | — | Local append-only System provider registry audit log (#1293); never promoted |
+
+| `system_config_state` | environment-local | ConfigurationEngine | — | — | Local first-run marker, generation and head |
+| `system_config_settings` | environment-local | ConfigurationEngine | — | — | Immutable history of locally installed settings definitions |
+| `system_config_revisions` | environment-local | ConfigurationEngine | — | — | Local generation, setting targets and reset baselines |
+| `system_config_commands` | environment-local | ConfigurationEngine | — | — | Local operation identities and receipts |
+| `system_config_audit` | environment-local | ConfigurationEngine | — | — | Local configuration actions and outcomes |
+| `system_config_instances` | environment-local | ConfigurationEngine | — | — | Local boot observations, expiry and retirement |
 
 ### 5A.1 Business schema (`business_auth`, #1292)
 
@@ -4032,6 +4089,12 @@ No down migration is shipped. Roll back using a verified compatible binary + Pos
 4. **Verify local management recovery** (`datapipelines.auth.local.enabled=true` with an active local super admin) before reopening interactive logins.
 
 ---
+
+### 7.17 Configuration first import (V78, #1360)
+
+The guarded application startup runs V78 and any optional Business migrations before importing the package's settings.
+The import, initial revision, audit and completion marker are one transaction. Restart reads the saved head. See
+[deployment.md §8.2](deployment.md#82-database-migrations) for the coordinated rollout and rollback procedure.
 
 ## 8. Operational Jobs
 
