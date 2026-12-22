@@ -139,6 +139,8 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
         val before = biz.human(admin)
         val after = biz.human(admin)
         val linkId = biz.stageVerifiedPendingLink(before, email = "lock-drift@example.test", subject = "sub-drift-1")
+        // A link and its shared binding name the same person (#1337), so the hand-over takes the binding [after] holds.
+        val spare = biz.stageVerifiedPendingLink(after, email = "lock-drift-after@example.test", subject = "sub-drift-2")
         val activate = BusinessAdminCommand.ActivateIdentityLink(linkId, 1L)
         val sender = Sender(admin, revision = biz.revision())
 
@@ -148,11 +150,7 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
                 lockPrincipal(holder, before)
                 val running = CompletableFuture.supplyAsync { biz.send(activate, sender) }
                 bed.awaitBlockedBy(bed.backendPid(holder))
-                holder.prepareStatement("UPDATE business_auth.identity_links SET principal_id = ? WHERE id = ?").use {
-                    it.setObject(1, after)
-                    it.setObject(2, linkId)
-                    it.executeUpdate()
-                }
+                handOver(holder, linkId, spare)
                 holder.commit()
                 running.get(WAIT_SECONDS, TimeUnit.SECONDS)
             }
@@ -160,6 +158,32 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
         outcome.shouldBeInstanceOf<BusinessAdminOutcome.Rejected>().reason shouldBe "lock_set_drift"
         biz.count("business_auth.identity_links", "status = 'PENDING'") shouldBe 1L
     }
+
+    /** Gives [linkId] the person, the subject and the shared binding of [spare], which disappears. */
+    private fun handOver(
+        holder: Connection,
+        linkId: UUID,
+        spare: UUID,
+    ) = holder
+        .prepareStatement(
+            "WITH taken AS (DELETE FROM business_auth.identity_links WHERE id = ? RETURNING principal_id, subject, auth_binding_id) " +
+                "SELECT principal_id, subject, auth_binding_id FROM taken",
+        ).use { take ->
+            take.setObject(1, spare)
+            take.executeQuery().use { row ->
+                check(row.next()) { "The spare link is gone" }
+                holder
+                    .prepareStatement(
+                        "UPDATE business_auth.identity_links SET principal_id = ?, subject = ?, auth_binding_id = ? WHERE id = ?",
+                    ).use {
+                        it.setObject(1, row.getObject(1))
+                        it.setString(2, row.getString(2))
+                        it.setObject(3, row.getObject(3))
+                        it.setObject(4, linkId)
+                        it.executeUpdate()
+                    }
+            }
+        }
 
     private fun lockPrincipal(
         holder: Connection,

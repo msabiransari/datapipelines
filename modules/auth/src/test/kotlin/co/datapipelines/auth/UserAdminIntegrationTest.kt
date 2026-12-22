@@ -155,8 +155,8 @@ class UserAdminIntegrationTest {
 
     @Test
     fun `emails are stored and matched lowercase so provider casing cannot fork a row`() {
-        val first = service.findOrCreateByEmail("Alice@Company.COM", "Alice", null, "keycloak", "sub-1")
-        val second = service.findOrCreateByEmail("ALICE@company.com", "Alice Wang", null, "keycloak", "sub-1")
+        val first = service.signInFederated("Alice@Company.COM", "Alice", null, "keycloak", "sub-1")
+        val second = service.signInFederated("ALICE@company.com", "Alice Wang", null, "keycloak", "sub-1")
         val created = first.user
         val again = second.user
 
@@ -171,11 +171,11 @@ class UserAdminIntegrationTest {
 
     @Test
     fun `the same email under a DIFFERENT identity is refused, the row untouched (#187)`() {
-        val first = service.findOrCreateByEmail("Alice@Company.COM", "Alice", null, "keycloak", "sub-1")
+        val first = service.signInFederated("Alice@Company.COM", "Alice", null, "keycloak", "sub-1")
 
         val refused =
             shouldThrow<IdentityMismatchException> {
-                service.findOrCreateByEmail("ALICE@company.com", "Alice Wang", null, "okta", "sub-2")
+                service.signInFederated("ALICE@company.com", "Alice Wang", null, "okta", "sub-2")
             }
 
         refused.userId shouldBe first.user.id

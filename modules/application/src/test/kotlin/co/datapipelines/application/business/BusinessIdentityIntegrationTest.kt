@@ -76,7 +76,7 @@ internal class BusinessIdentityIntegrationTest : BusinessPortSuite() {
         biz.count("business_auth.datasource_bindings", "logical_name = 'logical' AND status = 'DISABLED'") shouldBe 1L
 
         // Raw CreatePendingIdentityLink intent cannot activate without verified enrollment (#1337).
-        biz.refused(BusinessAdminCommand.ActivateIdentityLink(link.linkId, 7L), admin) shouldBe concealed("identity_link_not_found")
+        biz.refused(BusinessAdminCommand.ActivateIdentityLink(link.linkId, 7L), admin) shouldBe conflict("raw_link_intent_unverified")
         biz.refused(BusinessAdminCommand.ActivateIdentityLink(verifiedLinkId, 6L), admin) shouldBe conflict("stale_source_revision")
         biz.applied(BusinessAdminCommand.ActivateIdentityLink(verifiedLinkId, 7L), admin)
         biz.refused(grant.copy(assignmentId = UUID.randomUUID(), sourceRevision = 0L), admin) shouldBe invalid("source_revision_invalid")

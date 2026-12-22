@@ -3175,7 +3175,7 @@ Migration-staged inventory of legacy human `public.users` and `business_auth.ide
 
 ### 4.95 `auth_directory_audit` (#1337, V78)
 
-Append-only audit trail for shared login directory reservations, releases, revocations, refusals, and privileged reconciliation transitions (`actor_side IN ('system', 'business', 'migration')`, `action`, `outcome`, `reason_code`, `details_json`). `action` is the command's intent in lower case (`system_federated_claim`, `system_identity_reset`, `business_enrollment_reserve`, …) or `directory.reconciliation`; a committed change writes its row in the same transaction, a refusal in its own after the rollback. It never holds an address or a subject. Runtime holds `SELECT, INSERT` only.
+Append-only audit trail for shared login directory reservations, releases, revocations, refusals, and privileged reconciliation transitions (`actor_side IN ('system', 'business', 'migration')`, `action`, `outcome`, `reason_code`, `details_json`). `action` is the command's intent in lower case (`system_federated_claim`, `system_identity_reset`, `business_enrollment_reserve`, …) or `directory.reconciliation`; a committed change writes its row in the same transaction. A refusal undoes the command first (a savepoint when the caller has a transaction open), then writes its row in the caller's open transaction, or in its own when there is none or the caller's rolls back. It never holds an address or a subject. Runtime holds `SELECT, INSERT` only.
 
 ### 4B. Optional Business schema (`business_auth`, #1292)
 

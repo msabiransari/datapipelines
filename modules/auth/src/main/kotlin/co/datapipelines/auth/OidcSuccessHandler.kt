@@ -267,7 +267,8 @@ class OidcSuccessHandler(
         response: HttpServletResponse,
     ): Boolean {
         if (claims["email_verified"] != true) {
-            rejectOidc(request, response, registrationId, reason = "email_not_verified")
+            val email = LoginEmailNormalizer.normalizeOrNull(claims["email"] as? String)
+            rejectOidc(request, response, registrationId, reason = "email_not_verified", email = email)
             return true
         }
         return false
@@ -368,11 +369,12 @@ class OidcSuccessHandler(
         response: HttpServletResponse,
         registrationId: String,
         reason: String,
+        email: String? = null,
     ) {
         auditLogger.log(
             event = "auth.login.oidc_error",
             sourceIp = clientAddressResolver.clientAddressOf(request),
-            details = mapOf("reason" to reason, "provider" to registrationId),
+            details = mapOf("reason" to reason, "provider" to registrationId, "email" to email),
         )
         redirectStrategy.sendRedirect(request, response, "/login?error=oidc_error")
     }

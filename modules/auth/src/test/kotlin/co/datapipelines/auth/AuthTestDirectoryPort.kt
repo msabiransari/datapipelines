@@ -142,6 +142,10 @@ internal class AuthTestDirectoryPort(
         if (!createdIdentity && identity.side != LoginSide.SYSTEM) {
             return DirectoryReservationOutcome.Conflict("email_reserved_by_other_side", command.correlationId)
         }
+        val active = repository.findActiveBindingForAccount(LoginSide.SYSTEM, identity.localAccountId)
+        if (active != null && (active.namespaceValue != cred.namespaceValue || active.subject != cred.subject)) {
+            return DirectoryReservationOutcome.Conflict("credential_unavailable", command.correlationId)
+        }
         val insertedBind =
             repository.insertBindingIfAbsent(
                 id = UUID.randomUUID(),

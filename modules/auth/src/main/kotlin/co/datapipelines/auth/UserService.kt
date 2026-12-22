@@ -108,6 +108,8 @@ class UserService(
         correlationId: UUID = UUID.randomUUID(),
     ): Provisioned {
         val dir = sharedLoginDirectory ?: return findOrCreateByEmail(email, displayName, pictureUrl, provider, providerSubject)
+        // A System account linked to someone else is named as such (#187); a race past this read is refused by the directory.
+        userRepository.findByEmail(normalize(email))?.let { requireCompatible(it, provider, providerSubject) }
         val command =
             DirectoryReservationCommand(
                 intentKind = ReservationIntentKind.SYSTEM_FEDERATED_CLAIM,
@@ -200,6 +202,15 @@ class UserService(
         provider: String,
         providerSubject: String,
     ): User {
+        requireCompatible(stored, provider, providerSubject)
+        return linkIdentity(stored.id, displayName, pictureUrl, provider, providerSubject)
+    }
+
+    private fun requireCompatible(
+        stored: User,
+        provider: String,
+        providerSubject: String,
+    ) {
         // #215 A.6 — a key identity or the System actor is never claimable by a sign-in, whatever
         // its provider says: the kind is checked before the provider, so even a row somebody
         // flipped to the bootstrap placeholder by hand stays unclaimable.
@@ -216,7 +227,6 @@ class UserService(
                 incomingProvider = provider,
             )
         }
-        return linkIdentity(stored.id, displayName, pictureUrl, provider, providerSubject)
     }
 
     /**

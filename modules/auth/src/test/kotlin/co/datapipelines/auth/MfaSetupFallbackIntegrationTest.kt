@@ -23,7 +23,8 @@ class MfaSetupFallbackIntegrationTest {
         val identity = UUID.randomUUID().toString()
         val user =
             users.insertHumanFixture(
-                identity + "a".repeat(930) + "@example.test",
+                // The longest storable address (320 characters, #1337); each letter is nine characters of the encoded URI.
+                identity + "漢".repeat(270) + "@example.test",
                 "Long account",
                 null,
                 "test",

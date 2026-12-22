@@ -9,6 +9,7 @@ import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
+import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
@@ -79,19 +80,22 @@ class MfaFactorResetIntegrationTest {
     }
 
     @Test
-    fun `findUsersByNormalizedEmail matches stored mixed-case email and maps candidate fields`() {
+    fun `findUsersByNormalizedEmail matches the stored address, which is never mixed-case, and maps candidate fields`() {
         val suffix = UUID.randomUUID().toString().take(8)
         val lower = "mixed-lookup-$suffix@example.test"
         val mixed = "Mixed.Lookup-$suffix@Example.Test"
         val admin = users.insertHumanFixture(lower, "Mixed Admin", null, "local", "mixed-$suffix", isAdmin = true)
         try {
-            jdbc.jdbcTemplate.update("UPDATE public.users SET email = ? WHERE id = ?", mixed, admin.id)
+            // Since #1337 a person's address is the normalized one the login directory holds.
+            shouldThrow<DataIntegrityViolationException> {
+                jdbc.jdbcTemplate.update("UPDATE public.users SET email = ? WHERE id = ?", mixed, admin.id)
+            }
 
-            val found = repository.findUsersByNormalizedEmail(mixed.lowercase())
+            val found = repository.findUsersByNormalizedEmail(lower)
             found shouldHaveSize 1
             val candidate = found.single()
             candidate.id shouldBe admin.id
-            candidate.email shouldBe mixed
+            candidate.email shouldBe lower
             candidate.kind shouldBe UserKind.HUMAN
             candidate.isHuman shouldBe true
             candidate.isActive shouldBe true

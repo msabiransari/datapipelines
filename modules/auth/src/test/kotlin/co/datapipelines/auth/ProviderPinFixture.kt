@@ -209,27 +209,33 @@ internal class ProviderPinFixture(
     fun expire(provider: AuthProviderRow) =
         owner.update("UPDATE public.auth_providers SET metadata_expires_at = now() - interval '1 minute' WHERE id = ?", provider.id)
 
+    /** The first claim [handler] makes for a verified [email] and [subject] of [provider]. */
+    fun claim(
+        provider: AuthProviderRow,
+        email: String,
+        subject: String,
+        displayName: String,
+    ): UserService.Provisioned =
+        userService.claimFederatedLogin(
+            email = email,
+            displayName = displayName,
+            pictureUrl = null,
+            provider = provider.registrationId,
+            providerSubject = subject,
+            credential =
+                VerifiedCredentialInput(
+                    providerId = provider.id,
+                    providerRevision = provider.revision,
+                    namespaceKind = NamespaceKind.OIDC_ISSUER,
+                    namespaceValue = checkNotNull(provider.issuerUri),
+                    subject = subject,
+                ),
+        )
+
     /** A member of [provider] with an active factor, so a callback opens a `LOGIN_CHALLENGE`. */
     fun member(provider: AuthProviderRow): User {
         val sub = UUID.randomUUID().toString()
-        val credential =
-            VerifiedCredentialInput(
-                providerId = provider.id,
-                providerRevision = provider.revision,
-                namespaceKind = NamespaceKind.OIDC_ISSUER,
-                namespaceValue = checkNotNull(provider.issuerUri),
-                subject = sub,
-            )
-        val user =
-            userService
-                .claimFederatedLogin(
-                    email = "$sub@pin.example",
-                    displayName = "Pin Member",
-                    pictureUrl = null,
-                    provider = provider.registrationId,
-                    providerSubject = sub,
-                    credential = credential,
-                ).user
+        val user = claim(provider, "$sub@pin.example", sub, "Pin Member").user
         TestMfaSupport.seedActiveAuthenticator(mfaRepository, sealer, user.id)
         return user
     }

@@ -549,8 +549,8 @@ class SharedLoginDirectoryAcceptanceIntegrationTest {
         override fun hash(raw: String): String = "plain:$raw"
 
         override fun verify(
-            raw: String,
             encodedHash: String,
+            raw: String,
         ): Boolean = encodedHash == hash(raw)
     }
 

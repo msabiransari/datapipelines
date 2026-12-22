@@ -9,10 +9,8 @@ import io.mockk.verify
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
-import org.springframework.dao.DuplicateKeyException
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.transaction.support.TransactionSynchronizationManager
-import java.sql.SQLException
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -100,7 +98,7 @@ class ProviderPinTransactionIntegrationTest {
         }
 
         fx.transactions.executeWithoutResult {
-            val provisioned = fx.userService.findOrCreateByEmail(email, "Refreshed", null, provider.registrationId, subject)
+            val provisioned = fx.claim(provider, email, subject, "Refreshed")
             provisioned.user.id shouldBe winner
             provisioned.created shouldBe false
             fx.users
@@ -109,7 +107,8 @@ class ProviderPinTransactionIntegrationTest {
                 .displayName shouldBe "Refreshed"
         }
 
-        lookups.get() shouldBe 2
+        // The loser finds the winner through the locked directory row (#1337), not through a second lookup by email.
+        lookups.get() shouldBe 1
         fx.usersWithEmail(email) shouldBe 1
         fx.users
             .findById(winner)
@@ -144,13 +143,12 @@ class ProviderPinTransactionIntegrationTest {
         val email = "${UUID.randomUUID()}@pin.example"
 
         val refused =
-            shouldThrow<DuplicateKeyException> {
-                fx.transactions.executeWithoutResult {
-                    fx.userService.findOrCreateByEmail(email, "Second email", null, provider.registrationId, member.providerSubject)
-                }
+            shouldThrow<DirectoryReservationConflictException> {
+                fx.transactions.executeWithoutResult { fx.claim(provider, email, member.providerSubject, "Second email") }
             }
 
-        refused.mostSpecificCause.shouldBeInstanceOf<SQLException>().sqlState shouldBe "23505"
+        // The directory answers for the credential before PostgreSQL has to (#1337).
+        refused.reasonCode shouldBe "credential_owned_by_other_account"
         fx.usersWithEmail(email) shouldBe 0
         fx.usersWithEmail(member.email) shouldBe 1
     }

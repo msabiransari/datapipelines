@@ -167,11 +167,11 @@ class BootstrapActorProvisioningIntegrationTest {
     @Test
     fun `an ordinary user's display_name refreshes on re-login too`() {
         val service = service(bootstrapAdmin = null)
-        service.findOrCreateByEmail("bob@example.com", "Bob", null, "google", "bob-sub")
+        service.signInFederated("bob@example.com", "Bob", null, "google", "bob-sub")
 
         // The SAME identity re-login refreshes the profile (#187: a DIFFERENT identity under
         // the same email is a refusal now, not a re-link).
-        val relogin = service.findOrCreateByEmail("bob@example.com", "Robert", null, "google", "bob-sub").user
+        val relogin = service.signInFederated("bob@example.com", "Robert", null, "google", "bob-sub").user
 
         relogin.displayName shouldBe "Robert"
         relogin.provider shouldBe "google"
@@ -183,7 +183,7 @@ class BootstrapActorProvisioningIntegrationTest {
     @Test
     fun `the admin logging in BEFORE registration is the same single grant - provisioning then adds nothing`() {
         val service = service()
-        val fromLogin = service.findOrCreateByEmail(ADMIN_EMAIL, "Alice Admin", null, "google", "google-sub-1").user
+        val fromLogin = service.signInFederated(ADMIN_EMAIL, "Alice Admin", null, "google", "google-sub-1").user
         fromLogin.isAdmin shouldBe true
         adminGrantedEvents() shouldBe 1
 

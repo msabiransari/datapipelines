@@ -203,6 +203,9 @@ class LocalPasswordService(
         } catch (duplicate: DuplicateKeyException) {
             log.debug("local account creation lost the race (duplicate key)", duplicate)
             null
+        } catch (impaired: DirectoryUnavailableException) {
+            // A kind of refusal too, but not the address's fault: the caller answers it differently.
+            throw impaired
         } catch (conflict: DirectoryReservationConflictException) {
             log.debug("local account creation refused by shared directory: reason={}", conflict.reasonCode)
             null

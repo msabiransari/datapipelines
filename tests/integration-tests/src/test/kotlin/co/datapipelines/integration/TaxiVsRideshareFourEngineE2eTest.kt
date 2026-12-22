@@ -470,20 +470,19 @@ class TaxiVsRideshareFourEngineE2eTest {
      * examples file's gate and import live.
      */
     private fun firstLogin(email: String): Pair<UUID, UUID> {
-        val userService = applicationContext.getBean("userService")
-        val user =
-            userService.javaClass
-                .getMethod(
-                    "findOrCreateByEmail",
-                    String::class.java,
-                    String::class.java,
-                    String::class.java,
-                    String::class.java,
-                    String::class.java,
-                ).invoke(userService, email, "Lake E2E User", null, "google", "sub-${UUID.randomUUID()}")
-                // 137: findOrCreateByEmail answers Provisioned(user, created) — unwrap the row.
-                .let { provisioned -> provisioned.javaClass.getMethod("getUser").invoke(provisioned) }
-        val userId = user.javaClass.getMethod("getId").invoke(user) as UUID
+        // The account a first claim leaves behind, with its shared-directory reservation (#1337).
+        val userId =
+            DriverManager.getConnection(metadata.jdbcUrl, metadata.username, metadata.password).use { connection ->
+                SharedE2e.insertHumanUser(
+                    connection,
+                    email = email,
+                    displayName = "Lake E2E User",
+                    provider = "google",
+                    providerSubject = "sub-${UUID.randomUUID()}",
+                )
+            }
+        val userRepository = applicationContext.getBean("userRepository")
+        val user = userRepository.javaClass.getMethod("findById", UUID::class.java).invoke(userRepository, userId)
 
         val workspaceService = applicationContext.getBean("workspaceService")
         val context =

@@ -18,6 +18,8 @@ import org.springframework.dao.DuplicateKeyException
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.TransactionException
+import org.springframework.transaction.support.TransactionSynchronization
+import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate
 import java.util.UUID
 
@@ -36,8 +38,10 @@ class SharedLoginDirectoryCoordinator(
     private val repository: SharedLoginDirectoryRepository,
     transactionManager: PlatformTransactionManager,
 ) : SharedLoginDirectoryPort {
-    private val tx = TransactionTemplate(transactionManager)
-    private val auditTx =
+    /** Nested: inside a caller's transaction a refusal undoes this command only, and the caller can still commit its answer. */
+    private val tx =
+        TransactionTemplate(transactionManager).apply { propagationBehavior = TransactionDefinition.PROPAGATION_NESTED }
+    private val ownAuditTx =
         TransactionTemplate(transactionManager).apply {
             propagationBehavior = TransactionDefinition.PROPAGATION_REQUIRES_NEW
         }
@@ -136,14 +140,36 @@ class SharedLoginDirectoryCoordinator(
             is DirectoryReservationOutcome.Owned, is DirectoryReservationOutcome.Pending -> null
         }
 
-    /** The refused transaction is gone, so its audit row is a transaction of its own; losing it never changes the answer. */
+    /**
+     * The refused work is gone when its audit row is written. A caller's open transaction carries the row, so a refused
+     * sign-in never waits for a second pooled connection; if that transaction then rolls back, the row is written again
+     * on its own. Losing the row never changes the answer.
+     */
     private fun auditRefusal(
         command: DirectoryReservationCommand<*>,
         outcome: String,
         reason: String,
     ) {
+        val joined = TransactionSynchronizationManager.isActualTransactionActive()
+        appendRefusal(tx, command, outcome, reason)
+        if (!joined) return
+        TransactionSynchronizationManager.registerSynchronization(
+            object : TransactionSynchronization {
+                override fun afterCompletion(status: Int) {
+                    if (status != TransactionSynchronization.STATUS_COMMITTED) appendRefusal(ownAuditTx, command, outcome, reason)
+                }
+            },
+        )
+    }
+
+    private fun appendRefusal(
+        transaction: TransactionTemplate,
+        command: DirectoryReservationCommand<*>,
+        outcome: String,
+        reason: String,
+    ) {
         try {
-            auditTx.executeWithoutResult {
+            transaction.executeWithoutResult {
                 repository.appendAudit(
                     correlationId = command.correlationId,
                     actorSide = command.actorSide,

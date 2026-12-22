@@ -200,18 +200,17 @@ class ReleaseStatementBudgetPostgresTest {
         lockAfter(statement = 2, spent = Duration.ofSeconds(9))
         val marker = UUID.randomUUID()
         val walk = walk(budget = Duration.ofSeconds(10), limit = Duration.ofSeconds(30))
+        // The address is reserved beforehand (#1337), so the caller's own write stays the one statement counted above.
+        val identity = reserveAddress(marker, "m$marker@example.com")
         var closure: ReleaseClosure? = null
 
         val refusal =
             shouldThrow<DatapipelinesException> {
                 TransactionTemplate(manager).executeWithoutResult {
-                    SharedPostgres.insertHumanUser(
-                        NamedParameterJdbcTemplate(statements.dataSource),
-                        id = marker,
-                        email = "m$marker@example.com",
-                        displayName = "M",
-                        provider = "google",
-                        providerSubject = "m-$marker",
+                    NamedParameterJdbcTemplate(statements.dataSource).update(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject, auth_identity_id, auth_identity_side) " +
+                            "VALUES (:id, :e, 'M', 'google', :s, :identity, 'system')",
+                        mapOf("id" to marker, "e" to "m$marker@example.com", "s" to "m-$marker", "identity" to identity),
                     )
                     closure = walk.walkInCurrentTransaction(pipelineRoot(), userId)
                 }
@@ -224,6 +223,22 @@ class ReleaseStatementBudgetPostgresTest {
             closure shouldBe null
             jdbc.queryForObject("SELECT COUNT(*) FROM users WHERE id = :id", mapOf("id" to marker), Int::class.java) shouldBe 0
         }
+    }
+
+    private fun reserveAddress(
+        accountId: UUID,
+        email: String,
+    ): UUID {
+        val identity = UUID.randomUUID()
+        SharedPostgres.ownerJdbc.update(
+            "INSERT INTO public.auth_identities " +
+                "(id, normalized_email, side, local_account_id, state, ever_active, generation, revision) " +
+                "VALUES (?, ?, 'system', ?, 'ACTIVE', TRUE, nextval('public.auth_directory_generation_seq'), 1)",
+            identity,
+            email,
+            accountId,
+        )
+        return identity
     }
 
     @Test

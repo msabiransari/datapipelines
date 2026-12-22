@@ -4,6 +4,7 @@ import co.datapipelines.auth.AuthIdentityBindingRow
 import co.datapipelines.auth.AuthIdentityRow
 import co.datapipelines.auth.DirectoryReservationState
 import co.datapipelines.auth.LoginEmailNormalizer
+import co.datapipelines.auth.LoginSide
 import co.datapipelines.auth.VerifiedCredentialInput
 import co.datapipelines.authorization.SharedLoginDirectoryReasons
 import java.util.UUID
@@ -52,6 +53,9 @@ internal object DirectoryKeyClaims {
     ): Claimed<AuthIdentityBindingRow> {
         val credential = credentialOf(session)
         val command = session.command
+        if (identity.side == LoginSide.SYSTEM && holdsAnotherCredential(session, identity, credential)) {
+            session.conflict(SharedLoginDirectoryReasons.CREDENTIAL_UNAVAILABLE)
+        }
         val inserted =
             session.repository.insertBindingIfAbsent(
                 id = UUID.randomUUID(),
@@ -75,5 +79,17 @@ internal object DirectoryKeyClaims {
                         (row.intentId == command.intentId || row.state == DirectoryReservationState.ACTIVE)
                 }
         return existing?.found() ?: session.conflict(SharedLoginDirectoryReasons.CREDENTIAL_UNAVAILABLE)
+    }
+
+    /** A System human has one active credential (V78); the held identity row keeps this answer true until the insert. */
+    private fun holdsAnotherCredential(
+        session: DirectoryWriteSession<*>,
+        identity: AuthIdentityRow,
+        credential: VerifiedCredentialInput,
+    ): Boolean {
+        val active = session.repository.findActiveBindingForAccount(LoginSide.SYSTEM, identity.localAccountId) ?: return false
+        return active.namespaceKind != credential.namespaceKind ||
+            active.namespaceValue != credential.namespaceValue ||
+            active.subject != credential.subject
     }
 }

@@ -5,6 +5,7 @@ import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DriverManagerDataSource
+import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.support.TransactionTemplate
 import org.testcontainers.containers.PostgreSQLContainer
 import java.sql.DriverManager
@@ -240,7 +241,10 @@ internal object SharedPostgres {
     fun testDirectoryPort(dataSource: DataSource): SharedLoginDirectoryPort =
         AuthTestDirectoryPort(
             repository = SharedLoginDirectoryRepository(JdbcTemplate(dataSource), ObjectMapper()),
-            tx = TransactionTemplate(DataSourceTransactionManager(dataSource)),
+            tx =
+                TransactionTemplate(DataSourceTransactionManager(dataSource)).apply {
+                    propagationBehavior = TransactionDefinition.PROPAGATION_NESTED
+                },
         )
 
     private fun boot(container: PostgreSQLContainer<*>) {

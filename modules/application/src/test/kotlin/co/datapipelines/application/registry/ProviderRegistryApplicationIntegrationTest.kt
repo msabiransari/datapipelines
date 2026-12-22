@@ -1260,8 +1260,8 @@ class ProviderRegistryApplicationIntegrationTest {
         bed.migrator.update(
             """
             INSERT INTO public.member_authenticators (
-                member_id, status, epoch, secret_sealed, encryption_key_version, enrolled_at
-            ) VALUES (?, 'ACTIVE', 1, E'\\x01'::bytea, 1, NOW())
+                member_id, status, epoch, secret_sealed, encryption_key_version, last_accepted_step, enrolled_at
+            ) VALUES (?, 'ACTIVE', 1, decode('01', 'hex'), 1, 0, NOW())
             """.trimIndent(),
             id,
         )
