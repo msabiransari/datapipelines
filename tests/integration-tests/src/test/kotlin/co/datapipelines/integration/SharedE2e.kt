@@ -358,6 +358,9 @@ internal object E2eClean {
                 if ("lake_control" in tables) statement.execute(LAKE_CONTROL)
                 if ("lake_profiles" in tables) statement.execute(LAKE_PROFILES)
                 if ("auth_registry_state" in tables) statement.execute(AUTH_REGISTRY_STATE)
+                if ("system_config_state" in tables) {
+                    statement.execute("INSERT INTO public.system_config_state (singleton_key, first_run) VALUES (1, TRUE)")
+                }
             }
         }
         synchronized(this) {

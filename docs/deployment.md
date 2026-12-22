@@ -1,6 +1,6 @@
 # Deployment & Packaging Specification
 
-**Status:** v1.96
+**Status:** v1.97
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
 **Last updated:** 2026-12-16
@@ -381,7 +381,7 @@ The app **fail-fasts** on startup if any of the following is missing. Full defin
      - `dp-admin business-recover --target <uuid> --operator <id> --reviewer <id> --evidence <ref> --reason <code> --revision <positive-int>` — break-glass recovery valid only after prior setup and total administrator loss (zero usable administrators), requiring a reviewer distinct from both operator and target; writes only the 10-minute one-time token to stdout on exit `0`.
      - `dp-admin business-confirm --target <uuid> --revision <positive-int>` — reads the one-time proof token from protected **stdin** only (passing `--proof` or `--token` on argv is refused with exit `2`), rechecks digest/expiry/binding/revision/epoch/administrator predicates under singleton lock, inserts the human principal if absent (identity linking stays separately gated), grants "business.admin" at explicit Business scope, consumes the proof once, and writes `OK` to stdout on exit `0`. A target that is not a person, is disabled or revoked, or already holds an overlapping "business.admin" grant is refused when the proof is issued and again here; a disabled person is never reactivated.
      - **Shared identity provider registry (#1293, V77):** startup imports `datapipelines.auth.oidc.providers` into `public.auth_providers` once (`auth_registry_state.initialized = TRUE`); later restarts never overwrite or resurrect disabled/revoked providers and record startup configuration drift in `auth_registry_state` and `auth_registry_audit`. Keep local management recovery (`datapipelines.auth.local.enabled=true` with an active local super admin) available when disabling or revoking the last active System provider. Disabling or revoking a provider, turning `system_enabled` off, and every Business registry change that ends or restores an authority needs the transition runtime: this build declares none, so those commands answer `503` `transition_runtime_unavailable` and change nothing until a later release registers it (#1293 round 2).
-     - **Upgrade order with Business enabled (#1293 round 5):** one start-up runs the public migration (V77), then the one-time provider configuration import (committed), then the Business migration (V2), which binds every `business_auth.identity_links` row to the configured OIDC provider of its issuer. Before enabling Business on an installation with links, configure a provider in `datapipelines.auth.oidc.providers` for every issuer those links name: a link with no matching provider stops start-up with `backfill stopped: N links have no matching OIDC provider`, and the Business history stays at V1 until the provider is configured and the application restarted. With Business off, start-up runs V77 and the import only; enabling Business later runs V1 and V2 against the providers already imported.
+     - **Upgrade order with Business enabled (#1293 round 5):** one start-up runs the public migration (V77), then the one-time provider configuration import (committed), then the Business migration (V2), which binds every `business_auth.identity_links` row to the configured OIDC provider of its issuer. Before enabling Business on an installation with links, configure a provider in `datapipelines.auth.oidc.providers` for every issuer those links name: a link with no matching provider stops start-up with `backfill stopped: N links have no matching OIDC provider`, and the Business history stays at V1 until the provider is configured and the application restarted. With Business off, the provider registry runs V77 and its import; enabling Business later runs V1 and V2 against the providers already imported.
      - Every refused command leaves one `business_auth.audit_events` row with the operator, the reviewer when given, the target and the reason, and never the proof or its digest.
 
 Everything else has a default and is optional. One optional key adds a startup requirement of its own: `datapipelines.scheduler.notifications.enabled=true` (scheduler notification mail, off by default — [Scheduler §2.3](scheduler.md#23-notification-settings-442), #442b) refuses to start, naming the keys, unless the shared mail transport (`datapipelines.mail.host` and `.from`, [Configuration §3.27](configuration.md#327-mail)) and `datapipelines.auth.base-url` (the link every notice carries) are set; under the `development` posture it also sends nothing until `datapipelines.scheduler.notifications.recipient-domains` lists a domain.
@@ -1291,6 +1291,20 @@ Operators should run a quarterly restore drill: restore metadata DB from backup 
 - Applied automatically on app startup.
 - Forward-only; no rollback (restore from backup if needed).
 
+**Configuration first import (V78).** Back up the metadata database and drain and stop every pre-module server before
+starting the coordinated upgrade. Give the new servers matching deployment inputs. Startup validates the bootstrap
+connection, runs the guarded public migrations and any enabled Business migrations, then initializes configuration
+before application readiness. The first import takes the values the deployment resolves from environment variables,
+configuration files and active profiles. An entry for a managed setting that cannot be resolved stops the first start.
+When several servers start together, one commits the catalog, revision 1, the initial origins and the completion
+marker. The other servers load that committed generation and revision.
+
+After completion PostgreSQL supplies managed settings at startup. Correct invalid database access or incompatible
+configuration before restarting. The bootstrap connection and other early infrastructure still use deployment
+configuration. For rollback within this module, use a compatible build that understands the installed reader floor and
+history. Keep pre-module binaries offline once the database enters this rollout. Prefer a compatible forward repair.
+A database restore requires an independent recovery decision and reconciliation of writes made after the backup.
+
 **Upgrading to API versions (#786).** This upgrade converts every existing API in place: stop the one server, apply
 the new version, and start it. After Flyway and before it serves a request, the server gives each API that has no
 version a v1 pinning its pipeline's current version — RELEASED when that pipeline version is released, DRAFT
@@ -2084,6 +2098,7 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-22 | v1.97 | configuration bootstrap (#1360) | **§5.1 and §8.2** cover guarded startup and the V78 first import, including resolved deployment values and refusal before startup when a managed entry cannot be resolved. |
 | 2026-12-18 | v1.96 | 1293 (#1293, provider registry, round 5) | **§5.1, Business bullets:** the start-up order with Business enabled — public migration, provider configuration import, Business migration — and what an operator configures before enabling Business on an installation with identity links. |
 | 2026-12-16 | v1.95 | 1289 (#1289, R02b result recovery) | **§7.2:** what an operator does after restoring PostgreSQL or Redis while results are shared. Nothing changes for the shipped configuration. |
 | 2026-12-13 | v1.94 | 1265 (#1265) — renumbered at merge after #1237's v1.93 | **§6.6:** the process memory admission gains the *writer* term with the lake on: each open delivery's append writer database, `min(staging-memory-limit, 512 MiB)` (2 × 512 MiB = 1 GiB at the shipped defaults), so the enabled non-heap terms total 5 GiB. A container that admitted 4 GiB plus the heap within 90 % of its limit with no more than 1 GiB to spare now refuses to start: raise the limit, or lower `scratch-bytes`, `max-delivery-bytes` or `staging-memory-limit`. |

@@ -1,0 +1,18 @@
+settings:
+  - key: datapipelines.fixture.mode
+    version: 1
+    policy: BOTH
+    category: Bootstrap fixture
+    label: Fixture mode
+    description: Selects the presentation mode for the fixture.
+    example: compact
+    example_help: Compact mode uses fewer lines.
+    default: {kind: literal, value: standard}
+    minimum_reader_version: 1
+    aliases: [DP_TEST_MODE]
+    type: string
+    constraints: {min_length: 1, max_length: 50}
+    scope: installation
+    owner: database
+    change_via: configuration
+    apply_mode: next_request
