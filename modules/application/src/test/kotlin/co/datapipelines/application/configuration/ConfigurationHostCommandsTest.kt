@@ -45,7 +45,10 @@ class ConfigurationHostCommandsTest {
         history["changes"].single()["before"].isNull shouldBe true
         history["actor"].textValue() shouldBe "host:Operator One"
         fixture.durable().last() shouldNotContain CANARY
-        build.host.export(fixture.request(OPERATOR)).payload()["values"][DAYS].intValue() shouldBe 14
+        build.host
+            .export(fixture.request(OPERATOR))
+            .payload()["values"][DAYS]
+            .intValue() shouldBe 14
     }
 
     @Test
@@ -69,7 +72,11 @@ class ConfigurationHostCommandsTest {
         build.save(fixture.head(), edit(7)).payload()
         val old = fixture.head()
         fixture.generation = SECOND
-        fixture.build().rotate(old, id("0b1")).payload()["new_generation"].textValue() shouldBe SECOND.toString()
+        fixture
+            .build()
+            .rotate(old, id("0b1"))
+            .payload()["new_generation"]
+            .textValue() shouldBe SECOND.toString()
         fixture.head() shouldBe ConfigurationHead(SECOND, 1)
 
         val next = fixture.build().start()
@@ -110,7 +117,8 @@ class ConfigurationHostCommandsTest {
         fixture.failures().single() shouldBe listOf("save", ADMIN.actor, "audit_failed", "1", "[]", CORRELATION.toString())
         build.storageFailures.size shouldBe 1
 
-        fixture.failingAudit("failure") { build.save(fixture.head(), edit(CANARY)) }
+        fixture
+            .failingAudit("failure") { build.save(fixture.head(), edit(CANARY)) }
             .shouldRefuse(Code.INVALID, Reason.INVALID_VALUE, DAYS)
         fixture.failures().size shouldBe 1
         build.storageFailures.size shouldBe 2
@@ -180,7 +188,10 @@ class ConfigurationHostCommandsTest {
         build.failSignal = true
         build.save(fixture.head(), edit(7)).payload()["replayed"].booleanValue() shouldBe false
         build.signals shouldBe listOf(fixture.head())
-        build.provider.capture()?.target?.id shouldBe fixture.head()
+        build.provider
+            .capture()
+            ?.target
+            ?.id shouldBe fixture.head()
         fixture.counts() shouldBe listOf(2, 1, 2)
     }
 

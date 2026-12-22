@@ -29,10 +29,12 @@ class ConfigurationCommands(
     fun catalog(request: ConfigurationRequest): ConfigurationAnswer =
         read(request, ConfigurationOperation.CATALOG) { _, head -> Reading.Given(ConfigurationPayloads.catalog(head), head.id) }
 
-    fun values(request: ConfigurationRequest): ConfigurationAnswer = read(request, ConfigurationOperation.VALUES) { _, head -> targets(head) }
+    fun values(request: ConfigurationRequest): ConfigurationAnswer =
+        read(request, ConfigurationOperation.VALUES) { _, head -> targets(head) }
 
     /** The same payload as [values], for the host. An installation this build cannot give out whole gives nothing. */
-    fun export(request: ConfigurationRequest): ConfigurationAnswer = read(request, ConfigurationOperation.EXPORT) { _, head -> targets(head) }
+    fun export(request: ConfigurationRequest): ConfigurationAnswer =
+        read(request, ConfigurationOperation.EXPORT) { _, head -> targets(head) }
 
     /** [ifMatch] holds the raw field values of every `If-Match` line of the request, as [save] takes them. */
     fun preview(
@@ -130,7 +132,12 @@ class ConfigurationCommands(
         if (pinned.revision > head.id.revision) return refused(MALFORMED_CURSOR)
         val entries = reading.history(pinned, from?.last, size)
         if (entries.isEmpty() || entries.any { it.changes == null }) return refused(INVALID_STATE)
-        val next = entries.last().id.revision.takeIf { it > FIRST_REVISION }?.let { HistoryCursor(pinned, it).encode() }
+        val next =
+            entries
+                .last()
+                .id.revision
+                .takeIf { it > FIRST_REVISION }
+                ?.let { HistoryCursor(pinned, it).encode() }
         return Reading.Given(ConfigurationPayloads.history(pinned, entries, head.secretKeys(), next), pinned)
     }
 

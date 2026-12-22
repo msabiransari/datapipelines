@@ -58,21 +58,13 @@ internal val ConfigurationReason.code: ConfigurationRefusalCode
     get() =
         when (this) {
             ConfigurationReason.DENIED -> ConfigurationRefusalCode.DENIED
-
             ConfigurationReason.PRECONDITION_REQUIRED -> ConfigurationRefusalCode.PRECONDITION_REQUIRED
-
             ConfigurationReason.REVISION_MISSING -> ConfigurationRefusalCode.REVISION_MISSING
-
             ConfigurationReason.READ_ONLY -> ConfigurationRefusalCode.READ_ONLY
-
             ConfigurationReason.STALE -> ConfigurationRefusalCode.STALE
-
             ConfigurationReason.COMMAND_CONFLICT -> ConfigurationRefusalCode.COMMAND_CONFLICT
-
             ConfigurationReason.INCOMPATIBLE, ConfigurationReason.READER_FLOOR_INCOMPATIBLE -> ConfigurationRefusalCode.INCOMPATIBLE
-
             in INPUT_REASONS -> ConfigurationRefusalCode.INVALID
-
             else -> ConfigurationRefusalCode.UNAVAILABLE
         }
 

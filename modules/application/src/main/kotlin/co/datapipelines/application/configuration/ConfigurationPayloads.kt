@@ -123,7 +123,6 @@ internal object ConfigurationPayloads {
         }
 }
 
-private fun SettingsCatalog.secretKeys(): Set<String> =
-    settings.map { it.definition }.filter { it.secret }.mapTo(mutableSetOf()) { it.key }
+private fun SettingsCatalog.secretKeys(): Set<String> = settings.map { it.definition }.filter { it.secret }.mapTo(mutableSetOf()) { it.key }
 
 internal fun ConfigurationRevision.secretKeys(): Set<String> = installedCatalog.secretKeys()

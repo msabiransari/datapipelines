@@ -61,7 +61,11 @@ class ConfigurationCommandFormsTest {
         edits.map { it.key to it.action } shouldBe listOf("b" to "restore", "a" to "set", "c" to "reset")
         ConfigurationProposal.normalized(edits).wire() shouldBe
             CommandFixture.JSON.readTree(
-                """[{"key":"a","action":"set","value":null},{"key":"b","action":"restore","from_revision":2},{"key":"c","action":"reset"}]""",
+                """
+                [{"key":"a","action":"set","value":null},
+                 {"key":"b","action":"restore","from_revision":2},
+                 {"key":"c","action":"reset"}]
+                """.trimIndent(),
             )
         ConfigurationProposal.read("""{"changes":[]}""".toByteArray()) shouldBe emptyList()
     }

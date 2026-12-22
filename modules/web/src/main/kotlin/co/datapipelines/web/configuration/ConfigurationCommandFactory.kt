@@ -30,8 +30,7 @@ class ConfigurationCommandFactory(
     private val now: () -> Instant = { metadataConfigurationTime(dataSource) },
 ) {
     /** For one `dp-admin` process: the host's own operations, no consumer to publish to and nobody to notify. */
-    fun host(): ConfigurationCommands =
-        create(HostConfigurationAccess, ConfigurationSnapshotProvider(), ConfigurationChangeNotifier.NONE)
+    fun host(): ConfigurationCommands = create(HostConfigurationAccess, ConfigurationSnapshotProvider(), ConfigurationChangeNotifier.NONE)
 
     /** Over the [provider] and [notifier] a process already has. Without an [access] every call is denied. */
     fun create(

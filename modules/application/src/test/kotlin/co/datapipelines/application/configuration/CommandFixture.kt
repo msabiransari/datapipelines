@@ -220,7 +220,12 @@ internal class CommandFixture {
         val JSON = ObjectMapper()
         private const val FAILURE_FIELDS = 6
         private val first = resource("first-writer-catalog")
-        private val later = resource("window-history").substringAfter("settings:\n").trimEnd().split("\n\n").drop(1)
+        private val later =
+            resource("window-history")
+                .substringAfter("settings:\n")
+                .trimEnd()
+                .split("\n\n")
+                .drop(1)
 
         /** The catalog of the goldens with the first [count] releases of [DAYS]. The note stays at its first. */
         fun releases(count: Int): String = first.trimEnd() + later.take(count - 1).joinToString("") { "\n\n$it" } + "\n"

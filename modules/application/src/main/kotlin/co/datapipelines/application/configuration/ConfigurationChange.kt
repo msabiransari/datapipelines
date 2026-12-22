@@ -52,7 +52,12 @@ internal class ConfigurationChange(
         ): ConfigurationChange {
             val key = requireNotNull(element.path("key").textValue()) { "invalid_stored_change" }
             val action = requireNotNull(element.path("action").textValue()) { "invalid_stored_change" }
-            return ConfigurationChange(key, action, side(element.path("before"), key in secrets), side(element.path("after"), key in secrets))
+            return ConfigurationChange(
+                key,
+                action,
+                side(element.path("before"), key in secrets),
+                side(element.path("after"), key in secrets),
+            )
         }
 
         private fun side(

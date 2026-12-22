@@ -123,8 +123,15 @@ class ConfigurationCommandsTest {
             }
         }
         listOf(1, 36_500).forEach { value ->
-            build.save(fixture.head(), edit(value)).payload()["changed_keys"].single().textValue() shouldBe DAYS
-            build.server.values(fixture.request()).payload()["values"][DAYS].intValue() shouldBe value
+            build
+                .save(fixture.head(), edit(value))
+                .payload()["changed_keys"]
+                .single()
+                .textValue() shouldBe DAYS
+            build.server
+                .values(fixture.request())
+                .payload()["values"][DAYS]
+                .intValue() shouldBe value
         }
         fixture.head().revision shouldBe 3
     }
@@ -204,7 +211,10 @@ class ConfigurationCommandsTest {
         listOf(0L, -1L, 6L).forEach {
             build.server.historyDetail(request, it).shouldRefuse(Code.REVISION_MISSING, Reason.REVISION_MISSING)
         }
-        build.server.historyDetail(request, 2).payload()["values"][DAYS].intValue() shouldBe 7
+        build.server
+            .historyDetail(request, 2)
+            .payload()["values"][DAYS]
+            .intValue() shouldBe 7
     }
 
     @Test
@@ -213,7 +223,12 @@ class ConfigurationCommandsTest {
         build.save(fixture.head(), edit(7)).payload()
         build.save(fixture.head(), edit(9)).payload()
         build.save(fixture.head(), restore(2)).payload()
-        val item = build.server.history(fixture.request(), limit = 1).payload()["items"].single()["changes"].single()
+        val item =
+            build.server
+                .history(fixture.request(), limit = 1)
+                .payload()["items"]
+                .single()["changes"]
+                .single()
         listOf(item["action"].textValue(), item["before"]["value"], item["after"]["value"]).joinToString() shouldBe "restore, 9, 7"
         fixture.revise("values_json", "values_json - '$DAYS'", revision = 1)
         fixture.unchanged {
@@ -236,8 +251,14 @@ class ConfigurationCommandsTest {
                     }
                 refused.forEach { it.shouldRefuse(Code.INCOMPATIBLE, Reason.INCOMPATIBLE) }
             }
-            build.server.values(fixture.request()).payload()["values"][DAYS].intValue() shouldBe 10
-            build.host.export(fixture.request(OPERATOR)).payload()["revision"].longValue() shouldBe head.revision
+            build.server
+                .values(fixture.request())
+                .payload()["values"][DAYS]
+                .intValue() shouldBe 10
+            build.host
+                .export(fixture.request(OPERATOR))
+                .payload()["revision"]
+                .longValue() shouldBe head.revision
         }
         fixture.failures().map { it[2] }.toSet() shouldBe setOf("incompatible")
         val altered = fixture.build(CommandFixture.releases(3).replace("value: 10", "value: 11"))

@@ -146,22 +146,26 @@ internal object DpAdminConfigurationCommands {
 
     private fun parseRotate(rest: List<String>): HostRequest? {
         val flags = flags(rest, mutationFlags + BACKUP) ?: return null
-        val caller = caller(flags) ?: return null
-        val command = command(flags) ?: return null
-        val backup = flags.getValue(BACKUP).takeIf { HostText.accepts(it, HostText.MAX_BACKUP_REFERENCE) } ?: return null
-        return HostRequest.Rotate(caller, command, backup)
+        val caller = caller(flags)
+        val command = command(flags)
+        val backup = flags.getValue(BACKUP).takeIf { HostText.accepts(it, HostText.MAX_BACKUP_REFERENCE) }
+        return if (caller == null || command == null || backup == null) null else HostRequest.Rotate(caller, command, backup)
     }
 
     private fun caller(flags: Map<String, String>): ConfigurationCaller.Host? =
         flags.getValue(OPERATOR).takeIf { HostText.accepts(it, HostText.MAX_OPERATOR) }?.let(ConfigurationCaller::Host)
 
     private fun command(flags: Map<String, String>): HostCommand? {
-        val generation = ConfigurationTag.uuid(flags.getValue(GENERATION))
-        val revision = flags.getValue(REVISION).takeIf(revisionForm::matches)?.toLongOrNull()
+        val base = base(flags)
         val operation = ConfigurationTag.uuid(flags.getValue(OPERATION))
         val reason = flags.getValue(REASON).takeIf { HostText.accepts(it, HostText.MAX_REASON) }
-        if (generation == null || revision == null || operation == null || reason == null) return null
-        return HostCommand(ConfigurationHead(generation, revision), operation, reason)
+        return if (base == null || operation == null || reason == null) null else HostCommand(base, operation, reason)
+    }
+
+    private fun base(flags: Map<String, String>): ConfigurationHead? {
+        val generation = ConfigurationTag.uuid(flags.getValue(GENERATION))
+        val revision = flags.getValue(REVISION).takeIf(revisionForm::matches)?.toLongOrNull()
+        return if (generation == null || revision == null) null else ConfigurationHead(generation, revision)
     }
 
     /** Every one of [names] exactly once with its value as typed, and nothing else. */

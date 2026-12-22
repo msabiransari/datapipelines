@@ -15,12 +15,14 @@ internal object PackagedDpAdmin {
      * Runs `scripts/dp-admin` as packaged: its `exec java …` line, read from the script itself, with
      * `java` replaced by this JVM's launcher, `/app/datapipelines.jar` by the built jar and `"$@"` by [args].
      * One argument is added, first, as every child JVM a test starts carries it: its own temp directory
-     * (DEVELOPMENT.md §9.7, `ChildJvmTempDirectoryGuardTest`). The child runs in [directory], or in this JVM's own.
+     * (DEVELOPMENT.md §9.7, `ChildJvmTempDirectoryGuardTest`). The child runs in [directory], or in this JVM's own, and
+     * reads [stdin] to its end.
      */
     fun run(
         db: SharedE2e.SharedPostgresRef,
         vararg args: String,
         directory: Path? = null,
+        stdin: ByteArray = byteArrayOf(),
     ): DpAdminCli.Result {
         val javaBin = File(System.getProperty("java.home"), "bin/java").absolutePath
         val scriptArguments = wrapperArguments(jarFile().absolutePath)
@@ -40,6 +42,7 @@ internal object PackagedDpAdmin {
         )
         val child = builder.start()
         try {
+            child.outputStream.use { it.write(stdin) }
             check(child.waitFor(CHILD_TIMEOUT_SECONDS, TimeUnit.SECONDS)) { "dp-admin child did not exit within $CHILD_TIMEOUT_SECONDS s" }
             return DpAdminCli.Result(child.exitValue(), stdout.readText(StandardCharsets.UTF_8), stderr.readText(StandardCharsets.UTF_8))
         } finally {
