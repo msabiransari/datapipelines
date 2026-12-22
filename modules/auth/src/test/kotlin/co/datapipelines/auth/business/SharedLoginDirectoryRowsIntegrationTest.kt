@@ -2,6 +2,7 @@ package co.datapipelines.auth.business
 
 import co.datapipelines.auth.AuthIdentityBindingRow
 import co.datapipelines.auth.AuthIdentityRow
+import co.datapipelines.auth.AuthProviderNamespaceRow
 import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.DirectoryOwnershipReceipt
 import co.datapipelines.auth.DirectoryReservationCommand
@@ -10,6 +11,7 @@ import co.datapipelines.auth.DirectoryReservationState
 import co.datapipelines.auth.DirectoryWriteContext
 import co.datapipelines.auth.LoginSide
 import co.datapipelines.auth.NamespaceKind
+import co.datapipelines.auth.ProviderNamespaceBackfill
 import co.datapipelines.auth.ReservationIntentKind
 import co.datapipelines.auth.ReservedNamespace
 import co.datapipelines.auth.SharedLoginDirectoryPort
@@ -21,11 +23,14 @@ import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.mockk.mockk
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import java.time.Instant
 import java.util.UUID
 
 /** The stored rows of the shared login directory and of Business enrollment, statement by statement, on PostgreSQL (#1337). */
@@ -186,6 +191,63 @@ class SharedLoginDirectoryRowsIntegrationTest {
         shouldThrow<BusinessSetupException> { identities.insertIdentityLink(id, person, "https://nobody.example", "sub-raw") }
             .code shouldBe "provider_not_found"
     }
+
+    @Test
+    fun `an intent moves only from the state it is in and a withdrawn one stays as a tombstone`() {
+        val intent = identities.insertIdentityLinkIntent(UUID.randomUUID(), person(), BusinessAuthSchema.ISSUER, "sub-raw", 3L)
+        identities.findIdentityLinkIntentForUpdate(intent.id) shouldBe intent
+        identities.moveIdentityLinkIntent(intent.id, "CONVERTED", "PENDING") shouldBe false
+        identities.moveIdentityLinkIntent(intent.id, "PENDING", "CONVERTED") shouldBe true
+
+        val revoked = identities.revokeIdentityLinkIntent(intent.id, 5L, "admin_revoked").shouldNotBeNull()
+        listOf(revoked.status, revoked.revision, revoked.sourceRevision) shouldBe listOf("REVOKED", intent.revision + 2, 5L)
+        revoked.revokedAt.shouldNotBeNull()
+        identities.revokeIdentityLinkIntent(intent.id, 6L, "again").shouldBeNull()
+        identities.moveIdentityLinkIntent(intent.id, "PENDING", "CONVERTED") shouldBe false
+        identities.findIdentityLinkIntentForUpdate(intent.id) shouldBe revoked
+    }
+
+    @Test
+    fun `the start-up backfill writes a namespace only for a provider that has none and trusts only the pinned issuer`() {
+        val providers = AuthProviderRepository(schema.migrator, ObjectMapper())
+        val backfill =
+            ProviderNamespaceBackfill(providers, DataSourceTransactionManager(requireNotNull(schema.migrator.dataSource)))
+        val seeded = providers.findProviderNamespace(BusinessAuthSchema.PROVIDER, 1L).shouldNotBeNull()
+        try {
+            backfill.run() shouldBe 0
+            providers.findProviderNamespace(BusinessAuthSchema.PROVIDER, 1L) shouldBe seeded
+
+            // No validated metadata names the issuer: the provider's own configuration proves nothing.
+            dropNamespace()
+            backfill.run() shouldBe 1
+            providers.findProviderNamespace(BusinessAuthSchema.PROVIDER, 1L)?.state shouldBe AuthProviderNamespaceRow.STATE_QUARANTINED
+
+            dropNamespace()
+            val digest = "a".repeat(64)
+            providers.insertProviderVersion(
+                BusinessAuthSchema.PROVIDER,
+                1L,
+                digest,
+                mapOf("issuer" to BusinessAuthSchema.ISSUER),
+                null,
+                Instant.now(),
+                null,
+            )
+            backfill.run() shouldBe 1
+            val written = providers.findProviderNamespace(BusinessAuthSchema.PROVIDER, 1L).shouldNotBeNull()
+            written.isVerified shouldBe true
+            written.namespaceValue shouldBe BusinessAuthSchema.ISSUER
+            written.evidenceRevision shouldContain digest
+            providers.listAudit(BusinessAuthSchema.PROVIDER, 10).map { it.action }.distinct() shouldContainExactly
+                listOf(ProviderNamespaceBackfill.ACTION)
+        } finally {
+            schema.migrator.update("DELETE FROM public.auth_provider_versions WHERE provider_id = ?", BusinessAuthSchema.PROVIDER)
+            providers.upsertProviderNamespace(seeded)
+        }
+    }
+
+    private fun dropNamespace() =
+        schema.migrator.update("DELETE FROM public.auth_provider_namespaces WHERE provider_id = ?", BusinessAuthSchema.PROVIDER)
 
     @Test
     fun `configured setup answers the reservation or the directory's own reason`() {
