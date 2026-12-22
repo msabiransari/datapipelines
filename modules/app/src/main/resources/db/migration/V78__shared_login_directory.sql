@@ -693,6 +693,10 @@ GRANT SELECT, USAGE ON SEQUENCE public.auth_directory_generation_seq TO "${runti
 -- ---------------------------------------------------------------------------
 -- 10. Legacy inventory facts shared by the two migration-only binding steps.
 --     Both callers hold the readiness row FOR UPDATE and exclude runtime writers.
+--
+--     Every staged row is proven on every call, whatever its disposition (r7 H1): its source is present and, once it
+--     is settled with a binding, that binding still names the same owner and credential; or an accepted decision
+--     removed the source. The binding's state is not compared: a disabled or revoked login keeps its binding.
 -- ---------------------------------------------------------------------------
 
 CREATE FUNCTION public.auth_directory_inventory_facts(
@@ -709,6 +713,7 @@ CREATE FUNCTION public.auth_directory_inventory_facts(
     unaccounted_biz_links BIGINT,
     unaudited_repairs BIGINT,
     missing_sources BIGINT,
+    missing_bindings BIGINT,
     is_complete BOOLEAN
 )
 LANGUAGE plpgsql STABLE
@@ -763,7 +768,16 @@ BEGIN
                    WHEN 'system_user'
                        THEN NOT EXISTS (SELECT 1 FROM public.users u WHERE u.id = inv.source_id AND u.kind = 'human')
                    ELSE NOT business_exists OR inv.source_id = ANY (gone_links)
-               END AS source_gone
+               END AS source_gone,
+               inv.binding_id IS NOT NULL AND NOT EXISTS (
+                   SELECT 1 FROM public.auth_identity_bindings b
+                    WHERE b.id = inv.binding_id
+                      AND b.side = inv.side
+                      AND b.local_account_id = inv.owner_id
+                      AND b.namespace_kind = inv.namespace_kind
+                      AND b.namespace_value = inv.namespace_value
+                      AND b.subject = inv.raw_subject
+               ) AS binding_gone
           FROM public.auth_directory_inventory inv
          WHERE inv.inventory_generation = readiness.inventory_generation
     ), decisions AS (
@@ -792,18 +806,23 @@ BEGIN
                'UTF8')), 'hex'),
            COUNT(*) FILTER (WHERE revision > 1 AND NOT accepted_decision),
            COUNT(*) FILTER (
-               WHERE (disposition = 'STAGED' OR disposition LIKE 'CONFLICT\_%')
-                 AND source_gone
+               WHERE source_gone
                  AND NOT (accepted_decision AND decision_outcome = 'source_removed')
+           ),
+           COUNT(*) FILTER (
+               WHERE disposition IN ('RECONCILED', 'QUARANTINED_NO_EMAIL')
+                 AND NOT source_gone
+                 AND binding_gone
            )
-      INTO present_sys, present_biz, identity_digest, unaudited_repairs, missing_sources
+      INTO present_sys, present_biz, identity_digest, unaudited_repairs, missing_sources, missing_bindings
       FROM decisions;
 
     baseline_matches := present_sys = readiness.expected_system_count
                         AND present_biz = readiness.expected_business_count
                         AND identity_digest = readiness.baseline_identity_digest;
     is_complete := NOT inventory_lost AND baseline_matches
-                   AND missing_sources = 0 AND unaccounted_biz_links = 0 AND unaudited_repairs = 0;
+                   AND missing_sources = 0 AND missing_bindings = 0
+                   AND unaccounted_biz_links = 0 AND unaudited_repairs = 0;
     RETURN NEXT;
 END
 $inventory$;

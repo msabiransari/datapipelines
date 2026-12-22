@@ -17,7 +17,7 @@ import java.sql.SQLException
 import java.util.UUID
 
 /** Continues ProviderRegistryUpgradeStartupTest at U20 with a disposable partial-restore fixture for each loss. */
-internal class ProviderRegistryInventoryCompletenessStartupTest : ProviderUpgradeStartupBed() {
+internal class ProviderRegistryInventoryCompletenessStartupTest : SettledLossStartupBed() {
     @ParameterizedTest(name = "U20 {0}")
     @EnumSource(Loss::class)
     fun `U20 - neither binder uses an incomplete inventory`(loss: Loss) {
@@ -286,50 +286,6 @@ internal class ProviderRegistryInventoryCompletenessStartupTest : ProviderUpgrad
         )
     }
 
-    private fun prepareSettledLoss(
-        url: String,
-        person: UUID,
-        loss: SettledLoss,
-    ) {
-        val jdbc = migrator(url)
-        when (loss) {
-            SettledLoss.S11 -> {
-                val local = legacySystemUser(url, "local@example.test", "local", "local@example.test")
-                flyway(url).target("78").load().migrate()
-                dispositions(url, local) shouldBe listOf("RECONCILED")
-                removeSettledPerson(jdbc, local)
-            }
-
-            SettledLoss.S8 -> {
-                boot(url, business = true)
-                phase(url) shouldBe "READY"
-                jdbc.update("DELETE FROM business_auth.identity_links WHERE subject = 'sub-1'") shouldBe 1
-                jdbc.update("DELETE FROM public.auth_identity_bindings WHERE subject = 'sub-1'") shouldBe 1
-            }
-
-            else -> {
-                if (loss == SettledLoss.S9) owner(url).execute("DROP SCHEMA business_auth CASCADE")
-                val business = loss in setOf(SettledLoss.S1, SettledLoss.S2)
-                boot(url, business = business)
-                if (business || loss == SettledLoss.S9) phase(url) shouldBe "READY"
-                dispositions(url, person) shouldBe listOf("RECONCILED")
-                jdbc.update("DELETE FROM public.auth_identity_bindings WHERE subject = ?", Z_SUBJECT) shouldBe 1
-                if (loss in setOf(SettledLoss.S2, SettledLoss.S6, SettledLoss.S10)) removeSettledPerson(jdbc, person)
-                if (loss in setOf(SettledLoss.S5, SettledLoss.S6)) {
-                    jdbc.update("UPDATE business_auth.identity_links SET subject = ? WHERE subject = 'sub-1'", Z_SUBJECT) shouldBe 1
-                }
-            }
-        }
-    }
-
-    private fun removeSettledPerson(
-        jdbc: JdbcTemplate,
-        person: UUID,
-    ) {
-        jdbc.update("DELETE FROM public.users WHERE id = ?", person) shouldBe 1
-        jdbc.update("DELETE FROM public.auth_identities WHERE local_account_id = ?", person) shouldBe 1
-    }
-
     private fun assertSettledLoss(
         url: String,
         loss: SettledLoss,
@@ -366,17 +322,6 @@ internal class ProviderRegistryInventoryCompletenessStartupTest : ProviderUpgrad
                     "FROM public.auth_directory_inventory WHERE binding_id IS NOT NULL",
                 String::class.java,
             ).toSet()
-
-    enum class SettledLoss(val reason: String) {
-        S1("legacy_inventory_missing"),
-        S2("legacy_source_missing"),
-        S5("inventory_conflicts_outstanding"),
-        S6("legacy_source_missing"),
-        S8("legacy_source_missing"),
-        S9("legacy_inventory_missing"),
-        S10("legacy_source_missing"),
-        S11("legacy_source_missing"),
-    }
 
     private fun assertHeldUntilRestored(url: String) {
         boot(url, business = false)
@@ -444,15 +389,11 @@ internal class ProviderRegistryInventoryCompletenessStartupTest : ProviderUpgrad
             String::class.java,
         )
 
-    private fun messages(failure: Throwable?): String = generateSequence(failure) { it.cause }.joinToString(" | ") { it.message.orEmpty() }
-
     enum class DisputedSource { PERSON, LINK }
 
     private companion object {
         const val X_EMAIL = "person-x@example.test"
-        const val Z_EMAIL = "person-z@example.test"
         const val X_SUBJECT = "sub-x"
-        const val Z_SUBJECT = "sub-z"
     }
 
     enum class Loss { A, B, C, D, E }

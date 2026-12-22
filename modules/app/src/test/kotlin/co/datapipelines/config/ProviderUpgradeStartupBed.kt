@@ -223,6 +223,34 @@ internal class LegacyDirectoryCheckpoint(
         return rows
     }
 
+    /** A person's directory row, own row and binding, in the order a restore writes them (docs/metadata-db.md §7.17). */
+    fun person(person: UUID): List<CheckpointRow> {
+        val identity =
+            requireNotNull(
+                reader.queryForObject("SELECT auth_identity_id FROM public.users WHERE id = ?", UUID::class.java, person),
+            )
+        return listOf(checkpoint("public.auth_identities", identity), checkpoint("public.users", person)) + bindingsNaming(person)
+    }
+
+    /** A bound Business link's binding and the link itself, in the order a restore writes them. */
+    fun boundLink(link: UUID): List<CheckpointRow> {
+        val binding =
+            requireNotNull(
+                reader.queryForObject("SELECT auth_binding_id FROM business_auth.identity_links WHERE id = ?", UUID::class.java, link),
+            )
+        return listOf(checkpoint("public.auth_identity_bindings", binding), checkpoint("business_auth.identity_links", link))
+    }
+
+    fun remove(rows: List<CheckpointRow>) = rows.asReversed().forEach { it.remove(writer) }
+
+    private fun bindingsNaming(person: UUID): List<CheckpointRow> =
+        reader
+            .queryForList(
+                "SELECT id FROM public.auth_identity_bindings WHERE side = 'system' AND local_account_id = ?",
+                UUID::class.java,
+                person,
+            ).map { checkpoint("public.auth_identity_bindings", it) }
+
     fun removeLink(link: UUID): CheckpointRow {
         val saved = checkpoint("business_auth.identity_links", link)
         saved.remove(writer)

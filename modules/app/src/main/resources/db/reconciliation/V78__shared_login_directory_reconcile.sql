@@ -16,8 +16,8 @@
 --      accepted decision: its own `decision_*` columns, which the runtime login
 --      can not write, describe exactly this release, and the audit row they name
 --      says the same (`repair_unaudited`). A staged row whose person or link is
---      gone is settled only by a decision with outcome `source_removed`
---      (`legacy_source_missing`).
+--      gone, settled before or not, is settled only by a decision with outcome
+--      `source_removed` (`legacy_source_missing`).
 --   1. System STAGED rows: a row with no directory reference takes the address
 --      and the credential the staged row names (an operator repair may have set
 --      them), unless the directory can not hold them, the address is reserved or
@@ -34,11 +34,15 @@
 --   3. Business STAGED rows (Business V2 present): the link's V2 provider and
 --      its namespace must be a VERIFIED OIDC issuer equal to the link's issuer.
 --   4. Remaining System STAGED rows are bound and reconciled only with complete
---      legacy inventory, using the same rule as Business V3.
+--      legacy inventory, using the same rule as Business V3. A released Business
+--      row whose link already has its binding (V3 ran) settles onto that binding;
+--      no Business binding is ever inserted here.
 --   5. Counts: V78's baseline counts and identity digest are never overwritten.
---      A missing or substituted staged row, or a Business link with neither an inventory row nor its
---      enrollment attempt, holds (`legacy_inventory_missing`). Rows written after
---      cutover are checked by both directions of mapping, not counted.
+--      A missing or substituted staged row, a settled row whose binding is gone
+--      or names another owner or credential, or a Business link with neither an
+--      inventory row nor its enrollment attempt, holds (`legacy_inventory_missing`).
+--      Rows written after cutover are checked by both directions of mapping, not
+--      counted.
 --   6. CONFLICT_* rows are never moved by this script: only the audited repair
 --      (docs/metadata-db.md §7.17) moves them, so a restart alone changes nothing.
 --      Persist HELD with the reason, or READY (validating the two NOT VALID
@@ -460,6 +464,22 @@ BEGIN
              WHERE inventory_generation = readiness.inventory_generation
                AND source_kind = 'system_user' AND source_id = rec.source_id;
         END LOOP;
+
+        -- A Business row released after V3: its link already has the binding, and the link's composite foreign key
+        -- proves owner and credential. Nothing is inserted (r7 H4).
+        IF inventory.business_v3_present AND inventory.is_complete THEN
+            EXECUTE $links$
+                UPDATE public.auth_directory_inventory inv
+                   SET binding_id = l.auth_binding_id, namespace_kind = l.namespace_kind, namespace_value = l.issuer,
+                       disposition = 'QUARANTINED_NO_EMAIL', conflict_detail = NULL, updated_at = NOW()
+                  FROM business_auth.identity_links l
+                 WHERE inv.inventory_generation = $1
+                   AND inv.source_kind = 'business_identity_link'
+                   AND inv.disposition = 'STAGED'
+                   AND l.id = inv.source_id
+                   AND l.auth_binding_id IS NOT NULL
+            $links$ USING readiness.inventory_generation;
+        END IF;
     END IF;
 
     -- -----------------------------------------------------------------------
@@ -550,7 +570,7 @@ BEGIN
             WHEN inventory.unaudited_repairs > 0 THEN 'repair_unaudited'
             WHEN inventory.missing_sources > 0 THEN 'legacy_source_missing'
             WHEN conflict_rows > 0 THEN 'inventory_conflicts_outstanding'
-            WHEN NOT inventory.baseline_matches OR inventory.unaccounted_biz_links > 0 THEN 'legacy_inventory_missing'
+            WHEN NOT inventory.is_complete THEN 'legacy_inventory_missing'
             WHEN inventory.business_exists AND NOT inventory.business_v3_present THEN 'business_schema_unreconciled'
             WHEN disputed_bound > 0 THEN 'disputed_provider_namespace'
             WHEN unmatched_sys_users > 0 OR orphan_sys_identities > 0 OR observed_sys <> expected_sys
@@ -569,7 +589,8 @@ BEGIN
                checkpoint = 'reconciliation_held',
                observed_system_count = observed_sys,
                observed_business_count = observed_biz,
-               outstanding_conflicts = inventory.unaudited_repairs + inventory.missing_sources + conflict_rows + disputed_bound + unmatched_sys_users
+               outstanding_conflicts = inventory.unaudited_repairs + inventory.missing_sources + inventory.missing_bindings
+                                       + conflict_rows + disputed_bound + unmatched_sys_users
                                        + orphan_sys_identities + inventory.unaccounted_biz_links + unmatched_biz_links
                                        + orphan_biz_bindings,
                quarantined_count = quarantined_rows,
@@ -626,6 +647,7 @@ BEGIN
             'observed_business', observed_biz,
             'conflicts', conflict_rows,
             'missing_sources', inventory.missing_sources,
+            'missing_bindings', inventory.missing_bindings,
             'business_inventory_lost', inventory.inventory_lost,
             'unaccounted_business_links', inventory.unaccounted_biz_links,
             'quarantined', quarantined_rows
