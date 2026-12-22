@@ -23,15 +23,15 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
-import java.io.File
-import java.sql.SQLException
-import java.util.UUID
 import org.junit.jupiter.api.Test
 import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DriverManagerDataSource
+import java.io.File
+import java.sql.SQLException
+import java.util.UUID
 
 /**
  * The privileged reconciliation script over upgraded installations it can not finish (#1337 A.1): an undecided legacy
@@ -40,17 +40,10 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource
  */
 class SharedLoginDirectoryReconciliationIntegrationTest {
     @Test
-    fun `disputed legacy addresses are staged and held through restarts and replicas until the audited repair`() {
-        val db = v77("reconcile_disputed_addresses_1337")
-        // The row that keeps the shared address is judged first, while the other twin's row still stores it.
-        val upper = db.legacyUser("Twin@Example.test", "local", "twin-upper", id = UUID(0L, 1L))
-        val lower = db.legacyUser("twin@example.test", "local", "twin-lower", id = UUID(0L, 2L))
-        val robot = db.legacyUser("robot@keys.invalid", "local", "robot")
-        val local = db.legacyUser("local@example.test", "local", "local@example.test")
-        val returning = db.legacyUser("returning@example.test", "corp", "subject-returning")
-        db.oidcProviderBeforeV78("corp", "https://corp.example")
-        db.migratePublic("78")
-        db.oidcNamespace("corp", "https://corp.example")
+    fun `disputed legacy addresses are staged and held through restarts and replicas`() {
+        val legacy = DisputedInstallation(v77("reconcile_disputed_addresses_1337"))
+        val db = legacy.db
+        val (upper, lower, robot) = legacy.disputedPeople
 
         // Read back from a second connection: V78 staged every person and committed HELD with the disputes.
         val second = db.secondConnection()
@@ -68,13 +61,13 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         shouldThrow<DataAccessException> { db.jdbc.update("UPDATE public.users SET display_name = 'x' WHERE id = ?", upper) }
 
         // One staged legacy row disappears after staging.
-        db.jdbc.update("DELETE FROM public.auth_directory_inventory WHERE source_kind = 'system_user' AND source_id = ?", local) shouldBe 1
+        db.jdbc.update("DELETE FROM public.auth_directory_inventory WHERE source_id = ?", legacy.local) shouldBe 1
 
         repeat(RESTARTS) { attempt ->
             db.reconcile()
             withClue("restart $attempt") {
                 disputed.forEach { (person, disposition) -> second.disposition(person) shouldBe disposition }
-                second.disposition(returning) shouldBe "RECONCILED"
+                second.disposition(legacy.returning) shouldBe "RECONCILED"
                 second.counts() shouldBe "HELD:inventory_conflicts_outstanding:expected=5:observed=1:conflicts=3"
                 second.presentSystemRows() shouldBe 4L
             }
@@ -84,9 +77,20 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         db.replica().use { replica ->
             replica.newLocalAccount("newcomer@example.test").shouldBeInstanceOf<DirectoryReservationOutcome.Impaired>().reasonCode shouldBe
                 SharedLoginDirectoryReasons.DIRECTORY_READINESS_HELD
-            replica.returning("https://corp.example", "subject-returning").shouldBeInstanceOf<DirectoryReservationOutcome.Owned<Unit>>()
-                .receipt.localAccountId shouldBe returning
+            replica
+                .returning("https://corp.example", "subject-returning")
+                .shouldBeInstanceOf<DirectoryReservationOutcome.Owned<Unit>>()
+                .receipt.localAccountId shouldBe legacy.returning
         }
+    }
+
+    @Test
+    fun `only the audited repair of every disputed or missing row releases the hold`() {
+        val legacy = DisputedInstallation(v77("reconcile_audited_repair_1337"))
+        val db = legacy.db
+        val (upper, lower, robot) = legacy.disputedPeople
+        val second = db.secondConnection()
+        db.jdbc.update("DELETE FROM public.auth_directory_inventory WHERE source_id = ?", legacy.local) shouldBe 1
 
         // A release without its decision on record holds everything.
         db.jdbc.update(
@@ -108,7 +112,7 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         db.readiness() shouldBe "HELD:legacy_inventory_missing"
         listOf(upper, lower, robot).forEach { second.disposition(it) shouldBe "RECONCILED" }
 
-        db.restoreStagedRow(local, "local@example.test")
+        db.restoreStagedRow(legacy.local, "local@example.test")
         db.reconcile()
 
         db.readiness() shouldBe "READY:-"
@@ -145,7 +149,10 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
             // The right password of a disputed account answers exactly what an address nobody has answers.
             replica.passwordSignIn("twin@example.test") shouldBe LocalAuthService.LocalLoginResult.BadCredentials
             replica.passwordSignIn("nobody@example.test") shouldBe LocalAuthService.LocalLoginResult.BadCredentials
-            replica.passwordSignIn("settled@example.test").shouldBeInstanceOf<LocalAuthService.LocalLoginResult.Success>().user.id shouldBe
+            replica
+                .passwordSignIn("settled@example.test")
+                .shouldBeInstanceOf<LocalAuthService.LocalLoginResult.Success>()
+                .user.id shouldBe
                 settled
             db.failedSignInUsers() shouldBe listOf("-", "-")
 
@@ -164,8 +171,10 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
     @Test
     fun `two repaired persons who each take the other's stored address stay disputed and the script still ends`() {
         val db = v77("reconcile_swapped_addresses_1337")
-        val people = listOf("One@Example.test", "one@example.test", "Two@Example.test", "two@example.test")
-        val (oneUpper, oneLower, twoUpper, twoLower) = people.mapIndexed { n, it -> db.legacyUser(it, "local", it, id = UUID(0L, n + 1L)) }
+        val oneUpper = db.legacyUser("One@Example.test", "local", "one-upper", id = UUID(0L, 1L))
+        val oneLower = db.legacyUser("one@example.test", "local", "one-lower", id = UUID(0L, 2L))
+        val twoUpper = db.legacyUser("Two@Example.test", "local", "two-upper", id = UUID(0L, 3L))
+        val twoLower = db.legacyUser("two@example.test", "local", "two-lower", id = UUID(0L, 4L))
         db.migratePublic("78")
         db.repair("system_user", oneUpper, "moved away", correctedEmail = "one.upper@example.test")
         db.repair("system_user", twoUpper, "moved away", correctedEmail = "two.upper@example.test")
@@ -527,6 +536,25 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         private fun resource(relative: String): File {
             val root = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").isFile }
             return File(root, "modules/app/src/main/resources/$relative")
+        }
+    }
+
+    /** Five legacy people upgraded to V78: two who share an address, one on a reserved address, two without a dispute. */
+    private class DisputedInstallation(
+        val db: Installation,
+    ) {
+        // The row that keeps the shared address is judged first, while the other twin's row still stores it.
+        private val upper = db.legacyUser("Twin@Example.test", "local", "twin-upper", id = UUID(0L, 1L))
+        private val lower = db.legacyUser("twin@example.test", "local", "twin-lower", id = UUID(0L, 2L))
+        private val robot = db.legacyUser("robot@keys.invalid", "local", "robot")
+        val local = db.legacyUser("local@example.test", "local", "local@example.test")
+        val returning = db.legacyUser("returning@example.test", "corp", "subject-returning")
+        val disputedPeople = Triple(upper, lower, robot)
+
+        init {
+            db.oidcProviderBeforeV78("corp", "https://corp.example")
+            db.migratePublic("78")
+            db.oidcNamespace("corp", "https://corp.example")
         }
     }
 

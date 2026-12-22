@@ -90,9 +90,17 @@ internal class BusinessReductions(
                 unknown("identity_link_not_found")
             }
 
-            principalId != null && facts.principals[principalId] == null -> unknown(BusinessAdminIdentityOps.PRINCIPAL_NOT_FOUND)
-            unknownClient -> unknown("client_not_found")
-            else -> null
+            principalId != null && facts.principals[principalId] == null -> {
+                unknown(BusinessAdminIdentityOps.PRINCIPAL_NOT_FOUND)
+            }
+
+            unknownClient -> {
+                unknown("client_not_found")
+            }
+
+            else -> {
+                null
+            }
         }
     }
 

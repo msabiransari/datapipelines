@@ -579,6 +579,7 @@ enum class BusinessReductionTarget(
 ) {
     ASSIGNMENT("assignment", "business_auth.assignments", revisionColumn = "grant_revision"),
     PRINCIPAL("principal", "business_auth.principals"),
+
     /**
      * One link lineage (#1337 r3 D3): the bound link, or the raw target intent of the same id while no bound link exists.
      * Revoking either is the same `RevokeIdentityLink` reduction with the same receipt.

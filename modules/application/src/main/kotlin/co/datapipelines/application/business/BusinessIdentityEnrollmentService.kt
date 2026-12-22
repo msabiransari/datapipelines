@@ -19,6 +19,7 @@ import co.datapipelines.auth.business.BusinessEnrollmentReservation
 import co.datapipelines.auth.business.BusinessIdentityAttemptVerifier
 import co.datapipelines.auth.business.BusinessIdentityLinkAttemptRow
 import co.datapipelines.auth.business.BusinessIdentityLinkIntentRow
+import co.datapipelines.auth.business.BusinessPrincipalRow
 import co.datapipelines.auth.business.BusinessSetupException
 import co.datapipelines.auth.business.DomainReceiptVerificationResult
 import co.datapipelines.auth.business.VerifiedBusinessEnrollmentAttempt
@@ -252,23 +253,9 @@ class BusinessIdentityEnrollmentService(
         val attempt =
             repos.identity.findIdentityLinkAttemptByIdForUpdate(probe.attemptId)
                 ?: refuse(ATTEMPT_NOT_FOUND, "Enrollment attempt not found.")
-        val samePins =
-            attempt.principalId == probe.principalId &&
-                attempt.authBindingId == probe.authBindingId &&
-                attempt.providerId == probe.providerId &&
-                attempt.providerRevision == probe.providerRevision
-        if (!samePins) refuse(SharedLoginDirectoryReasons.INTENT_MISMATCH, "Enrollment attempt changed while it was locked.")
-        if (attempt.generation != generation) {
-            refuse(SharedLoginDirectoryReasons.GENERATION_MISMATCH, "Enrollment generation mismatch.")
-        }
-        val replay = attempt.state == ATTEMPT_CONFIRMED
-        if (replay && attempt.domainReceiptId != receiptId) {
-            refuse(SharedLoginDirectoryReasons.DOMAIN_RECEIPT_UNCONFIRMED, "The attempt was confirmed with another receipt.")
-        }
-        if (!replay && attempt.state != ATTEMPT_PENDING) refuse("attempt_not_pending", "Enrollment attempt is not pending.")
-        if (principal == null || principal.kind != "human" || principal.status != "ACTIVE") {
-            refuse("principal_ineligible", "Target principal is not an active human.")
-        }
+        requireSamePins(probe, attempt)
+        val replay = requireConfirmable(attempt, generation, receiptId)
+        requireActiveHuman(principal)
         if (providerRepository.findProviderNamespace(attempt.providerId, attempt.providerRevision)?.isVerified != true) {
             refuse(PROVIDER_PIN_MISMATCH, "Provider or namespace pins changed.")
         }
@@ -281,6 +268,35 @@ class BusinessIdentityEnrollmentService(
         }
         if (replay) return attempt
         return requireNotNull(repos.identity.confirmIdentityLinkAttempt(attempt.attemptId, receiptId)) { "A locked attempt changed state" }
+    }
+
+    private fun requireSamePins(
+        probe: BusinessIdentityLinkAttemptRow,
+        locked: BusinessIdentityLinkAttemptRow,
+    ) {
+        val same =
+            locked.principalId == probe.principalId &&
+                locked.authBindingId == probe.authBindingId &&
+                locked.providerId == probe.providerId &&
+                locked.providerRevision == probe.providerRevision
+        if (!same) refuse(SharedLoginDirectoryReasons.INTENT_MISMATCH, "Enrollment attempt changed while it was locked.")
+    }
+
+    /** Whether this is the same confirmation asked again; any other state, generation or receipt is refused. */
+    private fun requireConfirmable(
+        attempt: BusinessIdentityLinkAttemptRow,
+        generation: Long,
+        receiptId: String,
+    ): Boolean {
+        if (attempt.generation != generation) {
+            refuse(SharedLoginDirectoryReasons.GENERATION_MISMATCH, "Enrollment generation mismatch.")
+        }
+        val replay = attempt.state == ATTEMPT_CONFIRMED
+        if (replay && attempt.domainReceiptId != receiptId) {
+            refuse(SharedLoginDirectoryReasons.DOMAIN_RECEIPT_UNCONFIRMED, "The attempt was confirmed with another receipt.")
+        }
+        if (!replay && attempt.state != ATTEMPT_PENDING) refuse("attempt_not_pending", "Enrollment attempt is not pending.")
+        return replay
     }
 
     /**
@@ -349,9 +365,11 @@ class BusinessIdentityEnrollmentService(
         }
     }
 
-    private fun requireActiveHuman(principalId: UUID) {
-        val target = repos.identity.lockPrincipalsForUpdate(listOf(principalId)).singleOrNull()
-        if (target == null || target.kind != "human" || target.status != "ACTIVE") {
+    private fun requireActiveHuman(principalId: UUID) =
+        requireActiveHuman(repos.identity.lockPrincipalsForUpdate(listOf(principalId)).singleOrNull())
+
+    private fun requireActiveHuman(locked: BusinessPrincipalRow?) {
+        if (locked == null || locked.kind != "human" || locked.status != "ACTIVE") {
             refuse("principal_ineligible", "Target principal is not an active human.")
         }
     }
