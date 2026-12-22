@@ -2,6 +2,7 @@ package co.datapipelines.integration
 
 import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
+import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.withClue
 import io.kotest.matchers.ints.shouldBeGreaterThan
@@ -155,6 +156,7 @@ class ManagedLakeOrderedAppendE2eTest {
                 WAIT_TABLE to O11_FIELDS,
                 REFUSAL_TABLE to O11_FIELDS,
                 REUSE_TABLE to O11_FIELDS,
+                EXPIRY_TABLE to O11_FIELDS,
             )
         tables.forEach { (table, fields) -> Reflect.createSortedTable(context, ADMIN, table, fields) }
     }
@@ -166,13 +168,16 @@ class ManagedLakeOrderedAppendE2eTest {
             } shouldBe listOf("8MB", "4", "128MB")
             context.environment.getProperty("datapipelines.lake.admission.scratch-bytes") shouldBe "512MB"
         }
-        withClue("#1021 shipped timing budgets are effective on this context") {
-            context.environment.getProperty("datapipelines.lake.admission.lease-wait-seconds") shouldBe "60"
-            context.environment.getProperty("datapipelines.lake.admission.job-timeout") shouldBe "PT2H"
+        withClue("#1021 effective timing budgets") {
+            val lakeProperties = "co.datapipelines.lake.LakeProperties"
+            val admission = call(lakeProperties, context.getBean(type(lakeProperties)), "getAdmission")
+            val admissionType = admission.javaClass.name
+            (call(admissionType, admission, "getLeaseWaitSeconds") as Number).toLong() shouldBe 60L
+            call(admissionType, admission, "getJobTimeout") shouldBe jobTimeout
             val executorConfig = context.getBean(type("co.datapipelines.executor.ExecutorConfig"))
             call("co.datapipelines.executor.ExecutorConfig", executorConfig, "getNodeTimeoutSeconds") shouldBe SHIPPED_NODE_TIMEOUT_SECONDS
             call("co.datapipelines.executor.ExecutorConfig", executorConfig, "getExecutionTimeoutSeconds") shouldBe
-                SHIPPED_EXECUTION_TIMEOUT_SECONDS
+                executionTimeoutSeconds
         }
     }
 
@@ -370,12 +375,12 @@ class ManagedLakeOrderedAppendE2eTest {
             val (op1, initialExpiresAt) = tableLease(WAIT_TABLE)
             val second = CompletableFuture.supplyAsync { execute(pipeline, batch2) }
             withClue("second admitted delivery reached append and entered busy poll") {
-                PublicationFetchFixture.awaitWaiterEntered(PAUSE_WAIT_SECONDS) shouldBe true
+                PublicationFetchFixture.awaitWaiterEntered(PAUSE_WAIT_SECONDS)
             }
+            state(batch2) shouldBe "RECEIVED"
             val waitStarted = Instant.now()
             val holdUntil = waitStarted.plusSeconds(PAST_OLD_WAIT_SECONDS)
             while (Instant.now().isBefore(holdUntil)) {
-                state(batch2) shouldBe "RECEIVED"
                 tableLease(WAIT_TABLE).first shouldBe op1
                 Thread.sleep(POLL_CHECK_MS)
             }
@@ -424,8 +429,11 @@ class ManagedLakeOrderedAppendE2eTest {
             val holder = CompletableFuture.supplyAsync { execute(normalPipeline, holderBatch) }
             PublicationFetchFixture.awaitFirstPaused(PAUSE_WAIT_SECONDS) shouldBe true
             val (holderOp, _) = tableLease(REFUSAL_TABLE)
+            val holderScratch = scratchReserved()
             verifyShortNodeTimeoutRefusal(shortNodePipeline, holderOp, revisionsBefore)
+            awaitScratch(holderScratch)
             verifyExplicitDeleteRefusal(normalPipeline, holderOp, revisionsBefore)
+            awaitScratch(holderScratch)
             val reuseBatch = putDelivery(REUSE_ROWS, label = MIXED_CASE_LABELS)
             E2eSse.parseEvents(execute(reusePipeline, reuseBatch), json).any { it.first == "pipeline_completed" } shouldBe true
             state(reuseBatch) shouldBe "PUBLISHED"
@@ -447,7 +455,10 @@ class ManagedLakeOrderedAppendE2eTest {
         revisionsBefore: Int,
     ) {
         val timeoutBatch = putDelivery(REFUSAL_WAITER_ROWS, label = MIXED_CASE_LABELS)
-        val timeoutEvents = E2eSse.parseEvents(execute(shortNodePipeline, timeoutBatch), json)
+        PublicationFetchFixture.resetWaiterEntered()
+        val pending = CompletableFuture.supplyAsync { execute(shortNodePipeline, timeoutBatch) }
+        PublicationFetchFixture.awaitWaiterEntered(PAUSE_WAIT_SECONDS)
+        val timeoutEvents = E2eSse.parseEvents(pending.get(EXECUTE_TIMEOUT_SECONDS, TimeUnit.SECONDS), json)
         val nodeFailed = timeoutEvents.single { it.first == "node_failed" }.second
         nodeFailed.path("node_id").asText() shouldBe "append"
         nodeFailed.path("error").path("code").asText() shouldBe "pipeline.node.timeout"
@@ -468,7 +479,7 @@ class ManagedLakeOrderedAppendE2eTest {
         val cancelBatch = putDelivery(REFUSAL_WAITER_ROWS, label = MIXED_CASE_LABELS)
         PublicationFetchFixture.resetWaiterEntered()
         val cancelled = CompletableFuture.supplyAsync { execute(normalPipeline, cancelBatch) }
-        PublicationFetchFixture.awaitWaiterEntered(PAUSE_WAIT_SECONDS) shouldBe true
+        PublicationFetchFixture.awaitWaiterEntered(PAUSE_WAIT_SECONDS)
         val cancelExecId = deliveryRow(cancelBatch).executionId
         given()
             .port(port)
@@ -486,6 +497,125 @@ class ManagedLakeOrderedAppendE2eTest {
         ledger(cancelBatch) shouldBe Triple("FAILED", "validation", null)
         tableLease(REFUSAL_TABLE).first shouldBe holderOp
         revisions(REFUSAL_TABLE) shouldBe revisionsBefore
+    }
+
+    @Test
+    fun `1021 - a catalog contender proves admitted and execution expiry cleanup in isolated runs`() = ExpiryFixture().verify()
+
+    private inner class ExpiryFixture {
+        fun verify() {
+            val pipeline = createPipeline("SELECT id, k, label, payload FROM staged", EXPIRY_TABLE)
+            val seed = putDelivery(REFUSAL_HOLDER_ROWS, label = MIXED_CASE_LABELS)
+            E2eSse.parseEvents(execute(pipeline, seed), json).any { it.first == "pipeline_completed" } shouldBe true
+            val batch = putDelivery(REFUSAL_WAITER_ROWS, label = MIXED_CASE_LABELS)
+            val baseline = tableState(EXPIRY_TABLE)
+            val scratchBefore = scratchReserved()
+            val holder = UUID.randomUUID()
+            val leasesType = "co.datapipelines.lake.LakeLeases"
+            val leases = context.getBean(type(leasesType))
+            val kind = type("co.datapipelines.lake.LeaseKind").getField("TABLE").get(null)
+            val ttl = Duration.ofMinutes(5)
+            val deadline = call(leasesType, leases, "catalogNowPlus", ttl)
+            val acquired = call(leasesType, leases, "acquire", kind, "$NAMESPACE.$EXPIRY_TABLE", holder, ttl, deadline, "test")
+            acquired.javaClass.simpleName shouldBe "Acquired"
+            PublicationFetchFixture.armWaiter(EXPIRY_TABLE)
+            try {
+                val pending = CompletableFuture.supplyAsync { execute(pipeline, batch) }
+                val admittedDeadline = PublicationFetchFixture.awaitWaiterEntered(PAUSE_WAIT_SECONDS)
+                val waiter = deliveryRow(batch).operationId
+                state(batch) shouldBe "RECEIVED"
+                tableLease(EXPIRY_TABLE).first shouldBe holder
+                (scratchReserved() > scratchBefore) shouldBe true
+                if (expiryProfile == ExpiryProfile.CONTROL) call(leasesType, leases, "release", holder)
+                val events = E2eSse.parseEvents(pending.get(EXECUTE_TIMEOUT_SECONDS, TimeUnit.SECONDS), json)
+                if (expiryProfile == ExpiryProfile.CONTROL) {
+                    events.any { it.first == "pipeline_completed" } shouldBe true
+                    ledger(batch) shouldBe Triple("PUBLISHED", null, null)
+                    revisions(EXPIRY_TABLE) shouldBe baseline.revisions + 1
+                    IcebergOracle()
+                        .snapshotOperations(
+                            metadataLocation(EXPIRY_TABLE),
+                            EXPIRY_TABLE,
+                        ).count { it == waiter.toString() } shouldBe
+                        1
+                } else {
+                    verifyExpiryEvents(events, admittedDeadline, batch)
+                    tableLease(EXPIRY_TABLE).first shouldBe holder
+                    call(leasesType, leases, "release", holder)
+                    tableState(EXPIRY_TABLE) shouldBe baseline
+                    deliveryRow(batch).metadataLocation shouldBe null
+                }
+                awaitScratch(scratchBefore)
+            } finally {
+                PublicationFetchFixture.disarmPause()
+                call(leasesType, leases, "release", holder)
+            }
+        }
+
+        private fun verifyExpiryEvents(
+            events: List<Pair<String, JsonNode>>,
+            admittedDeadline: Instant,
+            batch: String,
+        ) {
+            val terminal = events.single { it.first == "pipeline_failed" }.second.path("error")
+            val details = terminal.path("details")
+            when (expiryProfile) {
+                ExpiryProfile.JOB -> {
+                    terminal.path("code").asText() shouldBe "lake.table.busy"
+                    details.path("table_lease").asText() shouldBe "$NAMESPACE.$EXPIRY_TABLE"
+                    details.path("admitted_deadline").asText() shouldBe admittedDeadline.toString()
+                    ledger(batch) shouldBe Triple("FAILED", "validation", "lake.table.busy")
+                }
+
+                ExpiryProfile.EXECUTION -> {
+                    terminal.path("code").asText() shouldBe "pipeline.execution.timeout"
+                    (details.path("elapsed_ms").asLong() >= Duration.ofSeconds(executionTimeoutSeconds).toMillis()) shouldBe true
+                    events.none { it.first == "node_failed" } shouldBe true
+                    ledger(batch) shouldBe Triple("FAILED", "validation", null)
+                }
+
+                ExpiryProfile.CONTROL -> {
+                    error("Expected a short-job or short-execution profile")
+                }
+            }
+            events.none { it.first == "execution_aborted" || it.first == "pipeline_completed" } shouldBe true
+            println("case=1021_expiry profile=$expiryProfile code=${terminal.path("code")} details=$details ledger=${ledger(batch)}")
+        }
+    }
+
+    private data class TableState(
+        val revisions: Int,
+        val metadata: String,
+        val snapshots: List<String?>,
+        val rows: List<List<Any?>>,
+    )
+
+    private fun tableState(table: String): TableState {
+        val metadata = metadataLocation(table)
+        val oracle = IcebergOracle()
+        return TableState(revisions(table), metadata, oracle.snapshotOperations(metadata, table), oracle.visible(metadata, table).second)
+    }
+
+    private fun scratchReserved(): Long {
+        val factoryType = "co.datapipelines.staging.StagingFactory"
+        val factory = context.getBean(type(factoryType))
+        val duck = call("co.datapipelines.staging.EngineDispatchingStagingFactory", factory, "getDuckDb")
+        val budget = call("co.datapipelines.staging.DuckDbStagingFactory", duck, "getBudget")
+        return call("co.datapipelines.staging.ScratchBudget", budget, "getReservedBytes") as Long
+    }
+
+    private fun awaitScratch(expected: Long) {
+        val expires = Instant.now().plusSeconds(PAUSE_WAIT_SECONDS)
+        while (scratchReserved() != expected && Instant.now().isBefore(expires)) {
+            Thread.sleep(POLL_CHECK_MS)
+        }
+        scratchReserved() shouldBe expected
+    }
+
+    private enum class ExpiryProfile {
+        CONTROL,
+        JOB,
+        EXECUTION,
     }
 
     /** Swaps only the ordered publication cursor for a real DuckDB stream that fails during fetch, or pauses scan entry. */
@@ -532,13 +662,32 @@ class ManagedLakeOrderedAppendE2eTest {
                             if (pauseFirstScan.compareAndSet(true, false)) {
                                 args[1] = wrapPauseInput(requireNotNull(args[1]))
                             } else {
-                                waiterEntered.get()?.countDown()
+                                observeBusyPoll(session, args)
                             }
                         }
                     }
                     invoke(method, session, args)
                 }
             return prepared.javaClass.getMethod("copy", AutoCloseable::class.java, contract).invoke(prepared, reservation, replacement)
+        }
+
+        private fun observeBusyPoll(
+            session: Any,
+            args: Array<Any?>,
+        ) {
+            val deadline = call("co.datapipelines.pipeline.LakeAppendSession", session, "getDeadline") as Instant
+
+            @Suppress("UNCHECKED_CAST")
+            val checkActive = args[2] as () -> Unit
+            var checks = 0
+            args[2] = {
+                checkActive()
+                // With the competing lease held, the second check follows the first Busy outcome.
+                if (++checks == 2) {
+                    waiterDeadline.set(deadline)
+                    waiterEntered.get()?.countDown()
+                }
+            }
         }
 
         private fun wrapPauseInput(input: Any): Any {
@@ -615,6 +764,7 @@ class ManagedLakeOrderedAppendE2eTest {
             private val firstPaused = AtomicReference<CountDownLatch?>()
             private val releaseFirst = AtomicReference<CountDownLatch?>()
             private val waiterEntered = AtomicReference<CountDownLatch?>()
+            private val waiterDeadline = AtomicReference<Instant?>()
             private const val PAUSE_TIMEOUT_SECONDS = 180L
             private const val FETCH_SQL =
                 "SELECT CASE WHEN i < 16000 THEN i ELSE error('publication fixture fetch failed') END AS id, " +
@@ -629,18 +779,27 @@ class ManagedLakeOrderedAppendE2eTest {
             fun armPauseAtScanEntry(table: String) {
                 firstPaused.set(CountDownLatch(1))
                 releaseFirst.set(CountDownLatch(1))
-                waiterEntered.set(CountDownLatch(1))
+                armWaiter(table)
                 pauseFirstScan.set(true)
-                pauseTable.set(table)
             }
 
             fun awaitFirstPaused(seconds: Long): Boolean = firstPaused.get()?.await(seconds, TimeUnit.SECONDS) == true
 
+            fun armWaiter(table: String) {
+                resetWaiterEntered()
+                pauseFirstScan.set(false)
+                pauseTable.set(table)
+            }
+
             fun resetWaiterEntered() {
+                waiterDeadline.set(null)
                 waiterEntered.set(CountDownLatch(1))
             }
 
-            fun awaitWaiterEntered(seconds: Long): Boolean = waiterEntered.get()?.await(seconds, TimeUnit.SECONDS) == true
+            fun awaitWaiterEntered(seconds: Long): Instant {
+                check(waiterEntered.get()?.await(seconds, TimeUnit.SECONDS) == true) { "contender never reached the next lease poll" }
+                return requireNotNull(waiterDeadline.get())
+            }
 
             fun releasePaused() {
                 releaseFirst.get()?.countDown()
@@ -1067,6 +1226,7 @@ class ManagedLakeOrderedAppendE2eTest {
         private const val WAIT_TABLE = "orders_wait_1021"
         private const val REFUSAL_TABLE = "orders_refusal_1021"
         private const val REUSE_TABLE = "orders_reuse_1021"
+        private const val EXPIRY_TABLE = "orders_expiry_1021"
         private const val F971_TABLE = "floats_971"
         private const val F971_ROWS = 4_000L
         private const val WAIT_FIRST_ROWS = 40L
@@ -1076,8 +1236,8 @@ class ManagedLakeOrderedAppendE2eTest {
         private const val REUSE_ROWS = 20L
         private const val SHIPPED_NODE_TIMEOUT_SECONDS = 300L
         private const val SHIPPED_EXECUTION_TIMEOUT_SECONDS = 600L
-        private const val SHORT_NODE_TIMEOUT_SECONDS = 2
-        private const val SHORT_NODE_MIN_ELAPSED_MS = 1_500L
+        private const val SHORT_NODE_TIMEOUT_SECONDS = 5
+        private const val SHORT_NODE_MIN_ELAPSED_MS = 5_000L
         private const val PAUSE_WAIT_SECONDS = 60L
         private const val PAST_OLD_WAIT_SECONDS = 63L
         private const val POLL_CHECK_MS = 250L
@@ -1109,6 +1269,12 @@ class ManagedLakeOrderedAppendE2eTest {
         /** The expression of the local spill measurement (lane evidence, D7): about one distinct key per row. */
         private const val SPREAD_KEYS = "(hash(i) % 1000000)::INTEGER"
         private const val EXECUTE_TIMEOUT_SECONDS = 240L
+        private const val SHORT_EXPIRY_SECONDS = 12L
+        private val expiryProfile = System.getenv("DP1021_EXPIRY_PROFILE")?.let(ExpiryProfile::valueOf) ?: ExpiryProfile.CONTROL
+        private val jobTimeout =
+            if (expiryProfile == ExpiryProfile.JOB) Duration.ofSeconds(SHORT_EXPIRY_SECONDS) else Duration.ofHours(2)
+        private val executionTimeoutSeconds =
+            if (expiryProfile == ExpiryProfile.EXECUTION) SHORT_EXPIRY_SECONDS else SHIPPED_EXECUTION_TIMEOUT_SECONDS
         private const val FIRST_KEYS = 3
         private const val TABLE = "org.apache.iceberg.Table"
         private const val CONTENT_FILE = "org.apache.iceberg.ContentFile"
@@ -1153,7 +1319,10 @@ class ManagedLakeOrderedAppendE2eTest {
             ManagedLakeDeliveryProperties.register(registry, SECRET, oidc.issuer, LAKE, BUCKET)
             // #1021: restore shipped lease-wait-seconds (60 s) and job-timeout (2 h) on this existing guarded context.
             registry.add("datapipelines.lake.admission.lease-wait-seconds") { "60" }
-            registry.add("datapipelines.lake.admission.job-timeout") { "PT2H" }
+            registry.add("datapipelines.lake.admission.job-timeout") { jobTimeout.toString() }
+            if (expiryProfile == ExpiryProfile.EXECUTION) {
+                registry.add("datapipelines.executor.execution-timeout-seconds") { executionTimeoutSeconds }
+            }
             // O9's reservation: 8 MB x 4 = 32 MiB of scratch for each delivery; 128 MB of engine memory so the sort
             // spills rather than failing on the memory limit (measured: at 64 MB the sort cannot spill at all).
             registry.add("datapipelines.lake.admission.max-delivery-bytes") { "8MB" }

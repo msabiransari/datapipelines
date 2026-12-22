@@ -35,6 +35,7 @@ import io.kotest.matchers.types.shouldBeInstanceOf
 import io.kotest.matchers.types.shouldBeSameInstanceAs
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.spyk
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -348,11 +349,17 @@ class LakeNodeWritebackTest {
     fun `node timeout stops a waiting managed append before grace release and preserves writeback phase`() =
         runBlocking<Unit> {
             val leaseHeld = AtomicBoolean(true)
-            val session = BusyWaitSession(leaseHeld)
+            val releaseLease = CountDownLatch(1)
+            val session = BusyWaitSession(leaseHeld, releaseLease)
             val factory = DuckDbStagingFactory(DuckDbStagingProperties(scratch, MIB * 64, 2, MIB * 256))
             managedHarness(
                 factory = factory,
                 session = session,
+                cancellations =
+                    observedStop {
+                        leaseHeld.set(false)
+                        releaseLease.countDown()
+                    },
                 config =
                     ExecutorConfig(
                         nodeTimeoutSeconds = SHORT_DEADLINE_SECONDS,
@@ -361,18 +368,7 @@ class LakeNodeWritebackTest {
                         cancelPollIntervalSeconds = LONG_BUDGET_SECONDS,
                     ),
             ).use { h ->
-                val releaser =
-                    thread(isDaemon = true, name = "release-node-timeout-1021") {
-                        check(session.entered.await(WAIT_SECONDS, TimeUnit.SECONDS))
-                        Thread.sleep(RELEASE_INSIDE_GRACE_MS)
-                        leaseHeld.set(false)
-                    }
-                val failed =
-                    try {
-                        shouldThrow<PipelineExecutionFailed> { h.executor.execute(managedRequest()) }
-                    } finally {
-                        releaser.join(TimeUnit.SECONDS.toMillis(WAIT_SECONDS))
-                    }
+                val failed = shouldThrow<PipelineExecutionFailed> { h.executor.execute(managedRequest()) }
                 failed.errorCode shouldBe PipelineErrorCodes.Node.TIMEOUT
                 failed.errorDetails["timeout_seconds"] shouldBe SHORT_DEADLINE_SECONDS
                 failed.errorDetails["phase"] shouldBe "writeback"
@@ -396,11 +392,17 @@ class LakeNodeWritebackTest {
     fun `execution timeout stops a waiting managed append before grace release`() =
         runBlocking<Unit> {
             val leaseHeld = AtomicBoolean(true)
-            val session = BusyWaitSession(leaseHeld)
+            val releaseLease = CountDownLatch(1)
+            val session = BusyWaitSession(leaseHeld, releaseLease)
             val factory = DuckDbStagingFactory(DuckDbStagingProperties(scratch, MIB * 64, 2, MIB * 256))
             managedHarness(
                 factory = factory,
                 session = session,
+                cancellations =
+                    observedStop {
+                        leaseHeld.set(false)
+                        releaseLease.countDown()
+                    },
                 config =
                     ExecutorConfig(
                         nodeTimeoutSeconds = LONG_BUDGET_SECONDS,
@@ -409,18 +411,7 @@ class LakeNodeWritebackTest {
                         cancelPollIntervalSeconds = LONG_BUDGET_SECONDS,
                     ),
             ).use { h ->
-                val releaser =
-                    thread(isDaemon = true, name = "release-exec-timeout-1021") {
-                        check(session.entered.await(WAIT_SECONDS, TimeUnit.SECONDS))
-                        Thread.sleep(RELEASE_INSIDE_GRACE_MS)
-                        leaseHeld.set(false)
-                    }
-                val timeout =
-                    try {
-                        shouldThrow<PipelineTimeoutException> { h.executor.execute(managedRequest()) }
-                    } finally {
-                        releaser.join(TimeUnit.SECONDS.toMillis(WAIT_SECONDS))
-                    }
+                val timeout = shouldThrow<PipelineTimeoutException> { h.executor.execute(managedRequest()) }
                 timeout.code shouldBe PipelineErrorCodes.Execution.TIMEOUT
                 (timeout.elapsedMs >= MIN_TIMEOUT_ELAPSED_MS) shouldBe true
                 val pipelineFailed = h.emitter.firstOf<PipelineFailed>()
@@ -510,6 +501,7 @@ class LakeNodeWritebackTest {
             managedHarness(
                 factory = factory,
                 session = session,
+                cancellations = observedStop { releaseBeforeRegister.countDown() },
                 config =
                     ExecutorConfig(
                         nodeTimeoutSeconds = SHORT_DEADLINE_SECONDS,
@@ -518,18 +510,8 @@ class LakeNodeWritebackTest {
                         cancelPollIntervalSeconds = LONG_BUDGET_SECONDS,
                     ),
             ).use { h ->
-                val releaser =
-                    thread(isDaemon = true, name = "release-gap-1021") {
-                        check(pauseBeforeRegister.await(WAIT_SECONDS, TimeUnit.SECONDS))
-                        Thread.sleep(RELEASE_INSIDE_GRACE_MS)
-                        releaseBeforeRegister.countDown()
-                    }
-                val failed =
-                    try {
-                        shouldThrow<PipelineExecutionFailed> { h.executor.execute(managedRequest()) }
-                    } finally {
-                        releaser.join(TimeUnit.SECONDS.toMillis(WAIT_SECONDS))
-                    }
+                val failed = shouldThrow<PipelineExecutionFailed> { h.executor.execute(managedRequest()) }
+                pauseBeforeRegister.count shouldBe 0L
                 failed.errorCode shouldBe PipelineErrorCodes.Node.TIMEOUT
                 failed.errorDetails["phase"] shouldBe "writeback"
                 session.enteredCount.get() shouldBe 0
@@ -689,7 +671,6 @@ class LakeNodeWritebackTest {
         const val LONG_BUDGET_SECONDS = 60L
         const val GRACE_SECONDS = 4L
         const val WAIT_SECONDS = 15L
-        const val RELEASE_INSIDE_GRACE_MS = 1_300L
         const val MIN_TIMEOUT_ELAPSED_MS = 850L
         const val POLL_MS = 25L
     }
@@ -717,6 +698,7 @@ private fun managedHarness(
     factory: StagingFactory,
     session: BusyWaitSession,
     config: ExecutorConfig,
+    cancellations: InMemoryCancellationRegistry = InMemoryCancellationRegistry(),
 ): ExecutorHarness {
     val templates = mockk<co.datapipelines.templates.TemplateEngine>()
     every { templates.render(any(), any(), any(), any()) } answers {
@@ -730,9 +712,27 @@ private fun managedHarness(
         templateEngine = templates,
         registry = managedRegistry(),
         config = config,
+        cancellations = cancellations,
         stagingFactory = factory,
         lakeAppendPort = ManagedPort(session),
     )
+}
+
+/** Releases the competing lease after the real registry delivers the executor's stop, inside its grace wait. */
+private fun observedStop(onStop: () -> Unit): InMemoryCancellationRegistry {
+    val registry = spyk(InMemoryCancellationRegistry())
+    every { registry.register(any()) } answers {
+        val handle = callOriginal()
+        object : CancellationHandle by handle {
+            override fun cancelStatements(nodeId: String): Int = handle.cancelStatements(nodeId).also { if (nodeId == "append") onStop() }
+
+            override fun cancelStatements() {
+                handle.cancelStatements()
+                onStop()
+            }
+        }
+    }
+    return registry
 }
 
 private fun siblingFailureHarness(
@@ -857,6 +857,7 @@ private class ManagedPort(
 
 private class BusyWaitSession(
     private val leaseHeld: AtomicBoolean,
+    private val releaseLease: CountDownLatch? = null,
 ) : LakeAppendSession {
     override val datasourceName = "managed"
     override val deadline: Instant = Instant.now().plusSeconds(60)
@@ -887,6 +888,15 @@ private class BusyWaitSession(
         enteredCount.incrementAndGet()
         entered.countDown()
         try {
+            if (releaseLease != null) {
+                try {
+                    check(releaseLease.await(FIXTURE_WAIT_SECONDS, TimeUnit.SECONDS))
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    checkActive()
+                    throw interrupted
+                }
+            }
             while (true) {
                 checkActive()
                 if (!leaseHeld.get()) break
