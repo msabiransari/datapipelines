@@ -1,0 +1,220 @@
+# A small catalog covering every setting type and every kind of default, for the tests of each module that reads a catalog.
+# It describes no real setting except the fixed metadata target. Exactly one entry is editable, so a test that loads this
+# file registers one adapter, for datapipelines.fixture.window-days.
+settings:
+  - key: spring.datasource.url
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Fixture deployment
+    label: Fixture metadata target
+    description: Where the metadata lives.
+    example: jdbc:postgresql://db.example.com:5432/fixture
+    example_help: Names a database that does not exist.
+    default: {kind: required}
+    minimum_reader_version: 1
+    aliases: [FIXTURE_DATASOURCE_URL]
+    type: string
+    constraints: {min_length: 1}
+    scope: installation
+    owner: deployment
+    change_via: fixed
+    apply_mode: fixed
+    instructions: It never changes.
+
+  - key: datapipelines.fixture.window-days
+    version: 1
+    policy: BOTH
+    category: Fixture editing
+    label: Fixture window
+    description: Counts drafts edited within this many days.
+    example: 7
+    example_help: A draft edited 10 days ago drops out.
+    default: {kind: literal, value: 14}
+    minimum_reader_version: 1
+    aliases: [FIXTURE_WINDOW_DAYS]
+    type: integer
+    unit: days
+    constraints: {min: 1, max: 36500}
+    scope: installation
+    owner: database
+    change_via: configuration
+    apply_mode: next_request
+
+  - key: datapipelines.fixture.access-token
+    version: 1
+    policy: BOTH
+    category: Fixture editing
+    label: Fixture credential
+    description: A credential the database holds and nobody edits.
+    example: <fixture-token>
+    example_help: Replace the placeholder.
+    default: {kind: absent}
+    minimum_reader_version: 1
+    aliases: [FIXTURE_ACCESS_TOKEN]
+    type: string
+    constraints: {min_length: 1, max_length: 200}
+    scope: installation
+    owner: database
+    change_via: rotation
+    apply_mode: next_request
+    risk: Whoever holds it can act as the fixture.
+    instructions: Issue a new token, then revoke the old one.
+
+  - key: datapipelines.fixture.wait-seconds
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Fixture deployment
+    label: Fixture wait
+    description: Zero means no wait.
+    example: 5
+    example_help: Waits 5 seconds.
+    default: {kind: literal, value: 0}
+    minimum_reader_version: 1
+    aliases: []
+    type: duration
+    unit: seconds
+    constraints: {min: 0, max: 60}
+    scope: instance
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: Set it and restart.
+
+  - key: datapipelines.fixture.enabled
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Fixture deployment
+    label: Fixture switch
+    description: Turns the fixture on. Shown as `on|off` in a table cell.
+    example: true
+    example_help: The fixture is on.
+    default: {kind: literal, value: false}
+    minimum_reader_version: 1
+    aliases: [FIXTURE_ENABLED, FIXTURE_ON]
+    type: boolean
+    constraints: {}
+    scope: workspace
+    owner: deployment
+    change_via: deployment
+    apply_mode: redeploy
+    dependencies: [datapipelines.fixture.wait-seconds]
+    instructions: Set it and deploy again.
+
+  - key: datapipelines.fixture.stance
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Fixture deployment
+    label: Fixture stance
+    description: One of two stances.
+    example: strict
+    example_help: Refuses more.
+    default:
+      kind: profile
+      profiles:
+        default: {kind: literal, value: relaxed}
+        hardened: {kind: literal, value: strict}
+        local: {kind: absent}
+    minimum_reader_version: 1
+    aliases: []
+    type: enum
+    constraints: {choices: [relaxed, strict]}
+    scope: user
+    owner: dedicated_admin
+    change_via: dedicated_admin
+    apply_mode: procedure
+    help_anchor: fixture-stance
+    instructions: Choose it on its own page.
+
+  - key: datapipelines.fixture.note
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Fixture deployment
+    label: Fixture note
+    description: May be empty.
+    example: hello
+    example_help: Shows a greeting.
+    default: {kind: literal, value: ""}
+    minimum_reader_version: 1
+    aliases: []
+    type: string
+    constraints: {min_length: 0, max_length: 5}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: Set it and restart.
+
+  - key: datapipelines.fixture.share
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Fixture deployment
+    label: Fixture share
+    description: A part of the whole.
+    example: 0.25
+    example_help: Keeps a quarter free.
+    default: {kind: literal, value: 0.10}
+    minimum_reader_version: 1
+    aliases: []
+    type: number
+    constraints: {min: 0, max: 0.99}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: Set it and restart.
+
+  - key: datapipelines.fixture.members[].name
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Fixture deployment
+    label: Fixture member
+    description: The name of each member.
+    example: [first, second]
+    example_help: Two members.
+    default: {kind: derived, rule: The order of the list.}
+    minimum_reader_version: 1
+    aliases: []
+    type: list_pattern
+    constraints: {}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: Edit the list and restart.
+
+  - key: datapipelines.fixture.limits.<name>
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Fixture deployment
+    label: Fixture limits
+    description: One limit for each name.
+    example: {small: 1}
+    example_help: Small gets 1.
+    default: {kind: literal, value: {small: 2, large: 8}}
+    minimum_reader_version: 1
+    aliases: []
+    type: map_pattern
+    constraints: {}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: Edit the map and restart.
+
+reference:
+  - id: fixture
+    headers: [YAML path, Env var, Default, Description]
+    columns: [key, environment, default, description]
+    keys:
+      - spring.datasource.url
+      - datapipelines.fixture.window-days
+      - datapipelines.fixture.access-token
+      - datapipelines.fixture.wait-seconds
+      - datapipelines.fixture.enabled
+      - datapipelines.fixture.stance
+      - datapipelines.fixture.note
+      - datapipelines.fixture.share
+      - datapipelines.fixture.members[].name
+      - datapipelines.fixture.limits.<name>
+    cells:
+      datapipelines.fixture.limits.<name>: {default: "`small: 2`, `large: 8`"}

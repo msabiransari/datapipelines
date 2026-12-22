@@ -1,8 +1,8 @@
 # Configuration Reference
 
-**Status:** v1.128 (operator reference; source-traced configuration authority)
+**Status:** v1.130 (operator reference; source-traced configuration authority)
 **Owner:** datapipelines.co core
-**Last updated:** 2026-12-16
+**Last updated:** 2026-12-21
 
 ---
 
@@ -10,7 +10,7 @@
 
 This is the official reference for configuring the shipped application. Each row explains what a setting controls; §5 records the exact packaged values and environment placeholders, §6 records posture overrides, and §8 identifies the source bindings and consumers used to verify the descriptions. The same document is packaged for the browser documentation and agent documentation lookup.
 
-**Authority rule:** define application configuration keys here. Other specifications link here for defaults and use their own documents for workflows, API schemas and pipeline definitions. Existing group-specific drift tests and the whole-reference checks in §9 enforce the mechanical parts of this contract.
+**Authority rule:** `config/settings.yml` defines every setting: its description, default, limits, environment names, safe example and how to change it. The setting tables in §§2–3 and the example list after each one are generated from it, between marker lines that no renderer shows. Edit the catalog, never the text between two markers, and regenerate as §9 describes. Everything outside the markers is written here. Other specifications link here for defaults and use their own documents for workflows, API schemas and pipeline definitions. Existing group-specific drift tests and the whole-reference checks in §9 enforce the mechanical parts of this contract.
 
 **How to use this reference:**
 
@@ -28,6 +28,8 @@ This is the official reference for configuring the shipped application. Each row
 
 **The app will not start without these.** Fail-fast on missing values.
 
+[//]: # (settings required begin)
+
 | YAML path | Env var | Description |
 |---|---|---|
 | `spring.datasource.url` | `SPRING_DATASOURCE_URL` | Metadata DB JDBC URL, used by the application's Hikari datasource and startup Flyway migrations. Example: `jdbc:postgresql://host:5432/datapipelines`. This is the product's metadata database, and no datasource registered for pipeline queries may reach it ([Datasources §5.10](datasources.md#510-the-metadata-database-is-never-a-datasource)). |
@@ -38,6 +40,8 @@ This is the official reference for configuring the shipped application. Each row
 | `datapipelines.redis.host` | `DATAPIPELINES_REDIS_HOST` | Host used by `RedisClientConfiguration` to create the shared Lettuce connection factory (results, idempotency, event replay, rate limiting and cross-instance invalidation). Must be non-blank; Redis port, password and timeouts are in §3.1. |
 | `datapipelines.jwt.secret` | `DATAPIPELINES_JWT_SECRET` | Internal session-JWT signing secret: valid base64 decoding to at least 32 random bytes. Also derives the MAC key for the OAuth authorization-request cookie. HS256 is fixed in code. Changing this secret invalidates previously signed sessions and in-flight authorization cookies; keep it consistent across replicas. Since #1039 it also derives the published-mutation replay digest key: changing it makes a retry of a request admitted under the old secret a NEW request — rotate with mutations drained ([Deployment §8](deployment.md)). |
 | `datapipelines.db.encryption-key` | `DATAPIPELINES_DB_ENCRYPTION_KEY` | AES-256 data key for datasource password encryption. Exactly 32 bytes, base64-encoded. **Required — there is no fallback source.** It is **key version 1**, forever: every credential written under it carries `0x01` as its first byte ([Datasources §7.1](datasources.md#71-encryption-at-rest)). Rotation and KMS-backed sources are §3.20's `key-provider` seam. |
+
+[//]: # (settings required end)
 
 **Provider configuration** is also required — at least one OIDC or OAuth 2.0 provider must be configured in `datapipelines.auth.oidc.providers` (in `application.yml`), unless local accounts are enabled. An OIDC provider requires `client-id`, `client-secret`, and `issuer-uri`; an OAuth 2.0 provider (`protocol: oauth2`, GitHub, #655) requires `client-id`, `client-secret`, its three endpoints, `user-name-attribute` and `scopes` instead (§3.4). The client-id and client-secret are typically referenced from env vars. See [Auth spec §11.1](auth.md#111-oidc-provider-configuration) for the full format.
 
@@ -59,6 +63,8 @@ The deployment defines these env var names in `application.yml` — they're not 
 
 ### 3.1 Redis
 
+[//]: # (settings redis begin)
+
 | YAML path | Default | Description |
 |---|---|---|
 | `datapipelines.redis.port` | `6379` | TCP port of the standalone Redis server used by the shared Lettuce connection factory. Integer 1–65535; startup refuses values outside that range |
@@ -66,9 +72,13 @@ The deployment defines these env var names in `application.yml` — they're not 
 | `datapipelines.redis.command-timeout` | `2s` | (#482) The Redis client's per-command READ timeout in `RedisClientProperties`, the binding Lettuce reads. Lettuce's own default is 60 s, which made a Redis outage stall every rate-limited request on the order of a minute per call before the documented `429 rate_limit.unavailable` ([REST API §12.3](rest-api.md#123-when-the-limiter-itself-is-unavailable)). Sized at ≥ 10× headroom over the slowest legitimate command the suites exercise (the replay log's 7,000-entry Lua append — the #482 evidence records the measurement). **Validated at boot (§7, #488): a duration above 0 and at most `60s`** — Lettuce reads a command timeout of `0` as NO bound (and as an immediate connection-handshake deadline), so `0s` is refused rather than silently restoring the stall; a blank value is refused too |
 | `datapipelines.redis.connect-timeout` | `2s` | (#482) The TCP connect timeout in `RedisClientProperties`, the binding Lettuce reads — bounds the client's (re)connect attempt against a Redis host that drops packets instead of refusing. **Validated at boot (§7, #488): a duration above 0 and at most `60s`**; a blank value is refused too. Lettuce's own connect default is 10 s |
 
+[//]: # (settings redis end)
+
 > Where an Env var column is omitted, §5 gives the exact shipped placeholder (for example, `DATAPIPELINES_REDIS_PORT`).
 
 ### 3.2 Executor
+
+[//]: # (settings executor begin)
 
 | YAML path | Default | Description |
 |---|---|---|
@@ -89,6 +99,8 @@ The deployment defines these env var names in `application.yml` — they're not 
 | `datapipelines.executor.heartbeat-seconds` | `15` | How often a running execution stamps `pipeline_executions.heartbeat_at` (V21). The crash sweep reaps a `RUNNING` row whose stamp is older than **three** of these — one missed beat is a slow tick, two a loaded box, three an instance that is gone — so this also sets how fast a dead instance's rows are reaped: ~45 s plus one 15 s sweep tick, against the sixty MINUTES `datapipelines.executions.stale-timeout-minutes` alone gave. That key survives as the backstop for rows a pre-V21 instance left with no stamp at all |
 | `datapipelines.executor.lifecycle-write-timeout-seconds` | `10` | (#311) The bound on the two `pipeline_executions` lifecycle writes: the RUNNING insert (on `execution_started`) and the terminal UPDATE. Two layers read the one value: a JDBC `queryTimeout` on exactly those two statements (`ExecutionRepository` — a database that answers slowly is cancelled at the statement and its thread freed), and the emitter's caller-side wait (`WebEventEmitter` — the layer that bounds a database that never answers, which a statement timeout cannot reach; measured, pgjdbc's cancel is undeliverable to a paused Postgres). A write past the bound is STATED, never fabricated: the insert's failure is the existing `recorded = false` path (fail-closed for scheduled runs, WARN-and-continue for interactive ones), the terminal UPDATE past the bound is counted (`datapipelines.executions.lifecycle_write_failed`, [Observability §4.1](observability.md#41-metric-naming)), and one behind a still-unconfirmed insert is dispatched only after that insert succeeds, without another caller-side wait (#325, [DAG Executor §10.1](dag-executor.md#101-how-an-emitted-event-becomes-durable-266)). **At most 25** (#325): the scheduler's start barrier waits 30 s for the RUNNING row, less 5 s for the launch's own setup; a larger value refuses startup naming the key (§7), because past it a scheduled run whose row cannot be written ends `unknown` instead of `record_unwritable`. Mirrored in `application.yml`, `defaults.env`, `secrets.env.example`, `compose.yml`; `WebPropertiesSpecDriftTest` pins the default |
 
+[//]: # (settings executor end)
+
 **Three budgets, one precedence** (the same table appears in [pipeline-contract §4.11](pipeline-contract.md#411-settingstimeout_seconds--settingsquery_timeout_seconds--a-nodes-own-deadline-and-statement-budget) and [dag-executor §5.3](dag-executor.md)):
 
 | Bound | Setting | Scope | Enforced by |
@@ -103,6 +115,8 @@ Read downward. The statement bound is the driver's and drivers honour it unevenl
 
 ### 3.3 Staging (tempdb)
 
+[//]: # (settings staging begin)
+
 | YAML path | Default | Description |
 |---|---|---|
 | `datapipelines.staging.h2.mode` | `PostgreSQL` | H2 compatibility mode placed in each execution's temporary database JDBC URL and used for scratch SQL probes. Must be a bare name matching `[A-Za-z][A-Za-z0-9]*`; H2 itself decides whether the name is supported when opening the database |
@@ -111,6 +125,8 @@ Read downward. The statement bound is the driver's and drivers honour it unevenl
 | `datapipelines.staging.h2.result-batch-size` | `10000` | Positive JDBC fetch size for staging `withQuery` reads; also the SCRIPT node's staged-input read batch size. This is a fetch/batch setting, not a result row cap |
 | `datapipelines.staging.h2.query-timeout-seconds` | `60` | Nonnegative JDBC statement timeout on every statement staging's own `withQuery` and `execute` run; `close()` also cancels those still running ([Staging §3.3](staging.md#33-querying)). `0` disables that driver's timeout. Statements a caller runs through `withConnection`, including the executor's tempdb SQL, are bounded by the executor's own statement and wall-clock budgets instead |
 | `datapipelines.staging.h2.max-connections` | `4` | Cap on the **operational** H2 connections one execution's staging pool may hold open at once ([Staging §9](staging.md#9-connection-model)). A ceiling, not an allocation: the pool starts with one connection and grows on demand. `1` is legal and is the diagnosis/comparison setting — every tempdb operation then queues behind one connection |
+
+[//]: # (settings staging end)
 
 > **`max-connections` is capacity, not parallelism.** It bounds how many tempdb operations of ONE execution can be inside H2 at the same instant; it creates no extra eligible DAG nodes (`executor.max-parallel-nodes` decides those) and promises no speedup — H2 keeps its own transaction, row and catalog locks, so two nodes touching one table still serialise inside the engine. Set it lower than `max-parallel-nodes` and nodes queue safely for a connection; set it higher and the surplus is never opened. Aggregate cost: every connection is one H2 session with its own query working memory, and `max-concurrent-executions-per-instance` executions can each hold up to this many — the staged tables themselves are shared by the connections of one execution and are not multiplied. Session state (`SET SCHEMA`, `SET @var`, local temporary tables, an open transaction) is per operation and is reset when a connection is returned; a node must not rely on it from another node — express data flow through ordinary tables and `depends_on`, whatever the cap ([Staging §9.2](staging.md#92-one-owner-per-connection-and-session-state-is-per-lease)).
 
@@ -123,6 +139,8 @@ Read downward. The statement bound is the driver's and drivers honour it unevenl
 ### 3.4 Auth
 
 Provider-field defaults below describe a new list entry. The shipped YAML declares Google and GitHub entries with their own endpoints, display names and picture hosts; both remain disabled until their client IDs are set. When overriding the provider list in a higher-precedence configuration source, supply the complete desired list: Spring's binder replaces the list, rather than merging each entry with the shipped list by index.
+
+[//]: # (settings auth begin)
 
 | YAML path | Default | Description |
 |---|---|---|
@@ -158,9 +176,13 @@ Provider-field defaults below describe a new list entry. The shipped YAML declar
 | `datapipelines.auth.oidc.providers[].trust-email-without-verified-claim` | `false` | Per-provider (auth.md §5.1, #187): set `true` only for an IdP trusted to supply a verified email without the `email_verified` claim. A missing or unrecognized claim is then accepted and audited (`auth.login.email_verified_assumed`). Boolean/string `false` is refused regardless; boolean/string `true` verifies without this exception. Ignored when `emails-uri` supplies the verified-primary address. The default refuses missing/unrecognized claims ([Auth §4.2](auth.md#42-user-provisioning)). |
 | `datapipelines.auth.oidc.providers[].picture-hosts` | (empty) | Per-provider (auth.md §11.1, #197): bare hostnames the avatar proxy may fetch the stored `users.profile_picture_url` from, so the browser never loads an image from an identity provider's host and the CSP `img-src` stays `'self' data:` ([Deployment §6.2](deployment.md#62-multi-instance-horizontal-scaling-production)). NOT derivable from `issuer-uri` (Google: `accounts.google.com` issues, `lh3.googleusercontent.com` serves pictures) — the operator names the hosts the deployment trusts. **Empty = no fetch**: every avatar falls back to initials. Each entry must be a bare hostname (no scheme, port, path, userinfo or wildcard); anything else refuses startup. Only providers with a non-blank `client-id` contribute; a dormant entry's hosts are validated for shape but never allowlisted (#651). **No port**: an entry names a host, never a port, and a stored picture URL that names one is refused (#246) — as are non-raster answers and a fetch past its 5 s budget (auth.md §11.1) |
 
+[//]: # (settings auth end)
+
 ### 3.5 Results
 
 Every completed execution's caller result is stored in Redis and read through the result cursor ([REST API §7](rest-api.md#7-result-delivery)).
+
+[//]: # (settings results begin)
 
 | YAML path | Default | Description |
 |---|---|---|
@@ -184,6 +206,8 @@ Every completed execution's caller result is stored in Redis and read through th
 | `datapipelines.result.retention-bindings.<workspace>.<pipeline>.body-hash` | (none) | Optional canonical `body_hash` pin for this binding (#1287). A mismatched version is refused without fallback |
 | `datapipelines.result.retention-bindings.<workspace>.<pipeline>.expires-at` | (none) | Optional absolute ISO-8601 UTC deadline for this binding (#1287). Caps effective result expiry; an expired deadline is refused without fallback |
 
+[//]: # (settings results end)
+
 **Offline replacement procedure for result retention changes (#1287).** Changes to `datapipelines.result.retention.*`, `extended-enabled`, `workspace-budgets`, or `retention-bindings` take effect only on restart — there is no live reload or mixed-version cutover:
 
 1. Stop inbound traffic and pause/stop scheduled execution dispatch.
@@ -193,6 +217,8 @@ Every completed execution's caller result is stored in Redis and read through th
 
 ### 3.6 SSE
 
+[//]: # (settings sse begin)
+
 | YAML path | Default | Description |
 |---|---|---|
 | `datapipelines.sse.heartbeat-interval-seconds` | `15` | Positive heartbeat-comment interval for execution, dashboard-refresh and observed-evaluation streams. Also the executor's polling interval for cross-instance cancellation flags in Redis |
@@ -201,24 +227,36 @@ Every completed execution's caller result is stored in Redis and read through th
 | `datapipelines.sse.max-streams-per-end-user` | `6` | `1..1000`. The most dashboard refresh streams one caller may hold open for one end user **on one instance**: a bound `dashboard` key, or a member using "View as", whose request names the person in `DP-End-User-Id`. At the limit that person's next refresh is `429` and nobody else's is ([REST API §12.1](rest-api.md#121-limits)) |
 | `datapipelines.sse.max-streams-per-dashboard-key` | `500` | `1..100000`. The most dashboard refresh streams one `dashboard` key may hold open **on one instance** for all the end users it names together. It stands in place of `max-streams-per-user` for those streams; the streams a key opens without naming anybody stay under `max-streams-per-user` ([REST API §12.1](rest-api.md#121-limits)) |
 
+[//]: # (settings sse end)
+
 ### 3.7 Rate Limiting
 
 Limits are **per user** (an API key inherits its owner's budget — minting more keys does not raise the limit).
+
+[//]: # (settings rate-limiting begin)
 
 | YAML path | Default | Description |
 |---|---|---|
 | `datapipelines.rate-limit.requests-per-second` | `100` | Positive per-user request budget in a Redis counter keyed by epoch second. Both the second and minute windows are consumed on every limiter call; exceeding either refuses the request |
 | `datapipelines.rate-limit.requests-per-minute` | `1000` | Positive per-user request budget in a Redis counter keyed by epoch minute. Instances sharing Redis share these fixed-window counters |
 
+[//]: # (settings rate-limiting end)
+
 There is deliberately **no fail-open key**. When the limiter's Redis is unreachable the limiter refuses the request (`429 rate_limit.unavailable`, [REST API §12.3](rest-api.md#123-when-the-limiter-itself-is-unavailable)); a per-deployment toggle would only ever be reached for at exactly the moment the refusal is the correct answer.
 
 ### 3.8 Idempotency
+
+[//]: # (settings idempotency begin)
 
 | YAML path | Default | Description |
 |---|---|---|
 | `datapipelines.idempotency.ttl-seconds` | `86400` | Lifetime, from reservation, of the Redis `Idempotency-Key` record containing user, request hash and execution ID. A matching replay attaches to that execution while the record exists; after expiry a new reservation may execute again. Use positive seconds: this binding has no startup range check and the value is passed directly to Redis expiry |
 
+[//]: # (settings idempotency end)
+
 ### 3.9 Templates
+
+[//]: # (settings templates begin)
 
 | YAML path | Default | Description |
 |---|---|---|
@@ -226,14 +264,22 @@ There is deliberately **no fail-open key**. When the limiter's Redis is unreacha
 | `datapipelines.templates.render-timeout-ms` | `5000` | Maximum caller wait for one FreeMarker render, in milliseconds. On timeout the engine cancels the worker and returns a render failure; injected interruption checks let the render stop cooperatively |
 | `datapipelines.templates.max-body-chars` | `262144` | Max template `body` length accepted at save (256K chars); over-cap bodies are rejected with `template.validation.syntax_error` before parsing ([Templates §4.2](templates.md#42-allowed-freemarker-constructs)) — bounds parse cost and heap against an adversarial body |
 
+[//]: # (settings templates end)
+
 ### 3.10 UI
+
+[//]: # (settings ui begin)
 
 | YAML path | Default | Description |
 |---|---|---|
 | `datapipelines.ui.theme` | `dark` | Deployment-default design-system theme. An authenticated user's saved theme preference overrides it; unauthenticated pages and users without a preference use this value. Validated at startup against the vendored themes in `modules/web/src/main/resources/static/vendor/design-system/` |
 | `datapipelines.ui.actively-developed-days` | `14` | Days since a draft's last write within which an object counts as actively developed on every lifecycle home (Pipelines since #598; Templates, Dashboards, Visualizations and Parameter Sets since #599). Integer ≥ 1. |
 
+[//]: # (settings ui end)
+
 ### 3.11 Execution History
+
+[//]: # (settings execution-history begin)
 
 | YAML path | Default | Description |
 |---|---|---|
@@ -241,17 +287,25 @@ There is deliberately **no fail-open key**. When the limiter's Redis is unreacha
 | `datapipelines.executions.event-retention-days` | `7` | Positive retention period after completion for `execution_events`, finished dashboard-refresh records and observed parameter-evaluation history, enforced by the hourly retention job. Related child records cascade with their parent history. `pipeline_executions` rows are not deleted. The post-completion Redis event log has its separate fixed one-hour lifetime |
 | `datapipelines.executions.stale-timeout-minutes` | `60` | Positive age-from-start cutoff for marking a RUNNING execution ABORTED **only when its heartbeat is null**. Rows with a heartbeat instead use three times `datapipelines.executor.heartbeat-seconds`; this setting is the legacy-row fallback, not the normal crash-detection interval |
 
+[//]: # (settings execution-history end)
+
 **Not a key: the scheduled jobs' statement bounds (#326, #636).** The stale sweep's UPDATE and the dashboard refresh sweep's UPDATE are cancelled after 10 s and the hourly retention's metadata statements (the `execution_events` DELETE, the audit retention's cutoff read and batches, the keys purge's FK read and two DELETEs, the dashboard refreshes' DELETE, the parameter evaluations' sweep UPDATE and batch DELETE) after 25 s — a JDBC `queryTimeout`, failing the tick with SQLState `57014` ([Metadata DB §8.1](metadata-db.md#81-execution-event-cleanup), [§8.3](metadata-db.md#83-stale-execution-sweep), [§8.4](metadata-db.md#84-stale-dashboard-refresh-sweep), [§8.5](metadata-db.md#85-stale-parameter-evaluation-sweep)). They are code constants beside the cadences they serve (`SWEEP_STATEMENT_TIMEOUT_SECONDS`, `REFRESH_SWEEP_STATEMENT_TIMEOUT_SECONDS`, `RETENTION_STATEMENT_TIMEOUT_SECONDS`), as the cadences are, not keys: each is set by its own cadence and the 30 s shutdown phase, not by a deployment.
 
 **Not a key: the write recovery worker's bounds (#1286).** `WriteRecoveryScheduler#sweep` ticks every 5 s after the previous tick ends; with a verified runtime adapter (none is registered on any installation yet, so the tick is inactive) a tick spends at most 10 s on work, claims at most 32 decisions from 8 rotating datasources (4 each) under a 30 s lease, repairs at most 32 missing work rows and finalizes at most 32 transitions, runs 4 writer attempts at once (one per datasource) of at most 5 s each, bounds every metadata statement, lock wait and connection checkout to 2 s on its own isolated pool, and backs off 1, 2, 4, 8, 16, then 30 s. Eligibility evidence may be at most 2 s old on the metadata primary's clock, and an issued proof lives 5 minutes ([Metadata DB §4.71](metadata-db.md#471-write_recovery_work), [Observability §3.4AB](observability.md#34ab-the-write-recovery-workers-events-1286)). All are code constants in `WriteRecoveryLimits`, not keys: a knob nobody should turn.
 
 ### 3.12 Audit
 
+[//]: # (settings audit begin)
+
 | YAML path | Default | Description |
 |---|---|---|
 | `datapipelines.audit.retention-days` | `365` | How long an `audit_log` row is kept. Enforced by the retention sweep's last step, hourly (#310, [Metadata DB §8.2](metadata-db.md#82-audit-log-retention), [Auth §10.3](auth.md#103-retention)): a row whose `timestamp` is older than the database's `NOW()` minus this many days is deleted — every event alike, one cutoff read from the database's clock once per tick. **Bounds 30–3650**, refused at startup outside them: a `1` stops the deployment rather than erasing the trail, and there is no "off" — a deployment that wants the trail longer sets a larger value. The delete is batched: at most 5,000 rows per statement and 50 statements or 2 seconds per tick, whichever comes first; a tick that stops with rows left logs `event=audit.retention_incomplete` (WARN) and the next tick continues ([Observability §7](observability.md#7-audit-log)). The hourly cadence and the batch bounds are code constants, not keys |
 
+[//]: # (settings audit end)
+
 ### 3.13 Server
+
+[//]: # (settings server begin)
 
 | YAML path | Env var | Default | Description |
 |---|---|---|---|
@@ -260,11 +314,15 @@ There is deliberately **no fail-open key**. When the limiter's Redis is unreacha
 | `spring.datasource.hikari.connection-timeout` | `SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT` | `10000` | How long, in **milliseconds**, a caller waits for a metadata DB connection before the pool refuses it (#837; HikariCP's own default is 30 000). The only bound on the acquire: HikariCP has no per-call timeout and a statement's `queryTimeout` starts after it. A request handler that cannot get a connection within it fails through the existing error path instead of hanging up to 30 s, and a `@Scheduled` job's tick fails at it with its failed-tick line (`CannotGetJdbcConnectionException`). HikariCP refuses a value below 250 ms at startup, and treats `0` as no bound at all (about 24 days): do not set it. The scheduled jobs' other wall-clock bound, a socket read bound on every bounded statement, is a code constant, not a key ([Observability §3.4H](observability.md#34h-the-scheduled-jobs-thread-316)) |
 | `server.tomcat.max-swallow-size` | `SERVER_TOMCAT_MAX_SWALLOW_SIZE` | `2MB` | How much unread request body Tomcat may drain for non-413 responses before closing (#279), including skipped GET/HEAD/OPTIONS bodies and other 4xx responses with unread bodies. Every 413 skips this swallow. Before closing a declared-over-cap 413, the request-body filter drains declared-over-cap screenshots up to 6 MiB and platform bodies up to the effective `max-request-bytes` + 2 MiB (#467, #559, #561). This key moves neither filter byte bound. The filter shares eight refuse-at-once drain permits across screenshots and platform routes, with a 10 s monotonic budget checked after every read. An in-progress read can add the connector timeout (60 s by default): an expired declared-body drain holds its thread for at most 10 + 60 = 70 s, or 8 × 70 = 560 thread-seconds for eight concurrent drains. Expiry, saturation and declarations above the byte bound flush the 413 then return normally. A context-wide TomcatContextCustomizer fixes swallowAbortedUploads=false and installs a context valve for committed 413 read failures (#561, #559): every 413 the app sends closes its connection without reading the remainder, without throwing. The valve marks an already-latched IOException on a committed 413 as reported before host error handling, preventing a client reset or read timeout from reaching /error; it preserves the error flag and all other error handling. Saturated and over-bound refusals read no body and close within at most one connector timeout (60 s by default). Completed drains have no declared remainder; client_gone has already failed I/O. These fixed code bounds and this safety flag are not configuration keys. |
 
+[//]: # (settings server end)
+
 **Not a key: aborted-upload swallowing (#561, #559).** A `TomcatContextCustomizer` fixes `swallowAbortedUploads=false` context-wide and adds a valve that marks only committed 413 IOException read failures as reported before host error handling. The Catalina read latch precedes the filter catch; the valve prevents reset/timeout error-page includes without clearing the error flag or handling other errors. This is shipped safety wiring, not ordinary tuning, following §3.14's `use-relative-redirects` precedent. Every 413 connection closes without reading the remainder, including counting-stream refusals; no exception or error-page dispatch is involved. `server.tomcat.max-swallow-size` remains effective for non-413 responses with unread bodies.
 
 ### 3.14 Framework wiring keys
 
 These framework key paths appear in `application.yml` as internal wiring. They are listed here so the §1 authority sentence stays literally true. Except for the management listener settings below, these are shipped framework wiring, not ordinary tuning controls. Preserve them when supplying an external configuration file:
+
+[//]: # (settings framework begin)
 
 | Path | Why it exists |
 |---|---|
@@ -287,32 +345,50 @@ These framework key paths appear in `application.yml` as internal wiring. They a
 | `management.endpoints.web.exposure.include` | `"health,prometheus"` — served on the **management port** only, both anonymously there: the port, not a credential, is the boundary ([Observability §4.2](observability.md#42-exposure), [§6.4](observability.md#64-actuator-security)). Widening it does not widen the anonymous surface — the permit names the two paths (auth.md §8.6.1), so any further endpoint needs a session. **Must not be set to `""` or `exclude: "*"`:** Spring's `@ConditionalOnAvailableEndpoint` keys bean creation off exposure, so an empty include falls back to Boot's default set (re-exposing health on whatever port serves actuator), and excluding everything deletes the `HealthEndpoint` bean the root `/health` controller injects — context startup fails outright. |
 | `management.health.diskspace.enabled` | `false` — the health contract has no disk component ([REST API §11.1](rest-api.md#111-health-check)) |
 
+[//]: # (settings framework end)
+
 **Operator-tunable exception:**
+
+[//]: # (settings framework-2 begin)
 
 | YAML path | Env var | Default | Description |
 |---|---|---|---|
 | `management.server.port` | `MANAGEMENT_SERVER_PORT` | `9090` | Separate management port serving `/actuator/health` and `/actuator/prometheus`, both anonymously ([Observability §4.2](observability.md#42-exposure)) — never publish it; nothing actuator is routable on the application port. |
 | `management.server.address` | `MANAGEMENT_SERVER_ADDRESS` | `127.0.0.1` | **Loopback by default** — the management surface is silently-public on no deployment shape. Kubernetes scraping (scraper → pod IP) requires explicitly setting `0.0.0.0`, paired with a NetworkPolicy limiting management-port access to the declared scraper peers ([Deployment §9](deployment.md#9-security-hardening-checklist-deployment)). Explicit opt-open, never default-open. The reference Helm chart ships this opt-open as the `management` block (chart 0.2.1): `management.expose` pins `0.0.0.0` and the management port, and `management.networkPolicy.enabled` adds a complete ingress NetworkPolicy: the scraper rule plus a required app-port declaration (`management.networkPolicy.appIngress.from` or an explicit `allowAll: true`). Its allowances are unioned with every other policy selecting the pods — [Deployment §6.4](deployment.md#64-kubernetes-recommended-for-production). |
 
+[//]: # (settings framework-2 end)
+
 ### 3.15 Observability
+
+[//]: # (settings observability begin)
 
 | YAML path | Env var | Default | Description |
 |---|---|---|---|
 | `datapipelines.observability.logging.format` | `DATAPIPELINES_OBSERVABILITY_LOGGING_FORMAT` | `json` (prod), `console` (dev) | Log output format — the closed set `json` \| `console` ([Observability §3.1](observability.md#31-format)). **Bound at startup (#337)**: resolved before logging initialises, and an unknown value refuses startup with the offending value named. `console` is the human-readable development output (`defaults.env` ships it for local runs); `json` is the structured §3.1 line a log collector parses (compose passes `json`, the VPS included, until an operator sets the env otherwise). `json` also switches Spring's startup banner off, so stdout carries JSON lines only; `console` keeps it (#337-b). |
 
+[//]: # (settings observability end)
+
 ### 3.16 Pipelines
+
+[//]: # (settings pipelines begin)
 
 | YAML path | Default | Description |
 |---|---|---|
 | `datapipelines.pipelines.max-composition-depth` | `5` | Deepest admitted chain of pipelines executing pipelines (a PIPELINE node spawning a child execution). Enforced at save time and again at runtime; must be ≥ 1 |
 
+[//]: # (settings pipelines end)
+
 ### 3.17 Workspaces
 
 Workspaces are created by **super admins** ([auth.md §4.2/§5.6](auth.md#56-workspace-resolution--the-dp-workspace-header), [§12](auth.md#11a-roles)). The one workspace the product ships is `demo`, and a user with no membership becomes a **viewer** of it on first login.
 
+[//]: # (settings workspaces begin)
+
 | YAML path | Default | Description |
 |---|---|---|
 | `datapipelines.workspaces.member-datasources-enabled` | `false` | May a workspace ADMIN register a datasource bound to their own workspace? `false` makes datasource registration a super-admin-only act instance-wide. Visibility is still the grant either way ([auth.md §11A](auth.md#11a-roles)). **In-process engines (H2 `mem:`/`file:`, DuckDB, SQLite) and any file-backed URL are super-admin-only regardless of this flag (#186)** — see [`file-roots`](#326-datasource-pools) |
+
+[//]: # (settings workspaces end)
 
 **Removed in RBAC round 1** (`provisioning-mode`, `open-join`). Capability moved onto the workspace membership, and with it went the modes that decided who could create a workspace: `auto-per-user` (a personal workspace per login), `self-serve` (anyone creates) and `closed` (admin only), plus `open-join` (anyone self-joins). **Both keys are refused BY NAME at startup** (§7) rather than ignored — a deployment that still says `auto-per-user` is a deployment expecting a personal workspace per user, and silently giving it something else is how an operator finds out from a user. Delete the key; there is no replacement to set, because the behaviour is no longer a knob.
 
@@ -322,11 +398,15 @@ Config-declared content applied at startup (design 2026-08-16-sample-data §6/§
 
 Both values are **comma-separated LISTS of paths** (one entry per sample-data family; the demo profiles compose the list from the active families). A single value with no comma is the one-file shape older deployments ship — the list semantics are backward compatible by construction. Empty entries (a leading comma when a family is off, or a whitespace-only entry) are dropped, so a list built by shell conditional expansion never turns the feature on by accident. The files are processed **in declared order**.
 
+[//]: # (settings bootstrap begin)
+
 | YAML path | Default | Description |
 |---|---|---|
 | `datapipelines.bootstrap.datasources-file` | (none) | Path(s) to YAML file(s) of datasource definitions registered **create-if-absent** at startup ([Datasources §8A](datasources.md#8a-bootstrap-registration-config-declared-datasources)). Files are read and entries registered in order; unreadable/unparseable files or a new entry failing [§9 validation](datasources.md#9-validation-rules) stop startup. Existing names, including soft-deleted names, are not recreated. There is one credential-only reconciliation exception: if the stored credential fails to connect and the file's credential succeeds, the stored credential is updated. Other fields stay unchanged; if neither credential works or the stored one cannot be decrypted, startup logs the fault and keeps the row. LAKE table seeds are reapplied idempotently to live entries on every boot. |
 | `datapipelines.bootstrap.examples-file` | (none) | Path(s) to JSON files loaded and structurally checked at startup. Content is imported when startup **creates** the `demo` workspace, as the system actor; an existing workspace is not reseeded. Optional arrays are `templates`, `parameter_sets` and `pipelines`: all templates across files import first, then all parameter sets, then pipelines. Optional `requires_datasources` lists names that must be visible to the target workspace; otherwise that file is skipped with a log entry. Import validation failures stop this startup seeding. Each entry — one template, one parameter set's import envelope, one pipeline's import body — is held to `datapipelines.web.max-request-bytes` (§3.31), the cap the REST import applies: an entry of more UTF-8 bytes than the cap refuses startup with `ExampleContentFileException`, naming the file, the entry's kind and name, its size and the limit, and no part of its content (#523). Files are deployment fixtures, not an update mechanism for an already-created demo workspace. |
 | `datapipelines.bootstrap.demo-api-key` | `dpk_DEMOPUBLIC42.THISKEYISPUBLICBYDESIGNDEMOONLYREADONLY222222222` | The full `dpk_<id>.<secret>` plaintext the demo workspace's public `api_caller` key is minted from (#224, rest-api §19). Public by design: the key's whole reach is the demo endpoints bound to it, and the same value renders on the site's demo-data page. **Blank = off** (no key minted, no demo endpoints, the page section hidden); a changed value rotates the key on the next boot (the old key is revoked, the configured one minted and bound). A malformed value, or an operator-selected non-default value under `hardened`, is a startup refusal (§7). |
+
+[//]: # (settings bootstrap end)
 
 **Cross-key rule:** `datasources-file` set while [`datapipelines.auth.bootstrap-admin-email`](#34-auth) is unset is a startup refusal naming both keys. Bootstrap-registered datasources are `created_by` that user, and registration runs before anyone has logged in, so the row is pre-provisioned from that address ([Auth §4.4](auth.md#44-bootstrap-admin)). `examples-file` carries no such rule: demo content seeding uses the system actor at startup.
 
@@ -340,16 +420,22 @@ The deployment-role settings ([Versioning §5.5](versioning.md#55-drafts-are-a-d
 
 > **Renamed in 075.** `datapipelines.deployment.name` — the deployment LABEL — is now **`datapipelines.env`** (`DATAPIPELINES_ENV`), documented in §3.23 beside the posture it is deliberately separate from. The old key is honoured for **one release**: set alone it still names the deployment and startup logs `event=config.deployment_name_deprecated`; set together with `datapipelines.env` and disagreeing, startup is refused naming both. See [Environments](environments.md).
 
+[//]: # (settings deployment begin)
+
 | YAML path | Env var | Default | Description |
 |---|---|---|---|
 | `datapipelines.deployment.authoring-enabled` | `DATAPIPELINES_DEPLOYMENT_AUTHORING_ENABLED` | `true` (`false` under the `hardened` posture — §3.23) | The authoring capability for pipelines, templates, parameter sets, visualizations and dashboards. `false` refuses their authoring writes with the family's `authoring.disabled` error and refuses startup if any of those families still holds drafts. Reads, released execution and import remain available; draft-pointer eligibility also follows this capability. A promotion receiver must set it to `false`: inbound pushes to an authoring-enabled deployment are refused. It also decides API version pins (#786): where it is `true` an API version may pin an eligible DRAFT pipeline version, where `false` only RELEASED ones. And it decides whether a stored namespace-writes opt-in on an endpoint key's GET binding admits writes (#1111, §3.22): read per request, so a restart with `false` suspends every opt-in and a restart with `true` reactivates the ones still stored. `true` under the `hardened` posture **refuses startup** (§3.23, §7). |
 | `datapipelines.deployment.name` | `DATAPIPELINES_DEPLOYMENT_NAME` | (unset) | Deprecated alias of `datapipelines.env`. Used, with a warning, when the new key is blank or still `local`; a different non-default new value and a different alias refuse startup. This alias is deliberately absent from the shipped YAML; use `datapipelines.env` for new deployments. |
+
+[//]: # (settings deployment end)
 
 #### Promotion (the deployment-to-deployment channel)
 
 Promotion is one deployment writing RELEASED content into exactly one configured higher environment ([Versioning §10](versioning.md#10-promotion-ui-driven-separate-use-case)). The credential is a server-kind API key (or the deprecated shared config secret below), presented as `DP-Promotion-Key`. `PromotionServerKeyFilter` creates a principal with the `promotion_receiver` key role: a stored key uses its key identity, while the legacy config secret uses the system actor. A deployment may hold the receiver half, the sender half, both, or neither.
 
 > **The receiver half is now a KEY, and the config value below is DEPRECATED (091).** Mint a `server`-kind API key on the API screen ([Auth §7.7](auth.md#77-key-kinds-and-published-endpoint-bindings)) and give it to the sending deployment as its `target.server-key`. A stored key is everything a config value cannot be: expiring, revocable, listed beside every other credential, rotatable without a restart, and stamped with a last-used time. `datapipelines.deployment.promotion.server-key` is still accepted for **one release** so an upgrade does not break an existing pair — and it WARNs at boot when set (§7). Both credentials open the same routes; the receiver tries the configured value first, then the key store.
+
+[//]: # (settings deployment-2 begin)
 
 | YAML path | Env var | Default | Description |
 |---|---|---|---|
@@ -362,6 +448,8 @@ Promotion is one deployment writing RELEASED content into exactly one configured
 | `datapipelines.deployment.promotion.run-budget-seconds` | `DATAPIPELINES_DEPLOYMENT_PROMOTION_RUN_BUDGET_SECONDS` | `45` | **Sender half (#523).** How long one press may go on STARTING steps: read before each step, the first included; a step in flight is never cut. When it is spent the press ends `paused`, says how many steps remain, and the next press continues from a fresh inventory. An integer in `1..120`, the same ceiling as the planning deadline: that validation has no longer request-long wait to copy, and the budget bounds only when a step may start (§7) |
 | `datapipelines.deployment.promotion.max-target-response-bytes` | `DATAPIPELINES_DEPLOYMENT_PROMOTION_MAX_TARGET_RESPONSE_BYTES` | `16777216` | **Sender half (#1168, #1169).** The most bytes the sender reads of ONE answer from its target, for every exchange (the inventory, the lake question, a push) and every status: no more than this plus one byte is taken from the stream, whatever the answer's `Content-Length` says, and a declared length over it is refused before the first read. Over it the inventory and the lake question are refused `pipeline.promotion.target_unreachable` with the reason `answer_too_large`, and a push is `unknown` (`unreadable_answer`). The deadline of an exchange is the request wait (120 s), counted from the start of the send: it covers the connection, the headers AND the body, so a body that stalls or dribbles past it is refused `answer_deadline` (a push: `unknown`, `no_answer`). This bounds one answer, not the sender's memory as a whole: readers that miss the inventory cache at once each hold an answer, and one answer is held more than once while it is decoded. An integer in `1048576..268435456` (1 MiB to 256 MiB). No environment needs to set it: the default admits about 41,000 objects of a measured shape (about 400 bytes per released object) |
 
+[//]: # (settings deployment-2 end)
+
 **On the SENDER, the value is whatever the receiver issued**: the `dpk_<id>.<secret>` plaintext of the receiver's `server` key, shown exactly once at minting. To rotate, mint a second server key on the receiver, update the sender's secret and restart the sender, verify promotion, then revoke the first key. The receiver needs no restart for stored-key minting or revocation. For the deprecated config secret, generate it with `openssl rand -base64 32`, configure the same value at both ends and restart both. Stored server keys authenticate as their own key identities, not the human who created them; revocation, expiration, a deactivated identity or a deactivated pinned workspace can refuse the credential.
 
 **The waits of one press, summed (#523, promotion-tree-walk R11).** The inventory read (connect 10 s + request 120 s), plus `plan-deadline-seconds`, plus `run-budget-seconds`, plus one step that started just inside the budget (10 s + 120 s): with the defaults **325 s** when no request of the target's lake question is made — about five and a half minutes, against a normal press of seconds. The lake question's own waits and its gather are added to this sum where that question is documented ([Versioning §10.5](versioning.md)). **What the sum does not hold:** what planning has in flight when its deadline passes, the ending of planning, and the building of each step's payload. Planning's allowances, each with the limit on its input and a sample measured once on one development machine over a heavy fixture (samples are records, not thresholds): **one statement** — under the statement ceiling; its cancellation once the deadline has passed at most 28 ms (the largest of 70 presses in seven runs, each with its last planning read blocked by a table lock, 2026-12-02), and a batch read's execution and first fetch at most 22 ms (2026-12-03); **one stored body's read and decode** — admitted in a request of at most `datapipelines.web.max-request-bytes` (§3.31), a template body also under `datapipelines.templates.max-body-chars` (§3.9): at about 2 MB, at most 252 ms for a parameter set, 64 ms for a pipeline, 55 ms for a dashboard and 38 ms for a visualization, and 70 ms for a template row with a 262,012-character body (2026-12-03). The limit is the request that admitted the body, not the stored size: a stored body can be larger than today's cap when the cap was lowered after the write, when an examples file seeded it before its entries were held to the cap (§3.18), or when it is a template's Edit copy of a version admitted under a larger cap; **one whole-collection step** (a sort's copy and its merge buffer, a list copy, a standalone array or map), with the limit on its collection: the plan's distinct releases or its planned objects, at most `max-plan-versions`; one tree's nodes, edges and diagnostics, at most `max-versions` nodes, `max-edges` edges and `max-blockers` diagnostics plus three (§3.35); the offenders, at most, for each of at most `max-plan-versions` planned releases, one per node of its tree (`max-versions`), one per diagnostic (`max-blockers` plus three) and one per datasource or pin it names directly (together at most `max-versions`), plus one unorderable and two per planned object; the ticked names, those of one form post, under Tomcat's form-post limit (unpinned, #1196); one dashboard's parameter names, those of one stored body admitted in a request of at most `datapipelines.web.max-request-bytes` (§3.31) — at most 11 ms (2026-12-03); the array of datasource names one provider batch binds, at most `datapipelines.release.dependencies.max-resolve-batch-size` (§3.35) — at most 0.6 ms at 256 names, the largest of three runs (2026-12-03) — or a collection no key bounds: one family's listed rows (no key bounds how many objects of a family a workspace holds), one object's released versions (no key bounds how many releases one object holds) and the datasource names the target reports for the workspace (no key bounds how many; the target's answer is at most `max-target-response-bytes`, #1168). Each listed row and each released version was mapped as one counted unit under the deadline before the step starts, the target's answer was decoded before the deadline opened and each of its names is added under one counted unit, and the step copies or allocates one reference for each; at 100,000 rows of one family, the largest of three runs, the two listing sorts went at most 16 ms and 2.5 ms between two reads of the clock (2026-12-03). The list or map a counted pass fills, presized at the head of the pass or grown by copying what it holds inside its own add or put, is part of that pass: it has no clock read of its own, it falls inside a block of at most 256 counted units, and its limit is its collection's; at 100,000 elements, the largest of three runs, a pass filling two lists went at most 8.1 ms and a pass filling a set at most 5.6 ms between two reads of the clock (2026-12-03); **the start of a planning transaction** — its connection acquire bounded by `spring.datasource.hikari.connection-timeout` (§3.13), at most 24 ms when the pool did not wait (2026-12-03); and **the ending** — the planning transaction's end, the target's cached inventory dropped, the refusal built. These are allowances, not a time bound: nothing here promises that a press ends by a time. So the sum is the allowance for the stated waits, and no promise for the whole press. A step with no answer in 120 s is `unknown` — the target may or may not have saved it; the next press's fresh inventory tells the two apart.
@@ -372,11 +460,15 @@ Promotion is one deployment writing RELEASED content into exactly one configured
 
 Where the AES data keys for every store covered by the shared-key encryption layer come from ([Datasources §7.1](datasources.md#71-encryption-at-rest), [§7.3](datasources.md#73-key-rotation)): datasource credentials, legacy unread sealed login-key copies (through `SecretSealer`; newly minted keys never store one), and management MFA active and pending authenticator seeds (through `SecretSealer`). Keep old keys while any ciphertext in any of those stores still needs their version; under `env`, version 1 (`datapipelines.db.encryption-key`) is required at every start and is never removed, so only an additional version can be retired ([Datasources §7.3](datasources.md#73-key-rotation)). The seam permits a customer's AWS/GCP/Azure/Vault key store implementation without changing the crypto — [Key providers](key-providers.md) is the implementer's guide; only the `env` implementation ships. Every ciphertext carries the key version as its first byte, which makes rotation lazy-safe.
 
+[//]: # (settings credential-key-provider begin)
+
 | YAML path | Env var | Default | Description |
 |---|---|---|---|
 | `datapipelines.db.key-provider` | `DATAPIPELINES_DB_KEY_PROVIDER` | `env` | Which provider supplies data keys. `env` is the only one this build ships and is today's behaviour, so a deployment that predates the seam needs **no config edit**. An unknown name refuses startup, listing what is shipped (§7) |
 | `datapipelines.db.encryption-keys` | Explicit YAML placeholder per entry | (unset) | `env` only. Additional keys as `version: base64`, for a rotation — e.g. `2: ${DATAPIPELINES_DB_ENCRYPTION_KEY_V2}`. Supply the map in YAML (or another structured Spring property source) and explicitly pass any referenced secret variable into the process. Each value is exactly 32 bytes base64-encoded; additional versions are integers `2..255`. Version `1` may **not** appear here: that version is `datapipelines.db.encryption-key` and has exactly one spelling. |
 | `datapipelines.db.encryption-key-current` | `DATAPIPELINES_DB_ENCRYPTION_KEY_CURRENT` | the highest configured version | `env` only. Which configured version NEW encryptions use. Existing rows keep decrypting under the version they carry, so flipping this rotates lazily rather than all at once ([Datasources §7.3](datasources.md#73-key-rotation)) |
+
+[//]: # (settings credential-key-provider end)
 
 **Every configured key is a bearer secret.** None of them is logged, put in an error message, put in an audit `details` map, or rendered by a `toString()` — the §7 violations name the *property* and the defect, never the value.
 
@@ -385,6 +477,8 @@ Where the AES data keys for every store covered by the shared-key encryption lay
 ### 3.21 Organisation
 
 These settings define the deployment's locale, currency, fiscal year, week and time zone. The Context receives them as `org_*` keys in each execution, with `org_currency_code` present only when configured. The name comes from the YAML path after the `datapipelines.org.` prefix, with dots and dashes replaced by underscores. A pipeline may shadow a Context key with a declared parameter of the same name and its own type. See [Pipeline Contract §7.2](pipeline-contract.md#72-whats-in-the-context--one-namespace-five-tiers).
+
+[//]: # (settings organisation begin)
 
 | YAML path | Default | Description |
 |---|---|---|
@@ -396,6 +490,8 @@ These settings define the deployment's locale, currency, fiscal year, week and t
 | `datapipelines.org.locale` | `en-US` | Deployment language and region, exposed as `org_locale`. Accepts `en-US` and `ar-AE` case-insensitively and exposes the canonical tag. An explicitly empty tag, spaces, scripts and extensions are invalid. |
 | `datapipelines.org.currency.code` | `empty` | Optional ISO 4217 code such as `AED`. Use three uppercase ASCII letters and a currency with defined minor units. Omitting it or setting it empty omits `org_currency_code` from Context. The legacy name and symbol remain independently configured. |
 
+[//]: # (settings organisation end)
+
 Environment variables follow §1's derivation rule. Use `DATAPIPELINES_ORG_LOCALE` and `DATAPIPELINES_ORG_CURRENCY_CODE` alongside `DATAPIPELINES_ORG_CURRENCY_NAME`, `DATAPIPELINES_ORG_CURRENCY_SYMBOL`, `DATAPIPELINES_ORG_FISCAL_START_DATE`, `DATAPIPELINES_ORG_WEEK_START` and `DATAPIPELINES_ORG_TIMEZONE`. On Helm, pass them through `extraEnv`.
 
 Restart to apply changes. Only deployment configuration sets the locale. Request headers, query parameters and pipeline values cannot change it. Startup reports all invalid settings together (§7).
@@ -403,6 +499,8 @@ Restart to apply changes. Only deployment configuration sets the locale. Request
 ### 3.22 Published endpoints
 
 The timeout bounds for a released pipeline published as a `GET` endpoint at `/api/<category>/<version>/<path…>` (round 074, re-rooted by 172's R-EP5). `timeout-default-seconds` is what a publish that names no timeout is stored with. The min/max pair clamps requested values at publish time **and clamps the stored value again when serving**. Retuning the bounds therefore changes the wait budget of existing endpoints after restart without rewriting their rows. The wait expiring returns `202`; it does not cancel the pipeline execution, which keeps its own executor deadlines.
+
+[//]: # (settings published-endpoints begin)
 
 | YAML path | Default | Description |
 |---|---|---|
@@ -417,6 +515,8 @@ The timeout bounds for a released pipeline published as a `GET` endpoint at `/ap
 | `datapipelines.endpoints.body-max-depth` | `32` | (#1038) The structured request body's nesting cap, `1`–`64`; the root object or array counts as depth 1. Applies on the same surfaces as `body-max-bytes`, and to an authored body fixture (template test case, release/test run, `templates/evaluate`); neither key imposes a property schema or a row count |
 | `datapipelines.endpoints.capture-window-seconds` | `900` | (#1043, published-mutation-apis §6, [REST API §26](rest-api.md#26-runtime-capture-of-published-mutations)) A positive integer: how long a runtime capture window a workspace administrator opens on one published POST, PUT or DELETE route admits new executions, unless stopped early. The deadline is stored when the window opens, so a later change never extends an open window. The window itself is a runtime administrator action, never configuration: there is no key that turns capture on |
 | `datapipelines.endpoints.capture-detail-retention-hours` | `24` | (#1043) A positive integer: how long a captured execution's private detail stays readable, counted from the execution's ADMISSION (not its finish, so a late-finishing run expires on the same clock). The expiry is stored at admission, so a later change never extends existing detail; every read refuses expired detail with `410 execution.capture.expired` whether or not the hourly retention tick has deleted it yet. Independent of result TTLs, execution history and reservation expiry |
+
+[//]: # (settings published-endpoints end)
 
 **Runtime capture (#1043).** Capture is off until a workspace administrator opens a window from the API console (ui-screens §4.18c) or `POST /api/v1/endpoints/{id}/captures`. The two keys bound only how long a window admits and how long its detail lives. The private writes themselves take no key of their own: each runs on the `datapipelines.executor.lifecycle-write-timeout-seconds` statement bound (§3.2), through two capture writers per instance draining a per-run queue of 256 — fixed, not configurable — and a run never waits on them, so the bound decides only how long one slow diagnostic write may hold a writer (metadata-db §4.63). An operator who wants a shorter exposure:
 
@@ -439,11 +539,15 @@ The two variables an organisation sets (round 075). [Environments](environments.
 
 **The environment's NAME belongs to the org; the POSTURE belongs to the product.** Organisations have `dev`, `qa`, `uat`, `perf`, `sandbox-eu`, `prod` — any names, any count — and the product must never branch on one: a single-server user honestly writes `prod` as their label, and the first `if (env == "prod")` anywhere locks them out of authoring on the only server they have. What the product branches on is a **closed, two-valued posture** with the documented semantics below, and the org maps each of its environments onto one.
 
+[//]: # (settings environment-and-posture begin)
+
 | YAML path | Env var | Default | Description |
 |---|---|---|---|
 | `datapipelines.env` | `DATAPIPELINES_ENV` | `local` | The org's label for this deployment. Grammar: `[a-z0-9][a-z0-9_-]{0,31}` — lowercase letters, digits, `_` and `-`, at most 32 characters. It is the boot line's identity and the `source_env` a promotion receiver records; **nothing branches on it** (pinned by a guard test) and it is deliberately not on `/info`, which is permitAll |
 | `datapipelines.posture` | `DATAPIPELINES_POSTURE` | (none) | The product's stance: `development` or `hardened`. **There is no shipped default.** §7 supplies `development` only when `datapipelines.env` is `local`; any other environment with no posture refuses to start, naming both variables — explicit beats guessed |
 | `datapipelines.demo` | `DATAPIPELINES_DEMO` | (empty) | Comma-separated sample-data families selected by the launcher: `nyc`, `trade`, `lake`. `app.sh` uses this selection to choose Compose profiles, mounts and bootstrap file paths; the JVM itself logs the parsed names and refuses a non-empty selection under `hardened`. Setting this property alone on a bare jar does not download files or provision demo databases: configure the bootstrap paths and registered datasources separately. Empty = no launcher-selected demo families. |
+
+[//]: # (settings environment-and-posture end)
 
 #### The posture table (normative)
 
@@ -509,10 +613,14 @@ Every LAKE engine initialization emits `SET memory_limit = '<explicit-or-default
 
 A `LAKE` datasource whose data is on S3 needs DuckDB's `httpfs` and `aws` extensions, and the Iceberg catalog kinds additionally need `iceberg` (which itself requires `avro`). Where those binaries come from is this key. It is an **operator-level** key — one value for the whole deployment, restart-to-change — deliberately NOT a per-datasource `properties.dialect.*` entry: which extension files the engine may load is a deployment security posture, not row data.
 
+[//]: # (settings duckdb-extension-directory begin)
+
 | YAML path | Env var | Default | Description |
 |---|---|---|---|
 | `datapipelines.duckdb.extension-directory` | `DATAPIPELINES_DUCKDB_EXTENSION_DIRECTORY` | (empty) | A directory holding pre-populated DuckDB extensions in the engine's own layout (`<dir>/v<core-version>/<platform>/<name>.duckdb_extension`). Must be an absolute path with no quotes, backslashes, whitespace or control characters (it is interpolated into a `SET` statement; a value that would need escaping is refused, matching the `temp_directory` grammar) |
 | `datapipelines.duckdb.memory-limit` | `DATAPIPELINES_DUCKDB_MEMORY_LIMIT` | (empty) | (153, #136) The deployment-wide default `memory_limit` every `LAKE` engine build gets when a datasource declares no `properties.dialect.memory_limit` of its own — likewise **operator-level**, restart-to-change, deliberately not a datasource property: it is a capacity decision about the box, not row data. Empty keeps §3.24's derived 25 %-of-container default exactly. A non-empty value is a DuckDB size string, the same grammar as `properties.dialect.memory_limit` (`512MB`, `2GB`, …; a `%` is refused), used **verbatim, with no cap** — the operator's own number. **Validated at startup**: an invalid value fails fast at context start naming this key and the grammar, rather than silently falling back to the derived default. Precedence is §3.24's per-datasource `properties.dialect.memory_limit` first, then this key, then the derived default |
+
+[//]: # (settings duckdb-extension-directory end)
 
 **Operator instruction:** set `DATAPIPELINES_DUCKDB_MEMORY_LIMIT=8GB` in `deploy/secrets.env` (or the deployment's own env file) and restart the app — the value is read once at wiring, not per pool build, so every `LAKE` datasource without its own `properties.dialect.memory_limit` picks it up on its next pool build after the restart (a fresh cold engine; the first query after restart is cold, the next warm). Confirm it took effect over a `LAKE` connection with `SELECT current_setting('memory_limit')` (reports the exact configured value, e.g. `8.0GB`) or `SELECT * FROM duckdb_memory()` (the engine's own memory-accounting view, `docs/staging.md` §"Memory accounting" — its buffer manager budget reflects the same limit). Helm operators (`deploy/helm/`) set these two keys through the chart's `duckdb.memoryLimit` and `duckdb.extensionDirectory` values instead of an env file — the chart renders them as these env vars when non-empty (an empty value renders no entry, inheriting the image's bundled extension directory), and an `extraEnv` double mapping of either is refused at render time (#140, deployment.md §6.4).
 
@@ -530,12 +638,16 @@ extensions from the default repository remain available to the view prelude. See
 
 How long a **retired** connection pool may keep connections out before it is closed regardless ([Datasources §5.2](datasources.md#52-pool-lifecycle), round 094). A datasource that is edited or deleted has its pool taken out of the live map at once and soft-evicted; the pool itself is closed when the statements already running on it finish — or at this ceiling, whichever comes first, so a genuinely hung statement cannot pin a deleted datasource's pool forever. Each hard close logs one WARN naming the datasource and the connections it took down, and increments `datapipelines.datasource.pool.hard_closed` ([Observability §4.1](observability.md#41-metric-naming)).
 
+[//]: # (settings datasource-pools begin)
+
 | YAML path | Default | Description |
 |---|---|---|
 | `datapipelines.datasources.retire-ceiling-seconds` | `derived` | Positive seconds a retired pool may hold connections before the reaper hard-closes it. **`derived` means `datapipelines.executor.node-query-timeout-seconds` + 30** (so `90` with the shipped defaults). This derivation uses only the flat timeout: it does not include longer per-dialect, datasource, pipeline or node overrides. Set an explicit ceiling when those longer-running statements must finish while a retired pool drains |
 | `datapipelines.datasources.managed-retire-ceiling-seconds` | `derived` | The same ceiling for a retired **managed lake reader generation** only (#824); every other retired pool keeps `retire-ceiling-seconds`. **`derived` means `datapipelines.executor.node-query-timeout-max-seconds` + 30** (so `930` with the shipped defaults): a managed node may raise its own statement timeout up to that maximum, and a generation is retired by its age bound or the freshness tick, never because its readers finished. Positive when set. The managed lake's reads rule (§7) counts this ceiling ([Datasources §5.2](datasources.md#52-pool-lifecycle)) |
 | `datapipelines.datasources.file-roots` | (none) | Comma-separated absolute directories a **file-backed** in-process datasource (H2 `file:`/bare path, SQLite, DuckDB file) may live under (#186). **Empty = no file-backed datasource is registrable by anyone, super admin included** — in-process engines run their SQL inside the server's JVM, so their files live only where the deployment declares. Each root must exist and be a directory or startup refuses, naming the key. Registration normalizes the path (symlinked parents AND the file itself resolved — a final-component symlink aimed outside every root, or a dangling one, is refused; the parent must exist; `..`, `~` and URL-encoded separators are refused before normalization is trusted) and requires it under a root — re-checked at every pool build, so a file moved out of its roots refuses its next build ([Datasources §4.2A](datasources.md#42a-connect-time-setup-and-typed-dialect-configuration)). The demo's sample datasources need the read-only sample volume: `app.sh --demo …` exports `/srv/sample` for you ([Datasources §9](datasources.md#9-validation-rules)) |
 | `datapipelines.datasources.metadata-host-aliases` | (none) | Comma-separated other names for the host in `spring.datasource.url` (#1236): DNS names or IP addresses, no port. A datasource whose connection reaches the metadata database under any of them is refused, at save and before every connection ([Datasources §5.10](datasources.md#510-the-metadata-database-is-never-a-datasource)). Set it when the database answers to more than one name: the container's service name and the host's published address, a primary and its pooler, an IP and a DNS name. The application resolves no name itself, so a name it has not been told about is not recognised |
+
+[//]: # (settings datasource-pools end)
 
 **Why the default is derived rather than a number.** The ceiling and the node query timeout are the same fact seen twice: a deployment that raises `node-query-timeout-seconds` to 600 and leaves a literal `90` here would start hard-closing pools out from under statements that are still legitimately running, and nothing would tell it. Deriving makes the two move together; an explicit value opts out.
 
@@ -544,6 +656,8 @@ How long a **retired** connection pool may keep connections out before it is clo
 Outbound mail ([Auth §5A.8](auth.md#5a8-mail-the-welcome-mail-and-the-new-user-notice)) — the SMTP transport for welcome/password-reset mail, new-user notices to sys-ops, and scheduler notifications when separately enabled (§3.29). It uses host, port, username, password and STARTTLS; Postmark's message-stream header is optional. SMTP connect time is bounded to 10 seconds and read/write time to 30 seconds in `SpringMailSender`; these bounds are code constants, not additional settings.
 
 **Mail is enabled exactly when it is configured — there is no `enabled` key.** Mail is on iff `host` AND `from` are both set. A flag that could disagree with the fields it summarises is the YAML-boolean trap the house has already logged; "configured" is the only honest definition of "on" for an outbound adapter. Every half-configured shape refuses startup naming the field (§7).
+
+[//]: # (settings mail begin)
 
 | YAML path | Default | Description |
 |---|---|---|
@@ -557,6 +671,8 @@ Outbound mail ([Auth §5A.8](auth.md#5a8-mail-the-welcome-mail-and-the-new-user-
 | `datapipelines.mail.ops-to` | (none) | The sys-ops sink for the "New user" notice — one address or a comma list. Empty = no new-user notices, even with mail on. Set without `host` = refused (a sink nobody can reach is a misconfiguration, not a preference) |
 | `datapipelines.mail.message-stream` | (none) | Postmark's `X-PM-Message-Stream` header. Set = added to every message; empty = nothing is added |
 
+[//]: # (settings mail end)
+
 **Cross-key rule:** mail on requires `datapipelines.auth.base-url` (§3.4) — the welcome mail carries the login URL, which is built from it and never from a request's origin ([Auth §5.2](auth.md#52-clientregistration-bean-built-at-startup)).
 
 **What the admin screen shows** follows from the derivation: with mail on, the create-user and reset-password actions no longer display the one-time password — it went to the user, and the screen says so with the send's outcome; with mail off they show it as before ([UI §4.12](ui-screens.md#412-admin-user-management-admin-scope-only)).
@@ -564,6 +680,8 @@ Outbound mail ([Auth §5A.8](auth.md#5a8-mail-the-welcome-mail-and-the-new-user-
 ### 3.28 Script evaluation (7b, #7)
 
 The budgets every script evaluation runs under — the save/release test suite of a script template, `templates_evaluate` / `POST /api/v1/templates/evaluate`, the editor preview, and the SCRIPT node (7c). ONE pool bean serves all of them: every SCRIPT node of every execution draws from the same slots the template surfaces use, and each row-mode batch and each declared invariant is its own evaluation taking one. The pool is the record's §4.3 bulkhead: at most `pool-size` evaluations run at once, and `pool-queue` bounds the evaluations ADMITTED in total (running plus waiting — an abandoned evaluation keeps its slot until its thread ends). Admission is immediate: a submission past the admission bound is refused at once, while an evaluation admitted just inside the bound waits for a running slot for at most its own wall clock — for a SCRIPT node, its deadline minus the cancellation grace, so the wait spends the node's budget. A submission past the bound, or a wait outliving that wall clock, is the record §4.3's pool-refusal (§13.18, 7c); it fails the node, and the executor's fail-fast (dag-executor §2) aborts the siblings.
+
+[//]: # (settings script-evaluation begin)
 
 | YAML path | Default | Description |
 |---|---|---|
@@ -586,6 +704,8 @@ The budgets every script evaluation runs under — the save/release test suite o
 | `datapipelines.script.js.max-result-mb` | `64` | Serialized result budget, MiB, at least 1; measured before host parsing. |
 | `datapipelines.script.js.max-input-mb` | `64` | Serialized input budget, MiB, at least 1; refused before the Context starts. |
 
+[//]: # (settings script-evaluation end)
+
 **Operator instruction:** Helm operators (`deploy/helm/`) set these nine keys through the chart's `script.js.*` values instead of an env file (deployment.md §6.4) — all nine empty by default, an empty value rendering no env entry (the image's own isolate directory and the app's derived isolate memory stay in force), an `isolateDir` outside the image's launcher-path entries refused at render time, and an `extraEnv` double mapping of any of the nine refused like the DuckDB keys.
 
 **Removed keys (script-node-rename lane, owner ruling 2026-10-20):** the nine budgets lived at `datapipelines.transform.*` before the TRANSFORM→SCRIPT node-type rename. There is no alias: a `datapipelines.transform.*` key binds nothing, and startup refuses BY NAME (§7, `checkRemovedTransformKeys`) telling the operator to rename it. This is the §3.17 rule again — a removed key is refused for being set at all, value notwithstanding.
@@ -593,6 +713,8 @@ The budgets every script evaluation runs under — the save/release test suite o
 ### 3.29 Scheduler (#9)
 
 The scheduler's knobs ([Scheduler](scheduler.md)). Every instance serves the schedule REST routes; `enabled` decides whether THIS instance also dispatches. The library underneath (db-scheduler) reads its own `db-scheduler.*` prefix, and `application.yml` feeds it from these keys (§5) — the library's own defaults (ten threads, a 30-minute shutdown wait) never apply, and `db-scheduler.*` is not an operator surface. Each bound below is enforced when the keys bind: a value outside it refuses startup, naming the key.
+
+[//]: # (settings scheduler begin)
 
 | YAML path | Default | Description |
 |---|---|---|
@@ -615,11 +737,15 @@ The scheduler's knobs ([Scheduler](scheduler.md)). Every instance serves the sch
 | `datapipelines.scheduler.notifications.batch-size` | `20` | Maximum deliveries the sender claims and settles per tick. The sender task uses `tick-interval-seconds` as its fixed delay and runs on a dispatching instance only. 1–200 |
 | `datapipelines.scheduler.notifications.backlog-max` | `1000` | Hard cap on pending deliveries per deployment, with serialized admission (enqueue and resend share one transaction-scoped advisory lock). Resend at the cap is refused with `409 schedule.notification.backlog_full`. Beyond it a new delivery is written `failed` / `backlog_full` — visible on the run, never dropped silently. ≥ 1 |
 
+[//]: # (settings scheduler end)
+
 Scheduled runs keep the instance's execution timeout (`datapipelines.executor.execution-timeout-seconds`) and ask for the maximum result TTL (`datapipelines.result.ttl-max-seconds`); there is no scheduler-specific budget in v1. One Spring Boot key is set with them: `management.health.db-scheduler.enabled: false` — the library's health indicator reports DOWN on an API-mode instance (it never starts there), and a dispatcher stall must not restart a pod; watch the scheduler's metrics instead ([Observability §4](observability.md#4-metrics)).
 
 ### 3.30 Parameter engine (#194)
 
 The parameter engine's limits ([the design record](superpowers/specs/2026-09-21-parameter-engine-design.md) §11). The save-time validator reads the collection, expression and option caps (every one enforced BEFORE the set's graph is built, and the collection caps before their members are even read), and the shared value validator reads `max-regex-steps` and `max-input-length` — the latter is the ENGINE's `max_length` default for a STRING or BINARY `INPUT` that declares none (a pipeline parameter keeps none, record P34). The evaluate keys (the timeouts, the selector bulkhead, the binds and the response budget) are read by the runtime. Each bound below is enforced at boot (§7) and again when the keys bind (`ParametersProperties` → `ParametersConfig`), naming the key.
+
+[//]: # (settings parameter-engine begin)
 
 | YAML path | Default | Description |
 |---|---|---|
@@ -639,6 +765,8 @@ The parameter engine's limits ([the design record](superpowers/specs/2026-09-21-
 | `datapipelines.parameters.max-waiting-selector-queries` | `64` | Selector statements admitted beyond the running ones per JVM. Once running plus waiting capacity is full, admission refuses immediately. `0` permits no waiting capacity. 0..1024 |
 | `datapipelines.parameters.max-evaluate-response-bytes` | `4194304` | An evaluate response's byte budget. 65536..67108864 |
 
+[//]: # (settings parameter-engine end)
+
 No options cache in round one (`selector-cache-ttl-seconds` is deliberately absent — the record's §11: authority-aware keys and invalidation are its price, and it lands when a measured query count says it must).
 
 Retention of the evaluation history (`parameter_evaluations` and their `parameter_evaluation_queries`, #376) has no key of its own — the dashboard refreshes' precedent: finished records are deleted by the execution-event retention step, on the same hourly tick and the same cutoff as `datapipelines.executions.event-retention-days` (§3.11, 7 days), one bounded batch per tick; a record left `RUNNING` past `evaluate-timeout-seconds` plus a fixed one-minute margin is closed `INCOMPLETE` on that tick — see [Metadata DB §8.1/§8.5](metadata-db.md). A retention key of its own would be an additive change (the workspace spec's §11.5).
@@ -649,15 +777,21 @@ The request-body cap (pipeline-contract §13.21, [REST API §4.2](rest-api.md#42
 
 The bound below is enforced at boot (§7, `checkRequestLimits`) and again when the key binds (`RequestLimitsProperties`).
 
+[//]: # (settings web-request-limits begin)
+
 | YAML path | Default | Description |
 |---|---|---|
 | `datapipelines.web.max-request-bytes` | `2097152` | Request-body limit in bytes (2 MiB) on `/api/v1` and `/mcp`, refused with `413 request.body_too_large` (`details.limit_bytes`). GET, HEAD and OPTIONS bypass the filter. The visualization-test screenshot upload route uses its fixed 4 MiB limit and `visualization.test.screenshot_too_large` instead; this key does not change that limit or UI form limits. It also bounds each entry of a `datapipelines.bootstrap.examples-file` (§3.18), measured as that entry's import body at startup (#523). 65536..67108864 |
+
+[//]: # (settings web-request-limits end)
 
 Tomcat's swallow budget is the cap's counterpart on the connection: `server.tomcat.max-swallow-size` (default `2MB`, [§3.13](#313-server)) bounds how much of a REFUSED body the container drains before closing it, so an abandoned over-cap upload costs the connection, never the server.
 
 ### 3.32 Persistence batching (#266)
 
 The batching writers in front of three stores ([DAG Executor §10](dag-executor.md#10-sse-event-integration), [Auth §10](auth.md)): the audit log (`audit_log`), the durable execution-event record (`execution_events`) and the one-hour Redis replay log. The audit log's writer **ships switched off** (`audit.enabled`, below): by default only the two execution-event stores are batched. Callers await a bounded durability attempt; an execution-event write that remains unresolved at its wait bound is reported as `indeterminate`, not claimed committed. The execution row itself (`pipeline_executions`: the RUNNING insert and the terminal UPDATE) is never batched. Each store gets its OWN writer and admission accounting. The byte counts are sink-provided item sizes, not measured heap, and each empty writer may admit one item larger than its byte bound; do not treat three times `queue-max-bytes` as an absolute process-memory cap. Every bound is validated when the keys bind (`PersistenceProperties` → `BatchingConfig`), naming the key.
+
+[//]: # (settings persistence-batching begin)
 
 | YAML path | Default | Description |
 |---|---|---|
@@ -672,6 +806,8 @@ The batching writers in front of three stores ([DAG Executor §10](dag-executor.
 | `datapipelines.persistence.writers` | `4` | Writer threads per store (= partitions; one execution's, or one key's, items always share one). It also sizes the `dp-event-persist` pool that the execution row's RUNNING insert, its terminal UPDATE and every writer's direct fallback share — so `1` serialises all three behind one fallback whose JDBC call outlives its bound (the bound stops the wait, not the driver call). ≥ 1 |
 | `datapipelines.persistence.shutdown-drain-ms` | `10000` | How long the shutdown drain flushes — all writers in parallel, after the web server's graceful drain — before it reports what it could not write. 0..25000 (inside Spring's 30 s shutdown phase) |
 
+[//]: # (settings persistence-batching end)
+
 What these keys never change: an audit row written inside the caller's transaction joins that transaction (it commits and rolls back with it; [Auth §10](auth.md)); per-key and per-execution order; the retry dedup (the event record's `ON CONFLICT (execution_id, event_id)`, the replay's first-copy-per-event-id); the loss window, which exists only for the non-awaited `submit` path — no production caller yet ([Observability §7](observability.md)).
 
 ---
@@ -679,6 +815,8 @@ What these keys never change: an audit row written inside the caller's transacti
 ### 3.33 Visualizations and dashboards (#10)
 
 The bounds of the two dashboard documents' strict readers ([Dashboards §2](dashboards.md), the [dashboard implementation spec](superpowers/specs/2026-09-28-dashboard-implementation-spec.md) §3). Each collection bound is checked BEFORE the collection's members are read, so a document cannot make the read work in proportion to its own size; a document over one is refused `visualization.validation.body_invalid` / `dashboard.validation.body_invalid` with `details.reason` `too_many` (or `too_large` for the configuration) and `details.config_key` naming the key. The runtime's keys are in §3.34. The test-session TTL uses the flat `session-ttl-minutes` key — the shipped key grammar is exactly two levels (`datapipelines.visualization.<key>`); §3.33's row is its definition. Each bound below is enforced at boot (§7) and again when the keys bind (`VisualizationProperties` → `VisualizationConfig`), naming the key.
+
+[//]: # (settings visualizations-and-dashboards begin)
 
 | YAML path | Default | Description |
 |---|---|---|
@@ -691,6 +829,8 @@ The bounds of the two dashboard documents' strict readers ([Dashboards §2](dash
 | `datapipelines.visualization.max-columns-per-input` | `256` | Columns of one input contract — refused before any column is read; the fixture check is rows × this. 1..4096 |
 | `datapipelines.visualization.session-ttl-minutes` | `60` | A visualization test session's TTL in minutes (the spec's §11.2, owner-confirmed 2026-09-28): the run's `expires_at`, the preview capability's deadline, and the latest deadline the submit-minted upload capability may carry. 1..1440 |
 
+[//]: # (settings visualizations-and-dashboards end)
+
 A renderer configuration also nests at most 32 levels and a literal parameter value at most 2 (a scalar, or a list of scalars) — constants, like the request mappers' Jackson constraints (§3.31), refused `too_deep` by a bounded walk that never uses the host stack.
 
 ---
@@ -700,6 +840,8 @@ A renderer configuration also nests at most 32 levels and a literal parameter va
 The server side of a dashboard refresh ([Dashboards §5](dashboards.md), the [implementation spec](superpowers/specs/2026-09-28-dashboard-implementation-spec.md) §9.4–§9.6): how many refreshes and executions may run at once, how many bytes a source and a refresh may hold in memory, and the deadlines. Every default is the number the owner confirmed on 2026-09-28. Each key is bound-checked at boot (§7) and again when the keys bind (`DashboardRuntimeProperties` → `DashboardRuntimeConfig`), naming the key; four RELATIONS are refused and one is warned (below the table).
 
 **The admission counters are JVM-LOCAL**, like `ExecutionSlots` (the parameter-engine record's 050/R2 shape): two API instances each admit `max-concurrent-refreshes-per-workspace` refreshes of one workspace and `max-concurrent-dashboard-executions-per-instance` executions. A cluster-wide count is a later decision; nothing here is a per-user cap — a dashboard execution takes no per-user slot (D53), so a refresh never starves the viewer's own runs.
+
+[//]: # (settings dashboard-runtime begin)
 
 | YAML path | Default | Description |
 |---|---|---|
@@ -713,6 +855,8 @@ The server side of a dashboard refresh ([Dashboards §5](dashboards.md), the [im
 | `datapipelines.dashboards.timeouts.max-refresh-seconds` | `900` | The cap on any refresh deadline — the dashboard validator's bound on `timeouts.refresh_seconds` and on every occurrence's `timeout_seconds`. 1..7200 |
 | `datapipelines.dashboards.timeouts.parameter-lock-seconds` | `30` | How long the client holds the parameter lock while a parent change evaluates. 1..600 |
 | `datapipelines.dashboards.timeouts.render-seconds` | `20` | The browser dashboard runtime's default render allowance per visualization, supplied in its runtime config. A host's positive `renderTimeoutMs` mount option overrides it. This is not the server's pipeline execution deadline. 1..600 |
+
+[//]: # (settings dashboard-runtime end)
 
 The five relations, each judged at boot naming both keys and values. Four are REFUSED: `default-refresh-seconds` ≤ `max-refresh-seconds`; `max-bytes-per-source` ≤ `max-bytes-per-refresh`; `max-executions-per-refresh` ≤ `max-concurrent-dashboard-executions-per-instance`; and `max-executions-per-refresh` ≤ the executor's `max-concurrent-executions-per-instance` (§3.2; the deprecated `…-global` alias's value when that is what runs) — the last two because a maximal refresh could otherwise never be admitted, a permanent 429. One is a WARNING: `max-concurrent-dashboard-executions-per-instance` ≤ the executor's ceiling (a higher dashboard cap is permitted and still limits overlapping refresh reservations; executor leases release earlier, per execution). A refresh that needs more distinct executions than the smaller of `max-executions-per-refresh` and the executor's ceiling is refused at once — not after `max-wait-seconds` — as `429 dashboard.refresh.saturated` with `details.reason = never_admissible`, the count, the ceiling and its key ([Pipeline contract §13.23](pipeline-contract.md#1323-dashboards)); a genuinely full instance answers `details.reason = busy`. Save and promotion import both validate against this instance's `max-executions-per-refresh`, so only a dashboard saved or imported before a bound was lowered can reach that state; saved dashboards whose static all-source invocation upper bound exceeds the ceiling are named once at boot in a WARN `event=config.dashboards_above_refresh_ceiling` (`workspace/name@version`, each upper bound, the ceiling and its key). This is a conservative warning: equal evaluated bindings or a targeted refresh can need fewer executions. Review the dashboard and ceiling before raising the key or reducing sources. The earliest deadline wins: the refresh's own, an occurrence's `timeout_seconds`, and the source's own executor limits.
 
@@ -748,6 +892,8 @@ raises `<family>.release.dependency_limit` (422, `details.limit` naming the boun
 (`ReleaseDependencyProperties`), refusing startup by key name. The mutation lock and blocker-detail bounds are also shared by
 other family lifecycle paths that receive `ReleaseBounds`.
 
+[//]: # (settings release-dependencies begin)
+
 | YAML path | Default | Description |
 |---|---|---|
 | `datapipelines.release.dependencies.max-depth` | `32` | The longest dependency path from the root, in edges (`limit: depth`). 1..256 |
@@ -759,6 +905,8 @@ other family lifecycle paths that receive `ReleaseBounds`.
 | `datapipelines.release.dependencies.max-resolve-batch-size` | `256` | (#786, record §25.4) At most this many requests of one family per provider call while a release plan is read; a larger closure is read in more batches, never refused for its batch count. 1..256 |
 | `datapipelines.release.dependencies.metadata-timeout-seconds` | `30` | (#786, record §25.4 erratum 6) The ONE cumulative deadline of a release plan's metadata reads, opened when the plan starts: no provider batch starts after it, and an expired plan is refused `<family>.release.metadata_unavailable` (503, `Retry-After: 5`, nothing released, no partial plan; logged at WARN without a stack). 1..120 |
 | `datapipelines.release.dependencies.statement-timeout-seconds` | `5` | (#786, record §25.4) The ceiling of one provider statement inside that deadline, handed to the planning walk's limits. 1..30, and never above `metadata-timeout-seconds` (startup refuses naming the key). Every release provider reads through the one statement ceiling's own template (`PostgresStatementCeiling`), inside the plan's transaction: immediately before EACH statement it sets PostgreSQL's `statement_timeout` for that transaction (`SET LOCAL`) to the smaller of this ceiling and the time left of the plan's deadline (rounded up to 1 ms, never to the unbounded 0), so a later statement of one read gets only what is left at its start; a spent budget refuses the statement instead of running it, and a cancelled one ends the plan by time. The setting in force before the read is put back after it. The ceiling's own two short statements — the one that reads that setting and the one that sets it — run before the bound is live; the metadata pool sets no `statement_timeout`, so nothing of ours bounds them, and each reads or sets one setting and takes no lock. |
+
+[//]: # (settings release-dependencies end)
 
 ### 3.36 Managed lake (dp-lake, #785)
 
@@ -803,6 +951,8 @@ defaults comes from lane 997 ([#819](https://github.com/msabiransari/datapipelin
 ruling 2026-11-15, [#1006](https://github.com/msabiransari/datapipelines/issues/1006)): the admission covers the engines
 the product owns. An author's embedded DuckDB datasource has no memory limit of its own and is not in the sum, and
 neither is a LAKE datasource other than the managed one; leave room for them in `process-reserve` or the limit.
+
+[//]: # (settings managed-lake begin)
 
 | YAML path | Default | Description |
 |---|---|---|
@@ -850,13 +1000,19 @@ neither is a LAKE datasource other than the managed one; leave room for them in 
 | `datapipelines.lake.retention.protection-days` | `7` | How long a superseded catalog revision stays protected, which is also the replay horizon (P6/P7). **The one authority for the protection window** (#939): the settle sweep's stamp, the reader lease deadline and the boot rule all read it, and the sweep keeps `lake_control.protection_interval` equal to it as a mirror ([Lake §8](lake.md#8-settlement-and-recovery)). Read at start-up, with no live reload: after the instances are restarted or recreated with a new value, their next normal-mode sweep uses it for revisions finalised afterwards; a deadline already stamped is never changed. Every instance must carry the same value. ≥ 1 |
 | `datapipelines.lake.retention.orphan-grace-hours` | `72` | The age past which an unreferenced file may be removed (P6). A safety premise: `orphan-grace-hours × 3600` must exceed `job-timeout` + `statement-timeout-seconds` + 3600, or startup is refused |
 
+[//]: # (settings managed-lake end)
+
 ### 3.37 Optional Business identities and authorization (#1292)
+
+[//]: # (settings business-identities begin)
 
 | Property | Default | Description |
 |---|---|---|
 | `datapipelines.business.enabled` | `false` | (#1292, env `DATAPIPELINES_BUSINESS_ENABLED`) Enables optional Business identities and authorization metadata in the separate `business_auth` schema. Off by default: when `false`, startup creates no `business_auth` schema or Flyway history and loads no Business beans; an existing Business installation is kept inert and may be disabled only when zero Business write admissions, transitions, or pending command receipts remain unsettled. When `true`, startup runs the isolated `business_auth` Flyway history under a PostgreSQL advisory lock, enforces runtime-login privilege isolation (including denying `SELECT` on `business_auth.flyway_schema_history`), verifies built-in seeds, and on re-enable rotates `restore_epoch`, bumps `authorization_revision`, revokes prior active sessions, and quarantines pending identity links. Must be `true` or `false` when set (§7) |
 | `datapipelines.business.auth.managed-jwks-origins` | empty | (#1293 round 5, R5-D5) The origins a Business service key's `managed_jwks` set may be fetched from: a list of exact `https` origins (`https://host[:port]`, no user info, path, query or fragment), each canonicalized as the provider metadata client does. Empty means no managed key set is fetched and every `managed_jwks` pin is refused `400 managed_jwks_origin_not_approved` before any request. The request carries no origin list: an `approved_origins` field in a key pin body is an unknown field (`400`). A bad entry refuses startup (§7) |
 | `datapipelines.business.auth.native-redirect-origins` | empty | (#1293 round 5, R5-D5, R5-D7) The origins a `native` Business client may return to: a list of exact `https` origins, same form and canonicalization as above. A native redirect must be an exact `https` URI with a host whose origin is listed, checked on create and on every `PUT` that submits redirects (`400 invalid_native_redirect`, `400 native_redirect_not_approved`). Empty means no native client can be registered. A browser client is unaffected. A bad entry refuses startup (§7) |
+
+[//]: # (settings business-identities end)
 
 ---
 
@@ -1514,6 +1670,14 @@ The following index records the bindings, wiring and effect-producing consumers 
 
 ## 9. Keeping this reference current
 
+The setting tables and example lists of §§2–3 are generated. To add or change a setting:
+
+1. Edit its entry in `config/settings.yml`, or add one and place its key in a table under `reference:`. A published entry is never edited. Append the next `version` instead.
+2. Run `./gradlew :modules:application:generateSettingsReference`. It rewrites the marked parts of this file and nothing else.
+3. Commit both files. `:modules:application:checkSettingsReference`, part of `check`, fails when they disagree and names the first line that differs.
+
+The catalog describes settings. It is not application configuration, and Spring never reads it. A default is changed in the code or in `application.yml` first, and the entry then has to agree with it. The §3.23 posture comparison and the YAML blocks of §§5–6 stay hand-written.
+
 `ConfigurationReferenceSpecDriftTest` runs in the normal app test/build lifecycle. It independently flattens packaged YAML with Spring's loader and discovers compiled `@ConfigurationProperties` annotations (including constant prefixes), recursively walking constructor-bound fields and list/map members. It checks:
 
 - Exact key/value equality between §5 and packaged base YAML, including complete environment placeholder expressions. A changed default, alias, nested fallback, added key or removed key fails.
@@ -1522,6 +1686,7 @@ The following index records the bindings, wiring and effect-producing consumers 
 - An explanatory table row for every packaged leaf and every discovered bound field, including fields omitted from packaged YAML. A prose mention alone does not count.
 - Documentation for direct literal property reads and named key constants; legacy settings explicitly refused at startup remain documented as removals.
 - Launcher case arguments and tracked sample-data defaults stay documented; the directly configurable launcher wait/port/project defaults match their shell fallbacks.
+- The packaged catalog and the generated tables hold exactly the same keys, each of them declared by the shipped YAML, a compiled binding or a direct read. Its environment names are exactly the placeholders of the shipped YAML, and its typed defaults agree with the shipped fallbacks and posture files.
 - Reverse coverage of application-key rows, against compiled/direct declarations, with explicit reserved exceptions for the unimplemented tracing controls. Shipped YAML alone cannot satisfy this reverse check.
 
 The existing group-specific tests still check code defaults, enum bounds, validator rules and deployment mappings. `scripts/compose-env-audit.sh` checks the Compose/env-file forwarding contract; chart drift tests check the Helm mappings. Gradle's shared test convention declares repository files as task inputs, so a documentation-only edit re-runs the checks. `DocsRenderTest`, `DocsLinkRewriteTest` and `scripts/docs-audit.sh` check the packaged document and links.
@@ -1618,6 +1783,7 @@ The Helm input reference already lives in the commented `deploy/helm/datapipelin
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-21 | v1.130 | 1358 (#1358, settings catalog) | §§2–3: the setting tables are generated from `config/settings.yml`, and each is followed by a list of safe examples and change instructions. §§1, 9: where to edit and how to regenerate. No key, default or template change. |
 | 2026-12-18 | v1.129 | 1293 (#1293 round 5) | **§3.37** gains `datapipelines.business.auth.managed-jwks-origins` and `datapipelines.business.auth.native-redirect-origins` (default empty: no managed key set is fetched and no native client is registered until an origin is listed). **§7:** each entry must be one exact `https` origin, else startup refuses. |
 | 2026-12-16 | v1.128 | 1289 (#1289, R02b result recovery) | §3.5: `max-concurrent-fills` counts one shared computation once, however many executions wait for it. No key added. |
 | 2026-12-15 | v1.127 | 1286 (#1286) | **§3 "Not a key"** gains the write recovery worker's bounds (`WriteRecoveryLimits`). No key, default or template change. |
