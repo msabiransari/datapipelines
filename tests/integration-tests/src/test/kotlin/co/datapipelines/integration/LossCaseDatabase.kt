@@ -45,7 +45,7 @@ internal class LossInstallationState(
     val source = installation.source
     val sourceKind = state.kind.sourceKind
     val name = "${state.kind}_${state.stage}_${state.condition}".lowercase()
-    private val reader = db.owner()
+    private val reader = db.ownerConnection()
     val saved: Map<LossRow, SavedRow> = LossRow.entries.mapNotNull { row -> read(state, row)?.let { row to it } }.toMap()
     val staged: SavedStagedRow = stagedRow(state)
 
@@ -133,7 +133,7 @@ internal class LossCaseDatabase(
     private val installation: LossInstallationState,
 ) {
     val v3Applied get() = installation.v3Applied
-    private val reader = db.owner()
+    private val reader = db.ownerConnection()
     private val migrator = requireNotNull(db.jdbc.dataSource)
 
     /** Deletes [rows] in the first order PostgreSQL accepts; when it accepts none, the constraints that refused them. */
@@ -241,7 +241,7 @@ internal class LossCaseDatabase(
 }
 
 /** The login that owns the server: what another session sees. */
-internal fun UpgradedInstallation.owner() = JdbcTemplate(DriverManagerDataSource(ref.jdbcUrl, ref.username, ref.password))
+internal fun UpgradedInstallation.ownerConnection() = JdbcTemplate(DriverManagerDataSource(ref.jdbcUrl, ref.username, ref.password))
 
 private val UUID_TEXT = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 private const val MOVING =

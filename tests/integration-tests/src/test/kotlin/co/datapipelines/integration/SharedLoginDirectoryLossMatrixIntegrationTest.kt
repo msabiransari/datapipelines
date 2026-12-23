@@ -84,12 +84,12 @@ class SharedLoginDirectoryLossMatrixIntegrationTest {
                 db.delete(listOf(installation.saved.getValue(LossRow.SOURCE))) shouldBe null
                 db.db.runbook.decide { release(installation.sourceKind, installation.source, DirectoryRepairRunbook.SOURCE_REMOVED) }
                 repeat(PASSES) {
-                    db.db.start(business = true) shouldBe null
+                    db.db.startDirectorySteps(business = true) shouldBe null
                     db.db.readiness() shouldBe held
                 }
                 db.delete((installation.saved - LossRow.SOURCE - LossRow.STAGED).values.toList()) shouldBe null
                 repeat(PASSES) {
-                    db.db.start(business = true) shouldBe null
+                    db.db.startDirectorySteps(business = true) shouldBe null
                     db.db.readiness() shouldBe "READY:-"
                 }
                 db.db.drop()
@@ -122,7 +122,7 @@ class SharedLoginDirectoryLossMatrixIntegrationTest {
         val refusal = db.restoreRows(lost, installation)
         val restore =
             if (refusal == null) {
-                repeat(PASSES) { db.db.start(case.business) }
+                repeat(PASSES) { db.db.startDirectorySteps(case.business) }
                 db.state() shouldContainExactly intactTwin(case, installation)
                 EXACT
             } else {
@@ -149,7 +149,7 @@ class SharedLoginDirectoryLossMatrixIntegrationTest {
         val holds =
             (1..PASSES).map { pass ->
                 withClue("$case pass $pass") {
-                    val stopped = db.db.start(case.business)
+                    val stopped = db.db.startDirectorySteps(case.business)
                     if (case.business && !db.v3Applied) {
                         stopped.orEmpty() shouldContain "business_auth V3 backfill stopped"
                     } else {
@@ -184,7 +184,7 @@ class SharedLoginDirectoryLossMatrixIntegrationTest {
     ) = withClue("$case refused restore") {
         db.rowsNaming(installation.source) shouldBe 0
         val before = db.state()
-        db.db.start(case.business)
+        db.db.startDirectorySteps(case.business)
         db.db.readiness() shouldBe held
         db.state() shouldContainExactly before
     }
@@ -199,7 +199,7 @@ class SharedLoginDirectoryLossMatrixIntegrationTest {
             if (LossRow.STAGED in case.lost) installation.staged.restore(this)
             release(installation.sourceKind, installation.source, DirectoryRepairRunbook.SOURCE_REMOVED)
         }
-        repeat(PASSES) { db.db.start(case.business) }
+        repeat(PASSES) { db.db.startDirectorySteps(case.business) }
         val staged = installation.staged
         db.db.stagedRecord(installation.source) shouldBe
             "RECONCILED|source_removed|${staged.owner}|${staged.issuer}|${staged.subject}"
@@ -216,7 +216,7 @@ class SharedLoginDirectoryLossMatrixIntegrationTest {
         dump: String,
     ) = withClue("$case complete checkpoint") {
         db.db.restore(dump)
-        repeat(PASSES) { db.db.start(case.business) }
+        repeat(PASSES) { db.db.startDirectorySteps(case.business) }
         db.state() shouldContainExactly intactTwin(case, installation)
         val person = requireNotNull(db.db.userRow(installation.source))
         person shouldBe installation.saved.getValue(LossRow.SOURCE).data
@@ -230,7 +230,7 @@ class SharedLoginDirectoryLossMatrixIntegrationTest {
     ): List<String> =
         twins.computeIfAbsent(Triple(case.state, case.business, false)) {
             val twin = LossCaseDatabase(installation.db.copyTo("loss_twin_${installation.name}_${case.business}"), installation)
-            repeat(PASSES) { twin.db.start(case.business) }
+            repeat(PASSES) { twin.db.startDirectorySteps(case.business) }
             twin.state().also { twin.db.drop() }
         }
 
@@ -242,7 +242,7 @@ class SharedLoginDirectoryLossMatrixIntegrationTest {
             val twin = LossCaseDatabase(installation.db.copyTo("loss_gone_${installation.name}_${case.business}"), installation)
             twin.delete(listOf(installation.saved.getValue(LossRow.SOURCE))) shouldBe null
             twin.db.runbook.decide { release(installation.sourceKind, installation.source, DirectoryRepairRunbook.SOURCE_REMOVED) }
-            repeat(PASSES) { twin.db.start(case.business) }
+            repeat(PASSES) { twin.db.startDirectorySteps(case.business) }
             twin.state().also { twin.db.drop() }
         }
 

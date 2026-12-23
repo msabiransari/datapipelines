@@ -173,8 +173,8 @@ internal class LegacyLossBed {
         decide(db, state, source)
         when (state.stage) {
             AFTER_V78 -> Unit
-            BUSINESS_OFF, NO_BUSINESS -> db.start(business = false)
-            BUSINESS_ON -> db.start(business = true)
+            BUSINESS_OFF, NO_BUSINESS -> db.startDirectorySteps(business = false)
+            BUSINESS_ON -> db.startDirectorySteps(business = true)
         }
         withClue(state) {
             db.disposition(source) shouldBe state.disposition
@@ -287,7 +287,7 @@ internal val LossKind.sourceKind get() = if (this == LINK) "business_identity_li
  * The directory steps of one start in the order of `MetadataLoginGuard`: Business V2, the reconciliation, Business V3, the
  * reconciliation; with Business off the reconciliation alone. What stopped Business V3, or null.
  */
-internal fun UpgradedInstallation.start(business: Boolean): String? {
+internal fun UpgradedInstallation.startDirectorySteps(business: Boolean): String? {
     if (!business) return null.also { reconcile() }
     migrateBusiness("2")
     reconcile()

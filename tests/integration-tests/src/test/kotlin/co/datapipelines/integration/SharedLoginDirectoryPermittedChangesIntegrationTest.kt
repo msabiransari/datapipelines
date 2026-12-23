@@ -165,7 +165,7 @@ class SharedLoginDirectoryPermittedChangesIntegrationTest {
             val source = DriverManagerDataSource(ref.jdbcUrl, MetadataLogins.MIGRATOR, ref.password)
             ProviderNamespaceBackfill(AuthProviderRepository(db.jdbc, ObjectMapper()), DataSourceTransactionManager(source)).run() shouldBe
                 1
-            db.start(business = true) shouldBe null
+            db.startDirectorySteps(business = true) shouldBe null
             db.readiness() shouldBe "READY:-"
         }
 
