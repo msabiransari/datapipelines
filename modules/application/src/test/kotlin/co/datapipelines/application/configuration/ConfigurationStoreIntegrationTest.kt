@@ -17,7 +17,6 @@ import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionStatus
 import org.springframework.transaction.TransactionSystemException
 import java.util.UUID
-import co.datapipelines.application.configuration.ConfigurationReason as Reason
 import co.datapipelines.application.configuration.ConfigurationRefusalCode as Code
 
 class ConfigurationStoreIntegrationTest {
@@ -170,7 +169,7 @@ class ConfigurationStoreIntegrationTest {
         val build = fixture.build().start()
         fixture.unchanged {
             tables.failingAudit("success") {
-                build.save(fixture.head(), edit(7)).shouldRefuse(Code.UNAVAILABLE, Reason.AUDIT_FAILED)
+                build.save(fixture.head(), edit(7)).shouldRefuse(Code.UNAVAILABLE, ConfigurationReason.AUDIT_FAILED)
             }
         }
         fixture.failures().single() shouldBe listOf("save", ADMIN.actor, "audit_failed", "1", "[]", CORRELATION.toString())
@@ -178,7 +177,7 @@ class ConfigurationStoreIntegrationTest {
 
         tables
             .failingAudit("failure") { build.save(fixture.head(), edit(CANARY)) }
-            .shouldRefuse(Code.INVALID, Reason.INVALID_VALUE, DAYS)
+            .shouldRefuse(Code.INVALID, ConfigurationReason.INVALID_VALUE, DAYS)
         fixture.failures().size shouldBe 1
         build.storageFailures.size shouldBe 2
         build.signals.shouldBeEmpty()
@@ -191,7 +190,7 @@ class ConfigurationStoreIntegrationTest {
         val build = fixture.build().start()
         fixture.unchanged {
             tables.failingAudit("success", deferred = true) {
-                build.save(fixture.head(), edit(7)).shouldRefuse(Code.UNAVAILABLE, Reason.COMMIT_FAILED)
+                build.save(fixture.head(), edit(7)).shouldRefuse(Code.UNAVAILABLE, ConfigurationReason.COMMIT_FAILED)
             }
         }
         fixture.failures().map { it[2] } shouldContainExactly listOf("unavailable")
@@ -204,7 +203,7 @@ class ConfigurationStoreIntegrationTest {
         fixture.build().start()
         val lost = fixture.build(store = tables.commandStore { LostAnswer(it, commits = true) })
         val base = fixture.head()
-        lost.save(base, edit(7), id("0b1")).shouldRefuse(Code.UNAVAILABLE, Reason.COMMIT_FAILED)
+        lost.save(base, edit(7), id("0b1")).shouldRefuse(Code.UNAVAILABLE, ConfigurationReason.COMMIT_FAILED)
         fixture.head().revision shouldBe 2
         fixture.failures().shouldBeEmpty()
         lost.save(base, edit(7), id("0b1")).payload()["replayed"].booleanValue() shouldBe true
@@ -219,7 +218,7 @@ class ConfigurationStoreIntegrationTest {
         val hanging = fixture.build(store = tables.commandStore { LostAnswer(it, commits = false).also { made -> manager = made } })
         val base = fixture.head()
         try {
-            hanging.save(base, edit(7), id("0b1")).shouldRefuse(Code.UNAVAILABLE, Reason.COMMIT_FAILED)
+            hanging.save(base, edit(7), id("0b1")).shouldRefuse(Code.UNAVAILABLE, ConfigurationReason.COMMIT_FAILED)
         } finally {
             manager.release()
         }
@@ -235,8 +234,8 @@ class ConfigurationStoreIntegrationTest {
         val fixture = CommandFixture(tables)
         val build = fixture.build(CommandFixture.releases(3)).start()
         tables.loseRelease(DAYS, version = 2)
-        build.server.values(fixture.request()).shouldRefuse(Code.UNAVAILABLE, Reason.VERSION_GAP, DAYS)
-        build.repair(fixture.head(), reset(DAYS)).shouldRefuse(Code.UNAVAILABLE, Reason.VERSION_GAP, DAYS)
+        build.server.values(fixture.request()).shouldRefuse(Code.UNAVAILABLE, ConfigurationReason.VERSION_GAP, DAYS)
+        build.repair(fixture.head(), reset(DAYS)).shouldRefuse(Code.UNAVAILABLE, ConfigurationReason.VERSION_GAP, DAYS)
     }
 
     private fun JsonNode.replayed(): JsonNode = deepCopy<ObjectNode>().put("replayed", true)
