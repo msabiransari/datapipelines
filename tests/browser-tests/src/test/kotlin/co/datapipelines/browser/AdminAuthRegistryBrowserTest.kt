@@ -297,6 +297,47 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         page.fill("#system-provider-create-form [name=client_id]", "w8-client")
     }
 
+    @Test
+    fun `W10 - a next cursor pages the provider it came from and is never sent for another one`() {
+        signInAsSuperAdmin()
+        page.navigate("$baseUrl/admin/auth/providers")
+        val long = providerWithApprovals(EntryListPanel.PAGE_ROWS + 1)
+        val short = providerWithApprovals(SHORT_LIST)
+        page.navigate("$baseUrl/admin/auth/providers")
+        val panel =
+            EntryListPanel(
+                page,
+                PROVIDERS_API,
+                "[data-testid=system-entry-list-form]",
+                "[data-testid=system-entry-table]",
+                "entry-list",
+            )
+
+        panel.assertCursorBelongsToItsItem(long, short, SHORT_LIST)
+        panel.type("")
+        panel.assertCursorBelongsToTheItemSubmitted(long, short, SHORT_LIST)
+    }
+
+    /** A provider made through the API, with [count] approvals of its own; its ID. */
+    private fun providerWithApprovals(count: Int): String {
+        val registration = "w10-page-${suffix()}"
+        val body =
+            """{"registration_id":"$registration","display_name":"Paged","protocol":"oauth2","client_id":"c",""" +
+                OAUTH2_VALUES.entries.joinToString(",") { (k, v) -> "\"$k\":\"$v\"" } + ""","scopes":["read:user"]}"""
+        val (created, reply) = postFromPage(PROVIDERS_API, body)
+        withClue(reply) { created shouldBe HTTP_CREATED }
+        val id = providerColumns(registration, "id").single()
+        db {
+            it.executeUpdate(
+                "INSERT INTO public.auth_entry_approvals (approval_id, side, provider_id, provider_revision, kind, origin, redirect, " +
+                    "actor_user_id) SELECT gen_random_uuid(), 'system', p.id, p.revision, 'browser', 'https://$registration.example', " +
+                    "'https://$registration.example/' || n, (SELECT id FROM public.users WHERE kind = 'system') " +
+                    "FROM public.auth_providers p, generate_series(1, $count) n WHERE p.id = '$id'",
+            )
+        } shouldBe count
+        return id
+    }
+
     private fun countRegistrations(registration: String): Int =
         db { statement ->
             statement.connection.prepareStatement("SELECT count(*) FROM public.auth_providers WHERE registration_id = ?").use { query ->
@@ -399,6 +440,7 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         const val HTTP_CONFLICT = 409
         const val HTTP_UNAVAILABLE = 503
         const val SUFFIX = 8
+        const val SHORT_LIST = 2
         const val UUID_CHARS = 36
         const val FEEDBACK = "#auth-admin-feedback"
         const val PROVIDERS_API = "/api/system/v1/admin/auth/providers"

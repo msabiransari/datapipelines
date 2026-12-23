@@ -246,6 +246,28 @@
     return headers;
   }
 
+  /** A next cursor belongs to the item it came from: the field keeps both, so that another item starts at its first page. */
+  function storeNextCursor(form, target, next) {
+    var field = form.querySelector('input[name="cursor"]');
+    if (!field) return;
+    field.value = next || '';
+    field.setAttribute('data-next-cursor', field.value);
+    field.setAttribute('data-next-cursor-target', target);
+  }
+
+  /** The cursor to send for [target]: a stored one only for its own item, and one that somebody typed as it stands. */
+  function cursorFor(form, target) {
+    var field = form.querySelector('input[name="cursor"]');
+    if (!field) return '';
+    var cursor = field.value.trim();
+    var stored = cursor === field.getAttribute('data-next-cursor');
+    if (stored && field.getAttribute('data-next-cursor-target') !== target) {
+      field.value = '';
+      return '';
+    }
+    return cursor;
+  }
+
   /** One page of rows as text cells, in the table's declared column order; nothing is parsed as markup. */
   function renderEntryRows(form, verb, page) {
     var section = form.closest('section') || document;
@@ -263,8 +285,6 @@
       });
       body.appendChild(tr);
     });
-    var cursor = form.querySelector('input[name="cursor"]');
-    if (cursor) cursor.value = page.next_cursor || '';
   }
 
   function submitEntryForm(event) {
@@ -283,7 +303,7 @@
       init.body = JSON.stringify(entryPayload(form, command));
     } else {
       init.method = 'GET';
-      var cursor = (fd.get('cursor') || '').toString().trim();
+      var cursor = cursorFor(form, target);
       if (cursor) url += '?cursor=' + encodeURIComponent(cursor);
     }
     fetch(url, init)
@@ -301,7 +321,9 @@
         } else if (command) {
           showFeedback(res.status === 202 ? 'Accepted; the change completes once admitted work settles.' : 'Saved.', false);
         } else {
-          renderEntryRows(form, verb, (res.body && res.body.data) || {});
+          var page = (res.body && res.body.data) || {};
+          renderEntryRows(form, verb, page);
+          storeNextCursor(form, target, page.next_cursor);
         }
       })
       .catch(function () {

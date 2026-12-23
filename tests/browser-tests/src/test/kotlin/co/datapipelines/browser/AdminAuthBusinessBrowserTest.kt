@@ -167,6 +167,50 @@ class AdminAuthBusinessBrowserTest : BrowserSuite() {
         host.query("SELECT state FROM public.auth_entry_approvals WHERE approval_id = ?::uuid", approvalId) shouldBe listOf("ACTIVE")
     }
 
+    @Test
+    fun `W11 - a next cursor pages the client it came from and is never sent for another one`() {
+        val page = pageAs(HOLDER)
+        page.navigate("${host.baseUrl}$PAGE").status() shouldBe HTTP_OK
+        val long = clientWithEntries(page, EntryListPanel.PAGE_ROWS + 1)
+        val short = clientWithEntries(page, SHORT_LIST)
+        val panel =
+            EntryListPanel(
+                page,
+                CLIENTS_API,
+                "[data-testid='business-client-entry-list-form']",
+                "[data-testid='business-client-entry-table']",
+                "client-entry-list",
+            )
+
+        panel.assertCursorBelongsToItsItem(long, short, SHORT_LIST)
+    }
+
+    /** A browser client with one provider binding and [count] entries, each through an approval of its own; its ID. */
+    private fun clientWithEntries(
+        page: Page,
+        count: Int,
+    ): String {
+        val client = createTargetClient()
+        val label = "w11-page-${suffix()}"
+        submitBinding(page, client, label).status() shouldBe HTTP_CREATED
+        host.execute(
+            "WITH approved AS (INSERT INTO public.auth_entry_approvals (approval_id, side, provider_id, provider_revision, kind, origin, " +
+                "redirect, actor_user_id) SELECT gen_random_uuid(), 'business', p.id, p.revision, 'browser', 'https://paged.example', " +
+                "'https://paged.example/$client/' || n, (SELECT id FROM public.users WHERE kind = 'system') " +
+                "FROM public.auth_providers p, generate_series(1, $count) n WHERE p.id = '$providerId' " +
+                "RETURNING approval_id, approval_revision, provider_id, provider_revision), " +
+                "app AS (INSERT INTO business_auth.applications (installation_id, app_key, founding_client_id) " +
+                "SELECT installation_id, '$client', '$client' FROM business_auth.installation) " +
+                "INSERT INTO business_auth.client_entries (entry_id, installation_id, app_key, client_id, client_kind, client_revision, " +
+                "provider_binding_id, provider_binding_revision, approval_id, approval_revision, provider_id, provider_revision, " +
+                "audience) SELECT gen_random_uuid(), i.installation_id, b.client_id, b.client_id, 'browser', 1, b.id, b.revision, " +
+                "a.approval_id, a.approval_revision, a.provider_id, a.provider_revision, b.audience " +
+                "FROM approved a, business_auth.installation i, business_auth.provider_bindings b WHERE b.label = ?",
+            label,
+        ) shouldBe count
+        return client.toString()
+    }
+
     /** The entry PUT the panel's script sends for [clientId], answered. */
     private fun entryCommand(
         page: Page,
@@ -250,6 +294,7 @@ class AdminAuthBusinessBrowserTest : BrowserSuite() {
         private const val HTTP_UNAVAILABLE = 503
         private const val DIGEST_BYTES = 32
         private const val SUFFIX_CHARS = 8
+        private const val SHORT_LIST = 2
         private val GSON = Gson()
 
         private val stub = BrowserDiscoveryStub()
