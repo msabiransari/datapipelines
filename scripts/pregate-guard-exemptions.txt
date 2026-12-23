@@ -128,6 +128,7 @@ waived-for-cost co.datapipelines.application.business.BusinessTenantAndSessionIn
 waived-for-cost co.datapipelines.application.business.BusinessTwoMethodsIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.business.SharedLoginDirectoryCoordinatorIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.business.SystemDirectoryLockOrderIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.registry.EntryClosureIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.ManagedKeyReplayIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.NativeRedirectApprovalIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.ProviderAndClientReplayIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -233,6 +234,7 @@ waived-for-cost co.datapipelines.executor.ResultReuseExecutionIntegrationTest  s
 waived-for-cost co.datapipelines.executor.ParameterBindingIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.executor.PostgresSourceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.executor.ReadOnlyPostgresSourceIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.BrowserEntryApprovalDowngradeBarrierIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.CommitInstanceLossIntegrationTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.DatasourceIncarnationE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.DependenciesGoldenE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
