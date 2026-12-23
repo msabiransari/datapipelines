@@ -153,7 +153,7 @@ CREATE TABLE public.system_config_instances (
     CONSTRAINT chk_system_config_instance_labels CHECK (btrim(instance_id) <> '' AND btrim(build_id) <> ''),
     CONSTRAINT chk_system_config_instance_observations CHECK (jsonb_typeof(observations_json) = 'object'),
     CONSTRAINT chk_system_config_instance_times CHECK (
-        expires_at > observed_at AND (sampled_at IS NULL OR sampled_at <= observed_at)
+        (sampled_at IS NULL OR (sampled_at <= observed_at AND expires_at > sampled_at))
         AND (attempted_at IS NULL OR attempted_at <= observed_at)
         AND ((retired_at IS NULL AND prune_at >= expires_at) OR (retired_at IS NOT NULL AND prune_at >= retired_at))
     )

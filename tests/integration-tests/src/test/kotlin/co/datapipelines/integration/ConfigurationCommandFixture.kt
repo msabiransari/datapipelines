@@ -1,10 +1,14 @@
 package co.datapipelines.integration
 
 import co.datapipelines.application.configuration.ConfigurationAccess
+import co.datapipelines.application.configuration.ConfigurationAdmission
+import co.datapipelines.application.configuration.ConfigurationAdmissionDecision
 import co.datapipelines.application.configuration.ConfigurationAnswer
 import co.datapipelines.application.configuration.ConfigurationCaller
 import co.datapipelines.application.configuration.ConfigurationChangeNotifier
 import co.datapipelines.application.configuration.ConfigurationCommands
+import co.datapipelines.application.configuration.ConfigurationCoordinator
+import co.datapipelines.application.configuration.ConfigurationEngine
 import co.datapipelines.application.configuration.ConfigurationHead
 import co.datapipelines.application.configuration.ConfigurationRefusal
 import co.datapipelines.application.configuration.ConfigurationRequest
@@ -12,6 +16,9 @@ import co.datapipelines.application.configuration.ConfigurationSnapshotProvider
 import co.datapipelines.application.configuration.ConfigurationTag
 import co.datapipelines.application.configuration.HostCommand
 import co.datapipelines.application.configuration.InteractiveConfigurationAccess
+import co.datapipelines.application.configuration.SettingsAdapterRegistry
+import co.datapipelines.application.configuration.SettingsCatalog
+import co.datapipelines.application.configurationstore.BoundedConfigurationStore
 import co.datapipelines.integration.CommandActors.ADMIN
 import co.datapipelines.integration.CommandActors.BACKUP
 import co.datapipelines.integration.CommandActors.HOST
@@ -139,7 +146,11 @@ internal fun DpAdminCli.Result.payload(): JsonNode {
     return parsedJson(stdout)
 }
 
-/** One process of a build with the command service over the runtime login, each with connections of its own. */
+/**
+ * One process of a build with the command service over the runtime login, each with connections of its own. As in a server, a
+ * commit publishes nothing itself: the notice of it lets this process's coordinator read the head again, before the test's own
+ * notifier hears of it. What a server may do while it is not admitted belongs to the fleet tests, so this one always is.
+ */
 internal class CommandBuild(
     database: ConfigurationBootDatabase,
     shipped: ShippedSettings,
@@ -151,6 +162,7 @@ internal class CommandBuild(
     var live: (UUID) -> Boolean = { true }
     val storageFailures = CopyOnWriteArrayList<RuntimeException>()
     private val factory: ConfigurationCommandFactory
+    private val follower: (ConfigurationSnapshotProvider) -> ConfigurationCoordinator
 
     init {
         val dataSource = DriverManagerDataSource(database.database.jdbcUrl, MetadataLogins.RUNTIME, database.database.password)
@@ -159,14 +171,13 @@ internal class CommandBuild(
             GenericApplicationContext().use { context ->
                 shipped.register(context)
                 context.refresh()
-                ConfigurationCommandFactory(
-                    dataSource,
-                    transactions,
-                    context.getBean(),
-                    context.getBean(),
-                    { storageFailures += it },
-                    newGeneration,
-                )
+                val catalog = context.getBean<SettingsCatalog>()
+                val adapters = context.getBean<SettingsAdapterRegistry>()
+                follower = {
+                    val store = BoundedConfigurationStore(dataSource, DataSourceTransactionManager(dataSource))
+                    following(store, it, catalog, adapters)
+                }
+                ConfigurationCommandFactory(dataSource, transactions, catalog, adapters, { storageFailures += it }, newGeneration)
             }
     }
 
@@ -177,7 +188,44 @@ internal class CommandBuild(
         access: ConfigurationAccess?,
         provider: ConfigurationSnapshotProvider = ConfigurationSnapshotProvider(),
         notifier: ConfigurationChangeNotifier = ConfigurationChangeNotifier.NONE,
-    ): ConfigurationCommands = factory.create(access, provider, notifier)
+    ): ConfigurationCommands {
+        val coordinator = follower(provider)
+        val following =
+            ConfigurationChangeNotifier { generation, revision ->
+                coordinator.reconcile()
+                notifier.committed(generation, revision)
+            }
+        return factory.server(access, provider, following, Admitted)
+    }
+
+    private fun following(
+        store: BoundedConfigurationStore,
+        provider: ConfigurationSnapshotProvider,
+        catalog: SettingsCatalog,
+        adapters: SettingsAdapterRegistry,
+    ): ConfigurationCoordinator {
+        val engine =
+            ConfigurationEngine(
+                catalog,
+                adapters,
+                store,
+                provider,
+                { error("A running process asked for deployment input") },
+                UUID::randomUUID,
+                Instant::now,
+                ConfigurationChangeNotifier.NONE,
+                publishes = false,
+            )
+        return ConfigurationCoordinator(engine, provider, adapters)
+    }
+
+    private object Admitted : ConfigurationAdmissionDecision {
+        override val admission = ConfigurationAdmission.Normal
+
+        override fun capture() = error("a command captures nothing")
+
+        override fun reference() = error("a command shows nothing")
+    }
 
     fun save(
         base: ConfigurationHead,

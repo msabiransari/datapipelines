@@ -104,6 +104,8 @@ class ConfigValidatorCheckCountTest {
                 "modules/app/src/main/kotlin/co/datapipelines/config/AuthOAuthRules.kt",
                 // #1287 — result retention durations, opt-in, workspace budgets, and bindings, split out for the same size reason.
                 "modules/app/src/main/kotlin/co/datapipelines/config/ResultRetentionRules.kt",
+                // #1363 — the §3.38 configuration refresh timers, split out for the same size reason.
+                "modules/app/src/main/kotlin/co/datapipelines/config/ConfigurationTimerRules.kt",
             )
     }
 }

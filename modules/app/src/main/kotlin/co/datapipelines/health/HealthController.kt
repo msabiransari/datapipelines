@@ -1,5 +1,6 @@
 package co.datapipelines.health
 
+import co.datapipelines.web.configuration.ConfigurationReadiness
 import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.annotation.JsonProperty
 import org.springframework.beans.factory.ObjectProvider
@@ -31,6 +32,7 @@ import org.springframework.web.bind.annotation.RestController
 class HealthController(
     private val healthEndpoint: HealthEndpoint,
     private val availability: ApplicationAvailability,
+    private val configuration: ConfigurationReadiness,
     buildProperties: ObjectProvider<BuildProperties>,
 ) {
     private val build: BuildProperties? = buildProperties.ifAvailable
@@ -51,7 +53,8 @@ class HealthController(
     fun ready(): ResponseEntity<HealthResponse> {
         val body = health()
         val accepting = availability.readinessState == ReadinessState.ACCEPTING_TRAFFIC
-        val ready = accepting && body.status == Status.UP.code
+        // The configuration's own condition (#1363) stays out of the body: `/health` keeps its three components.
+        val ready = accepting && configuration.admitted && body.status == Status.UP.code
         // 503 during startup (until Boot signals ready) and during shutdown draining.
         return ResponseEntity.status(if (ready) HttpStatus.OK else HttpStatus.SERVICE_UNAVAILABLE).body(body)
     }

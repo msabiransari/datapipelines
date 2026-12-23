@@ -79,7 +79,8 @@ class SchedulerAutoConfiguration {
     fun schedulerStartGate(
         scheduler: Scheduler,
         properties: SchedulerProperties,
-    ): DbSchedulerStarter = SchedulerStartGate(scheduler, properties)
+        admission: SchedulerAdmission,
+    ): DbSchedulerStarter = SchedulerStartGate(scheduler, properties, admission::isFenced)
 
     @Bean
     fun scheduleRepository(jdbc: NamedParameterJdbcTemplate): ScheduleRepository = ScheduleRepository(jdbc, JSON)
@@ -152,8 +153,20 @@ class SchedulerAutoConfiguration {
         transactions: SchedulerTransactions,
         @Qualifier("schedulerClock") clock: Clock,
         metrics: SchedulerMetrics,
+        launches: ObjectProvider<LaunchPermission>,
     ): ScheduledRunWorker =
-        ScheduledRunWorker(runs, schedules, executors, capacity, admission, ledger, transactions.template, clock, metrics)
+        ScheduledRunWorker(
+            runs,
+            schedules,
+            executors,
+            capacity,
+            admission,
+            ledger,
+            transactions.template,
+            clock,
+            metrics,
+            launches.ifAvailable ?: LaunchPermission.ALWAYS,
+        )
 
     @Bean
     fun runReconciler(

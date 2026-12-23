@@ -20351,6 +20351,37 @@
       "marker": "353"
     },
     {
+      "id": "scheduled|ConfigurationReconciliationJob#reconcile | fixedDelay | every PT10S, first after PT10S",
+      "family": "scheduled",
+      "source": "docs/auth.md §8.6.1",
+      "discovery": "registered runtime entry",
+      "owner": "ConfigurationReconciliationJob#reconcile",
+      "edge": "every PT10S, first after PT10S",
+      "audience": "System",
+      "caller_kinds": [
+        "scheduler"
+      ],
+      "channels": [
+        "job"
+      ],
+      "scope": "system",
+      "purpose": "maintenance",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "At most 5 s of database work per read, report and cleanup, lock and connection waits included, each statement also under a 10 s socket bound; the cleanup is one indexed `DELETE`; on the jobs' one `dp-scheduled` thread, ticks never overlap.",
+      "errors": [],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "No request dispatch.",
+      "replacement": "named_system_workload",
+      "inapplicable": "Reads the settings held in PostgreSQL, applies a new revision to this instance, records what the instance runs, and deletes expired status rows ([Metadata DB §4.95](metadata-db.md#495-system_config_instances-1360-v78), #1363). It finds the changes whose Redis message was lost."
+    },
+    {
       "id": "scheduled|DashboardRefreshSweepScheduler#sweep | fixedDelay | every PT1M",
       "family": "scheduled",
       "source": "docs/auth.md §8.6.1",

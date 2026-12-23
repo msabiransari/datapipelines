@@ -1,0 +1,14 @@
+{
+    "defaults": {
+        "reconcile_seconds": 10,
+        "expiry_seconds": 30,
+        "poll_seconds": 5,
+        "retention_seconds": 86400
+    },
+    "aliases": {
+        "DATAPIPELINES_CONFIGURATION_RECONCILE_SECONDS": 2,
+        "DATAPIPELINES_CONFIGURATION_EXPIRY_SECONDS": 7,
+        "DATAPIPELINES_CONFIGURATION_POLL_SECONDS": 3,
+        "DATAPIPELINES_CONFIGURATION_RETENTION_SECONDS": 40
+    }
+}

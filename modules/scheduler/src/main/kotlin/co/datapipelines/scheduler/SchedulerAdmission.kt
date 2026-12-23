@@ -35,12 +35,16 @@ class SchedulerAdmission(
 ) : SmartLifecycle {
     private val open = AtomicBoolean(false)
     private val inFlight = AtomicInteger()
+    private val fence = AtomicBoolean(false)
 
     /** Launches currently inside the gate. */
     val launching: Int get() = inFlight.get()
 
     /** True while admissions are accepted. */
     val isOpen: Boolean get() = open.get()
+
+    /** True once [fence] has closed this gate for the rest of the process. */
+    val isFenced: Boolean get() = fence.get()
 
     /**
      * Runs [body] inside the gate, or returns null WITHOUT running it when the gate is closed. The
@@ -50,7 +54,7 @@ class SchedulerAdmission(
     fun <T> admit(body: () -> T): T? {
         inFlight.incrementAndGet()
         try {
-            if (!open.get()) return null
+            if (!open.get() || fence.get()) return null
             return body()
         } finally {
             inFlight.decrementAndGet()
@@ -58,12 +62,21 @@ class SchedulerAdmission(
     }
 
     override fun start() {
-        open.set(true)
+        open.set(!fence.get())
+    }
+
+    /**
+     * Closes the gate for good, in the order and with the wait of [stop]. Neither a later [start] nor the start gate opens it or
+     * the polling again: only a new process admits.
+     */
+    fun fence() {
+        fence.set(true)
+        stop()
     }
 
     override fun stop() {
         open.set(false)
-        runCatching(pausePolling).onFailure { LOG.warn("db-scheduler polling could not be paused at shutdown", it) }
+        runCatching(pausePolling).onFailure { LOG.warn("db-scheduler polling could not be paused", it) }
         val deadline = System.nanoTime() + shutdownWait.toNanos()
         while (inFlight.get() > 0 && System.nanoTime() < deadline) {
             Thread.sleep(POLL_MILLIS)

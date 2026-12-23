@@ -1,10 +1,10 @@
 # Scheduler Specification
 
-**Status:** v1.14 (slices 1–4 of #9 — optional notification delivery implemented; the application credential remains pending)
+**Status:** v1.15 (slices 1–4 of #9 — optional notification delivery implemented; the application credential remains pending)
 **Owner:** datapipelines.co core
 **Depends on:** [REST API §20](rest-api.md#20-schedules), [Auth](auth.md), [DAG Executor](dag-executor.md), [Metadata DB §4.22–§4.25](metadata-db.md#422-schedules), [Configuration §3.29](configuration.md#329-scheduler-9)
 **Design record:** [scheduler design revision](superpowers/specs/2026-09-22-scheduler-design-revision.md) (ratified 2026-09-25) — the why; this page is the what
-**Last updated:** 2026-11-14
+**Last updated:** 2026-12-23
 
 ---
 
@@ -217,6 +217,15 @@ On shutdown the instance first stops admitting — a run not yet claimed stays `
 
 The drain can need 20 seconds, and the admission gate's wait up to 15 more. A container runtime whose stop grace is shorter (Docker's default is 10 s) kills the process first; the executions it cut off then end as lost instances, which the scheduler records as `unknown`, blocking. The shipped `deploy/compose.yml` gives the application container a stop grace period of 50 s, and the Helm chart's `terminationGracePeriodSeconds` matches (#251, #277). The arithmetic, at the configured maximum: the admission wait (at most 15 s) + the drain (20 s) + Tomcat's graceful shutdown (10 s) = 45 s, plus Helm's 5 s `preStop` sleep = 50 s — at 40 s the three scheduler phases alone reached 40 under Helm and left Tomcat nothing ([Deployment §8.3.2](deployment.md#832-kubernetes-pod-lifecycle); `ShutdownGraceArithmeticTest` pins it).
 
+### 8.2A The installed settings (#1363)
+
+A dispatching instance starts polling after it has read the settings held in PostgreSQL and recorded its first status. While
+it cannot confirm the settings it runs ([Deployment §6.2](deployment.md#62-multi-instance-horizontal-scaling-production)),
+a worker that takes a run which needs a managed setting puts it back for 10 seconds, before it asks for capacity and
+without claiming the run; every other run goes on. When the instance finds a settings history it must not go on with, its
+admission gate closes for good: polling stops, launches in progress get the wait of §8.2, and only a restart opens the gate
+again. Its queued runs are taken by the other instances.
+
 ### 8.3 Watching it
 
 Metrics ([Observability §4.1](observability.md#41-metric-naming)): `datapipelines.scheduler.occurrences{outcome}`, `datapipelines.scheduler.runs.finished{state}`, `datapipelines.scheduler.capacity.retries`, `datapipelines.scheduler.runs.in_flight` and the notices' `datapipelines.scheduler.notifications.{sent,failed,uncertain}`. Log events: [Observability §3.4E](observability.md#34e-the-scheduler-events-9) — `scheduler.schedule_blocked` is the one that needs a person. There is no scheduler health component: an API-mode instance never starts the scheduler, and a stalled dispatcher is not a reason to restart a pod.
@@ -262,6 +271,7 @@ for the dispatcher, the reconciler and the notifier); the boot refuses a smaller
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-23 | v1.15 | configuration refresh (#1363) | New **§8.2A**: polling starts after the first read of the installed settings, a run that needs a managed setting waits while they cannot be confirmed, and an incompatible history closes the admission gate until a restart. |
 | 2026-11-14 | v1.14 | 957 (#957) | §6: the system identity holds five permissions, `lake.maintain` only with no workspace. §8.1: `threads` default 2 → 3. New **§8.5 System jobs**: `KeyedSystemJob`, `RecurringSystemJob` and `SystemJobQueue` (enqueue-if-absent, move a queued instance only); the lake's `lake-maintenance` task is the first; threads ≥ maintenance slots + 2. |
 | 2026-11-12 | v1.13 | 325 (#325) | §5.1: the lifecycle-write bound is capped at 25 s below the 30 s start wait (else a fail-closed run ends `unknown`, not `record_unwritable`); a refused run's late RUNNING insert is reaped by the stale sweep beside its `record_unwritable` trail — stated, not fixed. |
 | 2026-11-11 | v1.12 | #786 U2 schedules pin exact versions | §1, §2.1: payload schema 2 — `{"pipeline", "version": <int>}` pins one exact version; `current`/`latest` refused by name; the pin is validated at save under the pinned pipeline's workspace guard (eligible: RELEASED, or DRAFT where authoring is enabled); a stored schema-1 payload is refused `payload_schema_unsupported`, never upgraded at read time; the upgrade converts live schema-1 schedules in place (only the version selector changes). §5: `not_started` gains `version_not_eligible` and `payload_schema_unsupported` (both block); `pointer_null` is schema-1 history. Round 7: the launch re-checks the pinned version's eligibility on the same read as the body (a prepared copy can outlive a repin and the old version's discard); the conversion pins each queued run to ITS OWN pipeline's CURRENT. |

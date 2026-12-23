@@ -49,21 +49,40 @@ class SchedulerUnitTest {
     }
 
     @Test
-    fun `API mode - the start gate never starts db-scheduler, a worker instance does (A19)`() {
-        fun gate(enabled: Boolean): Scheduler {
+    fun `API mode - the start gate never starts db-scheduler, a worker instance does unless its admission is fenced (A19)`() {
+        fun gate(
+            enabled: Boolean,
+            fenced: Boolean = false,
+        ): Scheduler {
             val state =
                 mockk<SchedulerState> {
                     every { isStarted } returns false
                     every { isShuttingDown } returns false
                 }
             val scheduler = mockk<Scheduler>(relaxed = true) { every { schedulerState } returns state }
-            SchedulerStartGate(scheduler, SchedulerProperties(enabled = enabled)).doStart()
+            SchedulerStartGate(scheduler, SchedulerProperties(enabled = enabled)) { fenced }.doStart()
             return scheduler
         }
         val apiMode = gate(enabled = false)
         val worker = gate(enabled = true)
+        val fenced = gate(enabled = true, fenced = true)
         verify(exactly = 0) { apiMode.start() }
+        verify(exactly = 0) { fenced.start() }
         verify(exactly = 1) { worker.start() }
+    }
+
+    @Test
+    fun `a fence pauses the polling and closes the gate for the rest of the process`() {
+        var pauses = 0
+        val admission = SchedulerAdmission(Duration.ZERO, pausePolling = { pauses++ })
+        admission.start()
+        admission.admit { 1 } shouldBe 1
+
+        admission.fence()
+
+        listOf(admission.isFenced, admission.isOpen, admission.admit { 1 }, pauses) shouldBe listOf(true, false, null, 1)
+        admission.start()
+        listOf(admission.isOpen, admission.admit { 1 }) shouldBe listOf(false, null)
     }
 
     @Test

@@ -40,6 +40,7 @@ internal class SchedulerHarness(
     val workerName: String = "instance-" + UUID.randomUUID().toString().take(4),
     /** #841 (G0) — the service's metadata writer guard; [MetadataWriterGuard.NONE] unless a suite proves the seam. */
     val writeGuard: MetadataWriterGuard = MetadataWriterGuard.NONE,
+    val launches: LaunchPermission = LaunchPermission.ALWAYS,
 ) {
     val clock: Clock = SettableJavaClock(settable)
     val registry = SimpleMeterRegistry()
@@ -54,7 +55,7 @@ internal class SchedulerHarness(
     val executors = JobExecutors(listOf(executor))
     val admission = SchedulerAdmission(properties.shutdownWait).also { it.start() }
     val dispatcher = ScheduleDispatcher(schedules, runs, ledger, transactions, clock, properties, metrics) { SchedulerTestDb.SYSTEM_ACTOR }
-    val worker = ScheduledRunWorker(runs, schedules, executors, capacity, admission, ledger, transactions, clock, metrics)
+    val worker = ScheduledRunWorker(runs, schedules, executors, capacity, admission, ledger, transactions, clock, metrics, launches)
     val reconciler = RunReconciler(runs, executors, ledger, clock, properties)
     val deliveries = NotificationDeliveryRepository(SchedulerTestDb.jdbc)
 

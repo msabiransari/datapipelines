@@ -8,6 +8,7 @@ import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
+import org.springframework.mock.env.MockEnvironment
 import java.io.File
 
 /** Whole-reference coverage complements the domain-specific default and validation guards. */
@@ -164,6 +165,25 @@ class ConfigurationReferenceSpecDriftTest {
         val rendered = SettingsCatalogProbe.render(catalog, doc)
         rendered.lines().zip(doc.lines()).firstOrNull { (fresh, committed) -> fresh != committed } shouldBe null
         (rendered == doc) shouldBe true
+    }
+
+    /** #1363: a build whose database owns the setting reads no deployment text for it, and the reference stays the same. */
+    @Test
+    fun `the activity window keeps its leaf and its row whether the deployment or the database owns it`() {
+        val key = "datapipelines.ui.actively-developed-days"
+        val environment = MockEnvironment().withProperty(key, "malformed")
+
+        val raw = listOf(false, true).map { ConfigValidator.snapshotFrom(environment, activityManaged = it).uiActivelyDevelopedDays }
+
+        raw shouldContainExactly listOf("malformed", null)
+        inventory
+            .bindings()
+            .values
+            .flatten()
+            .filter { it == key } shouldContainExactly emptyList()
+        listOf(key).filterNot { it in inventory.directKeys() } shouldContainExactly emptyList()
+        missingFrom(inventory.rows(doc.substringBefore("## 4.")) - key) shouldContainExactly listOf(key)
+        shippedByPattern()[key] shouldBe listOf("\${DATAPIPELINES_UI_ACTIVELY_DEVELOPED_DAYS:14}")
     }
 
     @Test

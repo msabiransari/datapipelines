@@ -19,10 +19,12 @@ class ConfigurationCommands(
     engine: ConfigurationEngine,
     private val store: ConfigurationCommandStore,
     access: ConfigurationAccess?,
+    /** What a server may serve now. A preview or a write waits for it, and the host has none to wait for. */
+    serving: ConfigurationAdmissionDecision? = null,
     storageFailure: (RuntimeException) -> Unit = {},
 ) {
     private val commands = engine.commands
-    private val gate = CommandGate(access, engine.shippedCatalog, storageFailure)
+    private val gate = CommandGate(access, serving, engine.shippedCatalog, storageFailure)
     private val writer = ConfigurationWriter(engine, store, gate)
 
     /** The installed definitions, by category and then key. */
@@ -178,6 +180,7 @@ class ConfigurationCommands(
         block: (ConfigurationReading, ConfigurationRevision) -> Reading,
     ): ConfigurationAnswer {
         val prior = commands.applied()
+        val suspended = if (use == HistoryUse.WRITE) gate.suspension() else null
         var seen: ConfigurationHead? = null
         val result =
             try {
@@ -189,6 +192,10 @@ class ConfigurationCommands(
 
                         malformed != null -> {
                             refused(malformed)
+                        }
+
+                        suspended != null -> {
+                            Reading.Refused(suspended)
                         }
 
                         else -> {

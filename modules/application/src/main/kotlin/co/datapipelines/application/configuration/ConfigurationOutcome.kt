@@ -33,6 +33,7 @@ enum class ConfigurationReason(
     KEY_ABSENT_AT_REVISION("key_absent_at_revision"),
     REVISION_MISSING("revision_missing"),
     BIND_FAILED("bind_failed"),
+    READBACK_MISMATCH("readback_mismatch"),
     COMMIT_FAILED("commit_failed"),
     STORE_UNAVAILABLE("store_unavailable"),
     NOT_INITIALIZED("not_initialized"),
@@ -53,7 +54,10 @@ sealed interface ConfigurationOutcome {
         val snapshot: ConfigurationSnapshot,
         internal val imported: Boolean = false,
         internal val upgrade: ConfigurationUpgrade? = null,
-    ) : ConfigurationOutcome
+    ) : ConfigurationOutcome {
+        /** Whether this start wrote the target, rather than loading one that was already committed. */
+        internal val committed: Boolean get() = imported || upgrade != null
+    }
 
     class Preview(
         val target: ConfigurationRevision,

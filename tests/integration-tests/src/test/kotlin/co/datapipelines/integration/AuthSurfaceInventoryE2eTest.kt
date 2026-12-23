@@ -188,7 +188,7 @@ class AuthSurfaceInventoryE2eTest : SharedOneProviderOidcE2eBase() {
                 "filter" to 13,
                 "security-chain" to 21,
                 "handler-mapping" to 7,
-                "scheduled" to 6,
+                "scheduled" to 7,
                 "scheduler-task" to 4,
                 "stream" to 4,
                 "internal" to 11,

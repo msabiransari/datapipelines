@@ -14,6 +14,7 @@ class ConfigurationSnapshot internal constructor(
     val target: ConfigurationRevision,
     private val bindings: Map<String, ConfigurationBinding>,
     unsupportedKeys: Set<String>,
+    private val views: Map<String, Any> = emptyMap(),
 ) {
     private val unsupported = unsupportedKeys.associateWith { UnsupportedConfigurationKey }
     val unsupportedKeys: Map<String, UnsupportedConfigurationKey> get() = unsupported.toMap()
@@ -21,7 +22,13 @@ class ConfigurationSnapshot internal constructor(
     /** The prepared immutable object for this consumer, if present. */
     fun bound(key: String): Any? = bindings[key]?.consumer
 
+    /** What the participant [id] prepared from this very target, if it takes part. */
+    fun view(id: String): Any? = views[id]
+
     internal fun binding(key: String): ConfigurationBinding? = bindings[key]
+
+    internal fun with(views: Map<String, Any>): ConfigurationSnapshot =
+        ConfigurationSnapshot(target, bindings, unsupported.keys, views.toMap())
 }
 
 internal class ConfigurationBinding(

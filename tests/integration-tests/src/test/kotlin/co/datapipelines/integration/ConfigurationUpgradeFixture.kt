@@ -176,7 +176,7 @@ internal class UpgradeInstallation(
         val context = AnnotationConfigApplicationContext()
         val sources = context.environment.propertySources
         sources.addFirst(MapPropertySource("upgrade-test-properties", input.properties))
-        input.install(sources)
+        input.install(context)
         ConfigurationPropertySources.attach(context.environment)
         val runtime = DriverManagerDataSource(database.database.jdbcUrl, MetadataLogins.RUNTIME, database.database.password)
         context.registerBean("dataSource", DataSource::class.java, Supplier { runtime })

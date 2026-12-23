@@ -42,7 +42,7 @@ internal class ConfigurationBootDatabase(
             .registerShutdownHook(false)
             .initializers(
                 ApplicationContextInitializer<GenericApplicationContext> { context ->
-                    input.install(context.environment.propertySources)
+                    input.install(context)
                     if (managedFixture) installBootstrapFixture(context, nextVersion, setting)
                 },
             ).run(*(bootProperties() + input.properties + overrides).map { (key, value) -> "--$key=$value" }.toTypedArray())
@@ -110,13 +110,24 @@ internal class ConfigurationBootDatabase(
                 String::class.java,
             )
 
+    /** Every row the running servers reported, oldest first. */
+    fun reports(): List<String> =
+        migrator.queryForList(
+            "SELECT row_to_json(i)::text FROM public.system_config_instances i ORDER BY observed_at",
+            String::class.java,
+        )
+
+    /** What the last start said about its own deployment input of [key]. */
+    fun lastStartupInput(key: String = CONFIGURATION_TEST_KEY): JsonNode =
+        ObjectMapper().readTree(reports().last())["observations_json"][key]["startup_input"]
+
     fun awaitLockOrSecondSupplier(loser: ConfigurationBootInputs): Boolean {
         val deadline =
             System.nanoTime() +
                 java.time.Duration
                     .ofSeconds(60)
                     .toNanos()
-        while (System.nanoTime() < deadline && loser.calls.get() == 0) {
+        while (System.nanoTime() < deadline && loser.supplies.get() == 0) {
             val waiters =
                 administrator.queryForObject(
                     """

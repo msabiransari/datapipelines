@@ -44,6 +44,7 @@ internal class EngineFixture(
     fun engine(
         catalog: SettingsCatalog,
         provider: ConfigurationSnapshotProvider = ConfigurationSnapshotProvider(),
+        publishes: Boolean = true,
     ): ConfigurationEngine =
         ConfigurationEngine(
             catalog = catalog,
@@ -63,6 +64,7 @@ internal class EngineFixture(
                 signals += ConfigurationHead(generation, revision)
             },
             rules = rules,
+            publishes = publishes,
         )
 
     fun load(source: String): SettingsCatalog = SettingsCatalogLoader(registry).load(source.toByteArray())
@@ -102,7 +104,18 @@ internal class RecordingAdapter(
 
     /** One value this adapter refuses, while it accepts every other. */
     var rejectValue: JsonNode? = null
-    private var active: BoundNumber? = null
+
+    /** Whether the consumer refuses what it is given. */
+    var failActivation = false
+
+    /** Whether the consumer cannot be asked. */
+    var failReading = false
+
+    /** Whether the consumer serves at all. */
+    var serving = true
+
+    /** What the consumer uses. A test sets it to stand for a consumer that did not follow. */
+    var active: BoundNumber? = null
 
     override fun validate(candidate: JsonNode): List<String> {
         events += "validate:$settingId"
@@ -112,19 +125,27 @@ internal class RecordingAdapter(
     override fun snapshot(candidate: JsonNode): BoundNumber {
         events += "bind:$settingId"
         check(!failBind) { CANARY }
-        return BoundNumber(candidate.intValue())
+        return BoundNumber(candidate.intValue(), candidate.deepCopy())
     }
 
     override fun activate(snapshot: BoundNumber) {
+        check(!failActivation) { CANARY }
         active = snapshot
         events += "activate:$settingId"
     }
 
-    override fun readBack(): BoundNumber? = active
+    override fun readBack(): BoundNumber? {
+        check(!failReading) { CANARY }
+        return active.takeIf { serving }
+    }
+
+    override fun encode(snapshot: BoundNumber): JsonNode = snapshot.stored
 }
 
 internal class BoundNumber(
     val value: Int,
+    /** The typed value it was prepared from. */
+    val stored: JsonNode = num(value),
 )
 
 internal class RecordingStore(

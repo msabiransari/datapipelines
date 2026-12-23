@@ -1,0 +1,287 @@
+package co.datapipelines.integration
+
+import co.datapipelines.application.configuration.ConfigurationAdmission
+import co.datapipelines.application.configuration.ConfigurationAnswer
+import co.datapipelines.application.configuration.ConfigurationCaller
+import co.datapipelines.application.configuration.ConfigurationCoordinator
+import co.datapipelines.application.configuration.ConfigurationParticipant
+import co.datapipelines.application.configuration.ConfigurationRequest
+import co.datapipelines.application.configuration.ConfigurationSnapshot
+import co.datapipelines.application.configuration.ConfigurationSnapshotProvider
+import co.datapipelines.application.configuration.ConfigurationStatus
+import co.datapipelines.application.configuration.ConfigurationUnavailableException
+import co.datapipelines.application.configuration.InteractiveConfigurationAccess
+import co.datapipelines.application.configuration.SettingsAdapterRegistry
+import co.datapipelines.application.configuration.SettingsCatalog
+import co.datapipelines.web.configuration.ActivitySetting
+import co.datapipelines.web.configuration.ActivityWindow
+import co.datapipelines.web.configuration.ConfigurationHintPublisher
+import co.datapipelines.web.configuration.ConfigurationReconciliationJob
+import co.datapipelines.web.configuration.ManagedLaunch
+import co.datapipelines.web.configuration.ServerConfigurationCommands
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.node.ObjectNode
+import org.springframework.beans.factory.config.BeanPostProcessor
+import org.springframework.context.support.GenericApplicationContext
+import org.springframework.jdbc.datasource.DelegatingDataSource
+import java.lang.reflect.Proxy
+import java.sql.Connection
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.function.Supplier
+import javax.sql.DataSource
+
+/** What the fleet's participant prepares: a view that says which revision it was made from. */
+internal data class FleetView(
+    val revision: Long,
+    val window: Int?,
+)
+
+/**
+ * The seams and the commands of one fleet child. Everything it stands in front of stays the production object: the consumer of
+ * the activity setting, the hint publisher and the pool of the metadata login.
+ */
+internal class FleetControls(
+    private val start: List<String>,
+) {
+    /** The preparation of a target, between its validation and its publication. */
+    private val participant = FleetGate("participant")
+
+    /** The reads that a wake-up asked for, before each touches the primary. */
+    private val reads = FleetGate("reads")
+
+    /** A page that has captured its window and has not counted yet. */
+    private val overview = FleetGate("overview")
+
+    /** The body of a launch that the scheduler's gate let in. */
+    private val launch = FleetGate("launch")
+    private val gates = listOf(participant, reads, overview, launch).associateBy { it.name }
+
+    private val captured = ConcurrentHashMap<String, ConfigurationSnapshot>()
+    private val launches = AtomicInteger()
+    private val droppedHints = AtomicInteger()
+    private lateinit var context: GenericApplicationContext
+
+    @Volatile
+    private var firstRead: ObjectNode? = null
+
+    @Volatile
+    private var hintsDropped = "hints-dropped" in start
+
+    @Volatile
+    private var altered: Int? = null
+
+    @Volatile
+    private var inactive = "inactive" in start
+
+    init {
+        if ("hold-first" in start) participant.hold()
+        if ("fail-first" in start) participant.fail(true)
+        if ("hold-reads" in start) reads.hold()
+    }
+
+    fun install(context: GenericApplicationContext) {
+        this.context = context
+        FleetCatalog.entries.firstOrNull { it.option in start }?.let { installCatalog(it) }
+        context.registerBean("fleetParticipant", ConfigurationParticipant::class.java, Supplier { FleetParticipant() })
+        context.registerBean(
+            "fleetHints",
+            ConfigurationHintPublisher::class.java,
+            Supplier {
+                val real = context.getBean("configurationHintPublisher", ConfigurationHintPublisher::class.java)
+                ConfigurationHintPublisher { if (hintsDropped) droppedHints.incrementAndGet() else real.publish(it) }
+            },
+            { it.isPrimary = true },
+        )
+        context.registerBean("fleetLaunch", ManagedLaunch::class.java, Supplier { managedLaunch() })
+        context.beanFactory.addBeanPostProcessor(
+            object : BeanPostProcessor {
+                override fun postProcessAfterInitialization(
+                    bean: Any,
+                    beanName: String,
+                ): Any = if (beanName == "dataSource") GatedDataSource(bean as DataSource) else bean
+            },
+        )
+    }
+
+    private fun installCatalog(catalog: FleetCatalog) {
+        val registry = catalog.registry { context.getBeanProvider(ActivityWindow::class.java).ifAvailable }
+        val loaded = catalog.load(registry)
+        context.registerBean("fleetCatalog", SettingsCatalog::class.java, Supplier { loaded }, { it.isPrimary = true })
+        context.registerBean("fleetAdapters", SettingsAdapterRegistry::class.java, Supplier { registry }, { it.isPrimary = true })
+        context.registerBean("fleetWindow", ActivityWindow::class.java, Supplier { FleetWindow() }, { it.isPrimary = true })
+        // Built as early as any bean can be, so it is the first consumer of the start.
+        context.registerBean(
+            "fleetFirstRead",
+            ConfigurationFirstRead::class.java,
+            Supplier {
+                val snapshot = context.getBean(ConfigurationCoordinator::class.java).capture()
+                firstRead = describe(snapshot)
+                ConfigurationFirstRead(snapshot.target.id, snapshot.bound(ActivitySetting.KEY))
+            },
+        )
+    }
+
+    fun run(command: List<String>): JsonNode = arranged(command) ?: answered(command)
+
+    /** The commands that only arrange this server, or null for one that asks it something. */
+    private fun arranged(command: List<String>): JsonNode? =
+        when (command.first()) {
+            "gates" -> gates()
+            "hold" -> gate(command).hold().let { gates() }
+            "release" -> gate(command).release().let { gates() }
+            "fail" -> gate(command).fail(true).let { gates() }
+            "pass" -> gate(command).fail(false).let { gates() }
+            "alter" -> done { altered = command[1].toIntOrNull() }
+            "inactive" -> done { inactive = command[1].toBoolean() }
+            "drop-hints" -> done { hintsDropped = command[1].toBoolean() }
+            else -> null
+        }
+
+    private fun answered(command: List<String>): JsonNode =
+        when (command.first()) {
+            "tick" -> done { bean<ConfigurationReconciliationJob>().reconcile() }
+            "capture" -> capture(command[1]) { bean<ConfigurationCoordinator>().capture() }
+            "reference" -> capture(command[1]) { bean<ConfigurationCoordinator>().reference() }
+            "held" -> describe(captured.getValue(command[1]))
+            "state" -> state()
+            "status" -> bean<ConfigurationStatus>().read()
+            "save" -> save(command)
+            "preview" -> answer(commands().preview(request(), listOf(command[1]), command[2].toByteArray()))
+            "admit" -> admit()
+            else -> error("unknown_fleet_command")
+        }
+
+    private fun gate(command: List<String>): FleetGate = gates.getValue(command[1])
+
+    private fun done(change: () -> Unit): JsonNode = JSON.createObjectNode().put("done", true).also { change() }
+
+    /** Asks no bean, so it also answers while the start is held. */
+    private fun gates(): ObjectNode {
+        val answer = JSON.createObjectNode()
+        gates.values.forEach { answer.put(it.name, it.holding) }
+        answer.set<JsonNode>("first_read", firstRead)
+        return answer.put("dropped_hints", droppedHints.get()).put("launches", launches.get())
+    }
+
+    private fun state(): JsonNode {
+        val admission = bean<ConfigurationCoordinator>().admission
+        val reason = (admission as? ConfigurationAdmission.Degraded)?.reason ?: (admission as? ConfigurationAdmission.Latched)?.reason
+        val answer = JSON.createObjectNode().put("admission", admission.javaClass.simpleName.lowercase()).put("reason", reason?.wire)
+        answer.setAll<ObjectNode>(describe(requireNotNull(bean<ConfigurationSnapshotProvider>().capture())))
+        answer.put("in_use", context.getBeanProvider(ActivityWindow::class.java).ifAvailable?.inUse())
+        val scheduler = scheduler()
+        for (property in listOf("isOpen", "isFenced")) {
+            answer.put(property, scheduler.javaClass.getMethod(property).invoke(scheduler) as Boolean)
+        }
+        return answer
+    }
+
+    private fun capture(
+        name: String,
+        source: () -> ConfigurationSnapshot,
+    ): JsonNode =
+        try {
+            describe(source().also { captured[name] = it })
+        } catch (refused: ConfigurationUnavailableException) {
+            JSON.createObjectNode().put("refused", refused.reason.wire)
+        }
+
+    /** The value and the prepared view of one capture. They must always name the same revision. */
+    private fun describe(snapshot: ConfigurationSnapshot): ObjectNode {
+        val view = snapshot.view(VIEW) as? FleetView
+        val answer =
+            JSON.createObjectNode().put(
+                "generation",
+                snapshot.target.id.generation
+                    .toString(),
+            )
+        answer.put("revision", snapshot.target.id.revision).put("window", snapshot.bound(ActivitySetting.KEY) as Int?)
+        return answer.put("view_revision", view?.revision).put("view_window", view?.window)
+    }
+
+    private fun save(command: List<String>): JsonNode =
+        answer(commands().save(request(), listOf(command[1]), command[2], command[3].toByteArray()))
+
+    private fun answer(result: ConfigurationAnswer): JsonNode =
+        when (result) {
+            is ConfigurationAnswer.Given -> result.payload
+            is ConfigurationAnswer.Refused -> JSON.createObjectNode().put("refused", result.refusal.reason.wire)
+        }
+
+    private fun commands() = bean<ServerConfigurationCommands>().over(InteractiveConfigurationAccess { it == ADMIN })
+
+    private fun request() = ConfigurationRequest(ConfigurationCaller.Session(ADMIN), UUID.randomUUID())
+
+    /** One launch through the scheduler's own gate. Its body counts itself, and can be held inside the gate. */
+    private fun admit(): JsonNode {
+        val body = {
+            launches.incrementAndGet()
+            launch.pass()
+            true
+        }
+        val scheduler = scheduler()
+        val admitted = scheduler.javaClass.getMethod("admit", Function0::class.java).invoke(scheduler, body)
+        return gates().put("admitted", admitted == true)
+    }
+
+    private fun scheduler(): Any = context.getBean(Class.forName("co.datapipelines.scheduler.SchedulerAdmission"))
+
+    private inline fun <reified T : Any> bean(): T = context.getBean(T::class.java)
+
+    /** A run whose parameters name [MANAGED_RUN] reads a managed setting. The scheduler's types are not on the test classpath. */
+    private fun managedLaunch(): ManagedLaunch {
+        val type = ManagedLaunch::class.java
+        return Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { proxy, method, args ->
+            when (method.name) {
+                "needsManagedSettings" -> MANAGED_RUN in args.first().toString()
+                "equals" -> proxy === args.first()
+                "hashCode" -> System.identityHashCode(proxy)
+                else -> "fleet-launch"
+            }
+        } as ManagedLaunch
+    }
+
+    private inner class FleetParticipant : ConfigurationParticipant {
+        override val id = VIEW
+
+        override fun prepare(candidate: ConfigurationSnapshot): Any {
+            participant.pass()
+            return FleetView(candidate.target.id.revision, candidate.bound(ActivitySetting.KEY) as Int?)
+        }
+    }
+
+    /** The real consumer, which a test can make serve another value than the one published, or nothing. */
+    private inner class FleetWindow : ActivityWindow {
+        private val real by lazy { context.getBean("activityWindow", ActivityWindow::class.java) }
+
+        override fun activeDays(): Int = (altered ?: real.activeDays()).also { overview.pass() }
+
+        override fun inUse(): Int? = if (inactive) null else altered ?: real.inUse()
+    }
+
+    /** Holds only the thread of the woken reads, so the pool stays free for everything else. */
+    private inner class GatedDataSource(
+        private val real: DataSource,
+    ) : DelegatingDataSource(real) {
+        override fun getConnection(): Connection {
+            if (Thread.currentThread().name == READ_THREAD) reads.pass()
+            return real.connection
+        }
+
+        /** Flyway derives the data source of its own login from the pool itself. */
+        override fun <T : Any?> unwrap(iface: Class<T>): T & Any =
+            checkNotNull(if (iface.isInstance(real)) iface.cast(real) else real.unwrap(iface))
+    }
+
+    companion object {
+        /** The workspace admin whom [FleetInstallation] seeds. */
+        val ADMIN: UUID = UUID.fromString("00000000-0000-4000-8000-000000001363")
+        const val MANAGED_RUN = "fleet_managed_run"
+        private const val VIEW = "fleet"
+        private const val READ_THREAD = "dp-configuration"
+        private val JSON = ObjectMapper()
+    }
+}

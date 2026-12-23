@@ -130,8 +130,10 @@ internal class CommandFixture(
         val server = service(InteractiveConfigurationAccess { live(it) })
         val host = service(HostConfigurationAccess)
 
-        fun service(access: ConfigurationAccess?): ConfigurationCommands =
-            ConfigurationCommands(engine, store, access) { storageFailures += it }
+        fun service(
+            access: ConfigurationAccess?,
+            serving: ConfigurationAdmissionDecision? = null,
+        ): ConfigurationCommands = ConfigurationCommands(engine, store, access, serving) { storageFailures += it }
 
         fun start(): Build = apply { check(engine.initialize() is ConfigurationOutcome.Applied) { "the build did not start" } }
 

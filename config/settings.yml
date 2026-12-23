@@ -6146,6 +6146,87 @@ settings:
     apply_mode: restart
     instructions: "Set `datapipelines.business.auth.native-redirect-origins` in the deployment YAML, then restart every instance."
 
+  - key: datapipelines.configuration.reconcile-seconds
+    version: 1
+    policy: DEFINITION_ONLY
+    category: "Configuration refresh"
+    label: "Reconciliation period"
+    description: "Seconds between two reads of the installed settings by one instance, and between two status reports of the values it runs. A change normally arrives at once through Redis; this read finds the ones whose message was lost. Whole number ≥ 1."
+    example: 5
+    example_help: "A change whose Redis message was lost arrives within about 5 seconds instead of 10."
+    risk: "Set the expiry with it: the expiry must be at least three times this period."
+    default: {kind: literal, value: 10}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_CONFIGURATION_RECONCILE_SECONDS]
+    type: integer
+    unit: seconds
+    constraints: {min: 1, max: 2147483647}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_CONFIGURATION_RECONCILE_SECONDS` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.configuration.expiry-seconds
+    version: 1
+    policy: DEFINITION_ONLY
+    category: "Configuration refresh"
+    label: "Status expiry"
+    description: "Seconds after an instance last read its live values until its status shows as unknown. At least three times the reconciliation period, so one or two missed reads do not hide a running instance."
+    example: 60
+    example_help: "An instance that stopped reporting still shows its last status for a minute."
+    default: {kind: literal, value: 30}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_CONFIGURATION_EXPIRY_SECONDS]
+    type: integer
+    unit: seconds
+    constraints: {min: 1, max: 2147483647}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_CONFIGURATION_EXPIRY_SECONDS` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.configuration.poll-seconds
+    version: 1
+    policy: DEFINITION_ONLY
+    category: "Configuration refresh"
+    label: "Status refresh period"
+    description: "Seconds a page should wait between two reads of the installation status. The status answer carries this number. Whole number ≥ 1."
+    example: 10
+    example_help: "An open status page asks again every 10 seconds."
+    default: {kind: literal, value: 5}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_CONFIGURATION_POLL_SECONDS]
+    type: integer
+    unit: seconds
+    constraints: {min: 1, max: 2147483647}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_CONFIGURATION_POLL_SECONDS` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.configuration.retention-seconds
+    version: 1
+    policy: DEFINITION_ONLY
+    category: "Configuration refresh"
+    label: "Status retention"
+    description: "Seconds an expired status stays listed before it is left out and deleted. An instance that shut down in order leaves the list at once; its row is deleted after the same time. Whole number ≥ 1."
+    example: 3600
+    example_help: "An instance that crashed disappears from the status an hour after its status expired."
+    default: {kind: literal, value: 86400}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_CONFIGURATION_RETENTION_SECONDS]
+    type: integer
+    unit: seconds
+    constraints: {min: 1, max: 2147483647}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_CONFIGURATION_RETENTION_SECONDS` in the deployment environment, then restart every instance."
+
 reference:
   - id: required
     headers: ["YAML path", "Env var", Description]
@@ -6689,3 +6770,12 @@ reference:
     cells:
       datapipelines.business.auth.managed-jwks-origins: {default: "empty"}
       datapipelines.business.auth.native-redirect-origins: {default: "empty"}
+
+  - id: configuration-refresh
+    headers: ["YAML path", Default, Description]
+    columns: [key, default, description]
+    keys:
+      - datapipelines.configuration.reconcile-seconds
+      - datapipelines.configuration.expiry-seconds
+      - datapipelines.configuration.poll-seconds
+      - datapipelines.configuration.retention-seconds

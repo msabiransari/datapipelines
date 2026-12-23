@@ -9,6 +9,8 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * **The §3 policies** (scheduler design revision §3, D-9.6, R4): the lateness window, skip versus
@@ -256,6 +258,67 @@ class SchedulerPolicyIntegrationTest {
         h.runs.find(run.id)!!.state shouldBe RunState.QUEUED
         h.executor.startCount.get() shouldBe 0
         h.capacity.held.get() shouldBe 0
+    }
+
+    @Test
+    fun `a fenced gate leaves the run queued, and starting it again does not admit`() {
+        val h = SchedulerHarness()
+        val run = dueRun(h)
+
+        h.admission.fence()
+        h.admission.start()
+
+        h.worker.handle(run.id).shouldBeInstanceOf<WorkerDecision.RetryAt>()
+        h.runs.find(run.id)!!.state shouldBe RunState.QUEUED
+        h.executor.startCount.get() shouldBe 0
+    }
+
+    @Test
+    fun `a launch that is held back stays queued without a lease or an attempt, and goes ahead once it is permitted`() {
+        val permitted = AtomicBoolean(false)
+        val asked = CopyOnWriteArrayList<Admission>()
+        val h =
+            SchedulerHarness(
+                launches = { run ->
+                    asked += run
+                    permitted.get()
+                },
+            )
+        val run = dueRun(h)
+
+        val held = h.worker.handle(run.id)
+
+        held.shouldBeInstanceOf<WorkerDecision.RetryAt>().at shouldBe h.clock.instant().plus(ScheduledRunWorker.PERMISSION_RETRY)
+        h.runs.find(run.id)!!.let { listOf(it.state, it.attempts) } shouldBe listOf(RunState.QUEUED, 0)
+        h.executor.prepared shouldHaveSize 0
+        h.capacity.held.get() shouldBe 0
+        asked.single().let { it.runId to it.payload } shouldBe (run.id to run.payload)
+
+        permitted.set(true)
+        h.worker.handle(run.id)
+
+        h.runs.find(run.id)!!.state shouldBe RunState.RUNNING
+        h.executor.startCount.get() shouldBe 1
+    }
+
+    @Test
+    fun `a launch held back past its window is missed`() {
+        val h = SchedulerHarness(launches = { false })
+        val run = dueRun(h)
+        h.worker.handle(run.id)
+
+        h.setTime(run.admitBy.plusSeconds(1))
+        h.worker.handle(run.id) shouldBe WorkerDecision.Done
+
+        h.runs.find(run.id)!!.let { it.state to it.reason } shouldBe (RunState.SKIPPED to RunReasons.MISSED)
+    }
+
+    /** One occurrence of a new schedule, queued five seconds after it fell due. */
+    private fun dueRun(h: SchedulerHarness): ScheduleRun {
+        val schedule = h.create()
+        h.setTime(schedule.nextDueAt!!.plusSeconds(5))
+        h.tick()
+        return h.runsOf(schedule.id).single()
     }
 
     @Test

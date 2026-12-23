@@ -47,6 +47,14 @@ internal val catalogWithExternalExtra: String by lazy {
     "${engineCatalogText.trimEnd()}\n\n  - key: $EXTRA\n$external\n"
 }
 
+/** The fixture with [EXTRA] as a managed setting that no build of the fixture edits, as a newer build would add it. */
+internal val catalogWithManagedExtra: String by lazy {
+    "${engineCatalogText.trimEnd()}\n\n  - key: $EXTRA\n${entryOf(
+        engineCatalogText,
+        SUSPENDED,
+    ).once("FIXTURE_SUSPENDED", "FIXTURE_EXTRA")}\n"
+}
+
 /** All four stored properties of a baseline. */
 internal fun ConfigurationOrigin.facts(): List<Any?> = listOf(value, inputKind, alias, initialAbsent)
 
