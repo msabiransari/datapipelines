@@ -1367,8 +1367,7 @@ docker compose -f deploy/compose.yml run --rm --no-deps -T --entrypoint dp-admin
   --expected-generation <uuid> --expected-revision <n> --operation-id <new uuid> < proposal.json
 ```
 
-The proposal is a JSON document of at most 64 KiB on stdin. A longer document is refused like any other invalid one,
-whatever it holds:
+The proposal is a JSON document of at most 64 KiB on stdin:
 
 ```json
 {"changes":[{"key":"…","action":"set","value":9},{"key":"…","action":"reset"}]}
@@ -1377,6 +1376,7 @@ whatever it holds:
 - `set` stores the given value. `reset` returns the setting to its stored baseline. Neither reads a deployment value.
 - One proposal must repair every broken setting. If anything is still missing or not valid after the changes, the whole
   proposal is refused and the database is unchanged.
+- A document longer than 64 KiB is refused like any other invalid one (`malformed_proposal`), whatever it holds.
 - The repair is a new revision with a receipt and an audit event. Earlier revisions stay as they were.
 - It repairs values only. It does not repair a lost baseline, a damaged release history or a dangling pointer. Restore
   a verified backup for those.
