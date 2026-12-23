@@ -2,6 +2,7 @@ package co.datapipelines.integration
 
 import co.datapipelines.web.configuration.ActivitySetting
 import com.fasterxml.jackson.databind.JsonNode
+import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.withClue
 import io.kotest.matchers.longs.shouldBeLessThan
 import io.kotest.matchers.shouldBe
@@ -99,11 +100,14 @@ internal fun Fleet.failsWithinTheBudget() {
     val before = site.report(boot)
     val primary = server.ask("connection primary")
     println("event=configuration.fleet_connection pool=primary millis=${primary["millis"]} given_url=${primary["url_limit"]}")
-    withClue("the metadata pool as the operator configured it: $primary") {
-        listOf("url_limit", "property_limit").map { primary[it].textValue() } shouldBe listOf("$OPERATOR_SECONDS", "30")
-        primary.shouldBeOpenedWith(OPERATOR_SECONDS * 1_000)
+    // Both pools are read before either verdict, so that a changed metadata pool cannot hide the refresh's own limit.
+    assertSoftly {
+        withClue("the metadata pool as the operator configured it: $primary") {
+            listOf("url_limit", "property_limit").map { primary[it].textValue() } shouldBe listOf("$OPERATOR_SECONDS", "30")
+            primary.shouldBeOpenedWith(OPERATOR_SECONDS * 1_000)
+        }
+        server.shouldOpenTheRefreshAlone(primary)
     }
-    server.shouldOpenTheRefreshAlone(primary)
     server.ask("exhaust")
     val ends = listOf("status", "prune").associateWith { server.begin("timed $it") }.mapValues { it.value.join() }
     ends.forEach { (work, end) ->
