@@ -80,6 +80,12 @@ class ConfigurationCommandsIntegrationTest {
         refused.forEach { it.outcome().shouldRefuse("not_initialized") }
         listOf(live, never).map { metadataFingerprint(it.database) } shouldBe untouched
 
+        // No refusal left an event, audit included, so this same database still completes an ordinary first import.
+        never.installation.counts() shouldBe ConfigurationCounts(entries = 0, revisions = 0, audits = 0, signals = 0)
+        ConfigurationBootProcess.jar(outside, never.database.bootProperties(), never.database.database.password).use { it.awaitReady() }
+        (never.head().revision to never.failures()) shouldBe (1L to emptyList())
+        never.effects() shouldBe listOf(1, 0, 1)
+
         val exported = packaged(live, "config-export").payload()
         exported["generation"].textValue() shouldBe base.generation.toString()
         exported["revision"].longValue() shouldBe 1
@@ -462,12 +468,7 @@ class ConfigurationCommandsIntegrationTest {
         store.accepts { contender.save(store.head(), set(9)).payload() }
 
         store.changesNothing {
-            val replayed = winner.save(base, set(7), operation).payload()
-            val receipt = store.installation.json("system_config_commands", "receipt_json", "operation_id = '$operation'")
-            replayed["replayed"].booleanValue() shouldBe true
-            (replayed as ObjectNode).without<JsonNode>("replayed") shouldBe
-                receipt
-            replayed["revision"].longValue() shouldBe base.revision + 1
+            shouldKeepTheNumberKind(store, winner, base, operation)
 
             val conflict = "command_conflict/command_conflict"
             winner.save(base, set(8), operation) shouldRefuse conflict
@@ -490,6 +491,45 @@ class ConfigurationCommandsIntegrationTest {
 
     private fun shouldWaitForTheLock(store: CommandInstallation) =
         check(store.database.awaitLockOrSecondSupplier(ConfigurationBootInputs())) { "The second writer did not wait for the singleton" }
+
+    /**
+     * The exact integer replays after a later save. `7.0` and `7e0` have its magnitude, and JSONB respelled the stored request
+     * to `7`, so the accepted number kind is read again from the result revision: each is another request, and conflicts.
+     */
+    private fun shouldKeepTheNumberKind(
+        store: CommandInstallation,
+        winner: CommandBuild,
+        base: ConfigurationHead,
+        operation: UUID,
+    ) {
+        val effects = store.effects()
+        val failures = store.failures()
+        val from = store.databaseClock()
+        val replayed = winner.save(base, set(7), operation).payload()
+        val receipt = store.installation.json("system_config_commands", "receipt_json", "operation_id = '$operation'")
+        (replayed["replayed"].booleanValue() to store.failures()) shouldBe (true to failures)
+        (replayed as ObjectNode).without<JsonNode>("replayed") shouldBe receipt
+        replayed["revision"].longValue() shouldBe base.revision + 1
+
+        for (token in listOf("7.0", "7e0")) {
+            withClue(token) {
+                val events = store.failures()
+                val refused = winner.save(base, set(token), operation)
+                refused shouldRefuse CONFLICT
+                val refusal = refused.refusal()
+                store.failureEvent(refusal.correlationId, from, store.databaseClock(), "save", ADMIN.actor, "conflict", store.head())
+                store.failures() shouldBe events + "conflict"
+            }
+        }
+        val events = store.failures()
+        val again = winner.save(base, set(7), operation).payload()
+        ((again["replayed"].booleanValue() to store.failures()) to store.effects()) shouldBe ((true to events) to effects)
+        (again as ObjectNode).without<JsonNode>("replayed") shouldBe receipt
+    }
+
+    /** The correlation ID a refusal of `dp-admin` names on stderr. */
+    private fun DpAdminCli.Result.correlationId(): UUID =
+        UUID.fromString(STDERR_CORRELATION.find(stderr)?.groupValues?.get(1) ?: error("dp-admin printed no correlation ID: $stderr"))
 
     @Test
     fun installerRace() {
@@ -625,31 +665,45 @@ class ConfigurationCommandsIntegrationTest {
         val sound = CommandInstallation.started("unrepairable", required)
         val head = sound.head()
 
+        /** [event] is the audit reason of the refusal and the target it may name, or none when no head was known. */
         fun damaged(
             name: String,
             reason: String,
+            event: Pair<String, ConfigurationHead?>,
             proposal: String = set(9),
             damage: CommandInstallation.() -> Unit,
         ) = withClue(name) {
             val store = sound.copy("commands_$name")
             store.damage()
             val rows = store.durable()
-            store.reset(required, head, proposal).shouldRefuse(reason)
+            val events = store.failures()
+            val from = store.databaseClock()
+            val repair = store.reset(required, head, proposal).shouldRefuse(reason)
+            // `durable` leaves failure events out, so the event this refusal records is read from this connection.
+            store.failureEvent(repair.correlationId(), from, store.databaseClock(), "repair", HOST.actor, event.first, event.second)
+            store.failures() shouldBe events + event.first
             store.durable() shouldBe rows
         }
-        damaged("baseline", "invalid_state") { damage("origins_json", "origins_json - '$UPGRADE_NOTE_KEY'") }
-        damaged(
-            "reset_baseline",
-            "invalid_value",
-            RESET,
-        ) { damage("origins_json", "jsonb_set(origins_json, '{$UPGRADE_TEST_KEY,value}', '0')") }
-        damaged("pointer", "invalid_state") {
+
+        damaged("baseline", "invalid_state", event = "unavailable" to head) { damage("origins_json", "origins_json - '$UPGRADE_NOTE_KEY'") }
+        damaged("reset_baseline", "invalid_value", event = "invalid" to head, proposal = RESET) {
+            damage("origins_json", "jsonb_set(origins_json, '{$UPGRADE_TEST_KEY,value}', '0')")
+        }
+
+        // Each copy keeps its revisions. A completion marker that was reset, or removed, is no installation that never started.
+        damaged("pointer", "invalid_state", event = "unavailable" to null) {
             migrator.update(
                 "UPDATE public.system_config_state SET first_run = TRUE, generation = NULL, head_revision = NULL, initialized_at = NULL",
             )
         }
-        damaged("singleton", "missing_singleton") { migrator.update("DELETE FROM public.system_config_state") }
-        damaged("history", "version_gap") { migrator.update("DELETE FROM public.system_config_settings WHERE key = '$UPGRADE_NOTE_KEY'") }
+        damaged(
+            "singleton",
+            "missing_singleton",
+            event = "unavailable" to null,
+        ) { migrator.update("DELETE FROM public.system_config_state") }
+        damaged("history", "version_gap", event = "unavailable" to null) {
+            migrator.update("DELETE FROM public.system_config_settings WHERE key = '$UPGRADE_NOTE_KEY'")
+        }
     }
 
     @Test
@@ -816,5 +870,7 @@ class ConfigurationCommandsIntegrationTest {
     private companion object {
         const val CANARY = "canary-configuration-5d20"
         const val DEADLINE_SECONDS = 120L
+        const val CONFLICT = "command_conflict/command_conflict"
+        val STDERR_CORRELATION = Regex("correlation_id=([0-9a-f-]{36})")
     }
 }

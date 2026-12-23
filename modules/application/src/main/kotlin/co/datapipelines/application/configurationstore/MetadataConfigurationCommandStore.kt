@@ -5,6 +5,7 @@ import co.datapipelines.application.configuration.CommandFailure
 import co.datapipelines.application.configuration.ConfigurationAuditException
 import co.datapipelines.application.configuration.ConfigurationCommandStore
 import co.datapipelines.application.configuration.ConfigurationHead
+import co.datapipelines.application.configuration.ConfigurationProposal
 import co.datapipelines.application.configuration.ConfigurationReading
 import co.datapipelines.application.configuration.ConfigurationRevision
 import co.datapipelines.application.configuration.ConfigurationState
@@ -17,6 +18,7 @@ import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.support.TransactionTemplate
+import java.sql.ResultSet
 import java.time.OffsetDateTime
 import java.util.UUID
 import javax.sql.DataSource
@@ -66,7 +68,12 @@ class MetadataConfigurationCommandStore(
         ) == true
     }
 
-    /** Nothing on an installation that never started: the first start imports only into a store that holds no event at all. */
+    /**
+     * Nothing on an installation that never started: the first start imports only into a store that holds no event at all. A
+     * completed marker says the first import is behind it, and so does a stored release entry or revision on a copy whose
+     * marker is missing or was reset. The database is classified at the insert, so a first import that has not committed is
+     * invisible here and still gets its clean store.
+     */
     private fun insertFailure(failure: CommandFailure) {
         jdbc.update(
             """
@@ -74,6 +81,8 @@ class MetadataConfigurationCommandStore(
                 (actor, action, generation, revision, changes_json, outcome, reason_code, correlation_id)
             SELECT ?, ?, CAST(? AS uuid), CAST(? AS bigint), '[]', 'failure', ?, CAST(? AS uuid)
             WHERE EXISTS (SELECT 1 FROM public.system_config_state WHERE NOT first_run)
+                OR EXISTS (SELECT 1 FROM public.system_config_revisions)
+                OR EXISTS (SELECT 1 FROM public.system_config_settings)
             """.trimIndent(),
             failure.actor,
             failure.kind.wire,
@@ -135,6 +144,10 @@ private class MetadataCommands(
     LockedCommands {
     private val writer = ConfigurationRevisionWriter(jdbc)
 
+    /**
+     * The receipt with the accepted number kinds. JSONB respelled them in the stored request; the immutable result revision
+     * kept them, whatever the head has become since.
+     */
     override fun findCommand(
         requestGeneration: UUID,
         operationId: UUID,
@@ -142,21 +155,29 @@ private class MetadataCommands(
         jdbc
             .query(
                 """
-                SELECT actor, action, command_json, result_generation, result_revision, receipt_json
-                FROM public.system_config_commands WHERE request_generation = ? AND operation_id = ?
+                SELECT command.actor, command.action, command.command_json, command.result_generation, command.result_revision,
+                       command.receipt_json, revision.values_json, revision.exact_numbers_json
+                FROM public.system_config_commands command
+                JOIN public.system_config_revisions revision
+                    ON revision.generation = command.result_generation AND revision.revision = command.result_revision
+                WHERE command.request_generation = ? AND command.operation_id = ?
                 """.trimIndent(),
-                { row, _ ->
-                    StoredCommand(
-                        row.getString("actor"),
-                        row.getString("action"),
-                        ConfigurationJson.read(row.getString("command_json")),
-                        ConfigurationHead(row.getObject("result_generation", UUID::class.java), row.getLong("result_revision")),
-                        ConfigurationJson.read(row.getString("receipt_json")),
-                    )
-                },
+                { row, _ -> command(row) },
                 requestGeneration,
                 operationId,
             ).singleOrNull()
+
+    private fun command(row: ResultSet): StoredCommand {
+        val exactNumbers = ConfigurationJson.read(row.getString("exact_numbers_json")).path("values")
+        val accepted = ConfigurationJson.values(ConfigurationJson.readDocument(row.getString("values_json"), exactNumbers))
+        return StoredCommand(
+            row.getString("actor"),
+            row.getString("action"),
+            ConfigurationProposal.withAcceptedKinds(ConfigurationJson.read(row.getString("command_json")), accepted),
+            ConfigurationHead(row.getObject("result_generation", UUID::class.java), row.getLong("result_revision")),
+            ConfigurationJson.read(row.getString("receipt_json")),
+        )
+    }
 
     override fun commit(
         target: ConfigurationRevision,

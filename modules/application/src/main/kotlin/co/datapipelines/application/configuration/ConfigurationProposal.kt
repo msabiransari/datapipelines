@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.cfg.JsonNodeFeature
+import com.fasterxml.jackson.databind.node.ObjectNode
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 
@@ -21,6 +22,7 @@ object ConfigurationProposal {
     private const val CHANGES = "changes"
     private const val KEY = "key"
     private const val ACTION = "action"
+    private const val SET = "set"
     private const val VALUE = "value"
     private const val FROM_REVISION = "from_revision"
 
@@ -52,6 +54,66 @@ object ConfigurationProposal {
         }
         return array
     }
+
+    /**
+     * The stored [document] with the number kinds of the values the command [accepted], keyed by setting. JSONB respells a
+     * number (`1e1` comes back as `10`), so the request as stored cannot say which kind was accepted; the revision the
+     * command wrote holds each `set` value under its key, nested values included. A leaf is replaced only where the accepted
+     * value is a number of the same magnitude. The action, key, base and every other field stay as stored.
+     */
+    internal fun withAcceptedKinds(
+        document: JsonNode,
+        accepted: Map<String, JsonNode?>,
+    ): JsonNode {
+        val changes = document.path(CHANGES)
+        if (!changes.isArray) return document
+        return (document as ObjectNode).deepCopy().also { restored ->
+            val edited = restored.putArray(CHANGES)
+            changes.forEach { change ->
+                val stored = change.path(VALUE)
+                val key = change.path(KEY).textValue()
+                val value = if (change.path(ACTION).textValue() == SET && change.has(VALUE)) accepted[key] else null
+                val kind = withKind(stored, value)
+                edited.add(if (kind === stored) change else (change as ObjectNode).deepCopy().set<JsonNode>(VALUE, kind))
+            }
+        }
+    }
+
+    /** [stored] with the numbers of [accepted] wherever both hold numbers of one magnitude. */
+    private fun withKind(
+        stored: JsonNode,
+        accepted: JsonNode?,
+    ): JsonNode =
+        when {
+            accepted == null -> {
+                stored
+            }
+
+            stored.isNumber && accepted.isNumber -> {
+                accepted.takeIf { sameMagnitude(it, stored) } ?: stored
+            }
+
+            stored.isObject && accepted.isObject -> {
+                (stored as ObjectNode).deepCopy().also { copy ->
+                    stored.properties().forEach { (name, child) -> copy.set<JsonNode>(name, withKind(child, accepted[name])) }
+                }
+            }
+
+            stored.isArray && accepted.isArray && stored.size() == accepted.size() -> {
+                mapper.createArrayNode().also { copy ->
+                    stored.forEachIndexed { index, child -> copy.add(withKind(child, accepted[index])) }
+                }
+            }
+
+            else -> {
+                stored
+            }
+        }
+
+    private fun sameMagnitude(
+        one: JsonNode,
+        other: JsonNode,
+    ): Boolean = one.decimalValue().compareTo(other.decimalValue()) == 0
 
     private fun parse(document: ByteArray): JsonNode? {
         if (document.size > MAX_BYTES) return null

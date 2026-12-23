@@ -28,6 +28,12 @@ internal fun edit(
     key: String = DAYS,
 ): ByteArray = proposal(mapOf("key" to key, "action" to "set", "value" to value))
 
+/** A proposal that sets [key] to the JSON number [token] exactly as written: `7`, `7.0` and `7e0` are three requests. */
+internal fun numberToken(
+    token: String,
+    key: String = DAYS,
+): ByteArray = """{"changes":[{"key":"$key","action":"set","value":$token}]}""".toByteArray()
+
 internal fun reset(key: String = DAYS): ByteArray = proposal(mapOf("key" to key, "action" to "reset"))
 
 internal fun restore(revision: Long): ByteArray = proposal(mapOf("key" to DAYS, "action" to "restore", "from_revision" to revision))

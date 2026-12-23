@@ -155,6 +155,9 @@ class ConfigurationCommandsTest {
             conflicts(build.save(base, edit(7), operation, OTHER_ADMIN))
             conflicts(build.repair(base, edit(7), operation))
             conflicts(build.rotate(base, operation))
+            // The accepted kind decides: 7.0 and 7e0 have the magnitude of 7 and are other requests.
+            conflicts(build.save(base, numberToken("7.0"), operation))
+            conflicts(build.save(base, numberToken("7e0"), operation))
             build.live = { false }
             build.save(base, edit(7), operation).shouldRefuse(Code.DENIED, Reason.DENIED)
         }

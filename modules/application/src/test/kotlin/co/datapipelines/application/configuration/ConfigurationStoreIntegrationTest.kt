@@ -163,6 +163,50 @@ class ConfigurationStoreIntegrationTest {
     }
 
     @Test
+    fun `a retry keeps the number kind of the accepted value`() {
+        val tables = CommandTables()
+        val fixture = CommandFixture(tables)
+        val build = fixture.build(numberedNote).start()
+        val base = fixture.head()
+        val first = id("0b1")
+        val proposal = numberToken("1e1", NOTE)
+        build.save(base, proposal).shouldRefuse(Code.READ_ONLY, ConfigurationReason.READ_ONLY, NOTE)
+        val receipt = build.repair(base, proposal, first).payload()
+        // JSONB respells the accepted token, so the stored request alone cannot tell 1e1 from 10.
+        val stored =
+            checkNotNull(
+                owner.queryForObject(
+                    "SELECT command_json FROM public.system_config_commands WHERE operation_id = ?",
+                    String::class.java,
+                    first,
+                ),
+            )
+        mapper.readTree(stored)["changes"].single()["value"].isIntegralNumber shouldBe true
+        build.repair(fixture.head(), edit(11, key = NOTE), id("0b2")).payload()
+        val current = fixture.head()
+        fixture.unchanged {
+            build.repair(base, proposal, first).payload() shouldBe receipt.replayed()
+            build.repair(base, edit(10, key = NOTE), first).shouldRefuse(Code.COMMAND_CONFLICT, ConfigurationReason.COMMAND_CONFLICT)
+        }
+        fixture.counts() shouldBe listOf(3, 2, 3)
+        fixture.failures() shouldBe
+            listOf(
+                listOf("save", ADMIN.actor, "invalid", "1", "[]", CORRELATION.toString()),
+                listOf("repair", OPERATOR.actor, "conflict", "${current.revision}", "[]", CORRELATION.toString()),
+            )
+    }
+
+    /** The first catalog with the note as a reference-only number, which only a host repair may set. */
+    private val numberedNote =
+        CommandFixture
+            .releases(1)
+            .replace("example: hello\n", "example: 10\n")
+            .replace(
+                "type: string\n    constraints: {min_length: 0, max_length: 100}\n",
+                "type: number\n    constraints: {min: 0, max: 100}\n",
+            )
+
+    @Test
     fun `a lost audit row takes the whole command with it`() {
         val tables = CommandTables()
         val fixture = CommandFixture(tables)

@@ -58,14 +58,22 @@ internal sealed interface WriteCommand {
             return Ready(command.base, command.operationId, edits, command.reason)
         }
 
-        /** Whether two command documents ask for the same. PostgreSQL may respell a number, so numbers compare by value. */
+        /**
+         * Whether two command documents ask for the same. PostgreSQL may respell a number, so numbers compare by magnitude
+         * and never across their kind: `7.0` and `7e0` are not `7`. Two readings of one integer may differ in node width.
+         */
         fun isSame(
             stored: JsonNode,
             asked: JsonNode,
         ): Boolean =
             stored.equals(
                 { one, other ->
-                    val same = if (one.isNumber && other.isNumber) one.decimalValue().compareTo(other.decimalValue()) == 0 else one == other
+                    val same =
+                        if (one.isNumber && other.isNumber) {
+                            one.isIntegralNumber == other.isIntegralNumber && one.decimalValue().compareTo(other.decimalValue()) == 0
+                        } else {
+                            one == other
+                        }
                     if (same) 0 else 1
                 },
                 asked,

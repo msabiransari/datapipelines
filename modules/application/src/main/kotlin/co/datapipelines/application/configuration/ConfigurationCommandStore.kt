@@ -27,7 +27,7 @@ interface ConfigurationCommandStore {
 
     /**
      * One best-effort insert in a transaction of its own, with no retry. It throws what the storage threw. An installation that
-     * never started gets no row, because its first start requires a store without any event.
+     * never started and holds no history gets no row, because its first start requires a store without any event.
      */
     fun recordFailure(failure: CommandFailure)
 }
@@ -73,7 +73,10 @@ class StoredHistoryEntry(
     val changes: JsonNode?,
 )
 
-/** A receipt row. [command] is the normalized request that was accepted and [receipt] what it returned. */
+/**
+ * A receipt row. [command] is the normalized request that was accepted, each `set` value carrying the number kind its result
+ * revision stored, and [receipt] what it returned.
+ */
 class StoredCommand(
     val actor: String,
     val kind: String,

@@ -33,6 +33,7 @@ import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionStatus
 import java.io.InputStream
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
@@ -292,6 +293,48 @@ internal class CommandInstallation(
             "SELECT reason_code FROM public.system_config_audit WHERE outcome = 'failure' ORDER BY recorded_at, event_id",
             String::class.java,
         )
+
+    /** The database's own clock, read on a connection of its own. */
+    fun databaseClock(): Instant = checkNotNull(migrator.queryForObject("SELECT clock_timestamp()", OffsetDateTime::class.java)).toInstant()
+
+    /**
+     * Requires the one failure event that carries [correlation], and nothing in it beyond [action], the safe [actor], the closed
+     * [reason], an empty change list, [target] or none, and a time the database set between [before] and [after]. [durable]
+     * leaves failure events out, so the event of a refusal is read here, from this connection.
+     */
+    fun failureEvent(
+        correlation: UUID,
+        before: Instant,
+        after: Instant,
+        action: String,
+        actor: String,
+        reason: String,
+        target: ConfigurationHead?,
+    ) {
+        val events =
+            migrator.queryForList(
+                "SELECT to_jsonb(t)::text FROM public.system_config_audit t WHERE correlation_id = ?",
+                String::class.java,
+                correlation,
+            )
+        withClue(events) { events.size shouldBe 1 }
+        val event = parsedJson(events.single())
+        withClue(event) {
+            listOf(
+                event["outcome"],
+                event["action"],
+                event["actor"],
+                event["reason_code"],
+                event["correlation_id"],
+            ).map { it.textValue() } shouldBe
+                listOf("failure", action, actor, reason, correlation.toString())
+            (event["changes_json"].isArray && event["changes_json"].isEmpty) shouldBe true
+            val generation = event["generation"].takeUnless(JsonNode::isNull)?.textValue()
+            (generation to event["revision"].takeUnless(JsonNode::isNull)?.longValue()) shouldBe
+                (target?.generation?.toString() to target?.revision)
+            (OffsetDateTime.parse(event["recorded_at"].textValue()).toInstant() in before..after) shouldBe true
+        }
+    }
 
     /** Requires one revision, one receipt and one success event for each of [count] accepted commands. */
     fun <T> accepts(
