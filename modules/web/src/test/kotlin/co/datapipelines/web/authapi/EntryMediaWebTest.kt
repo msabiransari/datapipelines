@@ -209,6 +209,76 @@ class EntryMediaWebTest {
         confirmVerified(systemService, businessService)
     }
 
+    /** #1338: the origin and the return of an entry come from the body alone; no header the client can write moves them. */
+    @Test
+    fun `false forwarded headers and a false Host change neither the outcome nor the values of the four entry commands`() {
+        val approve = mutableListOf<EntryApproveCommand>()
+        val withdraw = mutableListOf<EntryWithdrawCommand>()
+        val bind = mutableListOf<ClientEntryBindCommand>()
+        val end = mutableListOf<ClientEntryEndCommand>()
+        every { systemService.approveEntry(ADMIN, PROVIDER, capture(approve)) } returns RegistryCommandOutcome.Applied(APPROVAL)
+        every { systemService.withdrawEntry(ADMIN, PROVIDER, capture(withdraw)) } returns RegistryCommandOutcome.Applied(APPROVAL)
+        every { businessService.bindClientEntry(CALLER, CLIENT, capture(bind)) } returns RegistryCommandOutcome.Applied(ENTRY)
+        every { businessService.endClientEntry(CALLER, CLIENT, capture(end)) } returns RegistryCommandOutcome.Applied(ENTRY)
+
+        fourCommands().forEach { (mvc, path, body) ->
+            val honest = answer(mvc, entry(put(path), body))
+            honest.first shouldBe HTTP_OK
+            withClue("forwarded: $body") { answer(mvc, spoofed(entry(put(path), body))) shouldBe honest }
+            withClue("Host: $body") { answer(mvc, falseHost(entry(put(path), body))) shouldBe honest }
+        }
+
+        approve.map { it.origin to it.redirect } shouldBe List(SENT) { "https://app.example" to "https://app.example/cb" }
+        withdraw.map { it.copy(correlationId = withdraw.first().correlationId) }.distinct() shouldBe listOf(withdraw.first())
+        withdraw.first().approvalId shouldBe APPROVAL.approvalId
+        bind shouldBe List(SENT) { bind.first() }
+        bind.first() shouldBe ClientEntryBindCommand(4, APPROVAL.approvalId, 1, BINDING, "https://api.example/app", null, null, null, KEY)
+        end shouldBe List(SENT) { ClientEntryEndCommand(4, ENTRY.entryId, 2, "moved", KEY) }
+        withdraw.size shouldBe SENT
+    }
+
+    @Test
+    fun `an Origin that matches only the forwarded host is refused with no service call`() {
+        fourCommands().forEach { (mvc, path, body) ->
+            val request = spoofed(entry(put(path), body, origin = SPOOFED_ORIGIN)).header(IDEMPOTENCY, KEY)
+            withClue(body) {
+                mvc
+                    .perform(request.requestAttr(BUSINESS_ATTR, CALLER))
+                    .andExpect { (it.resolvedException as CsrfInvalidException).message.orEmpty().contains(SPOOFED_HOST) shouldBe false }
+                    .andExpect(status().isForbidden)
+            }
+        }
+        confirmVerified(systemService, businessService)
+    }
+
+    private fun fourCommands(): List<Triple<MockMvc, String, String>> =
+        listOf(
+            Triple(system, "$PROVIDERS/$PROVIDER", APPROVE_BODY),
+            Triple(system, "$PROVIDERS/$PROVIDER", withdrawBody(APPROVAL.approvalId)),
+            Triple(business, "$CLIENTS/$CLIENT", bindBody()),
+            Triple(business, "$CLIENTS/$CLIENT", endBody()),
+        )
+
+    /** Status and body of one answered entry command, without the correlation id each request is given anew. */
+    private fun answer(
+        mvc: MockMvc,
+        request: MockHttpServletRequestBuilder,
+    ): Pair<Int, String> =
+        mvc
+            .perform(request.header(IDEMPOTENCY, KEY).requestAttr(BUSINESS_ATTR, CALLER))
+            .andReturn()
+            .response
+            .let { it.status to (mapper.readTree(it.contentAsString) as ObjectNode).without<ObjectNode>("correlation_id").toString() }
+
+    private fun spoofed(request: MockHttpServletRequestBuilder): MockHttpServletRequestBuilder =
+        request
+            .header("X-Forwarded-Host", SPOOFED_HOST)
+            .header("X-Forwarded-Proto", "https")
+            .header("Forwarded", "for=203.0.113.7;host=$SPOOFED_HOST;proto=https")
+
+    private fun falseHost(request: MockHttpServletRequestBuilder): MockHttpServletRequestBuilder =
+        request.header(HttpHeaders.HOST, SPOOFED_HOST).with { it.apply { serverName = SPOOFED_HOST } }
+
     @AfterEach
     fun forget() {
         clearMocks(systemService, businessService)
@@ -238,9 +308,10 @@ class EntryMediaWebTest {
     private fun entry(
         request: MockHttpServletRequestBuilder,
         body: String,
+        origin: String = ORIGIN,
     ): MockHttpServletRequestBuilder =
         request
-            .header(HttpHeaders.ORIGIN, ORIGIN)
+            .header(HttpHeaders.ORIGIN, origin)
             .accept(EntryHttp.MEDIA_TYPE)
             .contentType(EntryHttp.MEDIA_TYPE)
             .content(body)
@@ -254,6 +325,12 @@ class EntryMediaWebTest {
 
     private companion object {
         const val ORIGIN = "https://dp.example.com"
+        const val SPOOFED_HOST = "evil.example"
+        const val SPOOFED_ORIGIN = "https://$SPOOFED_HOST"
+        const val HTTP_OK = 200
+
+        /** Each command is sent three times: plainly, with false forwarded headers, and with a false Host. */
+        const val SENT = 3
         const val PROVIDERS = "/api/system/v1/admin/auth/providers"
         const val CLIENTS = "/api/business/v1/admin/auth/clients"
         const val IDEMPOTENCY = "Idempotency-Key"

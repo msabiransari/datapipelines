@@ -2,6 +2,7 @@ package co.datapipelines.integration
 
 import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.auth.BusinessRequestAuthorizer
+import co.datapipelines.auth.WorkspaceRole
 import co.datapipelines.authorization.BusinessBrowserCallerOutcome
 import co.datapipelines.authorization.BusinessBrowserCallerPort
 import co.datapipelines.authorization.BusinessScope
@@ -13,8 +14,11 @@ import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import io.restassured.RestAssured
 import io.restassured.RestAssured.given
+import io.restassured.config.EncoderConfig
 import io.restassured.http.ContentType
+import io.restassured.response.Response
 import io.restassured.specification.RequestSpecification
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
@@ -98,6 +102,8 @@ class BusinessRegistryInventoryE2eTest {
             assertBusinessAndSystemBoundaryWalk(port, fixture)
             val sysJwt = E2eSession.jwt(SharedApp.jwtSecret, fixture.systemAdminId.toString(), "sysadmin@biz-inv.test", workspace = null)
             assertRegistryRequestDepth(port, fixture, sysJwt)
+            assertEntryHeadersCarryNoAuthority(port, sysJwt)
+            assertNoSystemRoleReachesBusinessEntries(port, sysJwt)
             // A1 g (R4-D3): GET on TransitionAudience.SYSTEM.statusUrl of a random id as super admin answers 404.
             given()
                 .port(port)
@@ -127,6 +133,126 @@ class BusinessRegistryInventoryE2eTest {
             registryMutation(port).cookie(E2eSession.COOKIE, systemJwt)
         }
     }
+
+    /**
+     * #1338: through the production filter chain, false forwarded headers and a false Host leave an approval exactly the
+     * body's pair, and an Origin that only the forwarded host vouches for approves nothing.
+     */
+    private fun assertEntryHeadersCarryNoAuthority(
+        port: Int,
+        systemJwt: String,
+    ) {
+        fun approve(
+            app: String,
+            headers: Map<String, String>,
+        ): Response {
+            val body =
+                """{"action":"approve","expected_provider_revision":${providerRevision()},"side":"business","kind":"browser",""" +
+                    """"origin":"https://$app.example","redirect":"https://$app.example/cb"}"""
+            return given()
+                .port(port)
+                .cookie(E2eSession.COOKIE, systemJwt)
+                .cookie(E2eSession.CSRF_COOKIE, E2eSession.CSRF_TOKEN)
+                .header(E2eSession.CSRF_HEADER, E2eSession.CSRF_TOKEN)
+                .header("Idempotency-Key", UUID.randomUUID().toString())
+                .headers(headers)
+                .config(RestAssured.config().encoderConfig(plainEntryEncoding()))
+                .contentType(ENTRY_MEDIA)
+                .accept(ENTRY_MEDIA)
+                .body(body)
+                .put("/api/system/v1/admin/auth/providers/${RegistryDeployment.SEEDED_PROVIDER}")
+        }
+        val forwarded =
+            mapOf(
+                "X-Forwarded-Host" to "evil.example",
+                "X-Forwarded-Proto" to "https",
+                "Forwarded" to "for=203.0.113.7;host=evil.example;proto=https",
+            )
+        val own = mapOf("Origin" to "http://localhost:$port")
+        val configured = mapOf("Origin" to "http://localhost:8080", "Host" to "evil.example")
+
+        listOf("entry-plain" to own, "entry-forwarded" to own + forwarded, "entry-host" to configured).forEach { (app, headers) ->
+            val answered = approve(app, headers)
+            withClue("$app: ${answered.asString()}") { answered.statusCode() shouldBe 200 }
+        }
+        val refused = approve("entry-evil", forwarded + mapOf("Origin" to "https://evil.example"))
+        withClue(refused.asString()) { refused.statusCode() shouldBe 403 }
+        harness.migrator.queryForList(
+            "SELECT origin || ' ' || redirect FROM public.auth_entry_approvals ORDER BY origin",
+            String::class.java,
+        ) shouldBe
+            listOf("entry-forwarded", "entry-host", "entry-plain").map { "https://$it.example https://$it.example/cb" }
+    }
+
+    /** #1338: none of the five System roles lists, binds or ends a Business entry; the entry type opens no other door. */
+    private fun assertNoSystemRoleReachesBusinessEntries(
+        port: Int,
+        systemJwt: String,
+    ) {
+        harness.migrator.update(
+            "INSERT INTO public.workspaces (id, name, display_name) VALUES (?, ?, 'Entry roles')",
+            UUID.randomUUID(),
+            WORKSPACE,
+        )
+        val members = WorkspaceRole.entries.associate { it.name.lowercase() to memberSession(it.name.lowercase()) }
+        members.size shouldBe 4
+        (members + ("super_admin" to systemJwt)).forEach { (role, jwt) ->
+            fun request() =
+                given()
+                    .port(port)
+                    .cookie(E2eSession.COOKIE, jwt)
+                    .cookie(E2eSession.CSRF_COOKIE, E2eSession.CSRF_TOKEN)
+                    .header(E2eSession.CSRF_HEADER, E2eSession.CSRF_TOKEN)
+                    .header("Origin", "http://localhost:$port")
+                    .header("Idempotency-Key", UUID.randomUUID().toString())
+                    .config(RestAssured.config().encoderConfig(plainEntryEncoding()))
+                    .accept(ENTRY_MEDIA)
+            val client = "/api/business/v1/admin/auth/clients/${UUID.randomUUID()}"
+            withClue(role) {
+                request().get(client).statusCode() shouldBe 403
+                listOf("bind", "end").forEach { action ->
+                    request().contentType(ENTRY_MEDIA).body("""{"action":"$action"}""").put(client).statusCode() shouldBe 403
+                }
+            }
+        }
+        harness.migrator.queryForObject("SELECT count(*) FROM business_auth.client_entries", Long::class.java) shouldBe 0L
+    }
+
+    /** A session of a new person who holds [role] in the workspace of this test. */
+    private fun memberSession(role: String): String {
+        val id = UUID.randomUUID()
+        harness.migrator.execute(
+            SharedE2e.withHumanDirectory(
+                "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                    "VALUES ('$id', '$role@biz-inv.test', '$role', 'local', '$role-$id', TRUE, FALSE)",
+            ),
+        )
+        harness.migrator.update(
+            "INSERT INTO public.workspace_members (workspace_id, user_id, role) " +
+                "SELECT id, ?, ? FROM public.workspaces WHERE name = ?",
+            id,
+            role,
+            WORKSPACE,
+        ) shouldBe 1
+        E2eSession.seedAuthenticator(database.jdbcUrl, MetadataLogins.MIGRATOR, database.password, id.toString())
+        return E2eSession.jwt(SharedApp.jwtSecret, id.toString(), "$role@biz-inv.test", workspace = WORKSPACE)
+    }
+
+    /** RestAssured sends the entry type as it is, with no charset of its own. */
+    private fun plainEntryEncoding(): EncoderConfig =
+        EncoderConfig
+            .encoderConfig()
+            .encodeContentTypeAs(ENTRY_MEDIA, ContentType.TEXT)
+            .appendDefaultContentCharsetToContentTypeIfUndefined(false)
+
+    private fun providerRevision(): Long =
+        requireNotNull(
+            harness.migrator.queryForObject(
+                "SELECT revision FROM public.auth_providers WHERE id = ?",
+                Long::class.java,
+                RegistryDeployment.SEEDED_PROVIDER,
+            ),
+        )
 
     private fun registryMutation(port: Int): RequestSpecification =
         given()
@@ -523,6 +649,11 @@ class BusinessRegistryInventoryE2eTest {
                 }
             }
         }
+    }
+
+    private companion object {
+        const val WORKSPACE = "entry-roles-1338"
+        const val ENTRY_MEDIA = "application/vnd.datapipelines.entry.v1+json"
     }
 
     @Configuration

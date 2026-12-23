@@ -146,6 +146,26 @@ internal class BusinessMetadataContractHarness(
             running.get(RACE_SECONDS, TimeUnit.SECONDS).also { holder.rollback() }
         }
 
+    /**
+     * [read] is started and seen waiting for [table], which a connection of the test holds; [meanwhile] then runs to its
+     * end, and only after it may the read go on (#1338). Returns what the read answered and what [meanwhile] did.
+     */
+    fun <A, B> whileReadWaits(
+        table: String,
+        read: () -> A,
+        meanwhile: () -> B,
+    ): Pair<A, B> =
+        DriverManager.getConnection(contractDb.jdbcUrl, MetadataLogins.MIGRATOR, contractDb.password).use { holder ->
+            holder.autoCommit = false
+            holder.createStatement().use { it.execute("LOCK TABLE $table IN ACCESS EXCLUSIVE MODE") }
+            val holderPid = checkNotNull(firstText(holder, "SELECT pg_backend_pid()")).toInt()
+            val reading = CompletableFuture.supplyAsync(read)
+            awaitBlockedBy(holderPid, reading)
+            val done = CompletableFuture.supplyAsync(meanwhile).get(RACE_SECONDS, TimeUnit.SECONDS)
+            holder.rollback()
+            reading.get(RACE_SECONDS, TimeUnit.SECONDS) to done
+        }
+
     private fun firstText(
         connection: Connection,
         sql: String,
