@@ -96,6 +96,7 @@ internal class RegistryRig(
     fun businessOver(
         authority: AuthorityTransitionRuntime,
         trustedOrigins: BusinessTrustedOrigins = BusinessTrustedOrigins(),
+        r5Verifier: R5HostVerifier = R5HostVerifier.FAIL_CLOSED,
     ) = BusinessAuthRegistryService(
         authProviderRepo = providerRepo,
         installationRepo = bed.repositories.installation,
@@ -110,6 +111,7 @@ internal class RegistryRig(
         trustedOrigins = trustedOrigins,
         entryRepository = businessEntryRepo,
         entryApprovals = entryRepo,
+        r5Verifier = r5Verifier,
     )
 
     /** Approves and binds entries through [system] and [business] (#1338). */
