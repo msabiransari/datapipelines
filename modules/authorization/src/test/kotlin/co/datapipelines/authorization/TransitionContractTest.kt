@@ -38,7 +38,10 @@ class TransitionContractTest {
         assertEquals("/api/business/v1/transitions/$transitionId", TransitionAudience.BUSINESS.statusUrl(transitionId))
         AuthorityKind.entries.forEach { assertEquals(it, AuthorityKind.fromWire(it.wire)) }
         assertThrows(IllegalArgumentException::class.java) { AuthorityKind.fromWire("role") }
-        assertEquals(AuthorityKind.entries.map { it.wire }.toSet(), setOf("principal", "grant", "client", "binding", "upstream", "entry_approval"))
+        assertEquals(
+            AuthorityKind.entries.map { it.wire }.toSet(),
+            setOf("principal", "grant", "client", "binding", "upstream", "entry_approval"),
+        )
     }
 
     @Test
