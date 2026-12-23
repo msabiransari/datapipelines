@@ -64,7 +64,7 @@ internal class EntryLineage(
 
     fun withdrawCommand(): EntryWithdrawCommand =
         EntryWithdrawCommand(
-            expectedProviderRevision = pins.providerRevision,
+            expectedProviderRevision = requireNotNull(deployment.r1.providerRepo.findProviderById(providerId)).revision,
             approvalId = pins.approvalId,
             expectedApprovalRevision = pins.approvalRevision,
             reason = "withdrawn by the contract test",

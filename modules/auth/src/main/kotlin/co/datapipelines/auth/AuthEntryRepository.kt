@@ -105,6 +105,45 @@ class AuthEntryRepository(
             limit + 1,
         )
 
+    /** All approvals of a provider, including approvals of older trust revisions and approvals without bindings. */
+    fun providerApprovals(providerId: UUID): List<AuthEntryApprovalRow> =
+        jdbc.query(
+            "SELECT $APPROVAL_COLUMNS FROM public.auth_entry_approvals WHERE provider_id = ?",
+            APPROVAL_MAPPER,
+            providerId,
+        )
+
+    /** Positive, persisted evidence of settlement for the exact approval revision and its permanent fence. */
+    fun hasSettledWithdrawal(
+        approvalId: UUID,
+        approvalRevision: Long,
+        resultRef: String,
+        fenceKey: ByteArray,
+    ): Boolean =
+        jdbc.queryForObject(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                  FROM public.write_fences f
+                  JOIN public.write_transition_fences link
+                    ON link.fence_key = f.fence_key AND link.transition_id = f.transition_id AND link.advanced_epoch = f.epoch
+                  JOIN public.write_transitions t ON t.transition_id = link.transition_id
+                  JOIN public.auth_registry_commands r ON r.transition_id = t.transition_id
+                 WHERE f.fence_key = ? AND f.closed
+                   AND t.state = 'completed' AND t.action = 'authority.invalidate' AND t.namespace = 'system'
+                   AND t.authority_namespace = 'shared' AND t.authority_kind = 'entry_approval' AND t.authority_id = ?
+                   AND r.command_kind = 'entry.withdraw' AND r.state = 'APPLIED'
+                   AND r.result_revision = ? AND r.result_ref = ?
+                   AND t.target_ref = 'registry:entry.withdraw:' || r.command_identity_key
+            )
+            """,
+            Boolean::class.java,
+            fenceKey,
+            approvalId.toString(),
+            approvalRevision,
+            resultRef,
+        ) == true
+
     /** Withdraws exactly the approval at [expectedRevision]; null when the row moved on or was already withdrawn. */
     fun withdrawApproval(
         approvalId: UUID,
@@ -141,7 +180,7 @@ class AuthEntryRepository(
             $SYSTEM_MATCH_SELECT
              WHERE e.status = 'ACTIVE' AND e.client_id = ? AND e.provider_id = ? AND e.audience = ?
                AND a.kind = ? AND a.origin IS NOT DISTINCT FROM ? AND a.redirect = ?
-             ORDER BY (a.state = 'ACTIVE' AND a.provider_revision = p.revision AND p.state = 'ACTIVE') DESC, e.entry_id
+             ORDER BY (a.state = 'ACTIVE' AND a.provider_revision = p.trust_revision AND p.state = 'ACTIVE') DESC, e.entry_id
              LIMIT 2
             """,
             SYSTEM_MATCH_MAPPER,
@@ -167,7 +206,7 @@ class AuthEntryRepository(
             SELECT e.entry_id, e.status, e.entry_revision, e.client_id, e.client_revision, e.audience,
                    e.approval_id, e.approval_revision, a.state AS approval_state, a.approval_revision AS approval_current_revision,
                    a.kind, a.origin, a.redirect,
-                   e.provider_id, e.provider_revision, p.revision AS provider_current_revision,
+                   e.provider_id, e.provider_revision, p.trust_revision AS provider_current_trust_revision,
                    (p.state = 'ACTIVE' AND p.revoked_at IS NULL) AS provider_active, p.system_enabled,
                    clock_timestamp() AS evaluated_at
               FROM public.auth_system_entries e
@@ -211,7 +250,7 @@ class AuthEntryRepository(
                     redirect = rs.getString("redirect"),
                     providerId = rs.getObject("provider_id", UUID::class.java),
                     providerRevision = rs.getLong("provider_revision"),
-                    providerCurrentRevision = rs.getLong("provider_current_revision"),
+                    providerCurrentTrustRevision = rs.getLong("provider_current_trust_revision"),
                     providerActive = rs.getBoolean("provider_active"),
                     providerSystemEnabled = rs.getBoolean("system_enabled"),
                     evaluatedAt = rs.getTimestamp("evaluated_at").toInstant(),

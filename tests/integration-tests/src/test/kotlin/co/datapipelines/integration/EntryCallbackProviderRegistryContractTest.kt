@@ -25,19 +25,23 @@ class EntryCallbackProviderRegistryContractTest {
     fun startDatabase() = harness.provisionAndMigrate()
 
     @Test
-    fun `a callback that resolved before the provider's trust was replaced is superseded`() {
+    fun `a callback resolved before withdrawal stays withdrawn after provider replacement and restart`() {
         RegistryDeployment.withDeployment(harness) {
             val provider = createProvider("ec-trust")
             val one = lineage(provider.id, "ec-trust-1")
             val before = provisioned()
             one.recheckOn(r2) shouldBe RESOLVED
 
+            val withdrawal = one.withdrawCommand()
+            r1.systemService
+                .withdrawEntry(superAdmin, provider.id, withdrawal)
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
             r1.systemService
                 .updateProvider(superAdmin, provider.id, ProviderUpdateCommand(provider.revision, clientId = "client-ec-replaced"))
                 .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
 
-            one.recheckOn(r2) shouldBe SUPERSEDED
-            onFreshReplica(one) shouldBe SUPERSEDED
+            one.recheckOn(r2) shouldBe WITHDRAWN
+            onFreshReplica(one) shouldBe WITHDRAWN
             provisioned() shouldBe before
         }
     }
@@ -165,7 +169,6 @@ class EntryCallbackProviderRegistryContractTest {
         ).map { count(it) }
 
     private companion object {
-        const val SUPERSEDED = "entry_trust_superseded"
         const val WITHDRAWN = "entry_approval_withdrawn"
         const val HTTP_UNAUTHORIZED = 401
     }

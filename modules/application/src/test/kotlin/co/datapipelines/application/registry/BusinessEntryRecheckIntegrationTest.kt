@@ -30,6 +30,108 @@ class BusinessEntryRecheckIntegrationTest {
     fun close() = rig.close()
 
     @Test
+    fun `benign provider edits and an unchanged metadata refresh preserve an approval for a later bind`() {
+        val world = EntryWorld(rig)
+        val origin = "https://provider-rename.example.test"
+        val client = world.client("provider-rename", origin, "$origin/cb")
+        val binding = world.binding(client.id, "provider-rename")
+        val approval = rig.entries.approve(world.superAdmin, world.provider.id, origin, "$origin/cb")
+        val before = currentProvider(world)
+        world.updateProvider {
+            ProviderUpdateCommand(
+                it,
+                displayName = "New provider name",
+                clientSecret = "rotated-fixture-secret",
+                scopes = listOf("openid", "profile"),
+                pictureHosts = listOf("pictures.example.test"),
+                approvedOrigins = listOf(rig.issuerBase, "https://discovery.example.test"),
+                trustEmailWithoutVerifiedClaim = true,
+                refreshMetadata = true,
+            )
+        }
+        val edited = currentProvider(world)
+        edited.revision shouldBe before.revision + 1
+        edited.currentVersion shouldBe before.currentVersion + 1
+        edited.credentialVersion shouldBe before.credentialVersion + 1
+        edited.trustRevision shouldBe approval.providerRevision
+        world.updateProvider { ProviderUpdateCommand(it, displayName = edited.displayName, clientId = edited.clientId) }
+        currentProvider(world) shouldBe edited
+
+        val duplicate = EntryApproveCommand(edited.revision, "business", "browser", origin, "$origin/cb")
+        rig.system
+            .approveEntry(world.superAdmin, world.provider.id, duplicate)
+            .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+            .reason shouldBe "entry_approval_exists"
+        rig.entries.bind(world.operator, client.id, approval, binding.id, EntryWorld.AUDIENCE)
+        val request = EntryFixture.request(client.id, world.provider.id, EntryWorld.AUDIENCE, origin, "$origin/cb")
+        world.registry
+            .resolveEntry(request)
+            .shouldBeInstanceOf<EntryResolution.Resolved>()
+            .entry.pins.providerRevision shouldBe
+            approval.providerRevision
+    }
+
+    @Test
+    fun `entry trust advances for reductions and stays at its new value when System use is restored`() {
+        val world = EntryWorld(rig)
+        val pair = world.pair("old-trust")
+        val provider = world.provider.id
+        val initial = currentProvider(world).trustRevision
+        world.updateProvider { ProviderUpdateCommand(it, systemEnabled = false) }
+        currentProvider(world).trustRevision shouldBe initial + 1
+        world.updateProvider { ProviderUpdateCommand(it, systemEnabled = true) }
+        currentProvider(world).trustRevision shouldBe initial + 1
+
+        val listed =
+            rig.system
+                .listEntryApprovals(world.superAdmin, provider, null)
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<EntryPage<EntryApprovalView>>>()
+                .value
+        listed.items.single().state shouldBe "SUPERSEDED"
+        val bind = rig.entries.bindCommand(world.operator, pair.client.id, pair.approval, pair.binding.id, EntryWorld.AUDIENCE)
+        rig.business
+            .bindClientEntry(world.operator, pair.client.id, bind)
+            .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+            .reason shouldBe "entry_trust_superseded"
+
+        val disabled = world.updateProvider { ProviderUpdateCommand(it, state = AuthProviderRow.STATE_DISABLED) }
+        currentProvider(world).trustRevision shouldBe initial + 2
+        rig.system
+            .revokeProvider(world.superAdmin, provider, ProviderRevokeCommand(disabled.revision, "Retired"))
+            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+        currentProvider(world).trustRevision shouldBe initial + 3
+    }
+
+    @Test
+    fun `each address in the validated metadata tuple can change entry trust`() {
+        val world = EntryWorld(rig)
+        val provider = currentProvider(world)
+        val candidate = "https://idp.example.test/replacement"
+        val changes =
+            listOf(
+                provider.copy(issuerUri = candidate),
+                provider.copy(authorizationUri = candidate),
+                provider.copy(tokenUri = candidate),
+                provider.copy(jwksUri = candidate),
+                provider.copy(userInfoUri = candidate),
+            )
+        changes.forEach { replacesEntryTrust(provider, it) shouldBe true }
+        replacesEntryTrust(provider, provider.copy(currentVersion = provider.currentVersion + 1)) shouldBe false
+        rig.issuerFails.set(true)
+        try {
+            rig.system
+                .updateProvider(world.superAdmin, provider.id, ProviderUpdateCommand(provider.revision, refreshMetadata = true))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+                .reason shouldBe "metadata_fetch_failed"
+            currentProvider(world) shouldBe provider
+        } finally {
+            rig.issuerFails.set(false)
+        }
+    }
+
+    private fun currentProvider(world: EntryWorld): AuthProviderRow = requireNotNull(rig.providerRepo.findProviderById(world.provider.id))
+
+    @Test
     fun `renaming the client moves its revision and the live entry still rechecks`() {
         val world = EntryWorld(rig)
         val one = world.pair("one")
@@ -103,11 +205,11 @@ class BusinessEntryRecheckIntegrationTest {
         val world = EntryWorld(rig)
         val pins = world.resolved(world.pair("one")).pins
 
-        world.updateProvider { ProviderUpdateCommand(it, clientId = "dp-client-2", clientSecret = "dp-secret-2") }
-        world.recheck(pins) shouldBe "entry_trust_superseded"
-
         world.updateProvider { ProviderUpdateCommand(it, state = AuthProviderRow.STATE_DISABLED) }
         world.recheck(pins) shouldBe "provider_inactive"
+
+        world.updateProvider { ProviderUpdateCommand(it, state = AuthProviderRow.STATE_ACTIVE) }
+        world.recheck(pins) shouldBe "entry_trust_superseded"
 
         val revision = rig.entries.providerRevision(world.superAdmin, world.provider.id)
         rig.system

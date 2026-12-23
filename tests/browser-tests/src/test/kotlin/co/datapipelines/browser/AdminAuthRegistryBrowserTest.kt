@@ -130,7 +130,11 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         landOnDashboard()
         val registration = "w3-denied-${suffix()}"
 
-        val (status, _) = postFromPage("/api/system/v1/admin/auth/providers", """{"registration_id":"$registration","protocol":"oidc"}""")
+        val (status, _) =
+            requestFromPage(
+                "/api/system/v1/admin/auth/providers",
+                """{"registration_id":"$registration","protocol":"oidc"}""",
+            )
 
         status shouldBe HTTP_FORBIDDEN
         providerColumns(registration, "protocol") shouldBe emptyList()
@@ -146,7 +150,7 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         val body =
             """{"registration_id":"$registration","display_name":"Stale","protocol":"oauth2","client_id":"c",""" +
                 OAUTH2_VALUES.entries.joinToString(",") { (k, v) -> "\"$k\":\"$v\"" } + ""","scopes":["read:user"]}"""
-        val (created, reply) = postFromPage("/api/system/v1/admin/auth/providers", body)
+        val (created, reply) = requestFromPage("/api/system/v1/admin/auth/providers", body)
         withClue(reply) { created shouldBe HTTP_CREATED }
         page.navigate("$baseUrl/admin/auth/providers")
         db {
@@ -177,7 +181,7 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         val body =
             """{"registration_id":"$registration","display_name":"Entry","protocol":"oauth2","client_id":"c",""" +
                 OAUTH2_VALUES.entries.joinToString(",") { (k, v) -> "\"$k\":\"$v\"" } + ""","scopes":["read:user"]}"""
-        val (created, reply) = postFromPage(PROVIDERS_API, body)
+        val (created, reply) = requestFromPage(PROVIDERS_API, body)
         withClue(reply) { created shouldBe HTTP_CREATED }
         val (providerId, revision) = providerColumns(registration, "id", "revision")
         val origin = "https://$registration.example"
@@ -200,6 +204,7 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         val approvalId = jsonText(approved.text(), "data", "approval_id")
         approvals(providerId) shouldBe listOf("$approvalId|system|browser|$origin|$origin/back|$revision|1|ACTIVE")
         page.waitForCondition { page.locator(FEEDBACK).textContent() == "Saved." }
+        val managementRevision = renameEntryProvider(registration, providerId, revision)
 
         val list = "[data-testid=system-entry-list-form]"
         page.fill("$list [name=target_id]", providerId)
@@ -209,7 +214,7 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
 
         val withdraw = "[data-testid=system-entry-withdraw-form]"
         page.fill("$withdraw [name=target_id]", providerId)
-        page.fill("$withdraw [name=expected_provider_revision]", revision)
+        page.fill("$withdraw [name=expected_provider_revision]", managementRevision)
         page.fill("$withdraw [name=approval_id]", approvalId)
         page.fill("$withdraw [name=expected_approval_revision]", "1")
         page.fill("$withdraw [name=reason]", "w10 retired")
@@ -220,8 +225,37 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         jsonText(withdrawn.text(), "error", "details", "reason") shouldBe "transition_runtime_unavailable"
         page.waitForCondition { page.locator(FEEDBACK).textContent() == jsonText(withdrawn.text(), "error", "message") }
         approvals(providerId) shouldBe listOf("$approvalId|system|browser|$origin|$origin/back|$revision|1|ACTIVE")
-        // The approval never moved the provider's own trust revision.
-        providerColumns(registration, "revision") shouldBe listOf(revision)
+        assertReplacementRefused(registration, providerId, managementRevision, revision)
+    }
+
+    private fun renameEntryProvider(
+        registration: String,
+        id: String,
+        revision: String,
+    ): String {
+        val body = """{"expected_revision":$revision,"display_name":"Renamed provider"}"""
+        val (status, reply) = requestFromPage("$PROVIDERS_API/$id", body, method = "PUT")
+        withClue(reply) { status shouldBe HTTP_OK }
+        page.reload()
+        val managementRevision = requireNotNull(page.locator("tr[data-provider-id='$id']").getAttribute("data-revision"))
+        managementRevision.toLong() shouldBe revision.toLong() + 1
+        providerColumns(registration, "revision", "trust_revision") shouldBe listOf(managementRevision, revision)
+        return managementRevision
+    }
+
+    private fun assertReplacementRefused(
+        registration: String,
+        id: String,
+        managementRevision: String,
+        trustRevision: String,
+    ) {
+        val provider = providerColumns(registration, "revision", "trust_revision", "client_id")
+        val body = """{"expected_revision":$managementRevision,"client_id":"replacement"}"""
+        val (status, reply) = requestFromPage("$PROVIDERS_API/$id", body, method = "PUT")
+        status shouldBe HTTP_CONFLICT
+        jsonText(reply, "error", "details", "reason") shouldBe "entry_approvals_must_be_withdrawn"
+        provider shouldBe listOf(managementRevision, trustRevision, "c")
+        providerColumns(registration, "revision", "trust_revision", "client_id") shouldBe provider
     }
 
     @Test
@@ -324,13 +358,14 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         val body =
             """{"registration_id":"$registration","display_name":"Paged","protocol":"oauth2","client_id":"c",""" +
                 OAUTH2_VALUES.entries.joinToString(",") { (k, v) -> "\"$k\":\"$v\"" } + ""","scopes":["read:user"]}"""
-        val (created, reply) = postFromPage(PROVIDERS_API, body)
+        val (created, reply) = requestFromPage(PROVIDERS_API, body)
         withClue(reply) { created shouldBe HTTP_CREATED }
         val id = providerColumns(registration, "id").single()
         db {
             it.executeUpdate(
                 "INSERT INTO public.auth_entry_approvals (approval_id, side, provider_id, provider_revision, kind, origin, redirect, " +
-                    "actor_user_id) SELECT gen_random_uuid(), 'system', p.id, p.revision, 'browser', 'https://$registration.example', " +
+                    "actor_user_id) SELECT gen_random_uuid(), 'system', p.id, p.trust_revision, 'browser', " +
+                    "'https://$registration.example', " +
                     "'https://$registration.example/' || n, (SELECT id FROM public.users WHERE kind = 'system') " +
                     "FROM public.auth_providers p, generate_series(1, $count) n WHERE p.id = '$id'",
             )
@@ -369,18 +404,19 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         withClue(clue) { status shouldBe expected }
     }
 
-    /** POSTs [json] from the current page with the double-submit token, as a person sending the request directly would. */
-    private fun postFromPage(
+    /** Sends [json] from the current page with its double-submit token. */
+    private fun requestFromPage(
         path: String,
         json: String,
+        method: String = "POST",
     ): Pair<Int, String> {
         val reply =
             page.evaluate(
-                """([path, body]) => fetch(path, {method: 'POST', credentials: 'same-origin',
+                """([path, body, method]) => fetch(path, {method, credentials: 'same-origin',
                   headers: {'Content-Type': 'application/json', 'DP-CSRF-Token': window.DpCsrf ? window.DpCsrf.token() :
                     decodeURIComponent((document.cookie.match(/(?:^|; )dp_csrf=([^;]*)/) || [, ''])[1])},
                   body}).then(async r => [r.status, await r.text()])""",
-                listOf(path, json),
+                listOf(path, json, method),
             ) as List<*>
         return (reply[0] as Number).toInt() to (reply[1] as String)
     }

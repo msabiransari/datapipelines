@@ -129,7 +129,7 @@ internal class BusinessEntryPlans(
                 !approval.isActive -> APPROVAL_WITHDRAWN
                 approval.approvalRevision != cmd.expectedApprovalRevision -> REVISION_MISMATCH
                 provider == null || !provider.isEligibleForBusiness(clock()) -> "provider_not_eligible"
-                provider.revision != approval.providerRevision -> TRUST_SUPERSEDED
+                provider.trustRevision != approval.providerRevision -> TRUST_SUPERSEDED
                 else -> null
             }
         return reason?.let { Checked.Refused(conflict(it)) } ?: Checked.Ok(approval to approval.providerRevision)

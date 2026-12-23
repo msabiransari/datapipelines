@@ -125,6 +125,7 @@
       <h2 class="ds-title">Application entries</h2>
       <p class="u-secondary">
         Approve one exact browser origin and return, or one native return, under a provider's current trust revision.
+        For approval and withdrawal, use the current management revision from the provider's detail.
         A Business administrator binds the approval to a client separately. The provider's own origin and callback lists grant no entry.
       </p>
       <form class="u-mt-sm" method="get" hx-boost="false" data-entry-form="entry-list"
@@ -159,8 +160,8 @@
             data-entry-route="/api/system/v1/admin/auth/providers/" data-testid="system-entry-approve-form">
         <div class="u-row u-wrap u-gap-sm u-mb-sm">
           <input type="text" name="target_id" class="ds-input" placeholder="Provider ID" aria-label="Provider ID" required>
-          <input type="number" name="expected_provider_revision" class="ds-input" min="1" placeholder="Provider revision"
-                 aria-label="Provider revision" required>
+          <input type="number" name="expected_provider_revision" class="ds-input" min="1" placeholder="Provider management revision"
+                 aria-label="Provider management revision" required>
           <select name="side" class="ds-select" aria-label="Side" required>
             <option value="business">Business</option>
             <option value="system">System</option>
@@ -178,8 +179,8 @@
             data-entry-route="/api/system/v1/admin/auth/providers/" data-testid="system-entry-withdraw-form">
         <div class="u-row u-wrap u-gap-sm u-mb-sm">
           <input type="text" name="target_id" class="ds-input" placeholder="Provider ID" aria-label="Provider ID" required>
-          <input type="number" name="expected_provider_revision" class="ds-input" min="1" placeholder="Provider revision"
-                 aria-label="Provider revision" required>
+          <input type="number" name="expected_provider_revision" class="ds-input" min="1" placeholder="Provider management revision"
+                 aria-label="Provider management revision" required>
           <input type="text" name="approval_id" class="ds-input" placeholder="Approval ID" aria-label="Approval ID" required>
           <input type="number" name="expected_approval_revision" class="ds-input" min="1" placeholder="Approval revision"
                  aria-label="Approval revision" required>

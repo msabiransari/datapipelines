@@ -1,5 +1,6 @@
 package co.datapipelines.application.registry
 
+import co.datapipelines.application.authority.AuthorityTransitionRuntime
 import co.datapipelines.auth.AuthEntryApprovalDraft
 import co.datapipelines.auth.AuthEntryApprovalRow
 import co.datapipelines.auth.AuthEntryRepository
@@ -10,6 +11,7 @@ import co.datapipelines.auth.business.BusinessReductionTarget
 import co.datapipelines.authorization.ClosureScope
 import co.datapipelines.authorization.EntryKind
 import co.datapipelines.authorization.ResolvedTargetScope
+import co.datapipelines.authorization.WriteFenceTargets
 import java.util.UUID
 
 /**
@@ -24,6 +26,7 @@ import java.util.UUID
 internal class SystemEntryPlans(
     private val providers: AuthProviderRepository,
     private val entries: AuthEntryRepository,
+    private val authority: AuthorityTransitionRuntime,
 ) {
     /** Input checks made before any lock; null when the command may be planned. */
     fun approveInputRefusal(cmd: EntryApproveCommand): RegistryCommandOutcome.Rejected? {
@@ -78,14 +81,14 @@ internal class SystemEntryPlans(
                         approvalId = UUID.randomUUID(),
                         side = cmd.side,
                         providerId = provider.id,
-                        providerRevision = provider.revision,
+                        providerRevision = provider.trustRevision,
                         kind = cmd.kind,
                         origin = cmd.origin,
                         redirect = cmd.redirect,
                         actorUserId = actorUserId,
                     ),
                 )
-            written(row, provider.revision)
+            written(row, provider.trustRevision)
         }
     }
 
@@ -114,13 +117,13 @@ internal class SystemEntryPlans(
                 requireNotNull(entries.withdrawApproval(approval.approvalId, approval.approvalRevision)) {
                     "The locked approval changed under its lock"
                 }
-            written(ended, provider.revision)
+            written(ended, provider.trustRevision)
         }
     }
 
     fun view(
         row: AuthEntryApprovalRow,
-        currentProviderRevision: Long,
+        currentTrustRevision: Long,
     ): EntryApprovalView =
         EntryApprovalView(
             approvalId = row.approvalId,
@@ -133,15 +136,32 @@ internal class SystemEntryPlans(
             state =
                 when {
                     !row.isActive -> EntryStates.WITHDRAWN
-                    row.providerRevision != currentProviderRevision -> EntryStates.SUPERSEDED
+                    row.providerRevision != currentTrustRevision -> EntryStates.SUPERSEDED
                     else -> EntryStates.ACTIVE
                 },
         )
 
+    /** Called with the provider locked for update. Settlement is read without locking F02 rows. */
+    fun allWithdrawalsSettled(providerId: UUID): Boolean {
+        val approvals = entries.providerApprovals(providerId)
+        return approvals.none { it.isActive } &&
+            approvals.all { approval ->
+                val pin =
+                    BusinessReductionPin(
+                        BusinessReductionTarget.ENTRY_APPROVAL,
+                        approval.approvalId,
+                        approval.state,
+                        approval.approvalRevision,
+                    )
+                val fenceKey = authority.fenceKey(WriteFenceTargets.entryApproval(approval.approvalId.toString()))
+                entries.hasSettledWithdrawal(approval.approvalId, approval.approvalRevision, pin.resultRef, fenceKey.bytes())
+            }
+    }
+
     private fun existing(
         provider: AuthProviderRow,
         cmd: EntryApproveCommand,
-    ): AuthEntryApprovalRow? = entries.findLiveApproval(cmd.side, provider.id, provider.revision, cmd.kind, cmd.origin, cmd.redirect)
+    ): AuthEntryApprovalRow? = entries.findLiveApproval(cmd.side, provider.id, provider.trustRevision, cmd.kind, cmd.origin, cmd.redirect)
 
     private fun provider(
         id: UUID,

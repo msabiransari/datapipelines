@@ -16,6 +16,13 @@
 -- person reviews it). Nothing is generated from either legacy list.
 -- =============================================================================
 
+ALTER TABLE public.auth_providers ADD COLUMN trust_revision BIGINT;
+UPDATE public.auth_providers SET trust_revision = revision;
+ALTER TABLE public.auth_providers
+    ALTER COLUMN trust_revision SET DEFAULT 1,
+    ALTER COLUMN trust_revision SET NOT NULL,
+    ADD CONSTRAINT chk_auth_providers_trust_revision CHECK (trust_revision >= 1);
+
 CREATE TABLE public.auth_entry_approvals (
     approval_id       UUID        NOT NULL,
     side              TEXT        NOT NULL,

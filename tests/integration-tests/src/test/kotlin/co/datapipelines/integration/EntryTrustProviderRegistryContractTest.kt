@@ -1,34 +1,38 @@
 package co.datapipelines.integration
 
-import co.datapipelines.application.registry.EntryApprovalView
-import co.datapipelines.application.registry.EntryApproveCommand
+import co.datapipelines.application.registry.EntryWithdrawCommand
 import co.datapipelines.application.registry.ProviderUpdateCommand
 import co.datapipelines.application.registry.RegistryCommandOutcome
+import co.datapipelines.auth.AuthProperties
+import co.datapipelines.auth.ClientAddressResolver
+import co.datapipelines.auth.SameOriginGuard
 import co.datapipelines.authorization.AuthorityScopeResolution
 import co.datapipelines.authorization.ClosureScope
 import co.datapipelines.authorization.Digest32
-import co.datapipelines.authorization.EntryKind
-import co.datapipelines.authorization.EntryPins
-import co.datapipelines.authorization.RegistrySide
 import co.datapipelines.authorization.ResolvedTargetScope
-import co.datapipelines.authorization.SystemEntryClientReader
-import co.datapipelines.authorization.SystemEntryClientRegistration
 import co.datapipelines.authorization.TransitionAction
 import co.datapipelines.authorization.TransitionAudience
 import co.datapipelines.authorization.TransitionCommand
 import co.datapipelines.authorization.TransitionError
 import co.datapipelines.authorization.TransitionOutcome
 import co.datapipelines.authorization.TransitionPins
-import co.datapipelines.authorization.VerifiedEntryRequest
 import co.datapipelines.authorization.VerifiedTransitionContext
 import co.datapipelines.authorization.WriteCallerKind
 import co.datapipelines.authorization.WriteScopeKind
+import co.datapipelines.web.authapi.SystemAuthProvidersController
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.springframework.http.MediaType
+import org.springframework.mock.web.MockHttpServletResponse
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
+import org.springframework.security.core.context.SecurityContextHolder
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put
+import org.springframework.test.web.servlet.setup.MockMvcBuilders
 import java.util.UUID
 
 /** #1338: what a change of the provider's trust does to every entry under it, and who may close a shared approval. */
@@ -41,7 +45,45 @@ class EntryTrustProviderRegistryContractTest {
     fun startDatabase() = harness.provisionAndMigrate()
 
     @Test
-    fun `replaced trust closes the upstream fence once, ends both sides' entries, and only a new approval and bind resolve again`() {
+    fun `renaming a provider advances management revision and preserves both replicas' entry pins`() {
+        RegistryDeployment.withDeployment(harness) {
+            val provider = createProvider("et-rename")
+            val business = lineage(provider.id, "et-rename-1")
+            val system = systemEntry(provider.id, provider.revision)
+            val expected = List(ANSWERS) { RESOLVED }
+            listOf(r1, r2).forEach { answers(business, system, it) shouldBe expected }
+
+            val renamed = putProvider(provider.id, """{"expected_revision":${provider.revision},"display_name":"Renamed"}""")
+            renamed.status shouldBe 200
+            jacksonObjectMapper().readTree(renamed.contentAsString).at("/data/revision").asLong() shouldBe provider.revision + 1
+            listOf(r2, r1).forEach { answers(business, system, it) shouldBe expected }
+        }
+    }
+
+    private fun RegistryDeployment.putProvider(
+        providerId: UUID,
+        body: String,
+    ): MockHttpServletResponse {
+        val guard = SameOriginGuard(AuthProperties(baseUrl = ORIGIN), ClientAddressResolver(emptyList()))
+        val controller = SystemAuthProvidersController(r1.systemService, guard, jacksonObjectMapper())
+        val http = MockMvcBuilders.standaloneSetup(controller).build()
+        SecurityContextHolder.getContext().authentication = UsernamePasswordAuthenticationToken(superAdmin, null, emptyList())
+        return try {
+            http
+                .perform(
+                    put("/api/system/v1/admin/auth/providers/{id}", providerId)
+                        .header("Origin", ORIGIN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body),
+                ).andReturn()
+                .response
+        } finally {
+            SecurityContextHolder.clearContext()
+        }
+    }
+
+    @Test
+    fun `disable closes shared trust once and reenable keeps the old entry pins superseded`() {
         RegistryDeployment.withDeployment(harness) {
             val provider = createProvider("et-trust")
             val business = lineage(provider.id, "et-trust-1")
@@ -50,13 +92,13 @@ class EntryTrustProviderRegistryContractTest {
             val open = fence(business.upstreamFence)
             listOf(r1, r2).forEach { answers(business, system, it) shouldBe List(ANSWERS) { RESOLVED } }
 
-            // The new client ID replaces the trust; the closed state is what closes the shared fence with it.
+            // Disable advances the entry trust revision and closes the upstream fence.
             val replaced =
                 r1.systemService
                     .updateProvider(
                         superAdmin,
                         provider.id,
-                        ProviderUpdateCommand(provider.revision, state = "DISABLED", clientId = "client-et-replaced"),
+                        ProviderUpdateCommand(provider.revision, state = "DISABLED"),
                     ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
             replaced.status shouldBe RegistryCommandOutcome.HTTP_OK
 
@@ -86,6 +128,82 @@ class EntryTrustProviderRegistryContractTest {
             count("public.write_transitions", "authority_kind = 'upstream'") shouldBe 1L
         }
     }
+
+    @Test
+    fun `provider PUT refuses replacing a client ID while a live approval has no binding`() {
+        RegistryDeployment.withDeployment(harness) {
+            val provider = createProvider("et-put")
+            val approval = approveSystem(provider.id, provider.revision)
+            val before = replacementEffects(provider.id)
+            val body = """{"expected_revision":${provider.revision},"client_id":"et-put-next"}"""
+
+            val refused = putProvider(provider.id, body)
+            refused.status shouldBe HTTP_CONFLICT
+            val error = jacksonObjectMapper().readTree(refused.contentAsString).get("error")
+            error.get("code").asText() shouldBe "resource.conflict"
+            error.at("/details/reason").asText() shouldBe WITHDRAW_FIRST
+            replacementEffects(provider.id) shouldBe before
+
+            val withdraw = EntryWithdrawCommand(provider.revision, approval.approvalId, approval.approvalRevision, "Replace", "et-put-w")
+            r2.systemService.withdrawEntry(superAdmin, provider.id, withdraw).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+            putProvider(provider.id, body).status shouldBe 200
+            val replaced = requireNotNull(r2.providerRepo.findProviderById(provider.id))
+            replaced.clientId shouldBe "et-put-next"
+            replaced.trustRevision shouldBe approval.providerRevision + 1
+        }
+    }
+
+    @Test
+    fun `an old approval still blocks replacement when the provider is already disabled`() {
+        RegistryDeployment.withDeployment(harness) {
+            val provider = createProvider("et-closed")
+            val business = lineage(provider.id, "et-closed-b")
+            val disabled =
+                r1.systemService
+                    .updateProvider(superAdmin, provider.id, ProviderUpdateCommand(provider.revision, state = "DISABLED"))
+                    .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+            disabled.status shouldBe RegistryCommandOutcome.HTTP_OK
+            val closed = fence(business.upstreamFence)
+            closed.closed shouldBe true
+            val before = replacementEffects(provider.id)
+            val command = ProviderUpdateCommand(provider.revision + 1, clientId = "et-closed-next", idempotencyKey = "et-closed-1")
+
+            r2.systemService.updateProvider(superAdmin, provider.id, command).shouldBeRefused(HTTP_CONFLICT, WITHDRAW_FIRST)
+            replacementEffects(provider.id) shouldBe before
+
+            val withdraw = business.withdrawCommand()
+            withdraw.expectedProviderRevision shouldBe provider.revision + 1
+            r2.systemService.withdrawEntry(superAdmin, provider.id, withdraw).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+            val lastTrust = requireNotNull(r2.providerRepo.findProviderById(provider.id)).trustRevision
+            val fresh = command.copy(idempotencyKey = "et-closed-2")
+            r1.systemService.updateProvider(superAdmin, provider.id, fresh).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+            val replaced = requireNotNull(r2.providerRepo.findProviderById(provider.id))
+            replaced.state shouldBe "DISABLED"
+            replaced.trustRevision shouldBe lastTrust + 1
+            fence(business.upstreamFence) shouldBe closed
+            r2.systemService.updateProvider(superAdmin, provider.id, fresh).shouldBeInstanceOf<RegistryCommandOutcome.Replayed>()
+            r1.systemService.withdrawEntry(superAdmin, provider.id, withdraw).shouldBeInstanceOf<RegistryCommandOutcome.Replayed>()
+            requireNotNull(r2.providerRepo.findProviderById(provider.id)) shouldBe replaced
+            r1.systemService
+                .updateProvider(superAdmin, provider.id, ProviderUpdateCommand(replaced.revision, state = "ACTIVE"))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+            fence(business.upstreamFence) shouldBe ContractFenceRead(requireNotNull(closed.epoch) + 1L, closed = false)
+            business.recheckOn(r2) shouldBe "entry_approval_withdrawn"
+        }
+    }
+
+    private fun RegistryDeployment.replacementEffects(providerId: UUID): List<Any?> =
+        listOf(
+            r2.providerRepo.findProviderById(providerId),
+            r2.providerRepo.readRegistryState(),
+            count("public.auth_provider_namespaces", "provider_id = ?", providerId),
+            count("public.auth_entry_approvals", "provider_id = ?", providerId),
+            count("public.auth_system_entries", "provider_id = ?", providerId),
+            count("business_auth.client_entries", "provider_id = ?", providerId),
+            count("public.auth_registry_commands"),
+            count("public.write_transitions"),
+            count("public.write_fences"),
+        )
 
     @Test
     fun `a withdrawal whose resolved target names another approval is out of scope and closes neither`() {
@@ -170,84 +288,12 @@ class EntryTrustProviderRegistryContractTest {
             verifiedProofDigest = Digest32.of(ByteArray(Digest32.BYTE_LENGTH) { 7 }),
         )
 
-    /** Resolve and recheck of the Business and of the System entry on [replica]. */
-    private fun answers(
-        business: EntryLineage,
-        system: SystemEntry,
-        replica: RegistryContractReplica,
-    ): List<String> = listOf(business.resolveOn(replica), business.recheckOn(replica), system.resolveOn(replica), system.recheckOn(replica))
-
-    /**
-     * One System entry of [provider]: the approval goes through the real writer; its row and the client registration are
-     * synthetic, because #1239 owns the System clients.
-     */
-    private fun RegistryDeployment.systemEntry(
-        provider: UUID,
-        revision: Long,
-    ): SystemEntry {
-        val approval =
-            r1.systemService
-                .approveEntry(superAdmin, provider, EntryApproveCommand(revision, "system", "browser", ORIGIN, REDIRECT))
-                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<EntryApprovalView>>()
-                .value
-        val entry = SystemEntry(UUID.randomUUID(), UUID.randomUUID(), provider, approval)
-        harness.migrator.update(
-            "INSERT INTO public.auth_system_entries (entry_id, client_id, client_revision, approval_id, approval_kind, " +
-                "approval_revision, provider_id, provider_revision, audience) VALUES (?, ?, 1, ?, 'browser', ?, ?, ?, ?)",
-            entry.entryId,
-            entry.clientId,
-            approval.approvalId,
-            approval.approvalRevision,
-            provider,
-            approval.providerRevision,
-            AUDIENCE,
-        )
-        return entry
-    }
-
-    private class SystemEntry(
-        val entryId: UUID,
-        val clientId: UUID,
-        private val providerId: UUID,
-        private val approval: EntryApprovalView,
-    ) {
-        private val reader =
-            SystemEntryClientReader { id ->
-                SystemEntryClientRegistration(clientId, 1L, true, EntryKind.BROWSER, ORIGIN, setOf(REDIRECT), setOf(AUDIENCE))
-                    .takeIf { id == clientId }
-            }
-
-        fun resolveOn(replica: RegistryContractReplica): String =
-            replica
-                .entryRegistry(reader)
-                .resolveEntry(
-                    VerifiedEntryRequest(RegistrySide.SYSTEM, clientId, providerId, AUDIENCE, EntryKind.BROWSER, ORIGIN, REDIRECT),
-                ).outcomeWord()
-
-        fun recheckOn(replica: RegistryContractReplica): String =
-            replica
-                .entryRegistry(reader)
-                .recheck(
-                    EntryPins(
-                        side = RegistrySide.SYSTEM,
-                        entryId = entryId,
-                        entryRevision = 1L,
-                        approvalId = approval.approvalId,
-                        approvalRevision = approval.approvalRevision,
-                        providerId = providerId,
-                        providerRevision = approval.providerRevision,
-                        clientId = clientId,
-                        clientRevision = 1L,
-                    ),
-                ).outcomeWord()
-    }
-
     private companion object {
         const val HTTP_FORBIDDEN = 403
+        const val HTTP_CONFLICT = 409
+        const val WITHDRAW_FIRST = "entry_approvals_must_be_withdrawn"
         const val ANSWERS = 4
         const val SUPERSEDED = "entry_trust_superseded"
         const val ORIGIN = "https://system.example.test"
-        const val REDIRECT = "https://system.example.test/cb"
-        const val AUDIENCE = "https://api.example.test/entry"
     }
 }

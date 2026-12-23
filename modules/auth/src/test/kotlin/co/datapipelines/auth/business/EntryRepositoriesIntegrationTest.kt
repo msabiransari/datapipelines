@@ -88,7 +88,7 @@ class EntryRepositoriesIntegrationTest {
         matched.entryStatus shouldBe "ACTIVE"
         matched.approvalState shouldBe AuthEntryApprovalRow.STATE_ACTIVE
         matched.approvalCurrentRevision shouldBe 1L
-        matched.providerCurrentRevision shouldBe 1L
+        matched.providerCurrentTrustRevision shouldBe 1L
         matched.providerActive shouldBe true
         matched.providerSystemEnabled shouldBe false
         approvals.findSystemEntry(entry).shouldNotBeNull().copy(evaluatedAt = matched.evaluatedAt) shouldBe matched

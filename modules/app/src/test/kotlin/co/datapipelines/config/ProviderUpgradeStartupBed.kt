@@ -164,7 +164,7 @@ internal abstract class ProviderUpgradeStartupBed {
             .locations("classpath:db/migration")
             .placeholders(mapOf("runtimeRole" to MetadataLogins.RUNTIME))
 
-    private fun businessFlyway(url: String) =
+    protected fun businessFlyway(url: String) =
         Flyway
             .configure()
             .dataSource(DriverManagerDataSource(url, MetadataLogins.MIGRATOR, postgres.password))

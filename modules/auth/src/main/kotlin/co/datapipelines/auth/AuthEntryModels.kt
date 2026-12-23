@@ -60,7 +60,7 @@ data class SystemEntryMatchRow(
     val redirect: String,
     val providerId: UUID,
     val providerRevision: Long,
-    val providerCurrentRevision: Long,
+    val providerCurrentTrustRevision: Long,
     val providerActive: Boolean,
     val providerSystemEnabled: Boolean,
     val evaluatedAt: Instant,

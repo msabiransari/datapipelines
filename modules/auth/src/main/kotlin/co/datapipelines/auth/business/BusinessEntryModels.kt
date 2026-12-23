@@ -70,7 +70,7 @@ data class BusinessEntryMatchRow(
     val redirect: String,
     val providerActive: Boolean,
     val providerProtocol: String,
-    val providerCurrentRevision: Long,
+    val providerCurrentTrustRevision: Long,
     val providerMetadataExpired: Boolean,
     val clientActive: Boolean,
     val clientBrowserOrigin: String?,

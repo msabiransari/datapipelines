@@ -49,6 +49,7 @@ data class AuthProviderRow(
     val revokedAt: Instant?,
     val createdAt: Instant,
     val updatedAt: Instant,
+    val trustRevision: Long = 1L,
 ) {
     val isActive: Boolean get() = state == STATE_ACTIVE && revokedAt == null
 
@@ -74,7 +75,7 @@ data class AuthProviderRow(
         return plainColumns() == other.plainColumns() && (clientSecretSealed contentEquals other.clientSecretSealed)
     }
 
-    override fun hashCode(): Int = id.hashCode() * 31 + revision.hashCode()
+    override fun hashCode(): Int = (id.hashCode() * 31 + revision.hashCode()) * 31 + trustRevision.hashCode()
 
     private fun plainColumns(): List<Any?> =
         listOf(
@@ -109,6 +110,7 @@ data class AuthProviderRow(
             revokedAt,
             createdAt,
             updatedAt,
+            trustRevision,
         )
 
     companion object {

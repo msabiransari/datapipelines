@@ -3,6 +3,7 @@ package co.datapipelines.integration
 import co.datapipelines.application.registry.EntryApprovalView
 import co.datapipelines.application.registry.EntryApproveCommand
 import co.datapipelines.application.registry.EntryWithdrawCommand
+import co.datapipelines.application.registry.ProviderUpdateCommand
 import co.datapipelines.application.registry.RegistryCommandOutcome
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldNotBeEmpty
@@ -26,7 +27,7 @@ class EntryStandaloneProviderRegistryContractTest {
     }
 
     @Test
-    fun `a withdrawal commits without the Business schema and sends no statement to it`() {
+    fun `a withdrawal and replacement commit without any statements to the Business schema`() {
         text("SELECT to_regclass('business_auth.clients')::text") shouldBe null
         val superAdmin = RegistryContractFixtures.seedSuperAdmin(harness)
         harness.openReplica().use { base ->
@@ -51,6 +52,17 @@ class EntryStandaloneProviderRegistryContractTest {
                 text("SELECT state FROM public.auth_entry_approvals WHERE approval_id = ?", approval.approvalId) shouldBe "WITHDRAWN"
                 text("SELECT state FROM public.write_transitions") shouldBe "completed"
                 text("SELECT state FROM public.auth_registry_commands WHERE command_kind = 'entry.withdraw'") shouldBe "APPLIED"
+
+                val replacement =
+                    replica.statements.record {
+                        replica.systemService
+                            .updateProvider(superAdmin, PROVIDER, ProviderUpdateCommand(1L, clientId = "standalone-replacement"))
+                            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+                    }
+                replacement.shouldNotBeEmpty()
+                replacement.filter { it.sql.contains("business_auth", ignoreCase = true) }.shouldBeEmpty()
+                text("SELECT client_id || ':' || trust_revision FROM public.auth_providers WHERE id = ?", PROVIDER) shouldBe
+                    "standalone-replacement:2"
             }
         }
     }

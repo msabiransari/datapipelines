@@ -146,6 +146,33 @@ internal class BusinessMetadataContractHarness(
             running.get(RACE_SECONDS, TimeUnit.SECONDS).also { holder.rollback() }
         }
 
+    /** Observe the actual blocked statement while only the test's provider row is held. */
+    fun <T> whileProviderRowHeld(
+        holdSql: String,
+        requireLockingRead: (String) -> Unit,
+        command: () -> T,
+    ): T =
+        DriverManager.getConnection(contractDb.jdbcUrl, MetadataLogins.MIGRATOR, contractDb.password).use { holder ->
+            holder.autoCommit = false
+            check(firstText(holder, holdSql) != null) { "No provider row to hold" }
+            val holderPid = checkNotNull(firstText(holder, "SELECT pg_backend_pid()")).toInt()
+            val running = CompletableFuture.supplyAsync(command)
+            val observed =
+                try {
+                    runCatching {
+                        val backend = awaitBlockedBy(holderPid, running)
+                        val statement =
+                            requireNotNull(
+                                observer.queryForObject("SELECT query FROM pg_stat_activity WHERE pid = ?", String::class.java, backend),
+                            )
+                        requireLockingRead(statement)
+                    }
+                } finally {
+                    holder.rollback()
+                }
+            running.get(RACE_SECONDS, TimeUnit.SECONDS).also { observed.getOrThrow() }
+        }
+
     /**
      * [read] is started and seen waiting for [table], which a connection of the test holds; [meanwhile] then runs to its
      * end, and only after it may the read go on (#1338). Returns what the read answered and what [meanwhile] did.

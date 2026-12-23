@@ -128,7 +128,7 @@ class BusinessEntryRepository(
             SELECT ${ENTRY_COLUMNS.split(", ").joinToString(", ") { "e.$it" }},
                    CASE WHEN e.status <> 'ACTIVE' THEN 'ENDED'
                         WHEN a.state <> 'ACTIVE' THEN 'WITHDRAWN'
-                        WHEN a.provider_revision <> p.revision OR p.state <> 'ACTIVE' THEN 'SUPERSEDED'
+                        WHEN a.provider_revision <> p.trust_revision OR p.state <> 'ACTIVE' THEN 'SUPERSEDED'
                         ELSE 'ACTIVE' END AS effective_state
               FROM business_auth.client_entries e
               JOIN public.auth_entry_approvals a ON a.approval_id = e.approval_id
@@ -233,7 +233,7 @@ class BusinessEntryRepository(
              WHERE e.status = 'ACTIVE' AND e.client_id = ? AND e.provider_id = ? AND e.audience = ?
                AND a.kind = ? AND a.origin IS NOT DISTINCT FROM ? AND a.redirect = ?
                AND e.fixed_tenant_id IS NOT DISTINCT FROM ?
-             ORDER BY (a.state = 'ACTIVE' AND a.provider_revision = p.revision AND p.state = 'ACTIVE' AND b.state = 'ACTIVE') DESC,
+             ORDER BY (a.state = 'ACTIVE' AND a.provider_revision = p.trust_revision AND p.state = 'ACTIVE' AND b.state = 'ACTIVE') DESC,
                       e.entry_id
              LIMIT 2
             """,
@@ -266,7 +266,7 @@ class BusinessEntryRepository(
                    e.created_at, e.ended_at,
                    a.state AS approval_state, a.approval_revision AS approval_current_revision, a.origin, a.redirect,
                    (p.state = 'ACTIVE' AND p.revoked_at IS NULL) AS provider_active, p.protocol AS provider_protocol,
-                   p.revision AS provider_current_revision,
+                   p.trust_revision AS provider_current_trust_revision,
                    (p.metadata_expires_at IS NOT NULL AND p.metadata_expires_at <= clock_timestamp()) AS provider_expired,
                    (c.enabled AND c.state = 'ACTIVE') AS client_active, c.browser_origin,
                    (b.state = 'ACTIVE') AS binding_active,
@@ -330,7 +330,7 @@ class BusinessEntryRepository(
                     redirect = rs.getString("redirect"),
                     providerActive = rs.getBoolean("provider_active"),
                     providerProtocol = rs.getString("provider_protocol"),
-                    providerCurrentRevision = rs.getLong("provider_current_revision"),
+                    providerCurrentTrustRevision = rs.getLong("provider_current_trust_revision"),
                     providerMetadataExpired = rs.getBoolean("provider_expired"),
                     clientActive = rs.getBoolean("client_active"),
                     clientBrowserOrigin = rs.getString("browser_origin"),

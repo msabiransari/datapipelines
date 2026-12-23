@@ -100,7 +100,7 @@ class JdbcEntryRegistry(
 
                 !row.providerActive -> PROVIDER_INACTIVE
 
-                row.providerCurrentRevision != e.providerRevision -> TRUST_SUPERSEDED
+                row.providerCurrentTrustRevision != e.providerRevision -> TRUST_SUPERSEDED
 
                 row.providerProtocol != AuthProviderRow.PROTOCOL_OIDC || row.providerMetadataExpired -> PROVIDER_INELIGIBLE
 
@@ -137,7 +137,7 @@ class JdbcEntryRegistry(
                 approvalId = e.approvalId,
                 approvalRevision = row.approvalCurrentRevision,
                 providerId = e.providerId,
-                providerRevision = row.providerCurrentRevision,
+                providerRevision = row.providerCurrentTrustRevision,
                 clientId = e.clientId,
                 clientRevision = e.clientRevision,
                 providerBindingId = e.providerBindingId,
@@ -199,7 +199,7 @@ class JdbcEntryRegistry(
 
                 !row.providerActive || !row.providerSystemEnabled -> PROVIDER_INACTIVE
 
-                row.providerCurrentRevision != row.providerRevision -> TRUST_SUPERSEDED
+                row.providerCurrentTrustRevision != row.providerRevision -> TRUST_SUPERSEDED
 
                 else -> registrationRefusal(row, reader)
             }
@@ -232,7 +232,7 @@ class JdbcEntryRegistry(
                 approvalId = row.approvalId,
                 approvalRevision = row.approvalCurrentRevision,
                 providerId = row.providerId,
-                providerRevision = row.providerCurrentRevision,
+                providerRevision = row.providerCurrentTrustRevision,
                 clientId = row.clientId,
                 clientRevision = row.clientRevision,
             )

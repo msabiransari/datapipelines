@@ -48,6 +48,8 @@ class SystemAuthProviderService(
     namespaceAdapter: ProviderNamespaceAdapter = ProviderNamespaceAdapter.DEFAULT,
     entryRepository: AuthEntryRepository? = null,
 ) {
+    private val entryPlans = entryRepository?.let { SystemEntryPlans(repository, it, authority) }
+    private val entryRows = entryRepository
     private val metadataHttpClient = metadata.metadataHttpClient
     private val engine = RegistryCommandEngine(transactionManager, authority)
     private val preparer =
@@ -68,6 +70,7 @@ class SystemAuthProviderService(
             preparer,
             clock,
             namespaceAdapter,
+            entryPlans,
         )
 
     fun listProviders(
@@ -109,9 +112,6 @@ class SystemAuthProviderService(
 
     // ------------------------------------------------------------------ entry approvals (#1338)
 
-    private val entryPlans = entryRepository?.let { SystemEntryPlans(repository, it) }
-    private val entryRows = entryRepository
-
     /** One page of this provider's entry approvals, both sides, by immutable id; authorized before any lookup. */
     fun listEntryApprovals(
         actor: AuthenticatedPrincipal,
@@ -130,7 +130,7 @@ class SystemAuthProviderService(
                 }
             val page = rows.pageApprovals(providerId, after, EntryCursors.PAGE_SIZE)
             RegistryCommandOutcome.Applied(
-                EntryCursors.page(page, EntryCursors.APPROVALS, providerId, { it.approvalId }) { plans.view(it, provider.revision) },
+                EntryCursors.page(page, EntryCursors.APPROVALS, providerId, { it.approvalId }) { plans.view(it, provider.trustRevision) },
             )
         }
 

@@ -115,7 +115,10 @@ class SystemEntryRegistryIntegrationTest {
         rig.bed.migrator.update("UPDATE public.auth_providers SET system_enabled = false WHERE id = ?", PROVIDER)
         reason(registry.resolveEntry(entry.request())) shouldBe JdbcEntryRegistry.PROVIDER_INACTIVE
 
-        rig.bed.migrator.update("UPDATE public.auth_providers SET system_enabled = true, revision = revision + 1 WHERE id = ?", PROVIDER)
+        rig.bed.migrator.update(
+            "UPDATE public.auth_providers SET system_enabled = true, trust_revision = trust_revision + 1 WHERE id = ?",
+            PROVIDER,
+        )
         reason(registry.resolveEntry(entry.request())) shouldBe JdbcEntryRegistry.TRUST_SUPERSEDED
 
         rig.bed.migrator.update(
