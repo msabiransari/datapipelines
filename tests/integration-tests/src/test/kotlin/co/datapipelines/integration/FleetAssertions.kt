@@ -28,7 +28,10 @@ internal infix fun JsonNode.shouldBeStartupInput(case: String) {
 
 /** The setting of a status row, without its startup input, equals the golden [case]. */
 internal infix fun JsonNode.shouldBeReading(case: String) {
-    (deepCopy<JsonNode>() as ObjectNode).without<JsonNode>("startup_input") shouldBe fleetGolden("status/active-bean.json")[case]
+    val expected = fleetGolden("status/active-bean.json")[case]
+    withClue("$case must be $expected, not $this") {
+        (deepCopy<JsonNode>() as ObjectNode).without<JsonNode>("startup_input") shouldBe expected
+    }
 }
 
 /** The provider and the participant's view name the same target. */
