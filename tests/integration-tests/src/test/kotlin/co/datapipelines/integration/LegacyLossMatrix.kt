@@ -265,9 +265,7 @@ internal class LegacyLossBed {
                 db.runbook.decide { release(state.kind.sourceKind, source, DirectoryRepairRunbook.SOURCE_REMOVED) }
             }
 
-            else -> {
-                Unit
-            }
+            else -> {}
         }
     }
 
