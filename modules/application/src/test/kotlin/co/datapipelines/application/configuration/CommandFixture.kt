@@ -12,6 +12,14 @@ import org.springframework.transaction.PlatformTransactionManager
 import java.time.Instant
 import java.util.UUID
 
+/**
+ * Kept apart from [CommandFixture]. The lane check's inventory follows a helper by its bare name, so a helper below that led to
+ * the database would mark every test of the module that uses the same name.
+ */
+internal object CommandDocuments {
+    val JSON = ObjectMapper()
+}
+
 internal const val DAYS = "test.window-days"
 internal const val NOTE = "test.window-note"
 internal val FIRST: UUID = id("001")
@@ -32,15 +40,15 @@ internal fun reset(key: String = DAYS): ByteArray = proposal(mapOf("key" to key,
 
 internal fun restore(revision: Long): ByteArray = proposal(mapOf("key" to DAYS, "action" to "restore", "from_revision" to revision))
 
-internal fun proposal(vararg changes: Map<String, Any?>): ByteArray = CommandFixture.JSON.writeValueAsBytes(mapOf("changes" to changes))
+internal fun proposal(vararg changes: Map<String, Any?>): ByteArray = CommandDocuments.JSON.writeValueAsBytes(mapOf("changes" to changes))
 
 internal fun ConfigurationHead.tag(): List<String> = listOf(ConfigurationTag.format(this))
 
 internal fun golden(name: String): JsonNode =
-    checkNotNull(CommandFixture::class.java.getResourceAsStream("/configuration/commands/$name.json")).use(CommandFixture.JSON::readTree)
+    checkNotNull(CommandDocuments::class.java.getResourceAsStream("/configuration/commands/$name.json")).use(CommandDocuments.JSON::readTree)
 
 /** What a caller would parse from the wire. */
-internal fun JsonNode.wire(): JsonNode = CommandFixture.JSON.readTree(CommandFixture.JSON.writeValueAsBytes(this))
+internal fun JsonNode.wire(): JsonNode = CommandDocuments.JSON.readTree(CommandDocuments.JSON.writeValueAsBytes(this))
 
 internal fun ConfigurationAnswer.payload(): JsonNode {
     check(this is ConfigurationAnswer.Given) { "refused: ${(this as ConfigurationAnswer.Refused).refusal.reason}" }
@@ -217,7 +225,6 @@ internal class CommandFixture {
     }
 
     companion object {
-        val JSON = ObjectMapper()
         private const val FAILURE_FIELDS = 6
         private val first = resource("first-writer-catalog")
         private val later =

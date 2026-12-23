@@ -19,6 +19,7 @@ import co.datapipelines.integration.CommandActors.OPERATOR
 import co.datapipelines.integration.CommandActors.REASON
 import co.datapipelines.web.configuration.ConfigurationCommandFactory
 import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
@@ -68,11 +69,19 @@ internal object Proposals {
     fun restore(revision: Long): String = of("""{"key":"$UPGRADE_TEST_KEY","action":"restore","from_revision":$revision}""")
 }
 
-internal fun parsedJson(text: String): JsonNode = UpgradeInstallation.JSON.readTree(text)
+/**
+ * Kept apart from the installations. The lane check's inventory follows a helper by its bare name, so a helper below that led to
+ * a database would mark every test of the module that uses the same name.
+ */
+internal object CommandDocuments {
+    val JSON = ObjectMapper()
+}
+
+internal fun parsedJson(text: String): JsonNode = CommandDocuments.JSON.readTree(text)
 
 internal fun ConfigurationAnswer.payload(): JsonNode {
     check(this is ConfigurationAnswer.Given) { "refused: ${refusal().reason}" }
-    return parsedJson(UpgradeInstallation.JSON.writeValueAsString(payload))
+    return parsedJson(CommandDocuments.JSON.writeValueAsString(payload))
 }
 
 internal fun ConfigurationAnswer.refusal(): ConfigurationRefusal {
@@ -372,7 +381,7 @@ internal class CommandGoldens(
     private val generations: Map<UUID, UUID>,
 ) {
     fun read(name: String): JsonNode =
-        requireNotNull(CommandGoldens::class.java.getResourceAsStream("/commands/$name.json")).use(UpgradeInstallation.JSON::readTree)
+        requireNotNull(CommandGoldens::class.java.getResourceAsStream("/commands/$name.json")).use(CommandDocuments.JSON::readTree)
 
     /** [payload] with the documented generations, and with a time as each documented time where it has one. */
     fun shouldMatch(

@@ -16,7 +16,7 @@ class ConfigurationCommandGoldenTest {
 
     @Test
     fun `every operation returns its documented example`() {
-        val proposal = CommandFixture.JSON.writeValueAsBytes(golden("proposal"))
+        val proposal = CommandDocuments.JSON.writeValueAsBytes(golden("proposal"))
         val request = fixture.request()
         val first = fixture.build().start()
         first.preview(fixture.head(), proposal).payload() shouldBe golden("preview")
@@ -56,7 +56,7 @@ class ConfigurationCommandGoldenTest {
     private fun JsonNode.replayed(): JsonNode = deepCopy<ObjectNode>().put("replayed", true)
 
     private fun stored(column: String) =
-        CommandFixture.JSON.readTree(
+        CommandDocuments.JSON.readTree(
             SharedPostgres.ownerJdbc.queryForObject("SELECT $column FROM public.system_config_commands", String::class.java),
         )
 }

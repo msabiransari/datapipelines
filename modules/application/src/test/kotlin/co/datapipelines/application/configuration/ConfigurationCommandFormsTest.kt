@@ -60,7 +60,7 @@ class ConfigurationCommandFormsTest {
         val edits = checkNotNull(ConfigurationProposal.read(accepted.toByteArray()))
         edits.map { it.key to it.action } shouldBe listOf("b" to "restore", "a" to "set", "c" to "reset")
         ConfigurationProposal.normalized(edits).wire() shouldBe
-            CommandFixture.JSON.readTree(
+            CommandDocuments.JSON.readTree(
                 """
                 [{"key":"a","action":"set","value":null},
                  {"key":"b","action":"restore","from_revision":2},
@@ -179,7 +179,7 @@ class ConfigurationCommandFormsTest {
         ConfigurationReason.entries.map { ConfigurationRefusal(it.code, it, CORRELATION).auditReason }.toSet() shouldBe
             setOf("denied", "stale", "conflict", "incompatible", "audit_failed", "unavailable", "invalid")
         ConfigurationRefusal(ConfigurationRefusalCode.STALE, ConfigurationReason.STALE, CORRELATION).details().wire() shouldBe
-            CommandFixture.JSON.readTree("""{"reason":"stale","fields":[]}""")
+            CommandDocuments.JSON.readTree("""{"reason":"stale","fields":[]}""")
     }
 
     @Test
