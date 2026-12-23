@@ -170,6 +170,7 @@ internal class ProviderRegistryUpgradeStartupTest : ProviderUpgradeStartupBed() 
             "SELECT count(*) FROM public.auth_registry_state WHERE initialized AND config_import_digest IS NOT NULL",
             Long::class.java,
         ) shouldBe 1L
+        PUBLIC_ENTRY_TABLES.forEach { withClue(it) { count(owner, it) shouldBe 0L } }
         val providers = count(owner, "public.auth_providers")
         val providerIdBefore = owner.queryForObject("SELECT id FROM public.auth_providers WHERE issuer_uri = ?", UUID::class.java, issuerX)
 
@@ -180,6 +181,7 @@ internal class ProviderRegistryUpgradeStartupTest : ProviderUpgradeStartupBed() 
         owner.queryForObject("SELECT id FROM public.auth_providers WHERE issuer_uri = ?", UUID::class.java, issuerX) shouldBe
             providerIdBefore
         count(owner, "public.auth_registry_audit WHERE action = 'provider.config_import'") shouldBe 1L
+        ENTRY_TABLES.forEach { withClue(it) { count(owner, it) shouldBe 0L } }
         owner.queryForObject("SELECT phase FROM public.auth_directory_readiness WHERE singleton_key = 1", String::class.java) shouldBe
             "READY"
     }
@@ -515,6 +517,7 @@ internal class ProviderRegistryUpgradeStartupTest : ProviderUpgradeStartupBed() 
             owner(url).queryForObject("SELECT business_schema_detected FROM public.auth_directory_readiness", Boolean::class.java) shouldBe
                 false
             count(owner(url), "pg_catalog.pg_namespace WHERE nspname = 'business_auth'") shouldBe 0L
+            PUBLIC_ENTRY_TABLES.forEach { withClue(it) { count(owner(url), it) shouldBe 0L } }
         }
     }
 

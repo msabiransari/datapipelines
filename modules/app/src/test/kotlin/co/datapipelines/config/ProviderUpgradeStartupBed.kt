@@ -31,6 +31,8 @@ internal abstract class ProviderUpgradeStartupBed {
 
     protected fun migrator(url: String) = JdbcTemplate(DriverManagerDataSource(url, MetadataLogins.MIGRATOR, postgres.password))
 
+    protected fun runtime(url: String) = JdbcTemplate(DriverManagerDataSource(url, MetadataLogins.RUNTIME, postgres.password))
+
     protected fun legacySystemUser(
         url: String,
         email: String,
@@ -203,6 +205,10 @@ internal abstract class ProviderUpgradeStartupBed {
 
     protected companion object {
         const val PROVIDER_X = "corp-x"
+
+        /** What V79 and Business V4 add (#1338): no upgrade or start-up writes a row to any of them. */
+        val PUBLIC_ENTRY_TABLES = listOf("public.auth_entry_approvals", "public.auth_system_entries")
+        val ENTRY_TABLES = PUBLIC_ENTRY_TABLES + listOf("business_auth.applications", "business_auth.client_entries")
         val SECRET = ConfigSnapshots.secret(32)
     }
 }
