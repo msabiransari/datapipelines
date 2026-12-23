@@ -17,7 +17,8 @@ import java.util.concurrent.Executors
  * Every loss of a staged row, its source, its directory row or its binding, generated (#1337 r7 piece 4, r8 J3): the product
  * of [LegacyLossMatrix.states], every non-empty subset of the rows that exist there, and the next pass. A case is either
  * forbidden by a foreign key in every order, or it holds without binding anyone on two passes and then comes back: row by
- * row (`exact`), or, for a person PostgreSQL refuses to take back alone, by the audited removal and by the whole checkpoint.
+ * row (`exact`), or by the audited removal and the whole checkpoint when PostgreSQL refuses the row alone. A V1 link
+ * refused after V2 also comes back row by row with the provider derived from its issuer (`exact:v1-link`).
  */
 class SharedLoginDirectoryLossMatrixIntegrationTest {
     private data class Case(
@@ -62,11 +63,12 @@ class SharedLoginDirectoryLossMatrixIntegrationTest {
             results.count { it.failure != null } shouldBe 0
         }
         val exact = results.count { it.restore == EXACT }
+        val v1Link = results.count { it.restore == EXACT_V1_LINK }
         val refused = results.count { it.restore.startsWith(REFUSED) }
         val forbidden = results.count { it.restore == FORBIDDEN }
-        println("loss matrix: exact=$exact refused=$refused forbidden=$forbidden product=$size")
-        exact + refused + forbidden shouldBe size
-        listOf(exact, refused, forbidden).forEach { it shouldBeGreaterThan 0 }
+        println("loss matrix: exact=$exact exact:v1-link=$v1Link refused=$refused forbidden=$forbidden product=$size")
+        exact + v1Link + refused + forbidden shouldBe size
+        listOf(exact, v1Link, refused, forbidden).forEach { it shouldBeGreaterThan 0 }
     }
 
     /** The removal is the whole login, not the source row alone: what is left of it holds, and names what to look for. */
@@ -112,31 +114,94 @@ class SharedLoginDirectoryLossMatrixIntegrationTest {
     ): Result {
         val db = LossCaseDatabase(installation.db.copyTo("loss_case_$index"), installation)
         val lost = case.lost.map(installation.saved::getValue)
-        val dump = if (installation.withoutReference && LossRow.SOURCE in case.lost) db.db.checkpoint() else null
+        val needsCheckpoint = installation.withoutReference || (case.business && installation.v1Link)
+        val dump = if (needsCheckpoint && LossRow.SOURCE in case.lost) db.db.checkpoint() else null
         val constraints = db.delete(lost)
         if (constraints != null) {
-            db.db.drop()
+            db.db.drop(*listOfNotNull(dump).toTypedArray())
             return Result(case, "forbidden:${constraints.joinToString("+")}", "-", FORBIDDEN)
         }
         val held = assertHeldTwice(case, db)
         val refusal = db.restoreRows(lost, installation)
         val restore =
-            if (refusal == null) {
-                repeat(PASSES) { db.db.startDirectorySteps(case.business) }
-                db.state() shouldContainExactly intactTwin(case, installation)
-                EXACT
-            } else {
-                withClue("only a person without a directory reference may be refused; another shape is a question for the brief") {
-                    installation.withoutReference shouldBe true
-                    (refusal in setOf(IDENTITY_CHECK, RESERVED_CHECK)) shouldBe true
+            when {
+                refusal == null -> {
+                    repeat(PASSES) { db.db.startDirectorySteps(case.business) }
+                    db.state() shouldContainExactly intactTwin(case, installation)
+                    EXACT
                 }
-                assertRefused(case, db, installation, held)
-                assertRemoved(case, db, installation)
-                assertCheckpointRestored(case, db, installation, requireNotNull(dump))
-                REFUSED + refusal.substringAfter(':')
+
+                refusal == MISSING_LINK_PROVIDER && installation.v1Link && LossRow.SOURCE in case.lost -> {
+                    assertV1LinkRecovery(index, case, db, installation, held, requireNotNull(dump))
+                    EXACT_V1_LINK
+                }
+
+                else -> {
+                    withClue("unexpected restore refusal $refusal; another shape is a question for the brief") {
+                        installation.withoutReference shouldBe true
+                        (refusal in setOf(IDENTITY_CHECK, RESERVED_CHECK)) shouldBe true
+                    }
+                    assertRefused(case, db, installation, held)
+                    assertRemoved(case, db, installation)
+                    assertCheckpointRestored(case, db, installation, requireNotNull(dump))
+                    REFUSED + refusal.substringAfter(':')
+                }
             }
         db.db.drop(*listOfNotNull(dump).toTypedArray())
         return Result(case, "run", held, restore)
+    }
+
+    /** K3. Each repair starts at the same hold after the rejected V1 insert. */
+    private fun assertV1LinkRecovery(
+        index: Int,
+        case: Case,
+        db: LossCaseDatabase,
+        installation: LossInstallationState,
+        held: String,
+        dump: String,
+    ) {
+        val source = installation.saved.getValue(LossRow.SOURCE)
+        db.assertLostV1LinkUnbound()
+        val before = db.state()
+        db.db.startDirectorySteps(case.business).orEmpty() shouldContain "business_auth V3 backfill stopped"
+        db.db.readiness() shouldBe held
+        db.state() shouldContainExactly before
+        db.assertV1LinkRestoreControls(source)
+        db.state() shouldContainExactly before
+
+        withHeldLossCopy(db, installation, "loss_v1_restore_$index") { restored ->
+            restored.db.runbook.decide {
+                restoreV1Link(source.data) shouldBe 1
+                if (LossRow.STAGED in case.lost) {
+                    installation.staged.restore(this)
+                    release(installation.sourceKind, installation.source, installation.staged.outcome)
+                }
+            }
+            restored.assertRestoredV1Link(source)
+            repeat(PASSES) { restored.db.startDirectorySteps(case.business) }
+            restored.state() shouldContainExactly intactTwin(case, installation)
+        }
+        withHeldLossCopy(db, installation, "loss_v1_removed_$index") { removed ->
+            assertRemoved(case, removed, installation)
+            removed.assertLostV1LinkUnbound()
+        }
+        db.db.restore(dump)
+        repeat(PASSES) { db.db.startDirectorySteps(case.business) }
+        db.state() shouldContainExactly intactTwin(case, installation)
+    }
+
+    private fun withHeldLossCopy(
+        db: LossCaseDatabase,
+        installation: LossInstallationState,
+        name: String,
+        check: (LossCaseDatabase) -> Unit,
+    ) {
+        val copy = db.db.copyTo(name)
+        try {
+            check(LossCaseDatabase(copy, installation))
+        } finally {
+            copy.drop()
+        }
     }
 
     /** I1, I2 on the first pass and I3 on the second: the same hold, and no credential given to anyone. */
@@ -276,6 +341,7 @@ class SharedLoginDirectoryLossMatrixIntegrationTest {
         const val PASSES = 2
         const val CLUE_CHARS = 1_500
         const val EXACT = "exact"
+        const val EXACT_V1_LINK = "exact:v1-link"
         const val REFUSED = "refused:"
         const val FORBIDDEN = "forbidden"
         const val IDENTITY_CHECK = "23514:chk_users_human_auth_identity"

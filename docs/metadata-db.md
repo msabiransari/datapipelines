@@ -4169,6 +4169,23 @@ DELETE FROM business_auth.identity_links
 - restore the **complete** installation, public and Business, from the verified checkpoint as [§7.16](#716-rolling-back-v77-publicauth_-and-business-v2-business_auth-registry-1293) does, and start again. The dispute is then as it was, and blocks A, B and F repair it;
 - or record the removal with block F and the outcome `source_removed`.
 
+*A link lost while Business was at V1, once V2 has run.* If V2 ran after the loss and V3 has yet to run, give the statement below the original link row as JSON from the verified V1 checkpoint (`link_row`). Run it as the migration login with writers excluded. The statement finds the OIDC provider by the checkpoint's issuer, just as V2 does. It must answer `INSERT 0 1`. `INSERT 0 0` means no OIDC provider holds that issuer, so nothing was written and the hold stays. Never write a provider ID by hand.
+
+<!-- v78-repair-restore-v1-link:start -->
+```sql
+INSERT INTO business_auth.identity_links (
+    id, principal_id, principal_kind, issuer, subject, status, revision, source_revision,
+    revoked_at, revoked_reason, created_at, updated_at, provider_id, provider_protocol
+)
+SELECT l.id, l.principal_id, l.principal_kind, l.issuer, l.subject, l.status, l.revision, l.source_revision,
+       l.revoked_at, l.revoked_reason, l.created_at, l.updated_at, p.id, p.protocol
+  FROM jsonb_populate_record(NULL::business_auth.identity_links, :'link_row'::jsonb) l
+  JOIN public.auth_providers p ON p.protocol = 'oidc' AND p.issuer_uri = l.issuer;
+```
+<!-- v78-repair-restore-v1-link:end -->
+
+If Business has yet to be switched on, put the link back as it was in the V1 checkpoint. A link lost after V3 has its provider and binding in the checkpoint. For a V1 link lost before V2 ran, you can also record the removal with block F and `source_removed`, or restore the complete checkpoint as for a disputed person. The warning below applies to that complete restore.
+
 *What a complete restore brings back.* Every row returns to the checkpoint, so a person who was disabled, an identity that was reset and a link that was revoked after it are usable again. Follow §7.16 steps 1 to 4: close sign-in, capture what was revoked since the checkpoint (here also `auth_directory_audit` and the disabled people in `users`), restore, apply it again, and only then reopen. A legacy binding is in the checkpoint only when the checkpoint was taken after the start that wrote it; restored from an earlier one, the next start binds the credential under a new ID.
 
 *Record the removal.* Block F with `source_removed`, when verified evidence establishes that the source is gone for good. The removal is the whole login: delete the person's or the link's binding and the person's directory row in the same decision, or the directory holds with `system_inventory_count_mismatch` or `business_bindings_unmatched`. The removed owner's address and credential are then no longer reserved: another person or link can take them.
@@ -4236,7 +4253,7 @@ A released row whose dispute still stands (the address is still another person's
 | `inventory_conflicts_outstanding` | Read `auth_directory_inventory` where `disposition LIKE 'CONFLICT_%'`: `CONFLICT_DUPLICATE_EMAIL`, `CONFLICT_RESERVED_EMAIL` and `CONFLICT_UNREPRESENTABLE_EMAIL` (addresses), `CONFLICT_UNREPRESENTABLE_CREDENTIAL` (a subject the directory cannot hold), `CONFLICT_DUPLICATE_CREDENTIAL` (a credential two owners name, on either side; it goes to neither), `CONFLICT_UNMAPPED_NAMESPACE` (no provider, or no reviewed contract for it) and `CONFLICT_DISPUTED_NAMESPACE`. Decide from fresh evidence and run the repair above. |
 | `legacy_inventory_missing` | The staged rows differ from the baseline counts or digest, a settled row's binding is gone or is no longer the one it records (`missing_bindings` in the `directory.reconciliation` audit row counts these), or a Business link has neither a staged row nor its enrollment attempt. Neither side binds a legacy credential and Business V3 stops. Restore the original staged row (blocks E and F) or the original binding (block E) from the verified checkpoint. Remove any unstaged link added by an old writer. |
 | `repair_unaudited` | A row was released without an accepted decision. Until then no credential is judged and Business V3 stops before it binds a link. Take the decision again with block F, which releases the row with its record. |
-| `legacy_source_missing` | A staged row, settled or not, names a person or a Business link that no longer exists, and no decision removed it: a partial restore, or a writer that was not drained. Business V3 stops. Block E has the two ways out: restore the source with its directory row and binding from the verified checkpoint (the complete installation when the person was staged with a dispute: PostgreSQL refuses that row alone with 23514), or, if the evidence says the source is gone for good, run block F for the row with the outcome `source_removed`. |
+| `legacy_source_missing` | A staged row, settled or not, names a person or a Business link that no longer exists, and no decision removed it: a partial restore, or a writer that was not drained. Business V3 stops. Block E has the two ways out: restore the source with its directory row and binding from the verified checkpoint (the complete installation when the person was staged with a dispute: PostgreSQL refuses that row alone with 23514, or the V1 link statement once V2 has run), or, if the evidence says the source is gone for good, run block F for the row with the outcome `source_removed`. |
 | `disputed_provider_namespace` | A provider with bound credentials has no verified namespace at the bound revision. Restore its previous trust configuration, rerun. |
 | `system_inventory_count_mismatch`, `business_inventory_count_mismatch`, `business_bindings_unmatched` | Rows exist on one side only. A writer was not drained, or a restore was partial. Find the unmatched rows before anything else. |
 | `business_schema_unreconciled` | Business is installed without V3. Start once with Business enabled. |

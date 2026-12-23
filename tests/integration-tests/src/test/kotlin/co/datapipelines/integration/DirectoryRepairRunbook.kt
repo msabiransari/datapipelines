@@ -59,6 +59,9 @@ internal class DirectoryRepairRunbook(
             subject: String,
         ) = restore("business_identity_link", "business", link, principal, "", issuer, subject)
 
+        /** Block E, for a V1 link restored after V2 has matched providers. */
+        fun restoreV1Link(checkpointRow: String): Int = updateRepairBlock("restore-v1-link", "link_row" to checkpointRow)
+
         /** Block F. */
         fun release(
             sourceKind: String,
@@ -98,13 +101,20 @@ internal class DirectoryRepairRunbook(
         block: String,
         vararg variables: Pair<String, Any>,
     ) {
+        withClue(block) { updateRepairBlock(block, *variables) shouldBe 1 }
+    }
+
+    private fun updateRepairBlock(
+        block: String,
+        vararg variables: Pair<String, Any>,
+    ): Int {
         val bound =
             variables.fold(sqlOf(block)) { sql, (name, value) ->
                 withClue("$block uses $name") { sql.contains(":'$name'") shouldBe true }
                 sql.replace(":'$name'", "'${value.toString().replace("'", "''")}'")
             }
         withClue("$block leaves no variable unset") { VARIABLE.find(bound)?.value shouldBe null }
-        withClue(block) { jdbc.update(bound.trimEnd().removeSuffix(";")) shouldBe 1 }
+        return jdbc.update(bound.trimEnd().removeSuffix(";"))
     }
 
     private fun sqlOf(name: String): String =

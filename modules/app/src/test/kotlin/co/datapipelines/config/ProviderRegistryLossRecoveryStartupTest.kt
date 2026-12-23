@@ -148,6 +148,68 @@ internal class ProviderRegistryLossRecoveryStartupTest : SettledLossStartupBed()
             .let { (it.mostSpecificCause as SQLException).sqlState } shouldBe "23514"
     }
 
+    @Test
+    fun `S13 - a lost V1 link takes the same provider after V2 as an intact link`() {
+        val url = prepared("loss_s13", listOf(issuerX, issuerX))
+        legacySystemUser(url, Z_EMAIL, PROVIDER_X, Z_SUBJECT)
+        boot(url, business = false)
+        businessVersions(url) shouldContainExactly listOf("1")
+        val link = linkNaming(url, "sub-1")
+        val known = heldRows(url)
+        val originalLink = known.single { it.startsWith("link:$link:") }
+        val row =
+            requireNotNull(
+                owner(url).queryForObject(
+                    "SELECT to_jsonb(l)::text FROM business_auth.identity_links l WHERE id = ?",
+                    String::class.java,
+                    link,
+                ),
+            )
+        val checkpoint = LegacyDirectoryCheckpoint.CheckpointRow("business_auth.identity_links", link, row)
+        val twin = copyOf(url, "loss_s13_twin")
+        checkpoint.remove(migrator(url))
+        val lost = heldRows(url)
+        val lostStaged = stagedRows(url, known)
+
+        repeat(2) {
+            val refusal = shouldThrow<Exception> { boot(url, business = true) }
+            messages(refusal) shouldContain "business_auth V3 backfill stopped"
+            businessVersions(url) shouldContainExactly listOf("1", "2")
+            assertStillLost(url, lost)
+            stagedRows(url, known) shouldContainExactly lostStaged
+        }
+        val refusal = shouldThrow<DataAccessException> { checkpoint.restore(migrator(url)) }
+        (refusal.mostSpecificCause as SQLException).sqlState shouldBe "23502"
+        assertStillLost(url, lost)
+
+        runbook(url).decide { restoreV1Link(row) shouldBe 1 }
+        held(url) shouldContain "HELD:legacy_source_missing:"
+        boot(twin, business = true)
+        boot(url, business = true)
+        val finalRows = heldRows(url)
+        val finalStaged = stagedRows(url, finalRows)
+        repeat(2) {
+            held(url) shouldBe held(twin)
+            phase(url) shouldBe "READY"
+            businessVersions(url) shouldContainExactly listOf("1", "2", "3")
+            heldRows(url) shouldContainExactly finalRows
+            finalRows.single { it.startsWith("link:$link:") } shouldBe originalLink
+            restoredV1LinkProvider(url, link) shouldBe restoredV1LinkProvider(twin, link)
+            stagedRows(url, known) shouldContainExactly stagedRows(twin, known)
+            bindingOwners(url, known) shouldContainExactly bindingOwners(twin, known)
+            stagedRows(url, finalRows) shouldContainExactly finalStaged
+            if (it == 0) boot(url, business = true)
+        }
+    }
+
+    private fun restoredV1LinkProvider(
+        url: String,
+        link: UUID,
+    ): UUID =
+        requireNotNull(
+            owner(url).queryForObject("SELECT provider_id FROM business_auth.identity_links WHERE id = ?", UUID::class.java, link),
+        )
+
     private fun assertStillLost(
         url: String,
         lost: List<String>,

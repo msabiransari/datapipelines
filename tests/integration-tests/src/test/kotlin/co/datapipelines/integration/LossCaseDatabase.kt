@@ -1,5 +1,7 @@
 package co.datapipelines.integration
 
+import com.fasterxml.jackson.databind.node.ObjectNode
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import org.springframework.dao.DataAccessException
@@ -17,6 +19,8 @@ internal data class SavedRow(
     val id: UUID,
     val data: String,
 )
+
+internal const val MISSING_LINK_PROVIDER = "23502:provider_id"
 
 /** What block E needs to put a staged row back, and the decision that had settled it. */
 internal data class SavedStagedRow(
@@ -57,6 +61,11 @@ internal class LossInstallationState(
     /** The property that decides a refused restore: the person had no directory reference at the checkpoint. */
     val withoutReference: Boolean =
         state.kind != LossKind.LINK && saved[LossRow.SOURCE]?.data?.contains("\"auth_identity_id\": null") == true
+
+    val v1Link: Boolean =
+        state.kind == LossKind.LINK &&
+            saved[LossRow.SOURCE]?.let { !LOSS_ROW_JSON.readTree(it.data).has("provider_id") } == true
+
     val knownIds: Set<String> = UUID_TEXT.findAll(directoryState(reader).joinToString("\n")).map { it.value }.toSet()
 
     init {
@@ -200,6 +209,54 @@ internal class LossCaseDatabase(
 
     fun disputes(): Long = count("public.auth_directory_inventory WHERE disposition LIKE 'CONFLICT%'")
 
+    fun assertLostV1LinkUnbound() {
+        count("business_auth.identity_links WHERE id = '${installation.source}'") shouldBe 0
+        reader.queryForList(
+            "SELECT id FROM public.auth_identity_bindings WHERE side = 'business' AND local_account_id = ? AND subject = ?",
+            UUID::class.java,
+            installation.staged.owner,
+            installation.staged.subject,
+        ) shouldBe emptyList()
+    }
+
+    fun assertV1LinkRestoreControls(source: SavedRow) {
+        val issuer = installation.staged.issuer
+        val wrongProvider =
+            reader
+                .queryForList(
+                    "SELECT id::text FROM public.auth_providers WHERE protocol = 'oidc' AND issuer_uri <> ? ORDER BY id LIMIT 1",
+                    String::class.java,
+                    issuer,
+                ).single()
+        val wrongRow =
+            (LOSS_ROW_JSON.readTree(source.data) as ObjectNode).put("provider_id", wrongProvider).put("provider_protocol", "oidc")
+        restoreRows(listOf(source.copy(data = wrongRow.toString())), installation) shouldBe "23503:fk_business_identity_links_provider"
+        assertLostV1LinkUnbound()
+        val missingIssuer = (LOSS_ROW_JSON.readTree(source.data) as ObjectNode).put("issuer", "https://no-loss-provider.invalid")
+        db.runbook.decide { restoreV1Link(missingIssuer.toString()) shouldBe 0 }
+        assertLostV1LinkUnbound()
+    }
+
+    fun assertRestoredV1Link(source: SavedRow) {
+        reader.queryForObject(
+            "SELECT (to_jsonb(l) - ARRAY['provider_id', 'provider_protocol'])::text FROM business_auth.identity_links l WHERE id = ?",
+            String::class.java,
+            source.id,
+        ) shouldBe source.data
+        val provider =
+            reader
+                .queryForList(
+                    "SELECT id FROM public.auth_providers WHERE protocol = 'oidc' AND issuer_uri = ?",
+                    UUID::class.java,
+                    installation.staged.issuer,
+                ).single()
+        reader.queryForObject(
+            "SELECT provider_id FROM business_auth.identity_links WHERE id = ?",
+            UUID::class.java,
+            source.id,
+        ) shouldBe provider
+    }
+
     /** The person or link itself, and every directory row and binding that names the person. */
     fun rowsNaming(person: UUID): Long =
         listOf("users WHERE id", "auth_identities WHERE local_account_id", "auth_identity_bindings WHERE local_account_id")
@@ -222,14 +279,15 @@ internal class LossCaseDatabase(
 
     private fun count(from: String): Long = requireNotNull(reader.queryForObject("SELECT count(*) FROM $from", Long::class.java))
 
-    /** The SQLSTATE and constraint that rolled the whole transaction back, or null. */
+    /** The SQLSTATE and its constraint or NOT NULL column, or null after commit. */
     private fun inTransaction(work: (JdbcTemplate) -> Unit): String? =
         try {
             TransactionTemplate(DataSourceTransactionManager(migrator)).executeWithoutResult { work(db.jdbc) }
             null
         } catch (refused: DataAccessException) {
             val cause = refused.mostSpecificCause as SQLException
-            "${cause.sqlState}:${CONSTRAINT.findAll(cause.message.orEmpty()).firstOrNull()?.groupValues?.get(1)}"
+            val detail = if (cause.sqlState == "23502") NOT_NULL_COLUMN else CONSTRAINT
+            "${cause.sqlState}:${detail.find(cause.message.orEmpty())?.groupValues?.get(1)}"
         }
 
     private fun orders(rows: List<SavedRow>): List<List<SavedRow>> =
@@ -237,6 +295,7 @@ internal class LossCaseDatabase(
 
     private companion object {
         val CONSTRAINT = Regex("constraint \"([a-z_]+)\"")
+        val NOT_NULL_COLUMN = Regex("null value in column \"([a-z_]+)\"")
     }
 }
 
@@ -244,6 +303,7 @@ internal class LossCaseDatabase(
 internal fun UpgradedInstallation.ownerConnection() = JdbcTemplate(DriverManagerDataSource(ref.jdbcUrl, ref.username, ref.password))
 
 private val UUID_TEXT = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+private val LOSS_ROW_JSON = jacksonObjectMapper()
 private const val MOVING =
     "ARRAY['created_at','updated_at','revoked_at','generation','revision','decision_audit_id','decision_revision'," +
         "'decision_previous_disposition','decision_outcome']"
