@@ -4,6 +4,7 @@ import co.datapipelines.application.configuration.ConfigurationAdmission
 import co.datapipelines.application.configuration.ConfigurationAnswer
 import co.datapipelines.application.configuration.ConfigurationCaller
 import co.datapipelines.application.configuration.ConfigurationCoordinator
+import co.datapipelines.application.configuration.ConfigurationObservations
 import co.datapipelines.application.configuration.ConfigurationParticipant
 import co.datapipelines.application.configuration.ConfigurationRequest
 import co.datapipelines.application.configuration.ConfigurationSnapshot
@@ -13,8 +14,10 @@ import co.datapipelines.application.configuration.ConfigurationUnavailableExcept
 import co.datapipelines.application.configuration.InteractiveConfigurationAccess
 import co.datapipelines.application.configuration.SettingsAdapterRegistry
 import co.datapipelines.application.configuration.SettingsCatalog
+import co.datapipelines.application.configurationstore.ConfigurationConnections
 import co.datapipelines.web.configuration.ActivitySetting
 import co.datapipelines.web.configuration.ActivityWindow
+import co.datapipelines.web.configuration.ConfigurationFence
 import co.datapipelines.web.configuration.ConfigurationHintPublisher
 import co.datapipelines.web.configuration.ConfigurationReconciliationJob
 import co.datapipelines.web.configuration.ManagedLaunch
@@ -24,14 +27,12 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import org.springframework.beans.factory.config.BeanPostProcessor
 import org.springframework.context.support.GenericApplicationContext
-import org.springframework.jdbc.datasource.DelegatingDataSource
 import java.lang.reflect.Proxy
-import java.sql.Connection
+import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.Supplier
-import javax.sql.DataSource
 
 /** What the fleet's participant prepares: a view that says which revision it was made from. */
 internal data class FleetView(
@@ -41,7 +42,7 @@ internal data class FleetView(
 
 /**
  * The seams and the commands of one fleet child. Everything it stands in front of stays the production object: the consumer of
- * the activity setting, the hint publisher and the pool of the metadata login.
+ * the activity setting, the hint publisher, the connections of the refresh and the fence.
  */
 internal class FleetControls(
     private val start: List<String>,
@@ -57,7 +58,11 @@ internal class FleetControls(
 
     /** The body of a launch that the scheduler's gate let in. */
     private val launch = FleetGate("launch")
-    private val gates = listOf(participant, reads, overview, launch).associateBy { it.name }
+
+    /** The work of a latch, before its first step. */
+    private val fence = FleetGate("fence")
+    private val gates = listOf(participant, reads, overview, launch, fence).associateBy { it.name }
+    private val connections = FleetConnections { if (Thread.currentThread().name == READ_THREAD) reads.pass() }
 
     private val captured = ConcurrentHashMap<String, ConfigurationSnapshot>()
     private val launches = AtomicInteger()
@@ -101,7 +106,12 @@ internal class FleetControls(
                 override fun postProcessAfterInitialization(
                     bean: Any,
                     beanName: String,
-                ): Any = if (beanName == "dataSource") GatedDataSource(bean as DataSource) else bean
+                ): Any =
+                    when (bean) {
+                        is ConfigurationConnections -> connections.gate(bean)
+                        is ConfigurationFence -> heldFence(bean) { fence.pass() }
+                        else -> bean
+                    }
             },
         )
     }
@@ -130,15 +140,26 @@ internal class FleetControls(
     private fun arranged(command: List<String>): JsonNode? =
         when (command.first()) {
             "gates" -> gates()
-            "hold" -> gate(command).hold().let { gates() }
-            "release" -> gate(command).release().let { gates() }
-            "fail" -> gate(command).fail(true).let { gates() }
-            "pass" -> gate(command).fail(false).let { gates() }
+            "hold", "release", "fail", "pass" -> moved(command)
             "alter" -> done { altered = command[1].toIntOrNull() }
             "inactive" -> done { inactive = command[1].toBoolean() }
             "drop-hints" -> done { hintsDropped = command[1].toBoolean() }
+            "exhaust" -> done { connections.exhaust() }
+            "refill" -> done { connections.refill() }
             else -> null
         }
+
+    /** Moves one gate and answers with where they all stand. */
+    private fun moved(command: List<String>): JsonNode {
+        val gate = gates.getValue(command[1])
+        when (command.first()) {
+            "hold" -> gate.hold()
+            "release" -> gate.release()
+            "fail" -> gate.fail(true)
+            else -> gate.fail(false)
+        }
+        return gates()
+    }
 
     private fun answered(command: List<String>): JsonNode =
         when (command.first()) {
@@ -151,10 +172,28 @@ internal class FleetControls(
             "save" -> save(command)
             "preview" -> answer(commands().preview(request(), listOf(command[1]), command[2].toByteArray()))
             "admit" -> admit()
+            "timed" -> timed(command[1])
             else -> error("unknown_fleet_command")
         }
 
-    private fun gate(command: List<String>): FleetGate = gates.getValue(command[1])
+    /** One work of the refresh through its real bean, on the monotonic clock of this process. */
+    private fun timed(work: String): JsonNode {
+        val generation =
+            requireNotNull(bean<ConfigurationSnapshotProvider>().capture())
+                .target.id.generation
+        val from = System.nanoTime()
+        val failure =
+            runCatching {
+                when (work) {
+                    "reconcile" -> bean<ConfigurationCoordinator>().reconcile()
+                    "status" -> bean<ConfigurationStatus>().read()
+                    "prune" -> bean<ConfigurationObservations>().prune(generation)
+                    else -> error("unknown_fleet_work")
+                }
+            }.exceptionOrNull()
+        val millis = Duration.ofNanos(System.nanoTime() - from).toMillis()
+        return JSON.createObjectNode().put("millis", millis).put("failure", failure?.javaClass?.simpleName)
+    }
 
     private fun done(change: () -> Unit): JsonNode = JSON.createObjectNode().put("done", true).also { change() }
 
@@ -260,20 +299,6 @@ internal class FleetControls(
         override fun activeDays(): Int = (altered ?: real.activeDays()).also { overview.pass() }
 
         override fun inUse(): Int? = if (inactive) null else altered ?: real.inUse()
-    }
-
-    /** Holds only the thread of the woken reads, so the pool stays free for everything else. */
-    private inner class GatedDataSource(
-        private val real: DataSource,
-    ) : DelegatingDataSource(real) {
-        override fun getConnection(): Connection {
-            if (Thread.currentThread().name == READ_THREAD) reads.pass()
-            return real.connection
-        }
-
-        /** Flyway derives the data source of its own login from the pool itself. */
-        override fun <T : Any?> unwrap(iface: Class<T>): T & Any =
-            checkNotNull(if (iface.isInstance(real)) iface.cast(real) else real.unwrap(iface))
     }
 
     companion object {

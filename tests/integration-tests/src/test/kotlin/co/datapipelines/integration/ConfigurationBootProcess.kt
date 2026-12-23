@@ -188,6 +188,8 @@ internal class ConfigurationBootProcess(
                 "ConfigurationFirstRead",
                 "ConfigurationUpgradeFixtureKt",
                 "FleetCatalog",
+                "FleetConnections",
+                "FleetConnectionsKt",
                 "FleetControls",
                 "FleetGate",
                 "FleetServerProbe",

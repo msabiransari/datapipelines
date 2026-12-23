@@ -340,7 +340,7 @@ class ConfigurationFleetIntegrationTest : SharedOneProviderOidcE2eBase() {
         FleetDamage.HIGHER_READER_FLOOR.inflict(site)
         val reports = site.reports()
 
-        server.ask("tick")
+        val refused = server.refusesBeforeItsFence(work, running)
         withClue("the launch in progress delays the fence by its bound, not for ever") {
             FleetServer.awaitTrue("the end of the fence") { "event=configuration.fence_complete" in server.logs() }
             server.logs() shouldContain "event=scheduler.admission_wait_expired"
@@ -349,13 +349,13 @@ class ConfigurationFleetIntegrationTest : SharedOneProviderOidcE2eBase() {
         work.execution(running) shouldBe "ABORTED"
         server.ask("release launch")
         launching.join()["admitted"].booleanValue() shouldBe true
-        val left = work.request(FleetWork.FAST)
+        val left = work.request(FleetWork.LATE)
         site.reports() shouldBe reports
 
         FleetDamage.HIGHER_READER_FLOOR.repair(site)
         server.ask("tick")
         server.shouldBeLatched("reader_floor_incompatible")
-        work.state(left) shouldBe "queued"
+        listOf(left, refused).forEach { work.state(it) shouldBe "queued" }
         work.executions() shouldBe executions
         site.reports().keys.shouldBeEmpty()
     }
@@ -569,6 +569,16 @@ class ConfigurationFleetIntegrationTest : SharedOneProviderOidcE2eBase() {
             server.ownSetting()["status"].textValue() shouldBe "applied"
             server.status()["serving_boot_id"].textValue() shouldBe boot
         }
+    }
+
+    @Test
+    fun disagreementAfterExpiry() {
+        fleet { keepsTheLastGoodReading(timers(reconcile = 1, expiry = 6, retention = 600)) }
+    }
+
+    @Test
+    fun connectionsRunOut() {
+        fleet { failsWithinTheBudget() }
     }
 
     @Test

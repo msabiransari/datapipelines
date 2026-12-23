@@ -30,6 +30,7 @@ internal class FleetWork(
             ),
         )
         schedule(FAST, "SELECT 'fast' AS v")
+        schedule(LATE, "SELECT 'late' AS v")
         schedule(FleetControls.MANAGED_RUN, "SELECT 'managed' AS v")
         schedule(SLOW, "SELECT 'slept' AS v FROM (SELECT pg_sleep($SLEEP_SECONDS)) s")
     }
@@ -108,6 +109,20 @@ internal class FleetWork(
             ),
         )
 
+    /** True once the scheduler has handed the run at [address] to its worker and the worker has put it back for later. */
+    fun putBack(address: String): Boolean =
+        site.count(
+            "SELECT count(*) FROM public.scheduled_tasks WHERE task_name = 'schedule-run' AND NOT picked " +
+                "AND execution_time > clock_timestamp() AND task_instance = '${address.substringAfterLast('/')}'",
+        ) == 1
+
+    /** The attempts of a run that waited for capacity, and whether it was ever claimed. */
+    fun admissionOf(address: String): Map<String, Any?> =
+        site.migrator.queryForMap(
+            "SELECT state, attempts, execution_id, claimed_at FROM public.schedule_runs WHERE id = ?::uuid",
+            address.substringAfterLast('/'),
+        )
+
     fun executions(): Int = site.count("SELECT count(*) FROM public.pipeline_executions")
 
     private fun json(vararg fields: Pair<String, Any>): String = ObjectMapper().writeValueAsString(mapOf(*fields))
@@ -115,6 +130,9 @@ internal class FleetWork(
     companion object {
         const val FAST = "fast"
         const val SLOW = "slow"
+
+        /** Like [FAST]. A schedule has one run at a time, and one that is refused stays its run. */
+        const val LATE = "late"
         private const val SOURCE = "pg-fleet"
 
         /** Longer than the case, and told apart from the sleeps of the other suites on this server. */
