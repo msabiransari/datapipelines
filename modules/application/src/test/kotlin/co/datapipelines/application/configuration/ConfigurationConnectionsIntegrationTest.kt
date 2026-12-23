@@ -22,20 +22,28 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
+import org.postgresql.core.PGStream
 import org.postgresql.ds.PGSimpleDataSource
+import org.postgresql.jdbc.PgConnection
 import org.springframework.dao.CannotAcquireLockException
 import org.springframework.dao.DataAccessException
 import org.springframework.dao.QueryTimeoutException
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.datasource.DriverManagerDataSource
+import org.springframework.test.util.ReflectionTestUtils
 import org.springframework.transaction.CannotCreateTransactionException
-import java.security.MessageDigest
+import java.io.FilterInputStream
+import java.io.InputStream
+import java.net.InetAddress
+import java.net.Socket
 import java.sql.Connection
 import java.sql.DriverManager
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
+import javax.sql.DataSource
 
 /** The connections of the refresh beside a metadata pool that lets its own callers wait longer than one refresh may take. */
 @Timeout(value = 2, unit = TimeUnit.MINUTES)
@@ -161,23 +169,77 @@ class ConfigurationConnectionsIntegrationTest {
     @EnumSource(Given::class)
     fun `each pool opens its connections with its own read limit, and the metadata pool keeps what it was given`(given: Given) {
         val plain = SharedPostgres.dataSource()
-        val primary = given.primary(plain)
-        val login = checkNotNull(plain.username)
-        val settings = Settings(primary)
+        given.primary(plain).use { primary ->
+            assertPoolOpens(given.name, primary, plain)
+        }
+    }
+
+    @Test
+    fun `a direct pgjdbc datasource keeps its settings beside its refresh pool`() {
+        val plain = SharedPostgres.dataSource()
+        val primary = pgSource(plain)
+        assertPoolOpens("DIRECT", primary, plain)
+        primary.socketTimeout shouldBe OPERATOR_SECONDS
+    }
+
+    private fun assertPoolOpens(
+        form: String,
+        primary: DataSource,
+        plain: DriverManagerDataSource,
+    ) {
+        val unstarted = settings(primary)
         ConfigurationConnections.over(primary).use { refresh ->
-            val after = Settings(primary)
-            val own = refresh.dataSource.connection.use(::opened)
-            val first = primary.connection.use(::opened)
-            println("event=configuration.connection_settings given=$given primary=${first.millis} refresh=${own.millis}")
-            assertSoftly {
-                withClue("the metadata pool keeps its URL, its driver properties and its wait") { after shouldBe settings }
-                withClue("a first connection of the metadata pool") { first shouldBe Opened(OPERATOR_LIMIT_MILLIS, NAME, login) }
-                withClue("a first connection of the refresh, opened before any work of a budget") {
-                    own shouldBe Opened(ConfigurationWorkBudget.SOCKET_LIMIT.toMillis().toInt(), NAME, login)
+            refresh.dataSource.connection.use { firstRefresh ->
+                withClue("$form refresh opening keeps the unstarted primary settings") { (settings(primary) == unstarted) shouldBe true }
+                primary.connection.use { firstPrimary ->
+                    // The primary's own Hikari startup sets its datasource login timeout.
+                    val started = settings(primary)
+                    val ordinary = opened(firstPrimary, plain)
+                    val reconciliation = opened(firstRefresh, plain)
+                    assertOpen(form, "primary", ordinary, OPERATOR_LIMIT_MILLIS)
+                    assertOpen(form, "refresh", reconciliation, REFRESH_LIMIT_MILLIS)
+                    assertNextOpens(form, primary, refresh.dataSource, plain, ordinary.pid to reconciliation.pid)
+                    withClue("$form later refresh opening keeps the started primary settings") {
+                        (settings(primary) == started) shouldBe true
+                    }
                 }
             }
         }
-        primary.close()
+    }
+
+    private fun assertNextOpens(
+        form: String,
+        primary: DataSource,
+        refresh: DataSource,
+        plain: DriverManagerDataSource,
+        heldPids: Pair<Int, Int>,
+    ) {
+        refresh.connection.use { nextRefresh ->
+            primary.connection.use { nextPrimary ->
+                val ordinary = opened(nextPrimary, plain)
+                val reconciliation = opened(nextRefresh, plain)
+                (ordinary.pid != heldPids.first && reconciliation.pid != heldPids.second) shouldBe true
+                assertOpen(form, "primary-next", ordinary, OPERATOR_LIMIT_MILLIS)
+                assertOpen(form, "refresh-next", reconciliation, REFRESH_LIMIT_MILLIS)
+            }
+        }
+    }
+
+    private fun assertOpen(
+        form: String,
+        pool: String,
+        connection: Opened,
+        expected: Int,
+    ) {
+        println(
+            "event=configuration.connection_settings form=$form pool=$pool open=${connection.initialMillis}" +
+                " checkout=${connection.millis} settings_match=${connection.settingsMatch}",
+        )
+        assertSoftly {
+            withClue("$form $pool physical pgjdbc open timeout") { connection.initialMillis shouldBe expected }
+            withClue("$form $pool first checkout timeout") { connection.millis shouldBe expected }
+            withClue("$form $pool effective option, login and database") { connection.settingsMatch shouldBe true }
+        }
     }
 
     @Test
@@ -187,19 +249,20 @@ class ConfigurationConnectionsIntegrationTest {
         }
     }
 
-    /** The five ways the metadata pool can be told its read limit, which is [OPERATOR_SECONDS] and not the refresh's. */
+    /** Ways the metadata pool can supply the operator's timeout and credentials. */
     enum class Given {
         PROPERTY,
         URL_OVER_ANOTHER_PROPERTY,
         URL_ALONE,
         CLASS_NAME,
         DATA_SOURCE,
+        DATA_SOURCE_POOL_LOGIN,
         ;
 
         /** A pool that has not started, so that every connection read below is its first. */
         fun primary(plain: DriverManagerDataSource): HikariDataSource {
-            val url = checkNotNull(plain.url)
-            val inUrl = url + (if ('?' in url) "&" else "?") + "socketTimeout=$OPERATOR_SECONDS&ApplicationName=$NAME"
+            val url = observedUrl(plain)
+            val inUrl = "$url&socketTimeout=$OPERATOR_SECONDS&ApplicationName=dp+metadata%20%2B%20pool"
             return HikariDataSource().apply {
                 when (this@Given) {
                     PROPERTY -> {
@@ -216,13 +279,22 @@ class ConfigurationConnectionsIntegrationTest {
 
                     CLASS_NAME -> {
                         dataSourceClassName = PGSimpleDataSource::class.java.name
-                        mapOf("url" to url, "user" to plain.username, "password" to plain.password, SOCKET to "$OPERATOR_SECONDS")
+                        mapOf("url" to inUrl, "user" to plain.username, "password" to plain.password)
                             .forEach { (key, value) -> addDataSourceProperty(key, value) }
-                        named(this)
                     }
 
                     DATA_SOURCE -> {
-                        dataSource = PGSimpleDataSource().apply { from(url, plain) }
+                        dataSource = pgSource(plain)
+                    }
+
+                    DATA_SOURCE_POOL_LOGIN -> {
+                        dataSource =
+                            pgSource(plain).apply {
+                                user = "unused-datasource-default"
+                                password = null
+                            }
+                        username = plain.username
+                        password = plain.password
                     }
                 }
                 connectionTimeout = METADATA_WAIT_MILLIS
@@ -239,57 +311,117 @@ class ConfigurationConnectionsIntegrationTest {
                 password = plain.password
             }
 
-        private fun PGSimpleDataSource.from(
-            url: String,
-            plain: DriverManagerDataSource,
-        ) {
-            setUrl(url)
-            user = plain.username
-            password = plain.password
-            socketTimeout = OPERATOR_SECONDS
-            applicationName = NAME
-        }
-
         private fun named(pool: HikariDataSource) = pool.addDataSourceProperty("ApplicationName", NAME)
     }
 
-    /**
-     * What the metadata pool was given, compared by value. A failure shows its read limits and a digest of the rest, and never
-     * the URL, the properties or the login themselves.
-     */
+    /** Compare settings by value and assert only the resulting boolean. */
     private data class Settings(
-        val urlLimit: String?,
-        val propertyLimit: String?,
-        val waitMillis: Long,
-        val digest: String,
-    ) {
-        constructor(pool: HikariDataSource) : this(
-            pool.jdbcUrl
-                ?.substringAfter('?', "")
-                ?.split('&')
-                ?.lastOrNull { it.startsWith("$SOCKET=") }
-                ?.substringAfter('='),
-            pool.dataSourceProperties.getProperty(SOCKET),
-            pool.connectionTimeout,
-            digestOf(pool.jdbcUrl + pool.dataSourceProperties.toSortedMap(compareBy(Any::toString))),
+        val url: String?,
+        val properties: Map<Any, Any>?,
+        val waitMillis: Long?,
+        val suppliedUrl: String?,
+        val suppliedUser: String?,
+        val suppliedPassword: String?,
+    )
+
+    private fun settings(primary: DataSource): Settings {
+        val pool = primary as? HikariDataSource
+        val supplied = (pool?.dataSource ?: primary) as? PGSimpleDataSource
+        return Settings(
+            pool?.jdbcUrl,
+            pool?.dataSourceProperties?.toMap(),
+            pool?.connectionTimeout,
+            supplied?.getUrl(),
+            supplied?.user,
+            supplied?.password,
         )
     }
 
     /** A connection as it was opened: its read limit, read before anything else, then an option and the login it was given. */
     private data class Opened(
+        val pid: Int,
+        val initialMillis: Int?,
         val millis: Int,
-        val application: String,
-        val login: String,
+        val settingsMatch: Boolean,
     )
 
-    private fun opened(connection: Connection): Opened {
+    private fun opened(
+        connection: Connection,
+        plain: DriverManagerDataSource,
+    ): Opened {
         val millis = connection.networkTimeout
+        val pgConnection = connection.unwrap(PgConnection::class.java)
+        val stream = ReflectionTestUtils.getField(pgConnection.queryExecutor, "pgStream") as PGStream
+        val socket = stream.socket as OpeningSocket
         return connection.createStatement().use { statement ->
-            statement.executeQuery("SELECT current_setting('application_name'), current_user").use { row ->
+            val sql = "SELECT current_setting('application_name'), current_user, current_database()"
+            statement.executeQuery(sql).use { row ->
                 row.next()
-                Opened(millis, row.getString(1), row.getString(2))
+                val settingsMatch =
+                    row.getString(1) == NAME && row.getString(2) == plain.username &&
+                        row.getString(3) == SharedPostgres.postgres.databaseName
+                Opened(pgConnection.getBackendPID(), socket.firstReadTimeout, millis, settingsMatch)
             }
         }
+    }
+
+    /**
+     * Record the socket limit when pgjdbc first reads the server during startup. The physical connection's own stream
+     * identifies the socket even when a Hikari background thread opened it or Docker translated the client port.
+     */
+    private class OpeningSocket : Socket() {
+        var firstReadTimeout: Int? = null
+            private set
+
+        override fun getInputStream(): InputStream =
+            object : FilterInputStream(super.getInputStream()) {
+                override fun read(): Int {
+                    record()
+                    return super.read()
+                }
+
+                override fun read(
+                    bytes: ByteArray,
+                    offset: Int,
+                    length: Int,
+                ): Int {
+                    record()
+                    return super.read(bytes, offset, length)
+                }
+            }
+
+        private fun record() {
+            if (firstReadTimeout == null) firstReadTimeout = soTimeout
+        }
+    }
+
+    /** pgjdbc instantiates this factory from the fixture URL. */
+    class OpeningSocketFactory : SocketFactory() {
+        override fun createSocket(): Socket = OpeningSocket()
+
+        override fun createSocket(
+            host: String,
+            port: Int,
+        ): Socket = error("Expected pgjdbc to connect an unconnected socket")
+
+        override fun createSocket(
+            host: InetAddress,
+            port: Int,
+        ): Socket = error("Expected pgjdbc to connect an unconnected socket")
+
+        override fun createSocket(
+            host: String,
+            port: Int,
+            localHost: InetAddress,
+            localPort: Int,
+        ): Socket = error("Expected pgjdbc to connect an unconnected socket")
+
+        override fun createSocket(
+            host: InetAddress,
+            port: Int,
+            localHost: InetAddress,
+            localPort: Int,
+        ): Socket = error("Expected pgjdbc to connect an unconnected socket")
     }
 
     private data class End(
@@ -320,17 +452,26 @@ class ConfigurationConnectionsIntegrationTest {
         const val OPERATOR_SECONDS = 47
         const val OPERATOR_LIMIT_MILLIS = OPERATOR_SECONDS * 1_000
         const val SOCKET = "socketTimeout"
-        const val NAME = "dp-metadata-pool"
+        const val NAME = "dp metadata + pool"
+        const val REFRESH_LIMIT_MILLIS = 10_000
 
         /** The budget and what a loaded machine needs to notice that it is spent. */
         const val LIMIT_MILLIS = 5_500L
 
-        fun digestOf(text: String): String =
-            MessageDigest
-                .getInstance("SHA-256")
-                .digest(text.encodeToByteArray())
-                .joinToString("") { "%02x".format(it) }
-                .take(16)
+        fun observedUrl(plain: DriverManagerDataSource): String {
+            val url = checkNotNull(plain.url)
+            return url + (if ('?' in url) "&" else "?") + "socketFactory=${OpeningSocketFactory::class.java.name}" +
+                "&sslmode=disable&gssEncMode=disable"
+        }
+
+        fun pgSource(plain: DriverManagerDataSource): PGSimpleDataSource =
+            PGSimpleDataSource().apply {
+                setUrl(observedUrl(plain))
+                user = plain.username
+                password = plain.password
+                socketTimeout = OPERATOR_SECONDS
+                applicationName = NAME
+            }
 
         /** A registration long past its pruning time. */
         val EXPIRED_COPY =

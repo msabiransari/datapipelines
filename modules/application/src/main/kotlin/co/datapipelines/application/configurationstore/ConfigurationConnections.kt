@@ -5,10 +5,12 @@ import com.zaxxer.hikari.HikariDataSource
 import com.zaxxer.hikari.util.DriverDataSource
 import com.zaxxer.hikari.util.PropertyElf
 import com.zaxxer.hikari.util.UtilityElf
+import org.springframework.beans.PropertyAccessorFactory
+import org.springframework.jdbc.datasource.AbstractDataSource
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
-import org.springframework.jdbc.datasource.DelegatingDataSource
 import org.springframework.transaction.PlatformTransactionManager
 import java.sql.Connection
+import java.sql.DriverManager
 import java.sql.SQLException
 import java.time.Duration
 import java.util.Properties
@@ -42,17 +44,17 @@ class ConfigurationConnections(
      * HikariCP hands the login timeout of a pool to the whole JVM, where it would change every other pool of this process.
      */
     private class RefreshDriver(
-        source: DataSource,
+        private val source: DataSource,
         private val setsLimit: Boolean,
-    ) : DelegatingDataSource(source) {
+    ) : DataSource by source {
         override fun setLoginTimeout(seconds: Int) = Unit
 
-        override fun getConnection(): Connection = bounded(super.getConnection())
+        override fun getConnection(): Connection = bounded(source.connection)
 
         override fun getConnection(
-            username: String,
-            password: String,
-        ): Connection = bounded(super.getConnection(username, password))
+            username: String?,
+            password: String?,
+        ): Connection = bounded(source.getConnection(username, password))
 
         private fun bounded(connection: Connection): Connection {
             val observed =
@@ -81,6 +83,8 @@ class ConfigurationConnections(
 
         /** The driver's own read limit, for what runs before the first statement and after the last. In pgjdbc's name and unit. */
         private const val SOCKET_TIMEOUT = "socketTimeout"
+        private const val PG_DATA_SOURCE = "org.postgresql.ds.common.BaseDataSource"
+        private val LIMIT_SECONDS = ConfigurationWorkBudget.SOCKET_LIMIT.toSeconds().toString()
         private val LIMIT_MILLIS = ConfigurationWorkBudget.SOCKET_LIMIT.toMillis().toInt()
         private const val POOL = "dp-configuration"
         private val DIRECT = Executor { it.run() }
@@ -104,14 +108,14 @@ class ConfigurationConnections(
             config.dataSource =
                 when {
                     given != null -> {
-                        RefreshDriver(given, setsLimit = true)
+                        dataSourceDriver(given)
                     }
 
                     named != null -> {
                         UtilityElf
                             .createInstance(named, DataSource::class.java)
                             .also { PropertyElf.setTargetFromProperties(it, properties) }
-                            .let { RefreshDriver(it, setsLimit = true) }
+                            .let(::dataSourceDriver)
                     }
 
                     url != null -> {
@@ -134,9 +138,36 @@ class ConfigurationConnections(
             url: String,
             properties: Properties,
         ): DataSource {
-            properties.setProperty(SOCKET_TIMEOUT, ConfigurationWorkBudget.SOCKET_LIMIT.toSeconds().toString())
+            properties.setProperty(SOCKET_TIMEOUT, LIMIT_SECONDS)
             val login = config.credentials
             return DriverDataSource(withoutSocketTimeout(url), config.driverClassName, properties, login.username, login.password)
+        }
+
+        /**
+         * pgjdbc's datasource opens from its effective bean URL with either its own login or the one Hikari passes.
+         * Use those inputs independently so a primary open can run alongside the refresh with its original settings.
+         * pgjdbc is a runtime dependency, so read its public bean properties through Spring.
+         */
+        private fun dataSourceDriver(source: DataSource): RefreshDriver {
+            val types = generateSequence<Class<*>>(source.javaClass) { it.superclass }
+            if (types.none { it.name == PG_DATA_SOURCE }) return RefreshDriver(source, setsLimit = true)
+
+            val settings = PropertyAccessorFactory.forBeanPropertyAccess(source)
+            val url = withoutSocketTimeout(settings.getPropertyValue("url") as String)
+            val separator = if ('?' in url) "&" else "?"
+            val refreshUrl = "$url$separator$SOCKET_TIMEOUT=$LIMIT_SECONDS"
+            val defaultUser = settings.getPropertyValue("user") as String?
+            val defaultPassword = settings.getPropertyValue("password") as String?
+            val driver =
+                object : AbstractDataSource() {
+                    override fun getConnection(): Connection = getConnection(defaultUser, defaultPassword)
+
+                    override fun getConnection(
+                        username: String?,
+                        password: String?,
+                    ): Connection = DriverManager.getConnection(refreshUrl, username, password)
+                }
+            return RefreshDriver(driver, setsLimit = false)
         }
 
         /** pgjdbc reads the query of its URL as `name=value` pairs split at `&`, and names a setting by its bytes as written. */
@@ -148,8 +179,7 @@ class ConfigurationConnections(
         }
 
         /** A source without a pool of its own, such as the one connection per call of a tool. */
-        private fun plain(metadata: DataSource): HikariConfig =
-            HikariConfig().apply { dataSource = RefreshDriver(metadata, setsLimit = true) }.bounded()
+        private fun plain(metadata: DataSource): HikariConfig = HikariConfig().apply { dataSource = dataSourceDriver(metadata) }.bounded()
 
         private fun HikariConfig.bounded(): HikariConfig =
             apply {
