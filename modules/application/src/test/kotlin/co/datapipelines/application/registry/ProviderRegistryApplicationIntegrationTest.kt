@@ -340,6 +340,7 @@ class ProviderRegistryApplicationIntegrationTest {
     @Test
     fun `two separately approved apps resolve one tenant role and its reduction leaves both entry graphs intact`() {
         val admin = biz.bootstrapAdmin()
+        biz.definer(admin)
         val caller = callers.live(admin)
         val systemAdmin = seedSuperAdmin()
         val provider = UUID.fromString("00000000-0000-4000-8000-00000000a001")
