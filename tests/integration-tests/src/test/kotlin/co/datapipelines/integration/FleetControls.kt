@@ -25,6 +25,7 @@ import co.datapipelines.web.configuration.ServerConfigurationCommands
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
+import com.zaxxer.hikari.HikariDataSource
 import org.springframework.beans.factory.config.BeanPostProcessor
 import org.springframework.context.support.GenericApplicationContext
 import java.lang.reflect.Proxy
@@ -33,6 +34,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.Supplier
+import javax.sql.DataSource
 
 /** What the fleet's participant prepares: a view that says which revision it was made from. */
 internal data class FleetView(
@@ -173,6 +175,7 @@ internal class FleetControls(
             "preview" -> answer(commands().preview(request(), listOf(command[1]), command[2].toByteArray()))
             "admit" -> admit()
             "timed" -> timed(command[1])
+            "connection" -> connection(command[1])
             else -> error("unknown_fleet_command")
         }
 
@@ -193,6 +196,20 @@ internal class FleetControls(
             }.exceptionOrNull()
         val millis = Duration.ofNanos(System.nanoTime() - from).toMillis()
         return JSON.createObjectNode().put("millis", millis).put("failure", failure?.javaClass?.simpleName)
+    }
+
+    /**
+     * A new connection of the metadata pool that Boot made, or of the refresh's own, and the read limits the metadata pool was
+     * given in its URL and as a driver property. Neither the URL nor a credential leaves the process.
+     */
+    private fun connection(pool: String): JsonNode {
+        val metadata = context.getBean("dataSource", DataSource::class.java).unwrap(HikariDataSource::class.java)
+        val opened = firstConnection(if (pool == "primary") metadata else connections.pool())
+        val inUrl = metadata.jdbcUrl.substringAfter('?', "").split('&').lastOrNull { it.startsWith("$SOCKET=") }
+        return JSON
+            .valueToTree<ObjectNode>(opened)
+            .put("url_limit", inUrl?.substringAfter('='))
+            .put("property_limit", metadata.dataSourceProperties.getProperty(SOCKET))
     }
 
     private fun done(change: () -> Unit): JsonNode = JSON.createObjectNode().put("done", true).also { change() }
@@ -307,6 +324,7 @@ internal class FleetControls(
         const val MANAGED_RUN = "fleet_managed_run"
         private const val VIEW = "fleet"
         private const val READ_THREAD = "dp-configuration"
+        private const val SOCKET = "socketTimeout"
         private val JSON = ObjectMapper()
     }
 }

@@ -1,6 +1,7 @@
 package co.datapipelines.integration
 
 import co.datapipelines.web.configuration.ActivitySetting
+import com.fasterxml.jackson.databind.JsonNode
 import io.kotest.assertions.withClue
 import io.kotest.matchers.longs.shouldBeLessThan
 import io.kotest.matchers.shouldBe
@@ -80,12 +81,29 @@ internal fun Fleet.keepsTheLastGoodReading(timers: Map<String, String>) {
     server.status()["serving_boot_id"].textValue() shouldBe boot
 }
 
-/** Every connection of the refresh is taken, while the metadata pool would let its callers wait ten seconds. */
+/**
+ * Every connection of the refresh is taken, while the metadata pool would let its callers wait ten seconds. The operator gave
+ * the metadata pool a read limit in its URL and another as a driver property: the URL's is the one it uses, and the refresh
+ * opens its own connections with its own.
+ */
 internal fun Fleet.failsWithinTheBudget() {
     val site = FleetInstallation.initialized.copy("exhausted")
-    val server = start(site)
+    val url = site.database.database.jdbcUrl
+    val operator =
+        mapOf(
+            "spring.datasource.url" to url + (if ('?' in url) "&" else "?") + "socketTimeout=$OPERATOR_SECONDS&ApplicationName=$NAME",
+            "spring.datasource.hikari.data-source-properties[socketTimeout]" to "30",
+        )
+    val server = start(site, properties = Fleet.QUIET_TIMERS + operator)
     val boot = server.status()["serving_boot_id"].textValue()
     val before = site.report(boot)
+    val primary = server.ask("connection primary")
+    println("event=configuration.fleet_connection pool=primary millis=${primary["millis"]} given_url=${primary["url_limit"]}")
+    withClue("the metadata pool as the operator configured it: $primary") {
+        listOf("url_limit", "property_limit").map { primary[it].textValue() } shouldBe listOf("$OPERATOR_SECONDS", "30")
+        primary.shouldBeOpenedWith(OPERATOR_SECONDS * 1_000)
+    }
+    server.shouldOpenTheRefreshAlone(primary)
     server.ask("exhaust")
     val ends = listOf("status", "prune").associateWith { server.begin("timed $it") }.mapValues { it.value.join() }
     ends.forEach { (work, end) ->
@@ -102,6 +120,9 @@ internal fun Fleet.failsWithinTheBudget() {
     }
     server.shouldBeDegraded("store_unavailable", 1, 14)
     site.report(boot) shouldBe before
+    withClue("the ordinary metadata path keeps its settings and its login while the refresh has nothing left") {
+        server.ask("connection primary").shouldBeOpenedWith(OPERATOR_SECONDS * 1_000)
+    }
 
     server.ask("refill")
     server.ask("tick")
@@ -111,4 +132,29 @@ internal fun Fleet.failsWithinTheBudget() {
     after["report_sequence"] shouldNotBe before?.get("report_sequence")
     after["health"].textValue() shouldBe "applied"
     server.status()["serving_boot_id"].textValue() shouldBe boot
+    listOf("status", "prune").forEach { work -> withClue(work) { server.ask("timed $work")["failure"].isNull shouldBe true } }
+    server.shouldOpenTheRefreshAlone(primary)
+}
+
+private const val OPERATOR_SECONDS = 47
+private const val NAME = "dp-fleet-metadata"
+
+/** The five seconds of the refresh's budget and the five of its socket grace (auth.md §8.6.1). */
+private const val REFRESH_LIMIT_MILLIS = 10_000
+
+/** A connection opened after it was asked for, with [millis] as its read limit, the option it was given and no right to delete. */
+private fun JsonNode.shouldBeOpenedWith(millis: Int) {
+    this["millis"].intValue() shouldBe millis
+    this["openedAfterAsked"].booleanValue() shouldBe true
+    this["application"].textValue() shouldBe NAME
+    this["deleteRefusal"].textValue() shouldBe "42501"
+}
+
+private fun FleetServer.shouldOpenTheRefreshAlone(primary: JsonNode) {
+    val refresh = ask("connection refresh")
+    println("event=configuration.fleet_connection pool=refresh millis=${refresh["millis"]}")
+    withClue("the refresh opens its own connections, under the same login: $refresh") {
+        refresh.shouldBeOpenedWith(REFRESH_LIMIT_MILLIS)
+        refresh["login"] shouldBe primary["login"]
+    }
 }
