@@ -119,7 +119,8 @@ internal class EntryApprovalUpgradeStartupTest : ProviderUpgradeStartupBed() {
         val jdbc = owner(url)
         jdbc.update("DELETE FROM business_auth.assignment_hold_members WHERE assignment_id = ? AND phase = 'ended'", held) shouldBe 1
         try {
-            shouldThrow<IllegalStateException> { boot(url, business = true) }.message shouldContain
+            val refusal = shouldThrow<Exception> { boot(url, business = true) }
+            generateSequence<Throwable>(refusal) { it.cause }.joinToString(" | ") { it.message.orEmpty() } shouldContain
                 "Business metadata tenant assignment verification refused startup"
         } finally {
             jdbc.update(

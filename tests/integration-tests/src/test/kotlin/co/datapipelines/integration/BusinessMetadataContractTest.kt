@@ -200,6 +200,48 @@ class BusinessMetadataContractTest {
         }
     }
 
+    @Test
+    fun `an interrupted finalization rolls back the hold release and the committed close is replayed on a fresh peer`() {
+        onDeployment {
+            biz.applied(BusinessAdminCommand.SetMultiTenantMode(enabled = true), admin)
+            val scope = BusinessScope.tenant(biz.tenant(admin))
+            val old = holder(scope)
+            val surviving = plantLegacyOverlap(old)
+            val revision = biz.revision()
+            val command = BusinessAdminCommand.DisableAssignment(old.assignmentId, scope, 2, "reconcile")
+            val sender = ContractSender(admin, revision = revision)
+            // Discard the command response. The settling worker and retry must use the stored receipt.
+            biz.send(command, sender)
+            val receipt =
+                requireNotNull(
+                    biz.text("SELECT hold_reduction_request_id FROM business_auth.assignments WHERE id = ?", old.assignmentId),
+                )
+            val holdRows = biz.number("SELECT count(*) FROM business_auth.assignment_hold_members")
+            holdRows shouldBe 3L
+
+            harness.crashWhileWaiting(
+                holdSql = "SELECT id FROM business_auth.assignments WHERE id = '${surviving.assignmentId}' FOR UPDATE",
+                command = { biz.sweep(second) },
+            )
+
+            biz.receiptState(UUID.fromString(receipt)) shouldBe "PENDING"
+            biz.revision() shouldBe revision + 1
+            biz.number("SELECT count(*) FROM business_auth.assignment_hold_members") shouldBe holdRows
+            biz.grantFence(old.assignmentId) shouldBe (2L to true)
+            harness.openReplica().use { fresh ->
+                biz.sweep(fresh)
+                val outcome = biz.send(command, sender, fresh).shouldBeInstanceOf<BusinessAdminOutcome.Applied>()
+                outcome.receipt.receiptId.toString() shouldBe receipt
+                outcome.receipt.replayed shouldBe true
+                biz.revision() shouldBe revision + 2
+                biz.number("SELECT count(*) FROM business_auth.assignment_hold_members") shouldBe 0L
+                biz
+                    .text("SELECT hold_release_audit_id FROM business_auth.command_receipts WHERE id = ?", UUID.fromString(receipt))
+                    .shouldNotBeNull()
+            }
+        }
+    }
+
     private fun Deployment.plantLegacyOverlap(old: ContractHolder): BusinessAdminCommand.GrantAssignment {
         val boundary = biz.now().plus(Duration.ofHours(1))
         harness.migrator.update(
