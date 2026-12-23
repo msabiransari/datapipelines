@@ -109,8 +109,11 @@ class EntryClosureIntegrationTest {
         val world = world()
         val stale = world.one.approval.copy(approvalRevision = world.one.approval.approvalRevision + 1)
         registry
-            .bindClientEntry(world.operator, world.one.clientId, rig.entries.bindCommand(world.operator, world.one.clientId, stale, world.one.bindingId, AUDIENCE))
-            .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+            .bindClientEntry(
+                world.operator,
+                world.one.clientId,
+                rig.entries.bindCommand(world.operator, world.one.clientId, stale, world.one.bindingId, AUDIENCE),
+            ).shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
             .reason shouldBe "revision_mismatch"
         registry
             .bindClientEntry(
@@ -155,6 +158,31 @@ class EntryClosureIntegrationTest {
             .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
             .reason shouldBe BusinessEntryPlans.TENANT_NOT_COVERED
         rig.count("business_auth.client_entries", "client_id = ? AND status = 'ACTIVE'", world.two.clientId) shouldBe 0
+    }
+
+    @Test
+    fun `a client rebinding into its own application with no sibling named still needs coverage over its registrations`() {
+        val world = world()
+        biz.multiTenant(world.admin)
+        val tenant = biz.tenant(world.admin)
+        val fixed =
+            rig.entries.bind(world.operator, world.one.clientId, world.one.approval, world.one.bindingId, AUDIENCE, tenant = tenant)
+        // Both registrations of the founded application end; the application and its recorded tenant stay.
+        rig.entries.end(world.operator, world.one.entry).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+        rig.entries.end(world.operator, fixed).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+        val clientsOnly = rig.callers.holding(world.admin, BusinessSeedPins.CLIENTS_MANAGE_ID)
+        val rebind = rig.entries.bindCommand(clientsOnly, world.one.clientId, world.one.approval, world.one.bindingId, AUDIENCE)
+
+        registry
+            .bindClientEntry(clientsOnly, world.one.clientId, rebind)
+            .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+            .reason shouldBe BusinessEntryPlans.TENANT_NOT_COVERED
+        rig.count("business_auth.client_entries", "client_id = ? AND status = 'ACTIVE'", world.one.clientId) shouldBe 0
+
+        // Control: a caller covering the recorded tenant rebinds the same client into the same application.
+        val rebound = rig.entries.bind(world.operator, world.one.clientId, world.one.approval, world.one.bindingId, AUDIENCE)
+        rebound.appKey shouldBe world.one.entry.appKey
+        rig.count("business_auth.client_entries", "client_id = ? AND status = 'ACTIVE'", world.one.clientId) shouldBe 1
     }
 
     private fun Any.reason(): String = (this as ClientResolution.Denied).reason
