@@ -55,7 +55,7 @@ class BusinessMetadataStartupIntegrationTest {
         admin.queryForObject(
             "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'business_auth' AND table_type = 'BASE TABLE'",
             Int::class.java,
-        ) shouldBe 37 // 36 product tables + flyway_schema_history
+        ) shouldBe 39 // 38 product tables (#1338 V4 adds applications and client_entries) + flyway_schema_history
         admin.queryForObject(
             "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'customer_auth'",
             Int::class.java,

@@ -452,7 +452,7 @@ class MetadataPrivilegeSplitIntegrationTest {
         const val LEGACY_ID = "5b117000-0000-0000-0000-000000000001"
         const val DML_ID = "5b117000-0000-0000-0000-000000000002"
 
-        /** V77/V78 (#1293, #1337): least-privilege runtime grants on registry and shared login directory tables. */
+        /** V77/V78/V79 (#1293, #1337, #1338): least-privilege runtime grants on registry and shared login directory tables. */
         val READ_ONLY = setOf("public.auth_directory_readiness", "public.auth_directory_inventory")
         val APPEND_ONLY = setOf("public.auth_provider_versions", "public.auth_registry_audit", "public.auth_directory_audit")
         val NO_DELETE =
@@ -461,6 +461,9 @@ class MetadataPrivilegeSplitIntegrationTest {
                 "public.auth_providers",
                 "public.auth_registry_commands",
                 "public.auth_provider_namespaces",
+                // V79 (#1338): an approval is withdrawn and an entry ended in place, never deleted.
+                "public.auth_entry_approvals",
+                "public.auth_system_entries",
             )
     }
 }

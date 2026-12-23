@@ -65,7 +65,10 @@ internal class RegistryContractReplica(
     val mfaRepo = MfaRepository(named)
     val businessRegistryRepo = BusinessProviderRegistryRepository(jdbc)
     val providerRegistry: ProviderRegistry = ProviderRegistryRuntime.create(providerRepo).providerRegistry
-    val clientRegistry: ClientRegistry = ClientRegistryRuntime.create(businessRegistryRepo, EntryRegistryRuntime.create(AuthEntryRepository(jdbc), BusinessEntryRepository(jdbc))).clientRegistry
+    private val entryRepo = AuthEntryRepository(jdbc)
+    private val businessEntryRepo = BusinessEntryRepository(jdbc)
+    val clientRegistry: ClientRegistry =
+        ClientRegistryRuntime.create(businessRegistryRepo, EntryRegistryRuntime.create(entryRepo, businessEntryRepo)).clientRegistry
 
     /** The digest key is the deployment's, so two replicas of one deployment agree on every request digest (R2-D9). */
     private val digester = RegistryRequestDigester(digests.keyPin.bytes())
@@ -80,6 +83,7 @@ internal class RegistryContractReplica(
             authority = baseReplica.authority,
             digester = digester,
             namespaceAdapter = namespaceAdapter,
+            entryRepository = entryRepo,
         )
 
     val businessService =
@@ -94,6 +98,8 @@ internal class RegistryContractReplica(
             authority = baseReplica.authority,
             access = baseReplica.runtime.registryAccess,
             digester = digester,
+            entryRepository = businessEntryRepo,
+            entryApprovals = entryRepo,
         )
 
     val configImporter =

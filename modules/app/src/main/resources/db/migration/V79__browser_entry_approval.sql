@@ -1,6 +1,6 @@
 -- =============================================================================
 -- V79 — System approval of exact browser origins and returns, and System entry
--- bindings (#1338, implementation §2.4 and §11.0, metadata-db.md §4.92–§4.93)
+-- bindings (#1338, implementation §2.4 and §11.0, metadata-db.md §4.96–§4.97)
 --
 -- Environment-local state in `public`, applied on both standalone and
 -- Business-enabled installations. No DDL or foreign keys into `business_auth`.

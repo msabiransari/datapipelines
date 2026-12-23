@@ -27,6 +27,7 @@ import co.datapipelines.authorization.BusinessScope
 import co.datapipelines.authorization.BusinessScopeKind
 import co.datapipelines.authorization.BusinessSeedPins
 import co.datapipelines.authorization.FenceTarget
+import co.datapipelines.authorization.VerifiedEntryRequest
 import co.datapipelines.authorization.WriteAdmissionCommand
 import co.datapipelines.authorization.WriteAdmissionOutcome
 import co.datapipelines.authorization.WriteAuthorityContext
@@ -91,6 +92,15 @@ internal class RegistryDeployment(
     val admin: UUID = existingAdmin ?: biz.administrator()
     val caller: BusinessBrowserPrincipal = RegistryContractFixtures.businessAdminCaller(biz, admin)
     val superAdmin: AuthenticatedPrincipal = RegistryContractFixtures.seedSuperAdmin(harness)
+    private val entries by lazy { RegistryContractEntries(harness, r1, superAdmin) }
+
+    /** #1338: the approved, bound entry an interactive client resolves through, as its verified callback request. */
+    fun enter(
+        clientId: UUID,
+        providerId: UUID,
+        audience: String,
+        exactReturn: String? = null,
+    ): VerifiedEntryRequest = entries.enter(caller, clientId, providerId, audience, exactReturn = exactReturn)
 
     /** Runs a forced race over [BusinessMetadataContractHarness.race] and asserts the observer printed `wait_event_type=Lock`. */
     fun <A, B> race(

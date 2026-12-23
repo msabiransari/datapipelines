@@ -60,7 +60,8 @@ class SharedLoginDirectoryDowngradeBarrierIntegrationTest {
             if (v <= 77) Files.copy(file.toPath(), previousBinary.toPath().resolve(file.name))
             if (v <= 78) Files.copy(file.toPath(), shipped.toPath().resolve(file.name))
         }
-        allBarriers.listFiles { f -> f.isFile && f.name.endsWith(".sql") }.orEmpty().forEach { file ->
+        // A barrier of a later schema generation (#1338's V79) belongs to a later binary than the V78 one staged here.
+        allBarriers.listFiles { f -> f.isFile && f.name.endsWith(".sql") && f.name !in LATER_BARRIERS }.orEmpty().forEach { file ->
             Files.copy(file.toPath(), shippedBarriers.toPath().resolve(file.name))
             if (file.name != BARRIER_FILE) {
                 Files.copy(file.toPath(), previousBarriers.toPath().resolve(file.name))
@@ -210,6 +211,7 @@ class SharedLoginDirectoryDowngradeBarrierIntegrationTest {
     private companion object {
         val VERSION_REGEX = Regex("""^V(\d+)__.*\.sql$""")
         const val BARRIER_FILE = "R__shared_login_directory_downgrade_barrier.sql"
+        val LATER_BARRIERS = setOf("R__browser_entry_approval_downgrade_barrier.sql")
         const val ROLLBACK_START = "<!-- v78-rollback:start -->"
         const val ROLLBACK_END = "<!-- v78-rollback:end -->"
     }

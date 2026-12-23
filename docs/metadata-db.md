@@ -1,6 +1,6 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.92 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.93 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
 **Last updated:** 2026-12-22
@@ -3149,7 +3149,7 @@ Idempotent command receipts for System provider registry mutations (`command_ide
 
 ### 4.89 `auth_registry_audit` (#1293, V77)
 
-Append-only audit trail for shared provider registry mutations and startup configuration drift (`action`, `outcome`, `reason_code`, `before_revision`, `after_revision`, `details_json`).
+Append-only audit trail for shared provider registry mutations and startup configuration drift (`action`, `outcome`, `reason_code`, `before_revision`, `after_revision`, `details_json`). V79 (#1338) adds `approval_id UUID NULL` (`fk_auth_registry_audit_approval` to [§4.96](#496-auth_entry_approvals-1338-v79), partial index `idx_auth_registry_audit_approval`): an entry approval event names both the owning provider (`provider_id`) and the approval it changed. A refusal that names an approval of another provider, or none that exists, records no `approval_id`; one that names a provider that does not exist records no `provider_id`.
 
 **Grants (#1293 round 2, R2-D10).** The runtime login has no `DELETE` and no `TRUNCATE` on any registry table. `auth_registry_audit` and `auth_provider_versions` are `SELECT, INSERT` only; `auth_registry_state`, `auth_providers` and `auth_registry_commands` are `SELECT, INSERT, UPDATE`.
 
@@ -3177,6 +3177,14 @@ Migration-staged inventory of legacy human `public.users` and `business_auth.ide
 
 Append-only audit trail for shared login directory reservations, releases, revocations, refusals, and privileged reconciliation transitions (`actor_side IN ('system', 'business', 'migration')`, `action`, `outcome`, `reason_code`, `details_json`). `action` is the command's intent in lower case (`system_federated_claim`, `system_identity_reset`, `business_enrollment_reserve`, …) or `directory.reconciliation`; a committed change writes its row in the same transaction. A refusal undoes the command first (a savepoint when the caller has a transaction open), then writes its row in the caller's open transaction, or in its own when there is none or the caller's rolls back. It never holds an address or a subject. Runtime holds `SELECT, INSERT` only.
 
+### 4.96 `auth_entry_approvals` (#1338, V79)
+
+One exact application entry a System super admin with management MFA approved for one provider under its current trust revision (`approval_id`, `side IN ('system', 'business')`, `provider_id`, `provider_revision`, `kind IN ('browser', 'native')`, `origin`, `redirect`, `state IN ('ACTIVE', 'WITHDRAWN')`, `approval_revision`, `actor_user_id`, `created_at`, `ended_at`). A browser entry names one exact HTTPS origin (scheme, lower-case host, optional port, no path; at most 512 characters) and one exact HTTPS return; a native entry names a return and no origin (`chk_auth_entry_approvals_origin`, `chk_auth_entry_approvals_redirect`: at most 1024 characters, no wildcard, fragment or white space). One live approval per exact pair under one trust revision (`uq_auth_entry_approvals_live_browser`, `uq_auth_entry_approvals_live_native`). `uq_auth_entry_approvals_tuple` `(approval_id, side, kind, provider_id, provider_revision)` is the immutable tuple an entry binding references, so a binding can only name an approval of its own side and kind under the revision it pins. A provider's `approved_origins_json` and `approved_redirects_json` (V77) keep their meaning (outbound discovery hosts and the DP management callback) and grant no entry. An approval whose `provider_revision` is no longer the provider's revision reads `SUPERSEDED` and admits nothing until it is approved again; a withdrawal sets `WITHDRAWN` with `ended_at`, closes only the shared `ENTRY_APPROVAL` fence of that approval (`WriteFenceTargets.entryApproval`) through the F02 transition (authority kind `entry_approval`, namespace `shared`, `chk_write_transitions_authority`) and keeps the row. Runtime holds `SELECT, INSERT, UPDATE` (no `DELETE`/`TRUNCATE`).
+
+### 4.97 `auth_system_entries` (#1338, V79)
+
+A System entry binding: one System client registration (`client_id`, `client_revision`; #1239 adds its restrictive foreign key when its table exists), one System approval (`approval_id`, `approval_side = 'system'`, `approval_kind`, `approval_revision`, `provider_id`, `provider_revision`; `fk_auth_system_entries_approval` to the §4.96 tuple), one `audience`, `status IN ('ACTIVE', 'ENDED')`, `entry_revision`, `created_at`, `ended_at`. One live entry per `(client_id, approval_id, audience)` (`uq_auth_system_entries_live`). No row is created by V79; System sessions start using it with #1239. Runtime holds `SELECT, INSERT, UPDATE` (no `DELETE`/`TRUNCATE`).
+
 ### 4B. Optional Business schema (`business_auth`, #1292)
 
 Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1__business_metadata.sql` ONLY when `datapipelines.business.enabled=true`, under a PostgreSQL session advisory lock on the migration login, with its own `business_auth.flyway_schema_history`. Zero triggers, all timestamps `TIMESTAMPTZ`, every JSONB column suffixed `_json`, all constraints and indexes named, and zero foreign keys to `public.users` or `public.workspace_members`:
@@ -3199,6 +3207,7 @@ Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1
 - **Post-settlement fence reactivation (#1325, #1293):** Ending a single tenant membership closes only `WriteFenceTargets.membership(ns, principalId, tenantId)` so sibling tenant writes survive. Reactivating a disabled principal, client, provider, binding, admission, or membership locks fences before installation/registry rows, refuses while any transition or admission on those fences remains unsettled (`409 settlement_pending`), and advances fence epochs cleanly after settlement while old sessions, admissions, and terminal rows stay closed.
 - **V1 built-in seed:** Default tenant (`00000000-0000-4000-8000-00000000b001`), singleton installation (`service_state = 'ENABLED'`, `multi_tenant_enabled = FALSE`, `setup_completed = FALSE`), reserved `business.admin` v1 (`00000000-0000-4000-8000-00000000b100`) with six administration permissions (`providers.configure`, `clients.manage`, `services.manage`, `principals.manage`, `tenants.manage`, `assignments.manage`), `(1, 1)` generation, and zero seeded principals or assignments. The role and its six permissions can not be retired, replaced or staged again. Each stored `content_digest` is the SHA-256 of the canonical form of its `content_json`.
 - **V3 shared login directory binding & enrollment staging (`V3__business_shared_login_directory.sql`, #1337):** Adds non-authenticating `business_auth.identity_link_intents` (for raw `CreatePendingIdentityLink` intents) and `business_auth.identity_link_attempts` (for #1254/#1300 verified enrollment staging, domain-receipt confirmation, and terminal abort; one attempt per link that is not `ABORTED`, by a partial unique index, so a fresh attempt can take an intent an abort returned). One link ID has one owner in both creation orders: an intent is refused `identity_link_already_claimed` while a link or a live attempt holds its ID, whatever it names, and an attempt is refused when it names another target than the intent, or `stale_source_revision` when it is older. A cancellation (`RevokeIdentityLink`) of an intent that has to wait for open work resumes on a retry with the same target, fence and receipt. The migration also extends `business_auth.identity_links` with non-defaulted `auth_binding_id`, `auth_binding_side = 'business'`, and `namespace_kind`, backfills legacy V1/V2 links idempotently into individually `QUARANTINED` email-less bindings in `public.auth_identity_bindings`, and enforces `fk_business_identity_links_binding`. Runtime holds `SELECT, INSERT, UPDATE` on the two V3 tables. **Ordered startup (#1337):** `MetadataLoginGuard` runs public migrations (leaving V78 `HELD`), then runs the one-time provider config import (populating `auth_provider_namespaces` in BOTH deployment modes), then backfills the namespace of every provider that has none, then runs optional Business V1 and V2, one committed privileged reconciliation pass that classifies both sides' credentials, and Business V3 (holding readiness throughout), and finally runs privileged `V78__shared_login_directory_reconcile.sql` on the migration login to verify bidirectional counts and release `HELD` -> `READY` (§7.17 lists the steps with their restart checkpoints).
+- **V4 applications and client entries (`V4__business_client_entries.sql`, #1338):** Adds `business_auth.applications` (`installation_id`, `app_key`, `founding_client_id`, `created_at`; `chk_business_applications_seed` keeps `app_key` equal to the founding client's UUID, so the key never changes and the founder stays recorded) and `business_auth.client_entries` (`entry_id`, `installation_id`, `app_key`, `client_id`, `client_kind`, `client_revision`, `provider_binding_id`, `provider_binding_revision`, `approval_id`, `approval_side = 'business'`, `approval_revision`, `provider_id`, `provider_revision`, `audience`, `fixed_tenant_id`, `status IN ('ACTIVE', 'ENDED')`, `entry_revision`). An application is a stable local grouping and grants nothing: no session, admission, allowance or role. An entry binds one registered browser or native client, under one Business-side approval of its own kind (`fk_business_client_entries_approval` to `public.auth_entry_approvals`, the one foreign key from `business_auth` into the V79 tables), to the exact provider binding of its provider, client and resource (`fk_business_client_entries_binding`, new key `uq_business_provider_bindings_id_tuple`) and an optional fixed tenant. One live entry per client, approval and resource with no tenant (`uq_business_client_entries_live_chooser`), one per fixed tenant (`uq_business_client_entries_live_fixed`). `uq_business_installation_id` makes the installation id referenceable. Ending an entry sets `ENDED` with `ended_at` and closes only that entry's side-local fence (`WriteFenceTargets.entryBinding`: an `OPERATION_BINDING` fence `(entry_binding, <entry_id>, entry)` in the `business` namespace) through the F02 transition. Runtime holds `SELECT, INSERT, UPDATE` on `client_entries`, `SELECT, INSERT` on `applications` plus `UPDATE (app_key)`: the entry writer locks the application row `FOR UPDATE`, which PostgreSQL allows only with an `UPDATE` privilege, and no value change can pass (the key must equal the founder column, which the runtime cannot set, and every entry references it `ON DELETE RESTRICT ON UPDATE RESTRICT`). **Lock order:** the installation row, then the approval and provider `FOR SHARE` (public), then the client, the live entries of the client, a sibling entry, and last the application `FOR UPDATE`. **Upgrade:** V2/V3 clients, redirects and provider bindings are kept and start with zero applications and zero entries; nothing is generated from them, and an interactive client admits nobody until a person binds an entry.
 
 ## 5. Index Strategy Summary
 
@@ -3469,6 +3478,16 @@ Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1
 | `auth_directory_audit` | `idx_auth_directory_audit_created` | explicit | V78 (#1337): chronological audit listing |
 | `auth_directory_audit` | `idx_auth_directory_audit_correlation` | explicit | V78 (#1337): correlation trace lookup |
 | `users` | `uq_users_auth_identity_id` | via UNIQUE | V78 (#1337): one System account per reservation |
+| `auth_registry_audit` | `idx_auth_registry_audit_approval` | explicit (partial) | V79 (#1338): events of one entry approval |
+| `auth_entry_approvals` | `pk_auth_entry_approvals` | via PK | V79 (#1338): approval identity ([§4.96](#496-auth_entry_approvals-1338-v79)) |
+| `auth_entry_approvals` | `uq_auth_entry_approvals_tuple` | via UNIQUE | V79 (#1338): target of the entry binding foreign keys |
+| `auth_entry_approvals` | `uq_auth_entry_approvals_live_browser` | explicit (partial, unique) | V79 (#1338): one live browser approval per exact pair and trust revision |
+| `auth_entry_approvals` | `uq_auth_entry_approvals_live_native` | explicit (partial, unique) | V79 (#1338): one live native approval per exact return and trust revision |
+| `auth_entry_approvals` | `idx_auth_entry_approvals_provider` | explicit | V79 (#1338): keyset page of one provider's approvals |
+| `auth_system_entries` | `pk_auth_system_entries` | via PK | V79 (#1338): System entry identity ([§4.97](#497-auth_system_entries-1338-v79)) |
+| `auth_system_entries` | `uq_auth_system_entries_live` | explicit (partial, unique) | V79 (#1338): one live entry per client, approval and audience |
+| `auth_system_entries` | `idx_auth_system_entries_client` | explicit | V79 (#1338): entries of one client |
+| `auth_system_entries` | `idx_auth_system_entries_approval` | explicit | V79 (#1338): entries that one withdrawal ends |
 
 **Deliberately absent:**
 - `uq_users_email` — this name never existed. The uniqueness rule is a `UNIQUE` *constraint* declared inline in §4, so Postgres names its index `users_email_key`. The old entry would have sent a migration author looking for a `CREATE UNIQUE INDEX` statement that was not there. (`uq_pipelines_name`/`pipelines_name_key` are gone too — V4 replaced the global rule with the explicitly named `uq_pipelines_workspace_name`.)
@@ -3596,10 +3615,12 @@ table and the test's expected-table list in the same commit.
 | `auth_directory_readiness` | environment-local | SharedLoginDirectory | — | — | Singleton migration/reconciliation hold and readiness checkpoint (`HELD`/`READY`) owned by migration login (#1337); never promoted |
 | `auth_directory_inventory` | environment-local | SharedLoginDirectory | — | — | Migration-staged reconciliation inventory of legacy System users and Business identity links (#1337); never promoted |
 | `auth_directory_audit` | environment-local | SharedLoginDirectory | — | — | Append-only audit trail for shared login directory mutations, refusals, and reconciliation (#1337); never promoted |
+| `auth_entry_approvals` | environment-local | AuthProviderRegistry | — | — | System-approved exact browser origins and returns, and native returns, per provider trust revision (#1338); deployment-specific hosts, never promoted |
+| `auth_system_entries` | environment-local | AuthProviderRegistry | — | — | System client entry bindings to an approved entry and audience (#1338); never promoted |
 
 ### 5A.1 Business schema (`business_auth`, #1292)
 
-All 36 optional `business_auth` product tables (plus Flyway's own `business_auth.flyway_schema_history`, which is unreadable by the runtime login and never promoted, mirroring `public.flyway_schema_history`). Three portable authored definition families are staged locally for **P02** cross-environment transport (`DEFERRED_PORTABLE` in `PromotionFamilyCompletenessTest`, released by `BusinessDefinitionService`); `business_auth.custom_role_versions` is explicitly `LOCAL_ONLY` and never leaves its deployment.
+All 38 optional `business_auth` product tables (plus Flyway's own `business_auth.flyway_schema_history`, which is unreadable by the runtime login and never promoted, mirroring `public.flyway_schema_history`). Three portable authored definition families are staged locally for **P02** cross-environment transport (`DEFERRED_PORTABLE` in `PromotionFamilyCompletenessTest`, released by `BusinessDefinitionService`); `business_auth.custom_role_versions` is explicitly `LOCAL_ONLY` and never leaves its deployment.
 
 | Table | Classification | Resource | Version series | Identity | Notes |
 |---|---|---|---|---|---|
@@ -3639,6 +3660,8 @@ All 36 optional `business_auth` product tables (plus Flyway's own `business_auth
 | `business_auth.service_keys` | environment-local | BusinessServiceKey | — | — | Local pinned public signing keys or managed JWKS pins for confidential service clients (#1293); never promoted |
 | `business_auth.identity_link_intents` | environment-local | BusinessIdentityLink | — | — | Non-authenticating Business operator intents staged by `CreatePendingIdentityLink` prior to verified enrollment (#1337); never promoted |
 | `business_auth.identity_link_attempts` | environment-local | BusinessIdentityLink | — | — | Verified Business enrollment attempts, provider/binding pins, and committed domain-receipt confirmations (#1337); never promoted |
+| `business_auth.applications` | environment-local | BusinessClient | — | — | Local application groupings keyed by their founding client's UUID; grant nothing (#1338); never promoted |
+| `business_auth.client_entries` | environment-local | BusinessClient | — | — | Local Business client entry bindings to an approved entry, provider binding, resource and optional fixed tenant (#1338); never promoted |
 
 ---
 
@@ -4330,6 +4353,96 @@ COMMIT;
 
 `SharedLoginDirectoryReconciliationIntegrationTest` runs the reconciliation script over upgraded V77 databases with each kind of undecided row, twice, and then repairs them with the runbook above, in both directions; it also shows that a forged, missing or mismatched decision releases nothing. `SharedLoginDirectoryLossMatrixIntegrationTest` deletes every combination of a staged row, its source, its directory row and its binding at every stage of an upgrade and takes the ways out of block E; `ProviderRegistryLossRecoveryStartupTest` does so on the start-up itself. `ProviderRegistryUpgradeStartupTest` runs the start-up order itself, with Business on and off and with a partly restored Business installation. `SharedLoginDirectoryDowngradeBarrierIntegrationTest` executes this exact fenced SQL block against PostgreSQL 16 and verifies both V77 validation after rollback and refusal when a later migration exists.
 
+### 7.18 Rolling back V79 (`public.auth_entry_approvals`, `auth_system_entries`) and Business V4 (#1338)
+
+V79 ships a repeatable downgrade barrier (`R__browser_entry_approval_downgrade_barrier.sql`, a comment on `public.auth_entry_approvals`), so a binary that does not resolve V79 refuses to start against V79 metadata (`Detected applied migration not resolved locally`). An earlier binary also knows no entry: an interactive client of such a binary admits through its legacy redirect list, which V79 no longer honours on its own, so a rollback reopens what the approvals closed.
+
+**Upgrade.** Stop every instance of an earlier version before the first V79 instance starts (the barrier refuses it afterwards). Every legacy client, redirect and provider binding is kept and starts with zero approvals and zero entries; nothing is generated from `approved_origins_json`, `approved_redirects_json` or the client redirect lists. Until a System super admin approves an exact entry and a Business client manager binds it, an interactive client is answered `entry_selection_required` and admits nobody; a confidential service client is unaffected. With Business enabled the start-up order of [§7.17](#717-rolling-back-v78-publicauth_-shared-login-directory-and-business-v3-1337) runs with V79 after V78 and Business V4 after Business V3; neither adds a step or a readiness hold.
+
+**Rollback refuses recorded entry closures.** A withdrawal or an entry end is an F02 transition whose authority (`entry_approval`, or the `entry_binding` operation binding) an earlier binary cannot decode, and the restored `chk_write_transitions_authority` would refuse the row. While any such transition is recorded the block below stops with no change; the way back is the verified checkpoint taken before V79.
+
+**Rolling back V79 (and optional Business V4) to V78** (when no migration later than V79 has been applied and all application instances are stopped):
+
+<!-- v79-rollback:start -->
+```sql
+BEGIN;
+
+DO $$
+DECLARE
+    later_versions TEXT;
+    entry_closures BIGINT;
+BEGIN
+    SELECT string_agg(version, ', ' ORDER BY installed_rank)
+      INTO later_versions
+      FROM public.flyway_schema_history
+     WHERE version IS NOT NULL
+       AND version ~ '^[0-9]+$'
+       AND version::INTEGER > 79;
+    IF later_versions IS NOT NULL THEN
+        RAISE EXCEPTION 'V79 rollback refused: later migrations (%) are applied', later_versions;
+    END IF;
+    SELECT count(*)
+      INTO entry_closures
+      FROM public.write_transitions
+     WHERE authority_kind = 'entry_approval'
+        OR (authority_kind = 'binding' AND authority_id LIKE '13:entry\_binding|%');
+    IF entry_closures > 0 THEN
+        RAISE EXCEPTION 'V79 rollback refused: % entry closures are recorded; restore the checkpoint taken before V79',
+            entry_closures;
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF pg_catalog.to_regclass('business_auth.client_entries') IS NOT NULL THEN
+        DROP TABLE business_auth.client_entries;
+        DROP TABLE IF EXISTS business_auth.applications;
+        ALTER TABLE business_auth.provider_bindings DROP CONSTRAINT IF EXISTS uq_business_provider_bindings_id_tuple;
+        ALTER TABLE business_auth.installation DROP CONSTRAINT IF EXISTS uq_business_installation_id;
+        DELETE FROM business_auth.flyway_schema_history WHERE version = '4';
+    END IF;
+END
+$$;
+
+ALTER TABLE public.auth_registry_audit
+    DROP CONSTRAINT IF EXISTS fk_auth_registry_audit_approval,
+    DROP COLUMN IF EXISTS approval_id;
+
+DROP TABLE IF EXISTS public.auth_system_entries;
+DROP TABLE IF EXISTS public.auth_entry_approvals;
+
+ALTER TABLE public.write_transitions
+    DROP CONSTRAINT chk_write_transitions_authority;
+
+ALTER TABLE public.write_transitions
+    ADD CONSTRAINT chk_write_transitions_authority
+        CHECK (
+            (action IN ('grant.remove', 'authority.invalidate')
+                AND authority_namespace IS NOT NULL AND authority_kind IS NOT NULL AND authority_id IS NOT NULL
+                AND btrim(authority_namespace) <> '' AND octet_length(authority_namespace) <= 256
+                AND authority_kind IN ('principal', 'grant', 'client', 'binding', 'upstream')
+                AND btrim(authority_id) <> '' AND octet_length(authority_id) <= 512
+                AND (action <> 'grant.remove' OR authority_kind = 'grant')
+                AND (authority_namespace <> 'shared' OR authority_kind = 'upstream')
+                AND (scope NOT IN ('tenant', 'workspace') OR authority_kind <> 'upstream')
+                AND ((namespace <> 'system' AND namespace <> 'shared' AND authority_namespace = namespace)
+                    OR (namespace = 'system'
+                        AND (authority_namespace = 'system' OR (scope = 'system' AND authority_namespace = 'shared')))))
+            OR (action NOT IN ('grant.remove', 'authority.invalidate')
+                AND authority_namespace IS NULL AND authority_kind IS NULL AND authority_id IS NULL)
+        );
+
+DELETE FROM public.flyway_schema_history
+ WHERE version = '79'
+    OR description = 'browser entry approval downgrade barrier';
+
+COMMIT;
+```
+<!-- v79-rollback:end -->
+
+The constraint text is V73's (`V73__write_recovery.sql`). Dropping `approval_id` drops `idx_auth_registry_audit_approval` with it; the audit rows themselves stay. Business `command_receipts` of `client_entry.bind` and `client_entry.end` commands stay as history. `BrowserEntryApprovalDowngradeBarrierIntegrationTest` runs this exact fenced block against PostgreSQL 16: a V78 binary is refused on V79 metadata, validates after the rollback, the upgrade runs forward again, and the block refuses while a later migration or a recorded entry closure exists.
+
 ---
 
 ## 8. Operational Jobs
@@ -4521,6 +4634,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-23 | v1.93 | V79 / Business V4 (#1338, browser entry approval) | **§4.96–§4.97:** `public.auth_entry_approvals` (System-approved exact browser origin and return, or native return, per provider trust revision) and `auth_system_entries` with their grants. **§4.89:** `auth_registry_audit.approval_id`. **§4B:** Business V4 `business_auth.applications` and `client_entries`, the `UPDATE (app_key)` lock grant, the entry lock order and the upgrade (zero approvals and entries). `chk_write_transitions_authority` admits the shared `entry_approval` authority. **§5** ten index rows, **§5A/§5A.1** four environment-local rows (38 Business tables), **§7.18** rollback block and the repeatable `R__browser_entry_approval_downgrade_barrier.sql`; the block refuses while an entry closure is recorded. |
 | 2026-12-22 | v1.92 | V78 / Business V3 (#1337, shared login directory) | **§4.90–§4.95:** `public.auth_provider_namespaces`, `auth_identities`, `auth_identity_bindings`, `auth_directory_readiness`, `auth_directory_inventory` and `auth_directory_audit` with their grants. **§4.1:** `users.auth_identity_id` and `auth_identity_side`, required for a person. **§8.7:** the credential pin on `member_mfa_challenges`. **Business V3:** `identity_link_intents`, `identity_link_attempts` and the binding columns on `identity_links`. **§5A** classifies all of them environment-local. **§7.17:** the drain requirement, the start-up order, the hold reasons and the rollback. Round 4: addresses and subjects the directory can not hold, the comparison with Business off, a partly restored Business installation, and the audited repair with its decision columns; **§4B:** the directory keys in the one lock order, `RestoreQuarantine` included, and one owner per link ID. |
 | 2026-12-18 | v1.91 | startup order (#1293 round 5) | §Business V2: the provider configuration import commits between the public and the Business migration; the issuer backfill's ambiguous branch is unreachable under `uq_auth_providers_oidc_issuer`. No DDL change. Status line corrected from v1.89 (v1.90 had not raised it). |
 | 2026-12-18 | v1.90 | V77 / Business V2 (#1293 round 5) | **V77** (edited in place, never applied outside lane scratch databases): `public.member_mfa_challenges` gains `provider_id UUID NULL`, `provider_revision BIGINT NULL` and `chk_member_mfa_challenges_provider_pin` (§8.7). **Business V2** (edited in place): `business_auth.service_keys` gains `managed_jwks_digest TEXT NULL`; `chk_business_service_keys_material` requires it for `managed_jwks` and forbids it for `public_jwk`. |

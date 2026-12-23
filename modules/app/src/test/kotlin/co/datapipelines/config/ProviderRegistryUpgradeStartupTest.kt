@@ -136,6 +136,14 @@ internal class ProviderRegistryUpgradeStartupTest : ProviderUpgradeStartupBed() 
                 }
             privileges(owner, table) shouldContainExactly expected
         }
+        // #1338 V4: an application is written once; the one column grant exists only for the writer's row lock.
+        privileges(owner, "business_auth.applications") shouldContainExactly listOf("INSERT", "SELECT")
+        owner.queryForList(
+            "SELECT column_name || ':' || privilege_type FROM information_schema.column_privileges " +
+                "WHERE grantee = ? AND table_schema = 'business_auth' AND table_name = 'applications' AND privilege_type = 'UPDATE'",
+            String::class.java,
+            MetadataLogins.RUNTIME,
+        ) shouldContainExactly listOf("app_key:UPDATE")
         val runtime = JdbcTemplate(DriverManagerDataSource(upgraded, MetadataLogins.RUNTIME, postgres.password))
         shouldThrow<DataAccessException> { runtime.update("UPDATE public.auth_directory_readiness SET phase = 'HELD'") }
         listOf("public", "business_auth").forEach { schema ->
@@ -167,7 +175,7 @@ internal class ProviderRegistryUpgradeStartupTest : ProviderUpgradeStartupBed() 
 
         boot(url, business = true)
 
-        businessVersions(url) shouldContainExactly listOf("1", "2", "3")
+        businessVersions(url) shouldContainExactly BUSINESS_HEAD
         count(owner, "public.auth_providers") shouldBe providers
         owner.queryForObject("SELECT id FROM public.auth_providers WHERE issuer_uri = ?", UUID::class.java, issuerX) shouldBe
             providerIdBefore
@@ -233,7 +241,7 @@ internal class ProviderRegistryUpgradeStartupTest : ProviderUpgradeStartupBed() 
         migrator.execute("DROP TABLE business_auth.identity_link_intents")
         boot(url, business = true)
 
-        businessVersions(url) shouldContainExactly listOf("1", "2", "3")
+        businessVersions(url) shouldContainExactly BUSINESS_HEAD
         phase(url) shouldBe "READY"
         seededCounts(url) shouldBe before
         owner.queryForObject("SELECT id FROM public.auth_providers WHERE issuer_uri = ?", UUID::class.java, issuerX) shouldBe provider
@@ -294,7 +302,7 @@ internal class ProviderRegistryUpgradeStartupTest : ProviderUpgradeStartupBed() 
         }
         boot(url, business = true)
 
-        businessVersions(url) shouldContainExactly listOf("1", "2", "3")
+        businessVersions(url) shouldContainExactly BUSINESS_HEAD
         phase(url) shouldBe "READY"
         dispositions(url, person, link) shouldBe listOf("RECONCILED", "QUARANTINED_NO_EMAIL")
         // The email-less link is individually quarantined with its own binding, and its credential is nobody else's.
@@ -346,7 +354,7 @@ internal class ProviderRegistryUpgradeStartupTest : ProviderUpgradeStartupBed() 
         }
         boot(url, business = true)
 
-        businessVersions(url) shouldContainExactly listOf("1", "2", "3")
+        businessVersions(url) shouldContainExactly BUSINESS_HEAD
         held(url) shouldBe "READY:-:expected=0/2:conflicts=0"
         count(owner(url), "business_auth.identity_links WHERE status = 'QUARANTINED'") shouldBe 2L
     }
@@ -527,7 +535,7 @@ internal class ProviderRegistryUpgradeStartupTest : ProviderUpgradeStartupBed() 
         repeat(RESTARTS) {
             boot(url, business = true)
             held(url) shouldBe "READY:-:expected=1/1:conflicts=0"
-            businessVersions(url) shouldContainExactly listOf("1", "2", "3")
+            businessVersions(url) shouldContainExactly BUSINESS_HEAD
             bindings(url).map { it.substringAfter(':') } shouldBe listOf("system:$person:sub-x:ACTIVE")
             owner(url).queryForObject(
                 "SELECT concat_ws('|', disposition, conflict_detail, owner_id, raw_issuer, raw_subject) " +
@@ -611,6 +619,9 @@ internal class ProviderRegistryUpgradeStartupTest : ProviderUpgradeStartupBed() 
 
     private companion object {
         const val RESTARTS = 2
+
+        /** The Business migration head a full start-up reaches: V3 (#1337), then V4 (#1338) with no step of its own. */
+        val BUSINESS_HEAD = listOf("1", "2", "3", "4")
         val BUSINESS_TABLES =
             listOf(
                 "provider_bindings",
@@ -620,8 +631,17 @@ internal class ProviderRegistryUpgradeStartupTest : ProviderUpgradeStartupBed() 
                 "service_keys",
                 "identity_link_intents",
                 "identity_link_attempts",
+                "client_entries",
             )
-        val PUBLIC_READ_WRITE = listOf("auth_providers", "auth_registry_state", "auth_registry_commands", "auth_provider_namespaces")
+        val PUBLIC_READ_WRITE =
+            listOf(
+                "auth_providers",
+                "auth_registry_state",
+                "auth_registry_commands",
+                "auth_provider_namespaces",
+                "auth_entry_approvals",
+                "auth_system_entries",
+            )
         val PUBLIC_READ_ONLY = listOf("auth_directory_readiness", "auth_directory_inventory")
         val APPEND_ONLY = listOf("auth_registry_audit", "auth_provider_versions", "auth_directory_audit")
     }

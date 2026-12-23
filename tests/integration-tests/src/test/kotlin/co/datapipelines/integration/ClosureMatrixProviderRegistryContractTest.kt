@@ -155,6 +155,7 @@ class ClosureMatrixProviderRegistryContractTest {
             val (drop, keep) = "https://m-red.example/drop" to "https://m-red.example/keep"
             val c = createBrowserClient("m-red", redirects = listOf(drop, keep))
             createBinding(RegistryDeployment.SEEDED_PROVIDER, c.client.id, "aud-m-red")
+            val entry = enter(c.client.id, RegistryDeployment.SEEDED_PROVIDER, "aud-m-red", exactReturn = keep)
             val (_, ctrl) = humanDependant(c.client.id, "aud-m-red")
             val ctrlBefore = epochsOf(ctrl)
             val dropHex = RegistryDigests.sha256Hex(drop)
@@ -165,7 +166,7 @@ class ClosureMatrixProviderRegistryContractTest {
             fence(WriteFenceTargets.clientRedirect(NS, c.client.id, dropHex)).closed shouldBe true
             val resolved =
                 r2.clientRegistry
-                    .resolve(c.client.id, "aud-m-red", ctrl.principalId, BusinessScope.BUSINESS)
+                    .resolve(c.client.id, "aud-m-red", ctrl.principalId, BusinessScope.BUSINESS, entry)
                     .shouldBeInstanceOf<ClientResolution.Resolved>()
                     .admission
             (drop in resolved.redirectFenceTargets) shouldBe false
