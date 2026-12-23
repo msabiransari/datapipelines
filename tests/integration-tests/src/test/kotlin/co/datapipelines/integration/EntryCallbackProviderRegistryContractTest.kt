@@ -29,6 +29,7 @@ class EntryCallbackProviderRegistryContractTest {
         RegistryDeployment.withDeployment(harness) {
             val provider = createProvider("ec-trust")
             val one = lineage(provider.id, "ec-trust-1")
+            settleLineageWrite(admitLineage(one, r2), r2)
             val before = provisioned()
             one.recheckOn(r2) shouldBe RESOLVED
 
@@ -40,8 +41,14 @@ class EntryCallbackProviderRegistryContractTest {
                 .updateProvider(superAdmin, provider.id, ProviderUpdateCommand(provider.revision, clientId = "client-ec-replaced"))
                 .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
 
-            one.recheckOn(r2) shouldBe WITHDRAWN
-            onFreshReplica(one) shouldBe WITHDRAWN
+            listOf(r2, r1).forEach { replica ->
+                one.recheckOn(replica) shouldBe WITHDRAWN
+                admit(one.dependant, replica) shouldBe WriteAdmissionOutcome.Denied(reason = "fence_closed")
+            }
+            onFreshReplica { replica ->
+                one.recheckOn(replica) shouldBe WITHDRAWN
+                admit(one.dependant, replica) shouldBe WriteAdmissionOutcome.Denied(reason = "fence_closed")
+            }
             provisioned() shouldBe before
         }
     }
@@ -67,7 +74,7 @@ class EntryCallbackProviderRegistryContractTest {
             early shouldBe RESOLVED
             withdrawn.shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
             admission shouldBe WriteAdmissionOutcome.Denied(reason = "fence_closed")
-            listOf(one.recheckOn(r2), onFreshReplica(one)) shouldBe listOf(WITHDRAWN, WITHDRAWN)
+            listOf(one.recheckOn(r2), onFreshReplica { one.recheckOn(it) }) shouldBe listOf(WITHDRAWN, WITHDRAWN)
             provisioned() shouldBe before
         }
     }
@@ -90,7 +97,7 @@ class EntryCallbackProviderRegistryContractTest {
             withdrawn.shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>().status shouldBe RegistryCommandOutcome.HTTP_OK
             late shouldBe WITHDRAWN
             admit(one.dependant, r2) shouldBe WriteAdmissionOutcome.Denied(reason = "fence_closed")
-            onFreshReplica(one) shouldBe WITHDRAWN
+            onFreshReplica { one.recheckOn(it) } shouldBe WITHDRAWN
             provisioned() shouldBe before
         }
     }
@@ -151,10 +158,10 @@ class EntryCallbackProviderRegistryContractTest {
             harness.migrator.queryForList("SELECT '$table ' || t::text FROM public.$table t ORDER BY 1", String::class.java)
         }
 
-    /** The same pins on a replica that started after the answer: a restart replays no resolution. */
-    private fun RegistryDeployment.onFreshReplica(lineage: EntryLineage): String =
+    /** A replica started after the command independently reads the persisted answer. */
+    private fun <T> RegistryDeployment.onFreshReplica(check: (RegistryContractReplica) -> T): T =
         harness.openReplica().use { base ->
-            RegistryContractReplica(base, harness.digests, RegistryContractReplica.newKeyBase64()).use { lineage.recheckOn(it) }
+            RegistryContractReplica(base, harness.digests, RegistryContractReplica.newKeyBase64()).use(check)
         }
 
     /** What a callback must never create on the strength of an old resolution. */

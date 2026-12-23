@@ -204,17 +204,18 @@ class EntryTrustProviderRegistryContractTest {
     }
 
     private fun RegistryDeployment.replacementEffects(providerId: UUID): List<Any?> =
-        listOf(
-            r2.providerRepo.findProviderById(providerId),
-            r2.providerRepo.readRegistryState(),
-            count("public.auth_provider_namespaces", "provider_id = ?", providerId),
-            count("public.auth_entry_approvals", "provider_id = ?", providerId),
-            count("public.auth_system_entries", "provider_id = ?", providerId),
-            count("business_auth.client_entries", "provider_id = ?", providerId),
-            count("public.auth_registry_commands"),
-            count("public.write_transitions"),
-            count("public.write_fences"),
-        )
+        listOf(r2.providerRepo.findProviderById(providerId), r2.providerRepo.readRegistryState()) +
+            listOf(
+                "public.auth_provider_namespaces",
+                "public.auth_provider_versions",
+                "public.auth_entry_approvals",
+                "public.auth_system_entries",
+                "business_auth.client_entries",
+                "public.auth_registry_commands",
+                "public.write_transitions",
+                "public.write_transition_fences",
+                "public.write_fences",
+            ).map { table -> harness.migrator.queryForList("SELECT t::text FROM $table t ORDER BY 1", String::class.java) }
 
     @Test
     fun `a withdrawal whose resolved target names another approval is out of scope and closes neither`() {
