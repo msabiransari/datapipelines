@@ -5,6 +5,7 @@ import co.datapipelines.auth.AuthEntryApprovalRow
 import co.datapipelines.auth.AuthEntryRepository
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -74,6 +75,22 @@ class EntryRepositoriesIntegrationTest {
         withdrawn.endedAt.shouldNotBeNull()
         approvals.withdrawApproval(first.approvalId, expectedRevision = 2L).shouldBeNull()
         approvals.findLiveApproval(SIDE, PROVIDER, 1L, "browser", ORIGIN, "$ORIGIN/cb").shouldBeNull()
+    }
+
+    @Test
+    fun `provider clearance reads both sides and terminal approval rows still need settlement evidence`() {
+        val system = approvals.insertApproval(draft(ORIGIN, "$ORIGIN/cb", side = AuthEntryApprovalRow.SIDE_SYSTEM))
+        val business = approvals.insertApproval(draft(OTHER, "$OTHER/cb").copy(providerRevision = 2L))
+        val withdrawn = approvals.withdrawApproval(system.approvalId, expectedRevision = 1L).shouldNotBeNull()
+
+        approvals.providerApprovals(PROVIDER) shouldContainExactlyInAnyOrder listOf(withdrawn, business)
+        approvals.providerApprovals(UUID.randomUUID()).shouldBeEmpty()
+        approvals.hasSettledWithdrawal(
+            withdrawn.approvalId,
+            withdrawn.approvalRevision,
+            "entry_approval:${withdrawn.approvalId}:WITHDRAWN:2",
+            ByteArray(32),
+        ) shouldBe false
     }
 
     @Test

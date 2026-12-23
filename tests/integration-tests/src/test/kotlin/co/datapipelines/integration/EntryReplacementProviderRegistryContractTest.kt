@@ -2,10 +2,12 @@ package co.datapipelines.integration
 
 import co.datapipelines.application.registry.EntryApprovalView
 import co.datapipelines.application.registry.EntryApproveCommand
+import co.datapipelines.application.registry.EntryPage
 import co.datapipelines.application.registry.EntryWithdrawCommand
 import co.datapipelines.application.registry.ProviderUpdateCommand
 import co.datapipelines.application.registry.RegistryCommandOutcome
 import co.datapipelines.authorization.WriteFenceTargets
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldEndWith
@@ -122,6 +124,74 @@ class EntryReplacementProviderRegistryContractTest {
             count("public.auth_registry_commands", "command_kind = 'entry.withdraw'") shouldBe 0L
             count("public.write_transitions") shouldBe 0L
         }
+    }
+
+    @Test
+    fun `the only outstanding approval can be on another side beyond the first page`() {
+        RegistryDeployment.withDeployment(harness) {
+            val provider = createProvider("ep-page")
+            val approvals =
+                (1..51)
+                    .map { n ->
+                        val origin = "https://ep-page-$n.example.test"
+                        val command = EntryApproveCommand(provider.revision, "business", "browser", origin, "$origin/cb")
+                        r1.systemService
+                            .approveEntry(superAdmin, provider.id, command)
+                            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<EntryApprovalView>>()
+                            .value
+                    }.sortedBy { it.approvalId.toString() }
+            approvals.dropLast(1).forEach { withdrawForReplacement(provider.id, provider.revision, it) }
+            val page =
+                r2.systemService
+                    .listEntryApprovals(superAdmin, provider.id, null)
+                    .shouldBeInstanceOf<RegistryCommandOutcome.Applied<EntryPage<EntryApprovalView>>>()
+                    .value
+            page.items.size shouldBe 50
+            page.items.all { it.state == "WITHDRAWN" } shouldBe true
+            page.nextCursor.shouldNotBeNull()
+
+            val update = ProviderUpdateCommand(provider.revision, clientId = "ep-page-next")
+            r2.systemService.updateProvider(superAdmin, provider.id, update).shouldBeRefused(409, WITHDRAW_FIRST)
+            requireNotNull(r2.providerRepo.findProviderById(provider.id)).trustRevision shouldBe 1L
+            count("public.auth_entry_approvals", "provider_id = ? AND state = 'ACTIVE'", provider.id) shouldBe 1L
+            withdrawForReplacement(provider.id, provider.revision, approvals.last())
+            r2.systemService.updateProvider(superAdmin, provider.id, update).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+            requireNotNull(r1.providerRepo.findProviderById(provider.id)).trustRevision shouldBe 2L
+        }
+    }
+
+    @Test
+    fun `an applied withdrawal receipt cannot stand in for a completed transition`() {
+        RegistryDeployment.withDeployment(harness) {
+            val provider = createProvider("ep-failed-transition")
+            val granted = approveSystem(provider.id, provider.revision)
+            withdrawForReplacement(provider.id, provider.revision, granted)
+            val transition = transitionOf(granted.approvalId.toString())
+            harness.migrator.update(
+                "UPDATE public.write_transitions SET state = 'failed', active_revision = expected_revision WHERE transition_id = ?",
+                transition,
+            ) shouldBe 1
+            val update = ProviderUpdateCommand(provider.revision, clientId = "ep-failed-transition-next")
+            val before = r2.providerRepo.findProviderById(provider.id)
+            r1.systemService.updateProvider(superAdmin, provider.id, update).shouldBeRefused(409, WITHDRAW_FIRST)
+            r2.providerRepo.findProviderById(provider.id) shouldBe before
+
+            harness.migrator.update(
+                "UPDATE public.write_transitions SET state = 'completed', active_revision = pending_revision WHERE transition_id = ?",
+                transition,
+            ) shouldBe 1
+            r2.systemService.updateProvider(superAdmin, provider.id, update).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+            requireNotNull(r1.providerRepo.findProviderById(provider.id)).trustRevision shouldBe 2L
+        }
+    }
+
+    private fun RegistryDeployment.withdrawForReplacement(
+        provider: UUID,
+        revision: Long,
+        approval: EntryApprovalView,
+    ) {
+        val command = EntryWithdrawCommand(revision, approval.approvalId, approval.approvalRevision, "Replace", "ep-${approval.approvalId}")
+        r1.systemService.withdrawEntry(superAdmin, provider, command).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
     }
 
     private fun hold(
