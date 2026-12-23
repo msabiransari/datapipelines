@@ -123,6 +123,10 @@ class JdbcEntryRegistry(
         return reason?.let(::denied)
     }
 
+    /**
+     * The client and binding revisions are the ones the entry was bound under, never the current ones: a later rename,
+     * default audience, extra redirect or label moves those and ends nothing. [businessRefusal] reads the live rows.
+     */
     private fun businessResolved(row: BusinessEntryMatchRow): EntryResolution.Resolved {
         val e = row.entry
         val pins =
@@ -135,9 +139,9 @@ class JdbcEntryRegistry(
                 providerId = e.providerId,
                 providerRevision = row.providerCurrentRevision,
                 clientId = e.clientId,
-                clientRevision = row.clientCurrentRevision,
+                clientRevision = e.clientRevision,
                 providerBindingId = e.providerBindingId,
-                providerBindingRevision = row.bindingCurrentRevision,
+                providerBindingRevision = e.providerBindingRevision,
             )
         return EntryResolution.Resolved(
             ResolvedEntry(

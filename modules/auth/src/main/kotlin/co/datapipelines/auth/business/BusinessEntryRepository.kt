@@ -268,8 +268,8 @@ class BusinessEntryRepository(
                    (p.state = 'ACTIVE' AND p.revoked_at IS NULL) AS provider_active, p.protocol AS provider_protocol,
                    p.revision AS provider_current_revision,
                    (p.metadata_expires_at IS NOT NULL AND p.metadata_expires_at <= clock_timestamp()) AS provider_expired,
-                   (c.enabled AND c.state = 'ACTIVE') AS client_active, c.browser_origin, c.revision AS client_current_revision,
-                   (b.state = 'ACTIVE') AS binding_active, b.revision AS binding_current_revision,
+                   (c.enabled AND c.state = 'ACTIVE') AS client_active, c.browser_origin,
+                   (b.state = 'ACTIVE') AS binding_active,
                    EXISTS (SELECT 1 FROM business_auth.client_redirects r
                             WHERE r.client_id = e.client_id AND r.exact_uri = a.redirect AND r.state = 'ACTIVE') AS redirect_active,
                    EXISTS (SELECT 1 FROM business_auth.client_audiences ca
@@ -334,9 +334,7 @@ class BusinessEntryRepository(
                     providerMetadataExpired = rs.getBoolean("provider_expired"),
                     clientActive = rs.getBoolean("client_active"),
                     clientBrowserOrigin = rs.getString("browser_origin"),
-                    clientCurrentRevision = rs.getLong("client_current_revision"),
                     bindingActive = rs.getBoolean("binding_active"),
-                    bindingCurrentRevision = rs.getLong("binding_current_revision"),
                     redirectActive = rs.getBoolean("redirect_active"),
                     audienceActive = rs.getBoolean("audience_active"),
                     tenantActive = rs.getObject("tenant_active") as Boolean?,

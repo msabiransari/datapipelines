@@ -1,9 +1,9 @@
 # Auth & Security Specification
 
-**Status:** v3.114 (revised — see Change Log)
+**Status:** v3.115 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-23
 
 ---
 
@@ -587,6 +587,8 @@ A provider's `approved_origins` and approved callback keep their meaning: the ho
 2. **A binding** of that approval to one registered client, one active provider binding and one resource, with an optional fixed tenant: a Business entry (`business.clients.manage`, [Metadata DB §4B](metadata-db.md#4b-optional-business-schema-business_auth-1292)) or a System entry ([§4.97](metadata-db.md#497-auth_system_entries-1338-v79); its writer arrives with #1333). The bind locks the approval and provider, then the client, its live entries, a sibling entry and the application, and refuses any mismatch of origin, return, kind, side, provider or resource. A bind grants no membership, admission, tenant, allowance or provider binding.
 
 `ClientRegistry.resolve` without a verified entry answers an interactive client `entry_selection_required`; with one it adds one joined entry lookup to the existing admission budget and links three fences: the provider's shared trust, the approval and the entry's own binding. A crossed pair (one origin with another's return, one client through another's origin), an ended entry and an unknown entry all answer `entry_not_approved`: no live approval and binding match the exact request. A matched entry whose approval was withdrawn answers `entry_approval_withdrawn`, and one whose provider trust revision moved answers `entry_trust_superseded`. These are the registry's answers to its caller; the flows that consume them (#1239) give the public one uniform refusal. A confidential service client resolves without an entry, as before.
+
+A consumer that waited (a pending login, a session) rechecks the pins of its resolution on primary before it relies on them. The pins carry the revisions the entry was bound under, so an edit that only manages the client or its provider binding (a display name, a default audience, another redirect, a label) moves their current revision and leaves the entry valid. The live rows decide everything else, each by its own reason: an ended entry, a withdrawn approval, a moved or inactive provider trust, and a client, origin, return, resource, provider binding or fixed tenant that is no longer registered or active all refuse the recheck. Commands still compare the current revision they were given.
 
 A withdrawal closes only that approval's shared fence (`entry_approval`, namespace `shared`) through the F02 transition, and an entry end closes only that entry's binding fence; the sibling approval, the provider's trust and the client's other entries stay open. Until a deployment registers the transition runtime (#1327), both answer `503` `transition_runtime_unavailable` and change nothing, as every change that ends authority does. Both routes take the entry variant of their existing item routes (§7.6): `Accept` and, for a command, `Content-Type` `application/vnd.datapipelines.entry.v1+json`, a UUID `Idempotency-Key`, and exactly one action's fields. [REST API](rest-api.md) has the bodies. Legacy clients, redirects and provider bindings survive the upgrade with zero approvals and zero entries ([Metadata DB §7.18](metadata-db.md#718-rolling-back-v79-publicauth_entry_approvals-auth_system_entries-and-business-v4-1338)).
 
@@ -2004,6 +2006,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-23 | v3.115 | 1338 (#1338, browser entry approval) | **§5.7 (new):** an interactive client enters only through a System-approved exact pair and a bound entry; a withdrawal and an end each close one fence; a recheck compares the revisions the entry was bound under, so management-only edits leave it valid. **§7.6:** the four entry actions on the existing provider and client item routes. |
 | 2026-12-22 | v3.114 | 1337 (#1337, shared login directory) | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** **§4.2:** one transactional writer owns every human login address and provider credential of System and Business; a known credential signs in before the address is read; a first claim needs `email_verified: true`, and `trust-email-without-verified-claim` opens no sign-in (**§5.1**, **§5.5**; `auth.login.email_verified_assumed` is no longer written). **§4.6 rule 1:** disabled, unknown and Business-held addresses take the same pending-invitation path. **§5.5, §6.1, §6.3:** provider sign-ins carry the credential pin `binding_id` and `binding_rev` through MFA and on every request. **§5.1:** a client-ID change of an OIDC provider with reserved credentials is refused. |
 | 2026-12-18 | v3.113 | 1293 (#1293 round 6) | **§5.5, §5A.8 and §10.1A:** the provider callback uses one metadata connection. MFA completion resolves the workspace between two provider checks and commits its protected writes under the second check. |
 | 2026-12-18 | v3.112 | 1293 (#1293 round 5) | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** §5.5: the provider pin of a sign-in, compared under a share lock on the provider row and carried through MFA on the challenge row. §6.1: provider sessions carry `provider_id` and `provider_rev`; reissues copy them. §6.3: an `oidc` session without a complete pin, or whose provider is no longer usable at that revision, is refused. Service key pins and native return origins are checked against operator configuration. |
