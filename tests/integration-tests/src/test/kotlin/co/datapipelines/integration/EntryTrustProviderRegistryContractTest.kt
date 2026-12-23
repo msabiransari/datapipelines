@@ -1,11 +1,12 @@
 package co.datapipelines.integration
 
+import co.datapipelines.application.admission.WriteAdmissionDigests
 import co.datapipelines.application.registry.EntryWithdrawCommand
 import co.datapipelines.application.registry.ProviderUpdateCommand
 import co.datapipelines.application.registry.RegistryCommandOutcome
 import co.datapipelines.auth.AuthProperties
-import co.datapipelines.auth.ClientAddressResolver
-import co.datapipelines.auth.SameOriginGuard
+import co.datapipelines.auth.JwtProperties
+import co.datapipelines.auth.JwtService
 import co.datapipelines.authorization.AuthorityScopeResolution
 import co.datapipelines.authorization.ClosureScope
 import co.datapipelines.authorization.Digest32
@@ -19,27 +20,26 @@ import co.datapipelines.authorization.TransitionPins
 import co.datapipelines.authorization.VerifiedTransitionContext
 import co.datapipelines.authorization.WriteCallerKind
 import co.datapipelines.authorization.WriteScopeKind
-import co.datapipelines.web.authapi.SystemAuthProvidersController
-import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import io.restassured.RestAssured.given
+import io.restassured.http.ContentType
+import io.restassured.response.Response
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
-import org.springframework.http.MediaType
-import org.springframework.mock.web.MockHttpServletResponse
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
-import org.springframework.security.core.context.SecurityContextHolder
-import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put
-import org.springframework.test.web.servlet.setup.MockMvcBuilders
 import java.util.UUID
 
 /** #1338: what a change of the provider's trust does to every entry under it, and who may close a shared approval. */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class EntryTrustProviderRegistryContractTest {
     private val database by lazy { SharedE2e.scratchDatabase("provider_registry_entry_trust_1338") }
-    private val harness by lazy { BusinessMetadataContractHarness(database) }
+    private val harness by lazy {
+        val jwt = JwtService(JwtProperties(secret = SharedApp.jwtSecret), AuthProperties())
+        BusinessMetadataContractHarness(database, WriteAdmissionDigests(jwt.deriveSubkey(WriteAdmissionDigests.SUBKEY_LABEL)))
+    }
 
     @BeforeAll
     fun startDatabase() = harness.provisionAndMigrate()
@@ -51,35 +51,41 @@ class EntryTrustProviderRegistryContractTest {
             val business = lineage(provider.id, "et-rename-1")
             val system = systemEntry(provider.id, provider.revision)
             val expected = List(ANSWERS) { RESOLVED }
-            listOf(r1, r2).forEach { answers(business, system, it) shouldBe expected }
+            listOf(r1, r2).forEach { entryTrustAnswers(business, system, it) shouldBe expected }
 
-            val renamed = putProvider(provider.id, """{"expected_revision":${provider.revision},"display_name":"Renamed"}""")
-            renamed.status shouldBe 200
-            jacksonObjectMapper().readTree(renamed.contentAsString).at("/data/revision").asLong() shouldBe provider.revision + 1
-            listOf(r2, r1).forEach { answers(business, system, it) shouldBe expected }
+            bootProviderRegistryHttpFixture(database).use { app ->
+                val port = app.environment.getRequiredProperty("local.server.port").toInt()
+                val renamed = putProvider(port, provider.id, """{"expected_revision":${provider.revision},"display_name":"Renamed"}""")
+                renamed.statusCode() shouldBe 200
+                renamed.jsonPath().getLong("data.revision") shouldBe provider.revision + 1
+                listOf(r2, r1).forEach { entryTrustAnswers(business, system, it) shouldBe expected }
+            }
         }
     }
 
     private fun RegistryDeployment.putProvider(
+        port: Int,
         providerId: UUID,
         body: String,
-    ): MockHttpServletResponse {
-        val guard = SameOriginGuard(AuthProperties(baseUrl = ORIGIN), ClientAddressResolver(emptyList()))
-        val controller = SystemAuthProvidersController(r1.systemService, guard, jacksonObjectMapper())
-        val http = MockMvcBuilders.standaloneSetup(controller).build()
-        SecurityContextHolder.getContext().authentication = UsernamePasswordAuthenticationToken(superAdmin, null, emptyList())
-        return try {
-            http
-                .perform(
-                    put("/api/system/v1/admin/auth/providers/{id}", providerId)
-                        .header("Origin", ORIGIN)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(body),
-                ).andReturn()
-                .response
-        } finally {
-            SecurityContextHolder.clearContext()
-        }
+    ): Response {
+        val session =
+            E2eSession.jwt(
+                SharedApp.jwtSecret,
+                superAdmin.userId.toString(),
+                superAdmin.email,
+                workspace = null,
+                seedAuthenticator = false,
+            )
+        return given()
+            .port(port)
+            .cookie(E2eSession.COOKIE, session)
+            .cookie(E2eSession.CSRF_COOKIE, E2eSession.CSRF_TOKEN)
+            .header(E2eSession.CSRF_HEADER, E2eSession.CSRF_TOKEN)
+            .header("Origin", "http://localhost:$port")
+            .contentType(ContentType.JSON)
+            .accept(ContentType.JSON)
+            .body(body)
+            .put("/api/system/v1/admin/auth/providers/$providerId")
     }
 
     @Test
@@ -90,7 +96,7 @@ class EntryTrustProviderRegistryContractTest {
             val system = systemEntry(provider.id, provider.revision)
             settleLineageWrite(admitLineage(business, r1), r1)
             val open = fence(business.upstreamFence)
-            listOf(r1, r2).forEach { answers(business, system, it) shouldBe List(ANSWERS) { RESOLVED } }
+            listOf(r1, r2).forEach { entryTrustAnswers(business, system, it) shouldBe List(ANSWERS) { RESOLVED } }
 
             // Disable advances the entry trust revision and closes the upstream fence.
             val replaced =
@@ -106,12 +112,12 @@ class EntryTrustProviderRegistryContractTest {
             fence(business.upstreamFence) shouldBe ContractFenceRead(requireNotNull(open.epoch) + 1, closed = true)
             // The client registry finds no usable provider binding before it asks for the entry.
             val inactive = listOf("provider_binding_required") + List(ANSWERS - 1) { "provider_inactive" }
-            listOf(r1, r2).forEach { answers(business, system, it) shouldBe inactive }
+            listOf(r1, r2).forEach { entryTrustAnswers(business, system, it) shouldBe inactive }
 
             r2.systemService
                 .updateProvider(superAdmin, provider.id, ProviderUpdateCommand(provider.revision + 1, state = "ACTIVE"))
                 .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
-            listOf(r1, r2).forEach { answers(business, system, it) shouldBe List(ANSWERS) { SUPERSEDED } }
+            listOf(r1, r2).forEach { entryTrustAnswers(business, system, it) shouldBe List(ANSWERS) { SUPERSEDED } }
 
             r1.businessService
                 .endClientEntry(caller, business.clientId, business.endCommand())
@@ -134,22 +140,27 @@ class EntryTrustProviderRegistryContractTest {
         RegistryDeployment.withDeployment(harness) {
             val provider = createProvider("et-put")
             val approval = approveSystem(provider.id, provider.revision)
-            val before = replacementEffects(provider.id)
-            val body = """{"expected_revision":${provider.revision},"client_id":"et-put-next"}"""
+            bootProviderRegistryHttpFixture(database).use { app ->
+                app.getBean(WriteAdmissionDigests::class.java).keyPinHex() shouldBe harness.digests.keyPinHex()
+                val port = app.environment.getRequiredProperty("local.server.port").toInt()
+                val before = replacementEffects(provider.id)
+                val body = """{"expected_revision":${provider.revision},"client_id":"et-put-next"}"""
 
-            val refused = putProvider(provider.id, body)
-            refused.status shouldBe HTTP_CONFLICT
-            val error = jacksonObjectMapper().readTree(refused.contentAsString).get("error")
-            error.get("code").asText() shouldBe "resource.conflict"
-            error.at("/details/reason").asText() shouldBe WITHDRAW_FIRST
-            replacementEffects(provider.id) shouldBe before
+                val refused = putProvider(port, provider.id, body)
+                refused.statusCode() shouldBe HTTP_CONFLICT
+                refused.jsonPath().getString("error.code") shouldBe "resource.conflict"
+                refused.jsonPath().getString("error.details.reason") shouldBe WITHDRAW_FIRST
+                replacementEffects(provider.id) shouldBe before
 
-            val withdraw = EntryWithdrawCommand(provider.revision, approval.approvalId, approval.approvalRevision, "Replace", "et-put-w")
-            r2.systemService.withdrawEntry(superAdmin, provider.id, withdraw).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
-            putProvider(provider.id, body).status shouldBe 200
-            val replaced = requireNotNull(r2.providerRepo.findProviderById(provider.id))
-            replaced.clientId shouldBe "et-put-next"
-            replaced.trustRevision shouldBe approval.providerRevision + 1
+                val withdraw =
+                    EntryWithdrawCommand(provider.revision, approval.approvalId, approval.approvalRevision, "Replace", "et-put-w")
+                r2.systemService.withdrawEntry(superAdmin, provider.id, withdraw).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+                val accepted = putProvider(port, provider.id, body)
+                withClue(accepted.asString()) { accepted.statusCode() shouldBe 200 }
+                val replaced = requireNotNull(r2.providerRepo.findProviderById(provider.id))
+                replaced.clientId shouldBe "et-put-next"
+                replaced.trustRevision shouldBe approval.providerRevision + 1
+            }
         }
     }
 
@@ -294,6 +305,5 @@ class EntryTrustProviderRegistryContractTest {
         const val WITHDRAW_FIRST = "entry_approvals_must_be_withdrawn"
         const val ANSWERS = 4
         const val SUPERSEDED = "entry_trust_superseded"
-        const val ORIGIN = "https://system.example.test"
     }
 }

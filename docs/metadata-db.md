@@ -4413,6 +4413,7 @@ ALTER TABLE public.auth_registry_audit
 
 DROP TABLE IF EXISTS public.auth_system_entries;
 DROP TABLE IF EXISTS public.auth_entry_approvals;
+ALTER TABLE public.auth_providers DROP COLUMN IF EXISTS trust_revision;
 
 ALTER TABLE public.write_transitions
     DROP CONSTRAINT chk_write_transitions_authority;

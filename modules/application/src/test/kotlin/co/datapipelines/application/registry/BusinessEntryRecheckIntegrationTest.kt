@@ -129,6 +129,43 @@ class BusinessEntryRecheckIntegrationTest {
         }
     }
 
+    @Test
+    fun `a changed metadata refresh is refused when stale or with a live approval and succeeds after settlement`() {
+        val world = EntryWorld(rig)
+        val pair = world.pair("provider-refresh")
+        val before = currentProvider(world)
+        rig.issuerUserInfoPath = "/corp/replacement-userinfo"
+        rig.onIssuerRequest = {
+            rig.onIssuerRequest = {}
+            world.updateProvider { ProviderUpdateCommand(it, displayName = "Renamed during discovery") }
+        }
+        val stale = ProviderUpdateCommand(before.revision, refreshMetadata = true)
+        rig.system
+            .updateProvider(world.superAdmin, before.id, stale)
+            .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+            .reason shouldBe "revision_mismatch"
+        val renamed = currentProvider(world)
+        renamed.revision shouldBe before.revision + 1
+        renamed.currentVersion shouldBe before.currentVersion
+        renamed.trustRevision shouldBe before.trustRevision
+        renamed.userInfoUri shouldBe before.userInfoUri
+
+        val current = stale.copy(expectedRevision = renamed.revision)
+        rig.system
+            .updateProvider(world.superAdmin, before.id, current)
+            .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+            .reason shouldBe "entry_approvals_must_be_withdrawn"
+        currentProvider(world) shouldBe renamed
+        world.recheck(world.resolved(pair).pins) shouldBe EntryWorld.RESOLVED
+
+        rig.entries.withdraw(world.superAdmin, before.id, pair.approval).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+        rig.system.updateProvider(world.superAdmin, before.id, current).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+        val replaced = currentProvider(world)
+        replaced.userInfoUri shouldBe "${rig.issuerBase}${rig.issuerUserInfoPath}"
+        replaced.trustRevision shouldBe before.trustRevision + 1
+        replaced.currentVersion shouldBe before.currentVersion + 1
+    }
+
     private fun currentProvider(world: EntryWorld): AuthProviderRow = requireNotNull(rig.providerRepo.findProviderById(world.provider.id))
 
     @Test

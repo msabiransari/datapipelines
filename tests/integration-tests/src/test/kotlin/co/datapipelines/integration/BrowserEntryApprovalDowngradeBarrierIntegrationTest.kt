@@ -92,6 +92,7 @@ class BrowserEntryApprovalDowngradeBarrierIntegrationTest {
                 history() shouldContain "79|browser entry approval"
                 businessHistory() shouldContain "4"
                 query("SELECT to_regclass('public.auth_entry_approvals')::text") shouldBe listOf("auth_entry_approvals")
+                query(TRUST_REVISION_COLUMN) shouldBe listOf("1")
             } finally {
                 execute("DELETE FROM public.write_transitions WHERE target_ref = '$label'")
             }
@@ -129,6 +130,7 @@ class BrowserEntryApprovalDowngradeBarrierIntegrationTest {
         query("SELECT to_regclass('business_auth.client_entries')::text") shouldBe listOf(null)
         query("SELECT to_regclass('business_auth.applications')::text") shouldBe listOf(null)
         query(COLUMN_SQL) shouldBe listOf("0")
+        query(TRUST_REVISION_COLUMN) shouldBe listOf("0")
         query(CHECK_SQL).single().orEmpty() shouldNotContainText "entry_approval"
         validate(previousBinary, previousBarriers) shouldBe null
     }
@@ -143,6 +145,7 @@ class BrowserEntryApprovalDowngradeBarrierIntegrationTest {
         history() shouldContain "R|browser entry approval downgrade barrier"
         businessHistory() shouldContain "4"
         query(COLUMN_SQL) shouldBe listOf("1")
+        query(TRUST_REVISION_COLUMN) shouldBe listOf("1")
         requireNotNull(query(CHECK_SQL).single()) shouldContain "entry_approval"
         validate(shipped, shippedBarriers) shouldBe null
     }
@@ -250,6 +253,10 @@ class BrowserEntryApprovalDowngradeBarrierIntegrationTest {
     }
 
     private companion object {
+        const val TRUST_REVISION_COLUMN =
+            "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' " +
+                "AND table_name = 'auth_providers' AND column_name = 'trust_revision'"
+
         val VERSION_REGEX = Regex("""^V(\d+)__.*\.sql$""")
         const val PREVIOUS_PUBLIC = 78
         const val SHIPPED_PUBLIC = 79

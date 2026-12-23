@@ -18,6 +18,7 @@ import co.datapipelines.authorization.WriteScopeKind
 import co.datapipelines.authorization.WriteSubjectKind
 import org.springframework.aop.framework.ProxyFactory
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.transaction.TransactionManager
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource
 import org.springframework.transaction.interceptor.TransactionInterceptor
 import java.time.Instant
@@ -64,10 +65,11 @@ internal class SystemEntryAdmissionFixture(
         val factory = WriteAdmissionRuntimeFactory(jdbc, harness.digests, WriteAdmissionRepository(jdbc), WriterSettlementVerifier())
         val authority = SystemEntryAuthority(jdbc, grantId, entry.fenceTargets)
         val target = WriteAdmissionFixtureFactory.createStore(factory, authority)
+        val manager: TransactionManager = replica.txManager
         return ProxyFactory(target)
             .apply {
                 isProxyTargetClass = true
-                addAdvice(TransactionInterceptor(replica.txManager, AnnotationTransactionAttributeSource()))
+                addAdvice(TransactionInterceptor(manager, AnnotationTransactionAttributeSource()))
             }.proxy as WriteAdmissionStore
     }
 

@@ -61,6 +61,8 @@ internal class RegistryRig(
     val issuerJwksRequests = AtomicInteger(0)
 
     @Volatile var onIssuerRequest: () -> Unit = {}
+
+    @Volatile var issuerUserInfoPath: String = "/corp/userinfo"
     private val issuer: HttpServer = startIssuer()
     val issuerBase = "http://127.0.0.1:${issuer.address.port}"
     private val httpClient = ProviderMetadataHttpClient(objectMapper = mapper, allowLoopbackHttp = true)
@@ -125,6 +127,7 @@ internal class RegistryRig(
         issuerRequests.set(0)
         issuerJwksRequests.set(0)
         onIssuerRequest = {}
+        issuerUserInfoPath = "/corp/userinfo"
     }
 
     override fun close() {
@@ -227,7 +230,7 @@ internal class RegistryRig(
                 } else {
                     """
                     {"issuer":"$base/corp","authorization_endpoint":"$base/corp/auth","token_endpoint":"$base/corp/token",
-                     "userinfo_endpoint":"$base/corp/userinfo","jwks_uri":"$base/corp/jwks"}
+                     "userinfo_endpoint":"$base$issuerUserInfoPath","jwks_uri":"$base/corp/jwks"}
                     """.trimIndent().toByteArray()
                 }
             ex.responseHeaders.add("Content-Type", "application/json")

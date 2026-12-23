@@ -17,7 +17,7 @@ import io.kotest.matchers.types.shouldBeInstanceOf
 import java.util.UUID
 
 /** Resolve and recheck of the Business and of the System entry on [replica]. */
-internal fun answers(
+internal fun entryTrustAnswers(
     business: EntryLineage,
     system: SystemEntry,
     replica: RegistryContractReplica,

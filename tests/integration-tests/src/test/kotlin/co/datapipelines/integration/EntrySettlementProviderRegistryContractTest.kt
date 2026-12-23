@@ -32,7 +32,7 @@ class EntrySettlementProviderRegistryContractTest {
             val business = lineage(provider.id, "et-settlement-b")
             val system = systemEntry(provider.id, provider.revision)
             val systemWriter = system.writer(this)
-            listOf(r1, r2).forEach { answers(business, system, it) shouldBe List(ANSWERS) { RESOLVED } }
+            listOf(r1, r2).forEach { entryTrustAnswers(business, system, it) shouldBe List(ANSWERS) { RESOLVED } }
             val systemWrite = admitSystem(system, systemWriter, r2)
             val businessWrite = admitBusiness(business, r1)
             val shared = fence(business.upstreamFence)
@@ -59,7 +59,7 @@ class EntrySettlementProviderRegistryContractTest {
             val replaced = requireNotNull(r2.providerRepo.findProviderById(provider.id))
             replaced.trustRevision shouldBe business.pins.providerRevision + 1
             fence(business.upstreamFence) shouldBe shared
-            assertWithdrawalReceipts(business.pins.approvalId, system.approvalId)
+            assertWithdrawalReceipts(provider.id, business.pins.approvalId, system.approvalId)
             r2.systemService.updateProvider(superAdmin, provider.id, replace).shouldBeInstanceOf<RegistryCommandOutcome.Replayed>()
             requireNotNull(r2.providerRepo.findProviderById(provider.id)) shouldBe replaced
             admitBusiness(other, r2)
@@ -77,7 +77,7 @@ class EntrySettlementProviderRegistryContractTest {
             val writer = system.writer(this)
             settleLineageWrite(admitBusiness(business, r1), r1)
             settleLineageWrite(admitSystem(system, writer, r2), r2)
-            listOf(r1, r2).forEach { answers(business, system, it) shouldBe List(ANSWERS) { RESOLVED } }
+            listOf(r1, r2).forEach { entryTrustAnswers(business, system, it) shouldBe List(ANSWERS) { RESOLVED } }
 
             val businessCommand = writeCommand(business.dependant, r2)
             val businessStore = r2.baseReplica.admissionStore
@@ -90,7 +90,7 @@ class EntrySettlementProviderRegistryContractTest {
                 system.withdrawCommand(provider.revision),
             ) { systemStore.admit(writer.command()) }
             assertOldWritesDenied(business, writer, r1, r2)
-            assertWithdrawalReceipts(business.pins.approvalId, system.approvalId)
+            assertWithdrawalReceipts(provider.id, business.pins.approvalId, system.approvalId)
             onFreshReplicas(business, writer)
         }
     }
@@ -105,7 +105,7 @@ class EntrySettlementProviderRegistryContractTest {
         val (closed, refused) =
             race(fenceLockSql(target), { r1.systemService.withdrawEntry(superAdmin, provider, withdraw) }, admitWaiting)
         closed.shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
-        refused shouldBe WriteAdmissionOutcome.Denied("fence_closed")
+        refused shouldBe WriteAdmissionOutcome.Denied(reason = "fence_closed")
         count("public.write_admissions") shouldBe admissions
     }
 
@@ -128,7 +128,13 @@ class EntrySettlementProviderRegistryContractTest {
         replica: RegistryContractReplica,
     ): WriteAdmissionRecord =
         admitLineage(business, replica).also {
-            assertAdmission(it, business.dependant.principalId, "business", business.clientId, business.entryFences)
+            assertAdmission(
+                it,
+                business.dependant.principalId,
+                "business",
+                business.clientId,
+                setOf(business.upstreamFence, business.approvalFence, business.entryFence),
+            )
         }
 
     private fun RegistryDeployment.admitSystem(
@@ -174,13 +180,17 @@ class EntrySettlementProviderRegistryContractTest {
     ) {
         val admissions = count("public.write_admissions")
         replicas.forEach { replica ->
-            admit(business.dependant, replica) shouldBe WriteAdmissionOutcome.Denied("fence_closed")
-            writer.store(replica).admit(writer.command()) shouldBe WriteAdmissionOutcome.Denied("fence_closed")
+            admit(business.dependant, replica) shouldBe WriteAdmissionOutcome.Denied(reason = "fence_closed")
+            writer.store(replica).admit(writer.command()) shouldBe WriteAdmissionOutcome.Denied(reason = "fence_closed")
         }
         count("public.write_admissions") shouldBe admissions
     }
 
-    private fun RegistryDeployment.assertWithdrawalReceipts(vararg approvals: UUID) {
+    private fun RegistryDeployment.assertWithdrawalReceipts(
+        provider: UUID,
+        vararg approvals: UUID,
+    ) {
+        successfulWithdrawals().sorted() shouldBe approvals.map { "$provider/$it" }.sorted()
         approvals.forEach { approval ->
             val belongs = "authority_kind = 'entry_approval' AND authority_id = ? AND state = 'completed'"
             count("public.write_transitions", belongs, approval.toString()) shouldBe 1L
@@ -189,8 +199,6 @@ class EntrySettlementProviderRegistryContractTest {
                 "command_kind = 'entry.withdraw' AND state = 'APPLIED' AND result_ref = ?",
                 "entry_approval:$approval:WITHDRAWN:2",
             ) shouldBe 1L
-            count("public.auth_registry_audit", "action = 'entry.withdraw' AND outcome = 'ALLOWED' AND approval_id = ?", approval) shouldBe
-                1L
             fence(WriteFenceTargets.entryApproval(approval.toString())) shouldBe ContractFenceRead(2L, closed = true)
         }
     }
@@ -214,7 +222,7 @@ class EntrySettlementProviderRegistryContractTest {
         listOf(r1, r2).forEach {
             system.recheckOn(it) shouldBe "entry_approval_withdrawn"
             business.recheckOn(it) shouldNotBe RESOLVED
-            answers(freshBusiness, freshSystem, it) shouldBe List(ANSWERS) { RESOLVED }
+            entryTrustAnswers(freshBusiness, freshSystem, it) shouldBe List(ANSWERS) { RESOLVED }
             admitBusiness(freshBusiness, it)
             admitSystem(freshSystem, writer, it)
         }

@@ -19,9 +19,9 @@ import java.util.concurrent.TimeUnit
  */
 internal class BusinessMetadataContractHarness(
     private val contractDb: SharedE2e.SharedPostgresRef,
+    val digests: WriteAdmissionDigests = WriteAdmissionDigests(ByteArray(DIGEST_KEY_BYTES) { (it + 31).toByte() }),
 ) {
     val root: File = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").isFile }
-    val digests = WriteAdmissionDigests(ByteArray(DIGEST_KEY_BYTES) { (it + 31).toByte() })
 
     /** Owns the schema: for reading rows and for planting states no port can produce. */
     val migrator = JdbcTemplate(DriverManagerDataSource(contractDb.jdbcUrl, MetadataLogins.MIGRATOR, contractDb.password))

@@ -529,42 +529,8 @@ class BusinessRegistryInventoryE2eTest {
         )
     }
 
-    private fun bootApp(withTestVerifier: Boolean): org.springframework.context.ConfigurableApplicationContext {
-        val sources =
-            if (withTestVerifier) {
-                arrayOf<Class<*>>(DatapipelinesApplication::class.java, TestBusinessCallerPortConfig::class.java)
-            } else {
-                arrayOf<Class<*>>(DatapipelinesApplication::class.java)
-            }
-        val props =
-            mapOf(
-                "server.port" to "0",
-                "management.server.port" to "0",
-                "spring.datasource.url" to database.jdbcUrl,
-                "spring.datasource.username" to MetadataLogins.RUNTIME,
-                "spring.datasource.password" to database.password,
-                "spring.flyway.enabled" to "false",
-                "spring.flyway.url" to database.jdbcUrl,
-                "spring.flyway.user" to MetadataLogins.MIGRATOR,
-                "spring.flyway.password" to database.password,
-                "datapipelines.metadata.migrator.username" to MetadataLogins.MIGRATOR,
-                "datapipelines.metadata.migrator.password" to database.password,
-                "datapipelines.metadata.runtime.username" to MetadataLogins.RUNTIME,
-                "datapipelines.metadata.runtime.password" to database.password,
-                "datapipelines.redis.host" to SharedE2e.redisHost,
-                "datapipelines.redis.port" to SharedE2e.redisPort.toString(),
-                "datapipelines.redis.password" to "",
-                "datapipelines.jwt.secret" to SharedApp.jwtSecret,
-                "datapipelines.db.encryption-key" to SharedApp.encryptionKey,
-                "datapipelines.auth.local.enabled" to "true",
-                "datapipelines.auth.base-url" to "http://localhost:8080",
-                "datapipelines.scheduler.enabled" to "false",
-                "datapipelines.business.enabled" to "true",
-            )
-        return SpringApplicationBuilder(*sources)
-            .registerShutdownHook(false)
-            .run(*props.map { (k, v) -> "--$k=$v" }.toTypedArray())
-    }
+    private fun bootApp(withTestVerifier: Boolean): org.springframework.context.ConfigurableApplicationContext =
+        bootProviderRegistryHttpFixture(database, TestBusinessCallerPortConfig::class.java.takeIf { withTestVerifier })
 
     private data class FixtureTuple(
         val admin: UUID,
@@ -668,4 +634,40 @@ class BusinessRegistryInventoryE2eTest {
                 TestBusinessCallerPortHolder.resolve(authorizationHeader)
             }
     }
+}
+
+/** Boot the real HTTP registry on a contract suite's already-migrated, disposable database. */
+internal fun bootProviderRegistryHttpFixture(
+    database: SharedE2e.SharedPostgresRef,
+    verifierConfig: Class<*>? = null,
+): org.springframework.context.ConfigurableApplicationContext {
+    val sources = listOfNotNull(DatapipelinesApplication::class.java, verifierConfig).toTypedArray()
+    val props =
+        mapOf(
+            "server.port" to "0",
+            "management.server.port" to "0",
+            "spring.datasource.url" to database.jdbcUrl,
+            "spring.datasource.username" to MetadataLogins.RUNTIME,
+            "spring.datasource.password" to database.password,
+            "spring.flyway.enabled" to "false",
+            "spring.flyway.url" to database.jdbcUrl,
+            "spring.flyway.user" to MetadataLogins.MIGRATOR,
+            "spring.flyway.password" to database.password,
+            "datapipelines.metadata.migrator.username" to MetadataLogins.MIGRATOR,
+            "datapipelines.metadata.migrator.password" to database.password,
+            "datapipelines.metadata.runtime.username" to MetadataLogins.RUNTIME,
+            "datapipelines.metadata.runtime.password" to database.password,
+            "datapipelines.redis.host" to SharedE2e.redisHost,
+            "datapipelines.redis.port" to SharedE2e.redisPort.toString(),
+            "datapipelines.redis.password" to "",
+            "datapipelines.jwt.secret" to SharedApp.jwtSecret,
+            "datapipelines.db.encryption-key" to SharedApp.encryptionKey,
+            "datapipelines.auth.local.enabled" to "true",
+            "datapipelines.auth.base-url" to "http://localhost:8080",
+            "datapipelines.scheduler.enabled" to "false",
+            "datapipelines.business.enabled" to "true",
+        )
+    return SpringApplicationBuilder(*sources)
+        .registerShutdownHook(false)
+        .run(*props.map { (k, v) -> "--$k=$v" }.toTypedArray())
 }
