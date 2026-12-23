@@ -62,6 +62,7 @@ internal class ProviderPinFixture(
         MetadataLogins.provision(ref.jdbcUrl, ref.username, ref.password)
         val migrator = JdbcTemplate(DriverManagerDataSource(ref.jdbcUrl, MetadataLogins.MIGRATOR, ref.password))
         RepoFiles.MIGRATION_PATHS.forEach { path -> migrator.execute(MetadataLogins.migration(RepoFiles.read(path))) }
+        migrator.execute(RepoFiles.read("modules/app/src/main/resources/db/reconciliation/V78__shared_login_directory_reconcile.sql"))
         owner = JdbcTemplate(DriverManagerDataSource(ref.jdbcUrl, ref.username, ref.password))
         pool =
             HikariDataSource(
@@ -83,8 +84,20 @@ internal class ProviderPinFixture(
         users = UserRepository(jdbc).let { if (spyRepositories) spyk(it) else it }
         jwt = JwtService(JwtProperties(Base64.getEncoder().encodeToString(ByteArray(32).also(SecureRandom()::nextBytes))), props)
         val gate = ProviderSignInGate(providers, txManager)
-        userService = UserService(users, authCache, props, audit)
-        val completion = MfaLoginCompletion(mfaRepository, workspaces, userService, jwt, audit, txManager, signInGate = gate)
+        val directoryPort = SharedPostgres.testDirectoryPort(pool)
+        userService = UserService(users, authCache, props, audit, sharedLoginDirectory = directoryPort, mfaRepository = mfaRepository)
+        val completion =
+            MfaLoginCompletion(
+                repository = mfaRepository,
+                workspaceService = workspaces,
+                userService = userService,
+                jwtService = jwt,
+                auditLogger = audit,
+                transactionManager = txManager,
+                signInGate = gate,
+                sharedLoginDirectory = directoryPort,
+                userRepository = users,
+            )
         mfa =
             MfaService(
                 repository = mfaRepository,
@@ -100,8 +113,16 @@ internal class ProviderPinFixture(
                 transactionManager = txManager,
             )
         val addresses = ClientAddressResolver(emptyList())
-        handler = OidcSuccessHandler(userService, audit, props, addresses, mfa, providers, gate)
-        filter = JwtAuthenticationFilter(jwt, mfaRepository, props, addresses, providerRepository = providers)
+        handler = OidcSuccessHandler(userService, audit, props, addresses, mfa, providers, gate, sharedLoginDirectory = directoryPort)
+        filter =
+            JwtAuthenticationFilter(
+                jwt,
+                mfaRepository,
+                props,
+                addresses,
+                providerRepository = providers,
+                sharedLoginDirectory = directoryPort,
+            )
     }
 
     override fun close() = pool.close()
@@ -111,59 +132,110 @@ internal class ProviderPinFixture(
         val id = UUID.randomUUID()
         val reg = "pin-${id.toString().take(8)}"
         val now = Instant.now()
-        return providers.insertProvider(
-            AuthProviderRow(
-                id = id,
-                registrationId = reg,
-                protocol = AuthProviderRow.PROTOCOL_OIDC,
-                state = AuthProviderRow.STATE_ACTIVE,
-                systemEnabled = true,
-                displayName = "Pin $reg",
-                issuerUri = "https://idp.example/$reg",
-                discoveryUri = "https://idp.example/$reg/.well-known/openid-configuration",
-                jwksUri = "https://idp.example/$reg/jwks",
-                authorizationUri = "https://idp.example/$reg/auth",
-                tokenUri = "https://idp.example/$reg/token",
-                userInfoUri = "https://idp.example/$reg/userinfo",
-                userNameAttribute = "sub",
-                emailsUri = null,
-                scopes = listOf("openid"),
-                pictureHosts = emptyList(),
-                trustEmailWithoutVerifiedClaim = false,
-                approvedRedirects = listOf("https://dp.example/login/oauth2/code/$reg"),
-                approvedOrigins = listOf("https://idp.example"),
-                callbackUri = "https://dp.example/login/oauth2/code/$reg",
-                clientId = "dp-client",
-                credentialRef = "sealed:provider:$id:v1",
-                credentialVersion = 1,
-                clientSecretSealed = null,
-                encryptionKeyVersion = null,
-                ownerId = "pin-test",
-                currentVersion = 1L,
-                revision = 1L,
-                metadataExpiresAt = now.plusSeconds(HOUR_SECONDS),
-                revokedAt = null,
+        val inserted =
+            providers.insertProvider(
+                AuthProviderRow(
+                    id = id,
+                    registrationId = reg,
+                    protocol = AuthProviderRow.PROTOCOL_OIDC,
+                    state = AuthProviderRow.STATE_ACTIVE,
+                    systemEnabled = true,
+                    displayName = "Pin $reg",
+                    issuerUri = "https://idp.example/$reg",
+                    discoveryUri = "https://idp.example/$reg/.well-known/openid-configuration",
+                    jwksUri = "https://idp.example/$reg/jwks",
+                    authorizationUri = "https://idp.example/$reg/auth",
+                    tokenUri = "https://idp.example/$reg/token",
+                    userInfoUri = "https://idp.example/$reg/userinfo",
+                    userNameAttribute = "sub",
+                    emailsUri = null,
+                    scopes = listOf("openid"),
+                    pictureHosts = emptyList(),
+                    trustEmailWithoutVerifiedClaim = false,
+                    approvedRedirects = listOf("https://dp.example/login/oauth2/code/$reg"),
+                    approvedOrigins = listOf("https://idp.example"),
+                    callbackUri = "https://dp.example/login/oauth2/code/$reg",
+                    clientId = "dp-client",
+                    credentialRef = "sealed:provider:$id:v1",
+                    credentialVersion = 1,
+                    clientSecretSealed = null,
+                    encryptionKeyVersion = null,
+                    ownerId = "pin-test",
+                    currentVersion = 1L,
+                    revision = 1L,
+                    metadataExpiresAt = now.plusSeconds(HOUR_SECONDS),
+                    revokedAt = null,
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+            )
+        providers.upsertProviderNamespace(
+            AuthProviderNamespaceRow(
+                providerId = id,
+                providerRevision = 1L,
+                namespaceKind = NamespaceKind.OIDC_ISSUER,
+                namespaceValue = "https://idp.example/$reg",
+                subjectRuleId = ProviderNamespaceAdapterEvidence.DEFAULT_OIDC_RULE,
+                evidenceRevision = "oidc:${ProviderNamespaceAdapterEvidence.DEFAULT_OIDC_RULE}:rev:1",
+                state = AuthProviderNamespaceRow.STATE_VERIFIED,
                 createdAt = now,
                 updatedAt = now,
             ),
         )
+        return inserted
     }
 
     /** A new connection as the database owner, for a test that holds a row lock or observes `pg_stat_activity`. */
     fun connection(): Connection = DriverManager.getConnection(ref.jdbcUrl, ref.username, ref.password)
 
-    fun advance(provider: AuthProviderRow) =
-        owner.update("UPDATE public.auth_providers SET revision = revision + 1 WHERE id = ?", provider.id)
+    /** The next revision of [provider] with the same trust, so its verified namespace carries over (#1337 A.1). */
+    fun advance(provider: AuthProviderRow): Int {
+        val advanced = owner.update("UPDATE public.auth_providers SET revision = revision + 1 WHERE id = ?", provider.id)
+        owner.update(
+            """
+            INSERT INTO public.auth_provider_namespaces
+                (provider_id, provider_revision, namespace_kind, namespace_value, subject_rule_id, evidence_revision, state)
+            SELECT n.provider_id, p.revision, n.namespace_kind, n.namespace_value, n.subject_rule_id, n.evidence_revision, n.state
+              FROM public.auth_provider_namespaces n JOIN public.auth_providers p ON p.id = n.provider_id
+             WHERE n.provider_id = ? AND n.provider_revision = p.revision - 1
+            """.trimIndent(),
+            provider.id,
+        )
+        return advanced
+    }
 
     fun disable(provider: AuthProviderRow) = owner.update("UPDATE public.auth_providers SET state = 'DISABLED' WHERE id = ?", provider.id)
 
     fun expire(provider: AuthProviderRow) =
         owner.update("UPDATE public.auth_providers SET metadata_expires_at = now() - interval '1 minute' WHERE id = ?", provider.id)
 
+    /** The first claim [handler] makes for a verified [email] and [subject] of [provider]. */
+    fun claim(
+        provider: AuthProviderRow,
+        email: String,
+        subject: String,
+        displayName: String,
+    ): UserService.Provisioned =
+        userService.claimFederatedLogin(
+            email = email,
+            displayName = displayName,
+            pictureUrl = null,
+            provider = provider.registrationId,
+            providerSubject = subject,
+            credential =
+                VerifiedCredentialInput(
+                    providerId = provider.id,
+                    providerRevision = provider.revision,
+                    namespaceKind = NamespaceKind.OIDC_ISSUER,
+                    namespaceValue = checkNotNull(provider.issuerUri),
+                    subject = subject,
+                ),
+        )
+
     /** A member of [provider] with an active factor, so a callback opens a `LOGIN_CHALLENGE`. */
     fun member(provider: AuthProviderRow): User {
         val sub = UUID.randomUUID().toString()
-        val user = users.insert("$sub@pin.example", "Pin Member", null, provider.registrationId, sub, isAdmin = false)
+        val user = claim(provider, "$sub@pin.example", sub, "Pin Member").user
         TestMfaSupport.seedActiveAuthenticator(mfaRepository, sealer, user.id)
         return user
     }
@@ -171,7 +243,7 @@ internal class ProviderPinFixture(
     /** A local password member with an active factor. */
     fun localMember(): User {
         val sub = UUID.randomUUID().toString()
-        val user = users.insert("$sub@local.example", "Local Member", null, "local", sub, isAdmin = false)
+        val user = userService.createLocalAccount("$sub@local.example", "Local Member")
         users.setPassword(user.id, "hash-not-read", mustChange = false)
         TestMfaSupport.seedActiveAuthenticator(mfaRepository, sealer, user.id)
         return user
@@ -197,11 +269,14 @@ internal class ProviderPinFixture(
         pinRevision: String?,
         subject: String = UUID.randomUUID().toString(),
         displayName: String = "Pin Member",
+        emailVerified: Any? = true,
     ): MockHttpServletResponse {
         val request = MockHttpServletRequest("GET", "/login/oauth2/code/$registrationId")
         pinId?.let { request.setAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_ID, it) }
         pinRevision?.let { request.setAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_REVISION, it) }
-        val claims = mapOf("sub" to subject, "email" to email, "name" to displayName, "email_verified" to true)
+        val claims =
+            mapOf("sub" to subject, "email" to email, "name" to displayName) +
+                (emailVerified?.let { mapOf("email_verified" to it) } ?: emptyMap())
         val idToken = OidcIdToken("id-token", Instant.now(), Instant.now().plusSeconds(HOUR_SECONDS), claims)
         val authorities = listOf(SimpleGrantedAuthority("ROLE_USER"))
         val token = OAuth2AuthenticationToken(DefaultOidcUser(authorities, idToken), authorities, registrationId)

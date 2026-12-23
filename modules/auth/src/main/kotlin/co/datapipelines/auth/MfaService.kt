@@ -150,6 +150,7 @@ class MfaService(
         loginMethod: LoginMethod,
         provider: String,
         providerPin: ProviderPin? = null,
+        bindingPin: LoginBindingPin? = null,
     ): PreSessionStarted {
         val now = clock()
         val liveUser = userRepository.findById(user.id) ?: error("User ${user.id} vanished after primary login")
@@ -164,6 +165,7 @@ class MfaService(
             handoffId = null,
             now = now,
             providerPin = providerPin,
+            bindingPin = bindingPin,
         )
     }
 
@@ -189,6 +191,7 @@ class MfaService(
             handoffId = handoffId,
             now = now,
             providerPin = principal.providerPin,
+            bindingPin = principal.bindingPin,
         )
     }
 
@@ -273,6 +276,7 @@ class MfaService(
                             handoffId = challenge.handoffId,
                             now = now,
                             providerPin = challenge.providerPin,
+                            bindingPin = challenge.bindingPin,
                         )
                     PasswordStepResult.Rotated(next)
                 }
@@ -441,6 +445,7 @@ class MfaService(
                         now = now,
                         returnTo = MfaLoginCompletion.DASHBOARD_PATH,
                         providerPin = principal.providerPin,
+                        bindingPin = principal.bindingPin,
                     )
                 VerifyResult.Verified(session)
             }
@@ -569,6 +574,7 @@ class MfaService(
         handoffId: UUID?,
         now: Instant,
         providerPin: ProviderPin? = null,
+        bindingPin: LoginBindingPin? = null,
     ): PreSessionStarted {
         val rawToken = MfaTokens.generateOpaqueToken()
         val digest = MfaTokens.sha256Hex(rawToken)
@@ -589,6 +595,7 @@ class MfaService(
             createdAt = now,
             expiresAt = now.plusSeconds(MfaTokens.CHALLENGE_TTL_SECONDS),
             providerPin = providerPin,
+            bindingPin = bindingPin,
         )
         return PreSessionStarted(rawToken, purpose, pathFor(purpose))
     }
@@ -872,6 +879,7 @@ class MfaService(
                             now = now,
                             returnTo = outcome.challenge.returnTo,
                             providerPin = authenticatedPrincipal?.providerPin ?: outcome.challenge.providerPin,
+                            bindingPin = authenticatedPrincipal?.bindingPin ?: outcome.challenge.bindingPin,
                         )
                     } else {
                         loginCompletion.completeLogin(outcome.user, outcome.challenge, outcome.epoch, now, sourceIp, userAgent)

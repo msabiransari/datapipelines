@@ -10,20 +10,35 @@ import co.datapipelines.application.authority.AuthorityTransitionAdapters
 import co.datapipelines.application.authority.AuthorityTransitionRuntime
 import co.datapipelines.application.authority.AuthorityTransitionSpec
 import co.datapipelines.application.authority.BusinessRegistryRepositories
+import co.datapipelines.application.business.BusinessIdentityEnrollmentService
 import co.datapipelines.application.business.BusinessMetadataRuntime
 import co.datapipelines.application.business.BusinessMetadataSpec
 import co.datapipelines.application.business.BusinessOperatorFacade
 import co.datapipelines.application.business.BusinessRepositories
 import co.datapipelines.application.business.BusinessWriteAssignments
+import co.datapipelines.application.directory.SharedLoginDirectoryCoordinator
 import co.datapipelines.application.transition.WriteRecoveryAssembly
 import co.datapipelines.application.transition.WriteRecoverySpec
+import co.datapipelines.auth.AuditLogger
+import co.datapipelines.auth.AuthCache
+import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRepository
+import co.datapipelines.auth.MfaRepository
+import co.datapipelines.auth.SharedLoginDirectoryRepository
+import co.datapipelines.auth.UserRepository
+import co.datapipelines.auth.UserService
+import co.datapipelines.auth.business.AttemptVerificationResult
 import co.datapipelines.auth.business.BusinessCustomRoleRepository
 import co.datapipelines.auth.business.BusinessDefinitionRepository
+import co.datapipelines.auth.business.BusinessDomainReceiptVerifier
 import co.datapipelines.auth.business.BusinessGrantRepository
+import co.datapipelines.auth.business.BusinessIdentityAttemptVerifier
+import co.datapipelines.auth.business.BusinessIdentityLinkAttemptRow
 import co.datapipelines.auth.business.BusinessIdentityRepository
 import co.datapipelines.auth.business.BusinessInstallationRepository
 import co.datapipelines.auth.business.BusinessSetupService
+import co.datapipelines.auth.business.DomainReceiptVerificationResult
+import co.datapipelines.auth.business.VerifiedBusinessEnrollmentAttempt
 import co.datapipelines.authorization.BusinessControlledAuthority
 import co.datapipelines.authorization.BusinessControlledAuthorityAnswer
 import co.datapipelines.authorization.BusinessControlledAuthorityKind
@@ -146,12 +161,32 @@ internal class BusinessContractReplica(
     lateinit var recovery: WriteRecoveryAssembly
         private set
     private val named = NamedParameterJdbcTemplate(dataSource)
+    private val mapper = jacksonObjectMapper()
+    val authProviders = AuthProviderRepository(jdbc, mapper)
+    val sharedDirectoryRepository = SharedLoginDirectoryRepository(jdbc, mapper)
+    val sharedDirectory = SharedLoginDirectoryCoordinator(sharedDirectoryRepository, transactionManager)
+    val attemptVerifier = ContractBusinessIdentityAttemptVerifier()
+    val domainReceiptVerifier = ContractBusinessDomainReceiptVerifier()
+    val enrollment: BusinessIdentityEnrollmentService get() = runtime.enrollment
+    val userRepository = UserRepository(named)
+    val mfaRepository = MfaRepository(named)
+    val auditLogger = AuditLogger(named, mapper)
+
+    fun systemUserService(props: AuthProperties = AuthProperties()): UserService =
+        UserService(
+            userRepository = userRepository,
+            authCache = AuthCache(props),
+            authProperties = props,
+            auditLogger = auditLogger,
+            sharedLoginDirectory = sharedDirectory,
+            mfaRepository = mfaRepository,
+        )
 
     /** The one transition façade in its active form, as a lane registering the runtime would supply it (#1293 R2-D3). */
     val authority: AuthorityTransitionRuntime =
         AuthorityTransitionRuntime.active(
             AuthorityTransitionSpec(
-                systemRepository = AuthProviderRepository(jdbc, jacksonObjectMapper()),
+                systemRepository = authProviders,
                 business = BusinessRegistryRepositories(repositories.installation, repositories.identity),
                 metadataJdbc = named,
                 digests = digests,
@@ -172,6 +207,10 @@ internal class BusinessContractReplica(
                 controlledAuthority = controlled,
                 assignments = { selectedAssignments[it.operationId] },
                 transitions = authority::businessTransitions,
+                sharedLoginDirectory = sharedDirectory,
+                providerRepository = authProviders,
+                attemptVerifier = attemptVerifier,
+                receiptVerifier = domainReceiptVerifier,
             ),
         )
 
@@ -181,7 +220,12 @@ internal class BusinessContractReplica(
 
     val operators =
         BusinessOperatorFacade(
-            BusinessSetupService(repositories.installation, repositories.identity, repositories.grants),
+            BusinessSetupService(
+                repositories.installation,
+                repositories.identity,
+                repositories.grants,
+                sharedLoginDirectory = sharedDirectory,
+            ),
             repositories.installation,
             transactionManager,
         )
@@ -243,5 +287,58 @@ internal class BusinessContractReplica(
 
     private companion object {
         const val CONNECTION_TIMEOUT_MS = 10_000L
+    }
+}
+
+/** Test-only isolated attempt verifier for integration contract suites; never packaged in main sources (#1337). */
+internal class ContractBusinessIdentityAttemptVerifier : BusinessIdentityAttemptVerifier {
+    @Volatile
+    var available: Boolean = true
+
+    private val refusedAttempts = ConcurrentHashMap<UUID, String>()
+
+    fun refuseAttempt(
+        attemptId: UUID,
+        reasonCode: String,
+    ) {
+        refusedAttempts[attemptId] = reasonCode
+    }
+
+    override fun verifyAttempt(attempt: VerifiedBusinessEnrollmentAttempt): AttemptVerificationResult {
+        if (!available) return AttemptVerificationResult.Refused("verifier_unavailable")
+        refusedAttempts[attempt.attemptId]?.let { return AttemptVerificationResult.Refused(it) }
+        return AttemptVerificationResult.Verified
+    }
+}
+
+/** Test-only isolated domain receipt verifier for integration contract suites; never packaged in main sources (#1337). */
+internal class ContractBusinessDomainReceiptVerifier : BusinessDomainReceiptVerifier {
+    @Volatile
+    var available: Boolean = true
+
+    private val allowedReceipts = ConcurrentHashMap<UUID, String>()
+
+    fun allowReceipt(
+        attemptId: UUID,
+        receiptId: String,
+    ) {
+        allowedReceipts[attemptId] = receiptId
+    }
+
+    fun revokeReceipt(attemptId: UUID) {
+        allowedReceipts.remove(attemptId)
+    }
+
+    override fun verifyCommittedReceipt(
+        attempt: BusinessIdentityLinkAttemptRow,
+        domainReceiptId: String,
+    ): DomainReceiptVerificationResult {
+        if (!available) return DomainReceiptVerificationResult.Refused("verifier_unavailable")
+        val expected = allowedReceipts[attempt.attemptId]
+        return if (expected != null && expected == domainReceiptId) {
+            DomainReceiptVerificationResult.Confirmed
+        } else {
+            DomainReceiptVerificationResult.Refused("domain_receipt_unconfirmed")
+        }
     }
 }

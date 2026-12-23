@@ -30,4 +30,11 @@ class AuthTestApplication {
 
     @Bean
     fun authAdmissionLimiter(): AuthAdmissionLimiter = TestMfaSupport.permissiveLimiter
+
+    /** #1337 r3 D2: the reviewed contracts, plus a loopback OAuth 2.0 stub as a test-only contract. */
+    @Bean
+    fun providerNamespaceAdapter(): ProviderNamespaceAdapter = TestProviderContracts
+
+    @Bean
+    fun sharedLoginDirectoryPort(dataSource: DataSource): SharedLoginDirectoryPort = SharedPostgres.testDirectoryPort(dataSource)
 }

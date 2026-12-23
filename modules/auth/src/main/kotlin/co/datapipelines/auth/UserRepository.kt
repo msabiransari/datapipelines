@@ -73,6 +73,14 @@ class UserRepository(
                 ::map,
             ).firstOrNull()
 
+    fun findByIdForUpdate(id: UUID): User? =
+        jdbc
+            .query(
+                "SELECT * FROM users WHERE id = :id FOR UPDATE",
+                MapSqlParameterSource("id", id),
+                ::map,
+            ).firstOrNull()
+
     /** Just the liveness flag — the hot per-request read (metadata-db §4.1 note). */
     fun isActive(id: UUID): Boolean? =
         jdbc
@@ -115,15 +123,31 @@ class UserRepository(
         isAdmin: Boolean,
         kind: UserKind = UserKind.HUMAN,
         newUserNoticePending: Boolean = false,
+        id: UUID? = null,
+        authIdentityId: UUID? = null,
+        authIdentitySide: String? = null,
     ): User =
         requireNotNull(
             insertUser(
-                NewUser(email, displayName, profilePictureUrl, provider, providerSubject, isAdmin, kind, newUserNoticePending),
+                NewUser(
+                    email = email,
+                    displayName = displayName,
+                    profilePictureUrl = profilePictureUrl,
+                    provider = provider,
+                    providerSubject = providerSubject,
+                    isAdmin = isAdmin,
+                    kind = kind,
+                    newUserNoticePending = newUserNoticePending,
+                    id = id,
+                    authIdentityId = authIdentityId,
+                    authIdentitySide = authIdentitySide,
+                ),
                 ignoreEmailConflict = false,
             ),
         )
 
     /** An email race returns no row and leaves the caller's transaction usable. Other unique violations still propagate. */
+    @Suppress("LongParameterList")
     fun insertFirstLogin(
         email: String,
         displayName: String,
@@ -131,9 +155,24 @@ class UserRepository(
         provider: String,
         providerSubject: String,
         isAdmin: Boolean,
+        id: UUID? = null,
+        authIdentityId: UUID? = null,
+        authIdentitySide: String? = null,
     ): User? =
         insertUser(
-            NewUser(email, displayName, profilePictureUrl, provider, providerSubject, isAdmin, UserKind.HUMAN, newUserNoticePending = true),
+            NewUser(
+                email = email,
+                displayName = displayName,
+                profilePictureUrl = profilePictureUrl,
+                provider = provider,
+                providerSubject = providerSubject,
+                isAdmin = isAdmin,
+                kind = UserKind.HUMAN,
+                newUserNoticePending = true,
+                id = id,
+                authIdentityId = authIdentityId,
+                authIdentitySide = authIdentitySide,
+            ),
             ignoreEmailConflict = true,
         )
 
@@ -146,6 +185,9 @@ class UserRepository(
         val isAdmin: Boolean,
         val kind: UserKind,
         val newUserNoticePending: Boolean,
+        val id: UUID? = null,
+        val authIdentityId: UUID? = null,
+        val authIdentitySide: String? = null,
     )
 
     private fun insertUser(
@@ -162,20 +204,60 @@ class UserRepository(
                 .addValue("is_admin", user.isAdmin)
                 .addValue("kind", user.kind.wire)
                 .addValue("newUserNoticePending", user.newUserNoticePending)
+                .addValue("auth_identity_id", user.authIdentityId)
+                .addValue("auth_identity_side", user.authIdentitySide)
         val conflictClause = if (ignoreEmailConflict) "ON CONFLICT (email) DO NOTHING" else ""
-        return jdbc
-            .query(
+        val sql =
+            if (user.id != null) {
+                params.addValue("id", user.id)
                 """
                 INSERT INTO public.users (
-                    email, display_name, profile_picture_url, provider, provider_subject, is_admin, kind, new_user_notice_pending
+                    id, email, display_name, profile_picture_url, provider, provider_subject, is_admin, kind,
+                    new_user_notice_pending, auth_identity_id, auth_identity_side
                 )
-                VALUES (:email, :display_name, :profile_picture_url, :provider, :provider_subject, :is_admin, :kind, :newUserNoticePending)
+                VALUES (
+                    :id, :email, :display_name, :profile_picture_url, :provider, :provider_subject, :is_admin, :kind,
+                    :newUserNoticePending, :auth_identity_id, :auth_identity_side
+                )
                 $conflictClause
                 RETURNING *
-                """.trimIndent(),
-                params,
-                ::map,
-            ).firstOrNull()
+                """.trimIndent()
+            } else {
+                """
+                INSERT INTO public.users (
+                    email, display_name, profile_picture_url, provider, provider_subject, is_admin, kind,
+                    new_user_notice_pending, auth_identity_id, auth_identity_side
+                )
+                VALUES (
+                    :email, :display_name, :profile_picture_url, :provider, :provider_subject, :is_admin, :kind,
+                    :newUserNoticePending, :auth_identity_id, :auth_identity_side
+                )
+                $conflictClause
+                RETURNING *
+                """.trimIndent()
+            }
+        return jdbc.query(sql, params, ::map).firstOrNull()
+    }
+
+    /** Refreshes display profile on a returning verified credential without changing canonical email or provider link. */
+    fun updateDisplayProfile(
+        id: UUID,
+        displayName: String?,
+        profilePictureUrl: String?,
+    ) {
+        jdbc.update(
+            """
+            UPDATE users
+               SET display_name = :display_name,
+                   profile_picture_url = :profile_picture_url,
+                   updated_at = NOW()
+             WHERE id = :id
+            """.trimIndent(),
+            MapSqlParameterSource()
+                .addValue("id", id)
+                .addValue("display_name", displayName)
+                .addValue("profile_picture_url", profilePictureUrl),
+        )
     }
 
     /**
@@ -325,6 +407,10 @@ class UserRepository(
      * the account is OIDC-only (`password_hash IS NULL`): the login service collapses
      * both to the same "bad credentials" outcome, so the two are indistinguishable
      * to a caller (and to an attacker probing for valid emails).
+     *
+     * #1337 r3 D1: a person whose legacy address is disputed has no directory reference, and PostgreSQL refuses every
+     * update of that row until the repair. Such a row reads as no credential, so the login is refused generically
+     * before any write to it.
      */
     fun findLocalCredential(email: String): LocalCredential? =
         jdbc
@@ -332,7 +418,7 @@ class UserRepository(
                 """
                 SELECT id, password_hash, failed_login_count, locked_until
                   FROM users
-                 WHERE email = :email AND password_hash IS NOT NULL AND kind = 'human'
+                 WHERE email = :email AND password_hash IS NOT NULL AND kind = 'human' AND auth_identity_id IS NOT NULL
                 """.trimIndent(),
                 MapSqlParameterSource("email", email.trim().lowercase()),
             ) { rs, _ ->

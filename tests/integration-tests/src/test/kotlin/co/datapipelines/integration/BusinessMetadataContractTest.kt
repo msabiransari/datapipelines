@@ -167,12 +167,11 @@ class BusinessMetadataContractTest {
         onDeployment {
             val person = holder()
             val other = holder()
-            val link = BusinessAdminCommand.CreatePendingIdentityLink(UUID.randomUUID(), person.id, "https://idp.example", "person-1")
-            biz.applied(link, admin)
-            biz.applied(BusinessAdminCommand.ActivateIdentityLink(link.linkId, 1L), admin)
+            val linkId = biz.stageVerifiedPendingLink(person.id, email = "person-1@example.test", subject = "person-1")
+            biz.applied(BusinessAdminCommand.ActivateIdentityLink(linkId, 1L), admin)
             val secondSession = biz.session(admin, clientId, person.id, person.assignmentId)
 
-            biz.applied(BusinessAdminCommand.RevokeIdentityLink(link.linkId, 2L, "left"), admin)
+            biz.applied(BusinessAdminCommand.RevokeIdentityLink(linkId, 2L, "left"), admin)
 
             listOf(person.sid, secondSession).map(biz::sessionState) shouldBe listOf("REVOKED", "REVOKED")
             biz.sessionState(other.sid) shouldBe "ACTIVE"

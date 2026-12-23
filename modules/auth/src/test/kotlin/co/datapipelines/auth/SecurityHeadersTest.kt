@@ -80,7 +80,10 @@ class SecurityHeadersTest {
     fun seed() {
         DefaultWorkspaceFixture.ensure(jdbc)
         val tag = UUID.randomUUID().toString().take(TAG_LENGTH)
-        val user = UserRepository(jdbc).insert("headers-$tag@company.com", "Headers", null, "keycloak", "sub-headers-$tag", isAdmin = true)
+        val user =
+            UserRepository(
+                jdbc,
+            ).insertHumanFixture("headers-$tag@company.com", "Headers", null, "keycloak", "sub-headers-$tag", isAdmin = true)
         session = TestMfaSupport.issueAssuredSession(jwtService, mfaRepository, mfaSealer, user)
     }
 

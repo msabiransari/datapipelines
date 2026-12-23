@@ -4,6 +4,8 @@ import co.datapipelines.application.admission.WriteAdmissionDigests
 import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.business.BusinessMetadataRuntime
 import co.datapipelines.application.business.BusinessOperatorFacade
+import co.datapipelines.auth.AuthProviderRepository
+import co.datapipelines.auth.SharedLoginDirectoryPort
 import co.datapipelines.auth.business.BusinessMetadataConfiguration
 import co.datapipelines.datasources.Datasource
 import co.datapipelines.datasources.MetadataTargetPolicy
@@ -109,6 +111,8 @@ class DpAdminBusinessCommandsTest {
             ApplicationContextRunner()
                 .withConfiguration(AutoConfigurations.of(AuthorityTransitionAutoConfiguration::class.java))
                 .withBean(WriteAdmissionRepository::class.java, { mockk(relaxed = true) })
+                .withBean(SharedLoginDirectoryPort::class.java, { mockk(relaxed = true) })
+                .withBean(AuthProviderRepository::class.java, { mockk(relaxed = true) })
                 .withBean(WriteAdmissionDigests::class.java, { WriteAdmissionDigests(ByteArray(32) { 1 }) })
                 .withBean(JdbcTemplate::class.java, { mockk<JdbcTemplate>(relaxed = true) })
                 .withBean("metadataTransactionManager", PlatformTransactionManager::class.java, { mockk(relaxed = true) })

@@ -17,9 +17,6 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.jdbc.core.JdbcTemplate
-import org.springframework.jdbc.datasource.DriverManagerDataSource
-import java.io.File
-import java.sql.DriverManager
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -29,8 +26,8 @@ import java.util.UUID
  * running under the least-privilege [MetadataLogins.RUNTIME] login against the shipped `V1__business_metadata.sql`.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Suppress("LargeClass") // one repository family over one migrated scratch database
 class BusinessSetupAndRepositoriesIntegrationTest {
-    private val scratch: SharedPostgres.DatabaseRef by lazy { SharedPostgres.scratchDatabase("business_auth_repos") }
     private lateinit var migratorJdbc: JdbcTemplate
     private lateinit var runtimeJdbc: JdbcTemplate
     private lateinit var installationRepo: BusinessInstallationRepository
@@ -42,57 +39,22 @@ class BusinessSetupAndRepositoriesIntegrationTest {
 
     @BeforeAll
     fun initSchema() {
-        MetadataLogins.provision(scratch.jdbcUrl, scratch.username, scratch.password)
-        migratorJdbc = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password))
-        runtimeJdbc = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.RUNTIME, scratch.password))
-        val root = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").isFile }
-        val v72 = MetadataLogins.migration(File(root, "modules/app/src/main/resources/db/migration/V72__write_admission.sql").readText())
-        val v73 = MetadataLogins.migration(File(root, "modules/app/src/main/resources/db/migration/V73__write_recovery.sql").readText())
-        val v1Users =
-            "CREATE TABLE IF NOT EXISTS public.users (id UUID PRIMARY KEY); " +
-                "CREATE TABLE IF NOT EXISTS public.member_mfa_challenges (id UUID PRIMARY KEY); "
-        val v77 = MetadataLogins.migration(File(root, "modules/app/src/main/resources/db/migration/V77__provider_registry.sql").readText())
-        val bizV1 =
-            MetadataLogins.migration(
-                File(root, "modules/app/src/main/resources/db/business-auth/V1__business_metadata.sql").readText(),
-            )
-        val bizV2 =
-            MetadataLogins.migration(
-                File(root, "modules/app/src/main/resources/db/business-auth/V2__business_provider_registry.sql").readText(),
-            )
-        DriverManager.getConnection(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password).use { conn ->
-            conn.createStatement().use { stmt ->
-                stmt.execute("CREATE SCHEMA IF NOT EXISTS business_auth")
-                stmt.execute(v1Users)
-                stmt.execute(v72)
-                stmt.execute(v73)
-                stmt.execute(v77)
-                stmt.execute(bizV1)
-                stmt.execute(bizV2)
-                stmt.execute(
-                    """
-                    INSERT INTO public.auth_providers (
-                        id, registration_id, protocol, state, system_enabled, display_name,
-                        issuer_uri, discovery_uri, jwks_uri, authorization_uri, token_uri,
-                        callback_uri, client_id, credential_ref, owner_id
-                    ) VALUES (
-                        '00000000-0000-4000-8000-00000000a001', 'idp-example', 'oidc', 'ACTIVE', FALSE, 'Example IdP',
-                        'https://idp.example', 'https://idp.example/.well-known/openid-configuration',
-                        'https://idp.example/jwks', 'https://idp.example/authorize', 'https://idp.example/token',
-                        'https://app.example/login/oauth2/code/idp-example', 'cid-example',
-                        'sealed:provider:example:v1', 'test-seed'
-                    ) ON CONFLICT (id) DO NOTHING
-                    """.trimIndent(),
-                )
-            }
-        }
+        val schema = BusinessAuthSchema.create("business_auth_repos")
+        migratorJdbc = schema.migrator
+        runtimeJdbc = schema.runtime
         val config = BusinessMetadataConfiguration()
         installationRepo = config.businessInstallationRepository(runtimeJdbc)
         identityRepo = config.businessIdentityRepository(runtimeJdbc)
         customRoleRepo = config.businessCustomRoleRepository(runtimeJdbc)
         definitionRepo = config.businessDefinitionRepository(runtimeJdbc, customRoleRepo)
         grantRepo = config.businessGrantRepository(runtimeJdbc)
-        setupService = config.businessSetupService(installationRepo, identityRepo, grantRepo)
+        setupService =
+            BusinessSetupService(
+                installationRepo,
+                identityRepo,
+                grantRepo,
+                SharedPostgres.testDirectoryPort(requireNotNull(runtimeJdbc.dataSource)),
+            )
     }
 
     @BeforeEach
@@ -102,9 +64,11 @@ class BusinessSetupAndRepositoriesIntegrationTest {
             TRUNCATE business_auth.audit_events, business_auth.command_receipts, business_auth.setup_proofs,
                      business_auth.approvals, business_auth.sessions, business_auth.assignments,
                      business_auth.service_mappings, business_auth.client_admissions, business_auth.clients,
-                     business_auth.memberships, business_auth.identity_links, business_auth.principals,
+                     business_auth.memberships, business_auth.identity_link_attempts, business_auth.identity_link_intents,
+                     business_auth.identity_links, business_auth.principals,
                      business_auth.datasource_bindings, business_auth.custom_role_permissions,
-                     business_auth.custom_role_versions, business_auth.custom_roles CASCADE
+                     business_auth.custom_role_versions, business_auth.custom_roles,
+                     public.auth_identity_bindings, public.auth_identities CASCADE
             """,
         )
         migratorJdbc.execute("DELETE FROM business_auth.tenants WHERE NOT is_default")
@@ -164,23 +128,32 @@ class BusinessSetupAndRepositoriesIntegrationTest {
             setupService.issueBootstrapProof(
                 BusinessSetupIssueRequest(target1, "op-1", null, "ticket-2", "retry_bootstrap"),
             )
-        val confirmSuperseded =
-            BusinessSetupConfirmRequest(issued1.proofToken, target1, "https://idp.example", "admin-1", "op-1")
+        // #1337 A.2: legacy raw issuer/subject confirmation is refused BEFORE consuming the proof.
+        val legacyAttempt =
+            BusinessSetupConfirmRequest(issued2.proofToken, target1, "https://idp.example", "admin-1", "op-1")
+        legacyAttempt.toString() shouldNotContain issued2.proofToken
+        shouldThrow<BusinessSetupException> { setupService.confirmProof(legacyAttempt) }.code shouldBe
+            "legacy_identity_fields_forbidden"
+
+        // Superseded proof still fails even without legacy fields.
+        val confirmSuperseded = BusinessSetupConfirmRequest(issued1.proofToken, target1, operatorId = "op-1")
         confirmSuperseded.toString() shouldNotContain issued1.proofToken
         shouldThrow<BusinessSetupException> { setupService.confirmProof(confirmSuperseded) }.code shouldBe "proof_expired_or_used"
 
+        // Identity-free confirmation succeeds and leaves the proof consumed.
         val confirmed =
             setupService.confirmProof(
-                BusinessSetupConfirmRequest(issued2.proofToken, target1, "https://idp.example", "admin-1", "op-1"),
+                BusinessSetupConfirmRequest(issued2.proofToken, target1, operatorId = "op-1"),
             )
         confirmed.purpose shouldBe BusinessSetupService.PURPOSE_BOOTSTRAP
+        confirmed.identityLinkId shouldBe null
         confirmed.resultingRevision shouldBe 2L
         grantRepo.listUsableAdministrators().shouldHaveSize(1)
 
         // Single-use refusal and already_bootstrapped refusal.
         shouldThrow<BusinessSetupException> {
             setupService.confirmProof(
-                BusinessSetupConfirmRequest(issued2.proofToken, target1, "https://idp.example", "admin-1", "op-1"),
+                BusinessSetupConfirmRequest(issued2.proofToken, target1, operatorId = "op-1"),
             )
         }.code shouldBe "proof_expired_or_used"
         shouldThrow<BusinessSetupException> {
@@ -243,7 +216,8 @@ class BusinessSetupAndRepositoriesIntegrationTest {
         identityRepo.findOwnedServicePrincipals(humanId).map { it.id } shouldBe listOf(serviceId)
 
         val linkId = UUID.randomUUID()
-        identityRepo.insertIdentityLink(linkId, humanId, "https://idp.example", "sub-a", status = "PENDING")
+        val bindingA = seedBusinessBinding(humanId, "biz-a@example.test", "sub-a")
+        identityRepo.insertIdentityLink(linkId, humanId, "https://idp.example", "sub-a", status = "PENDING", authBindingId = bindingA)
         identityRepo.findIdentityLinkForUpdate(linkId)?.status shouldBe "PENDING"
         identityRepo.quarantinePendingLinks() shouldBe 1
         identityRepo.activateIdentityLink(linkId, 2L)?.status shouldBe "ACTIVE"
@@ -421,7 +395,8 @@ class BusinessSetupAndRepositoriesIntegrationTest {
         identityRepo.hasActiveClientAdmission(clientId, service).shouldBeFalse()
 
         val linkId = UUID.randomUUID()
-        identityRepo.insertIdentityLink(linkId, human, "https://idp.example", "sub-b", sourceRevision = 4L)
+        val bindingB = seedBusinessBinding(human, "biz-b@example.test", "sub-b")
+        identityRepo.insertIdentityLink(linkId, human, "https://idp.example", "sub-b", sourceRevision = 4L, authBindingId = bindingB)
         identityRepo.findIdentityLink(linkId)?.sourceRevision shouldBe 4L
 
         val tenantGrant = assign(human, scope = "tenant", tenantId = tenantId)
@@ -662,6 +637,42 @@ class BusinessSetupAndRepositoriesIntegrationTest {
                 installationRepo.currentDbTime().plus(startsIn),
                 null,
             ).id
+
+    private fun seedBusinessBinding(
+        principalId: UUID,
+        email: String,
+        subject: String,
+    ): UUID {
+        val identityId = UUID.randomUUID()
+        val bindingId = UUID.randomUUID()
+        migratorJdbc.update(
+            """
+            INSERT INTO public.auth_identities (
+                id, normalized_email, side, local_account_id, state, ever_active, generation, revision
+            ) VALUES (?, ?, 'business', ?, 'ACTIVE', TRUE, nextval('public.auth_directory_generation_seq'), 1)
+            """.trimIndent(),
+            identityId,
+            email,
+            principalId,
+        )
+        migratorJdbc.update(
+            """
+            INSERT INTO public.auth_identity_bindings (
+                id, identity_id, side, local_account_id, provider_id, provider_revision,
+                namespace_kind, namespace_value, subject, state, ever_active, generation, revision
+            ) VALUES (
+                ?, ?, 'business', ?, '00000000-0000-4000-8000-00000000a001', 1,
+                'oidc_issuer', 'https://idp.example', ?, 'PENDING', FALSE,
+                nextval('public.auth_directory_generation_seq'), 1
+            )
+            """.trimIndent(),
+            bindingId,
+            identityId,
+            principalId,
+            subject,
+        )
+        return bindingId
+    }
 
     private companion object {
         const val REVISIONS = """{"authorization_revision":1}"""

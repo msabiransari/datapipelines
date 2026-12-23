@@ -101,6 +101,7 @@ class MetadataPrivilegeSplitIntegrationTest {
                     line.startsWith("schema ") -> "USAGE"
                     line.startsWith("sequence ") -> "SELECT,USAGE"
                     line.startsWith("table public.flyway_schema_history ") -> "-"
+                    line.substringAfter(' ').substringBefore(' ') in READ_ONLY -> "SELECT"
                     line.substringAfter(' ').substringBefore(' ') in APPEND_ONLY -> "INSERT,SELECT"
                     line.substringAfter(' ').substringBefore(' ') in NO_DELETE -> "INSERT,SELECT,UPDATE"
                     else -> "DELETE,INSERT,SELECT,UPDATE"
@@ -237,6 +238,8 @@ class MetadataPrivilegeSplitIntegrationTest {
             "INSERT INTO flyway_schema_history SELECT * FROM flyway_schema_history",
             "UPDATE flyway_schema_history SET success = FALSE",
             "DELETE FROM flyway_schema_history",
+            "UPDATE public.auth_directory_readiness SET phase = 'READY'",
+            "DELETE FROM public.auth_directory_inventory",
             "SET ROLE dp_migrator",
             "SET SESSION AUTHORIZATION dp_migrator",
             "SET session_replication_role = replica",
@@ -449,8 +452,15 @@ class MetadataPrivilegeSplitIntegrationTest {
         const val LEGACY_ID = "5b117000-0000-0000-0000-000000000001"
         const val DML_ID = "5b117000-0000-0000-0000-000000000002"
 
-        /** V77, #1293 round 2 R2-D10: registry tables keep their rows, and the audit and version tables are insert-only. */
-        val APPEND_ONLY = setOf("public.auth_provider_versions", "public.auth_registry_audit")
-        val NO_DELETE = setOf("public.auth_registry_state", "public.auth_providers", "public.auth_registry_commands")
+        /** V77/V78 (#1293, #1337): least-privilege runtime grants on registry and shared login directory tables. */
+        val READ_ONLY = setOf("public.auth_directory_readiness", "public.auth_directory_inventory")
+        val APPEND_ONLY = setOf("public.auth_provider_versions", "public.auth_registry_audit", "public.auth_directory_audit")
+        val NO_DELETE =
+            setOf(
+                "public.auth_registry_state",
+                "public.auth_providers",
+                "public.auth_registry_commands",
+                "public.auth_provider_namespaces",
+            )
     }
 }

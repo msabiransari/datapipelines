@@ -958,16 +958,20 @@ class PickerEndUserBoundaryE2eTest : SharedLocalAuthE2eBase() {
             sql("INSERT INTO workspaces (id, name, display_name) VALUES ('$id', '$name', '$name')")
         }
         sql(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                "('$SETUP_ID', 'setup@dbound.test', 'setup', 'test', 'dbound-setup', TRUE, TRUE)",
+            SharedE2e.withHumanDirectory(
+                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                    "('$SETUP_ID', 'setup@dbound.test', 'setup', 'test', 'dbound-setup', TRUE, TRUE)",
+            ),
         )
         listOf(WORKSPACE_ID, TARGET_ID).forEach { id ->
             sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$id', '$SETUP_ID', 'workspace_admin')")
         }
         USERS.forEach { (role, id) ->
             sql(
-                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                    "('$id', '$role@dbound.test', '$role', 'test', 'dbound-$role', TRUE, ${role == SUPER_ADMIN})",
+                SharedE2e.withHumanDirectory(
+                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                        "('$id', '$role@dbound.test', '$role', 'test', 'dbound-$role', TRUE, ${role == SUPER_ADMIN})",
+                ),
             )
             if (role !=
                 SUPER_ADMIN

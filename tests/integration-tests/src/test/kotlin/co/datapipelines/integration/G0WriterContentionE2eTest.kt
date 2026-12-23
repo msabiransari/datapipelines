@@ -828,8 +828,10 @@ class G0WriterContentionE2eTest : SharedOneProviderNoSchedulerE2eBase() {
                     )
                     // A super admin (instance datasources, grants) who is also this workspace's admin.
                     statement.execute(
-                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
-                            " ('$ADMIN_ID', 'e2e-841-g0@datapipelines.test', 'E2E 841', 'test', 'e2e-841-g0-sub', TRUE, TRUE)",
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
+                                " ('$ADMIN_ID', 'e2e-841-g0@datapipelines.test', 'E2E 841', 'test', 'e2e-841-g0-sub', TRUE, TRUE)",
+                        ),
                     )
                     statement.execute(
                         "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES" +

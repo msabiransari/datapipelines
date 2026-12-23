@@ -91,8 +91,10 @@ class ScheduleVersionConversionE2eTest {
         context = boot()
         adminId = UUID.randomUUID()
         sql(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)" +
-                " VALUES ('$adminId', '$ADMIN_EMAIL', 'Conversion Admin', 'test', 'conversion-admin-sub', TRUE, TRUE)",
+            SharedE2e.withHumanDirectory(
+                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)" +
+                    " VALUES ('$adminId', '$ADMIN_EMAIL', 'Conversion Admin', 'test', 'conversion-admin-sub', TRUE, TRUE)",
+            ),
         )
         sql("INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Conversion E2E')")
         sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WORKSPACE_ID', '$adminId', 'workspace_admin')")

@@ -180,9 +180,11 @@ class NavigationTreeContinuationE2eTest : SharedOneProviderNoSchedulerE2eBase() 
                 connection.createStatement().use { statement ->
                     statement.execute("INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Tree E2E')")
                     statement.execute(
-                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                            "('$AUTHOR_ID', 'navcont-author@e2e.test', 'Author', 'test', 'navcont-author', TRUE, FALSE), " +
-                            "('$VIEWER_ID', 'navcont-viewer@e2e.test', 'Viewer', 'test', 'navcont-viewer', TRUE, FALSE)",
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                                "('$AUTHOR_ID', 'navcont-author@e2e.test', 'Author', 'test', 'navcont-author', TRUE, FALSE), " +
+                                "('$VIEWER_ID', 'navcont-viewer@e2e.test', 'Viewer', 'test', 'navcont-viewer', TRUE, FALSE)",
+                        ),
                     )
                     statement.execute(
                         "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES " +

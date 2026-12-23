@@ -38,14 +38,14 @@ class MetadataTargetGuardIntegrationTest {
 
     @BeforeEach
     fun setUp() {
-        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users, auth_identities CASCADE")
         actor =
-            checkNotNull(
-                jdbc.queryForObject(
-                    "INSERT INTO users (email, display_name, provider, provider_subject) VALUES ('m@t', 'M', 'test', 'm') RETURNING id",
-                    emptyMap<String, Any>(),
-                    UUID::class.java,
-                ),
+            SharedPostgres.insertHumanUser(
+                jdbc = jdbc.jdbcTemplate,
+                email = "m@t",
+                displayName = "M",
+                provider = "test",
+                providerSubject = "m",
             )
         // Accepts and hangs up: enough to be counted, and quick for the client to fail on.
         thread(isDaemon = true) {

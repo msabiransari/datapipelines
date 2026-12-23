@@ -90,7 +90,7 @@ class ManagedLakeActiveQueryCloseIntegrationTest {
 
     @Test
     fun `an executing managed query is terminated by the reaper's hard close at the ceiling - proof c`() {
-        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users, auth_identities CASCADE")
         val owner = actor()
         val registry =
             DefaultDatasourceRegistry(
@@ -159,7 +159,7 @@ class ManagedLakeActiveQueryCloseIntegrationTest {
     @Test
     @Suppress("LongMethod") // one timeline is the witness: calibrate, retire, general-ceiling reap, completion, managed reap
     fun `a retired managed generation is hard-closed at the managed ceiling - never at the general one (#824)`() {
-        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users, auth_identities CASCADE")
         val owner = actor()
         val registry =
             DefaultDatasourceRegistry(
@@ -247,7 +247,7 @@ class ManagedLakeActiveQueryCloseIntegrationTest {
     @Test
     @Suppress("LongMethod") // one timeline is the witness: build, burn, retiring reap, deadline, closing reap, end
     fun `with no later borrower the reaper retires an executing reader's generation past its age bound and closes it`() {
-        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users, auth_identities CASCADE")
         val owner = actor()
         val registry =
             DefaultDatasourceRegistry(
@@ -498,13 +498,12 @@ class ManagedLakeActiveQueryCloseIntegrationTest {
     }
 
     private fun actor(): UUID =
-        checkNotNull(
-            jdbc.queryForObject(
-                "INSERT INTO users (email, display_name, provider, provider_subject) " +
-                    "VALUES ('managed-close-it@example.com', 'Managed close IT', 'google', 'sub-managed-close-it') RETURNING id",
-                emptyMap<String, Any>(),
-                UUID::class.java,
-            ),
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc.jdbcTemplate,
+            email = "managed-close-it@example.com",
+            displayName = "Managed close IT",
+            provider = "google",
+            providerSubject = "sub-managed-close-it",
         )
 
     private fun managed() =

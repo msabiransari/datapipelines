@@ -1,8 +1,14 @@
 package co.datapipelines.integration
 
+import co.datapipelines.auth.AuthProperties
+import co.datapipelines.auth.DirectoryReservationConflictException
+import co.datapipelines.auth.NamespaceKind
+import co.datapipelines.auth.VerifiedCredentialInput
 import co.datapipelines.auth.business.BusinessSetupConfirmRequest
 import co.datapipelines.auth.business.BusinessSetupException
 import co.datapipelines.auth.business.BusinessSetupIssueRequest
+import co.datapipelines.auth.business.VerifiedBusinessEnrollmentAttempt
+import co.datapipelines.auth.business.VerifiedConfiguredSetupIntent
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessAdminOutcome
 import co.datapipelines.authorization.BusinessError
@@ -144,11 +150,215 @@ class RaceBusinessMetadataContractTest {
 
     @Test
     fun `one issuer and subject belong to one person`() {
-        val expected = conflict("identity_link_already_claimed")
-        bothOrders(expected, expected) { admin ->
-            val (one, other) =
-                List(2) { BusinessAdminCommand.CreatePendingIdentityLink(UUID.randomUUID(), human(admin), "https://idp.example", "shared") }
-            (one to ContractSender(admin)) to (other to ContractSender(admin))
+        listOf(false, true).forEach { swapped ->
+            harness.reset()
+            harness.onTwoReplicas { first, second ->
+                val biz = BusinessContractScenario(harness, first)
+                val admin = biz.administrator()
+                val p1 = biz.human(admin)
+                val p2 = biz.human(admin)
+                val providerId = UUID.fromString("00000000-0000-4000-8000-00000000a001")
+                val attempt1 =
+                    VerifiedBusinessEnrollmentAttempt(
+                        attemptId = UUID.randomUUID(),
+                        linkId = UUID.randomUUID(),
+                        principalId = p1,
+                        providerId = providerId,
+                        providerRevision = 1L,
+                        issuer = "https://idp.example",
+                        subject = "shared",
+                        verifiedEmail = "one@example.test",
+                    )
+                val attempt2 =
+                    VerifiedBusinessEnrollmentAttempt(
+                        attemptId = UUID.randomUUID(),
+                        linkId = UUID.randomUUID(),
+                        principalId = p2,
+                        providerId = providerId,
+                        providerRevision = 1L,
+                        issuer = "https://idp.example",
+                        subject = "shared",
+                        verifiedEmail = "two@example.test",
+                    )
+                val (leader, follower) =
+                    if (swapped) {
+                        (second to attempt2) to (first to attempt1)
+                    } else {
+                        (first to attempt1) to
+                            (second to attempt2)
+                    }
+                val (won, lost) =
+                    harness.race(
+                        holdSql = "SELECT singleton_key FROM business_auth.installation WHERE singleton_key = 1 FOR UPDATE",
+                        first = { leader.first.enrollment.reservePending(leader.second) },
+                        second = { runCatching { follower.first.enrollment.reservePending(follower.second) }.exceptionOrNull() },
+                    )
+                withClue("swapped=$swapped") {
+                    won.principalId shouldBe leader.second.principalId
+                    lost.shouldBeInstanceOf<BusinessSetupException>()
+                    biz.number("SELECT count(*) FROM public.auth_identity_bindings WHERE subject = 'shared'") shouldBe 1L
+                    biz.number("SELECT count(*) FROM business_auth.identity_links WHERE subject = 'shared'") shouldBe 1L
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `cross-side email race between System provisioning and Business setup or enrollment leaves one durable owner`() {
+        listOf(false, true).forEach { systemFirst ->
+            raceSystemVsBusinessConfiguredSetup(systemFirst)
+            raceSystemVsBusinessEnrollment(systemFirst)
+        }
+    }
+
+    @Suppress("LongMethod") // one race in both orders, with the outcome of each order beside it
+    private fun raceSystemVsBusinessConfiguredSetup(systemFirst: Boolean) {
+        harness.reset()
+        harness.onTwoReplicas { first, second ->
+            val biz = BusinessContractScenario(harness, first)
+            val targetPrincipal = UUID.randomUUID()
+            val systemEmail = "  Alice+Ops@Example.Test "
+            val businessEmail = "alice+ops@example.test"
+            val sysService = first.systemUserService(AuthProperties(bootstrapAdminEmail = systemEmail))
+            val intent = VerifiedConfiguredSetupIntent(UUID.randomUUID(), "op-setup", "ev-setup", "configured_setup")
+
+            val (systemOutcome, businessOutcome) =
+                if (systemFirst) {
+                    val (sysRes, bizErr) =
+                        harness.race(
+                            holdSql = holdUserInsert(businessEmail),
+                            first = { sysService.provisionBootstrapActor() },
+                            second = {
+                                runCatching {
+                                    second.operators.reserveConfiguredSetup(intent, targetPrincipal, businessEmail) {
+                                        second.repositories.identity.insertPrincipal(targetPrincipal, "human")
+                                        targetPrincipal
+                                    }
+                                }.exceptionOrNull()
+                            },
+                        )
+                    sysRes to bizErr
+                } else {
+                    val (bizRes, sysErr) =
+                        harness.race(
+                            holdSql = holdPrincipalInsert(targetPrincipal),
+                            first = {
+                                second.operators.reserveConfiguredSetup(intent, targetPrincipal, businessEmail) {
+                                    second.repositories.identity.insertPrincipal(targetPrincipal, "human")
+                                    targetPrincipal
+                                }
+                            },
+                            second = { runCatching { sysService.provisionBootstrapActor() }.exceptionOrNull() },
+                        )
+                    sysErr to bizRes
+                }
+
+            withClue("systemFirst=$systemFirst") {
+                biz.number("SELECT count(*) FROM public.auth_identities WHERE normalized_email = '$businessEmail'") shouldBe 1L
+                if (systemFirst) {
+                    systemOutcome.shouldBeInstanceOf<co.datapipelines.auth.User>().email shouldBe businessEmail
+                    businessOutcome.shouldBeInstanceOf<BusinessSetupException>()
+                    biz.number("SELECT count(*) FROM business_auth.principals WHERE id = '$targetPrincipal'") shouldBe 0L
+                    // Exact System bootstrap retry succeeds idempotently; distinct Business email succeeds.
+                    sysService.provisionBootstrapActor().email shouldBe businessEmail
+                    val distinct = UUID.randomUUID()
+                    val distinctIntent = VerifiedConfiguredSetupIntent(UUID.randomUUID(), "op-setup", "ev-setup", "configured_setup")
+                    second.operators
+                        .reserveConfiguredSetup(distinctIntent, distinct, "distinct@example.test") {
+                            second.repositories.identity.insertPrincipal(distinct, "human")
+                            distinct
+                        }.targetPrincipalId shouldBe distinct
+                } else {
+                    systemOutcome.shouldBeInstanceOf<DirectoryReservationConflictException>()
+                    biz.number("SELECT count(*) FROM public.users WHERE email = '$businessEmail'") shouldBe 0L
+                    biz.number("SELECT count(*) FROM business_auth.principals WHERE id = '$targetPrincipal'") shouldBe 1L
+                    // Distinct System local account still succeeds; substituting a different email for targetPrincipal fails.
+                    sysService.createLocalAccount("distinct-sys@example.test", "Distinct").email shouldBe "distinct-sys@example.test"
+                    val subAttempt =
+                        VerifiedBusinessEnrollmentAttempt(
+                            attemptId = UUID.randomUUID(),
+                            linkId = UUID.randomUUID(),
+                            principalId = targetPrincipal,
+                            providerId = UUID.fromString("00000000-0000-4000-8000-00000000a001"),
+                            providerRevision = 1L,
+                            issuer = "https://idp.example",
+                            subject = "sub-substitute",
+                            verifiedEmail = "substituted@example.test",
+                        )
+                    runCatching { second.enrollment.reservePending(subAttempt) }
+                        .exceptionOrNull()
+                        .shouldBeInstanceOf<BusinessSetupException>()
+                }
+            }
+        }
+    }
+
+    /** Stops a System creation at its `users` row, after it reserved the address: a service row that never commits holds the email. */
+    private fun holdUserInsert(email: String) =
+        "INSERT INTO public.users (id, email, display_name, provider, provider_subject, kind) " +
+            "VALUES (gen_random_uuid(), '$email', 'held', 'held', 'held', 'service') RETURNING id::text"
+
+    /** Stops a configured setup at its principal row, after it reserved the address. */
+    private fun holdPrincipalInsert(id: UUID) =
+        "INSERT INTO business_auth.principals (id, kind, status, revision) VALUES ('$id', 'human', 'ACTIVE', 1) RETURNING id::text"
+
+    private fun raceSystemVsBusinessEnrollment(systemFirst: Boolean) {
+        harness.reset()
+        harness.onTwoReplicas { first, second ->
+            val biz = BusinessContractScenario(harness, first)
+            val admin = biz.administrator()
+            val principal = biz.human(admin)
+            val providerId = UUID.fromString("00000000-0000-4000-8000-00000000a001")
+            val email = "race.user+tag@example.test"
+            val cred = VerifiedCredentialInput(providerId, 1L, NamespaceKind.OIDC_ISSUER, "https://idp.example", "race-sub-1")
+            val sysService = first.systemUserService()
+            val attempt =
+                VerifiedBusinessEnrollmentAttempt(
+                    attemptId = UUID.randomUUID(),
+                    linkId = UUID.randomUUID(),
+                    principalId = principal,
+                    providerId = providerId,
+                    providerRevision = 1L,
+                    issuer = "https://idp.example",
+                    subject = "race-sub-1",
+                    verifiedEmail = "RACE.USER+TAG@EXAMPLE.TEST",
+                )
+
+            if (systemFirst) {
+                val (won, lost) =
+                    harness.race(
+                        holdSql = holdUserInsert(email),
+                        first = { sysService.claimFederatedLogin(email, "Race", null, "idp-example", "race-sub-1", cred) },
+                        second = { runCatching { second.enrollment.reservePending(attempt) }.exceptionOrNull() },
+                    )
+                won.created shouldBe true
+                lost.shouldBeInstanceOf<BusinessSetupException>()
+                biz.number("SELECT count(*) FROM public.users WHERE email = '$email'") shouldBe 1L
+                biz.number("SELECT count(*) FROM business_auth.identity_links WHERE subject = 'race-sub-1'") shouldBe 0L
+                // Disabled System account still blocks Business takeover on the same credential.
+                sysService.deactivate(won.user.id, UUID.randomUUID())
+                runCatching { second.enrollment.reservePending(attempt.copy(attemptId = UUID.randomUUID(), linkId = UUID.randomUUID())) }
+                    .exceptionOrNull()
+                    .shouldBeInstanceOf<BusinessSetupException>()
+            } else {
+                val (won, lost) =
+                    harness.race(
+                        holdSql = "SELECT id::text FROM business_auth.principals WHERE id = '$principal' FOR UPDATE",
+                        first = { second.enrollment.reservePending(attempt) },
+                        second = {
+                            runCatching {
+                                sysService.claimFederatedLogin(email, "Race", null, "idp-example", "race-sub-1", cred)
+                            }.exceptionOrNull()
+                        },
+                    )
+                won.principalId shouldBe principal
+                lost.shouldBeInstanceOf<DirectoryReservationConflictException>()
+                biz.number("SELECT count(*) FROM public.users WHERE email = '$email'") shouldBe 0L
+                biz.number("SELECT count(*) FROM business_auth.identity_links WHERE subject = 'race-sub-1'") shouldBe 1L
+                // Abort releases the never-active pending reservation cleanly, letting System claim on a new generation.
+                second.enrollment.abortPending(won.attemptId, won.generation)
+                sysService.claimFederatedLogin(email, "Race", null, "idp-example", "race-sub-1", cred).created shouldBe true
+            }
         }
     }
 

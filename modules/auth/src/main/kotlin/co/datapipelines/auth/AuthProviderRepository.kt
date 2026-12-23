@@ -18,7 +18,7 @@ import java.util.UUID
  * expiry, and revision changes take effect immediately across all replicas.
  * `public.auth_registry_audit` is strictly INSERT-ONLY (`AuthRegistryAuditAppendOnlyTest`).
  */
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LargeClass") // one focused SQL statement per registry or namespace operation
 class AuthProviderRepository(
     private val jdbc: JdbcTemplate,
     private val objectMapper: ObjectMapper,
@@ -38,6 +38,12 @@ class AuthProviderRepository(
                     STATE_MAPPER,
                 ).singleOrNull(),
         ) { "public.auth_registry_state singleton row is missing" }
+
+    /** Whether the one-time import committed; a registry not seeded yet has not. Unlocked, so recheck under the lock. */
+    fun isRegistryInitialized(): Boolean =
+        jdbc
+            .queryForList("SELECT initialized FROM public.auth_registry_state WHERE singleton_key = 1", Boolean::class.java)
+            .singleOrNull() == true
 
     fun lockRegistryStateForUpdate(): AuthRegistryStateRow =
         requireNotNull(
@@ -334,6 +340,110 @@ class AuthProviderRepository(
                 },
                 providerId,
             ).singleOrNull()
+
+    /** Persists a provider's resolved identity namespace for one trust revision (#1337, V78). */
+    fun upsertProviderNamespace(row: AuthProviderNamespaceRow): AuthProviderNamespaceRow =
+        requireNotNull(
+            jdbc
+                .query(
+                    """
+                    INSERT INTO public.auth_provider_namespaces (
+                        provider_id, provider_revision, namespace_kind, namespace_value,
+                        subject_rule_id, evidence_revision, state
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (provider_id, provider_revision) DO UPDATE
+                       SET namespace_kind = EXCLUDED.namespace_kind,
+                           namespace_value = EXCLUDED.namespace_value,
+                           subject_rule_id = EXCLUDED.subject_rule_id,
+                           evidence_revision = EXCLUDED.evidence_revision,
+                           state = EXCLUDED.state,
+                           updated_at = clock_timestamp()
+                    RETURNING provider_id, provider_revision, namespace_kind, namespace_value,
+                              subject_rule_id, evidence_revision, state, created_at, updated_at
+                    """,
+                    NAMESPACE_MAPPER,
+                    row.providerId,
+                    row.providerRevision,
+                    row.namespaceKind.wire,
+                    row.namespaceValue,
+                    row.subjectRuleId,
+                    row.evidenceRevision,
+                    row.state,
+                ).singleOrNull(),
+        )
+
+    fun findProviderNamespace(
+        providerId: UUID,
+        providerRevision: Long,
+    ): AuthProviderNamespaceRow? =
+        jdbc
+            .query(
+                """
+                SELECT provider_id, provider_revision, namespace_kind, namespace_value,
+                       subject_rule_id, evidence_revision, state, created_at, updated_at
+                  FROM public.auth_provider_namespaces
+                 WHERE provider_id = ? AND provider_revision = ?
+                """,
+                NAMESPACE_MAPPER,
+                providerId,
+                providerRevision,
+            ).singleOrNull()
+
+    /**
+     * The validated metadata pin of [providerId] at [version] (#1293 version row): its digest and the issuer it names.
+     * Null when no such version row exists.
+     */
+    fun findPinnedMetadata(
+        providerId: UUID,
+        version: Long,
+    ): PinnedProviderMetadata? =
+        jdbc
+            .query(
+                """
+                SELECT revision, metadata_digest, metadata_json ->> 'issuer' AS issuer
+                  FROM public.auth_provider_versions
+                 WHERE provider_id = ? AND revision = ?
+                """,
+                { rs, _ -> PinnedProviderMetadata(rs.getLong("revision"), rs.getString("metadata_digest"), rs.getString("issuer")) },
+                providerId,
+                version,
+            ).singleOrNull()
+
+    /** Providers with no namespace row at their current trust revision, oldest first (#1337 r3 D2, offline backfill). */
+    fun findProvidersWithoutNamespace(): List<AuthProviderRow> =
+        jdbc.query(
+            """
+            $SELECT_PROVIDER p
+             WHERE NOT EXISTS (
+                   SELECT 1 FROM public.auth_provider_namespaces n
+                    WHERE n.provider_id = p.id AND n.provider_revision = p.revision
+             )
+             ORDER BY created_at ASC, id ASC
+            """,
+            providerMapper,
+        )
+
+    /**
+     * The credential spaces a trust change of [providerId] could split: those of its own bindings and, through its
+     * [current] mapping, those an alias of the same space reserved. Inactive, quarantined and revoked bindings count.
+     */
+    fun findReservedNamespaces(
+        providerId: UUID,
+        current: AuthProviderNamespaceRow?,
+    ): Set<ReservedNamespace> =
+        jdbc
+            .query(
+                """
+                SELECT DISTINCT namespace_kind, namespace_value
+                  FROM public.auth_identity_bindings
+                 WHERE provider_id = ?
+                    OR (namespace_kind = ? AND namespace_value = ?)
+                """,
+                { rs, _ -> ReservedNamespace(NamespaceKind.fromWire(rs.getString(1)), rs.getString(2)) },
+                providerId,
+                current?.namespaceKind?.wire,
+                current?.namespaceValue,
+            ).toSet()
 
     fun findLatestProviderVersion(providerId: UUID): AuthProviderVersionRow? =
         jdbc
@@ -660,6 +770,21 @@ class AuthProviderRepository(
                     configDriftDetected = rs.getBoolean("config_drift_detected"),
                     configDriftSummary = rs.getString("config_drift_summary"),
                     registryRevision = rs.getLong("registry_revision"),
+                    updatedAt = rs.getTimestamp("updated_at").toInstant(),
+                )
+            }
+
+        val NAMESPACE_MAPPER =
+            RowMapper { rs: ResultSet, _: Int ->
+                AuthProviderNamespaceRow(
+                    providerId = rs.getObject("provider_id", UUID::class.java),
+                    providerRevision = rs.getLong("provider_revision"),
+                    namespaceKind = NamespaceKind.fromWire(rs.getString("namespace_kind")),
+                    namespaceValue = rs.getString("namespace_value"),
+                    subjectRuleId = rs.getString("subject_rule_id"),
+                    evidenceRevision = rs.getString("evidence_revision"),
+                    state = rs.getString("state"),
+                    createdAt = rs.getTimestamp("created_at").toInstant(),
                     updatedAt = rs.getTimestamp("updated_at").toInstant(),
                 )
             }

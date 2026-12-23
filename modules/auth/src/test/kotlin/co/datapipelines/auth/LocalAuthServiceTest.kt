@@ -55,7 +55,7 @@ class LocalAuthServiceTest {
         audit = AuditLogger(jdbc, ObjectMapper())
         hasher = CountingHasher()
         service = LocalAuthService(users, hasher, properties, audit)
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE public.auth_identity_bindings, public.auth_identities, users CASCADE")
         // The CASCADE takes `workspaces` with it (by constraint, not data); both go back (#146).
         DefaultWorkspaceFixture.ensure(jdbc)
         SharedPostgres.ownerJdbc.execute("TRUNCATE audit_log")
@@ -65,7 +65,7 @@ class LocalAuthServiceTest {
 
     @Test
     fun `unknown email and wrong password are the same outcome, the same audit, and the same verification cost`() {
-        val user = users.insert("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
+        val user = users.insertHumanFixture("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
         users.setPassword(user.id, hasher.hash(CORRECT_PASSWORD), mustChange = false)
 
         val wrongPassword = service.authenticate("alice@company.com", WRONG_PASSWORD, IP, AGENT)
@@ -85,7 +85,7 @@ class LocalAuthServiceTest {
 
     @Test
     fun `an OIDC-only account can never log in locally and looks exactly like an unknown email`() {
-        users.insert("oidc@company.com", "Oidc", null, "google", "sub-9", isAdmin = false)
+        users.insertHumanFixture("oidc@company.com", "Oidc", null, "google", "sub-9", isAdmin = false)
 
         val result = service.authenticate("oidc@company.com", CORRECT_PASSWORD, IP, AGENT)
 
@@ -99,7 +99,7 @@ class LocalAuthServiceTest {
 
     @Test
     fun `consecutive failures lock the account, the lock is audited, and a locked account does no Argon2 work`() {
-        val user = users.insert("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
+        val user = users.insertHumanFixture("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
         users.setPassword(user.id, hasher.hash(CORRECT_PASSWORD), mustChange = false)
 
         repeat(MAX_FAILURES - 1) {
@@ -121,7 +121,7 @@ class LocalAuthServiceTest {
 
     @Test
     fun `an expired lock admits the next attempt and a success clears the counters`() {
-        val user = users.insert("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
+        val user = users.insertHumanFixture("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
         users.setPassword(user.id, hasher.hash(CORRECT_PASSWORD), mustChange = false)
         repeat(MAX_FAILURES) { users.recordLocalLoginFailure(user.id, MAX_FAILURES, LOCK_MINUTES) }
         users.findLocalCredential("alice@company.com")?.lockedUntil.shouldNotBeNull()
@@ -139,7 +139,7 @@ class LocalAuthServiceTest {
 
     @Test
     fun `a deactivated account with the correct password is rejected as inactive, exactly as on the OIDC path`() {
-        val user = users.insert("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
+        val user = users.insertHumanFixture("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
         users.setPassword(user.id, hasher.hash(CORRECT_PASSWORD), mustChange = false)
         users.setActive(user.id, false)
 
@@ -152,7 +152,7 @@ class LocalAuthServiceTest {
 
     @Test
     fun `the correct password on an active account succeeds and defers last_login_at until MFA completes`() {
-        val user = users.insert("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
+        val user = users.insertHumanFixture("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
         users.setPassword(user.id, hasher.hash(CORRECT_PASSWORD), mustChange = false)
 
         val result = service.authenticate("Alice@Company.com", CORRECT_PASSWORD, IP, AGENT)
@@ -193,9 +193,9 @@ class LocalAuthServiceTest {
 
     @Test
     fun `a native verification fault answers the same on every path and counts as no attempt`() {
-        val known = users.insert("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
+        val known = users.insertHumanFixture("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
         users.setPassword(known.id, hasher.hash(CORRECT_PASSWORD), mustChange = false)
-        users.insert("oidc@company.com", "Oidc", null, "google", "sub-9", isAdmin = false)
+        users.insertHumanFixture("oidc@company.com", "Oidc", null, "google", "sub-9", isAdmin = false)
         val faulty = LocalAuthService(users, FaultingHasher(), properties, audit)
 
         // Unknown email, OIDC-only account and a known unlocked account: the same type, every one.
@@ -217,7 +217,7 @@ class LocalAuthServiceTest {
 
     @Test
     fun `a native fault on a known account never moves it toward the lock`() {
-        val known = users.insert("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
+        val known = users.insertHumanFixture("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
         users.setPassword(known.id, hasher.hash(CORRECT_PASSWORD), mustChange = false)
         val faulty = LocalAuthService(users, FaultingHasher(), properties, audit)
 

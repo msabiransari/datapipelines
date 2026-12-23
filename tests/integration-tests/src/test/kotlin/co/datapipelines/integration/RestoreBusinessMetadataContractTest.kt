@@ -30,11 +30,8 @@ class RestoreBusinessMetadataContractTest {
 
     private fun BusinessContractScenario.epoch() = number("SELECT restore_epoch FROM business_auth.installation")
 
-    private fun BusinessContractScenario.pendingLink(admin: UUID): UUID {
-        val link = BusinessAdminCommand.CreatePendingIdentityLink(UUID.randomUUID(), human(admin), "https://idp.example", "waiting")
-        applied(link, admin)
-        return link.linkId
-    }
+    private fun BusinessContractScenario.pendingLink(admin: UUID): UUID =
+        stageVerifiedPendingLink(human(admin), email = "waiting-${UUID.randomUUID()}@example.test", subject = "waiting")
 
     private fun BusinessContractScenario.linkState(id: UUID) = text("SELECT status FROM business_auth.identity_links WHERE id = ?", id)
 

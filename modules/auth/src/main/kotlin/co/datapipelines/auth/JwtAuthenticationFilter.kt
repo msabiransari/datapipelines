@@ -35,6 +35,7 @@ class JwtAuthenticationFilter(
     private val clock: () -> Instant = Instant::now,
     private val providerRepository: AuthProviderRepository? = null,
     private val businessAuthorizer: BusinessRequestAuthorizer = BusinessRequestAuthorizer.NONE,
+    private val sharedLoginDirectory: SharedLoginDirectoryPort? = null,
 ) : OncePerRequestFilter() {
     private val log = LoggerFactory.getLogger(JwtAuthenticationFilter::class.java)
 
@@ -135,7 +136,8 @@ class JwtAuthenticationFilter(
             val assurance = requireAssuranceClaims(claims)
             val authority = requireLiveAuthority(userId, assurance.mfaEpoch)
             val pin = requireLiveProviderPin(claims)
-            val principal = buildPrincipal(userId, claims, authority, assurance).copy(providerPin = pin)
+            val bindingPin = requireLiveBindingPin(userId, claims)
+            val principal = buildPrincipal(userId, claims, authority, assurance).copy(providerPin = pin, bindingPin = bindingPin)
             SecurityContextHolder.getContext().authentication =
                 UsernamePasswordAuthenticationToken(principal, null, emptyList())
         } catch (e: SessionExpiredException) {
@@ -215,6 +217,28 @@ class JwtAuthenticationFilter(
         val live = repo.findProviderById(pin.id)
         if (live == null || !live.isUsableForSystem(clock()) || live.revision != pin.revision) {
             throw SessionInvalidException("Identity provider bound to this session is no longer active")
+        }
+        return pin
+    }
+
+    /**
+     * #1337: a provider session is valid only while the shared login directory credential it came from is still ACTIVE for
+     * this person at the pinned revision, read on primary PostgreSQL. An identity reset or a disable therefore ends it on
+     * every replica at once. A provider session without the pin (issued before it existed) signs in once more.
+     */
+    private fun requireLiveBindingPin(
+        userId: UUID,
+        claims: Claims,
+    ): LoginBindingPin? {
+        val directory = sharedLoginDirectory ?: return null
+        if (LoginMethod.fromAmr(claims[JwtService.AMR_CLAIM] as String?) != LoginMethod.OIDC) return null
+        val pin =
+            LoginBindingPin.of(
+                (claims[JwtService.BINDING_ID_CLAIM] as? String)?.let { runCatching { UUID.fromString(it) }.getOrNull() },
+                claims[JwtService.BINDING_REV_CLAIM] as? Number,
+            ) ?: throw SessionInvalidException("Provider session carries no complete identity binding pin")
+        if (!pin.matches(directory.findBindingForSide(pin.id, LoginSide.SYSTEM), userId)) {
+            throw SessionInvalidException("Identity binding for this session is no longer active")
         }
         return pin
     }

@@ -47,7 +47,7 @@ class FillInstallation(
     fun reset() {
         RedisSupport.flush(redis)
         val owner = SharedPostgres.ownerJdbc
-        owner.execute("TRUNCATE users CASCADE")
+        owner.execute("TRUNCATE users, auth_identities CASCADE")
         owner.execute(
             "TRUNCATE result_restore_state, result_fill_heads, result_fill_attempts, result_waiters, " +
                 "result_purge_targets, result_purge_markers CASCADE",
@@ -55,9 +55,13 @@ class FillInstallation(
         userId = UUID.randomUUID()
         pipelineId = UUID.randomUUID()
         owner.execute("INSERT INTO workspaces (id, name, display_name) VALUES ('$workspaceId', 'fills', 'Fills') ON CONFLICT DO NOTHING")
-        owner.execute(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject)" +
-                " VALUES ('$userId', 'fills@example.com', 'Test User', 'google', 'fills')",
+        SharedPostgres.insertHumanUser(
+            jdbc = owner,
+            email = "fills@example.com",
+            displayName = "Test User",
+            provider = "google",
+            providerSubject = "fills",
+            id = userId,
         )
         owner.execute(
             "INSERT INTO pipelines (id, name, display_name, owner_id, current_version, workspace_id)" +

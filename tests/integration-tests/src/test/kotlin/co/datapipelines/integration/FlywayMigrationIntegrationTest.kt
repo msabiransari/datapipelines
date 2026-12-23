@@ -249,6 +249,10 @@ class FlywayMigrationIntegrationTest {
                 // #1293 (V77) — shared identity provider registry, versions, commands and audit:
                 // auth_registry_state, auth_providers, auth_provider_versions, auth_registry_commands, auth_registry_audit.
                 "77|provider registry|true",
+                // #1337 (V78) — shared login directory, provider namespaces, readiness, inventory and audit:
+                // auth_provider_namespaces, auth_identities, auth_identity_bindings, auth_directory_readiness,
+                // auth_directory_inventory, auth_directory_audit.
+                "78|shared login directory|true",
                 // #1035 — the repeatable downgrade barrier of V66 (repeatables run in description order, so it precedes
                 // #1037's): a binary that does not resolve it refuses to start on V66 metadata (metadata-db §7.5;
                 // ExecutionCommitOutcomeDowngradeBarrierIntegrationTest).
@@ -256,6 +260,8 @@ class FlywayMigrationIntegrationTest {
                 // #1037 — the repeatable downgrade barrier (version column NULL, shown as R): a binary that does not resolve it
                 // refuses to start on V65 metadata (metadata-db §7.4; PublishedMethodDowngradeBarrierIntegrationTest).
                 "R|published endpoint method downgrade barrier|true",
+                // #1337 — the repeatable downgrade barrier of V78 (metadata-db §7.7).
+                "R|shared login directory downgrade barrier|true",
             )
     }
 
@@ -273,8 +279,10 @@ class FlywayMigrationIntegrationTest {
         dataSource.connection.use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject) " +
-                        "VALUES ('$userId', 'v27-$userId@datapipelines.test', 'V27', 'local', 'v27-$userId')",
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject) " +
+                            "VALUES ('$userId', 'v27-$userId@datapipelines.test', 'V27', 'local', 'v27-$userId')",
+                    ),
                 )
                 statement.execute(
                     "INSERT INTO mail_sends (id, user_id, kind, act_id, recipient) " +
@@ -317,8 +325,10 @@ class FlywayMigrationIntegrationTest {
         dataSource.connection.use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject) " +
-                        "VALUES ('$userId', 'v28-$userId@datapipelines.test', 'V28', 'local', 'v28-$userId')",
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject) " +
+                            "VALUES ('$userId', 'v28-$userId@datapipelines.test', 'V28', 'local', 'v28-$userId')",
+                    ),
                 )
                 statement.execute(
                     "INSERT INTO pipelines (id, name, display_name, description, owner_id, workspace_id, current_version)" +
@@ -755,8 +765,10 @@ class FlywayMigrationIntegrationTest {
         dataSource.connection.use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject) " +
-                        "VALUES ('$userId', 'v48-$userId@datapipelines.test', 'V48', 'local', 'v48-$userId')",
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject) " +
+                            "VALUES ('$userId', 'v48-$userId@datapipelines.test', 'V48', 'local', 'v48-$userId')",
+                    ),
                 )
                 statement.execute(
                     "INSERT INTO parameter_sets (id, workspace_id, name, display_name, created_by) " +
@@ -911,9 +923,11 @@ class FlywayMigrationIntegrationTest {
                         " VALUES ('$ws', 'flyway44', 'Flyway44', FALSE, NULL) ON CONFLICT (id) DO NOTHING",
                 )
                 s.execute(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject, kind) VALUES " +
-                        "('$user', 'flyway44@migration.test', 'Flyway44', 'local', 'flyway44@migration.test', 'human')" +
-                        " ON CONFLICT (id) DO NOTHING",
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject, kind) VALUES " +
+                            "('$user', 'flyway44@migration.test', 'Flyway44', 'local', 'flyway44@migration.test', 'human')" +
+                            " ON CONFLICT (id) DO NOTHING",
+                    ),
                 )
                 val viz = UUID.randomUUID()
                 s.execute(
@@ -1481,7 +1495,7 @@ class FlywayMigrationIntegrationTest {
      * are seeded REAL rows first (a bogus UUID would fail the FK, not the CHECK — the exact
      * confusion the V17 shape guards against by naming the constraint). Rolled back either way.
      */
-    @Suppress("NestedBlockDepth") // the probe is one transaction's shape: seed, insert, classify, roll back
+    @Suppress("NestedBlockDepth", "LongMethod") // the probe is one transaction's shape: seed, insert, classify, roll back
     private fun viaAccepted(
         table: String,
         value: String,
@@ -1493,8 +1507,10 @@ class FlywayMigrationIntegrationTest {
             try {
                 conn.createStatement().use { statement ->
                     statement.execute(
-                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active)" +
-                            " VALUES ('$probeUser', 'v20-probe@datapipelines.test', 'V20 probe', 'test', 'v20-probe', TRUE)",
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active)" +
+                                " VALUES ('$probeUser', 'v20-probe@datapipelines.test', 'V20 probe', 'test', 'v20-probe', TRUE)",
+                        ),
                     )
                     statement.execute(
                         "INSERT INTO pipelines (id, name, display_name, description, owner_id, workspace_id, current_version)" +
@@ -1608,7 +1624,9 @@ class FlywayMigrationIntegrationTest {
             { columnsOf("api_keys").containsAll(listOf("created_by", "role")) shouldBe true },
             { columnsOf("users").contains("kind") shouldBe true },
         )
-        // users.kind is closed: a fourth kind is refused.
+        // users.kind is closed: the list holds three kinds and a fourth is refused.
+        query("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'chk_users_kind'") { it.getString(1) }
+            .single() shouldBe "CHECK ((kind = ANY (ARRAY['human'::text, 'service'::text, 'system'::text])))"
         dataSource.connection.use { connection ->
             connection.autoCommit = false
             try {
@@ -1616,12 +1634,15 @@ class FlywayMigrationIntegrationTest {
                     runCatching {
                         connection.createStatement().use {
                             it.execute(
-                                "INSERT INTO users (id, email, display_name, provider, provider_subject, kind)" +
-                                    " VALUES (gen_random_uuid(), 'v34-kind@datapipelines.test', 'x', 'test', 'v34-kind', 'robot')",
+                                SharedE2e.withHumanDirectory(
+                                    "INSERT INTO users (id, email, display_name, provider, provider_subject, kind)" +
+                                        " VALUES (gen_random_uuid(), 'v34-kind@datapipelines.test', 'x', 'test', 'v34-kind', 'robot')",
+                                ),
                             )
                         }
                     }.exceptionOrNull()
-                (refused?.message.orEmpty().contains("chk_users_kind")) shouldBe true
+                // PostgreSQL checks CHECKs in name order, so V78's rule (every kind it knows) is the one that answers.
+                (refused?.message.orEmpty().contains("chk_users_human_auth_identity")) shouldBe true
             } finally {
                 connection.rollback()
             }
@@ -1730,9 +1751,11 @@ class FlywayMigrationIntegrationTest {
             try {
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active)" +
-                            " VALUES ('$KIND_PROBE_USER', 'v17-probe@datapipelines.test', 'V17 probe', 'test', 'v17-probe', TRUE)" +
-                            " ON CONFLICT (id) DO NOTHING",
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active)" +
+                                " VALUES ('$KIND_PROBE_USER', 'v17-probe@datapipelines.test', 'V17 probe', 'test', 'v17-probe', TRUE)" +
+                                " ON CONFLICT (id) DO NOTHING",
+                        ),
                     )
                     listOf("dpk_V37PROBE01", "dpk_V37PROBE02").forEach { id ->
                         statement.execute(
@@ -1762,9 +1785,11 @@ class FlywayMigrationIntegrationTest {
             try {
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active)" +
-                            " VALUES ('$KIND_PROBE_USER', 'v17-probe@datapipelines.test', 'V17 probe'," +
-                            " 'test', 'v17-probe', TRUE) ON CONFLICT (id) DO NOTHING",
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active)" +
+                                " VALUES ('$KIND_PROBE_USER', 'v17-probe@datapipelines.test', 'V17 probe'," +
+                                " 'test', 'v17-probe', TRUE) ON CONFLICT (id) DO NOTHING",
+                        ),
                     )
                     statement.execute(
                         "INSERT INTO api_keys (id, user_id, created_by, name, key_hash, workspace_id, kind, role, is_revoked)" +
@@ -1788,9 +1813,11 @@ class FlywayMigrationIntegrationTest {
             try {
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active)" +
-                            " VALUES (\'$KIND_PROBE_USER\', \'v17-probe@datapipelines.test\', \'V17 probe\'," +
-                            " \'test\', \'v17-probe\', TRUE) ON CONFLICT (id) DO NOTHING",
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active)" +
+                                " VALUES (\'$KIND_PROBE_USER\', \'v17-probe@datapipelines.test\', \'V17 probe\'," +
+                                " \'test\', \'v17-probe\', TRUE) ON CONFLICT (id) DO NOTHING",
+                        ),
                     )
                     statement.execute(
                         // V34: the role follows the kind (chk_api_keys_role), so the probe states
@@ -1847,6 +1874,7 @@ class FlywayMigrationIntegrationTest {
      * text assertion); the row a plain INSERT leaves carries both values with nothing supplied.
      */
     @Test
+    @Suppress("LongMethod") // one linear probe over two seeded rows
     fun `V59 mints a unique incarnation and a generation from 1 on every datasource row`() {
         query(
             """
@@ -1867,8 +1895,10 @@ class FlywayMigrationIntegrationTest {
         dataSource.connection.use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject) " +
-                        "VALUES ('$userId', 'v59-$userId@datapipelines.test', 'V59', 'local', 'v59-$userId')",
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject) " +
+                            "VALUES ('$userId', 'v59-$userId@datapipelines.test', 'V59', 'local', 'v59-$userId')",
+                    ),
                 )
                 listOf(first, second).forEach { name ->
                     statement.execute(
@@ -1968,6 +1998,9 @@ class FlywayMigrationIntegrationTest {
                 // #1293 round 5 (V77, R5-D3) — the provider pin a provider challenge carries through MFA.
                 "provider_id",
                 "provider_revision",
+                // #1337 (V78) — the login identity binding a provider challenge carries through MFA.
+                "auth_binding_id",
+                "auth_binding_revision",
             )
 
         val runtime = DriverManagerDataSource(postgres.jdbcUrl, MetadataLogins.RUNTIME, postgres.password)
@@ -2062,10 +2095,12 @@ class FlywayMigrationIntegrationTest {
     ) {
         connection
             .prepareStatement(
-                """
-                INSERT INTO public.users (id, email, display_name, provider, provider_subject)
-                VALUES (?, ?, 'V71 migration test', 'test', ?) RETURNING new_user_notice_pending
-                """.trimIndent(),
+                SharedE2e.withHumanDirectory(
+                    """
+                    INSERT INTO public.users (id, email, display_name, provider, provider_subject)
+                    VALUES (?, ?, 'V71 migration test', 'test', ?) RETURNING new_user_notice_pending
+                    """.trimIndent(),
+                ),
             ).use { statement ->
                 statement.setObject(1, id)
                 statement.setString(2, "v71-$id@example.test")
@@ -2672,6 +2707,13 @@ class FlywayMigrationIntegrationTest {
                 "auth_registry_audit",
                 "auth_registry_commands",
                 "auth_registry_state",
+                // #1337 (V78) — shared login directory, provider namespaces, readiness, inventory and audit (metadata-db §4.90–§4.95).
+                "auth_directory_audit",
+                "auth_directory_inventory",
+                "auth_directory_readiness",
+                "auth_identities",
+                "auth_identity_bindings",
+                "auth_provider_namespaces",
                 "datasource_workspaces",
                 "datasources",
                 // 074 (V11) — the published-endpoint registry and its key bindings.
@@ -2850,6 +2892,29 @@ class FlywayMigrationIntegrationTest {
                 "auth_registry_commands.pk_auth_registry_commands",
                 "auth_registry_commands.uq_auth_registry_commands_key",
                 "auth_registry_state.pk_auth_registry_state",
+                // #1337 (V78) — shared login directory indexes and unique constraints (metadata-db §5).
+                "auth_directory_audit.idx_auth_directory_audit_correlation",
+                "auth_directory_audit.idx_auth_directory_audit_created",
+                "auth_directory_audit.pk_auth_directory_audit",
+                "auth_directory_inventory.idx_auth_directory_inventory_disp",
+                "auth_directory_inventory.pk_auth_directory_inventory",
+                "auth_directory_readiness.pk_auth_directory_readiness",
+                "auth_identities.idx_auth_identities_side_owner",
+                "auth_identities.pk_auth_identities",
+                "auth_identities.uq_auth_identities_email",
+                "auth_identities.uq_auth_identities_id_side_owner",
+                "auth_identities.uq_auth_identities_id_side_owner_email",
+                "auth_identities.uq_auth_identities_system_owner",
+                "auth_identity_bindings.idx_auth_identity_bindings_identity",
+                "auth_identity_bindings.idx_auth_identity_bindings_provider",
+                "auth_identity_bindings.idx_auth_identity_bindings_side_owner",
+                "auth_identity_bindings.pk_auth_identity_bindings",
+                "auth_identity_bindings.uq_auth_identity_bindings_business_ref",
+                "auth_identity_bindings.uq_auth_identity_bindings_namespace_subject",
+                "auth_identity_bindings.uq_auth_identity_bindings_system_active",
+                "auth_provider_namespaces.idx_auth_provider_namespaces_verified_ns",
+                "auth_provider_namespaces.pk_auth_provider_namespaces",
+                "users.uq_users_auth_identity_id",
                 "datasource_workspaces.datasource_workspaces_pkey",
                 "datasource_workspaces.idx_datasource_workspaces_workspace",
                 "datasources.datasources_pkey",
@@ -3157,6 +3222,52 @@ class FlywayMigrationIntegrationTest {
                 // 215b (V34) — a key's role follows its kind (api_caller | promotion_receiver | NULL),
                 // each non-null arm spelled `role IS NOT NULL AND …` (a NULL role would pass otherwise).
                 "chk_api_keys_role",
+                // #1337 (V78) — the shared login directory: audit, inventory, readiness, identities, bindings and provider namespaces.
+                "chk_auth_directory_audit_action",
+                "chk_auth_directory_audit_actor_id",
+                "chk_auth_directory_audit_actor_side",
+                "chk_auth_directory_audit_details",
+                "chk_auth_directory_audit_outcome",
+                "chk_auth_directory_audit_reason",
+                "chk_auth_directory_audit_target_side",
+                "chk_auth_directory_inventory_decision",
+                "chk_auth_directory_inventory_disp",
+                "chk_auth_directory_inventory_gen",
+                "chk_auth_directory_inventory_kind",
+                "chk_auth_directory_inventory_rev",
+                "chk_auth_directory_inventory_side",
+                "chk_auth_directory_readiness_checkpoint",
+                "chk_auth_directory_readiness_consistency",
+                "chk_auth_directory_readiness_counts",
+                "chk_auth_directory_readiness_gen",
+                "chk_auth_directory_readiness_phase",
+                "chk_auth_directory_readiness_rev",
+                "chk_auth_directory_readiness_schema",
+                "chk_auth_directory_readiness_singleton",
+                "chk_auth_identities_email_format",
+                "chk_auth_identities_ever_active",
+                "chk_auth_identities_generation",
+                "chk_auth_identities_revision",
+                "chk_auth_identities_revoked",
+                "chk_auth_identities_side",
+                "chk_auth_identities_state",
+                "chk_auth_identity_bindings_ever_active",
+                "chk_auth_identity_bindings_generation",
+                "chk_auth_identity_bindings_identity",
+                "chk_auth_identity_bindings_ns_kind",
+                "chk_auth_identity_bindings_ns_val",
+                "chk_auth_identity_bindings_provider_rev",
+                "chk_auth_identity_bindings_revision",
+                "chk_auth_identity_bindings_revoked",
+                "chk_auth_identity_bindings_side",
+                "chk_auth_identity_bindings_state",
+                "chk_auth_identity_bindings_subject",
+                "chk_auth_provider_namespaces_evidence",
+                "chk_auth_provider_namespaces_kind",
+                "chk_auth_provider_namespaces_rev",
+                "chk_auth_provider_namespaces_rule",
+                "chk_auth_provider_namespaces_state",
+                "chk_auth_provider_namespaces_value",
                 // #1293 (V77) — shared identity provider registry CHECK constraints (metadata-db §4.85–§4.89).
                 "chk_auth_provider_versions_digest",
                 "chk_auth_provider_versions_expiry",
@@ -3347,6 +3458,8 @@ class FlywayMigrationIntegrationTest {
                 "chk_member_authenticators_status",
                 "chk_member_mfa_challenges_attempts",
                 "chk_member_mfa_challenges_authorized_epoch",
+                // #1337 (V78) — the binding pin: both columns null, or both set.
+                "chk_member_mfa_challenges_binding_pin",
                 "chk_member_mfa_challenges_expiry",
                 "chk_member_mfa_challenges_login_method",
                 "chk_member_mfa_challenges_pending_seed",
@@ -3482,6 +3595,9 @@ class FlywayMigrationIntegrationTest {
                 "chk_template_versions_via",
                 "chk_triggered_via",
                 "chk_type_dialect",
+                // #1337 (V78) — a human has a System login identity and no address of the reserved kinds.
+                "chk_users_human_auth_identity",
+                "chk_users_human_reserved_email",
                 // 215b (V34) — users.kind is human | service (a key's identity) | system.
                 "chk_users_kind",
                 // #10 L1a (V42) — the test evidence (status list, completion stamp, JSON kinds; media type, the 4 MiB
@@ -3782,7 +3898,9 @@ class FlywayMigrationIntegrationTest {
         dataSource.connection.use { connection ->
             connection
                 .prepareStatement(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (?, ?, 'T', 'google', ?)",
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (?, ?, 'T', 'google', ?)",
+                    ),
                 ).use {
                     it.setObject(1, userId)
                     it.setString(2, "u$userId@example.com")
@@ -3909,7 +4027,9 @@ class FlywayMigrationIntegrationTest {
         dataSource.connection.use { connection ->
             connection
                 .prepareStatement(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (?, ?, 'T', 'google', ?)",
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (?, ?, 'T', 'google', ?)",
+                    ),
                 ).use {
                     it.setObject(1, userId)
                     it.setString(2, "u$userId@example.com")
@@ -3996,6 +4116,7 @@ class FlywayMigrationIntegrationTest {
         tables.forEach { t -> columnsOf(t).isNotEmpty() shouldBe true }
     }
 
+    @Suppress("LongMethod") // one linear probe in a rolled-back transaction
     private fun probeV76ConstraintsInRolledBackTx() {
         dataSource.connection.use { conn ->
             conn.autoCommit = false
@@ -4006,8 +4127,10 @@ class FlywayMigrationIntegrationTest {
                 val digest = "a".repeat(64)
                 conn.createStatement().use { st ->
                     st.executeUpdate(
-                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                            "VALUES ('$userId', 'v76-$userId@example.test', 'V76 Probe', 'test', 'v76-$userId', TRUE, TRUE)",
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                                "VALUES ('$userId', 'v76-$userId@example.test', 'V76 Probe', 'test', 'v76-$userId', TRUE, TRUE)",
+                        ),
                     )
                     st.executeUpdate(
                         "INSERT INTO promotion_staged_version (" +

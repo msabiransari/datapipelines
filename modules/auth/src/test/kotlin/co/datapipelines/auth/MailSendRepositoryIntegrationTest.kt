@@ -36,10 +36,10 @@ class MailSendRepositoryIntegrationTest {
     fun setUp() {
         users = UserRepository(jdbc)
         sends = MailSendRepository(jdbc)
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE public.auth_identity_bindings, public.auth_identities, users CASCADE")
         // The CASCADE takes `workspaces` with it (by constraint, not data); both go back (#146).
         DefaultWorkspaceFixture.ensure(jdbc)
-        user = users.insert("ada@company.com", "Ada", null, "local", "ada@company.com", isAdmin = false)
+        user = users.insertHumanFixture("ada@company.com", "Ada", null, "local", "ada@company.com", isAdmin = false)
     }
 
     @Test

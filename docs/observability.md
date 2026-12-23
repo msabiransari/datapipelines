@@ -1,9 +1,9 @@
 # Observability Specification
 
-**Status:** v1.107 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
+**Status:** v1.108 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-19
+**Last updated:** 2026-12-22
 
 ---
 
@@ -638,6 +638,18 @@ A reusable result is computed once and bound to every execution that asked for i
 | WARN | `result.recovery_postponed` | One waiter or attempt could not be settled; the next tick retries it. The others of the pass go on, unless a store stopped answering | `of`, `id`, `error` |
 | WARN | `result.retention_cleanup_failed` | (#1287) The start-up or periodic recheck of retained results failed; the next one retries | `error` |
 
+#### 3.4AD The shared login directory events (#1337)
+
+Every change of the shared login directory writes its `auth_directory_audit` row ([Metadata DB §4.95](metadata-db.md#495-auth_directory_audit-1337-v78)); these lines are the operational record when the store itself did not answer. No line carries an address, a subject or the side that holds one.
+
+| Level | `event=` | When | Fields |
+|---|---|---|---|
+| WARN | `auth.directory.duplicate_key` | Two writers claimed the same address or credential at once and PostgreSQL refused the second. The caller gets the ordinary refusal | `intent`, `type` |
+| WARN | `auth.directory.unavailable` | The directory transaction failed for a reason other than a conflict; nothing was changed. **Alert on repetition:** new sign-ups and account changes are refused while it lasts | `intent`, `type` |
+| WARN | `auth.directory.audit_failed` | A refusal was decided but its audit row could not be written; the refusal stands | `intent`, `type` |
+
+The upgrade steps write audit rows, not log lines: `provider.namespace_backfill` in `auth_registry_audit`, and `directory.reconciliation` (its details carry the expected, present and observed counts, `conflicts`, `missing_sources`, `missing_bindings` and `business_inventory_lost`, never an address or a subject) and `directory.repair` in `auth_directory_audit` ([Metadata DB §7.17](metadata-db.md#717-rolling-back-v78-publicauth_-shared-login-directory-and-business-v3-1337)).
+
 ### 3.5 Log destination
 
 - **Stdout** by default — collected by container runtime (Docker / k8s) and shipped to the operator's log aggregator (CloudWatch, Stackdriver, Loki, ELK, etc.).
@@ -976,6 +988,7 @@ This is a construction rule, not a filter — the redacting encoder covers logs,
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-22 | v1.108 | 1337 (#1337, shared login directory) | New **§3.4AD**: the three `auth.directory.*` lines, and the details of the upgrade audit rows. |
 | 2026-12-16 | v1.107 | 1306 (#1306) — renumbered at merge after #1291's v1.106 | **§3.4S** gains INFO `lake.append.ordered_scan_batched` (`cause=memory_limit`, `engine_reading`): the primary ordered scan exhausted the staging database's memory limit before opening a cursor and the batched wide-row fallback begins. |
 | 2026-12-17 | v1.106 | 1291 (#1291, P01b promotion transport) | **§3.4D**'s promotion lines name the operation: `plan_ready`, `step` and `run_ended` carry `operation_id` (and `step` its `step_id`) in place of `run_id`; `step` gains the outcome `settled_stopped`, `run_ended` the state `unknown`. The receiver's line carries `operation_id`, `step_id`, `family`, `added`, `unchanged` and `staged` in place of `run_id`, `objects`, the per-arm counts and `actor`. |
 | 2026-12-16 | v1.105 | 1289 (#1289, R02b result recovery) | New **§3.4AC**: the `result.*` events of shared computations, their recovery and the restore quarantine; `result` joins the enforced namespaces. **§4.1** gains `datapipelines.result.coordination`; `datapipelines.result.reuse` gains the outcome `joined` and loses `not_published`, which the coordination counter replaces. `retention.step_failed` may name `result_fills`. No id, locator or digest is a tag. |

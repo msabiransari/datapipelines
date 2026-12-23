@@ -25,7 +25,7 @@ import java.util.UUID
  * 2. `public.member_authenticators` SECOND (one row per member).
  * 3. `public.member_mfa_enrollment_authorizations` THIRD.
  */
-@Suppress("TooManyFunctions") // one focused SQL statement per persistence operation
+@Suppress("TooManyFunctions", "LargeClass") // one focused SQL statement per persistence operation
 class MfaRepository(
     private val jdbc: NamedParameterJdbcTemplate,
 ) {
@@ -378,6 +378,7 @@ class MfaRepository(
         createdAt: Instant,
         expiresAt: Instant,
         providerPin: ProviderPin? = null,
+        bindingPin: LoginBindingPin? = null,
     ) {
         jdbc.update(
             """
@@ -385,12 +386,14 @@ class MfaRepository(
                 id, token_digest, member_id, purpose, login_method, provider,
                 primary_authenticated_at, return_to, handoff_id,
                 pending_secret_sealed, pending_encryption_key_version, authorized_factor_epoch,
-                failed_attempts, max_attempts, expires_at, created_at, provider_id, provider_revision
+                failed_attempts, max_attempts, expires_at, created_at,
+                provider_id, provider_revision, auth_binding_id, auth_binding_revision
             ) VALUES (
                 :id, :tokenDigest, :memberId, :purpose, :loginMethod, :provider,
                 :primaryAt, :returnTo, :handoffId,
                 :pendingSealed, :pendingKeyVersion, :authorizedFactorEpoch,
-                0, :maxAttempts, :expiresAt, :createdAt, :providerId, :providerRevision
+                0, :maxAttempts, :expiresAt, :createdAt,
+                :providerId, :providerRevision, :authBindingId, :authBindingRevision
             )
             """.trimIndent(),
             MapSqlParameterSource()
@@ -410,7 +413,9 @@ class MfaRepository(
                 .addValue("expiresAt", Timestamp.from(expiresAt))
                 .addValue("createdAt", Timestamp.from(createdAt))
                 .addValue("providerId", providerPin?.id)
-                .addValue("providerRevision", providerPin?.revision),
+                .addValue("providerRevision", providerPin?.revision)
+                .addValue("authBindingId", bindingPin?.id)
+                .addValue("authBindingRevision", bindingPin?.revision),
         )
     }
 
@@ -422,7 +427,7 @@ class MfaRepository(
                        primary_authenticated_at, return_to, handoff_id, enrollment_auth_id,
                        pending_secret_sealed, pending_encryption_key_version, authorized_factor_epoch,
                        failed_attempts, max_attempts, expires_at, consumed_at, created_at,
-                       provider_id, provider_revision
+                       provider_id, provider_revision, auth_binding_id, auth_binding_revision
                   FROM public.member_mfa_challenges
                  WHERE token_digest = :tokenDigest
                 """.trimIndent(),
@@ -438,7 +443,7 @@ class MfaRepository(
                        primary_authenticated_at, return_to, handoff_id, enrollment_auth_id,
                        pending_secret_sealed, pending_encryption_key_version, authorized_factor_epoch,
                        failed_attempts, max_attempts, expires_at, consumed_at, created_at,
-                       provider_id, provider_revision
+                       provider_id, provider_revision, auth_binding_id, auth_binding_revision
                   FROM public.member_mfa_challenges
                  WHERE token_digest = :tokenDigest
                    FOR UPDATE
@@ -858,6 +863,11 @@ class MfaRepository(
                     createdAt = rs.getTimestamp("created_at").toInstant(),
                     providerPin =
                         ProviderPin.of(rs.getObject("provider_id", UUID::class.java), rs.getObject("provider_revision") as Number?),
+                    bindingPin =
+                        LoginBindingPin.of(
+                            rs.getObject("auth_binding_id", UUID::class.java),
+                            rs.getObject("auth_binding_revision") as Number?,
+                        ),
                 )
             }
     }

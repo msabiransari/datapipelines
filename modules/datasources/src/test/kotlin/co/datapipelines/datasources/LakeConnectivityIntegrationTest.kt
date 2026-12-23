@@ -108,14 +108,14 @@ class LakeConnectivityIntegrationTest {
      */
     private fun registryWithTables(vararg tables: LakeRegisteredTable): Pair<DefaultDatasourceRegistry, UUID> {
         val template = JdbcTemplate(SharedPostgres.pooledDataSource())
-        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users, auth_identities CASCADE")
         val owner =
-            checkNotNull(
-                template.queryForObject(
-                    "INSERT INTO users (email, display_name, provider, provider_subject) " +
-                        "VALUES ('lake-it@example.com', 'Lake IT', 'google', 'sub-lake-it') RETURNING id",
-                    UUID::class.java,
-                ),
+            SharedPostgres.insertHumanUser(
+                jdbc = template,
+                email = "lake-it@example.com",
+                displayName = "Lake IT",
+                provider = "google",
+                providerSubject = "sub-lake-it",
             )
         val registry =
             DefaultDatasourceRegistry(

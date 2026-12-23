@@ -122,9 +122,43 @@ internal class BusinessContractScenario(
     fun administrator(): UUID {
         val id = UUID.randomUUID()
         val issued = replica.operators.issueBootstrapProof(BusinessSetupIssueRequest(id, "op-1", null, "ticket-1", "initial"))
-        replica.operators.confirmProof(BusinessSetupConfirmRequest(issued.proofToken, id, "https://idp.example", "sub-$id", "op-1"))
+        replica.operators.confirmProof(BusinessSetupConfirmRequest(issued.proofToken, id, operatorId = "op-1"))
         replica.controlled.give(BusinessControlledAuthorityKind.DEFINITION, id)
         return id
+    }
+
+    /** Stages and confirms a verified Business identity-link enrollment through [BusinessContractReplica.enrollment] (#1337). */
+    @Suppress("LongParameterList")
+    fun stageVerifiedPendingLink(
+        principalId: UUID,
+        email: String = "biz-$principalId@example.test",
+        subject: String = "sub-$principalId",
+        providerId: UUID = UUID.fromString("00000000-0000-4000-8000-00000000a001"),
+        issuer: String = "https://idp.example",
+        providerRevision: Long = 1L,
+        sourceRevision: Long = 1L,
+        linkId: UUID = UUID.randomUUID(),
+        on: BusinessContractReplica = replica,
+    ): UUID {
+        val attemptId = UUID.randomUUID()
+        val receiptId = "receipt-$linkId"
+        val reserved =
+            on.enrollment.reservePending(
+                co.datapipelines.auth.business.VerifiedBusinessEnrollmentAttempt(
+                    attemptId = attemptId,
+                    linkId = linkId,
+                    principalId = principalId,
+                    providerId = providerId,
+                    providerRevision = providerRevision,
+                    issuer = issuer,
+                    subject = subject,
+                    verifiedEmail = email,
+                    sourceRevision = sourceRevision,
+                ),
+            )
+        on.domainReceiptVerifier.allowReceipt(attemptId, receiptId)
+        on.enrollment.confirmPending(reserved.attemptId, reserved.generation, receiptId)
+        return linkId
     }
 
     fun human(admin: UUID): UUID =

@@ -1,6 +1,7 @@
 package co.datapipelines.config
 
 import co.datapipelines.web.config.BusinessPreMigrationImport
+import co.datapipelines.web.config.ProviderNamespaceBackfillStep
 import co.datapipelines.web.endpoints.ConversionLocks
 import co.datapipelines.web.endpoints.StartupConversion
 import org.springframework.beans.factory.ObjectProvider
@@ -43,18 +44,22 @@ class AppConfiguration {
      * #1293 R5-D9: with Business enabled the provider configuration import runs on the application pool between the
      * public and the Business migration. It is fetched lazily from an [ObjectProvider] and builds what it needs from
      * that pool, because the container's JDBC beans wait for Flyway.
+     *
+     * #1337 r3 D2: the namespace backfill of providers that predate V78 runs next, on the migration login's data source.
      */
     @Bean
     internal fun metadataLoginGuard(
         environment: Environment,
         dataSource: DataSource,
         preMigrationImport: ObjectProvider<BusinessPreMigrationImport>,
+        namespaceBackfill: ObjectProvider<ProviderNamespaceBackfillStep>,
     ): FlywayMigrationStrategy =
         MetadataLoginGuard(
             runtimeLogin = environment.getRequiredProperty("spring.datasource.username"),
             applicationPool = dataSource,
             businessEnabled = BusinessRules.isBusinessEnabled(environment.getProperty(BusinessRules.ENABLED_KEY)),
             beforeBusinessMigration = { preMigrationImport.ifAvailable { it.importProviders(dataSource) } },
+            backfillNamespaces = { migrationDataSource -> namespaceBackfill.ifAvailable { it.backfill(migrationDataSource) } },
         )
 
     companion object {

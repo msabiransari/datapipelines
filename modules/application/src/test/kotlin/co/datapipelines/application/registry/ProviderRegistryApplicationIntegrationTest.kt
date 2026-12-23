@@ -1,5 +1,6 @@
 package co.datapipelines.application.registry
 
+import co.datapipelines.application.SharedPostgres
 import co.datapipelines.application.business.BusinessScenario
 import co.datapipelines.application.business.BusinessTestBed
 import co.datapipelines.application.business.SampleWrite
@@ -153,7 +154,7 @@ class ProviderRegistryApplicationIntegrationTest {
     @BeforeEach
     fun reset() {
         bed.reset()
-        bed.migrator.execute("TRUNCATE public.users CASCADE")
+        bed.migrator.execute("TRUNCATE public.auth_identity_bindings, auth_identities, users CASCADE")
     }
 
     @Test
@@ -1248,18 +1249,19 @@ class ProviderRegistryApplicationIntegrationTest {
     }
 
     private fun seedSuperAdmin(): AuthenticatedPrincipal {
-        val id = UUID.randomUUID()
+        val id =
+            co.datapipelines.application.SharedPostgres.insertHumanUser(
+                jdbc = bed.migrator,
+                email = "admin@example.com",
+                displayName = "Admin",
+                isActive = true,
+                isAdmin = true,
+            )
         bed.migrator.update(
             """
-            INSERT INTO public.users (id, email, display_name, is_admin, is_active, kind)
-            VALUES (?, 'admin@example.com', 'Admin', TRUE, TRUE, 'human')
-            """.trimIndent(),
-            id,
-        )
-        bed.migrator.update(
-            """
-            INSERT INTO public.member_authenticators (member_id, status, epoch)
-            VALUES (?, 'ACTIVE', 1)
+            INSERT INTO public.member_authenticators (
+                member_id, status, epoch, secret_sealed, encryption_key_version, last_accepted_step, enrolled_at
+            ) VALUES (?, 'ACTIVE', 1, decode('01', 'hex'), 1, 0, NOW())
             """.trimIndent(),
             id,
         )
@@ -1274,26 +1276,7 @@ class ProviderRegistryApplicationIntegrationTest {
     }
 
     private fun ensureUserAndMfaTables() {
-        bed.migrator.execute(
-            """
-            ALTER TABLE public.users
-                ADD COLUMN IF NOT EXISTS email TEXT,
-                ADD COLUMN IF NOT EXISTS display_name TEXT,
-                ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT FALSE,
-                ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE,
-                ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'human',
-                ADD COLUMN IF NOT EXISTS password_hash TEXT,
-                ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
-                ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
-            CREATE TABLE IF NOT EXISTS public.member_authenticators (
-                member_id UUID PRIMARY KEY REFERENCES public.users(id) ON DELETE CASCADE,
-                status TEXT NOT NULL,
-                epoch INT NOT NULL DEFAULT 1
-            );
-            GRANT SELECT, INSERT, UPDATE, DELETE ON public.users, public.member_authenticators TO dp_runtime;
-            """.trimIndent(),
-        )
+        // Real public.users and public.member_authenticators are migrated by BusinessTestBed.
     }
 
     private fun startStubIdp(): HttpServer {

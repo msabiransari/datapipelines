@@ -1,7 +1,10 @@
 package co.datapipelines.auth
 
+import org.springframework.beans.factory.ObjectProvider
+import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import org.springframework.transaction.PlatformTransactionManager
 
 /**
  * Bean wiring for the local password accounts slice (auth.md §5A) — a sibling of
@@ -29,7 +32,16 @@ class LocalAuthConfiguration {
         secretHasher: SecretHasher,
         authProperties: AuthProperties,
         auditLogger: AuditLogger,
-    ): LocalAdminSeeder = LocalAdminSeeder(userRepository, userService, secretHasher, authProperties, auditLogger)
+        @Qualifier("metadataTransactionManager") transactionManager: ObjectProvider<PlatformTransactionManager>,
+    ): LocalAdminSeeder =
+        LocalAdminSeeder(
+            userRepository = userRepository,
+            userService = userService,
+            secretHasher = secretHasher,
+            authProperties = authProperties,
+            auditLogger = auditLogger,
+            transactionManager = transactionManager.getIfAvailable(),
+        )
 
     @Suppress("LongParameterList") // the wiring bean — every parameter is an @Bean reference (019 precedent)
     @Bean
@@ -41,6 +53,16 @@ class LocalAuthConfiguration {
         auditLogger: AuditLogger,
         authProperties: AuthProperties,
         mailNotices: MailNotices,
+        @Qualifier("metadataTransactionManager") transactionManager: ObjectProvider<PlatformTransactionManager>,
     ): LocalPasswordService =
-        LocalPasswordService(userRepository, userService, secretHasher, authCache, auditLogger, authProperties, mailNotices)
+        LocalPasswordService(
+            userRepository = userRepository,
+            userService = userService,
+            secretHasher = secretHasher,
+            authCache = authCache,
+            auditLogger = auditLogger,
+            authProperties = authProperties,
+            mailNotices = mailNotices,
+            transactionManager = transactionManager.getIfAvailable(),
+        )
 }

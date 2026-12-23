@@ -15,6 +15,7 @@ import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.BusinessBrowserPrincipal
 import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.ProviderMetadataHttpClient
+import co.datapipelines.auth.ProviderNamespaceAdapter
 import co.datapipelines.auth.SecretSealer
 import co.datapipelines.auth.UserRepository
 import co.datapipelines.auth.business.BusinessProviderRegistryRepository
@@ -47,6 +48,7 @@ internal class RegistryContractReplica(
             baseUrl = "http://localhost:8080",
             local = AuthProperties.Local(enabled = true),
         ),
+    namespaceAdapter: ProviderNamespaceAdapter = ProviderNamespaceAdapter.DEFAULT,
 ) : AutoCloseable {
     val statements = baseReplica.statements
     val jdbc = baseReplica.jdbc
@@ -74,6 +76,7 @@ internal class RegistryContractReplica(
             transactionManager = txManager,
             authority = baseReplica.authority,
             digester = digester,
+            namespaceAdapter = namespaceAdapter,
         )
 
     val businessService =
@@ -155,10 +158,12 @@ internal object RegistryContractFixtures {
     ): AuthenticatedPrincipal {
         val id = UUID.randomUUID()
         harness.migrator.update(
-            """
-            INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind, password_hash)
-            VALUES (?, ?, 'Super Admin', 'local', ?, TRUE, TRUE, 'human', '${'$'}argon2id${'$'}v=19${'$'}m=19456,t=2,p=1${'$'}stub')
-            """.trimIndent(),
+            SharedE2e.withHumanDirectory(
+                """
+                INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind, password_hash)
+                VALUES (?, ?, 'Super Admin', 'local', ?, TRUE, TRUE, 'human', '${'$'}argon2id${'$'}v=19${'$'}m=19456,t=2,p=1${'$'}stub')
+                """.trimIndent(),
+            ),
             id,
             email,
             "local-$id",

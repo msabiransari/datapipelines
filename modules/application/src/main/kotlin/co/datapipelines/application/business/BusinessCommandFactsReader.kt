@@ -2,6 +2,7 @@ package co.datapipelines.application.business
 
 import co.datapipelines.auth.business.BusinessApprovalRow
 import co.datapipelines.auth.business.BusinessAssignmentRow
+import co.datapipelines.auth.business.BusinessIdentityLinkIntentRow
 import co.datapipelines.auth.business.BusinessIdentityLinkRow
 import co.datapipelines.auth.business.BusinessInstallationRow
 import co.datapipelines.auth.business.BusinessPrincipalRow
@@ -10,7 +11,9 @@ import java.util.UUID
 
 /**
  * Reads the rows a command depends on, and locks them in the one order every Business transaction uses: the
- * installation row (already held by the caller), principals by id, role codes, then assignments, links and approvals.
+ * installation row (already held by the caller), the directory keys of the command (#1337 r3 D4, also taken by the
+ * caller), principals by id, role codes, then assignments, links, raw link intents and approvals. A restore's
+ * assignments and links come in the same phase, each kind by id (#1337 r4 E9), so its write takes no new lock.
  *
  * A principal that only a row names is read from the row first, locked, and compared once the row itself is locked.
  */
@@ -40,6 +43,12 @@ internal class BusinessCommandFactsReader(
                 assignment = seen.assignment?.let { repos.grants.findAssignmentForUpdate(it.id) },
                 link = seen.link?.let { repos.identity.findIdentityLinkForUpdate(it.id) },
                 approval = seen.approval?.let { repos.installation.findApprovalForUpdate(it.id) },
+                intent = seen.intent?.let { repos.identity.findIdentityLinkIntentForUpdate(it.id) },
+                restored =
+                    RestoredRows(
+                        assignments = seen.restored.assignments.mapNotNull { repos.grants.findAssignmentForUpdate(it.id) },
+                        links = seen.restored.links.mapNotNull { repos.identity.findIdentityLinkForUpdate(it.id) },
+                    ),
             )
         if (locked.principals() != seen.principals()) return null
         return facts(attempt, installation, principals.associateBy { it.id }, locked)
@@ -59,6 +68,8 @@ internal class BusinessCommandFactsReader(
             assignment = rows.assignment,
             link = rows.link,
             approval = rows.approval,
+            intent = rows.intent,
+            restored = rows.restored,
         )
 
     private fun readRows(attempt: CommandAttempt): CommandRows =
@@ -66,6 +77,14 @@ internal class BusinessCommandFactsReader(
             assignment = assignmentId(attempt.command)?.let(repos.grants::findAssignment),
             link = linkId(attempt.command)?.let(repos.identity::findIdentityLink),
             approval = attempt.proof.approvalId?.let(repos.installation::findApproval),
+            intent = revokedLinkId(attempt.command)?.let(repos.identity::findIdentityLinkIntent),
+            restored = (attempt.command as? BusinessAdminCommand.RestoreQuarantine)?.let(::restoredRows) ?: RestoredRows(),
+        )
+
+    private fun restoredRows(command: BusinessAdminCommand.RestoreQuarantine) =
+        RestoredRows(
+            assignments = command.revokedAssignmentIds.sortedBy(UUID::toString).mapNotNull(repos.grants::findAssignment),
+            links = command.revokedLinkIds.sortedBy(UUID::toString).mapNotNull(repos.identity::findIdentityLink),
         )
 
     private fun principalIds(
@@ -89,6 +108,9 @@ internal class BusinessCommandFactsReader(
             else -> null
         }
 
+    /** A revocation names a link lineage: the bound link, or the raw target intent of the same id (#1337 r3 D3). */
+    private fun revokedLinkId(command: BusinessAdminCommand): UUID? = (command as? BusinessAdminCommand.RevokeIdentityLink)?.linkId
+
     private fun namedPrincipals(command: BusinessAdminCommand): Set<UUID> =
         when (command) {
             is BusinessAdminCommand.CreatePrincipal -> setOfNotNull(command.ownerPrincipalId)
@@ -100,13 +122,8 @@ internal class BusinessCommandFactsReader(
             is BusinessAdminCommand.GrantAssignment -> setOf(command.principalId)
             is BusinessAdminCommand.RecordApproval -> setOf(command.initiatorPrincipalId)
             is BusinessAdminCommand.CreateSession -> setOfNotNull(command.subjectPrincipalId, command.actorPrincipalId)
-            is BusinessAdminCommand.RestoreQuarantine -> quarantinedPrincipals(command)
             else -> emptySet()
         }
-
-    private fun quarantinedPrincipals(command: BusinessAdminCommand.RestoreQuarantine): Set<UUID> =
-        command.revokedLinkIds.mapNotNull { repos.identity.findIdentityLink(it)?.principalId }.toSet() +
-            command.revokedAssignmentIds.mapNotNull { repos.grants.findAssignment(it)?.principalId }
 
     private fun rolesOf(command: BusinessAdminCommand): Set<Pair<String, UUID>> =
         when (command) {
@@ -160,6 +177,8 @@ internal class BusinessCommandFactsReader(
         val assignment: BusinessAssignmentRow?,
         val link: BusinessIdentityLinkRow?,
         val approval: BusinessApprovalRow?,
+        val intent: BusinessIdentityLinkIntentRow?,
+        val restored: RestoredRows,
     ) {
         fun principals(): Set<UUID> =
             setOfNotNull(
@@ -167,7 +186,8 @@ internal class BusinessCommandFactsReader(
                 link?.principalId,
                 approval?.initiatorPrincipalId,
                 approval?.approverPrincipalId,
-            )
+                intent?.principalId,
+            ) + restored.principals()
     }
 
     private companion object {

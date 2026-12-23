@@ -1,9 +1,9 @@
 # Auth & Security Specification
 
-**Status:** v3.113 (revised — see Change Log)
+**Status:** v3.114 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
-**Last updated:** 2026-12-18
+**Last updated:** 2026-12-22
 
 ---
 
@@ -104,23 +104,28 @@ The `provider` field stores the **OIDC registration name** as configured by the 
 
 ### 4.2 User provisioning
 
-**First login:** When a user logs in via OIDC for the first time:
-1. Server extracts `email`, `name`, `sub`, `picture` from the OIDC ID token — for a `protocol: oauth2` provider, from its user-info and emails endpoints instead (§5.5, #655). The email is **normalized to lowercase** before every lookup and store — provider case differences must not fork one human into two rows (or mint a second bootstrap admin, §4.4). If the ID token carries `email_verified: false`, the login is **rejected** (`auth.login.oidc_error`, audited) — an unverified self-registered account at a provider must never reach the email-keyed linking step below, or it takes over the existing account with that email. A provider **omitting** the claim is now also treated as NOT vouching for the address (2026-09-21, #187 — fail closed): the login is rejected the same way. An IdP that never emits the claim must be trusted explicitly, per provider, with `datapipelines.auth.oidc.providers[].trust-email-without-verified-claim: true` (§5.1); each acceptance under the knob is audited (`auth.login.email_verified_assumed`). A claim that is present and `false` is refused whatever the knob says.
-2. Checks if a user with that `email` already exists.
-   - **Yes:** the stored identity is compared with the incoming one (2026-09-21, #187 — an identity is linked ONCE, never silently re-linked):
-     - the row is the `provider = 'bootstrap'` placeholder — this login **completes** it (the §4.4 pre-provisioned admin's first sign-in); `provider`, `provider_subject`, `profile_picture_url` and `display_name` update at primary sign-in, while `last_login_at` updates only after verified MFA completion (the `display_name` refresh is owner-ratified 2026-08-28: there is no profile-edit feature, so a stored name has no user-chosen referent to protect, and freezing it would leave an IdP rename unrepresentable; revisit if a profile surface ever ships);
-     - the stored `(provider, provider_subject)` equals the incoming pair — the same person signing in again; the same profile refresh runs at primary sign-in, and `last_login_at` waits for verified MFA completion;
-     - anything else — a different provider, a different subject under the same provider, or a `local`/`system` row — the login is **refused**: nothing is updated, the event is `auth.login.identity_mismatch` (naming the two providers, never the subjects), and the redirect is `/login?error=identity_mismatch` ("This email is already linked to a different sign-in identity. Ask an administrator to reset it."). Re-linking an account is the super admin's explicit **identity reset** on the admin users screen (`user.identity_reset`, §7.6, audited `auth.user.identity_reset`), which returns the row to the bootstrap placeholder so the NEXT sign-in with that email claims it.
-     Grant-wise this step changes nothing: `is_admin` is decided at row creation and nowhere else (§4.4).
-   - **No:** Creates a new user record (marking `new_user_notice_pending = TRUE` so the first verified MFA completion sends the §5A.8 ops notice). Default `is_active: true`, `is_admin: false`.
+**The shared human login directory (#1337, R6.1, A13).** One transactional writer, `SharedLoginDirectoryCoordinator` on the primary PostgreSQL, owns every human login address and every provider credential of System and Business ([Metadata DB §4.90–§4.95](metadata-db.md#490-auth_provider_namespaces-1337-v78)). An address belongs to one account of one side. A credential is `(namespace_kind, namespace_value, subject)`: the verified subject space of the provider, never its registration name. At a provider callback:
+
+1. **A known credential comes first.** The server resolves the provider's verified namespace and looks the credential up. An `ACTIVE` System binding signs its account in: the account keeps its UUID and its stored login address even when the provider now sends another contact address, and `display_name` and `profile_picture_url` refresh. `last_login_at` waits for verified MFA completion. The domain allowlist and `is_active` are checked against the stored address and account.
+2. **An unknown credential needs a verified address.** `email_verified` must be the boolean `true`; an absent, `false` or differently typed value is refused (`auth.login.oidc_error`). `trust-email-without-verified-claim` opens nothing here, for `oidc` and `oauth2` entries alike (§5.1). An `oauth2` entry's evidence is its `emails-uri` row (§5.5, #655). The address is trimmed and lowercased with `Locale.ROOT`; dots and plus tags stay. `system@system.invalid` and every `@keys.invalid` address are refused on both sides, in the application and by PostgreSQL.
+   Then the holder of the address decides:
+   - No account holds it: a new account is created, with `is_active` true, `is_admin` false and `new_user_notice_pending = TRUE`, so the first verified MFA completion sends the §5A.8 notice.
+   - A System account in the `bootstrap` placeholder state holds it (§4.4, or after an identity reset): this sign-in completes that account.
+   - Another System account holds it, or a different credential is bound to it: refused with `auth.login.identity_mismatch`, nothing written. The super admin's explicit **identity reset** (`user.identity_reset`, §7.6, audited `auth.user.identity_reset`) is the only way to re-link.
+   - Business holds the address or the credential: refused with the same generic answer. The response never says that Business exists or holds it.
+   - `is_admin` is decided at row creation and nowhere else (§4.4).
 3. Checks the email domain allowlist (if configured — see §4.3) and `is_active`.
    - Domain not allowlisted: reject login with `auth.login.domain_not_allowed`.
-   - Inactive user: reject login with `auth.login.user_inactive` and redirect to `/login?error=inactive`.
+   - Inactive user: a known credential whose account is disabled is rejected with `auth.login.user_inactive` and redirected to `/login?error=inactive`.
 4. **MFA pre-session handoff (§5B):** clears any stale `dp_session`, opens a 5-minute `dp_mfa_tx` pre-session transaction in `public.member_mfa_challenges`, and redirects to `/auth/mfa/enroll` (no active factor) or `/auth/mfa/challenge` (active factor). No `dp_session` is minted yet, and workspace resolution, invitation materialisation, the first-login ops notice, `last_login_at`, and `auth.login.success` all wait until TOTP verification succeeds.
 5. **Verified MFA completion (`MfaLoginCompletion`, §5B):** once TOTP verification succeeds:
-   - **Materialises every pending invitation for that email** (§4.6) into real memberships, with their roles, and deletes the invitations — running inside `WorkspaceService.workspaceForLogin` before any workspace is stamped, so the first completed sign-in lands an invited user in the invited workspace with the invited role and the `demo` join below never fires for them (D-R11). Each materialisation is audited (`workspace.invitation_materialised`) with the inviter.
+   - **Materialises every pending invitation for that email** (§4.6) into real memberships, with their roles, and deletes the invitations. This runs before any workspace is stamped, in the transaction that has just verified under lock that the System human is active, that its directory address is the invited one and that the credential of this sign-in is still live (#1337). A disabled account, a Business session or a changed contact address consumes nothing, and so the first completed sign-in lands an invited user in the invited workspace with the invited role and the `demo` join below never fires for them (D-R11). Each materialisation is audited (`workspace.invitation_materialised`) with the inviter.
    - **Workspace resolution (§5.1, §12):** determines the active workspace the JWT stamps — the user's **last-used** workspace when it still resolves to a live, ACTIVE membership, else their **first active membership**, else — this is the D-R11 rule — a fresh **viewer membership of `demo`**, the one workspace the product ships (created by `DemoWorkspaceSeeder` at first boot, with the example content, and never recreated once deactivated — O-3). The demo join fires only for a user with NO membership at all, so somebody removed from `demo` on purpose is not re-added by their next login. It lives in `WorkspaceService.workspaceForLogin`, shared by both credential paths. All three stamps — last-used, first membership, the demo join — are built by the one super-admin-aware helper `resolveForSession` uses (#262, #271): a super admin's login response keeps the instance authority whichever fallback stamped it. A user still with nothing selectable — `demo` deactivated, or never seeded — stamps nothing; they authenticate fine and every workspace-scoped operation is refused. (**The provisioning modes are gone**, D-R11: `auto-per-user`, `self-serve`, `closed`, and `open-join` were removed in RBAC round 1 and refused BY NAME at startup, [Configuration §3.17](configuration.md#317-workspaces).)
    - **Deferred completion side effects:** takes any pending first-login ops notice (`new_user_notice_pending`), updates `last_login_at`, writes `auth.login.success`, mints the assured internal JWT (stamping `active_workspace` when resolved, plus `mfa_at`, `mfa_epoch`, `primary_at`, and `amr`), sets `dp_session` (clearing `dp_mfa_tx`), and redirects to `/dashboard`.
+
+**Identity reset and disable end the credential.** A reset revokes the binding for good (`REVOKED`, never reused), consumes the open MFA challenges and ends the live provider sessions; the old subject can not claim the account again, and a fresh verified subject can. Disabling an account disables its binding and advances its revision, so enabling it again does not revive an old session.
+
+**While the directory is held.** A provider sign-in that needs a new claim, a new account, and enabling an account are refused until `auth_directory_readiness` is `READY`. Accounts that are already bound keep signing in, and reset and disable keep working. A missing readiness row or an unreadable directory refuses everything that needs the directory.
 
 **Subsequent logins:** Same flow — primary login verifies identity and opens `dp_mfa_tx`; verified TOTP runs completion and mints a fresh assured `dp_session`.
 
@@ -189,11 +194,7 @@ admin could not add `bob@company.com` before Bob had ever signed in. The bridge 
 
 The rules, each load-bearing:
 
-1. **An invitation exists only while no `users` row holds that email.** Inviting an email
-   that has a row makes the person a member AT ONCE (the ordinary member-added path). There
-   is no invitation "pending for an existing user", and nothing pretends a person exists
-   before they do: the invitation references an EMAIL; `workspace_members.user_id` stays
-   `NOT NULL REFERENCES users(id)`.
+1. **Active System humans get 200 Added; disabled System humans, unreserved addresses, and Business-reserved addresses get identical 202 Invited (#1337).** Inviting an active System human makes them a member AT ONCE (preserving any existing membership role). Disabled System humans, unreserved addresses, and Business-reserved addresses all take the identical workspace-local pending invitation path through create, list, retry, and revoke so invitation endpoints never act as a cross-side email existence oracle. Non-human rows and reserved addresses (`system@system.invalid`, `*@keys.invalid`) are refused with 404. Only an active System human whose verified MFA completion matches the exact canonical email materialises pending invitations; disabled users, Business sessions, and changed contact emails never consume them.
 2. **Invite-time refusals.** The email is normalized lowercase before every lookup and store
    (the §4.2 rule — `Bob@Company.com` and `bob@company.com` are one invitee). An email the
    §4.3 domain allowlist would refuse AT LOGIN is refused at INVITE time with the SAME code
@@ -284,7 +285,14 @@ OIDC providers are configured as a **list** in the deployment config. Each provi
 
 `issuer-uri` is refused on an `oauth2` entry, and the `oauth2`-only keys are refused on an `oidc` entry (discovery would silently ignore them). Every endpoint is `https://`; plain `http://` is accepted only for `localhost` / `127.0.0.1` (a test stub). Configuration §7 enforces all of it at startup, naming the provider and the key.
 
-Each provider takes one optional trust knob — `trust-email-without-verified-claim` (default `false`, #187): set it `true` ONLY for an IdP that never emits the `email_verified` claim, so a missing claim is accepted as verified (audited `auth.login.email_verified_assumed`). A claim that is present and `false` is refused regardless.
+**Which providers may own credentials: reviewed namespace contracts (#1337).** A credential is reserved in the subject space of its provider, and only a reviewed contract pinned in code says what that space is; nothing in the configuration or a management request can supply one. The contracts that ship:
+
+- **Every OIDC provider**: the issuer of its validated, pinned discovery metadata (the version row the provider names) with `sub` as the subject. The stored evidence names that pin (`oidc:oidc:sub:v1:metadata:v<version>:<digest>`). The pin says nothing about whether a `sub` is the same for every client (OIDC allows one per client), so **the client ID of an OIDC provider can not change while a credential is reserved under it**, a revoked one included: the change is refused `409 client_id_changes_subject_space` and the provider, its namespace and every reservation stay as they are. With nothing reserved it commits. Renaming the provider, rotating its secret and switching it off or on never ask. An issuer can not be registered twice either, so keep the client registration and rotate its secret.
+- **GitHub over OAuth 2.0**: exactly `https://github.com/login/oauth/authorize`, `https://github.com/login/oauth/access_token`, `https://api.github.com/user` and the subject attribute `id`; its subjects form their own space, keyed by the provider's UUID. The `id` is the GitHub account's and does not depend on the client, so a client-ID change commits.
+
+Every other `oauth2` entry, and any OAuth 2.0 registration claiming to share an OIDC issuer's subjects (an alias), has no contract: its namespace is stored `QUARANTINED`. No first sign-in, enrollment or claim can reserve a credential through it, and an existing person who signs in through it is held at the upgrade (`CONFLICT_UNMAPPED_NAMESPACE`, [Metadata DB §7.17](metadata-db.md#717-rolling-back-v78-publicauth_-shared-login-directory-and-business-v3-1337)) until a contract for that provider ships. The import, System provider management and the start-up backfill of providers that predate V78 all use this one resolver.
+
+Each provider still accepts `trust-email-without-verified-claim` (default `false`, #187), but since #1337 it opens no sign-in: the first claim of a login address needs `email_verified: true` from the provider whatever the key says, and a credential that is already bound never asks for it (§4.2). An IdP that never emits the claim can not be used for first sign-ins; it must be configured to emit it. The key stays bound so an existing configuration still starts.
 
 ```yaml
 datapipelines:
@@ -296,7 +304,6 @@ datapipelines:
           client-secret: ${GOOGLE_CLIENT_SECRET}
           issuer-uri: https://accounts.google.com
           display-name: "Sign in with Google"   # shown on login button
-          # trust-email-without-verified-claim: true   # ONLY for an IdP that never emits the claim (§4.2, #187)
 
         - name: github               # OAuth 2.0, not OIDC (#655)
           protocol: oauth2
@@ -511,7 +518,9 @@ The success handler is **fully provider-agnostic.** It reads `authorizedClientRe
 
 **The provider pin (#1293).** With the provider registry present, a provider sign-in uses the provider id and revision stored by `CookieOAuth2AuthorizationRequestRepository` when sign-in starts. A callback with an absent, incomplete or unparsable pin is refused like a disabled provider, with reason `provider_unavailable`, a redirect to `/login?error=oidc_error` and one `auth.login.oidc_error` audit row. The callback uses one metadata transaction and one connection. It compares the pin under a `FOR SHARE` lock on the provider row and holds that lock through the commit of the principal and MFA challenge. On a concurrent first login, the losing insert reads and links the winning email row within the same transaction. A provider change takes the row `FOR UPDATE`, so it either commits before the pin check or waits for the callback to commit.
 
-The pin travels through MFA in `member_mfa_challenges.provider_id` and `provider_revision`. Completion first checks the pin, then resolves the workspace outside any transaction, then rechecks the pin under a fresh `FOR SHARE` lock. With the pin still valid, the notice claim, `last_login_at`, login success audit and session issuance run inside that transaction. A missing pin or a provider that is unusable at the pinned revision refuses completion before those writes.
+The pin travels through MFA in `member_mfa_challenges.provider_id` and `provider_revision`. Completion first checks the pin and the live login identity in one short transaction, which also consumes the pending invitations (§4.6), then resolves the workspace outside any transaction, then rechecks the pin and the identity under a fresh `FOR SHARE` lock. With the pin still valid, the notice claim, `last_login_at`, login success audit and session issuance run inside that transaction. A missing pin or a provider that is unusable at the pinned revision refuses completion before those writes.
+
+**The credential pin (#1337).** The callback also stores the id and revision of the directory binding it signed in with, in `member_mfa_challenges.auth_binding_id` and `auth_binding_revision`. Completion refuses unless that binding is still `ACTIVE` at that revision, so a reset or a disable between the callback and the authenticator step ends the sign-in and no invitation is consumed.
 
 **Identity per protocol (#655).** An `oidc` login's identity is the ID token's claims (above). An `oauth2` login has no ID token: Spring routes a registration without the `openid` scope to the plain OAuth 2.0 user service, and ours (`OAuth2IdentityUserService`) reads the user-info endpoint and returns a principal carrying the same keys — so the handler reads `claims` from either principal and everything after it (lowercasing, the §4.2 gates, the link-once rule, the allowlist, the session) is ONE code path:
 
@@ -522,7 +531,7 @@ The pin travels through MFA in `member_mfa_challenges.provider_id` and `provider
 | `picture` | user-info `picture`, else `avatar_url` |
 | `email`, `email_verified` | with `emails-uri`: the row with `primary: true` and its `verified` flag; without it, user-info's own attributes |
 
-**The verified-primary rule.** With `emails-uri` set, the user-info `email` is **discarded** — GitHub's is the public profile address, neither verified nor necessarily the account's, and provisioning is keyed on email (§4.2), so trusting it would let anyone who types a victim's address into a public profile take the victim's row. No primary row → no address → refused (`missing_email`); a primary row whose `verified` is not the JSON `true` → refused (`email_not_verified`). **The trust knob does not apply to an entry with `emails-uri`**: the endpoint states verification itself, so `trust-email-without-verified-claim` cannot stand in for it; an `oauth2` entry without `emails-uri` is judged by the user-info attributes exactly as an OIDC token's claims, knob included. A failed, non-2xx or malformed emails read (not a list, a non-object row, two primaries, a primary without an address) refuses as `invalid_emails_response`; a user-info answer without the subject attribute as `invalid_user_info_response`.
+**The verified-primary rule.** With `emails-uri` set, the user-info `email` is **discarded** — GitHub's is the public profile address, neither verified nor necessarily the account's, and provisioning is keyed on email (§4.2), so trusting it would let anyone who types a victim's address into a public profile take the victim's row. No primary row → no address → refused (`missing_email`); a primary row whose `verified` is not the JSON `true` → refused (`email_not_verified`). `trust-email-without-verified-claim` stands in for neither (§5.1, #1337); an `oauth2` entry without `emails-uri` is judged by the user-info attributes exactly as an OIDC token's claims. A failed, non-2xx or malformed emails read (not a list, a non-object row, two primaries, a primary without an address) refuses as `invalid_emails_response`; a user-info answer without the subject attribute as `invalid_user_info_response`.
 
 **Provider read timeouts (#682).** `datapipelines.auth.oidc.provider-read-timeout-seconds` (default `10`, integer in 1–2147483; Configuration §3.4) sets both connect and read timeouts for the code-for-token exchange (both protocols), OAuth2 user-info, the emails read and OIDC user-info. A stalled token exchange fails as `invalid_token_response`; either user-info path fails as `invalid_user_info_response`; the emails path fails as `invalid_emails_response` with `emails endpoint read failed (ResourceAccessException)`. These reach the failure path below. This is a per-connect/read bound, not a total login deadline. The ID-token decoder's JWKS fetch is bounded by the same key through a `JwtDecoderFactory` bean (#686): the bean re-creates Spring's ID-token decoder with the bounded HTTP client and keeps everything else Spring's — the same algorithm resolution, the same validators (timestamp + OIDC issuer/audience), the same claim-type conversion, one decoder per registration — so a stalled JWKS read fails the ID-token decode as `invalid_id_token` and reaches the failure path below. Startup discovery keeps Spring's separate 30 s bound.
 
@@ -715,8 +724,9 @@ After primary authentication and verified TOTP completion (§5B), the server min
   (>= 1), and `primary_at` is the primary authentication callback/login timestamp.
   A provider session (`amr` `oidc`) also carries `provider_id` and `provider_rev`, the provider
   pin of §5.5 (#1293 round 5). Every reissue (workspace switch, factor replacement, step-up)
-  copies the pin of the session it replaces and never looks the provider up again. A `pwd`
-  session carries neither claim.
+  copies the pin of the session it replaces and never looks the provider up again. It carries
+  `binding_id` and `binding_rev` too, the credential pin of §5.5 (#1337), copied the same way.
+  A `pwd` session carries none of the four.
 - **Signing secret:** `DATAPIPELINES_JWT_SECRET` env var (≥ 32 bytes random, base64). Required at startup.
 
 **No authority rides the token.** What a session may do is its membership's role in the active workspace, resolved per request (§11A), plus the user row's `is_admin` re-read through the §11.4 cache — never a claim, so a demotion or a revoked super admin takes effect within one TTL rather than at token expiry. A `scopes` claim a pre-round-1 token may still carry is ignored (scopes were removed entirely in #215).
@@ -745,6 +755,8 @@ Every management HTTP request (`JwtAuthenticationFilter`) and every write or hea
 The filter reads `dp_session` when the security context is empty and a preceding filter has not rejected a credential. It validates the JWT and assurance claims, checks live authority, and installs the principal only after all checks pass. An expired, invalid, deactivated or unassured session clears the session cookie and records the corresponding authentication error on the request. On a data access failure, it clears the security context and records `auth.authorization_unavailable` on the request while preserving the session cookie. The chain continues, and the authentication entry point uses the recorded error to return 503 when the route requires authentication.
 
 **The provider pin on every request (#1293 round 5, R5-D4).** For a session whose `amr` is `oidc`, the filter requires a complete pin and a provider that is still usable for System at exactly that revision; otherwise it refuses the session (`SessionInvalidException`, cookie cleared), so a disabled, revoked, expired or changed provider ends its sessions on their next request. A session whose `amr` is `pwd` or absent is unchanged. A person who signed in through a provider before the pin existed signs in once more after the upgrade; a local password session is untouched.
+
+**The credential pin on every request (#1337).** The same filter compares `binding_id` and `binding_rev` of an `oidc` session with the directory binding on the primary PostgreSQL. A session with no credential pin, or whose binding is no longer `ACTIVE` at that revision, is refused the same way, so an identity reset or a disable ends the account's provider sessions on their next request on every replica. Provider sessions from before V78 sign in once more.
 
 **Service key pins (#1293 round 5, R5-D5, R5-D6).** A Business confidential client's `public_jwk` pin is accepted only when the JDK builds a public verification key from it (RSA of at least 2048 bits, or EC on P-256, P-384 or P-521 with the point on its curve; no private member, `use` `sig`, `key_ops` only `verify`, an `RS`, `PS` or `ES` `alg`, the pin's `kid`). A `managed_jwks` pin is fetched only from an origin listed in `datapipelines.business.auth.managed-jwks-origins` ([Configuration §3.37](configuration.md)); the request carries no origin list. The SHA-256 of the fetched key set is stored with the pin and returned by client resolution. A native client returns only to an exact `https` URI whose origin is listed in `datapipelines.business.auth.native-redirect-origins`. Codes: [REST §16.5](rest-api.md#165-identity-provider-and-business-authentication-registry-1293).
 
@@ -1682,8 +1694,6 @@ datapipelines:
           issuer-uri: https://accounts.google.com
           display-name: "Sign in with Google"
           # picture-hosts: lh3.googleusercontent.com   # #197 — see below; empty = no avatar fetch
-          # trust-email-without-verified-claim: true   # default false (§4.2/#187) — only for
-          #                                            # an IdP that never emits the claim
 
         # GitHub — OAuth 2.0 WITHOUT OpenID Connect (§5.1, #655): the endpoints are named,
         # nothing is discovered; the address is the verified PRIMARY row of emails-uri.
@@ -1983,6 +1993,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-22 | v3.114 | 1337 (#1337, shared login directory) | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** **§4.2:** one transactional writer owns every human login address and provider credential of System and Business; a known credential signs in before the address is read; a first claim needs `email_verified: true`, and `trust-email-without-verified-claim` opens no sign-in (**§5.1**, **§5.5**; `auth.login.email_verified_assumed` is no longer written). **§4.6 rule 1:** disabled, unknown and Business-held addresses take the same pending-invitation path. **§5.5, §6.1, §6.3:** provider sign-ins carry the credential pin `binding_id` and `binding_rev` through MFA and on every request. **§5.1:** a client-ID change of an OIDC provider with reserved credentials is refused. |
 | 2026-12-18 | v3.113 | 1293 (#1293 round 6) | **§5.5, §5A.8 and §10.1A:** the provider callback uses one metadata connection. MFA completion resolves the workspace between two provider checks and commits its protected writes under the second check. |
 | 2026-12-18 | v3.112 | 1293 (#1293 round 5) | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** §5.5: the provider pin of a sign-in, compared under a share lock on the provider row and carried through MFA on the challenge row. §6.1: provider sessions carry `provider_id` and `provider_rev`; reissues copy them. §6.3: an `oidc` session without a complete pin, or whose provider is no longer usable at that revision, is refused. Service key pins and native return origins are checked against operator configuration. |
 | 2026-12-16 | v3.111 | 1289 (#1289, R02b result recovery) | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** §7.7 gains the paragraph on executions that wait for a shared result. |

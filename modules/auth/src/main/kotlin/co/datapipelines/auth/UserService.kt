@@ -4,7 +4,33 @@ import co.datapipelines.pipeline.SearchNeedle
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.transaction.support.TransactionSynchronization
 import org.springframework.transaction.support.TransactionSynchronizationManager
+import java.time.Instant
 import java.util.UUID
+
+/**
+ * Typed generic conflict raised when the shared login directory refuses a System claim or reservation
+ * (#1337 §A.2). Carries only a generic reason code and correlation ID — never the address or other side.
+ */
+open class DirectoryReservationConflictException(
+    val reasonCode: String,
+    val correlationId: UUID,
+) : IllegalStateException("Login reservation unavailable ($reasonCode)")
+
+/** The directory could not decide at all: it is held or unreachable, and nothing was changed (#1337 §A.1). */
+class DirectoryUnavailableException(
+    reasonCode: String,
+    correlationId: UUID,
+) : DirectoryReservationConflictException(reasonCode, correlationId)
+
+/** Runs a System command; every answer but ownership is one typed refusal, so no caller mistakes it for "nothing changed". */
+internal fun <T> SharedLoginDirectoryPort.executeOwned(command: DirectoryReservationCommand<T>): DirectoryReservationOutcome.Owned<T> =
+    when (val outcome = execute(command)) {
+        is DirectoryReservationOutcome.Owned -> outcome
+        is DirectoryReservationOutcome.Conflict -> throw DirectoryReservationConflictException(outcome.reasonCode, outcome.correlationId)
+        is DirectoryReservationOutcome.Denied -> throw DirectoryReservationConflictException(outcome.reasonCode, outcome.correlationId)
+        is DirectoryReservationOutcome.Impaired -> throw DirectoryUnavailableException(outcome.reasonCode, outcome.correlationId)
+        is DirectoryReservationOutcome.Pending -> error("A System command never answers with a pending reservation")
+    }
 
 /**
  * User provisioning from an OIDC identity (auth.md §4.2), the per-request liveness
@@ -17,11 +43,14 @@ import java.util.UUID
  * the next must resolve to one row — otherwise one human forks into two accounts and,
  * worse, the §4.4 bootstrap-admin comparison could mint a second admin.
  */
+@Suppress("TooManyFunctions") // the account surface IS this class: sign-in, provisioning, administration
 class UserService(
     private val userRepository: UserRepository,
     private val authCache: AuthCache,
     private val authProperties: AuthProperties,
     private val auditLogger: AuditLogger,
+    private val sharedLoginDirectory: SharedLoginDirectoryPort? = null,
+    private val mfaRepository: MfaRepository? = null,
 ) {
     /**
      * The §4.2 find-or-create's answer: the row, and whether THIS call inserted it. The
@@ -31,7 +60,82 @@ class UserService(
     data class Provisioned(
         val user: User,
         val created: Boolean,
+        val bindingPin: LoginBindingPin? = null,
     )
+
+    /**
+     * Returning System login by verified namespace + exact subject (#1337 R6.1/A13).
+     * Retains the user's UUID and canonical login email even if the IdP contact email changed.
+     */
+    fun refreshReturningFederated(
+        credential: VerifiedCredentialInput,
+        displayName: String,
+        pictureUrl: String?,
+        correlationId: UUID = UUID.randomUUID(),
+    ): Provisioned {
+        val dir = checkNotNull(sharedLoginDirectory) { "SharedLoginDirectoryPort is required for federated lookup" }
+        val command =
+            DirectoryReservationCommand(
+                intentKind = ReservationIntentKind.SYSTEM_FEDERATED_RETURNING,
+                correlationId = correlationId,
+                actorSide = "system",
+                actorId = "system:federated_login",
+                side = LoginSide.SYSTEM,
+                localAccountId = UUID.randomUUID(),
+                credential = credential,
+            ) { ctx ->
+                val accountId = checkNotNull(ctx.identity?.localAccountId) { "Returning binding has no identity owner" }
+                userRepository.updateDisplayProfile(accountId, displayName, pictureUrl)
+                evictUserCache(accountId)
+                checkNotNull(userRepository.findById(accountId)) { "User $accountId vanished during returning login" }
+            }
+        val owned = dir.executeOwned(command)
+        return Provisioned(owned.value, created = false, owned.receipt.bindingPin())
+    }
+
+    /**
+     * First federated claim (brand-new user or claiming a same-account bootstrap/reset reservation)
+     * through the ONE shared login directory writer (#1337 §A.1–§A.2, R6.1/A13).
+     */
+    @Suppress("LongParameterList")
+    fun claimFederatedLogin(
+        email: String,
+        displayName: String,
+        pictureUrl: String?,
+        provider: String,
+        providerSubject: String,
+        credential: VerifiedCredentialInput,
+        correlationId: UUID = UUID.randomUUID(),
+    ): Provisioned {
+        val dir = sharedLoginDirectory ?: return findOrCreateByEmail(email, displayName, pictureUrl, provider, providerSubject)
+        // A System account linked to someone else is named as such (#187); a race past this read is refused by the directory.
+        userRepository.findByEmail(normalize(email))?.let { requireCompatible(it, provider, providerSubject) }
+        val command =
+            DirectoryReservationCommand(
+                intentKind = ReservationIntentKind.SYSTEM_FEDERATED_CLAIM,
+                correlationId = correlationId,
+                actorSide = "system",
+                actorId = "system:federated_login",
+                side = LoginSide.SYSTEM,
+                localAccountId = UUID.randomUUID(),
+                rawEmail = email,
+                credential = credential,
+                allowExistingSystemBootstrapClaim = true,
+            ) { ctx ->
+                val identity = checkNotNull(ctx.identity) { "Missing directory identity on federated claim" }
+                if (ctx.createdIdentity) {
+                    insertReservedHuman(identity, displayName, pictureUrl, provider, providerSubject, newUserNoticePending = true)
+                } else {
+                    val stored =
+                        checkNotNull(userRepository.findByIdForUpdate(identity.localAccountId)) {
+                            "System user ${identity.localAccountId} missing for directory identity ${identity.id}"
+                        }
+                    linkIfCompatible(stored, displayName, pictureUrl, provider, providerSubject)
+                }
+            }
+        val owned = dir.executeOwned(command)
+        return Provisioned(owned.value, owned.createdIdentity, owned.receipt.bindingPin())
+    }
 
     /**
      * Find-or-create by email (auth.md §4.2). On an existing account the OIDC identity is
@@ -98,6 +202,15 @@ class UserService(
         provider: String,
         providerSubject: String,
     ): User {
+        requireCompatible(stored, provider, providerSubject)
+        return linkIdentity(stored.id, displayName, pictureUrl, provider, providerSubject)
+    }
+
+    private fun requireCompatible(
+        stored: User,
+        provider: String,
+        providerSubject: String,
+    ) {
         // #215 A.6 — a key identity or the System actor is never claimable by a sign-in, whatever
         // its provider says: the kind is checked before the provider, so even a row somebody
         // flipped to the bootstrap placeholder by hand stays unclaimable.
@@ -114,7 +227,6 @@ class UserService(
                 incomingProvider = provider,
             )
         }
-        return linkIdentity(stored.id, displayName, pictureUrl, provider, providerSubject)
     }
 
     /**
@@ -140,6 +252,13 @@ class UserService(
             provider = provider,
             providerSubject = providerSubject,
         )
+        evictUserCache(id)
+        return checkNotNull(userRepository.findById(id)) { "User $id vanished mid-provisioning" }
+    }
+
+    private fun DirectoryOwnershipReceipt.bindingPin(): LoginBindingPin? = LoginBindingPin.of(bindingId, bindingRevision)
+
+    private fun evictUserCache(id: UUID) {
         authCache.invalidateUser(id)
         // A concurrent reader can reload the prior committed row while this write is still open.
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
@@ -149,7 +268,6 @@ class UserService(
                 },
             )
         }
-        return checkNotNull(userRepository.findById(id)) { "User $id vanished mid-provisioning" }
     }
 
     /**
@@ -175,6 +293,10 @@ class UserService(
         check(!configured.isNullOrEmpty()) {
             "datapipelines.auth.bootstrap-admin-email is required to pre-provision the bootstrap actor"
         }
+        val dir = sharedLoginDirectory
+        if (dir != null) {
+            return provisionBootstrapActorGuarded(dir, configured)
+        }
         userRepository.findByEmail(configured)?.let { return it }
         return try {
             createUser(
@@ -185,15 +307,47 @@ class UserService(
                 providerSubject = configured,
             )
         } catch (_: DuplicateKeyException) {
-            // Two instances seeding against one fresh database race here (ARCH-AUDIT M5):
-            // both pass the find above, one wins the insert, and the loser would otherwise
-            // crash its own context startup inside afterSingletonsInstantiated(). The winner's
-            // row is exactly what "create-if-absent" wants kept — re-read and return it, the
-            // same catch-and-reread shape as LocalPasswordService.createLocalUser.
             checkNotNull(userRepository.findByEmail(configured)) {
                 "Bootstrap actor $configured lost the insert race but is absent on re-read"
             }
         }
+    }
+
+    /**
+     * Every replica derives the same intent from the configured address, so the loser of a first-boot race joins the
+     * winner's row. An address reserved by anything else is a typed conflict: this path never adopts a foreign row.
+     */
+    private fun provisionBootstrapActorGuarded(
+        dir: SharedLoginDirectoryPort,
+        configured: String,
+    ): User {
+        userRepository.findByEmail(configured)?.takeIf { it.isHuman }?.let { return it }
+        val command =
+            DirectoryReservationCommand(
+                intentKind = ReservationIntentKind.SYSTEM_BOOTSTRAP_PROVISION,
+                intentId = UUID.nameUUIDFromBytes("system-bootstrap:$configured".toByteArray()),
+                actorSide = "system",
+                actorId = "system:bootstrap_seeder",
+                side = LoginSide.SYSTEM,
+                localAccountId = UUID.randomUUID(),
+                rawEmail = configured,
+            ) { ctx ->
+                val identity = checkNotNull(ctx.identity) { "Missing directory identity on bootstrap provision" }
+                if (ctx.createdIdentity) {
+                    insertReservedHuman(
+                        identity,
+                        displayName = identity.normalizedEmail.substringBefore('@'),
+                        pictureUrl = null,
+                        provider = BOOTSTRAP_PROVIDER,
+                        providerSubject = identity.normalizedEmail,
+                    )
+                } else {
+                    checkNotNull(userRepository.findById(identity.localAccountId)) {
+                        "Bootstrap actor missing for existing System identity ${identity.id}"
+                    }
+                }
+            }
+        return dir.executeOwned(command).value
     }
 
     /**
@@ -364,15 +518,15 @@ class UserService(
         normalizedEmail: String,
         displayName: String,
     ): User {
-        // §4.5: the system service account is not an account anybody administers. Its row
-        // already holds this email, so the insert would fail on the UNIQUE constraint anyway —
-        // refusing here makes the reason legible instead of leaving it to a race-shaped error.
         require(normalizedEmail != SYSTEM_ACTOR_EMAIL) {
             "$SYSTEM_ACTOR_EMAIL is the reserved system service account (auth.md §4.5); it has no local credential"
         }
-        // #215: the key identities' domain is reserved the same way — no person is created in it.
         require(!normalizedEmail.endsWith("@$KEY_IDENTITY_DOMAIN")) {
             "@$KEY_IDENTITY_DOMAIN is reserved for key identities (auth.md §4.5); it has no local credential"
+        }
+        val dir = sharedLoginDirectory
+        if (dir != null) {
+            return createLocalAccountGuarded(dir, normalizedEmail, displayName)
         }
         return createUser(
             normalizedEmail = normalizedEmail,
@@ -381,6 +535,60 @@ class UserService(
             provider = LOCAL_PROVIDER,
             providerSubject = normalizedEmail,
         )
+    }
+
+    private fun createLocalAccountGuarded(
+        dir: SharedLoginDirectoryPort,
+        rawEmail: String,
+        displayName: String,
+    ): User {
+        val command =
+            DirectoryReservationCommand(
+                intentKind = ReservationIntentKind.SYSTEM_LOCAL_CREATE,
+                actorSide = "system",
+                actorId = "system:local_account_create",
+                side = LoginSide.SYSTEM,
+                localAccountId = UUID.randomUUID(),
+                rawEmail = rawEmail,
+            ) { ctx ->
+                val identity = checkNotNull(ctx.identity) { "Missing directory identity on local account create" }
+                insertReservedHuman(
+                    identity,
+                    displayName,
+                    pictureUrl = null,
+                    provider = LOCAL_PROVIDER,
+                    providerSubject = identity.normalizedEmail,
+                )
+            }
+        return dir.executeOwned(command).value
+    }
+
+    /** Inserts the human that owns [identity]: the reserved UUID and address, tied to the directory row. */
+    @Suppress("LongParameterList")
+    private fun insertReservedHuman(
+        identity: AuthIdentityRow,
+        displayName: String,
+        pictureUrl: String?,
+        provider: String,
+        providerSubject: String,
+        newUserNoticePending: Boolean = false,
+    ): User {
+        val created =
+            userRepository.insert(
+                email = identity.normalizedEmail,
+                displayName = displayName,
+                profilePictureUrl = pictureUrl,
+                provider = provider,
+                providerSubject = providerSubject,
+                isAdmin = isBootstrapAdmin(identity.normalizedEmail),
+                kind = UserKind.HUMAN,
+                newUserNoticePending = newUserNoticePending,
+                id = identity.localAccountId,
+                authIdentityId = identity.id,
+                authIdentitySide = LoginSide.SYSTEM.wire,
+            )
+        auditBootstrapGrant(created)
+        return created
     }
 
     /** Cached (D13, ~60s) `users.is_active` — read on every authenticated request. */
@@ -472,12 +680,46 @@ class UserService(
         actorId: UUID,
     ): Boolean {
         if (administrableUser(targetId) == null) return false
+        val dir = sharedLoginDirectory
+        if (dir != null) {
+            return resetIdentityGuarded(dir, targetId, actorId)
+        }
         val changed = userRepository.resetIdentityToBootstrap(targetId)
         if (changed) {
-            authCache.invalidateUser(targetId)
+            evictUserCache(targetId)
+            mfaRepository?.invalidateOpenChallenges(targetId, Instant.now())
             auditLogger.log(event = "auth.user.identity_reset", userId = targetId, details = mapOf("actor" to actorId.toString()))
         }
         return changed
+    }
+
+    private fun resetIdentityGuarded(
+        dir: SharedLoginDirectoryPort,
+        targetId: UUID,
+        actorId: UUID,
+    ): Boolean {
+        val command =
+            DirectoryReservationCommand(
+                intentKind = ReservationIntentKind.SYSTEM_IDENTITY_RESET,
+                actorSide = "system",
+                actorId = actorId.toString(),
+                side = LoginSide.SYSTEM,
+                localAccountId = targetId,
+            ) { ctx ->
+                val changed = userRepository.resetIdentityToBootstrap(targetId)
+                val didReset = changed || ctx.binding != null
+                if (didReset) {
+                    mfaRepository?.invalidateOpenChallenges(targetId, Instant.now())
+                    evictUserCache(targetId)
+                    auditLogger.log(
+                        event = "auth.user.identity_reset",
+                        userId = targetId,
+                        details = mapOf("actor" to actorId.toString()),
+                    )
+                }
+                didReset
+            }
+        return dir.executeOwned(command).value
     }
 
     /** Stores the user's theme choice (metadata-db §4.1); `null` = follow the deployment default. */
@@ -494,7 +736,27 @@ class UserService(
         active: Boolean,
         actorId: UUID,
         event: String,
-    ): Boolean = auditedFlip(targetId, actorId, event) { userRepository.setActive(it, active) }
+    ): Boolean {
+        val dir = sharedLoginDirectory ?: return auditedFlip(targetId, actorId, event) { userRepository.setActive(it, active) }
+        val command =
+            DirectoryReservationCommand(
+                intentKind = ReservationIntentKind.SYSTEM_ACCOUNT_STATE_CHANGE,
+                actorSide = "system",
+                actorId = actorId.toString(),
+                side = LoginSide.SYSTEM,
+                localAccountId = targetId,
+                desiredActive = active,
+            ) {
+                val changed = userRepository.setActive(targetId, active)
+                if (changed) {
+                    if (!active) mfaRepository?.invalidateOpenChallenges(targetId, Instant.now())
+                    evictUserCache(targetId)
+                    auditLogger.log(event = event, userId = targetId, details = mapOf("actor" to actorId.toString()))
+                }
+                changed
+            }
+        return dir.executeOwned(command).value
+    }
 
     /**
      * Applies [flip], and on a real transition evicts the liveness cache and writes the

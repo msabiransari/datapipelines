@@ -5,6 +5,8 @@ import co.datapipelines.application.business.BusinessMetadataRuntime
 import co.datapipelines.application.business.BusinessMetadataSpec
 import co.datapipelines.application.business.BusinessOperatorFacade
 import co.datapipelines.application.business.BusinessRepositories
+import co.datapipelines.auth.AuthProviderRepository
+import co.datapipelines.auth.SharedLoginDirectoryPort
 import co.datapipelines.auth.business.BusinessCustomRoleRepository
 import co.datapipelines.auth.business.BusinessDefinitionRepository
 import co.datapipelines.auth.business.BusinessGrantRepository
@@ -36,6 +38,7 @@ class BusinessWebConfiguration {
 
     /** The four Business ports in their production form; what a later lane owns is refused until that lane lands. */
     @Bean
+    @Suppress("LongParameterList")
     fun businessMetadataRuntime(
         installationRepository: BusinessInstallationRepository,
         identityRepository: BusinessIdentityRepository,
@@ -44,6 +47,8 @@ class BusinessWebConfiguration {
         grantRepository: BusinessGrantRepository,
         @Qualifier("metadataTransactionManager") transactionManager: PlatformTransactionManager,
         authorityTransitionRuntime: AuthorityTransitionRuntime,
+        sharedLoginDirectoryPort: SharedLoginDirectoryPort,
+        authProviderRepository: AuthProviderRepository,
     ): BusinessMetadataRuntime =
         BusinessMetadataRuntime.create(
             BusinessMetadataSpec.over(
@@ -57,6 +62,8 @@ class BusinessWebConfiguration {
                     ),
                 metadataTransactionManager = transactionManager,
                 authority = authorityTransitionRuntime,
+                sharedLoginDirectory = sharedLoginDirectoryPort,
+                providerRepository = authProviderRepository,
             ),
         )
 }

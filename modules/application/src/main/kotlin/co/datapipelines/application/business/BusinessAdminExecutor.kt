@@ -53,6 +53,8 @@ internal class BusinessAdminExecutor(
             } else {
                 transactions.run { status -> applyDirect(attempt, status) }
             }
+        } catch (ex: BusinessDirectoryRefusal) {
+            failed(attempt, ex.failure, ex)
         } catch (ex: DataIntegrityViolationException) {
             failed(attempt, OpResult.Fail(BusinessError.CONFLICT, "constraint_conflict"), ex)
         } catch (ex: DataAccessException) {

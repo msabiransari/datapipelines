@@ -23,6 +23,9 @@ class MfaLoginCompletion(
     private val mailNotices: MailNotices = MailNotices.NONE,
     private val consentReturnEnabled: Boolean = false,
     private val signInGate: ProviderSignInGate? = null,
+    private val sharedLoginDirectory: SharedLoginDirectoryPort? = null,
+    private val userRepository: UserRepository? = null,
+    private val invitations: LoginInvitationConsumer? = null,
 ) {
     private val tx = TransactionTemplate(transactionManager)
 
@@ -45,8 +48,13 @@ class MfaLoginCompletion(
         }
 
     /**
-     * Checks a provider challenge before resolving its workspace, then rechecks under the provider row's share lock.
-     * The notice claim, last login, success audit and session are issued only after that second check.
+     * Completes a verified sign-in in three steps, so no lock is held while the workspace is resolved:
+     *
+     * 1. one short transaction verifies the live login identity (under the provider pin for a provider sign-in) and
+     *    consumes the pending invitations of exactly that person (#1337);
+     * 2. the workspace is resolved with no transaction and no pooled connection held (#1293);
+     * 3. a second transaction verifies the identity again. The notice claim, last login, success audit and session are
+     *    issued only there, so a change during step 2 refuses the completion before those writes.
      */
     fun completeLogin(
         user: User,
@@ -56,18 +64,64 @@ class MfaLoginCompletion(
         sourceIp: String?,
         userAgent: String?,
     ): CompletedSession {
+        val proved = underLiveIdentity(user, challenge) { live -> live.also { invitations?.consume(it) } }
+        val workspace = workspaceService.workspaceForLogin(proved, proved.email, challenge.loginMethod)?.name
+        return underLiveIdentity(proved, challenge) { live ->
+            issueLogin(live, challenge, factorEpoch, now, sourceIp, userAgent, workspace)
+        }
+    }
+
+    /** Runs [work] in one transaction that holds the user row, and for a provider sign-in the provider row, unchanged. */
+    private fun <T> underLiveIdentity(
+        user: User,
+        challenge: MfaChallenge,
+        work: (User) -> T,
+    ): T {
         val gate = signInGate
         if (challenge.loginMethod != LoginMethod.OIDC || gate == null) {
-            return issueLogin(user, challenge, factorEpoch, now, sourceIp, userAgent)
+            return requireNotNull(tx.execute { Completed(work(verifyLiveLoginIdentity(user, challenge))) }).value
         }
-        requireHeld(challenge, gate.underPin(challenge.providerPin, registrationId = null) {})
-        val workspace = workspaceService.workspaceForLogin(user, user.email, challenge.loginMethod)?.name
         return requireHeld(
             challenge,
-            gate.underPin(challenge.providerPin, registrationId = null) {
-                issueLogin(user, challenge, factorEpoch, now, sourceIp, userAgent, workspace)
-            },
+            gate.underPin(challenge.providerPin, registrationId = null) { work(verifyLiveLoginIdentity(user, challenge)) },
         )
+    }
+
+    private class Completed<T>(
+        val value: T,
+    )
+
+    /**
+     * #1337 A.2: under the completing transaction, the System human is still active, its directory identity is ACTIVE at
+     * the canonical email, and for a provider sign-in the binding is ACTIVE at the exact pinned revision.
+     */
+    private fun verifyLiveLoginIdentity(
+        user: User,
+        challenge: MfaChallenge,
+    ): User {
+        val live = if (userRepository == null) user else userRepository.findByIdForUpdate(user.id)
+        if (live == null || !live.isHuman || !live.isActive) {
+            throw SessionInvalidException("Account is no longer active for sign-in")
+        }
+        val dir = sharedLoginDirectory ?: return live
+        if (!holdsLiveCredential(dir, live, challenge)) {
+            throw SessionInvalidException("The login identity of this sign-in is no longer active")
+        }
+        return live
+    }
+
+    private fun holdsLiveCredential(
+        dir: SharedLoginDirectoryPort,
+        live: User,
+        challenge: MfaChallenge,
+    ): Boolean {
+        val identity = dir.findSystemIdentityByAccount(live.id)
+        val pin = challenge.bindingPin
+        return when {
+            identity?.state != DirectoryReservationState.ACTIVE || identity.normalizedEmail != live.email -> false
+            challenge.loginMethod != LoginMethod.OIDC -> true
+            else -> pin != null && pin.matches(dir.findBindingForSide(pin.id, LoginSide.SYSTEM), live.id)
+        }
     }
 
     private fun <T> requireHeld(
@@ -89,7 +143,7 @@ class MfaLoginCompletion(
         now: Instant,
         sourceIp: String?,
         userAgent: String?,
-        activeWorkspace: String? = workspaceService.workspaceForLogin(user, user.email, challenge.loginMethod)?.name,
+        activeWorkspace: String?,
     ): CompletedSession {
         sendPendingNotice(user, activeWorkspace)
         userService.updateLastLogin(user.id)
@@ -115,6 +169,8 @@ class MfaLoginCompletion(
                 primaryAtEpochSeconds = challenge.primaryAuthenticatedAt.epochSecond,
                 providerId = challenge.providerPin?.id,
                 providerRevision = challenge.providerPin?.revision,
+                bindingId = challenge.bindingPin?.id,
+                bindingRevision = challenge.bindingPin?.revision,
             )
         return CompletedSession(
             jwt = jwt,
@@ -145,6 +201,7 @@ class MfaLoginCompletion(
         now: Instant,
         returnTo: String,
         providerPin: ProviderPin? = null,
+        bindingPin: LoginBindingPin? = null,
     ): CompletedSession {
         val jwt =
             jwtService.issue(
@@ -156,6 +213,8 @@ class MfaLoginCompletion(
                 primaryAtEpochSeconds = primaryAuthenticatedAt.epochSecond,
                 providerId = providerPin?.id,
                 providerRevision = providerPin?.revision,
+                bindingId = bindingPin?.id,
+                bindingRevision = bindingPin?.revision,
             )
         return CompletedSession(
             jwt = jwt,

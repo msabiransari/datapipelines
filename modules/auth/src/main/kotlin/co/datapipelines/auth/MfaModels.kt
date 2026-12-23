@@ -86,6 +86,8 @@ data class MfaChallenge(
     val createdAt: Instant,
     /** The provider pin of a provider sign-in (#1293 r5, R5-D3); null for a local password challenge or an old row. */
     val providerPin: ProviderPin? = null,
+    /** The shared directory binding pin of a provider sign-in (#1337, V78); null for local password challenges. */
+    val bindingPin: LoginBindingPin? = null,
 ) {
     override fun toString(): String =
         "MfaChallenge(id=$id, memberId=$memberId, purpose=$purpose, attempts=$failedAttempts/$maxAttempts, expiresAt=$expiresAt)"

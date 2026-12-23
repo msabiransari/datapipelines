@@ -245,6 +245,8 @@ internal object TestMfaSupport {
                         provider = challenge.provider,
                         // The same primary login: a provider sign-in keeps its pin, or completion refuses it (#1293 P5).
                         providerPin = challenge.providerPin,
+                        // Likewise the credential it proved (#1337).
+                        bindingPin = challenge.bindingPin,
                     )
                 val started = mfaService.startEnrollment(fresh.rawToken, recovery.enrollmentToken, "127.0.0.1")
                 val display = (started as MfaService.EnrollStartResult.DisplayOnce).display

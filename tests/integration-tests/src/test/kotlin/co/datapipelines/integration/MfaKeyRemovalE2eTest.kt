@@ -74,8 +74,10 @@ class MfaKeyRemovalE2eTest {
         val id = UUID.randomUUID()
         val hash = E2eAuth.argon2Hash(PASSWORD)
         sql(
-            "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin, password_hash) " +
-                "VALUES ('$id', '$email', 'Removal Member', 'local', '$email', TRUE, FALSE, '$hash')",
+            SharedE2e.withHumanDirectory(
+                "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin, password_hash) " +
+                    "VALUES ('$id', '$email', 'Removal Member', 'local', '$email', TRUE, FALSE, '$hash')",
+            ),
         )
         val secret = E2eMfa.generateBase32Secret()
         val sealed = E2eMfa.sealSeed(K2, id, secret, keyVersion = 2)

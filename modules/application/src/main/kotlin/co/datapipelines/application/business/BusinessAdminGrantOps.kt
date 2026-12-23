@@ -225,11 +225,12 @@ internal class BusinessAdminGrantOps(
     ): OpResult =
         OpResult.Ok("restore_quarantine:epoch=${facts.installation.restoreEpoch + 1}", rotateRestoreEpoch = true) {
             val reason = cmd.reason.trim()
-            cmd.revokedAssignmentIds.sortedBy { it.toString() }.mapNotNull(grantRepo::findAssignmentForUpdate).forEach {
+            // The rows and their directory keys are locked already (r4 E9): this write takes no lock of its own.
+            facts.restored.assignments.forEach {
                 if (it.status != "REVOKED") grantRepo.updateAssignmentStatus(it.id, "REVOKED", it.sourceRevision + 1, reason)
             }
-            cmd.revokedLinkIds.sortedBy { it.toString() }.mapNotNull(identityRepo::findIdentityLinkForUpdate).forEach {
-                if (it.status != "REVOKED") identityRepo.revokeIdentityLink(it.id, it.sourceRevision + 1, reason)
+            facts.restored.links.forEach {
+                if (it.status != "REVOKED") identityOps.revokeWithDirectory(facts, it, it.sourceRevision + 1, reason)
             }
             identityRepo.quarantinePendingLinks()
             identityRepo.revokeAllActiveSessions()

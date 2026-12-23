@@ -68,6 +68,34 @@ data class BusinessIdentityLinkRow(
     val sourceRevision: Long,
     val revokedAt: Instant?,
     val providerId: UUID? = null,
+    val authBindingId: UUID,
+)
+
+/** Non-authenticating raw target intent (`CreatePendingIdentityLink`, V3 `business_auth.identity_link_intents`). */
+data class BusinessIdentityLinkIntentRow(
+    val id: UUID,
+    val principalId: UUID,
+    val issuer: String,
+    val subject: String,
+    val status: String,
+    val revision: Long,
+    val sourceRevision: Long,
+    val revokedAt: Instant?,
+)
+
+/** Staged verified enrollment attempt (`#1254`, V3 `business_auth.identity_link_attempts`). */
+data class BusinessIdentityLinkAttemptRow(
+    val attemptId: UUID,
+    val linkId: UUID,
+    val principalId: UUID,
+    val providerId: UUID,
+    val providerRevision: Long,
+    val authIdentityId: UUID,
+    val authBindingId: UUID,
+    val generation: Long,
+    val state: String,
+    val domainReceiptId: String?,
+    val expectedPinsJson: String,
 )
 
 data class BusinessMembershipRow(
@@ -448,6 +476,100 @@ class BusinessSetupException(
     cause: Throwable? = null,
 ) : RuntimeException(message, cause)
 
+/**
+ * Internal verified intent supplied only by #1298's configured startup caller to
+ * [BusinessSetupService.reserveConfiguredSetup] (#1337 §A.2).
+ */
+data class VerifiedConfiguredSetupIntent(
+    val intentId: UUID,
+    val operatorId: String,
+    val evidenceRef: String,
+    val reasonCode: String,
+    val correlationId: UUID = UUID.randomUUID(),
+)
+
+/** Committed result of [BusinessSetupService.reserveConfiguredSetup] (#1337 §A.2). */
+data class BusinessConfiguredSetupResult<T>(
+    val targetPrincipalId: UUID,
+    val identityId: UUID,
+    val identityRevision: Long,
+    val generation: Long,
+    val value: T,
+    val correlationId: UUID,
+)
+
+/** Verified Business enrollment attempt passed to `reservePending` (#1337 §A.2, #1254). */
+data class VerifiedBusinessEnrollmentAttempt(
+    val attemptId: UUID,
+    val linkId: UUID,
+    val principalId: UUID,
+    val providerId: UUID,
+    val providerRevision: Long,
+    val issuer: String,
+    val subject: String,
+    val verifiedEmail: String,
+    val sourceRevision: Long = 1L,
+    val actorId: String = "business:enrollment",
+    val correlationId: UUID = UUID.randomUUID(),
+) {
+    override fun toString(): String =
+        "VerifiedBusinessEnrollmentAttempt(attemptId=$attemptId, linkId=$linkId, principalId=$principalId, providerId=$providerId)"
+}
+
+/** Result of `reservePending` handed to #1254 / #1300 (#1337 §A.2). */
+data class BusinessEnrollmentReservation(
+    val attemptId: UUID,
+    val linkId: UUID,
+    val principalId: UUID,
+    val identityId: UUID,
+    val identityRevision: Long,
+    val bindingId: UUID,
+    val bindingRevision: Long,
+    val generation: Long,
+    val correlationId: UUID,
+)
+
+/** Result of verifying an enrollment attempt (#1254). Production default refuses missing verifier. */
+sealed interface AttemptVerificationResult {
+    data object Verified : AttemptVerificationResult
+
+    data class Refused(
+        val reasonCode: String,
+    ) : AttemptVerificationResult
+}
+
+/** Port implemented by #1254 (isolated test doubles in test source sets only; production defaults FAIL_CLOSED). */
+fun interface BusinessIdentityAttemptVerifier {
+    fun verifyAttempt(attempt: VerifiedBusinessEnrollmentAttempt): AttemptVerificationResult
+
+    companion object {
+        val FAIL_CLOSED: BusinessIdentityAttemptVerifier =
+            BusinessIdentityAttemptVerifier { AttemptVerificationResult.Refused("verifier_unavailable") }
+    }
+}
+
+/** Result of verifying a committed #1300 domain receipt. Production default refuses missing verifier. */
+sealed interface DomainReceiptVerificationResult {
+    data object Confirmed : DomainReceiptVerificationResult
+
+    data class Refused(
+        val reasonCode: String,
+    ) : DomainReceiptVerificationResult
+}
+
+/** Port implemented by #1300 (isolated test doubles in test source sets only; production defaults FAIL_CLOSED). */
+fun interface BusinessDomainReceiptVerifier {
+    fun verifyCommittedReceipt(
+        attempt: BusinessIdentityLinkAttemptRow,
+        domainReceiptId: String,
+    ): DomainReceiptVerificationResult
+
+    companion object {
+        val FAIL_CLOSED: BusinessDomainReceiptVerifier =
+            BusinessDomainReceiptVerifier { _, _ -> DomainReceiptVerificationResult.Refused("verifier_unavailable") }
+    }
+}
+
 /** The rows a Business reduction ends, with fixed SQL expressions for reading their state and revision. */
 enum class BusinessReductionTarget(
     val wire: String,
@@ -457,7 +579,17 @@ enum class BusinessReductionTarget(
 ) {
     ASSIGNMENT("assignment", "business_auth.assignments", revisionColumn = "grant_revision"),
     PRINCIPAL("principal", "business_auth.principals"),
-    IDENTITY_LINK("identity_link", "business_auth.identity_links"),
+
+    /**
+     * One link lineage (#1337 r3 D3): the bound link, or the raw target intent of the same id while no bound link exists.
+     * Revoking either is the same `RevokeIdentityLink` reduction with the same receipt.
+     */
+    IDENTITY_LINK(
+        "identity_link",
+        "(SELECT l.id, l.status, l.revision FROM business_auth.identity_links l " +
+            "UNION ALL SELECT i.id, i.status, i.revision FROM business_auth.identity_link_intents i " +
+            "WHERE NOT EXISTS (SELECT 1 FROM business_auth.identity_links b WHERE b.id = i.id)) AS link_lineage",
+    ),
     MEMBERSHIP("membership", "business_auth.memberships"),
     CLIENT_ADMISSION("client_admission", "business_auth.client_admissions"),
     CLIENT("client", "business_auth.clients", stateExpression = "CASE WHEN enabled THEN 'ENABLED' ELSE 'DISABLED' END"),

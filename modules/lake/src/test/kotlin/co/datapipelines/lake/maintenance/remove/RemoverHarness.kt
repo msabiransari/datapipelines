@@ -99,12 +99,13 @@ internal class RemoverHarness(
         close()
         LakeTestDb.reset()
         LakeTestDb.ownerJdbc.execute("TRUNCATE lake_tables_managed, lake_namespaces CASCADE")
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (?, ?, 'Lane 958', 'google', ?) " +
-                "ON CONFLICT (id) DO NOTHING",
-            ACTOR,
-            "lane958@example.com",
-            "sub-958",
+        LakeTestDb.insertHumanUser(
+            jdbc = jdbc,
+            email = "lane958@example.com",
+            displayName = "Lane 958",
+            provider = "google",
+            providerSubject = "sub-958",
+            id = ACTOR,
         )
         emptyBucket()
         clock.reset()

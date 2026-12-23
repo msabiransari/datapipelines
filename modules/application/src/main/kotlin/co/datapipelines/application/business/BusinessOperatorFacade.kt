@@ -1,5 +1,7 @@
 package co.datapipelines.application.business
 
+import co.datapipelines.auth.DirectoryWriteContext
+import co.datapipelines.auth.business.BusinessConfiguredSetupResult
 import co.datapipelines.auth.business.BusinessInstallationRepository
 import co.datapipelines.auth.business.BusinessSetupConfirmRequest
 import co.datapipelines.auth.business.BusinessSetupConfirmResult
@@ -7,6 +9,7 @@ import co.datapipelines.auth.business.BusinessSetupException
 import co.datapipelines.auth.business.BusinessSetupIssueRequest
 import co.datapipelines.auth.business.BusinessSetupIssueResult
 import co.datapipelines.auth.business.BusinessSetupService
+import co.datapipelines.auth.business.VerifiedConfiguredSetupIntent
 import org.slf4j.LoggerFactory
 import org.springframework.dao.DataAccessException
 import org.springframework.transaction.PlatformTransactionManager
@@ -49,6 +52,21 @@ class BusinessOperatorFacade(
         audited(
             Attempt("business.setup.confirm", request.correlationId, request.targetPrincipalId, request.operatorId),
         ) { setupService.confirmProof(request) }
+
+    fun <T : Any> reserveConfiguredSetup(
+        verifiedSetupIntent: VerifiedConfiguredSetupIntent,
+        targetUuid: UUID,
+        declaredEmail: String,
+        writeLoginlessSetup: (DirectoryWriteContext) -> T,
+    ): BusinessConfiguredSetupResult<T> =
+        audited(
+            Attempt(
+                "business.configured_setup.reserve",
+                verifiedSetupIntent.correlationId,
+                targetUuid,
+                verifiedSetupIntent.operatorId,
+            ),
+        ) { setupService.reserveConfiguredSetup(verifiedSetupIntent, targetUuid, declaredEmail, writeLoginlessSetup) }
 
     private fun issueAttempt(
         action: String,

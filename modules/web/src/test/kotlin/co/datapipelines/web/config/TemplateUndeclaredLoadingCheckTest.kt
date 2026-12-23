@@ -54,12 +54,17 @@ class TemplateUndeclaredLoadingCheckTest {
     fun setUp() {
         // The CASCADE reaches workspaces (workspace_id) and templates (created_by), so every case starts bare.
         SharedPostgres.ownerJdbc.execute("TRUNCATE templates, users, workspaces CASCADE")
+        SharedPostgres.ownerJdbc.update("DELETE FROM auth_identities WHERE local_account_id = '$actor'")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name) VALUES ('$workspace', 'boot-check', 'boot-check') ON CONFLICT DO NOTHING",
         )
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'T', 'google', :sub)",
-            mapOf("id" to actor, "email" to "u$actor@example.com", "sub" to "sub-$actor"),
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = actor,
+            email = "u$actor@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$actor",
         )
     }
 

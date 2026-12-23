@@ -2,6 +2,8 @@ package co.datapipelines.auth
 
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.SmartInitializingSingleton
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
 
 /**
  * Seeds the FIRST ADMIN's initial local credential from config (auth.md §5A.2) —
@@ -38,8 +40,10 @@ class LocalAdminSeeder(
     private val secretHasher: SecretHasher,
     private val authProperties: AuthProperties,
     private val auditLogger: AuditLogger,
+    transactionManager: PlatformTransactionManager? = null,
 ) : SmartInitializingSingleton {
     private val log = LoggerFactory.getLogger(LocalAdminSeeder::class.java)
+    private val tx = transactionManager?.let(::TransactionTemplate)
 
     override fun afterSingletonsInstantiated() = seedIfConfigured()
 
@@ -96,20 +100,41 @@ class LocalAdminSeeder(
             return
         }
 
-        // The ONE creation path (§4.4): insert + bootstrap-admin grant + its audit,
-        // with the 'bootstrap' provider placeholder the first OIDC login completes.
-        val user = userService.provisionBootstrapActor()
+        // The ONE creation path (§4.4, #1337 §A.2): commit reservation, user row and password together.
+        // A losing System bootstrap raises a generic conflict, creates no super admin and never logs the address.
         val encoded = hash ?: secretHasher.hash(checkNotNull(plaintext))
-        userRepository.setPassword(user.id, encoded, mustChange = true)
-        auditLogger.log(
-            "auth.password.seeded",
-            userId = user.id,
-            details = mapOf("actor" to "config", "email" to email, "form" to if (hash != null) "hash" else "plaintext"),
-        )
+        val form = if (hash != null) "hash" else "plaintext"
+        val user = seedAdmin(encoded, form)
         log.warn(
-            "event=auth.local.seeded email={} " +
+            "event=auth.local.seeded user_id={} " +
                 "message=\"local admin credential seeded from config; it MUST be changed at first login (auth.md §5A.4)\"",
-            email,
+            user.id,
         )
     }
+
+    /** Reservation, user row, password and audit row in one transaction; a lost reservation creates nothing. */
+    private fun seedAdmin(
+        encoded: String,
+        form: String,
+    ): User =
+        try {
+            val seedTx: () -> User = {
+                val created = userService.provisionBootstrapActor()
+                userRepository.setPassword(created.id, encoded, mustChange = true)
+                auditLogger.log(
+                    "auth.password.seeded",
+                    userId = created.id,
+                    details = mapOf("actor" to "config", "form" to form),
+                )
+                created
+            }
+            tx?.execute { seedTx() } ?: seedTx()
+        } catch (conflict: DirectoryReservationConflictException) {
+            log.warn(
+                "event=auth.local.seed_conflict reason={} correlation_id={}",
+                conflict.reasonCode,
+                conflict.correlationId,
+            )
+            throw conflict
+        }
 }

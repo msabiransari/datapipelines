@@ -426,7 +426,7 @@ class MfaKeyRetirementIntegrationTest {
 
         fun insertUser(prefix: String): User {
             val id = UUID.randomUUID().toString()
-            return users.insert("$prefix-$id@example.test", "Member $prefix", null, "test", "$prefix-$id", isAdmin = false)
+            return users.insertHumanFixture("$prefix-$id@example.test", "Member $prefix", null, "test", "$prefix-$id", isAdmin = false)
         }
 
         fun seedActiveFactor(

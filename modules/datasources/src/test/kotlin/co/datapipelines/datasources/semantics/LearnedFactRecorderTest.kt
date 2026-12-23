@@ -66,15 +66,16 @@ class LearnedFactRecorderTest {
         }
         repository = LearnedFactRepository(jdbc)
         recorder = LearnedFactRecorder(repository, SchemaIntrospector(registry), SqlProbe(registry, nodeQueryTimeoutSeconds = 60))
-        SharedPostgres.ownerJdbc.execute("TRUNCATE learned_facts, datasource_workspaces, datasources, workspaces, users CASCADE")
+        SharedPostgres.ownerJdbc.execute(
+            "TRUNCATE learned_facts, datasource_workspaces, datasources, workspaces, users, auth_identities CASCADE",
+        )
         actor =
-            checkNotNull(
-                jdbc.queryForObject(
-                    "INSERT INTO users (email, display_name, provider, provider_subject)" +
-                        " VALUES ('agent@example.com', 'Agent', 'google', 'sub-agent') RETURNING id",
-                    emptyMap<String, Any>(),
-                    UUID::class.java,
-                ),
+            SharedPostgres.insertHumanUser(
+                jdbc = jdbc.jdbcTemplate,
+                email = "agent@example.com",
+                displayName = "Agent",
+                provider = "google",
+                providerSubject = "sub-agent",
             )
         workspace =
             checkNotNull(

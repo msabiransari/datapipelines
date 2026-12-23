@@ -46,8 +46,10 @@ class ManagedLakeDeliveryE2eTest {
         jdbc.update("INSERT INTO workspaces (id, name, display_name) VALUES (?, ?, 'P4 delivery')", WORKSPACE, WORKSPACE_NAME)
         listOf(ADMIN to "super_admin", AUTHOR to "author", VIEWER to "viewer").forEach { (id, role) ->
             jdbc.update(
-                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                    "VALUES (?, ?, ?, 'test', ?, TRUE, ?)",
+                SharedE2e.withHumanDirectory(
+                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                        "VALUES (?, ?, ?, 'test', ?, TRUE, ?)",
+                ),
                 id,
                 "$role@p4delivery.test",
                 role,

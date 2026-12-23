@@ -86,10 +86,21 @@ internal class BusinessReductions(
             }
         val unknownClient = command is BusinessAdminCommand.SetClientEnabled && repos.identity.findClient(command.clientId) == null
         return when {
-            command is BusinessAdminCommand.RevokeIdentityLink && facts.link == null -> unknown("identity_link_not_found")
-            principalId != null && facts.principals[principalId] == null -> unknown(BusinessAdminIdentityOps.PRINCIPAL_NOT_FOUND)
-            unknownClient -> unknown("client_not_found")
-            else -> null
+            command is BusinessAdminCommand.RevokeIdentityLink && facts.link == null && facts.intent == null -> {
+                unknown("identity_link_not_found")
+            }
+
+            principalId != null && facts.principals[principalId] == null -> {
+                unknown(BusinessAdminIdentityOps.PRINCIPAL_NOT_FOUND)
+            }
+
+            unknownClient -> {
+                unknown("client_not_found")
+            }
+
+            else -> {
+                null
+            }
         }
     }
 
@@ -185,15 +196,17 @@ internal class BusinessReductions(
             }
         }
 
+    /** The target the first attempt closed: for a revoked link the bound link's person, or its raw intent's (#1337 r4 E8). */
     private fun receiptTarget(attempt: CommandAttempt): ReductionTarget {
-        val link = (attempt.command as? BusinessAdminCommand.RevokeIdentityLink)?.let { repos.identity.findIdentityLink(it.linkId) }
+        val revokedLinkId = (attempt.command as? BusinessAdminCommand.RevokeIdentityLink)?.linkId
         val facts =
             CommandFacts(
                 attempt = attempt,
                 installation = requireNotNull(repos.installation.findInstallation()) { "The installation row disappeared" },
                 now = repos.installation.currentDbTime(),
                 principals = emptyMap(),
-                link = link,
+                link = revokedLinkId?.let(repos.identity::findIdentityLink),
+                intent = revokedLinkId?.let(repos.identity::findIdentityLinkIntent),
             )
         return requireNotNull(ReductionTarget.of(facts)) { "A reduction receipt has no target" }
     }

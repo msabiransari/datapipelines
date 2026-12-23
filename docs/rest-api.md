@@ -1,9 +1,9 @@
 # REST API + SSE Specification
 
-**Status:** v2.157 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
+**Status:** v2.158 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Auth spec](auth.md)
-**Last updated:** 2026-12-18
+**Last updated:** 2026-12-22
 
 ---
 
@@ -2031,6 +2031,8 @@ DELETE /api/system/v1/admin/auth/providers/{id}   — terminally revoke a provid
 
 Secrets are write-only and never returned in responses or audit details. All mutating routes accept `Idempotency-Key` and enforce optimistic concurrency (`expected_revision`, `409` on mismatch or revoked terminal state).
 
+**Subject space (#1337).** The registry stores which issuer or provider a sign-in subject belongs to, and reserved credentials depend on it. A change that would move them to another subject space (another issuer, another protocol, or a client whose subjects can not be compared) answers `409` with one of the provider subject space reasons in [Enums](enums.md), and leaves the row, the revision and every binding as they were.
+
 **Closing and restoring authority (#1293 round 2).** A change that ends authority (a provider set `DISABLED` or revoked, `system_enabled` turned off; on the Business side every disable or revoke) runs as one F02 transition and writes the row under that transition's fence locks. A completed transition answers `200`. A failed or terminated transition answers `409 transition_failed` and leaves the committed row and fence closed. While settlement is pending the command answers `202` with `Retry-After` and the body `{transition_id, state: "pending", expected_revision, retry_after, status_url}`; the first `202` alone carries the launch receipt in the `X-Transition-Proof` header (never in a body), and every registry answer is `Cache-Control: no-store`. A deployment without the transition runtime refuses such a change with `503` and `reason: transition_runtime_unavailable`, and changes no row. Setting an ended row back to active reopens its fence only after its transition has settled: `409 settlement_pending` before, `409` with the row still closed for a `REVOKED` row. A change that both closes and reopens, or closes two authorities, is refused `409 one_authority_per_command`; send it as two requests.
 
 **Repeats.** A repeated mutation with the same `Idempotency-Key` from the same caller and the same body is answered from its stored receipt alone: the status class of the first answer, `replayed: true`, the receipt `state`, its `transition_id`, and `result` (`id`, `state`, `revision` of the row as the command left it); a pending one repeats the pending keys and `Retry-After` and no proof. Failed and terminated transitions store a rejected receipt. The first answer and each repeat return `409` with `state: "rejected"`, `reason: "transition_failed"`, and `transition_id`. The first answer carries `replayed: false` and subsequent answers carry `replayed: true`. The rejected answer carries no `result` key. The same key with any field changed is `409 idempotency_digest_mismatch`; a client secret enters that digest only as an HMAC. Under the registry lock, the service checks the live caller and collection permission, then the target scope or additional permission, then reads the receipt and compares the digest. A tenant binding outside the caller's scope receives the same `404` as an unknown binding. Admission changes for a service principal require `services.manage` at Business scope even on a repeat. A `PUT` equal to the stored row answers `200` and writes nothing.
@@ -2116,7 +2118,7 @@ GET /workspaces/{name}/members
 TWO arrays, never mixed ([Auth §4.6](auth.md#46-invitations)) — a client that counts members must not count ghosts:
 
 - `members[]`: `{user_id, email, display_name, role, joined_at}` rows, oldest membership first — `role` is the member's ONE role (D1). A workspace admin of that workspace, or a super admin (D13).
-- `invitations[]`: `{email, role, invited_by, invited_at}` rows — the pending, email-keyed invitations ([Auth §4.6](auth.md#46-invitations)) whose `users` row does not exist yet, each carrying the one role it will materialise with (D20). No `user_id`: there is no user yet; the email IS the identity.
+- `invitations[]`: `{email, role, invited_by, invited_at}` rows — the pending, email-keyed invitations ([Auth §4.6](auth.md#46-invitations)) that no completed sign-in has consumed yet, each carrying the one role it will materialise with (D20). No `user_id` and no hint whether the address already belongs to an account: the email IS the identity (#1337).
 
 ### 17.7 Add member
 
@@ -2129,7 +2131,7 @@ Workspace admin or super admin (`workspace.members.manage`; D-R11 retired the `o
 TWO outcomes, distinguishable by status AND body, so a client never mistakes a ghost for a member:
 
 - **`200`** with the membership row — the `users` row existed; the person is now (or already was) a member.
-- **`202`** with `{"invited": true, "email", "role"}` — nobody by that email exists yet; an invitation ([Auth §4.6](auth.md#46-invitations)) was created, upserting over any earlier one (the latest admin decision wins, audited), and their first login materialises it.
+- **`202`** with `{"invited": true, "email", "role"}` — every other valid address. An invitation ([Auth §4.6](auth.md#46-invitations)) was created, upserting over any earlier one (the latest admin decision wins, audited), and the completed sign-in of the active System person with that address materialises it. The answer is the same for an address nobody has used, a disabled account and an address reserved elsewhere in the installation, so it never tells which one it is (#1337).
 
 A missing or non-textual `email` is the surface's generic bad-parameter 400 (`pipeline.execution.invalid_parameter_type`, `details.field = "email"`). An email the §4.3 domain allowlist would refuse at login is refused HERE with the SAME code the login would use — `auth.login.domain_not_allowed` at a 400 — because an invitation that could never be honoured is a trap. A deactivated workspace is `workspace.inactive` (404).
 
@@ -3979,6 +3981,7 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-22 | v2.158 | 1337 (#1337 shared login directory) | **§17.6, §17.7:** adding a member answers `200` only for an active System person; every other valid address gets the same `202` invitation, whatever holds the address. **§16.5:** a provider change that would move reserved credentials to another subject space answers `409`. |
 | 2026-12-18 | v2.157 | 1293 (#1293 round 6) | **§16.5:** request-only key checks preserve the public JWK write order under the installation lock. |
 | 2026-12-18 | v2.156 | 1293 (#1293 round 6) | **§16.5:** exact retries of System provider create, Business client create and service key commands return the stored receipt before live credential checks or outbound requests. |
 | 2026-12-18 | v2.155 | 1293 (#1293 round 5) | **§16.5:** a service key pin no longer accepts `approved_origins` (an unknown field, `400`); new `400` codes `private_or_symmetric_key_forbidden`, `invalid_public_key`, `managed_jwks_origin_not_approved`, `managed_jwks_kid_missing` and `native_redirect_not_approved`; key-set and native-return origins come from configuration. No route or permission changes. |

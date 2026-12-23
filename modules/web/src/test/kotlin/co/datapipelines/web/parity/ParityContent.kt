@@ -21,6 +21,7 @@ import co.datapipelines.visualization.DashboardBody
 import co.datapipelines.visualization.DashboardRepository
 import co.datapipelines.visualization.VisualizationBody
 import co.datapipelines.visualization.VisualizationRepository
+import co.datapipelines.web.SharedPostgres
 import java.sql.DriverManager
 import java.util.UUID
 
@@ -35,10 +36,13 @@ internal class ParityContent(
     private val jdbc = parityServer.jdbc
 
     fun people() {
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject)" +
-                " VALUES (:id, 'parity@example.com', 'Parity', 'google', 'parity')",
-            mapOf("id" to ACTOR),
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = ACTOR,
+            email = "parity@example.com",
+            displayName = "Parity",
+            provider = "google",
+            providerSubject = "parity",
         )
     }
 

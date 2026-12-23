@@ -165,17 +165,9 @@ open class WorkspaceService(
      * request before [resolveForSession] is asked again — keeps the instance authority
      * instead of being judged as the membership's role.
      *
-     * **The materialise step comes first (113, auth.md §4.6):** every invitation for this
-     * email becomes a membership, in the same statement that deletes the invitations, BEFORE
-     * the resolution below reads anything — so an invited user's first login lands them in
-     * the invited workspace with the invited role, and the demo join never fires for them.
-     * This is the ONE place both credential paths converge (OIDC's success handler and the
-     * local login controller both call it), which is why the hook lives here and not in
-     * either login handler: the owner's rule is about LOGGING IN, not about which provider
-     * did it. It runs on every login, not only the first — a no-op statement when no
-     * invitation exists, and it is what lets an invitation into a workspace that was
-     * deactivated at invite time materialise once the workspace is reactivated (the rows
-     * wait, 113 §B.5).
+     * **Pending invitations are already memberships here** (113, #1337): [MfaLoginCompletion] has [LoginInvitationConsumer]
+     * consume them under the lock of the verified login identity before it asks this question, so an invited user's
+     * first login lands in the invited workspace with the invited role and the demo join never fires for them.
      *
      * The demo join lives here rather than in the two login handlers so both credential paths
      * (OIDC and local) get one answer; it fires only for a user with NO membership at all, so
@@ -195,32 +187,8 @@ open class WorkspaceService(
         email: String,
         loginMethod: LoginMethod,
     ): WorkspaceContext? {
-        // #215 A.6: only a person logs in. Every login path refuses a non-human row before it
-        // gets here; this is the second line, so no invitation is ever materialised onto — and
-        // no MCP key ever minted for — the System row or a key's identity.
-        if (!user.isHuman) return null
-        val normalized = email.trim().lowercase()
-        val materialised = invitationRepository.materialiseFor(normalized, user.id)
-        if (materialised.isNotEmpty()) {
-            // The resolution below reads memberships through the cache; these memberships
-            // were born one statement ago, so the cache must never see the pre-materialise
-            // snapshot. The audit carries the INVITER (auth.md §10) — the actor who made the
-            // decision being executed here is the new user's login, not the login itself.
-            authCache.invalidateMemberships(user.id)
-            materialised.forEach { row ->
-                auditLogger.log(
-                    event = "workspace.invitation_materialised",
-                    userId = user.id,
-                    details =
-                        mapOf(
-                            "workspace" to row.workspaceName,
-                            "email" to normalized,
-                            "role" to row.role.wire,
-                            "inviter" to row.invitedBy.toString(),
-                        ),
-                )
-            }
-        }
+        // #215 A.6: only a person logs in, so no workspace is ever stamped for the System row or a key's identity.
+        if (!user.isHuman || !user.isActive || !email.trim().equals(user.email, ignoreCase = true)) return null
         val memberships = activeMemberships(user.id)
         lastUsedWorkspaceStore?.lastUsed(user.id)?.let { last ->
             memberships.firstOrNull { it.workspaceName == last }?.let { return context(user.isAdmin, it) }
@@ -533,13 +501,16 @@ open class WorkspaceService(
         // rule answered already); this is the super admin, who CAN see the greyed workspace,
         // being told the same thing the members-verbs would tell any other role.
         if (!workspace.isActive) throw WorkspaceInactiveException(name)
+        // #215 A.6 & #1337: only a PERSON is a member. The System row and a key's identity have no membership by design
+        // (record §3.3 — an identity's authority is its key's role), so their reserved addresses are refused as "no such
+        // person" before anything is written, and never turned into an invitation nobody can accept.
+        val reserved = normalized == UserService.SYSTEM_ACTOR_EMAIL || normalized.endsWith("@${UserService.KEY_IDENTITY_DOMAIN}")
         val user = userRepository.findByEmail(normalized)
-        // #215 A.6: only a PERSON is a member. The System row and a key's identity have no
-        // membership by design (record §3.3 — an identity's authority is its key's role), and
-        // they have an email, so without this they were addable. Refused as "no such person",
-        // before anything is written — and never turned into an invitation nobody can accept.
-        if (user != null && !user.isHuman) throw UnknownMemberEmailException(normalized)
-        if (user != null) {
+        if (reserved || (user != null && !user.isHuman)) throw UnknownMemberEmailException(normalized)
+        // #1337 §A.2: ONLY an active System human gets 200 Added (preserving any existing membership role).
+        // Equally valid disabled-System, unreserved and Business-reserved addresses ALL follow the exact
+        // same 202 workspace-local pending invitation path with identical list/retry/revoke behavior.
+        if (user != null && user.isActive) {
             val row =
                 workspaceRepository.addMember(workspace.id, user.id, role)
                     ?: error("membership for $normalized in $name vanished after insert")
@@ -552,9 +523,8 @@ open class WorkspaceService(
             )
             return AddMemberOutcome.Added(row)
         }
-        // The invitation branch: the person does not exist yet. Refuse emails the allowlist
-        // would refuse at login BEFORE storing anything (§B.1), then upsert — the latest
-        // admin decision wins, and the upsert is audited every time it fires.
+        // The invitation branch. Refuse emails the allowlist would refuse at login BEFORE storing anything (§B.1), then
+        // upsert — the latest admin decision wins, and the upsert is audited every time it fires.
         if (!authProperties.isDomainAllowed(normalized)) {
             throw InvitationDomainNotAllowedException(normalized)
         }

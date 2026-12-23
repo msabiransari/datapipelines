@@ -50,16 +50,16 @@ class PromotionStagedVersionRepositoryIntegrationTest {
     @BeforeEach
     fun clean() {
         SharedPostgres.ownerJdbc.execute(
-            "TRUNCATE promotion_staged_version, promotion_receipt, promotion_receive, promotion_send, workspaces, users CASCADE",
+            "TRUNCATE promotion_staged_version, promotion_receipt, promotion_receive, promotion_send, " +
+                "workspaces, auth_identity_bindings, auth_identities, users CASCADE",
         )
         actorId =
-            checkNotNull(
-                jdbc.queryForObject(
-                    "INSERT INTO users (email, display_name, provider, provider_subject) " +
-                        "VALUES (:email, 'Peer', 'google', :sub) RETURNING id",
-                    mapOf("email" to "peer-${UUID.randomUUID()}@example.com", "sub" to "sub-${UUID.randomUUID()}"),
-                    UUID::class.java,
-                ),
+            SharedPostgres.insertHumanUser(
+                jdbc,
+                email = "peer-${UUID.randomUUID()}@example.com",
+                displayName = "Peer",
+                provider = "google",
+                providerSubject = "sub-${UUID.randomUUID()}",
             )
         seedWorkspaceAndReceipt(wsA, "ws_a", opA)
         seedWorkspaceAndReceipt(wsB, "ws_b", opB)

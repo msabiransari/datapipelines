@@ -1532,8 +1532,10 @@ class LakeReferenceIndexE2eTest {
         /** The admin user and the one workspace, under the same names and ids on both deployments. */
         fun seed(jdbc: ScratchJdbc) {
             jdbc.execute(
-                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                    "VALUES ('$ADMIN_USER_ID', '$ADMIN_EMAIL', 'E2E 778', 'test', 'e2e-778-sub', TRUE, TRUE) ON CONFLICT DO NOTHING",
+                SharedE2e.withHumanDirectory(
+                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                        "VALUES ('$ADMIN_USER_ID', '$ADMIN_EMAIL', 'E2E 778', 'test', 'e2e-778-sub', TRUE, TRUE) ON CONFLICT DO NOTHING",
+                ),
             )
             val id = UUID.nameUUIDFromBytes(WORKSPACE.toByteArray(Charsets.UTF_8)).toString()
             jdbc.execute("INSERT INTO workspaces (id, name, display_name) VALUES ('$id', '$WORKSPACE', 'Lake 778') ON CONFLICT DO NOTHING")

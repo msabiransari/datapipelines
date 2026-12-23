@@ -26,6 +26,7 @@ import co.datapipelines.auth.BusinessRequestAuthorizer
 import co.datapipelines.auth.ClientAddressResolver
 import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.auth.SameOriginGuard
+import co.datapipelines.auth.SharedLoginDirectoryPort
 import co.datapipelines.auth.business.BusinessAdmissionScopeRow
 import co.datapipelines.auth.business.BusinessClientAdmissionRow
 import co.datapipelines.auth.business.BusinessClientRow
@@ -388,6 +389,7 @@ class AdminAuthWebTest {
                         BusinessAuthWebAutoConfiguration::class.java,
                     ),
                 ).withBean(AuthProviderRepository::class.java, { mockk(relaxed = true) })
+                .withBean(SharedLoginDirectoryPort::class.java, { mockk(relaxed = true) })
                 .withBean(WriteAdmissionRepository::class.java, { mockk(relaxed = true) })
                 .withBean(WriteAdmissionDigests::class.java, { WriteAdmissionDigests(ByteArray(32) { 1 }) })
                 .withBean(RegistryRequestDigester::class.java, { RegistryRequestDigester(ByteArray(32) { 2 }) })

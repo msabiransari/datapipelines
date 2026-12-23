@@ -244,13 +244,15 @@ class ExecutionStreamRevocationE2eTest : SharedOneProviderOidcE2eBase() {
                     """.trimIndent(),
                 )
                 statement.execute(
-                    """
-                    INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
-                        ('$ADMIN', 'sse230-admin@datapipelines.test', 'SSE230 Admin', 'test', 'sub-sse230-admin', TRUE, TRUE),
-                        ('$MEMBER', 'sse230-member@datapipelines.test', 'SSE230 Member', 'test', 'sub-sse230-member', TRUE, FALSE),
-                        ('$MEMBER2', 'sse230-member2@datapipelines.test', 'SSE230 Member2', 'test', 'sub-sse230-member2', TRUE, FALSE)
-                    ON CONFLICT (id) DO NOTHING
-                    """.trimIndent(),
+                    SharedE2e.withHumanDirectory(
+                        """
+                        INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
+                            ('$ADMIN', 'sse230-admin@datapipelines.test', 'SSE230 Admin', 'test', 'sub-sse230-admin', TRUE, TRUE),
+                            ('$MEMBER', 'sse230-member@datapipelines.test', 'SSE230 Member', 'test', 'sub-sse230-member', TRUE, FALSE),
+                            ('$MEMBER2', 'sse230-member2@datapipelines.test', 'SSE230 Member2', 'test', 'sub-sse230-member2', TRUE, FALSE)
+                        ON CONFLICT (id) DO NOTHING
+                        """.trimIndent(),
+                    ),
                 )
                 statement.execute(
                     """

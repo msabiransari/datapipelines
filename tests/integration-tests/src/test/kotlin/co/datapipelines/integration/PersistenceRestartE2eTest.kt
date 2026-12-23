@@ -159,8 +159,10 @@ class PersistenceRestartE2eTest {
         DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                        "('$ADMIN', 'restart-266@datapipelines.test', 'Restart 266', 'test', 'restart-266', TRUE, TRUE)",
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                            "('$ADMIN', 'restart-266@datapipelines.test', 'Restart 266', 'test', 'restart-266', TRUE, TRUE)",
+                    ),
                 )
                 statement.execute(
                     "INSERT INTO workspace_members (workspace_id, user_id, role) " +

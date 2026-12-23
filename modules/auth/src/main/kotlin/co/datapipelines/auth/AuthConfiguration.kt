@@ -111,7 +111,17 @@ class AuthConfiguration {
         authCache: AuthCache,
         authProperties: AuthProperties,
         auditLogger: AuditLogger,
-    ): UserService = UserService(userRepository, authCache, authProperties, auditLogger)
+        sharedLoginDirectory: ObjectProvider<SharedLoginDirectoryPort>,
+        mfaRepository: ObjectProvider<MfaRepository>,
+    ): UserService =
+        UserService(
+            userRepository = userRepository,
+            authCache = authCache,
+            authProperties = authProperties,
+            auditLogger = auditLogger,
+            sharedLoginDirectory = sharedLoginDirectory.getIfAvailable(),
+            mfaRepository = mfaRepository.getIfAvailable(),
+        )
 
     /**
      * [lastUsedWorkspaceStore] is an `ObjectProvider`: the Redis implementation lives in
@@ -252,6 +262,12 @@ class AuthConfiguration {
     ): AuthProviderRepository = AuthProviderRepository(jdbcTemplate, objectMapper)
 
     @Bean
+    fun sharedLoginDirectoryRepository(
+        jdbcTemplate: JdbcTemplate,
+        objectMapper: ObjectMapper,
+    ): SharedLoginDirectoryRepository = SharedLoginDirectoryRepository(jdbcTemplate, objectMapper)
+
+    @Bean
     fun providerMetadataHttpClient(
         objectMapper: ObjectMapper,
         authProperties: AuthProperties,
@@ -277,6 +293,7 @@ class AuthConfiguration {
         secretSealer: ObjectProvider<SecretSealer>,
         objectMapper: ObjectMapper,
         @Qualifier("metadataTransactionManager") transactionManager: PlatformTransactionManager,
+        namespaceAdapter: ObjectProvider<ProviderNamespaceAdapter>,
     ): AuthProviderConfigImporter =
         AuthProviderConfigImporter(
             repository = authProviderRepository,
@@ -285,9 +302,11 @@ class AuthConfiguration {
             secretSealer = secretSealer.getIfAvailable(),
             objectMapper = objectMapper,
             transactionManager = transactionManager,
+            namespaceAdapter = namespaceAdapter.getIfAvailable() ?: ProviderNamespaceAdapter.DEFAULT,
         )
 
     @Bean
+    @Suppress("LongParameterList")
     fun oidcSuccessHandler(
         userService: UserService,
         auditLogger: AuditLogger,
@@ -296,6 +315,7 @@ class AuthConfiguration {
         mfaService: MfaService,
         providerRepository: ObjectProvider<AuthProviderRepository>,
         @Qualifier("metadataTransactionManager") transactionManager: PlatformTransactionManager,
+        sharedLoginDirectory: ObjectProvider<SharedLoginDirectoryPort>,
     ): OidcSuccessHandler {
         val registry = providerRepository.getIfAvailable()
         return OidcSuccessHandler(
@@ -306,6 +326,7 @@ class AuthConfiguration {
             mfaService = mfaService,
             providerRepository = registry,
             signInGate = registry?.let { ProviderSignInGate(it, transactionManager) },
+            sharedLoginDirectory = sharedLoginDirectory.getIfAvailable(),
         )
     }
 
@@ -371,6 +392,7 @@ class AuthConfiguration {
         meterRegistry: ObjectProvider<MeterRegistry>,
         providerRepository: ObjectProvider<AuthProviderRepository>,
         businessRequestAuthorizer: ObjectProvider<BusinessRequestAuthorizer>,
+        sharedLoginDirectory: ObjectProvider<SharedLoginDirectoryPort>,
     ): AuthFilters =
         AuthFilters(
             apiKey = ApiKeyFilter(apiKeyService, apiKeyRepository, auditLogger, clientAddressResolver, authErrorWriter),
@@ -382,6 +404,7 @@ class AuthConfiguration {
                     clientAddressResolver = clientAddressResolver,
                     providerRepository = providerRepository.getIfAvailable(),
                     businessAuthorizer = businessRequestAuthorizer.getIfAvailable() ?: BusinessRequestAuthorizer.NONE,
+                    sharedLoginDirectory = sharedLoginDirectory.getIfAvailable(),
                 ),
             oidcSignedInBounce = OidcSignedInBounceFilter(jwtService, mfaRepository, authProperties),
             loginRateLimit =

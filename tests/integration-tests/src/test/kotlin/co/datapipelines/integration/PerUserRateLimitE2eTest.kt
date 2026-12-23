@@ -162,8 +162,10 @@ class PerUserRateLimitE2eTest : SharedTwoProviderOidcE2eBase() {
                             Triple("author-c", authorC, "author"),
                         ).forEach { (label, id, role) ->
                             statement.execute(
-                                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                                    "('$id', '$label@ratelimit.test', '$label', 'test', '$label-sub', TRUE, FALSE)",
+                                SharedE2e.withHumanDirectory(
+                                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                                        "('$id', '$label@ratelimit.test', '$label', 'test', '$label-sub', TRUE, FALSE)",
+                                ),
                             )
                             statement.execute(
                                 "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$wsId', '$id', '$role')",

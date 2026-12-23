@@ -130,13 +130,9 @@ data class AuthProperties(
         val emailsUri: String? = null,
         val displayName: String? = null,
         /**
-         * `trust-email-without-verified-claim` (auth.md §5.1, #187): for an IdP that never
-         * emits the `email_verified` claim, accept the address as verified. **Default
-         * `false`** — a MISSING claim is treated as UNVERIFIED (fail closed): provisioning is
-         * keyed on email, so a provider that would not vouch for an address must not hand the
-         * account to whoever asserts it. A claim that is PRESENT and `false` is refused
-         * regardless of this knob. An acceptance under the knob is audited once per login
-         * (`auth.login.email_verified_assumed`).
+         * `trust-email-without-verified-claim` (auth.md §5.1, #187). Still accepted and stored, but since #1337 (A13) it
+         * opens no sign-in: the first claim of a login address needs a boolean `email_verified: true` from the provider,
+         * and a returning credential is found by its subject without reading the claim.
          */
         val trustEmailWithoutVerifiedClaim: Boolean = false,
         /**

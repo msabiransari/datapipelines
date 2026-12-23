@@ -788,16 +788,18 @@ abstract class BrowserSuite {
         DriverManager
             .getConnection(SharedBrowserE2e.jdbcUrl, SharedBrowserE2e.username, SharedBrowserE2e.password)
             .use { connection ->
+                insertHumanUser(
+                    connection = connection,
+                    email = normalizedEmail,
+                    displayName = "Browser User",
+                    provider = "local",
+                    providerSubject = normalizedEmail,
+                    isActive = true,
+                    isAdmin = isAdmin,
+                    passwordHash = hash,
+                    mustChangePassword = mustChange,
+                )
                 connection.createStatement().use { statement ->
-                    statement.execute(
-                        """
-                        INSERT INTO users (email, display_name, provider, provider_subject,
-                                           is_active, is_admin, password_hash, must_change_password)
-                        VALUES ('$normalizedEmail', 'Browser User', 'local', '$normalizedEmail',
-                                TRUE, $isAdmin, '$hash', $mustChange)
-                        ON CONFLICT (email) DO NOTHING
-                        """.trimIndent(),
-                    )
                     // D-R11: a user with NO membership joins `demo` as a VIEWER on first
                     // login, and `demo` then becomes their first membership — the workspace
                     // every suite would land in, holding the shipped example content. That is
@@ -819,6 +821,68 @@ abstract class BrowserSuite {
                 }
             }
         return LocalUser(normalizedEmail, password, generatedPassword("chosen"), seededSecret)
+    }
+
+    /** Seeds a human user fixture paired with its `public.auth_identities` reservation (#1337), idempotent per email. */
+    @Suppress("LongParameterList")
+    protected fun insertHumanUser(
+        connection: java.sql.Connection,
+        id: UUID = UUID.randomUUID(),
+        email: String,
+        displayName: String,
+        provider: String = "local",
+        providerSubject: String = email.trim().lowercase(),
+        isActive: Boolean = true,
+        isAdmin: Boolean = false,
+        passwordHash: String? = null,
+        mustChangePassword: Boolean = false,
+    ): UUID {
+        val normalized = email.trim().lowercase()
+        val existingId =
+            connection.prepareStatement("SELECT id FROM public.users WHERE email = ?").use { ps ->
+                ps.setString(1, normalized)
+                ps.executeQuery().use { rs -> if (rs.next()) rs.getObject(1, UUID::class.java) else null }
+            }
+        if (existingId != null) return existingId
+        val identityId = UUID.randomUUID()
+        val state = if (isActive) "ACTIVE" else "DISABLED"
+        connection
+            .prepareStatement(
+                """
+                INSERT INTO public.auth_identities (
+                    id, normalized_email, side, local_account_id, state, ever_active, generation, revision
+                ) VALUES (?, ?, 'system', ?, ?, TRUE, nextval('public.auth_directory_generation_seq'), 1)
+                """.trimIndent(),
+            ).use { ps ->
+                ps.setObject(1, identityId)
+                ps.setString(2, normalized)
+                ps.setObject(3, id)
+                ps.setString(4, state)
+                ps.executeUpdate()
+            }
+        connection
+            .prepareStatement(
+                """
+                INSERT INTO public.users (
+                    id, email, display_name, provider, provider_subject,
+                    is_active, is_admin, password_hash, must_change_password, kind,
+                    auth_identity_id, auth_identity_side
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'human', ?, 'system')
+                """.trimIndent(),
+            ).use { ps ->
+                ps.setObject(1, id)
+                ps.setString(2, normalized)
+                ps.setString(3, displayName)
+                ps.setString(4, provider)
+                ps.setString(5, providerSubject)
+                ps.setBoolean(6, isActive)
+                ps.setBoolean(7, isAdmin)
+                ps.setString(8, passwordHash)
+                ps.setBoolean(9, mustChangePassword)
+                ps.setObject(10, identityId)
+                ps.executeUpdate()
+            }
+        return id
     }
 
     private fun seedBrowserAuthenticator(

@@ -508,13 +508,15 @@ class ParameterEvaluationStreamE2eTest : SharedLocalAuthE2eBase() {
     private fun seedPeople() {
         sql("INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Observed evaluation E2E')")
         sql(
-            """
-            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
-                ('$ADMIN_ID', 'pe375-admin@e2e.test', 'PE Admin', 'test', 'pe375-admin-sub', TRUE, TRUE),
-                ('$VIEWER_ID', 'pe375-viewer@e2e.test', 'PE Viewer', 'test', 'pe375-viewer-sub', TRUE, FALSE),
-                ('$MEMBER_ID', 'pe375-member@e2e.test', 'PE Member', 'test', 'pe375-member-sub', TRUE, FALSE),
-                ('$PROMOTER_ID', 'pe375-promoter@e2e.test', 'PE Promoter', 'test', 'pe375-promoter-sub', TRUE, FALSE)
-            """.trimIndent(),
+            SharedE2e.withHumanDirectory(
+                """
+                INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
+                    ('$ADMIN_ID', 'pe375-admin@e2e.test', 'PE Admin', 'test', 'pe375-admin-sub', TRUE, TRUE),
+                    ('$VIEWER_ID', 'pe375-viewer@e2e.test', 'PE Viewer', 'test', 'pe375-viewer-sub', TRUE, FALSE),
+                    ('$MEMBER_ID', 'pe375-member@e2e.test', 'PE Member', 'test', 'pe375-member-sub', TRUE, FALSE),
+                    ('$PROMOTER_ID', 'pe375-promoter@e2e.test', 'PE Promoter', 'test', 'pe375-promoter-sub', TRUE, FALSE)
+                """.trimIndent(),
+            ),
         )
         sql(
             """

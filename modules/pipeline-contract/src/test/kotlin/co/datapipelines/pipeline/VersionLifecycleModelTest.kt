@@ -305,17 +305,20 @@ class VersionLifecycleModelTest {
             throw IllegalStateException("prior lifecycle model sweep did not drain cleanly", prior)
         }
         repository = PipelineRepository(jdbc)
-        SharedPostgres.ownerJdbc.execute("TRUNCATE pipelines, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE pipelines, users, auth_identities CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name)" +
                 " VALUES ('defa0000-0000-0000-0000-000000000001', 'default', 'Default')",
         )
-        jdbc.update(
-            """
-            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
-            VALUES (:id, 'lifecycle-model@datapipelines.test', 'Lifecycle Model', 'test', 'lifecycle-model-sub', TRUE, TRUE)
-            """.trimIndent(),
-            mapOf("id" to actor),
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc.jdbcTemplate,
+            email = "lifecycle-model@datapipelines.test",
+            displayName = "Lifecycle Model",
+            provider = "test",
+            providerSubject = "lifecycle-model-sub",
+            id = actor,
+            isActive = true,
+            isAdmin = true,
         )
     }
 
