@@ -124,7 +124,10 @@ class AdminAuthBusinessBrowserTest : BrowserSuite() {
             "INSERT INTO public.auth_entry_approvals (approval_id, side, provider_id, provider_revision, kind, origin, redirect, " +
                 "actor_user_id) SELECT ?::uuid, 'business', id, revision, 'browser', ?, ?, " +
                 "(SELECT id FROM public.users WHERE kind = 'system') FROM public.auth_providers WHERE id = ?::uuid",
-            approvalId, origin, "$origin/callback", providerId,
+            approvalId,
+            origin,
+            "$origin/callback",
+            providerId,
         ) shouldBe 1
         page.navigate("${host.baseUrl}$PAGE").status() shouldBe HTTP_OK
 

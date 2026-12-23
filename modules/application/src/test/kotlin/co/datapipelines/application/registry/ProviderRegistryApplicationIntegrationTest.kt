@@ -5,12 +5,10 @@ import co.datapipelines.application.business.BusinessScenario
 import co.datapipelines.application.business.BusinessTestBed
 import co.datapipelines.application.business.SampleWrite
 import co.datapipelines.application.business.Sender
+import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRepository
-import co.datapipelines.auth.business.BusinessProviderBindingRow
-import co.datapipelines.auth.business.BusinessEntryRepository
-import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.AuthProviderRow
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.BusinessAuthRoutes
@@ -22,6 +20,8 @@ import co.datapipelines.auth.Permission
 import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.auth.SecretSealer
 import co.datapipelines.auth.UserRepository
+import co.datapipelines.auth.business.BusinessEntryRepository
+import co.datapipelines.auth.business.BusinessProviderBindingRow
 import co.datapipelines.auth.business.BusinessProviderRegistryRepository
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessAdminOutcome
@@ -37,19 +37,19 @@ import co.datapipelines.authorization.BusinessPrincipalStatus
 import co.datapipelines.authorization.BusinessScope
 import co.datapipelines.authorization.BusinessSeedPins
 import co.datapipelines.authorization.ClientResolution
-import co.datapipelines.authorization.WriteFenceTargets
 import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.ProviderResolution
 import co.datapipelines.authorization.RegistrySide
 import co.datapipelines.authorization.ValidityInterval
 import co.datapipelines.authorization.VerifiedBusinessBrowserCaller
 import co.datapipelines.authorization.WriteAdmissionOutcome
+import co.datapipelines.authorization.WriteFenceTargets
 import co.datapipelines.authorization.WriterSettlementOutcome
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.sun.net.httpserver.HttpServer
 import io.kotest.matchers.booleans.shouldBeTrue
-import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.collections.shouldContainAll
+import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
@@ -453,6 +453,7 @@ class ProviderRegistryApplicationIntegrationTest {
         val pair = entries.approve(seedSuperAdmin(), providerId, "https://portal.example", "https://portal.example/cb")
         entries.bind(caller, browserClient.id, pair, bindA.value.id, "https://api.example/a")
         entries.bind(caller, browserClient.id, pair, bindB.value.id, "https://api.example/b")
+
         fun portal(audience: String) =
             EntryFixture.request(browserClient.id, providerId, audience, "https://portal.example", "https://portal.example/cb")
         bindA.status shouldBe RegistryCommandOutcome.HTTP_CREATED

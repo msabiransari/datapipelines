@@ -201,7 +201,8 @@ sealed interface ClosureScope {
             fun entryBinding(
                 namespace: String,
                 entryId: UUID,
-            ): Authority = binding(namespace, WriteFenceTargets.ENTRY_BINDING_OPERATION, entryId.toString(), WriteFenceTargets.ENTRY_RESOURCE)
+            ): Authority =
+                binding(namespace, WriteFenceTargets.ENTRY_BINDING_OPERATION, entryId.toString(), WriteFenceTargets.ENTRY_RESOURCE)
         }
     }
 

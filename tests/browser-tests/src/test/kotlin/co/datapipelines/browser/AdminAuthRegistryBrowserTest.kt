@@ -192,7 +192,11 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         page.fill("$approve [name=redirect]", "$origin/back")
         val approved = entryCommand(providerId) { page.click("$approve [data-verb=entry-approve]") }
         withClue(approved.text()) { approved.status() shouldBe HTTP_OK }
-        approved.request().headerValue("Idempotency-Key").orEmpty().length shouldBe UUID_CHARS
+        approved
+            .request()
+            .headerValue("Idempotency-Key")
+            .orEmpty()
+            .length shouldBe UUID_CHARS
         val approvalId = jsonText(approved.text(), "data", "approval_id")
         approvals(providerId) shouldBe listOf("$approvalId|system|browser|$origin|$origin/back|$revision|1|ACTIVE")
         page.waitForCondition { page.locator(FEEDBACK).textContent() == "Saved." }
@@ -356,8 +360,7 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
     private fun entryCommand(
         providerId: String,
         action: () -> Unit,
-    ): Response =
-        page.waitForResponse({ it.url().endsWith("$PROVIDERS_API/$providerId") && it.request().method() == "PUT" }, action)
+    ): Response = page.waitForResponse({ it.url().endsWith("$PROVIDERS_API/$providerId") && it.request().method() == "PUT" }, action)
 
     /** Every approval of [providerId], one pipe-joined row each, oldest first. */
     private fun approvals(providerId: String): List<String> =

@@ -15,8 +15,8 @@ import co.datapipelines.authorization.EntryResolution
 import co.datapipelines.authorization.FenceTarget
 import co.datapipelines.authorization.RegistryRevisionVector
 import co.datapipelines.authorization.RegistrySide
-import co.datapipelines.authorization.ResolvedEntry
 import co.datapipelines.authorization.ResolvedClientAdmission
+import co.datapipelines.authorization.ResolvedEntry
 import co.datapipelines.authorization.ResolvedServiceKey
 import co.datapipelines.authorization.ServiceKeySource
 import co.datapipelines.authorization.VerifiedEntryRequest
@@ -68,7 +68,9 @@ class JdbcClientRegistry(
         if (cleanAudience.isEmpty()) {
             return ClientResolution.Denied(BusinessError.INVALID_INPUT, "audience_blank")
         }
-        if (entry != null && (entry.side != RegistrySide.BUSINESS || entry.clientId != clientId || entry.audience.trim() != cleanAudience)) {
+        if (entry != null &&
+            (entry.side != RegistrySide.BUSINESS || entry.clientId != clientId || entry.audience.trim() != cleanAudience)
+        ) {
             return ClientResolution.Denied(BusinessError.DENIED, ENTRY_MISMATCH)
         }
         return try {

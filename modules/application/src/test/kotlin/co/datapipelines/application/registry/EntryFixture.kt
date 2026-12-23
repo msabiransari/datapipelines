@@ -94,7 +94,13 @@ internal class EntryFixture(
         business.endClientEntry(
             caller,
             entry.clientId,
-            ClientEntryEndCommand(clientRevision(caller, entry.clientId), entry.entryId, entry.entryRevision, reason, UUID.randomUUID().toString()),
+            ClientEntryEndCommand(
+                clientRevision(caller, entry.clientId),
+                entry.entryId,
+                entry.entryRevision,
+                reason,
+                UUID.randomUUID().toString(),
+            ),
         )
 
     fun withdraw(

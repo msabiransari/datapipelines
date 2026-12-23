@@ -150,7 +150,11 @@ internal class BusinessEntryPlans(
                 ?: tenantRefusal(cmd.fixedTenantId, context)
         if (reason != null) return Checked.Refused(conflictOrForbidden(reason))
         val live = entries.liveEntriesOfClientForUpdate(client.id)
-        val duplicate = live.any { it.approvalId == approval.approvalId && it.audience == cmd.audience && it.fixedTenantId == cmd.fixedTenantId }
+        val duplicate =
+            live.any {
+                it.approvalId == approval.approvalId && it.audience == cmd.audience &&
+                    it.fixedTenantId == cmd.fixedTenantId
+            }
         if (duplicate) return Checked.Refused(conflict(ENTRY_EXISTS))
         return Checked.Ok(LocalParts(client, requireNotNull(binding), live))
     }
@@ -180,8 +184,14 @@ internal class BusinessEntryPlans(
         approval: AuthEntryApprovalRow,
     ): Boolean =
         when (kind) {
-            EntryKind.BROWSER -> approval.origin != null && EntryInputRules.canonicalOrigin(client.browserOrigin) == approval.origin
-            EntryKind.NATIVE -> approval.origin == null && EntryInputRules.originOfReturn(approval.redirect) in trustedOrigins.nativeRedirect
+            EntryKind.BROWSER -> {
+                approval.origin != null && EntryInputRules.canonicalOrigin(client.browserOrigin) == approval.origin
+            }
+
+            EntryKind.NATIVE -> {
+                approval.origin == null &&
+                    EntryInputRules.originOfReturn(approval.redirect) in trustedOrigins.nativeRedirect
+            }
         }
 
     private fun bindingRefusal(
@@ -358,7 +368,8 @@ internal class BusinessEntryPlans(
         }
     }
 
-    private fun entryPin(row: BusinessClientEntryRow) = pin(BusinessReductionTarget.CLIENT_ENTRY, row.entryId, row.status, row.entryRevision)
+    private fun entryPin(row: BusinessClientEntryRow) =
+        pin(BusinessReductionTarget.CLIENT_ENTRY, row.entryId, row.status, row.entryRevision)
 
     private fun conflictOrForbidden(reason: String): RegistryPlan.Refuse =
         if (reason == TENANT_NOT_COVERED) RegistryPlan.Refuse(BusinessRegistryErrors.forbidden(reason)) else conflict(reason)

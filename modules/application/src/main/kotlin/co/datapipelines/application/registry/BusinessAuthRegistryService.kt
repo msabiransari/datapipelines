@@ -252,7 +252,10 @@ class BusinessAuthRegistryService(
         val plans = entryPlans ?: return BusinessRegistryErrors.unavailable(ENTRY_STORE_UNAVAILABLE)
         return read(caller, CLIENTS, BusinessScope.BUSINESS) {
             when (val decoded = EntryCursors.decode(cursor, EntryCursors.ENTRIES, clientId)) {
-                EntryCursors.Decoded.Invalid -> BusinessRegistryErrors.invalid(INVALID_CURSOR, INVALID_CURSOR)
+                EntryCursors.Decoded.Invalid -> {
+                    BusinessRegistryErrors.invalid(INVALID_CURSOR, INVALID_CURSOR)
+                }
+
                 else -> {
                     val after = (decoded as? EntryCursors.Decoded.After)?.lastId
                     plans.page(clientId, after)?.let { RegistryCommandOutcome.Applied(it) }

@@ -5,7 +5,6 @@ import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
-import io.kotest.matchers.string.shouldNotContain as shouldNotContainText
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
@@ -19,6 +18,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
 import java.sql.SQLException
+import io.kotest.matchers.string.shouldNotContain as shouldNotContainText
 
 /**
  * Downgrade barrier and documented rollback of V79 and Business V4 (`browser entry approval`, #1338, metadata-db §7.18):
@@ -155,7 +155,12 @@ class BrowserEntryApprovalDowngradeBarrierIntegrationTest {
     ): File {
         val dir = work.resolve(name).toFile().also(File::mkdirs)
         source.listFiles { f -> f.isFile && f.name.endsWith(".sql") }.orEmpty().forEach { file ->
-            val version = VERSION_REGEX.matchEntire(file.name)?.groupValues?.get(1)?.toInt()
+            val version =
+                VERSION_REGEX
+                    .matchEntire(file.name)
+                    ?.groupValues
+                    ?.get(1)
+                    ?.toInt()
             if (version != null && keep(version)) Files.copy(file.toPath(), dir.toPath().resolve(file.name))
         }
         return dir
@@ -206,6 +211,7 @@ class BrowserEntryApprovalDowngradeBarrierIntegrationTest {
         business: Boolean,
     ): Any {
         val cfg = Class.forName("org.flywaydb.core.Flyway").getMethod("configure").invoke(null)
+
         fun set(
             name: String,
             type: Class<*>,
@@ -262,7 +268,14 @@ class BrowserEntryApprovalDowngradeBarrierIntegrationTest {
         val ENTRY_CLOSURES =
             listOf(
                 "entry-approval-closure" to
-                    closure("entry-approval-closure", "system", "system", "shared", "entry_approval", "8f1c2d3e-0000-4000-8000-000000000001"),
+                    closure(
+                        "entry-approval-closure",
+                        "system",
+                        "system",
+                        "shared",
+                        "entry_approval",
+                        "8f1c2d3e-0000-4000-8000-000000000001",
+                    ),
                 "entry-binding-closure" to
                     closure(
                         "entry-binding-closure",

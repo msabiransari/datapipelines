@@ -79,7 +79,20 @@ internal class RegistryContractEntries(
             )
         if (live != null) return UUID.fromString(live.substringBefore('/')) to live.substringAfter('/').toLong()
         val command =
-            EntryApproveCommand(revision, "business", if (origin == null) "native" else "browser", origin, redirect, UUID.randomUUID().toString())
+            EntryApproveCommand(
+                revision,
+                "business",
+                if (origin ==
+                    null
+                ) {
+                    "native"
+                } else {
+                    "browser"
+                },
+                origin,
+                redirect,
+                UUID.randomUUID().toString(),
+            )
         return replica.systemService
             .approveEntry(superAdmin, providerId, command)
             .shouldBeInstanceOf<RegistryCommandOutcome.Applied<EntryApprovalView>>()

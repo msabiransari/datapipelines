@@ -6,8 +6,6 @@ import co.datapipelines.application.registry.ClientCreateCmd
 import co.datapipelines.application.registry.ClientProfileView
 import co.datapipelines.application.registry.ClientRegistryRuntime
 import co.datapipelines.application.registry.EntryRegistryRuntime
-import co.datapipelines.auth.AuthEntryRepository
-import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.application.registry.ProviderBindingCreateCmd
 import co.datapipelines.application.registry.ProviderCreateCommand
 import co.datapipelines.application.registry.ProviderUpdateCommand
@@ -18,9 +16,11 @@ import co.datapipelines.application.registry.ServiceKeyPinCmd
 import co.datapipelines.application.registry.ServiceProfileView
 import co.datapipelines.application.registry.ServiceUpdateCmd
 import co.datapipelines.application.registry.TenantBindingCreateCmd
+import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRow
 import co.datapipelines.auth.business.BusinessClientAdmissionRow
+import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.auth.business.BusinessProviderRegistryRepository
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessAdminOutcome
@@ -139,22 +139,64 @@ class ProviderRegistryContractTest {
 
             // Provider alone grants NEITHER admission before explicit client admissions exist
             r2.providerRegistry.resolve(RegistrySide.BUSINESS, providerId).shouldBeInstanceOf<ProviderResolution.Resolved>()
-            r2.clientRegistry.resolve(clientOne, "https://api.example/one", user, scope, entryOne).shouldBeInstanceOf<ClientResolution.Denied>()
-            r2.clientRegistry.resolve(clientTwo, "https://api.example/two", user, scope, entryTwo).shouldBeInstanceOf<ClientResolution.Denied>()
+            r2.clientRegistry
+                .resolve(
+                    clientOne,
+                    "https://api.example/one",
+                    user,
+                    scope,
+                    entryOne,
+                ).shouldBeInstanceOf<ClientResolution.Denied>()
+            r2.clientRegistry
+                .resolve(
+                    clientTwo,
+                    "https://api.example/two",
+                    user,
+                    scope,
+                    entryTwo,
+                ).shouldBeInstanceOf<ClientResolution.Denied>()
 
             val admOne = admitAndBindTenant(r1, caller, clientOne, user, "https://api.example/one")
             admitAndBindTenant(r1, caller, clientTwo, user, "https://api.example/two")
 
             // Both succeed on replica 2
-            r2.clientRegistry.resolve(clientOne, "https://api.example/one", user, scope, entryOne).shouldBeInstanceOf<ClientResolution.Resolved>()
-            r2.clientRegistry.resolve(clientTwo, "https://api.example/two", user, scope, entryTwo).shouldBeInstanceOf<ClientResolution.Resolved>()
+            r2.clientRegistry
+                .resolve(
+                    clientOne,
+                    "https://api.example/one",
+                    user,
+                    scope,
+                    entryOne,
+                ).shouldBeInstanceOf<ClientResolution.Resolved>()
+            r2.clientRegistry
+                .resolve(
+                    clientTwo,
+                    "https://api.example/two",
+                    user,
+                    scope,
+                    entryTwo,
+                ).shouldBeInstanceOf<ClientResolution.Resolved>()
 
             // Disable first admission on replica 1 -> immediate denial on replica 2; second stays active
             r1.businessService
                 .updateAdmission(caller, admOne.id, AdmissionUpdateCmd(admOne.revision, "DISABLED"))
                 .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
-            r2.clientRegistry.resolve(clientOne, "https://api.example/one", user, scope, entryOne).shouldBeInstanceOf<ClientResolution.Denied>()
-            r2.clientRegistry.resolve(clientTwo, "https://api.example/two", user, scope, entryTwo).shouldBeInstanceOf<ClientResolution.Resolved>()
+            r2.clientRegistry
+                .resolve(
+                    clientOne,
+                    "https://api.example/one",
+                    user,
+                    scope,
+                    entryOne,
+                ).shouldBeInstanceOf<ClientResolution.Denied>()
+            r2.clientRegistry
+                .resolve(
+                    clientTwo,
+                    "https://api.example/two",
+                    user,
+                    scope,
+                    entryTwo,
+                ).shouldBeInstanceOf<ClientResolution.Resolved>()
         }
     }
 
@@ -221,7 +263,14 @@ class ProviderRegistryContractTest {
                 admitAndBindTenant(r1, caller, cA, u1, "https://api.example/shared")
 
                 val scope = BusinessScope.tenant(BusinessSeedPins.DEFAULT_TENANT_ID)
-                r2.clientRegistry.resolve(cA, "https://api.example/shared", u1, scope, entryA).shouldBeInstanceOf<ClientResolution.Resolved>()
+                r2.clientRegistry
+                    .resolve(
+                        cA,
+                        "https://api.example/shared",
+                        u1,
+                        scope,
+                        entryA,
+                    ).shouldBeInstanceOf<ClientResolution.Resolved>()
                 r2.clientRegistry.resolve(cB, "https://api.example/shared", u1, scope, entryB).shouldBeInstanceOf<ClientResolution.Denied>()
             }
         }
@@ -808,7 +857,14 @@ class ProviderRegistryContractTest {
     ): LookupMetrics {
         val before = replica.statements.read.get() + replica.statements.written.get()
         val coldStart = System.nanoTime()
-        replica.clientRegistry.resolve(entry.clientId, entry.audience, principalId, scope, entry).shouldBeInstanceOf<ClientResolution.Resolved>()
+        replica.clientRegistry
+            .resolve(
+                entry.clientId,
+                entry.audience,
+                principalId,
+                scope,
+                entry,
+            ).shouldBeInstanceOf<ClientResolution.Resolved>()
         val coldMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - coldStart)
         val sqlPerLookup = (replica.statements.read.get() + replica.statements.written.get() - before).toInt()
 
@@ -859,10 +915,20 @@ class ProviderRegistryContractTest {
                             ClientRegistryRuntime
                                 .create(
                                     BusinessProviderRegistryRepository(JdbcTemplate(counting)),
-                                    EntryRegistryRuntime.create(AuthEntryRepository(JdbcTemplate(counting)), BusinessEntryRepository(JdbcTemplate(counting))),
+                                    EntryRegistryRuntime.create(
+                                        AuthEntryRepository(JdbcTemplate(counting)),
+                                        BusinessEntryRepository(JdbcTemplate(counting)),
+                                    ),
                                 ).clientRegistry
                         val t0 = System.nanoTime()
-                        registry.resolve(entry.clientId, entry.audience, principalId, scope, entry).shouldBeInstanceOf<ClientResolution.Resolved>()
+                        registry
+                            .resolve(
+                                entry.clientId,
+                                entry.audience,
+                                principalId,
+                                scope,
+                                entry,
+                            ).shouldBeInstanceOf<ClientResolution.Resolved>()
                         val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)
                         counts += (counting.read.get() + counting.written.get()).toInt()
                         elapsed
@@ -940,6 +1006,7 @@ class ProviderRegistryContractTest {
 
     private companion object {
         val SEEDED_PROVIDER_ID: UUID = UUID.fromString("00000000-0000-4000-8000-00000000a001")
+
         /** The #1293 interactive admission budget; it still holds with the one joined #1338 entry lookup included. */
         const val MAX_SQL_PER_LOOKUP = 5
         const val MAX_P95_MS = 250L

@@ -18,11 +18,11 @@ import co.datapipelines.auth.BusinessBrowserPrincipal
 import co.datapipelines.auth.BusinessRequestAuthorizer
 import co.datapipelines.auth.ClientAddressResolver
 import co.datapipelines.auth.CsrfInvalidException
-import com.fasterxml.jackson.databind.node.ObjectNode
 import co.datapipelines.auth.SameOriginGuard
 import co.datapipelines.pipeline.RequestLimits
 import co.datapipelines.web.api.ApiExceptionHandler
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.node.ObjectNode
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.mockk.clearMocks
@@ -90,7 +90,8 @@ class EntryMediaWebTest {
         verify(exactly = 1) { systemService.listEntryApprovals(ADMIN, PROVIDER, "c1") }
 
         // Without the entry type the same route answers the legacy provider view.
-        every { systemService.getProvider(ADMIN, PROVIDER) } returns RegistryCommandOutcome.Rejected(404, CODE_SYSTEM, "provider_not_found", "x")
+        every { systemService.getProvider(ADMIN, PROVIDER) } returns
+            RegistryCommandOutcome.Rejected(404, CODE_SYSTEM, "provider_not_found", "x")
         system.perform(get("$PROVIDERS/$PROVIDER").accept(MediaType.APPLICATION_JSON)).andExpect(status().isNotFound)
         verify(exactly = 1) { systemService.getProvider(ADMIN, PROVIDER) }
         confirmVerified(systemService)
@@ -120,7 +121,15 @@ class EntryMediaWebTest {
             .andExpect(content().contentTypeCompatibleWith(EntryHttp.MEDIA_TYPE))
             .andExpect(jsonPath("$.data.approval_id").value(APPROVAL.approvalId.toString()))
         approve.captured shouldBe
-            EntryApproveCommand(3, "business", "browser", "https://app.example", "https://app.example/cb", KEY, approve.captured.correlationId)
+            EntryApproveCommand(
+                3,
+                "business",
+                "browser",
+                "https://app.example",
+                "https://app.example/cb",
+                KEY,
+                approve.captured.correlationId,
+            )
 
         val withdraw = slot<EntryWithdrawCommand>()
         every { systemService.withdrawEntry(ADMIN, PROVIDER, capture(withdraw)) } returns RegistryCommandOutcome.Applied(APPROVAL)
@@ -145,7 +154,8 @@ class EntryMediaWebTest {
         entryPut(business, "$CLIENTS/$CLIENT", endBody()).andExpect(status().isOk)
         end.captured shouldBe ClientEntryEndCommand(4, ENTRY.entryId, 2, "moved", KEY)
 
-        every { businessService.listClientEntries(CALLER, CLIENT, null) } returns RegistryCommandOutcome.Applied(EntryPage(listOf(ENTRY), null))
+        every { businessService.listClientEntries(CALLER, CLIENT, null) } returns
+            RegistryCommandOutcome.Applied(EntryPage(listOf(ENTRY), null))
         business
             .perform(get("$CLIENTS/$CLIENT").accept(EntryHttp.MEDIA_TYPE).requestAttr(BUSINESS_ATTR, CALLER))
             .andExpect(status().isOk)
@@ -194,8 +204,7 @@ class EntryMediaWebTest {
                         .contentType(EntryHttp.MEDIA_TYPE)
                         .content(body)
                         .requestAttr(BUSINESS_ATTR, CALLER),
-                )
-                .andExpect { (it.resolvedException is CsrfInvalidException) shouldBe true }
+                ).andExpect { (it.resolvedException is CsrfInvalidException) shouldBe true }
         }
         confirmVerified(systemService, businessService)
     }
@@ -277,9 +286,22 @@ class EntryMediaWebTest {
                 correlationId = UUID.randomUUID(),
                 grantedPermissions = AuthRegistryFacade.ALL_ADMIN_PERMISSION_CODES,
             )
-        val APPROVAL = EntryApprovalView(UUID.randomUUID(), "business", "browser", "https://app.example", "https://app.example/cb", 3, 1, "ACTIVE")
+        val APPROVAL =
+            EntryApprovalView(UUID.randomUUID(), "business", "browser", "https://app.example", "https://app.example/cb", 3, 1, "ACTIVE")
         val ENTRY =
-            ClientEntryView(UUID.randomUUID(), 2, "ACTIVE", CLIENT, 4, APPROVAL.approvalId, 1, BINDING, CLIENT, "https://api.example/app", null)
+            ClientEntryView(
+                UUID.randomUUID(),
+                2,
+                "ACTIVE",
+                CLIENT,
+                4,
+                APPROVAL.approvalId,
+                1,
+                BINDING,
+                CLIENT,
+                "https://api.example/app",
+                null,
+            )
         val APPROVE_BODY =
             """{"action":"approve","expected_provider_revision":3,"side":"business","kind":"browser",""" +
                 """"origin":"https://app.example","redirect":"https://app.example/cb"}"""

@@ -4,12 +4,11 @@ import co.datapipelines.application.admission.WriteAdmissionDigests
 import co.datapipelines.application.registry.BusinessAuthRegistryService
 import co.datapipelines.application.registry.ClientRegistryRuntime
 import co.datapipelines.application.registry.EntryRegistryRuntime
-import co.datapipelines.auth.AuthEntryRepository
-import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.application.registry.ProviderRegistryRuntime
 import co.datapipelines.application.registry.RegistryRequestDigester
 import co.datapipelines.application.registry.SystemAuthProviderService
 import co.datapipelines.application.registry.SystemProviderMetadataDeps
+import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderConfigImporter
@@ -21,6 +20,7 @@ import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.auth.ProviderNamespaceAdapter
 import co.datapipelines.auth.SecretSealer
 import co.datapipelines.auth.UserRepository
+import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.auth.business.BusinessProviderRegistryRepository
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessClientKind

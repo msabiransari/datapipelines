@@ -42,12 +42,17 @@ internal object EntryHttp {
         code: String,
     ): ResponseEntity<Any>? =
         when {
-            !accepts(request) -> invalid(code, "entry_media_required", "An entry command requires Accept $MEDIA_TYPE_VALUE")
+            !accepts(request) -> {
+                invalid(code, "entry_media_required", "An entry command requires Accept $MEDIA_TYPE_VALUE")
+            }
+
             idempotencyKey == null || !isCanonicalUuid(idempotencyKey) -> {
                 invalid(code, "idempotency_key_required", "An entry command requires a UUID Idempotency-Key")
             }
 
-            else -> null
+            else -> {
+                null
+            }
         }
 
     /** The command's action when the body is an object carrying exactly [fieldsOf] that action's fields; null otherwise. */
@@ -82,7 +87,12 @@ internal object EntryHttp {
     fun revision(
         body: JsonNode,
         field: String,
-    ): Long? = body.get(field)?.takeIf { it.isIntegralNumber && it.canConvertToLong() }?.asLong()?.takeIf { it > 0 }
+    ): Long? =
+        body
+            .get(field)
+            ?.takeIf { it.isIntegralNumber && it.canConvertToLong() }
+            ?.asLong()
+            ?.takeIf { it > 0 }
 
     fun nullableRevision(
         body: JsonNode,
@@ -105,8 +115,14 @@ internal object EntryHttp {
         field: String,
     ): Field<UUID?> =
         when (val raw = nullableText(body, field)) {
-            Field.Invalid -> Field.Invalid
-            is Field.Value -> raw.value?.let { if (isCanonicalUuid(it)) Field.Value(UUID.fromString(it)) else Field.Invalid } ?: Field.Value(null)
+            Field.Invalid -> {
+                Field.Invalid
+            }
+
+            is Field.Value -> {
+                raw.value?.let { if (isCanonicalUuid(it)) Field.Value(UUID.fromString(it)) else Field.Invalid }
+                    ?: Field.Value(null)
+            }
         }
 
     fun isCanonicalUuid(raw: String): Boolean = runCatching { UUID.fromString(raw) }.getOrNull()?.toString() == raw.lowercase()

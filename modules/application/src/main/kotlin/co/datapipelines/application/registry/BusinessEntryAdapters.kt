@@ -50,8 +50,14 @@ internal class JdbcEntryWriter(
         val reason =
             when {
                 intent is VerifiedEntryIntent.FirstUse && !pristine -> "installation_not_pristine"
+
                 intent is VerifiedEntryIntent.Repair && pristine -> "repair_requires_history"
-                appKey != intent.values.clientId && entries.findApplicationForUpdate(installationId, appKey) == null -> "entry_parent_missing"
+
+                appKey != intent.values.clientId && entries.findApplicationForUpdate(
+                    installationId,
+                    appKey,
+                ) == null -> "entry_parent_missing"
+
                 else -> null
             }
         if (reason != null) return EntryBindOutcome.Refused(HTTP_CONFLICT, reason)

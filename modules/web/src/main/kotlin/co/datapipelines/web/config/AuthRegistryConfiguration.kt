@@ -2,14 +2,13 @@ package co.datapipelines.web.config
 
 import co.datapipelines.application.authority.AuthorityTransitionRuntime
 import co.datapipelines.application.directory.SharedLoginDirectoryCoordinator
+import co.datapipelines.application.registry.EntryRegistryRuntime
 import co.datapipelines.application.registry.ProviderRegistryRuntime
 import co.datapipelines.application.registry.RegistryRequestDigester
 import co.datapipelines.application.registry.SystemAuthProviderService
 import co.datapipelines.application.registry.SystemProviderMetadataDeps
-import co.datapipelines.auth.AuthProperties
-import co.datapipelines.application.registry.EntryRegistryRuntime
 import co.datapipelines.auth.AuthEntryRepository
-import co.datapipelines.auth.business.BusinessEntryRepository
+import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.JwtService
 import co.datapipelines.auth.MfaRepository
@@ -19,6 +18,7 @@ import co.datapipelines.auth.SecretSealer
 import co.datapipelines.auth.SharedLoginDirectoryPort
 import co.datapipelines.auth.SharedLoginDirectoryRepository
 import co.datapipelines.auth.UserRepository
+import co.datapipelines.auth.business.BusinessEntryRepository
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.annotation.Qualifier

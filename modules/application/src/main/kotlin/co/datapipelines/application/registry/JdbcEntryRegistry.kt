@@ -90,18 +90,33 @@ class JdbcEntryRegistry(
         val reason =
             when {
                 row.serviceState != ENABLED -> return EntryResolution.Unavailable(BUSINESS_DISABLED)
+
                 !row.installationCurrent -> INSTALLATION_MISMATCH
+
                 !e.isActive -> ENTRY_ENDED
+
                 row.approvalState != AuthEntryApprovalRow.STATE_ACTIVE || row.approvalCurrentRevision != e.approvalRevision -> APPROVAL_WITHDRAWN
+
                 !row.providerActive -> PROVIDER_INACTIVE
+
                 row.providerCurrentRevision != e.providerRevision -> TRUST_SUPERSEDED
+
                 row.providerProtocol != AuthProviderRow.PROTOCOL_OIDC || row.providerMetadataExpired -> PROVIDER_INELIGIBLE
+
                 !row.clientActive -> CLIENT_DISABLED
-                e.clientKind == EntryKind.BROWSER.wire && EntryInputRules.canonicalOrigin(row.clientBrowserOrigin) != row.origin -> ORIGIN_CHANGED
+
+                e.clientKind == EntryKind.BROWSER.wire && EntryInputRules.canonicalOrigin(
+                    row.clientBrowserOrigin,
+                ) != row.origin -> ORIGIN_CHANGED
+
                 !row.redirectActive -> REDIRECT_INACTIVE
+
                 !row.audienceActive -> AUDIENCE_INACTIVE
+
                 !row.bindingActive -> BINDING_INACTIVE
+
                 row.tenantActive == false -> TENANT_INACTIVE
+
                 else -> null
             }
         return reason?.let(::denied)

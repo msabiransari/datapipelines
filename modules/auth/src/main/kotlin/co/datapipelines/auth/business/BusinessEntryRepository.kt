@@ -169,7 +169,11 @@ class BusinessEntryRepository(
                        FOR SHARE OF r, t
                     """,
                     { rs, _ ->
-                        Triple(rs.getString("receipt_state"), rs.getObject("transition_id", UUID::class.java), rs.getString("transition_state"))
+                        Triple(
+                            rs.getString("receipt_state"),
+                            rs.getObject("transition_id", UUID::class.java),
+                            rs.getString("transition_state"),
+                        )
                     },
                     resultRef,
                 ).singleOrNull() ?: return null

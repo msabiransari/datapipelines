@@ -101,7 +101,8 @@ internal class SystemEntryPlans(
             }
         if (refusal != null) return conflict(refusal)
         val id = approval.approvalId.toString()
-        val closure = RegistryClosure(ClosureScope.Authority.entryApproval(approval.approvalId), ResolvedTargetScope.SharedEntryApproval(id))
+        val closure =
+            RegistryClosure(ClosureScope.Authority.entryApproval(approval.approvalId), ResolvedTargetScope.SharedEntryApproval(id))
         return RegistryPlan.Write(closure) {
             val ended =
                 requireNotNull(entries.withdrawApproval(approval.approvalId, approval.approvalRevision)) {

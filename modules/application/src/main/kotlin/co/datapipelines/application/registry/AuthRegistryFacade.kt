@@ -1,8 +1,8 @@
 package co.datapipelines.application.registry
 
+import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.BusinessRequestAuthorizer
-import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.auth.business.BusinessGrantRepository
 import co.datapipelines.auth.business.BusinessIdentityRepository

@@ -144,7 +144,8 @@ class SystemAuthProviderService(
         val plans = entryPlans ?: return SystemRegistryErrors.unavailable(ENTRY_STORE_UNAVAILABLE)
         val canonical =
             if (cmd.kind == KIND_BROWSER) {
-                val origin = EntryInputRules.canonicalOrigin(cmd.origin) ?: return SystemRegistryErrors.invalid(ORIGIN_INVALID, ORIGIN_INVALID)
+                val origin =
+                    EntryInputRules.canonicalOrigin(cmd.origin) ?: return SystemRegistryErrors.invalid(ORIGIN_INVALID, ORIGIN_INVALID)
                 cmd.copy(origin = origin)
             } else {
                 cmd
