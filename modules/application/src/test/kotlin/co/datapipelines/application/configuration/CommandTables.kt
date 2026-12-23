@@ -86,8 +86,7 @@ internal class CommandTables : CommandRows {
     }
 
     /** The one command document. */
-    fun command(): String =
-        checkNotNull(owner.queryForObject("SELECT command_json FROM public.system_config_commands", String::class.java))
+    fun command(): String = checkNotNull(owner.queryForObject("SELECT command_json FROM public.system_config_commands", String::class.java))
 
     private companion object {
         const val FAILURE_FIELDS = 6
