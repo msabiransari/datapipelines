@@ -431,10 +431,12 @@ class ConfigurationFleetIntegrationTest : SharedOneProviderOidcE2eBase() {
             server.ask("alter 99")
             server.ask("tick")
             server.ownSetting() shouldBeReading "other_value_in_use"
-            server.state()["reason"].textValue() shouldBe "readback_mismatch"
+            val degraded = server.state()
+            listOf("admission", "reason").map { degraded[it].textValue() } shouldBe listOf("degraded", "readback_mismatch")
             server.ask("alter none")
             server.ask("tick")
             server.ownSetting() shouldBeReading "applied"
+            server.state()["admission"].textValue() shouldBe "normal"
 
             site.database.saveWindow(7, ActivitySetting.KEY)
             site.database.saveWindow(14, ActivitySetting.KEY)
