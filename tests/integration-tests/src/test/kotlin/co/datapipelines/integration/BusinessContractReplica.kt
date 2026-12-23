@@ -39,20 +39,24 @@ import co.datapipelines.auth.business.BusinessInstallationRepository
 import co.datapipelines.auth.business.BusinessSetupService
 import co.datapipelines.auth.business.DomainReceiptVerificationResult
 import co.datapipelines.auth.business.VerifiedBusinessEnrollmentAttempt
+import co.datapipelines.authorization.AuthorityScopeResolution
 import co.datapipelines.authorization.BusinessControlledAuthority
 import co.datapipelines.authorization.BusinessControlledAuthorityAnswer
 import co.datapipelines.authorization.BusinessControlledAuthorityKind
 import co.datapipelines.authorization.BusinessDomainOccupancy
 import co.datapipelines.authorization.BusinessScope
+import co.datapipelines.authorization.ClosureScope
 import co.datapipelines.authorization.CredentialIssuance
 import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.DomainOccupancyEvidence
 import co.datapipelines.authorization.FenceTarget
 import co.datapipelines.authorization.LiveAuthorityVerdict
 import co.datapipelines.authorization.LiveWriteAuthority
+import co.datapipelines.authorization.ResolvedTargetScope
 import co.datapipelines.authorization.TransitionCommand
 import co.datapipelines.authorization.TransitionOutcome
 import co.datapipelines.authorization.TransitionService
+import co.datapipelines.authorization.TransitionTargetResolver
 import co.datapipelines.authorization.VerifiedTransitionContext
 import co.datapipelines.authorization.WriteAdmissionCommand
 import co.datapipelines.authorization.WriterLookupOutcome
@@ -156,9 +160,17 @@ internal class BusinessContractReplica(
     /** Additional registry fence targets a write relies on (#1293, supplied by #1239 in production). */
     val extraWriteFences = ConcurrentHashMap<String, Set<FenceTarget>>()
     var afterBegin: () -> Unit = {}
+
+    /** Replaces the scopes a verified authority target resolves to (#1338): a resolver that names something else. */
+    @Volatile
+    var resolvedScopes: (ClosureScope.Authority, Set<ResolvedTargetScope>) -> Set<ResolvedTargetScope> = { _, scopes -> scopes }
     lateinit var admissionStore: WriteAdmissionStore
         private set
     lateinit var recovery: WriteRecoveryAssembly
+        private set
+
+    /** The composed resolver the transition service asks (#1338). */
+    lateinit var targetResolver: TransitionTargetResolver
         private set
     private val named = NamedParameterJdbcTemplate(dataSource)
     private val mapper = jacksonObjectMapper()
@@ -247,6 +259,7 @@ internal class BusinessContractReplica(
                     }
                 }
             }
+        targetResolver = observedResolver(adapters.targetResolver)
         admissionStore = proxied(WriteAdmissionStore(repository, digests, liveAuthority, Clock.systemUTC(), hook))
         recovery =
             WriteRecoveryAssembly.create(
@@ -256,7 +269,7 @@ internal class BusinessContractReplica(
                     metadataTransactionManager = transactionManager,
                     settlement = UntouchedWriter,
                     eligibility = adapters.eligibility,
-                    targetResolver = adapters.targetResolver,
+                    targetResolver = targetResolver,
                     applier = adapters.applier,
                     issuance = CredentialIssuance { error("No Business reduction issues a credential") },
                 ),
@@ -274,6 +287,24 @@ internal class BusinessContractReplica(
             }
         return AssembledAuthority(observed, admissionStore)
     }
+
+    private fun observedResolver(resolver: TransitionTargetResolver): TransitionTargetResolver =
+        object : TransitionTargetResolver by resolver {
+            override fun resolveAuthority(
+                authority: ClosureScope.Authority,
+                context: VerifiedTransitionContext,
+                underFenceLocks: Boolean,
+            ): AuthorityScopeResolution =
+                when (val answer = resolver.resolveAuthority(authority, context, underFenceLocks)) {
+                    is AuthorityScopeResolution.Resolved -> {
+                        AuthorityScopeResolution.Resolved(resolvedScopes(authority, answer.scopes))
+                    }
+
+                    else -> {
+                        answer
+                    }
+                }
+        }
 
     private fun proxied(store: WriteAdmissionStore): WriteAdmissionStore {
         val manager: TransactionManager = transactionManager

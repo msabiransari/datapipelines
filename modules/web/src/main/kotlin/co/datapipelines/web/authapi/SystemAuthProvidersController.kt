@@ -1,5 +1,9 @@
 package co.datapipelines.web.authapi
 
+import co.datapipelines.application.registry.EntryApprovalView
+import co.datapipelines.application.registry.EntryApproveCommand
+import co.datapipelines.application.registry.EntryPage
+import co.datapipelines.application.registry.EntryWithdrawCommand
 import co.datapipelines.application.registry.ProviderCreateCommand
 import co.datapipelines.application.registry.ProviderDetailView
 import co.datapipelines.application.registry.ProviderListView
@@ -70,7 +74,25 @@ class SystemAuthProvidersController(
     @RequiredScope(Permission.AUTH_PROVIDERS_MANAGE)
     fun get(
         @PathVariable id: UUID,
-    ): ResponseEntity<Any> = respond(service.getProvider(requirePrincipal(), id))
+        request: HttpServletRequest,
+    ): ResponseEntity<Any> =
+        if (EntryHttp.accepts(request)) {
+            entryList(id, request)
+        } else {
+            respond(service.getProvider(requirePrincipal(), id))
+        }
+
+    /** The entry view of this provider (#1338): its approvals, one keyset page at a time; `cursor` is the only parameter. */
+    private fun entryList(
+        id: UUID,
+        request: HttpServletRequest,
+    ): ResponseEntity<Any> {
+        val cursor = request.getParameterValues(CURSOR)
+        if (request.parameterMap.keys.any { it != CURSOR } || (cursor != null && cursor.size != 1)) {
+            return EntryHttp.invalid(CODE, "invalid_parameter", "The only parameter is cursor")
+        }
+        return EntryHttp.respond(service.listEntryApprovals(requirePrincipal(), id, cursor?.single()), ::serializeEntry)
+    }
 
     @PostMapping
     @RequiredScope(Permission.AUTH_PROVIDERS_MANAGE)
@@ -115,6 +137,7 @@ class SystemAuthProvidersController(
         request: HttpServletRequest,
     ): ResponseEntity<Any> {
         sameOriginGuard.requireSameOrigin(request)
+        if (EntryHttp.sends(request)) return entryCommand(id, body, idempotencyKey, request)
         val dto = parseStrict<UpdateProviderBody>(body) ?: return badRequest("invalid_json", "Invalid or unknown fields in request body")
         val rev = dto.expectedRevision ?: return badRequest("missing_expected_revision", "expected_revision is required")
         val cmd =
@@ -153,6 +176,76 @@ class SystemAuthProvidersController(
         val cmd = ProviderRevokeCommand(expectedRevision = rev, reason = dto.reason.orEmpty(), idempotencyKey = idempotencyKey)
         return respond(service.revokeProvider(requirePrincipal(), id, cmd))
     }
+
+    /**
+     * An entry `PUT` (#1338): `approve` records one exact pair under the provider's current trust revision; `withdraw`
+     * ends one approval of this provider. The body carries exactly one action's fields, never a legacy field.
+     */
+    private fun entryCommand(
+        id: UUID,
+        body: JsonNode,
+        idempotencyKey: String?,
+        request: HttpServletRequest,
+    ): ResponseEntity<Any> {
+        EntryHttp.commandHeaderRefusal(request, idempotencyKey, CODE)?.let { return it }
+        val actor = requirePrincipal()
+        return when (EntryHttp.actionOf(body, ENTRY_FIELDS)) {
+            APPROVE -> approveOf(body, idempotencyKey)?.let { EntryHttp.respond(service.approveEntry(actor, id, it), ::serializeEntry) }
+            WITHDRAW -> withdrawOf(body, idempotencyKey)?.let { EntryHttp.respond(service.withdrawEntry(actor, id, it), ::serializeEntry) }
+            else -> null
+        } ?: EntryHttp.invalid(CODE, "invalid_entry_command", "Invalid, missing or unknown fields for this entry action")
+    }
+
+    private fun approveOf(
+        body: JsonNode,
+        idempotencyKey: String?,
+    ): EntryApproveCommand? {
+        val origin = EntryHttp.nullableText(body, "origin") as? EntryHttp.Field.Value
+        val revision = EntryHttp.revision(body, "expected_provider_revision")
+        val side = EntryHttp.text(body, "side")
+        val kind = EntryHttp.text(body, "kind")
+        val redirect = EntryHttp.text(body, "redirect")
+        return if (listOf(origin, revision, side, kind, redirect).any { it == null }) {
+            null
+        } else {
+            EntryApproveCommand(
+                requireNotNull(revision),
+                requireNotNull(side),
+                requireNotNull(kind),
+                origin?.value,
+                requireNotNull(redirect),
+                idempotencyKey,
+            )
+        }
+    }
+
+    private fun withdrawOf(
+        body: JsonNode,
+        idempotencyKey: String?,
+    ): EntryWithdrawCommand? {
+        val revision = EntryHttp.revision(body, "expected_provider_revision")
+        val approvalId = EntryHttp.uuid(body, "approval_id")
+        val approvalRevision = EntryHttp.revision(body, "expected_approval_revision")
+        val reason = EntryHttp.text(body, "reason")
+        return if (listOf(revision, approvalId, approvalRevision, reason).any { it == null }) {
+            null
+        } else {
+            EntryWithdrawCommand(
+                requireNotNull(revision),
+                requireNotNull(approvalId),
+                requireNotNull(approvalRevision),
+                requireNotNull(reason),
+                idempotencyKey,
+            )
+        }
+    }
+
+    private fun serializeEntry(value: Any?): Any? =
+        when (value) {
+            is EntryApprovalView -> EntryHttp.approvalRow(value)
+            is EntryPage<*> -> EntryHttp.pageOf(value) { EntryHttp.approvalRow(it as EntryApprovalView) }
+            else -> value
+        }
 
     /** Returns this registry's error envelope when Spring cannot convert a request body. */
     @ExceptionHandler(HttpMessageNotReadableException::class, HttpMediaTypeNotSupportedException::class)
@@ -255,6 +348,20 @@ class SystemAuthProvidersController(
         requireNotNull(SecurityContextHolder.getContext().authentication?.principal as? AuthenticatedPrincipal) {
             "Authenticated principal missing after ScopeInterceptor"
         }
+
+    private companion object {
+        const val CODE = "auth.provider.invalid_input"
+        const val CURSOR = "cursor"
+        const val APPROVE = "approve"
+        const val WITHDRAW = "withdraw"
+
+        /** The exact fields of each entry action besides `action` (#1338). */
+        val ENTRY_FIELDS =
+            mapOf(
+                APPROVE to setOf("expected_provider_revision", "side", "kind", "origin", "redirect"),
+                WITHDRAW to setOf("expected_provider_revision", "approval_id", "expected_approval_revision", "reason"),
+            )
+    }
 
     private data class CreateProviderBody(
         @JsonProperty("registration_id") val registrationId: String? = null,

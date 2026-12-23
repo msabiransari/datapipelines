@@ -71,9 +71,9 @@ class ProviderNamespaceEvidenceIntegrationTest {
         // V78 writes no namespace row any more: only the resolver does.
         migrator.queryForObject("SELECT count(*) FROM public.auth_provider_namespaces", Long::class.java) shouldBe 0L
 
-        backfill(db, migrator) shouldBe definitions().size
+        backfill(db, migrator, historical = true) shouldBe definitions().size
         expectClassified(migrator, ids)
-        backfill(db, migrator) shouldBe 0
+        backfill(db, migrator, historical = true) shouldBe 0
         expectClassified(migrator, ids)
 
         migrator.execute(resource("db/reconciliation/V78__shared_login_directory_reconcile.sql").readText())
@@ -83,6 +83,23 @@ class ProviderNamespaceEvidenceIntegrationTest {
             "SELECT phase || ':' || hold_reason FROM public.auth_directory_readiness",
             String::class.java,
         ) shouldBe "HELD:inventory_conflicts_outstanding"
+
+        migrate(db, "79")
+        backfill(db, migrator) shouldBe 0
+        expectClassified(migrator, ids)
+    }
+
+    @Test
+    fun `the current repository backfills namespaces on the migrated schema`() {
+        val db = SharedE2e.scratchDatabase("namespace_backfill_current_1337")
+        MetadataLogins.provision(db.jdbcUrl, db.username, db.password)
+        migrate(db, "79")
+        val migrator = JdbcTemplate(DriverManagerDataSource(db.jdbcUrl, MetadataLogins.MIGRATOR, db.password))
+        val ids = definitions().associate { it.registration to insertLegacyProvider(migrator, it) }
+
+        backfill(db, migrator) shouldBe definitions().size
+        expectClassified(migrator, ids)
+        backfill(db, migrator) shouldBe 0
     }
 
     @Test
@@ -109,6 +126,8 @@ class ProviderNamespaceEvidenceIntegrationTest {
 
         val migrator = JdbcTemplate(DriverManagerDataSource(db.jdbcUrl, MetadataLogins.MIGRATOR, db.password))
         expectClassified(migrator, providerIds(migrator))
+        migrator.queryForList("SELECT DISTINCT trust_revision FROM public.auth_providers", Long::class.java) shouldBe listOf(1L)
+        backfill(db, migrator) shouldBe 0
     }
 
     @Test
@@ -466,10 +485,13 @@ class ProviderNamespaceEvidenceIntegrationTest {
     private fun backfill(
         db: SharedE2e.SharedPostgresRef,
         migrator: JdbcTemplate,
+        historical: Boolean = false,
     ): Int {
         val source = DriverManagerDataSource(db.jdbcUrl, MetadataLogins.MIGRATOR, db.password)
-        val repository = AuthProviderRepository(migrator, ObjectMapper())
-        return ProviderNamespaceBackfill(repository, DataSourceTransactionManager(source), adapter).run()
+        val mapper = ObjectMapper()
+        val repository = AuthProviderRepository(migrator, mapper)
+        val history = if (historical) V78ProviderNamespaceHistory(migrator, mapper) else repository
+        return ProviderNamespaceBackfill(repository, DataSourceTransactionManager(source), adapter, history = history).run()
     }
 
     private fun claim(

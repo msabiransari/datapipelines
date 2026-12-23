@@ -2,10 +2,12 @@ package co.datapipelines.web.config
 
 import co.datapipelines.application.authority.AuthorityTransitionRuntime
 import co.datapipelines.application.directory.SharedLoginDirectoryCoordinator
+import co.datapipelines.application.registry.EntryRegistryRuntime
 import co.datapipelines.application.registry.ProviderRegistryRuntime
 import co.datapipelines.application.registry.RegistryRequestDigester
 import co.datapipelines.application.registry.SystemAuthProviderService
 import co.datapipelines.application.registry.SystemProviderMetadataDeps
+import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.JwtService
@@ -16,6 +18,7 @@ import co.datapipelines.auth.SecretSealer
 import co.datapipelines.auth.SharedLoginDirectoryPort
 import co.datapipelines.auth.SharedLoginDirectoryRepository
 import co.datapipelines.auth.UserRepository
+import co.datapipelines.auth.business.BusinessEntryRepository
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.annotation.Qualifier
@@ -41,6 +44,13 @@ class AuthRegistryConfiguration {
         @Qualifier("metadataTransactionManager") transactionManager: PlatformTransactionManager,
     ): SharedLoginDirectoryPort = SharedLoginDirectoryCoordinator(repository, transactionManager)
 
+    /** The entry registry (#1338): the public approval reader in both modes, the Business entry reader in Business mode. */
+    @Bean
+    fun entryRegistryRuntime(
+        approvals: AuthEntryRepository,
+        businessEntries: ObjectProvider<BusinessEntryRepository>,
+    ): EntryRegistryRuntime = EntryRegistryRuntime.create(approvals, businessEntries.getIfAvailable())
+
     /** The request digest key, derived from the signing secret for this purpose only (R2-D9). */
     @Bean
     fun registryRequestDigester(jwtService: JwtService): RegistryRequestDigester =
@@ -60,6 +70,7 @@ class AuthRegistryConfiguration {
         authorityTransitionRuntime: AuthorityTransitionRuntime,
         registryRequestDigester: RegistryRequestDigester,
         namespaceAdapter: ObjectProvider<ProviderNamespaceAdapter>,
+        entryRepository: AuthEntryRepository,
     ): SystemAuthProviderService =
         SystemAuthProviderService(
             repository = repository,
@@ -70,5 +81,6 @@ class AuthRegistryConfiguration {
             authority = authorityTransitionRuntime,
             digester = registryRequestDigester,
             namespaceAdapter = namespaceAdapter.getIfAvailable() ?: ProviderNamespaceAdapter.DEFAULT,
+            entryRepository = entryRepository,
         )
 }

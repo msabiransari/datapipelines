@@ -19,9 +19,9 @@ import java.util.concurrent.TimeUnit
  */
 internal class BusinessMetadataContractHarness(
     private val contractDb: SharedE2e.SharedPostgresRef,
+    val digests: WriteAdmissionDigests = WriteAdmissionDigests(ByteArray(DIGEST_KEY_BYTES) { (it + 31).toByte() }),
 ) {
     val root: File = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").isFile }
-    val digests = WriteAdmissionDigests(ByteArray(DIGEST_KEY_BYTES) { (it + 31).toByte() })
 
     /** Owns the schema: for reading rows and for planting states no port can produce. */
     val migrator = JdbcTemplate(DriverManagerDataSource(contractDb.jdbcUrl, MetadataLogins.MIGRATOR, contractDb.password))
@@ -123,6 +123,74 @@ internal class BusinessMetadataContractHarness(
             val result = leader.get(RACE_SECONDS, TimeUnit.SECONDS) to follower.get(RACE_SECONDS, TimeUnit.SECONDS)
             observation.getOrThrow()
             result
+        }
+
+    /**
+     * Ends the connection of [command] while it waits, inside its transaction, for a row a connection of the test locks with
+     * [holdSql] (#1338): the process died before its commit. Returns what the command answered its caller.
+     */
+    fun <T> crashWhileWaiting(
+        holdSql: String,
+        command: () -> T,
+    ): T =
+        DriverManager.getConnection(contractDb.jdbcUrl, MetadataLogins.MIGRATOR, contractDb.password).use { holder ->
+            holder.autoCommit = false
+            check(firstText(holder, holdSql) != null) { "Nothing to hold: $holdSql" }
+            val holderPid = checkNotNull(firstText(holder, "SELECT pg_backend_pid()")).toInt()
+            val running = CompletableFuture.supplyAsync(command)
+            val backend = awaitBlockedBy(holderPid, running)
+            // Only the owner of the scratch cluster may end another login's connection.
+            check(onOwner { it.queryForObject("SELECT pg_terminate_backend(?)", Boolean::class.java, backend) } == true) {
+                "Backend $backend was not terminated"
+            }
+            running.get(RACE_SECONDS, TimeUnit.SECONDS).also { holder.rollback() }
+        }
+
+    /** Observe the actual blocked statement while only the test's provider row is held. */
+    fun <T> whileProviderRowHeld(
+        holdSql: String,
+        requireLockingRead: (String) -> Unit,
+        command: () -> T,
+    ): T =
+        DriverManager.getConnection(contractDb.jdbcUrl, MetadataLogins.MIGRATOR, contractDb.password).use { holder ->
+            holder.autoCommit = false
+            check(firstText(holder, holdSql) != null) { "No provider row to hold" }
+            val holderPid = checkNotNull(firstText(holder, "SELECT pg_backend_pid()")).toInt()
+            val running = CompletableFuture.supplyAsync(command)
+            val observed =
+                try {
+                    runCatching {
+                        val backend = awaitBlockedBy(holderPid, running)
+                        val statement =
+                            requireNotNull(
+                                observer.queryForObject("SELECT query FROM pg_stat_activity WHERE pid = ?", String::class.java, backend),
+                            )
+                        requireLockingRead(statement)
+                    }
+                } finally {
+                    holder.rollback()
+                }
+            running.get(RACE_SECONDS, TimeUnit.SECONDS).also { observed.getOrThrow() }
+        }
+
+    /**
+     * [read] is started and seen waiting for [table], which a connection of the test holds; [meanwhile] then runs to its
+     * end, and only after it may the read go on (#1338). Returns what the read answered and what [meanwhile] did.
+     */
+    fun <A, B> whileReadWaits(
+        table: String,
+        read: () -> A,
+        meanwhile: () -> B,
+    ): Pair<A, B> =
+        DriverManager.getConnection(contractDb.jdbcUrl, MetadataLogins.MIGRATOR, contractDb.password).use { holder ->
+            holder.autoCommit = false
+            holder.createStatement().use { it.execute("LOCK TABLE $table IN ACCESS EXCLUSIVE MODE") }
+            val holderPid = checkNotNull(firstText(holder, "SELECT pg_backend_pid()")).toInt()
+            val reading = CompletableFuture.supplyAsync(read)
+            awaitBlockedBy(holderPid, reading)
+            val done = CompletableFuture.supplyAsync(meanwhile).get(RACE_SECONDS, TimeUnit.SECONDS)
+            holder.rollback()
+            reading.get(RACE_SECONDS, TimeUnit.SECONDS) to done
         }
 
     private fun firstText(

@@ -125,6 +125,7 @@ class ReductionPinBusinessMetadataContractTest {
             BusinessReductionTarget.PROVIDER, BusinessReductionTarget.PROVIDER_SYSTEM, BusinessReductionTarget.PROVIDER_BINDING,
             BusinessReductionTarget.CLIENT_PROFILE, BusinessReductionTarget.CLIENT_AUDIENCE, BusinessReductionTarget.CLIENT_REDIRECT,
             BusinessReductionTarget.SERVICE_KEY, BusinessReductionTarget.ADMISSION_SCOPE,
+            BusinessReductionTarget.ENTRY_APPROVAL, BusinessReductionTarget.SYSTEM_ENTRY, BusinessReductionTarget.CLIENT_ENTRY,
             -> {
                 error("$kind is a registry target")
             }

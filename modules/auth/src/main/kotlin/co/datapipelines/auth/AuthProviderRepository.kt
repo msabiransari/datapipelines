@@ -22,7 +22,7 @@ import java.util.UUID
 class AuthProviderRepository(
     private val jdbc: JdbcTemplate,
     private val objectMapper: ObjectMapper,
-) {
+) : ProviderNamespaceBackfillHistory {
     private val providerMapper = RowMapper { rs: ResultSet, _: Int -> mapProvider(rs) }
 
     fun readRegistryState(): AuthRegistryStateRow =
@@ -201,14 +201,14 @@ class AuthProviderRepository(
                         user_name_attribute, emails_uri, scopes_json, picture_hosts_json,
                         trust_email_without_verified_claim, approved_redirects_json, approved_origins_json,
                         callback_uri, client_id, credential_ref, credential_version, client_secret_sealed,
-                        encryption_key_version, owner_id, current_version, revision, metadata_expires_at, revoked_at
+                        encryption_key_version, owner_id, current_version, revision, trust_revision, metadata_expires_at, revoked_at
                     ) VALUES (
                         ?, ?, ?, ?, ?, ?,
                         ?, ?, ?, ?, ?, ?,
                         ?, ?, ?::jsonb, ?::jsonb,
                         ?, ?::jsonb, ?::jsonb,
                         ?, ?, ?, ?, ?,
-                        ?, ?, ?, ?, ?, ?
+                        ?, ?, ?, ?, ?, ?, ?
                     )
                     RETURNING $PROVIDER_COLUMNS
                     """,
@@ -241,6 +241,7 @@ class AuthProviderRepository(
                     row.ownerId,
                     row.currentVersion,
                     row.revision,
+                    row.trustRevision,
                     row.metadataExpiresAt?.let(Timestamp::from),
                     row.revokedAt?.let(Timestamp::from),
                 ).singleOrNull(),
@@ -276,6 +277,7 @@ class AuthProviderRepository(
                     row.encryptionKeyVersion?.toShort(),
                     row.ownerId,
                     row.currentVersion,
+                    row.trustRevision,
                     row.metadataExpiresAt?.let(Timestamp::from),
                     row.revokedAt?.let(Timestamp::from),
                     row.id,
@@ -409,8 +411,8 @@ class AuthProviderRepository(
                 version,
             ).singleOrNull()
 
-    /** Providers with no namespace row at their current trust revision, oldest first (#1337 r3 D2, offline backfill). */
-    fun findProvidersWithoutNamespace(): List<AuthProviderRow> =
+    /** Providers with no namespace row at their current management revision, oldest first (#1337 r3 D2, offline backfill). */
+    override fun findProvidersWithoutNamespace(): List<AuthProviderRow> =
         jdbc.query(
             """
             $SELECT_PROVIDER p
@@ -622,7 +624,7 @@ class AuthProviderRepository(
         require(target.isSystem) { "Only a System row is read by the System registry" }
         return jdbc
             .query(
-                "SELECT ${target.stateExpression}, ${target.revisionColumn} FROM ${target.table} WHERE id = ?",
+                "SELECT ${target.stateExpression}, ${target.revisionColumn} FROM ${target.table} WHERE ${target.idColumn} = ?",
                 { rs, _ -> BusinessReductionPin(target, id, rs.getString(1), rs.getLong(2)) },
                 id,
             ).singleOrNull()
@@ -630,6 +632,20 @@ class AuthProviderRepository(
 
     /** Whether the provider row still has the exact state and revision a registry command wrote. */
     fun matchesProviderPin(pin: BusinessReductionPin): Boolean = pin.target.isSystem && findProviderPin(pin.target, pin.id) == pin
+
+    override fun recordNamespaceBackfill(row: AuthProviderNamespaceRow) {
+        appendAudit(
+            correlationId = UUID.randomUUID(),
+            actorUserId = null,
+            providerId = row.providerId,
+            action = ProviderNamespaceBackfill.ACTION,
+            outcome = "ALLOWED",
+            reasonCode = "namespace_backfilled",
+            beforeRevision = row.providerRevision,
+            afterRevision = row.providerRevision,
+            details = mapOf("namespace_kind" to row.namespaceKind.wire, "namespace_state" to row.state),
+        )
+    }
 
     /** Append-only insert into `public.auth_registry_audit`. Never UPDATE or DELETE audit rows. */
     @Suppress("LongParameterList")
@@ -643,6 +659,7 @@ class AuthProviderRepository(
         beforeRevision: Long? = null,
         afterRevision: Long? = null,
         details: Map<String, Any?> = emptyMap(),
+        approvalId: UUID? = null,
     ): AuthRegistryAuditRow =
         requireNotNull(
             jdbc
@@ -650,11 +667,11 @@ class AuthProviderRepository(
                     """
                     INSERT INTO public.auth_registry_audit (
                         id, correlation_id, actor_user_id, provider_id, action, outcome,
-                        reason_code, before_revision, after_revision, details_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+                        reason_code, before_revision, after_revision, details_json, approval_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?)
                     RETURNING id, correlation_id, actor_user_id, provider_id, action, outcome,
                               reason_code, before_revision, after_revision,
-                              details_json::text AS details_json, created_at
+                              details_json::text AS details_json, created_at, approval_id
                     """,
                     AUDIT_MAPPER,
                     UUID.randomUUID(),
@@ -667,6 +684,7 @@ class AuthProviderRepository(
                     beforeRevision,
                     afterRevision,
                     objectMapper.writeValueAsString(details),
+                    approvalId,
                 ).singleOrNull(),
         )
 
@@ -679,7 +697,7 @@ class AuthProviderRepository(
                 """
                 SELECT id, correlation_id, actor_user_id, provider_id, action, outcome,
                        reason_code, before_revision, after_revision,
-                       details_json::text AS details_json, created_at
+                       details_json::text AS details_json, created_at, approval_id
                   FROM public.auth_registry_audit
                  ORDER BY created_at DESC, id DESC
                  LIMIT ?
@@ -692,7 +710,7 @@ class AuthProviderRepository(
                 """
                 SELECT id, correlation_id, actor_user_id, provider_id, action, outcome,
                        reason_code, before_revision, after_revision,
-                       details_json::text AS details_json, created_at
+                       details_json::text AS details_json, created_at, approval_id
                   FROM public.auth_registry_audit
                  WHERE provider_id = ?
                  ORDER BY created_at DESC, id DESC
@@ -739,6 +757,7 @@ class AuthProviderRepository(
             ownerId = rs.getString("owner_id"),
             currentVersion = rs.getLong("current_version"),
             revision = rs.getLong("revision"),
+            trustRevision = rs.getLong("trust_revision"),
             metadataExpiresAt = rs.getTimestamp("metadata_expires_at")?.toInstant(),
             revokedAt = rs.getTimestamp("revoked_at")?.toInstant(),
             createdAt = rs.getTimestamp("created_at").toInstant(),
@@ -756,7 +775,7 @@ class AuthProviderRepository(
                 "approved_redirects_json::text AS approved_redirects_json, " +
                 "approved_origins_json::text AS approved_origins_json, callback_uri, client_id, " +
                 "credential_ref, credential_version, client_secret_sealed, encryption_key_version, " +
-                "owner_id, current_version, revision, metadata_expires_at, revoked_at, created_at, updated_at"
+                "owner_id, current_version, revision, trust_revision, metadata_expires_at, revoked_at, created_at, updated_at"
 
         const val SELECT_PROVIDER = "SELECT $PROVIDER_COLUMNS FROM public.auth_providers"
 
@@ -834,6 +853,7 @@ class AuthProviderRepository(
                     afterRevision = rs.getObject("after_revision")?.let { (it as Number).toLong() },
                     detailsJson = rs.getString("details_json"),
                     createdAt = rs.getTimestamp("created_at").toInstant(),
+                    approvalId = rs.getObject("approval_id", UUID::class.java),
                 )
             }
 
@@ -865,6 +885,7 @@ class AuthProviderRepository(
                    owner_id = ?,
                    current_version = ?,
                    revision = revision + 1,
+                   trust_revision = ?,
                    metadata_expires_at = ?,
                    revoked_at = ?,
                    updated_at = clock_timestamp()

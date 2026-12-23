@@ -1,6 +1,6 @@
 # Observability Specification
 
-**Status:** v1.108 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
+**Status:** v1.109 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
 **Last updated:** 2026-12-22
@@ -648,6 +648,8 @@ Every change of the shared login directory writes its `auth_directory_audit` row
 | WARN | `auth.directory.unavailable` | The directory transaction failed for a reason other than a conflict; nothing was changed. **Alert on repetition:** new sign-ups and account changes are refused while it lasts | `intent`, `type` |
 | WARN | `auth.directory.audit_failed` | A refusal was decided but its audit row could not be written; the refusal stands | `intent`, `type` |
 
+Entry approvals and entries (#1338) add no log line. Each approval or withdrawal writes its `auth_registry_audit` row (`entry.approve`, `entry.withdraw`) naming the owning provider and, in `approval_id`, the approval it changed; a refusal that names an approval of another provider, or one that does not exist, records no `approval_id`. Each bind or end writes its `business_auth.audit_events` row (`client_entry.bind`, `client_entry.end`) with the client as target. The System row carries no details; the Business row's details hold only `target_id` and `approval_id`. Neither carries an origin, a return address, a credential or a login identifier.
+
 The upgrade steps write audit rows, not log lines: `provider.namespace_backfill` in `auth_registry_audit`, and `directory.reconciliation` (its details carry the expected, present and observed counts, `conflicts`, `missing_sources`, `missing_bindings` and `business_inventory_lost`, never an address or a subject) and `directory.repair` in `auth_directory_audit` ([Metadata DB §7.17](metadata-db.md#717-rolling-back-v78-publicauth_-shared-login-directory-and-business-v3-1337)).
 
 ### 3.5 Log destination
@@ -988,6 +990,7 @@ This is a construction rule, not a filter — the redacting encoder covers logs,
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-23 | v1.109 | 1338 (#1338, browser entry approval) | **§3.4AD:** the audit rows of entry approvals and Business client entries; no new log event. |
 | 2026-12-22 | v1.108 | 1337 (#1337, shared login directory) | New **§3.4AD**: the three `auth.directory.*` lines, and the details of the upgrade audit rows. |
 | 2026-12-16 | v1.107 | 1306 (#1306) — renumbered at merge after #1291's v1.106 | **§3.4S** gains INFO `lake.append.ordered_scan_batched` (`cause=memory_limit`, `engine_reading`): the primary ordered scan exhausted the staging database's memory limit before opening a cursor and the batched wide-row fallback begins. |
 | 2026-12-17 | v1.106 | 1291 (#1291, P01b promotion transport) | **§3.4D**'s promotion lines name the operation: `plan_ready`, `step` and `run_ended` carry `operation_id` (and `step` its `step_id`) in place of `run_id`; `step` gains the outcome `settled_stopped`, `run_ended` the state `unknown`. The receiver's line carries `operation_id`, `step_id`, `family`, `added`, `unchanged` and `staged` in place of `run_id`, `objects`, the per-arm counts and `actor`. |

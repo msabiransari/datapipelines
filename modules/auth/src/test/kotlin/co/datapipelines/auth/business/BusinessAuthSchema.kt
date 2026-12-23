@@ -24,6 +24,7 @@ internal class BusinessAuthSchema private constructor(
                 "V1__business_metadata.sql",
                 "V2__business_provider_registry.sql",
                 "V3__business_shared_login_directory.sql",
+                "V4__business_client_entries.sql",
             )
 
         fun create(database: String): BusinessAuthSchema {

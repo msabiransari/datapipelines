@@ -7,6 +7,7 @@ import co.datapipelines.application.registry.BusinessAuthRegistryService
 import co.datapipelines.application.registry.BusinessVisibleProviderSummary
 import co.datapipelines.application.registry.ClientProfileView
 import co.datapipelines.application.registry.ClientRegistryRuntime
+import co.datapipelines.application.registry.EntryRegistryRuntime
 import co.datapipelines.application.registry.ProviderDetailView
 import co.datapipelines.application.registry.ProviderListView
 import co.datapipelines.application.registry.ProviderView
@@ -15,6 +16,7 @@ import co.datapipelines.application.registry.RegistryCommandOutcome
 import co.datapipelines.application.registry.RegistryRequestDigester
 import co.datapipelines.application.registry.ServiceProfileView
 import co.datapipelines.application.registry.SystemAuthProviderService
+import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRepository
@@ -32,6 +34,7 @@ import co.datapipelines.auth.business.BusinessClientAdmissionRow
 import co.datapipelines.auth.business.BusinessClientRow
 import co.datapipelines.auth.business.BusinessCustomRoleRepository
 import co.datapipelines.auth.business.BusinessDefinitionRepository
+import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.auth.business.BusinessGrantRepository
 import co.datapipelines.auth.business.BusinessIdentityRepository
 import co.datapipelines.auth.business.BusinessInstallationRepository
@@ -121,7 +124,7 @@ class AdminAuthWebTest {
             RegistryCommandOutcome.Rejected(409, "auth.provider.conflict", "revision_mismatch", "Stale")
 
         controller.list(50, 0).statusCode shouldBe HttpStatus.OK
-        controller.get(id).statusCode shouldBe HttpStatus.OK
+        controller.get(id, MockHttpServletRequest("GET", "/api/system/v1/admin/auth/providers/$id")).statusCode shouldBe HttpStatus.OK
 
         val req =
             MockHttpServletRequest("POST", "/api/system/v1/admin/auth/providers").apply {
@@ -402,6 +405,10 @@ class AdminAuthWebTest {
                 .withBean(BusinessIdentityRepository::class.java, { mockk(relaxed = true) })
                 .withBean(BusinessGrantRepository::class.java, { mockk(relaxed = true) })
                 .withBean(BusinessProviderRegistryRepository::class.java, { mockk(relaxed = true) })
+                // #1338: the entry reader AuthRegistryConfiguration installs in every mode.
+                .withBean(EntryRegistryRuntime::class.java, { EntryRegistryRuntime.create(mockk(relaxed = true), null) })
+                .withBean(AuthEntryRepository::class.java, { mockk(relaxed = true) })
+                .withBean(BusinessEntryRepository::class.java, { mockk(relaxed = true) })
                 .withBean(ProviderMetadataHttpClient::class.java, { mockk(relaxed = true) })
                 .withBean(ObjectMapper::class.java, { mapper })
                 .withBean("metadataTransactionManager", PlatformTransactionManager::class.java, { mockk(relaxed = true) })

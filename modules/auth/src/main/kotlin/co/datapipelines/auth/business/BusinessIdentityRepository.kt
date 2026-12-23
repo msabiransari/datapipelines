@@ -691,7 +691,7 @@ class BusinessIdentityRepository(
     ): BusinessReductionPin? =
         jdbc
             .query(
-                "SELECT ${target.stateExpression}, ${target.revisionColumn} FROM ${target.table} WHERE id = ?",
+                "SELECT ${target.stateExpression}, ${target.revisionColumn} FROM ${target.table} WHERE ${target.idColumn} = ?",
                 { rs, _ -> BusinessReductionPin(target, id, rs.getString(1), rs.getLong(2)) },
                 id,
             ).singleOrNull()
@@ -701,7 +701,7 @@ class BusinessIdentityRepository(
         val target = pin.target
         return jdbc
             .queryForList(
-                "SELECT ${target.stateExpression} = ? AND ${target.revisionColumn} = ? FROM ${target.table} WHERE id = ?",
+                "SELECT ${target.stateExpression} = ? AND ${target.revisionColumn} = ? FROM ${target.table} WHERE ${target.idColumn} = ?",
                 Boolean::class.javaObjectType,
                 pin.state,
                 pin.revision,

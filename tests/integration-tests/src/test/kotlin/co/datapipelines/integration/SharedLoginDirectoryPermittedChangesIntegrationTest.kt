@@ -163,9 +163,15 @@ class SharedLoginDirectoryPermittedChangesIntegrationTest {
             db.legacyUser("local@example.test", "local", "local@example.test")
             db.migratePublic("78")
             val source = DriverManagerDataSource(ref.jdbcUrl, MetadataLogins.MIGRATOR, ref.password)
-            ProviderNamespaceBackfill(AuthProviderRepository(db.jdbc, ObjectMapper()), DataSourceTransactionManager(source)).run() shouldBe
-                1
+            val mapper = ObjectMapper()
+            ProviderNamespaceBackfill(
+                AuthProviderRepository(db.jdbc, mapper),
+                DataSourceTransactionManager(source),
+                history = V78ProviderNamespaceHistory(db.jdbc, mapper),
+            ).run() shouldBe 1
             db.startDirectorySteps(business = true) shouldBe null
+            db.migratePublic("79")
+            db.migrateBusiness("4")
             db.readiness() shouldBe "READY:-"
         }
 

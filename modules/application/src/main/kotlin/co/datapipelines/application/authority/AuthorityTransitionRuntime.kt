@@ -18,6 +18,7 @@ import co.datapipelines.auth.business.BusinessInstallationRepository
 import co.datapipelines.authorization.AuthorityKind
 import co.datapipelines.authorization.ClosedAuthority
 import co.datapipelines.authorization.ClosureScope
+import co.datapipelines.authorization.FenceTarget
 import co.datapipelines.authorization.TransitionAction
 import co.datapipelines.authorization.TransitionCommand
 import co.datapipelines.authorization.TransitionError
@@ -114,8 +115,11 @@ class AuthorityTransitionRuntime private constructor(
     internal val transitions: AuthorityTransitions,
     internal val join: RegistryCommandJoin,
     private val adapters: AuthorityTransitionAdapters?,
+    private val digests: WriteAdmissionDigests,
 ) {
     val isActive: Boolean get() = transitions is AuthorityTransitions.Active
+
+    internal fun fenceKey(target: FenceTarget) = digests.fenceKey(target)
 
     /**
      * For `BusinessMetadataSpec.transitions`: binds `#1292`'s adapters into the one composite and answers the one service.
@@ -133,7 +137,13 @@ class AuthorityTransitionRuntime private constructor(
             repository: WriteAdmissionRepository,
             digests: WriteAdmissionDigests,
         ): AuthorityTransitionRuntime =
-            AuthorityTransitionRuntime(ReadOnlyFenceGate(repository, digests), AuthorityTransitions.Inactive, RegistryCommandJoin(), null)
+            AuthorityTransitionRuntime(
+                ReadOnlyFenceGate(repository, digests),
+                AuthorityTransitions.Inactive,
+                RegistryCommandJoin(),
+                null,
+                digests,
+            )
 
         fun active(spec: AuthorityTransitionSpec): AuthorityTransitionRuntime {
             val join = RegistryCommandJoin()
@@ -154,6 +164,7 @@ class AuthorityTransitionRuntime private constructor(
                 AuthorityTransitions.Active(assembled.transitions, TransitionRepository(spec.metadataJdbc)),
                 join,
                 adapters,
+                spec.digests,
             )
         }
 

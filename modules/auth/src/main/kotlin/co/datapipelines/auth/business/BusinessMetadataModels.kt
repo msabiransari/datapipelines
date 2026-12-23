@@ -576,6 +576,7 @@ enum class BusinessReductionTarget(
     internal val table: String,
     internal val stateExpression: String = "status",
     internal val revisionColumn: String = "revision",
+    internal val idColumn: String = "id",
 ) {
     ASSIGNMENT("assignment", "business_auth.assignments", revisionColumn = "grant_revision"),
     PRINCIPAL("principal", "business_auth.principals"),
@@ -607,6 +608,21 @@ enum class BusinessReductionTarget(
     CLIENT_REDIRECT("client_redirect", "business_auth.client_redirects", stateExpression = "state"),
     SERVICE_KEY("service_key", "business_auth.service_keys", stateExpression = "state"),
     ADMISSION_SCOPE("admission_scope", "business_auth.admission_scopes", stateExpression = "state"),
+
+    /** A System approval of one exact origin and return (#1338), read through the System repository on either side. */
+    ENTRY_APPROVAL(
+        "entry_approval",
+        "public.auth_entry_approvals",
+        stateExpression = "state",
+        revisionColumn = "approval_revision",
+        idColumn = "approval_id",
+    ),
+
+    /** A System client's entry binding (#1338; its writer is #1333's). */
+    SYSTEM_ENTRY("system_entry", "public.auth_system_entries", revisionColumn = "entry_revision", idColumn = "entry_id"),
+
+    /** A Business client's entry binding (#1338). */
+    CLIENT_ENTRY("client_entry", "business_auth.client_entries", revisionColumn = "entry_revision", idColumn = "entry_id"),
     ;
 
     /** Whether the row lives in the System schema, which is readable with Business off. */

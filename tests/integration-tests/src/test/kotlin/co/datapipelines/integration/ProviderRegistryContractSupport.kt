@@ -3,10 +3,12 @@ package co.datapipelines.integration
 import co.datapipelines.application.admission.WriteAdmissionDigests
 import co.datapipelines.application.registry.BusinessAuthRegistryService
 import co.datapipelines.application.registry.ClientRegistryRuntime
+import co.datapipelines.application.registry.EntryRegistryRuntime
 import co.datapipelines.application.registry.ProviderRegistryRuntime
 import co.datapipelines.application.registry.RegistryRequestDigester
 import co.datapipelines.application.registry.SystemAuthProviderService
 import co.datapipelines.application.registry.SystemProviderMetadataDeps
+import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderConfigImporter
@@ -18,6 +20,7 @@ import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.auth.ProviderNamespaceAdapter
 import co.datapipelines.auth.SecretSealer
 import co.datapipelines.auth.UserRepository
+import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.auth.business.BusinessProviderRegistryRepository
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessClientKind
@@ -62,7 +65,10 @@ internal class RegistryContractReplica(
     val mfaRepo = MfaRepository(named)
     val businessRegistryRepo = BusinessProviderRegistryRepository(jdbc)
     val providerRegistry: ProviderRegistry = ProviderRegistryRuntime.create(providerRepo).providerRegistry
-    val clientRegistry: ClientRegistry = ClientRegistryRuntime.create(businessRegistryRepo).clientRegistry
+    private val entryRepo = AuthEntryRepository(jdbc)
+    private val businessEntryRepo = BusinessEntryRepository(jdbc)
+    val clientRegistry: ClientRegistry =
+        ClientRegistryRuntime.create(businessRegistryRepo, EntryRegistryRuntime.create(entryRepo, businessEntryRepo)).clientRegistry
 
     /** The digest key is the deployment's, so two replicas of one deployment agree on every request digest (R2-D9). */
     private val digester = RegistryRequestDigester(digests.keyPin.bytes())
@@ -77,6 +83,7 @@ internal class RegistryContractReplica(
             authority = baseReplica.authority,
             digester = digester,
             namespaceAdapter = namespaceAdapter,
+            entryRepository = entryRepo,
         )
 
     val businessService =
@@ -91,6 +98,8 @@ internal class RegistryContractReplica(
             authority = baseReplica.authority,
             access = baseReplica.runtime.registryAccess,
             digester = digester,
+            entryRepository = businessEntryRepo,
+            entryApprovals = entryRepo,
         )
 
     val configImporter =

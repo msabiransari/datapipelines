@@ -253,6 +253,12 @@ class FlywayMigrationIntegrationTest {
                 // auth_provider_namespaces, auth_identities, auth_identity_bindings, auth_directory_readiness,
                 // auth_directory_inventory, auth_directory_audit.
                 "78|shared login directory|true",
+                // #1338 (V79) — exact System entry approvals, System entry bindings and the approval on registry audit:
+                // auth_entry_approvals, auth_system_entries (metadata-db §4.96–§4.97).
+                "79|browser entry approval|true",
+                // #1338 — the repeatable downgrade barrier of V79 (metadata-db §7.18; repeatables run in description order,
+                // so it comes first; BrowserEntryApprovalDowngradeBarrierIntegrationTest).
+                "R|browser entry approval downgrade barrier|true",
                 // #1035 — the repeatable downgrade barrier of V66 (repeatables run in description order, so it precedes
                 // #1037's): a binary that does not resolve it refuses to start on V66 metadata (metadata-db §7.5;
                 // ExecutionCommitOutcomeDowngradeBarrierIntegrationTest).
@@ -2686,7 +2692,7 @@ class FlywayMigrationIntegrationTest {
 
     @Test
     @Suppress("LongMethod") // the inventory IS the assertion: one line per table of metadata-db §4 (64 after #1043)
-    fun `creates exactly the sixty-four tables of metadata-db §4`() {
+    fun `creates exactly the sixty-six tables of metadata-db §4`() {
         val tables =
             query(
                 """
@@ -2714,6 +2720,9 @@ class FlywayMigrationIntegrationTest {
                 "auth_identities",
                 "auth_identity_bindings",
                 "auth_provider_namespaces",
+                // #1338 (V79) — exact System entry approvals and System entry bindings (metadata-db §4.96–§4.97).
+                "auth_entry_approvals",
+                "auth_system_entries",
                 "datasource_workspaces",
                 "datasources",
                 // 074 (V11) — the published-endpoint registry and its key bindings.
@@ -2883,6 +2892,17 @@ class FlywayMigrationIntegrationTest {
                 "auth_providers.uq_auth_providers_id_protocol",
                 "auth_providers.uq_auth_providers_oidc_issuer",
                 "auth_providers.uq_auth_providers_registration_id",
+                // #1338 (V79): approvals, System entries and the approval named on registry audit (metadata-db §5).
+                "auth_entry_approvals.pk_auth_entry_approvals",
+                "auth_entry_approvals.uq_auth_entry_approvals_tuple",
+                "auth_entry_approvals.uq_auth_entry_approvals_live_browser",
+                "auth_entry_approvals.uq_auth_entry_approvals_live_native",
+                "auth_entry_approvals.idx_auth_entry_approvals_provider",
+                "auth_system_entries.pk_auth_system_entries",
+                "auth_system_entries.uq_auth_system_entries_live",
+                "auth_system_entries.idx_auth_system_entries_client",
+                "auth_system_entries.idx_auth_system_entries_approval",
+                "auth_registry_audit.idx_auth_registry_audit_approval",
                 "auth_registry_audit.idx_auth_registry_audit_correlation",
                 "auth_registry_audit.idx_auth_registry_audit_created",
                 "auth_registry_audit.idx_auth_registry_audit_provider",
@@ -3244,6 +3264,14 @@ class FlywayMigrationIntegrationTest {
                 "chk_auth_directory_readiness_rev",
                 "chk_auth_directory_readiness_schema",
                 "chk_auth_directory_readiness_singleton",
+                // #1338 (V79) — entry approvals and System entries (metadata-db §4.96–§4.97).
+                "chk_auth_entry_approvals_ended",
+                "chk_auth_entry_approvals_kind",
+                "chk_auth_entry_approvals_origin",
+                "chk_auth_entry_approvals_redirect",
+                "chk_auth_entry_approvals_revisions",
+                "chk_auth_entry_approvals_side",
+                "chk_auth_entry_approvals_state",
                 "chk_auth_identities_email_format",
                 "chk_auth_identities_ever_active",
                 "chk_auth_identities_generation",
@@ -3287,6 +3315,7 @@ class FlywayMigrationIntegrationTest {
                 "chk_auth_providers_revoked",
                 "chk_auth_providers_secret_seal",
                 "chk_auth_providers_state",
+                "chk_auth_providers_trust_revision",
                 "chk_auth_providers_versions",
                 "chk_auth_registry_audit_action",
                 "chk_auth_registry_audit_details",
@@ -3302,6 +3331,13 @@ class FlywayMigrationIntegrationTest {
                 "chk_auth_registry_state_init",
                 "chk_auth_registry_state_rev",
                 "chk_auth_registry_state_singleton",
+                // #1338 (V79) — System entry bindings (metadata-db §4.97).
+                "chk_auth_system_entries_audience",
+                "chk_auth_system_entries_ended",
+                "chk_auth_system_entries_kind",
+                "chk_auth_system_entries_revisions",
+                "chk_auth_system_entries_side",
+                "chk_auth_system_entries_status",
                 // #10 L1a (V42) — dashboard_versions' body shape, stamps, status, version floor and write surface,
                 // then dashboards' pointer floor: pg_constraint's collation sorts `dashboard_versions` first.
                 // #10 L2 (V43) — a refresh's principal (a person XOR a key), scope, status, the 64 KiB selections cap and

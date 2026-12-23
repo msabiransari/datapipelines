@@ -5,6 +5,7 @@ import co.datapipelines.application.registry.AdmissionUpdateCmd
 import co.datapipelines.application.registry.ClientCreateCmd
 import co.datapipelines.application.registry.ClientProfileView
 import co.datapipelines.application.registry.ClientRegistryRuntime
+import co.datapipelines.application.registry.EntryRegistryRuntime
 import co.datapipelines.application.registry.ProviderBindingCreateCmd
 import co.datapipelines.application.registry.ProviderCreateCommand
 import co.datapipelines.application.registry.ProviderUpdateCommand
@@ -15,9 +16,11 @@ import co.datapipelines.application.registry.ServiceKeyPinCmd
 import co.datapipelines.application.registry.ServiceProfileView
 import co.datapipelines.application.registry.ServiceUpdateCmd
 import co.datapipelines.application.registry.TenantBindingCreateCmd
+import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRow
 import co.datapipelines.auth.business.BusinessClientAdmissionRow
+import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.auth.business.BusinessProviderRegistryRepository
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessAdminOutcome
@@ -26,9 +29,11 @@ import co.datapipelines.authorization.BusinessPrincipalKind
 import co.datapipelines.authorization.BusinessPrincipalStatus
 import co.datapipelines.authorization.BusinessScope
 import co.datapipelines.authorization.BusinessSeedPins
+import co.datapipelines.authorization.ClientRegistry
 import co.datapipelines.authorization.ClientResolution
 import co.datapipelines.authorization.ProviderResolution
 import co.datapipelines.authorization.RegistrySide
+import co.datapipelines.authorization.VerifiedEntryRequest
 import co.datapipelines.authorization.WriteAdmissionOutcome
 import co.datapipelines.authorization.WriterSettlementOutcome
 import io.kotest.assertions.throwables.shouldThrow
@@ -123,29 +128,35 @@ class ProviderRegistryContractTest {
             r1.businessService
                 .createProviderBinding(caller, ProviderBindingCreateCmd(providerId, clientTwo, "https://api.example/two", "SSO 2"))
                 .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+            // #1338: each interactive client enters only through its own approved exact pair and bound entry.
+            val entries = RegistryContractEntries(harness, r1)
+            val entryOne = entries.enter(caller, clientOne, providerId, "https://api.example/one")
+            val entryTwo = entries.enter(caller, clientTwo, providerId, "https://api.example/two")
 
             val user = biz.human(admin)
             biz.applied(biz.membership(BusinessSeedPins.DEFAULT_TENANT_ID, user), admin)
             val scope = BusinessScope.tenant(BusinessSeedPins.DEFAULT_TENANT_ID)
+            val one = { r2.clientRegistry.resolve(clientOne, "https://api.example/one", user, scope, entryOne) }
+            val two = { r2.clientRegistry.resolve(clientTwo, "https://api.example/two", user, scope, entryTwo) }
 
             // Provider alone grants NEITHER admission before explicit client admissions exist
             r2.providerRegistry.resolve(RegistrySide.BUSINESS, providerId).shouldBeInstanceOf<ProviderResolution.Resolved>()
-            r2.clientRegistry.resolve(clientOne, "https://api.example/one", user, scope).shouldBeInstanceOf<ClientResolution.Denied>()
-            r2.clientRegistry.resolve(clientTwo, "https://api.example/two", user, scope).shouldBeInstanceOf<ClientResolution.Denied>()
+            one().shouldBeInstanceOf<ClientResolution.Denied>()
+            two().shouldBeInstanceOf<ClientResolution.Denied>()
 
             val admOne = admitAndBindTenant(r1, caller, clientOne, user, "https://api.example/one")
             admitAndBindTenant(r1, caller, clientTwo, user, "https://api.example/two")
 
             // Both succeed on replica 2
-            r2.clientRegistry.resolve(clientOne, "https://api.example/one", user, scope).shouldBeInstanceOf<ClientResolution.Resolved>()
-            r2.clientRegistry.resolve(clientTwo, "https://api.example/two", user, scope).shouldBeInstanceOf<ClientResolution.Resolved>()
+            one().shouldBeInstanceOf<ClientResolution.Resolved>()
+            two().shouldBeInstanceOf<ClientResolution.Resolved>()
 
             // Disable first admission on replica 1 -> immediate denial on replica 2; second stays active
             r1.businessService
                 .updateAdmission(caller, admOne.id, AdmissionUpdateCmd(admOne.revision, "DISABLED"))
                 .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
-            r2.clientRegistry.resolve(clientOne, "https://api.example/one", user, scope).shouldBeInstanceOf<ClientResolution.Denied>()
-            r2.clientRegistry.resolve(clientTwo, "https://api.example/two", user, scope).shouldBeInstanceOf<ClientResolution.Resolved>()
+            one().shouldBeInstanceOf<ClientResolution.Denied>()
+            two().shouldBeInstanceOf<ClientResolution.Resolved>()
         }
     }
 
@@ -183,12 +194,9 @@ class ProviderRegistryContractTest {
                         issuer = p2.issuerUri!!,
                     )
 
-                val l1 =
-                    r2.baseReplica.repositories.identity
-                        .findIdentityLink(link1Id)!!
-                val l2 =
-                    r2.baseReplica.repositories.identity
-                        .findIdentityLink(link2Id)!!
+                val links = r2.baseReplica.repositories.identity
+                val l1 = links.findIdentityLink(link1Id)!!
+                val l2 = links.findIdentityLink(link2Id)!!
                 l1.principalId shouldBe u1
                 l2.principalId shouldBe u2
                 l1.issuer shouldBe p1.issuerUri
@@ -205,12 +213,16 @@ class ProviderRegistryContractTest {
                 r1.businessService
                     .createProviderBinding(caller, ProviderBindingCreateCmd(p2.id, cB, "https://api.example/shared", "B SSO"))
                     .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+                val entries = RegistryContractEntries(harness, r1, superAdmin)
+                val entryA = entries.enter(caller, cA, p1.id, "https://api.example/shared")
+                val entryB = entries.enter(caller, cB, p2.id, "https://api.example/shared")
                 biz.applied(biz.membership(BusinessSeedPins.DEFAULT_TENANT_ID, u1), admin)
                 admitAndBindTenant(r1, caller, cA, u1, "https://api.example/shared")
 
                 val scope = BusinessScope.tenant(BusinessSeedPins.DEFAULT_TENANT_ID)
-                r2.clientRegistry.resolve(cA, "https://api.example/shared", u1, scope).shouldBeInstanceOf<ClientResolution.Resolved>()
-                r2.clientRegistry.resolve(cB, "https://api.example/shared", u1, scope).shouldBeInstanceOf<ClientResolution.Denied>()
+                val shared = "https://api.example/shared"
+                r2.clientRegistry.resolve(cA, shared, u1, scope, entryA).shouldBeInstanceOf<ClientResolution.Resolved>()
+                r2.clientRegistry.resolve(cB, shared, u1, scope, entryB).shouldBeInstanceOf<ClientResolution.Denied>()
             }
         }
     }
@@ -663,6 +675,7 @@ class ProviderRegistryContractTest {
             r1.clientRegistry
                 .resolve(c2, "https://api.example/r2", user2, BusinessScope.BUSINESS)
                 .shouldBeInstanceOf<ClientResolution.Denied>()
+                .reason shouldNotBe ClientRegistry.ENTRY_SELECTION_REQUIRED
 
             // Duplicate command replay on replica 2: same payload replays idempotently; different payload returns 409
             val replay =
@@ -735,9 +748,11 @@ class ProviderRegistryContractTest {
                 .createProviderBinding(caller, ProviderBindingCreateCmd(SEEDED_PROVIDER_ID, clientOne, "https://api.example/b0", "B0"))
                 .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
             admitAndBindTenant(r1, caller, clientOne, user, "https://api.example/b0")
+            val entries = RegistryContractEntries(harness, r1)
+            val entry = entries.enter(caller, clientOne, SEEDED_PROVIDER_ID, "https://api.example/b0")
 
-            val at1 = measureLookup(r2, clientOne, "https://api.example/b0", user, scope)
-            val cold1 = measureColdLookup(clientOne, "https://api.example/b0", user, scope)
+            val at1 = measureLookup(r2, entry, user, scope)
+            val cold1 = measureColdLookup(entry, user, scope)
 
             // Seed 99 additional sibling bindings & admissions on the same principal
             for (i in 1..99) {
@@ -747,10 +762,11 @@ class ProviderRegistryContractTest {
                     .createProviderBinding(caller, ProviderBindingCreateCmd(SEEDED_PROVIDER_ID, cid, aud, "B$i"))
                     .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
                 admitAndBindTenant(r1, caller, cid, user, aud)
+                entries.enter(caller, cid, SEEDED_PROVIDER_ID, aud)
             }
 
-            val at100 = measureLookup(r2, clientOne, "https://api.example/b0", user, scope)
-            val cold100 = measureColdLookup(clientOne, "https://api.example/b0", user, scope)
+            val at100 = measureLookup(r2, entry, user, scope)
+            val cold100 = measureColdLookup(entry, user, scope)
 
             println(
                 "event=registry.benchmark " +
@@ -766,7 +782,7 @@ class ProviderRegistryContractTest {
             listOf(cold1.samples, cold100.samples).forEach { it shouldBeGreaterThanOrEqual COLD_SAMPLES }
             listOf(cold1.sqlPerLookup, cold100.sqlPerLookup) shouldBe listOf(at1.sqlPerLookup, at100.sqlPerLookup)
 
-            // Bounded SQL count independent of sibling count (<= 5 statements per lookup, identical at 1 and 100)
+            // Bounded SQL count independent of sibling count (identical at 1 and 100, entries included)
             at1.sqlPerLookup shouldBeLessThanOrEqual MAX_SQL_PER_LOOKUP
             at100.sqlPerLookup shouldBe at1.sqlPerLookup
             // Declared latency budgets (generous for CI PG16 while proving O(1) indexed lookup)
@@ -786,14 +802,20 @@ class ProviderRegistryContractTest {
 
     private fun measureLookup(
         replica: RegistryContractReplica,
-        clientId: UUID,
-        audience: String,
+        entry: VerifiedEntryRequest,
         principalId: UUID,
         scope: BusinessScope,
     ): LookupMetrics {
         val before = replica.statements.read.get() + replica.statements.written.get()
         val coldStart = System.nanoTime()
-        replica.clientRegistry.resolve(clientId, audience, principalId, scope).shouldBeInstanceOf<ClientResolution.Resolved>()
+        replica.clientRegistry
+            .resolve(
+                entry.clientId,
+                entry.audience,
+                principalId,
+                scope,
+                entry,
+            ).shouldBeInstanceOf<ClientResolution.Resolved>()
         val coldMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - coldStart)
         val sqlPerLookup = (replica.statements.read.get() + replica.statements.written.get() - before).toInt()
 
@@ -806,7 +828,7 @@ class ProviderRegistryContractTest {
                             Callable {
                                 val t0 = System.nanoTime()
                                 replica.clientRegistry
-                                    .resolve(clientId, audience, principalId, scope)
+                                    .resolve(entry.clientId, entry.audience, principalId, scope, entry)
                                     .shouldBeInstanceOf<ClientResolution.Resolved>()
                                 TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)
                             }
@@ -830,8 +852,7 @@ class ProviderRegistryContractTest {
 
     /** [COLD_SAMPLES] lookups, each the first on a connection opened for it; only the lookup is timed. */
     private fun measureColdLookup(
-        clientId: UUID,
-        audience: String,
+        entry: VerifiedEntryRequest,
         principalId: UUID,
         scope: BusinessScope,
     ): ColdMetrics {
@@ -842,9 +863,23 @@ class ProviderRegistryContractTest {
                     DriverManager.getConnection(contractDb.jdbcUrl, MetadataLogins.RUNTIME, contractDb.password).use { connection ->
                         val counting = StatementCountingDataSource(SingleConnectionDataSource(connection, true))
                         val registry =
-                            ClientRegistryRuntime.create(BusinessProviderRegistryRepository(JdbcTemplate(counting))).clientRegistry
+                            ClientRegistryRuntime
+                                .create(
+                                    BusinessProviderRegistryRepository(JdbcTemplate(counting)),
+                                    EntryRegistryRuntime.create(
+                                        AuthEntryRepository(JdbcTemplate(counting)),
+                                        BusinessEntryRepository(JdbcTemplate(counting)),
+                                    ),
+                                ).clientRegistry
                         val t0 = System.nanoTime()
-                        registry.resolve(clientId, audience, principalId, scope).shouldBeInstanceOf<ClientResolution.Resolved>()
+                        registry
+                            .resolve(
+                                entry.clientId,
+                                entry.audience,
+                                principalId,
+                                scope,
+                                entry,
+                            ).shouldBeInstanceOf<ClientResolution.Resolved>()
                         val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)
                         counts += (counting.read.get() + counting.written.get()).toInt()
                         elapsed
@@ -922,6 +957,8 @@ class ProviderRegistryContractTest {
 
     private companion object {
         val SEEDED_PROVIDER_ID: UUID = UUID.fromString("00000000-0000-4000-8000-00000000a001")
+
+        /** The #1293 interactive admission budget; it still holds with the one joined #1338 entry lookup included. */
         const val MAX_SQL_PER_LOOKUP = 5
         const val MAX_P95_MS = 250L
         const val BENCH_CONCURRENCY = 4

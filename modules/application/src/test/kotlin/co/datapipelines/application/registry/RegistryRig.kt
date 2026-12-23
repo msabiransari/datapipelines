@@ -3,6 +3,7 @@ package co.datapipelines.application.registry
 import co.datapipelines.application.authority.AuthorityTransitionRuntime
 import co.datapipelines.application.business.BusinessScenario
 import co.datapipelines.application.business.BusinessTestBed
+import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRepository
@@ -12,6 +13,7 @@ import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.auth.SecretSealer
 import co.datapipelines.auth.UserRepository
+import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.auth.business.BusinessProviderRegistryRepository
 import co.datapipelines.authorization.FenceTarget
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -46,6 +48,11 @@ internal class RegistryRig(
     private val named = NamedParameterJdbcTemplate(bed.dataSource)
     val providerRepo = AuthProviderRepository(jdbc, mapper)
     val registryRepo = BusinessProviderRegistryRepository(jdbc)
+    val entryRepo = AuthEntryRepository(jdbc)
+    val businessEntryRepo = BusinessEntryRepository(jdbc)
+
+    /** The Business client registry with the entry registry, as Business mode wires it (#1338). */
+    val clientRegistry = JdbcClientRegistry(registryRepo, JdbcEntryRegistry(entryRepo, businessEntryRepo))
     val digester = RegistryRequestDigester(ByteArray(DIGEST_KEY_BYTES) { (it + 7).toByte() })
 
     /** The discovery endpoint can answer 500, with discovery and key-set requests counted independently. */
@@ -54,6 +61,8 @@ internal class RegistryRig(
     val issuerJwksRequests = AtomicInteger(0)
 
     @Volatile var onIssuerRequest: () -> Unit = {}
+
+    @Volatile var issuerUserInfoPath: String = "/corp/userinfo"
     private val issuer: HttpServer = startIssuer()
     val issuerBase = "http://127.0.0.1:${issuer.address.port}"
     private val httpClient = ProviderMetadataHttpClient(objectMapper = mapper, allowLoopbackHttp = true)
@@ -82,12 +91,14 @@ internal class RegistryRig(
             transactionManager = bed.transactionManager,
             authority = authority,
             digester = digester,
+            entryRepository = entryRepo,
         )
 
     /** [trustedOrigins] are the operator's configured key-set and native-redirect origins (R5-D5); none by default. */
     fun businessOver(
         authority: AuthorityTransitionRuntime,
         trustedOrigins: BusinessTrustedOrigins = BusinessTrustedOrigins(),
+        r5Verifier: R5HostVerifier = R5HostVerifier.FAIL_CLOSED,
     ) = BusinessAuthRegistryService(
         authProviderRepo = providerRepo,
         installationRepo = bed.repositories.installation,
@@ -100,7 +111,13 @@ internal class RegistryRig(
         access = bed.runtime.registryAccess,
         digester = digester,
         trustedOrigins = trustedOrigins,
+        entryRepository = businessEntryRepo,
+        entryApprovals = entryRepo,
+        r5Verifier = r5Verifier,
     )
+
+    /** Approves and binds entries through [system] and [business] (#1338). */
+    val entries = EntryFixture(system, business)
 
     fun reset() {
         bed.reset()
@@ -110,6 +127,7 @@ internal class RegistryRig(
         issuerRequests.set(0)
         issuerJwksRequests.set(0)
         onIssuerRequest = {}
+        issuerUserInfoPath = "/corp/userinfo"
     }
 
     override fun close() {
@@ -212,7 +230,7 @@ internal class RegistryRig(
                 } else {
                     """
                     {"issuer":"$base/corp","authorization_endpoint":"$base/corp/auth","token_endpoint":"$base/corp/token",
-                     "userinfo_endpoint":"$base/corp/userinfo","jwks_uri":"$base/corp/jwks"}
+                     "userinfo_endpoint":"$base$issuerUserInfoPath","jwks_uri":"$base/corp/jwks"}
                     """.trimIndent().toByteArray()
                 }
             ex.responseHeaders.add("Content-Type", "application/json")

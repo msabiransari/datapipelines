@@ -102,6 +102,7 @@ waived-for-cost co.datapipelines.config.DriverVersionSpecDriftTest  measured 271
 waived-for-cost co.datapipelines.config.MetadataDefaultPrivilegeUpgradeStartupTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.config.BusinessMetadataStartupIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.config.ProviderRegistryUpgradeStartupTest  starts a container or context: PostgreSQLContainer, SpringApplicationBuilder
+waived-for-cost co.datapipelines.config.EntryApprovalUpgradeStartupTest  starts a container or context: PostgreSQLContainer, SpringApplicationBuilder
 waived-for-cost co.datapipelines.config.ProviderRegistryInventoryCompletenessStartupTest  starts a container or context: PostgreSQLContainer, SpringApplicationBuilder
 waived-for-cost co.datapipelines.config.ProviderRegistryLossRecoveryStartupTest  starts a container or context: PostgreSQLContainer, SpringApplicationBuilder
 waived-for-cost co.datapipelines.config.MetadataLoginGuardIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -128,6 +129,11 @@ waived-for-cost co.datapipelines.application.business.BusinessTenantAndSessionIn
 waived-for-cost co.datapipelines.application.business.BusinessTwoMethodsIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.business.SharedLoginDirectoryCoordinatorIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.business.SystemDirectoryLockOrderIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.registry.EntryClosureIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.registry.BusinessEntryRecheckIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.registry.EntryBoundaryIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.registry.EntryWriterIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.registry.SystemEntryRegistryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.ManagedKeyReplayIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.NativeRedirectApprovalIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.ProviderAndClientReplayIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -148,6 +154,7 @@ waived-for-cost co.datapipelines.application.registry.RegistryTerminalOutcomeInt
 waived-for-cost co.datapipelines.application.registry.RegistryValidationIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.ServiceKeyPinRulesIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.business.BusinessSetupAndRepositoriesIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.business.EntryRepositoriesIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.business.SharedLoginDirectoryRowsIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.ProviderRegistryRepositoriesIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.ProviderPinSessionIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -233,6 +240,7 @@ waived-for-cost co.datapipelines.executor.ResultReuseExecutionIntegrationTest  s
 waived-for-cost co.datapipelines.executor.ParameterBindingIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.executor.PostgresSourceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.executor.ReadOnlyPostgresSourceIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.BrowserEntryApprovalDowngradeBarrierIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.CommitInstanceLossIntegrationTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.DatasourceIncarnationE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.DependenciesGoldenE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
@@ -471,6 +479,15 @@ waived-for-cost co.datapipelines.integration.BenchmarkBusinessMetadataContractTe
 waived-for-cost co.datapipelines.integration.BusinessMetadataContractTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ClosureMatrixProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ConflictRaceProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.EntryBenchmarkProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.EntryCallbackProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.EntryEndProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.EntryReplacementProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.EntryRestoreProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.EntrySettlementProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.EntryStandaloneProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.EntryTrustProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.EntryWithdrawalProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.FenceIdentityProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ParentChildRaceProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.PendingProviderRegistryContractTest  starts a container or context: PostgreSQLContainer

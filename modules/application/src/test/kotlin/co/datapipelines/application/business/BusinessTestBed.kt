@@ -359,6 +359,7 @@ internal class BusinessTestBed private constructor(
                 "db/business-auth/V1__business_metadata.sql",
                 "db/business-auth/V2__business_provider_registry.sql",
                 "db/business-auth/V3__business_shared_login_directory.sql",
+                "db/business-auth/V4__business_client_entries.sql",
             ).forEach { owner.execute(MetadataLogins.migration(TestRepoFiles.read("modules/app/src/main/resources/$it"))) }
             owner.execute(TestRepoFiles.read("modules/app/src/main/resources/db/reconciliation/V78__shared_login_directory_reconcile.sql"))
             return BusinessTestBed(scratch)
@@ -372,7 +373,9 @@ internal class BusinessTestBed private constructor(
                      public.auth_directory_audit, public.auth_directory_inventory,
                      public.auth_identity_bindings, public.auth_identities, public.auth_provider_namespaces,
                      public.auth_registry_audit, public.auth_registry_commands, public.auth_provider_versions,
+                     public.auth_system_entries, public.auth_entry_approvals,
                      public.auth_providers, public.users,
+                     business_auth.client_entries, business_auth.applications,
                      business_auth.provider_bindings, business_auth.client_redirects, business_auth.client_audiences,
                      business_auth.admission_scopes, business_auth.service_keys,
                      business_auth.audit_events, business_auth.command_receipts, business_auth.setup_proofs,

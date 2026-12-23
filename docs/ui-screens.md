@@ -1,9 +1,9 @@
 # UI Screens Inventory
 
-**Status:** v1.260
+**Status:** v1.262
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-23
 ---
 
 ## 1. Purpose
@@ -3222,6 +3222,8 @@ served (inventory only) and its menu item still links the catalog.
   - `GET /admin/auth/providers` — shared identity provider inventory; System super admins see System provider actions (`create`, `disable`, `enable`, `revoke`), while Business callers see read-only eligible OIDC providers with zero System mutation controls. The register form (#1293 round 5) has `registration_id`, `display_name`, `protocol`, `issuer_uri`, `client_id` and `client_secret`; choosing OAuth 2.0 shows the six OAuth 2.0 inputs `authorization_uri`, `token_uri`, `user_info_uri`, `user_name_attribute`, `scopes` (separated by spaces) and the optional `emails_uri`. A stale disable, enable or revoke shows the `409` message in the feedback line and changes nothing. The register form and the five Business create forms carry `method="post"` and `hx-boost="false"`: the boosted `#app-main` would otherwise also send a script-handled form as a GET navigation, which puts every field, the client secret included, in the URL.
   - `GET /admin/auth/business` — conditional Business authentication administration workspace (`business.auth.admin`), registered ONLY when `datapipelines.business.enabled=true` and a verified `BusinessBrowserCallerPort` is wired; renders provider bindings, clients, confidential services, admissions, and tenant bindings with zero System controls. Each of the five sections (#1293 round 5) renders its create form only for a holder of that collection's permission: provider bindings (`provider_id`, `client_id`, `audience`, `label`), clients (`code`, `display_name`, `kind`, `browser_origin`, `redirects` and `audiences` one per line, optional `default_audience`), services (`client_id`, `service_principal_id` and the initial key `kid`, `key_source`, `public_key_jwk_json` or `managed_jwks_uri`, `owner_principal_id`, `valid_from`, `valid_until`), admissions (`client_id`, `principal_id`, `audience`) and tenant bindings (`admission_id`, `scope`, `tenant_id` for tenant scope). `admin-auth.js` posts each as JSON with `DP-CSRF-Token` and `X-Page-Context` from `#business-auth-root`; a refusal's message (for example the `409` `page_context_stale` after the page's proof went stale) is shown in the feedback line. Lists and per-row state changes are not on this page yet.
 
+**Application entries (#1338, [Auth §5.7](auth.md#57-application-entries-1338)).** For a System super admin with current MFA, `/admin/auth/providers` adds an **Application entries** card: `entry-list` (one provider's approvals, a page at a time with the returned cursor; a stored cursor belongs to the item it came from, so another item starts at its first page), `entry-approve` (provider, provider revision, side, kind, exact origin for a browser entry, exact return) and `entry-withdraw` (approval, its revision and a reason). For a caller holding `clients.manage`, `/admin/auth/business` adds a **Client entries** card: `client-entry-list`, `client-entry-bind` (client and its revision, approval and its revision, provider binding, audience, optional fixed tenant and optional sibling entry with its revision) and `client-entry-end`. Each sends `application/vnd.datapipelines.entry.v1+json`, a fresh `Idempotency-Key`, the CSRF token and, on the Business page, `X-Page-Context`; a list renders its rows as text cells in the table's column order; a refusal shows the registry message in the page's feedback line. No other role sees either card.
+
 `admin-auth.js` registers its form, protocol and provider action listeners once per document. On each page swap that evaluates the script, it initializes the protocol fields of the current form. The script uses the shared session handler to return signed-out users to the sign-in page before processing an API response body.
 
 ## 5. htmx Usage Pattern
@@ -3391,6 +3393,8 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-23 | v1.262 | 1338 (#1338, browser entry approval) | **§ admin auth:** a stored next cursor of the two entry lists belongs to the item it came from; listing another item sends none. |
+| 2026-12-23 | v1.261 | 1338 (#1338, browser entry approval) | **§ admin auth:** the Application entries card on the provider page and the Client entries card on the Business page, their six controls and what each sends. No new screen or route. |
 | 2026-12-22 | v1.260 | 1337 (#1337, shared login directory) | **§4.12:** the `503` and `409` toasts when the shared login directory refuses an account action; what an identity reset ends. No new screen, route or control. |
 | 2026-12-18 | v1.258 | 1293 (#1293 round 6) | **§4.26:** one set of registry listeners per document, including after in-app navigation. |
 | 2026-12-18 | v1.259 | 1293 (#1293 round 6) | **§4.26:** registry requests use the shared sign-in redirect when the session ends. |

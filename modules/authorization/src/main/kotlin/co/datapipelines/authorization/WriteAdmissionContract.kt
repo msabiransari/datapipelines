@@ -150,6 +150,9 @@ enum class FenceDimension(
     OPERATION_BINDING("operation_binding"),
     DELEGATION("delegation"),
     UPSTREAM_AUTHORITY("upstream_authority"),
+
+    /** One System approval of an exact origin and return (#1338): every lineage that entered through it. */
+    ENTRY_APPROVAL("entry_approval"),
 }
 
 /** Trusted stable target for deriving a domain-separated HMAC fence key. */

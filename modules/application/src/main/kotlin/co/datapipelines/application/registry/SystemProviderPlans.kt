@@ -35,6 +35,18 @@ internal sealed interface MetadataRefresh {
     ) : MetadataRefresh
 }
 
+/** Compare the effective validated provider values that pin application entry trust. */
+internal fun replacesEntryTrust(
+    current: AuthProviderRow,
+    candidate: AuthProviderRow,
+): Boolean =
+    current.clientId != candidate.clientId ||
+        current.issuerUri != candidate.issuerUri ||
+        current.authorizationUri != candidate.authorizationUri ||
+        current.tokenUri != candidate.tokenUri ||
+        current.jwksUri != candidate.jwksUri ||
+        current.userInfoUri != candidate.userInfoUri
+
 /**
  * What each System provider command decides from the provider row (#1293 round 2, R2-D4, R2-D6). Ending trust closes
  * `(shared, UPSTREAM, provider)`; turning off System use closes `(system, UPSTREAM, provider)`; restoring either reopens
@@ -49,7 +61,8 @@ internal class SystemProviderPlans(
     private val secretSealer: SecretSealer,
     private val preparer: SystemAuthProviderPreparer,
     private val clock: () -> Instant,
-    private val namespaceAdapter: ProviderNamespaceAdapter = ProviderNamespaceAdapter.DEFAULT,
+    private val namespaceAdapter: ProviderNamespaceAdapter,
+    private val entries: SystemEntryPlans?,
 ) {
     fun createInputRefusal(cmd: ProviderCreateCommand): RegistryCommandOutcome.Rejected? =
         when {
@@ -134,7 +147,10 @@ internal class SystemProviderPlans(
     ): RegistryPlan<ProviderView> {
         val current = find(providerId, locked) ?: return RegistryPlan.Refuse(SystemRegistryErrors.notFound(PROVIDER_NOT_FOUND))
         updateRefusal(current, cmd, refresh)?.let { return RegistryPlan.Refuse(it) }
-        val updated = changed(current, cmd, refresh)
+        val candidate = changed(current, cmd, refresh)
+        val replacingTrust = replacesEntryTrust(current, candidate)
+        if (locked && replacingTrust) replacementRefusal(providerId)?.let { return RegistryPlan.Refuse(it) }
+        val updated = advanceEntryTrust(current, candidate, replacingTrust)
         if (updated == current) return RegistryPlan.Unchanged(preparer.toView(current))
         val namespace =
             when (val plan = namespacePlan(current, updated, refresh)) {
@@ -149,6 +165,24 @@ internal class SystemProviderPlans(
             else -> RegistryPlan.Write(closure, reopen) { persist(updated, refresh, namespace, closure) }
         }
     }
+
+    private fun replacementRefusal(providerId: UUID): RegistryCommandOutcome.Rejected? =
+        when {
+            entries == null -> {
+                SystemRegistryErrors.unavailable(SystemAuthProviderService.ENTRY_STORE_UNAVAILABLE)
+            }
+
+            !entries.allWithdrawalsSettled(providerId) -> {
+                SystemRegistryErrors.conflict(
+                    "entry_approvals_must_be_withdrawn",
+                    "Withdraw the provider's entry approvals and wait for settlement before replacing its trust",
+                )
+            }
+
+            else -> {
+                null
+            }
+        }
 
     private sealed interface NamespacePlan {
         data class Mapped(
@@ -260,6 +294,7 @@ internal class SystemProviderPlans(
             val pinned = refresh.pinned
             updated =
                 updated.copy(
+                    issuerUri = pinned.issuerUri,
                     authorizationUri = pinned.authorizationUri,
                     tokenUri = pinned.tokenUri,
                     jwksUri = pinned.jwksUri,
@@ -269,6 +304,20 @@ internal class SystemProviderPlans(
                 )
         }
         return updated
+    }
+
+    private fun advanceEntryTrust(
+        current: AuthProviderRow,
+        candidate: AuthProviderRow,
+        replacingTrust: Boolean,
+    ): AuthProviderRow {
+        val disabled = current.isActive && !candidate.isActive
+        val systemUseRemoved = current.systemEnabled && !candidate.systemEnabled
+        return if (replacingTrust || disabled || systemUseRemoved) {
+            candidate.copy(trustRevision = current.trustRevision + 1)
+        } else {
+            candidate
+        }
     }
 
     private fun persist(
@@ -303,7 +352,13 @@ internal class SystemProviderPlans(
         locked: Boolean,
     ): RegistryPlan<ProviderView> {
         val current = find(providerId, locked) ?: return RegistryPlan.Refuse(SystemRegistryErrors.notFound(PROVIDER_NOT_FOUND))
-        val revoked = current.copy(state = AuthProviderRow.STATE_REVOKED, systemEnabled = false, revokedAt = clock())
+        val revoked =
+            current.copy(
+                state = AuthProviderRow.STATE_REVOKED,
+                systemEnabled = false,
+                revokedAt = clock(),
+                trustRevision = current.trustRevision + 1,
+            )
         return when {
             current.isRevoked -> {
                 refuseConflict("provider_already_revoked")
