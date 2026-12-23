@@ -202,16 +202,28 @@ class ConfigurationConnectionsIntegrationTest {
             val inUrl = url + (if ('?' in url) "&" else "?") + "socketTimeout=$OPERATOR_SECONDS&ApplicationName=$NAME"
             return HikariDataSource().apply {
                 when (this@Given) {
-                    PROPERTY -> byUrl(url, plain).also { named(it) }.addDataSourceProperty(SOCKET, "$OPERATOR_SECONDS")
-                    URL_OVER_ANOTHER_PROPERTY -> byUrl(inUrl, plain).addDataSourceProperty(SOCKET, "30")
-                    URL_ALONE -> byUrl(inUrl, plain)
+                    PROPERTY -> {
+                        byUrl(url, plain).also { named(it) }.addDataSourceProperty(SOCKET, "$OPERATOR_SECONDS")
+                    }
+
+                    URL_OVER_ANOTHER_PROPERTY -> {
+                        byUrl(inUrl, plain).addDataSourceProperty(SOCKET, "30")
+                    }
+
+                    URL_ALONE -> {
+                        byUrl(inUrl, plain)
+                    }
+
                     CLASS_NAME -> {
                         dataSourceClassName = PGSimpleDataSource::class.java.name
                         mapOf("url" to url, "user" to plain.username, "password" to plain.password, SOCKET to "$OPERATOR_SECONDS")
                             .forEach { (key, value) -> addDataSourceProperty(key, value) }
                         named(this)
                     }
-                    DATA_SOURCE -> dataSource = PGSimpleDataSource().apply { from(url, plain) }
+
+                    DATA_SOURCE -> {
+                        dataSource = PGSimpleDataSource().apply { from(url, plain) }
+                    }
                 }
                 connectionTimeout = METADATA_WAIT_MILLIS
             }
@@ -252,7 +264,11 @@ class ConfigurationConnectionsIntegrationTest {
         val digest: String,
     ) {
         constructor(pool: HikariDataSource) : this(
-            pool.jdbcUrl?.substringAfter('?', "")?.split('&')?.lastOrNull { it.startsWith("$SOCKET=") }?.substringAfter('='),
+            pool.jdbcUrl
+                ?.substringAfter('?', "")
+                ?.split('&')
+                ?.lastOrNull { it.startsWith("$SOCKET=") }
+                ?.substringAfter('='),
             pool.dataSourceProperties.getProperty(SOCKET),
             pool.connectionTimeout,
             digestOf(pool.jdbcUrl + pool.dataSourceProperties.toSortedMap(compareBy(Any::toString))),
@@ -310,7 +326,11 @@ class ConfigurationConnectionsIntegrationTest {
         const val LIMIT_MILLIS = 5_500L
 
         fun digestOf(text: String): String =
-            MessageDigest.getInstance("SHA-256").digest(text.encodeToByteArray()).joinToString("") { "%02x".format(it) }.take(16)
+            MessageDigest
+                .getInstance("SHA-256")
+                .digest(text.encodeToByteArray())
+                .joinToString("") { "%02x".format(it) }
+                .take(16)
 
         /** A registration long past its pruning time. */
         val EXPIRED_COPY =

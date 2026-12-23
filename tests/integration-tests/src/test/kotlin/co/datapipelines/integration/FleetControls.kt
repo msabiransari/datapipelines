@@ -205,7 +205,11 @@ internal class FleetControls(
     private fun connection(pool: String): JsonNode {
         val metadata = context.getBean("dataSource", DataSource::class.java).unwrap(HikariDataSource::class.java)
         val opened = firstConnection(if (pool == "primary") metadata else connections.pool())
-        val inUrl = metadata.jdbcUrl.substringAfter('?', "").split('&').lastOrNull { it.startsWith("$SOCKET=") }
+        val inUrl =
+            metadata.jdbcUrl
+                .substringAfter('?', "")
+                .split('&')
+                .lastOrNull { it.startsWith("$SOCKET=") }
         return JSON
             .valueToTree<ObjectNode>(opened)
             .put("url_limit", inUrl?.substringAfter('='))

@@ -103,14 +103,24 @@ class ConfigurationConnections(
             val url = config.jdbcUrl
             config.dataSource =
                 when {
-                    given != null -> RefreshDriver(given, setsLimit = true)
-                    named != null ->
+                    given != null -> {
+                        RefreshDriver(given, setsLimit = true)
+                    }
+
+                    named != null -> {
                         UtilityElf
                             .createInstance(named, DataSource::class.java)
                             .also { PropertyElf.setTargetFromProperties(it, properties) }
                             .let { RefreshDriver(it, setsLimit = true) }
-                    url != null -> RefreshDriver(driver(config, url, properties), setsLimit = false)
-                    else -> error("The metadata pool opens its connections in a way the configuration refresh cannot bound")
+                    }
+
+                    url != null -> {
+                        RefreshDriver(driver(config, url, properties), setsLimit = false)
+                    }
+
+                    else -> {
+                        error("The metadata pool opens its connections in a way the configuration refresh cannot bound")
+                    }
                 }
             return config.bounded()
         }
