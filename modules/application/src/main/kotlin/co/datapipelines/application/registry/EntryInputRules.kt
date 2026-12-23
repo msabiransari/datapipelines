@@ -28,7 +28,7 @@ internal object EntryInputRules {
 
     /** Whether [raw] is one exact HTTPS return: an absolute URI with a host, no fragment, no wildcard, no surrounding space. */
     fun isExactReturn(raw: String?): Boolean {
-        if (raw == null || raw.isEmpty() || raw.length > MAX_REDIRECT || FORBIDDEN.containsMatchIn(raw)) return false
+        if (raw.isNullOrEmpty() || raw.length > MAX_REDIRECT || FORBIDDEN.containsMatchIn(raw)) return false
         val uri = parse(raw) ?: return false
         return uri.rawFragment == null
     }

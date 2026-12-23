@@ -85,10 +85,16 @@ internal class BusinessEntryHttp(
         val entryId = EntryHttp.uuid(body, "entry_id")
         val entryRevision = EntryHttp.revision(body, "expected_entry_revision")
         val reason = EntryHttp.text(body, "reason")
-        return if (clientRevision == null || entryId == null || entryRevision == null || reason == null) {
+        return if (listOf(clientRevision, entryId, entryRevision, reason).any { it == null }) {
             null
         } else {
-            ClientEntryEndCommand(clientRevision, entryId, entryRevision, reason, idempotencyKey)
+            ClientEntryEndCommand(
+                requireNotNull(clientRevision),
+                requireNotNull(entryId),
+                requireNotNull(entryRevision),
+                requireNotNull(reason),
+                idempotencyKey,
+            )
         }
     }
 

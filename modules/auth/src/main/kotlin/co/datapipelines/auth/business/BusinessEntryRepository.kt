@@ -95,7 +95,8 @@ class BusinessEntryRepository(
     /** The client's live entries, locked: the bind writer checks overlap and duplicates under the client lock. */
     fun liveEntriesOfClientForUpdate(clientId: UUID): List<BusinessClientEntryRow> =
         jdbc.query(
-            "SELECT $ENTRY_COLUMNS FROM business_auth.client_entries WHERE client_id = ? AND status = 'ACTIVE' ORDER BY entry_id FOR UPDATE",
+            "SELECT $ENTRY_COLUMNS FROM business_auth.client_entries " +
+                "WHERE client_id = ? AND status = 'ACTIVE' ORDER BY entry_id FOR UPDATE",
             ENTRY_MAPPER,
             clientId,
         )
@@ -180,7 +181,8 @@ class BusinessEntryRepository(
         val transitionId = head.second
         val epochs =
             jdbc.query(
-                "SELECT encode(fence_key, 'hex') AS k, advanced_epoch FROM public.write_transition_fences WHERE transition_id = ? ORDER BY 1",
+                "SELECT encode(fence_key, 'hex') AS k, advanced_epoch FROM public.write_transition_fences " +
+                    "WHERE transition_id = ? ORDER BY 1",
                 { rs, _ -> rs.getString("k") to rs.getLong("advanced_epoch") },
                 transitionId,
             )

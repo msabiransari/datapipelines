@@ -5,8 +5,10 @@ import java.util.UUID
 /**
  * The single production definition of every [FenceTarget] (#1285 §A.2, #1286 D5). Admission derives the fences a write
  * links from here and a transition derives the fences it closes from here, so a closure always meets the admissions it
- * must stop. Nothing else builds a target by hand.
+ * must stop. Nothing else builds a target by hand. One function per fence kind keeps every encoding in this one place,
+ * which is why the object carries more functions than the general limit.
  */
+@Suppress("TooManyFunctions")
 object WriteFenceTargets {
     /** The namespace of trust both sides share: upstream providers and their entry approvals. */
     const val SHARED_NAMESPACE = "shared"

@@ -28,9 +28,9 @@ import java.util.UUID
 /**
  * Primary-PostgreSQL implementation of [ClientRegistry] (#1293 §A.3 for #1239).
  *
- * Bypasses `AuthCache` and uses a strictly bounded query plan (at most 4 primary statements,
- * independent of sibling client/binding/admission counts, plus one joined entry lookup for an interactive client, #1338). Fails closed on disabled, revoked,
- * expired, unapproved, ownerless, or unavailable state. A shared provider alone never grants
+ * Bypasses `AuthCache` and uses a strictly bounded query plan (at most 4 primary statements, independent of sibling
+ * client/binding/admission counts, plus one joined entry lookup for an interactive client, #1338). Fails closed on
+ * disabled, revoked, expired, unapproved, ownerless, or unavailable state. A shared provider alone never grants
  * client admission; sibling admissions for the same principal stay strictly isolated.
  */
 class JdbcClientRegistry(
@@ -68,9 +68,7 @@ class JdbcClientRegistry(
         if (cleanAudience.isEmpty()) {
             return ClientResolution.Denied(BusinessError.INVALID_INPUT, "audience_blank")
         }
-        if (entry != null &&
-            (entry.side != RegistrySide.BUSINESS || entry.clientId != clientId || entry.audience.trim() != cleanAudience)
-        ) {
+        if (entry != null && !entryNames(entry, clientId, cleanAudience)) {
             return ClientResolution.Denied(BusinessError.DENIED, ENTRY_MISMATCH)
         }
         return try {
@@ -107,14 +105,7 @@ class JdbcClientRegistry(
         val serviceKeys = loadServiceKeys(client.id, clientKind, snap.evaluatedAt)
         val providerBindings = loadProviderBindings(client.id, clientKind, audience, snap.evaluatedAt)
         profileRefusal(clientKind, client.browserOrigin, approvedRedirects, providerBindings.keys, serviceKeys)?.let { return it }
-        val resolvedEntry =
-            when (val through = entryOf(clientKind, entry, scope, approvedRedirects, providerBindings)) {
-                is EntryCheck.Refused -> return through.resolution
-                is EntryCheck.Through -> through.entry
-                EntryCheck.Service -> null
-            }
-
-        val admission =
+        val admission = {
             buildResolvedAdmission(
                 snap = snap,
                 clientKind = clientKind,
@@ -125,14 +116,29 @@ class JdbcClientRegistry(
                 serviceKeys = serviceKeys,
                 providerBindings = providerBindings,
             )
-        return ClientResolution.Resolved(
-            if (resolvedEntry == null) {
-                admission
-            } else {
-                admission.copy(entry = resolvedEntry, fenceTargets = admission.fenceTargets + resolvedEntry.fenceTargets)
-            },
-        )
+        }
+        return when (val through = entryOf(clientKind, entry, scope, approvedRedirects, providerBindings)) {
+            is EntryCheck.Refused -> {
+                through.resolution
+            }
+
+            EntryCheck.Service -> {
+                ClientResolution.Resolved(admission())
+            }
+
+            is EntryCheck.Through -> {
+                val base = admission()
+                ClientResolution.Resolved(base.copy(entry = through.entry, fenceTargets = base.fenceTargets + through.entry.fenceTargets))
+            }
+        }
     }
+
+    /** Whether the verified selection names this Business client and resource at all. */
+    private fun entryNames(
+        entry: VerifiedEntryRequest,
+        clientId: UUID,
+        audience: String,
+    ): Boolean = entry.side == RegistrySide.BUSINESS && entry.clientId == clientId && entry.audience.trim() == audience
 
     private sealed interface EntryCheck {
         data object Service : EntryCheck
@@ -153,18 +159,36 @@ class JdbcClientRegistry(
         scope: BusinessScope,
         approvedRedirects: Set<String>,
         providerBindings: Map<UUID, UUID>,
-    ): EntryCheck {
-        if (clientKind == BusinessClientKind.CONFIDENTIAL) {
-            return if (entry == null) EntryCheck.Service else refused(ENTRY_NOT_INTERACTIVE)
+    ): EntryCheck =
+        when {
+            clientKind == BusinessClientKind.CONFIDENTIAL -> if (entry == null) EntryCheck.Service else refused(ENTRY_NOT_INTERACTIVE)
+            entry == null -> refused(ClientRegistry.ENTRY_SELECTION_REQUIRED)
+            else -> throughEntry(clientKind, entry, scope, approvedRedirects, providerBindings)
         }
-        if (entry == null) return refused(ClientRegistry.ENTRY_SELECTION_REQUIRED)
+
+    /** The one joined entry lookup, then the match of its tuple against this client's live profile. */
+    private fun throughEntry(
+        clientKind: BusinessClientKind,
+        entry: VerifiedEntryRequest,
+        scope: BusinessScope,
+        approvedRedirects: Set<String>,
+        providerBindings: Map<UUID, UUID>,
+    ): EntryCheck {
         val registry = entries ?: return EntryCheck.Refused(ClientResolution.Unavailable(ClientRegistry.ENTRY_REGISTRY_UNAVAILABLE))
-        val resolved =
-            when (val outcome = registry.resolveEntry(entry)) {
-                is EntryResolution.Denied -> return EntryCheck.Refused(ClientResolution.Denied(outcome.error, outcome.reason))
-                is EntryResolution.Unavailable -> return EntryCheck.Refused(ClientResolution.Unavailable(outcome.reason))
-                is EntryResolution.Resolved -> outcome.entry
-            }
+        return when (val outcome = registry.resolveEntry(entry)) {
+            is EntryResolution.Denied -> EntryCheck.Refused(ClientResolution.Denied(outcome.error, outcome.reason))
+            is EntryResolution.Unavailable -> EntryCheck.Refused(ClientResolution.Unavailable(outcome.reason))
+            is EntryResolution.Resolved -> matched(clientKind, outcome.entry, scope, approvedRedirects, providerBindings)
+        }
+    }
+
+    private fun matched(
+        clientKind: BusinessClientKind,
+        resolved: ResolvedEntry,
+        scope: BusinessScope,
+        approvedRedirects: Set<String>,
+        providerBindings: Map<UUID, UUID>,
+    ): EntryCheck {
         val fixed = resolved.fixedTenantId
         return when {
             resolved.kind.wire != clientKind.wire -> refused(ENTRY_MISMATCH)

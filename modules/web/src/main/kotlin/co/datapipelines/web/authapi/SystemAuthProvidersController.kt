@@ -205,10 +205,17 @@ class SystemAuthProvidersController(
         val side = EntryHttp.text(body, "side")
         val kind = EntryHttp.text(body, "kind")
         val redirect = EntryHttp.text(body, "redirect")
-        return if (origin == null || revision == null || side == null || kind == null || redirect == null) {
+        return if (listOf(origin, revision, side, kind, redirect).any { it == null }) {
             null
         } else {
-            EntryApproveCommand(revision, side, kind, origin.value, redirect, idempotencyKey)
+            EntryApproveCommand(
+                requireNotNull(revision),
+                requireNotNull(side),
+                requireNotNull(kind),
+                origin?.value,
+                requireNotNull(redirect),
+                idempotencyKey,
+            )
         }
     }
 
@@ -220,10 +227,16 @@ class SystemAuthProvidersController(
         val approvalId = EntryHttp.uuid(body, "approval_id")
         val approvalRevision = EntryHttp.revision(body, "expected_approval_revision")
         val reason = EntryHttp.text(body, "reason")
-        return if (revision == null || approvalId == null || approvalRevision == null || reason == null) {
+        return if (listOf(revision, approvalId, approvalRevision, reason).any { it == null }) {
             null
         } else {
-            EntryWithdrawCommand(revision, approvalId, approvalRevision, reason, idempotencyKey)
+            EntryWithdrawCommand(
+                requireNotNull(revision),
+                requireNotNull(approvalId),
+                requireNotNull(approvalRevision),
+                requireNotNull(reason),
+                idempotencyKey,
+            )
         }
     }
 

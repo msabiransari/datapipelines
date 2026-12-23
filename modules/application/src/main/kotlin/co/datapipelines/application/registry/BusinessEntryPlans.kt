@@ -202,8 +202,13 @@ internal class BusinessEntryPlans(
     ): String? =
         when {
             binding == null -> BINDING_NOT_FOUND
+
             binding.state != ACTIVE -> "provider_binding_inactive"
-            binding.providerId != approval.providerId || binding.clientId != client.id || binding.audience != audience -> "provider_binding_mismatch"
+
+            binding.providerId != approval.providerId ||
+                binding.clientId != client.id ||
+                binding.audience != audience -> "provider_binding_mismatch"
+
             else -> null
         }
 

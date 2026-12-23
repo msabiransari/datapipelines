@@ -95,7 +95,8 @@ class JdbcEntryRegistry(
 
                 !e.isActive -> ENTRY_ENDED
 
-                row.approvalState != AuthEntryApprovalRow.STATE_ACTIVE || row.approvalCurrentRevision != e.approvalRevision -> APPROVAL_WITHDRAWN
+                row.approvalState != AuthEntryApprovalRow.STATE_ACTIVE ||
+                    row.approvalCurrentRevision != e.approvalRevision -> APPROVAL_WITHDRAWN
 
                 !row.providerActive -> PROVIDER_INACTIVE
 
@@ -188,9 +189,14 @@ class JdbcEntryRegistry(
         val reason =
             when {
                 row.entryStatus != ACTIVE -> ENTRY_ENDED
-                row.approvalState != AuthEntryApprovalRow.STATE_ACTIVE || row.approvalCurrentRevision != row.approvalRevision -> APPROVAL_WITHDRAWN
+
+                row.approvalState != AuthEntryApprovalRow.STATE_ACTIVE ||
+                    row.approvalCurrentRevision != row.approvalRevision -> APPROVAL_WITHDRAWN
+
                 !row.providerActive || !row.providerSystemEnabled -> PROVIDER_INACTIVE
+
                 row.providerCurrentRevision != row.providerRevision -> TRUST_SUPERSEDED
+
                 else -> registrationRefusal(row, reader)
             }
         return reason?.let(::denied)

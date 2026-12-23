@@ -302,7 +302,7 @@ class EntryMediaWebTest {
                 "https://api.example/app",
                 null,
             )
-        val APPROVE_BODY =
+        const val APPROVE_BODY =
             """{"action":"approve","expected_provider_revision":3,"side":"business","kind":"browser",""" +
                 """"origin":"https://app.example","redirect":"https://app.example/cb"}"""
 

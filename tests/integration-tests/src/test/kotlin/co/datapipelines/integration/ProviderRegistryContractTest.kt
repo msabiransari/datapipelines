@@ -136,67 +136,27 @@ class ProviderRegistryContractTest {
             val user = biz.human(admin)
             biz.applied(biz.membership(BusinessSeedPins.DEFAULT_TENANT_ID, user), admin)
             val scope = BusinessScope.tenant(BusinessSeedPins.DEFAULT_TENANT_ID)
+            val one = { r2.clientRegistry.resolve(clientOne, "https://api.example/one", user, scope, entryOne) }
+            val two = { r2.clientRegistry.resolve(clientTwo, "https://api.example/two", user, scope, entryTwo) }
 
             // Provider alone grants NEITHER admission before explicit client admissions exist
             r2.providerRegistry.resolve(RegistrySide.BUSINESS, providerId).shouldBeInstanceOf<ProviderResolution.Resolved>()
-            r2.clientRegistry
-                .resolve(
-                    clientOne,
-                    "https://api.example/one",
-                    user,
-                    scope,
-                    entryOne,
-                ).shouldBeInstanceOf<ClientResolution.Denied>()
-            r2.clientRegistry
-                .resolve(
-                    clientTwo,
-                    "https://api.example/two",
-                    user,
-                    scope,
-                    entryTwo,
-                ).shouldBeInstanceOf<ClientResolution.Denied>()
+            one().shouldBeInstanceOf<ClientResolution.Denied>()
+            two().shouldBeInstanceOf<ClientResolution.Denied>()
 
             val admOne = admitAndBindTenant(r1, caller, clientOne, user, "https://api.example/one")
             admitAndBindTenant(r1, caller, clientTwo, user, "https://api.example/two")
 
             // Both succeed on replica 2
-            r2.clientRegistry
-                .resolve(
-                    clientOne,
-                    "https://api.example/one",
-                    user,
-                    scope,
-                    entryOne,
-                ).shouldBeInstanceOf<ClientResolution.Resolved>()
-            r2.clientRegistry
-                .resolve(
-                    clientTwo,
-                    "https://api.example/two",
-                    user,
-                    scope,
-                    entryTwo,
-                ).shouldBeInstanceOf<ClientResolution.Resolved>()
+            one().shouldBeInstanceOf<ClientResolution.Resolved>()
+            two().shouldBeInstanceOf<ClientResolution.Resolved>()
 
             // Disable first admission on replica 1 -> immediate denial on replica 2; second stays active
             r1.businessService
                 .updateAdmission(caller, admOne.id, AdmissionUpdateCmd(admOne.revision, "DISABLED"))
                 .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
-            r2.clientRegistry
-                .resolve(
-                    clientOne,
-                    "https://api.example/one",
-                    user,
-                    scope,
-                    entryOne,
-                ).shouldBeInstanceOf<ClientResolution.Denied>()
-            r2.clientRegistry
-                .resolve(
-                    clientTwo,
-                    "https://api.example/two",
-                    user,
-                    scope,
-                    entryTwo,
-                ).shouldBeInstanceOf<ClientResolution.Resolved>()
+            one().shouldBeInstanceOf<ClientResolution.Denied>()
+            two().shouldBeInstanceOf<ClientResolution.Resolved>()
         }
     }
 
@@ -234,12 +194,9 @@ class ProviderRegistryContractTest {
                         issuer = p2.issuerUri!!,
                     )
 
-                val l1 =
-                    r2.baseReplica.repositories.identity
-                        .findIdentityLink(link1Id)!!
-                val l2 =
-                    r2.baseReplica.repositories.identity
-                        .findIdentityLink(link2Id)!!
+                val links = r2.baseReplica.repositories.identity
+                val l1 = links.findIdentityLink(link1Id)!!
+                val l2 = links.findIdentityLink(link2Id)!!
                 l1.principalId shouldBe u1
                 l2.principalId shouldBe u2
                 l1.issuer shouldBe p1.issuerUri
@@ -263,15 +220,9 @@ class ProviderRegistryContractTest {
                 admitAndBindTenant(r1, caller, cA, u1, "https://api.example/shared")
 
                 val scope = BusinessScope.tenant(BusinessSeedPins.DEFAULT_TENANT_ID)
-                r2.clientRegistry
-                    .resolve(
-                        cA,
-                        "https://api.example/shared",
-                        u1,
-                        scope,
-                        entryA,
-                    ).shouldBeInstanceOf<ClientResolution.Resolved>()
-                r2.clientRegistry.resolve(cB, "https://api.example/shared", u1, scope, entryB).shouldBeInstanceOf<ClientResolution.Denied>()
+                val shared = "https://api.example/shared"
+                r2.clientRegistry.resolve(cA, shared, u1, scope, entryA).shouldBeInstanceOf<ClientResolution.Resolved>()
+                r2.clientRegistry.resolve(cB, shared, u1, scope, entryB).shouldBeInstanceOf<ClientResolution.Denied>()
             }
         }
     }

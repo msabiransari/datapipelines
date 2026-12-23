@@ -142,15 +142,20 @@ class SystemAuthProviderService(
     ): RegistryCommandOutcome<EntryApprovalView> {
         preflight(actor)?.let { return it }
         val plans = entryPlans ?: return SystemRegistryErrors.unavailable(ENTRY_STORE_UNAVAILABLE)
-        val canonical =
-            if (cmd.kind == KIND_BROWSER) {
-                val origin =
-                    EntryInputRules.canonicalOrigin(cmd.origin) ?: return SystemRegistryErrors.invalid(ORIGIN_INVALID, ORIGIN_INVALID)
-                cmd.copy(origin = origin)
-            } else {
-                cmd
-            }
-        plans.approveInputRefusal(canonical)?.let { return it }
+        val canonical = canonicalApproval(cmd) ?: return SystemRegistryErrors.invalid(ORIGIN_INVALID, ORIGIN_INVALID)
+        return plans.approveInputRefusal(canonical) ?: runApprove(actor, providerId, canonical, plans)
+    }
+
+    /** A browser approval with its origin in canonical form; null when that origin is not one exact HTTPS origin. */
+    private fun canonicalApproval(cmd: EntryApproveCommand): EntryApproveCommand? =
+        if (cmd.kind == KIND_BROWSER) EntryInputRules.canonicalOrigin(cmd.origin)?.let { cmd.copy(origin = it) } else cmd
+
+    private fun runApprove(
+        actor: AuthenticatedPrincipal,
+        providerId: UUID,
+        canonical: EntryApproveCommand,
+        plans: SystemEntryPlans,
+    ): RegistryCommandOutcome<EntryApprovalView> {
         val command =
             RegistryCommand(
                 kind = KIND_ENTRY_APPROVE,
@@ -171,7 +176,15 @@ class SystemAuthProviderService(
     ): RegistryCommandOutcome<EntryApprovalView> {
         preflight(actor)?.let { return it }
         val plans = entryPlans ?: return SystemRegistryErrors.unavailable(ENTRY_STORE_UNAVAILABLE)
-        plans.withdrawInputRefusal(cmd)?.let { return it }
+        return plans.withdrawInputRefusal(cmd) ?: runWithdraw(actor, providerId, cmd, plans)
+    }
+
+    private fun runWithdraw(
+        actor: AuthenticatedPrincipal,
+        providerId: UUID,
+        cmd: EntryWithdrawCommand,
+        plans: SystemEntryPlans,
+    ): RegistryCommandOutcome<EntryApprovalView> {
         // The audit row names the approval only when it is one of this provider's: an approval's provider never changes,
         // so this unlocked read cannot go stale. An unknown or foreign id audits with no approval and answers not found.
         val auditedApproval =

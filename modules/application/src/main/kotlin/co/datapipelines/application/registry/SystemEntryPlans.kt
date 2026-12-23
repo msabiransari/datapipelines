@@ -57,10 +57,16 @@ internal class SystemEntryPlans(
         val refusal =
             when {
                 provider.revision != cmd.expectedProviderRevision -> SystemProviderPlans.REVISION_MISMATCH
+
                 !provider.isActive -> PROVIDER_INACTIVE
-                cmd.side == AuthEntryApprovalRow.SIDE_BUSINESS && provider.protocol != AuthProviderRow.PROTOCOL_OIDC -> PROVIDER_NOT_BUSINESS
+
+                cmd.side == AuthEntryApprovalRow.SIDE_BUSINESS &&
+                    provider.protocol != AuthProviderRow.PROTOCOL_OIDC -> PROVIDER_NOT_BUSINESS
+
                 cmd.side == AuthEntryApprovalRow.SIDE_SYSTEM && !provider.systemEnabled -> PROVIDER_NOT_SYSTEM
+
                 existing(provider, cmd) != null -> APPROVAL_EXISTS
+
                 else -> null
             }
         if (refusal != null) return conflict(refusal)

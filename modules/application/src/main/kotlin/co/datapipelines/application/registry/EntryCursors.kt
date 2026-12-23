@@ -14,6 +14,7 @@ internal object EntryCursors {
     const val ENTRIES = "entries"
     private const val VERSION = "v1"
     private const val PARTS = 4
+    private const val LAST_ID_AT = 3
     private val ENCODER = Base64.getUrlEncoder().withoutPadding()
     private val DECODER = Base64.getUrlDecoder()
 
@@ -30,18 +31,22 @@ internal object EntryCursors {
         scopeId: UUID,
     ): Decoded {
         if (raw == null) return Decoded.First
-        if (raw.isEmpty() || raw.length > MAX_LENGTH) return Decoded.Invalid
-        val text =
-            try {
-                String(DECODER.decode(raw), Charsets.UTF_8)
-            } catch (_: IllegalArgumentException) {
-                return Decoded.Invalid
-            }
-        val parts = text.split('|')
-        if (parts.size != PARTS || parts[0] != VERSION || parts[1] != list || parts[2] != scopeId.toString()) return Decoded.Invalid
-        val last = runCatching { UUID.fromString(parts[3]) }.getOrNull()?.takeIf { it.toString() == parts[3] }
+        val parts = textOf(raw)?.split('|')
+        val issued = parts != null && parts.size == PARTS && parts.subList(0, LAST_ID_AT) == listOf(VERSION, list, scopeId.toString())
+        val last = if (issued) canonicalUuid(requireNotNull(parts)[LAST_ID_AT]) else null
         return if (last == null) Decoded.Invalid else Decoded.After(last)
     }
+
+    private fun textOf(raw: String): String? {
+        if (raw.isEmpty() || raw.length > MAX_LENGTH) return null
+        return try {
+            String(DECODER.decode(raw), Charsets.UTF_8)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
+    private fun canonicalUuid(text: String): UUID? = runCatching { UUID.fromString(text) }.getOrNull()?.takeIf { it.toString() == text }
 
     /** Splits a fetched page of up to 51 rows into at most 50 items and the next cursor. */
     fun <R, V> page(
