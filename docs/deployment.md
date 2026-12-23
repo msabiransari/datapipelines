@@ -1,9 +1,9 @@
 # Deployment & Packaging Specification
 
-**Status:** v1.99
+**Status:** v1.100
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-23
 
 ---
 
@@ -1379,8 +1379,15 @@ The proposal is a JSON document of at most 64 KiB on stdin:
 - The repair is a new revision with a receipt and an audit event. Earlier revisions stay as they were.
 - It repairs values only. It does not repair a lost baseline, a damaged release history or a dangling pointer. Restore
   a verified backup for those.
-- Do not put a secret in `--operator`, `--reason`, `--backup-ref` or a value. They are stored and shown in the history,
-  where the operator appears as `host:<name>`.
+- Do not put a secret in `--operator`, `--reason`, `--backup-ref` or a value. All four are stored, each in its own place:
+
+  | Input | Stored in | Shown in the history |
+  |---|---|---|
+  | `--operator` | The actor of the revision, the accepted command and the audit event, as `host:<name>` | The actor, as `host:<name>`. A principal ID or `system:upgrade` typed here is stored and shown the same way. |
+  | `--reason`, `--backup-ref` | The accepted command only ([Metadata DB §4.93](metadata-db.md#493-system_config_commands-1360-v78)) | Nothing. They are kept for audit, and so that a repeat of the same command is recognized. |
+  | A value in the proposal | The revision and the accepted command | The value before and after each changed key, with a secret's value left out |
+
+  The history does not show the submitted document.
 
 **Start a new generation after a restore (`dp-admin config-rotate-generation`, #1362).** A restored database holds an
 older revision number that the running servers and open editors may have seen before with other values. A new
@@ -1416,8 +1423,8 @@ Use the build that last started on the restored database. A build with a differe
   (`stale`).
 - Create a new `--operation-id` for each change. If the answer was lost, run the **same** command again with the same
   arguments and proposal. It returns the first receipt with `"replayed":true` and changes nothing. The same ID with
-  anything different is refused (`command_conflict`). After `commit_failed` the outcome is not known, and this repeat
-  settles it.
+  anything different is refused (`command_conflict`), including a number sent in another form: `7.0` and `7e0` are not
+  `7`. After `commit_failed` the outcome is not known, and this repeat settles it.
 - Success writes a receipt to stdout and exits `0`. `config-reset` prints `operation_id`, `generation`, `revision`,
   `changed_keys`, `saved_at` and `replayed`. `config-rotate-generation` prints `operation_id`, `old_generation`,
   `new_generation`, `head_revision` and `replayed`.
@@ -1425,11 +1432,21 @@ Use the build that last started on the restored database. A build with a differe
 | Exit | stdout | Meaning |
 |---|---|---|
 | `0` | JSON | The export, or the receipt of a committed or repeated change. |
-| `1` | Empty | Refused or failed. stderr gives `reason=…`, the key and active revision when known, and a correlation ID. The same ID is on the audit row of a refused change. |
+| `1` | Empty | Refused or failed. stderr gives `reason=…`, the key and active revision when known, and a correlation ID. A refused change tries to write one audit row with that ID, where storage permits (below). |
 | `2` | Empty | Usage error: a flag is missing, repeated, unknown or malformed, `config-reset` got no proposal, or another command got input. |
 
 These commands never import a configuration and never install a release step. On a database that has not completed its
-first start they exit `1` and leave no audit row, because an audit row would make that first start refuse.
+first start they exit `1`. A refused change (`config-reset` or `config-rotate-generation`) then tries to write one audit
+row and nothing more, where storage permits ([Metadata DB §4.94](metadata-db.md#494-system_config_audit-1360-v78)):
+
+- A migrated database on which nothing has started gets no row, because its first start refuses a store that holds any
+  event. The first import stays possible.
+- An initialized installation whose completion marker was reset or removed gets one row that names no revision, because
+  its stored history shows that the first import is behind it. Such an installation is damaged: the row records the
+  refusal and does not repair the marker. Recover it from a verified backup.
+- If the row cannot be written, the command still exits `1` with its original reason on stderr.
+
+`config-export`, a usage error (exit `2`) and a repeated successful change write no audit row.
 
 **Configuration changes on later starts (#1361).** Each start compares the release history in the database with the one
 in the build.
@@ -2252,6 +2269,7 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-23 | v1.100 | configuration commands (#1362, round 3) | **§8.2** separates what the host commands store from what the history shows: the operator is the actor (`host:<name>`), the reason and the backup reference stay in the accepted command, and the history shows only the changed keys' before and after values, never the submitted document. The exit-1 row and the first-start paragraphs say that a refused change tries to write one audit row where storage permits: none on a database that never started, one without a revision on an initialized installation whose marker was reset or removed. A repeat under the same operation ID with a number in another form (`7.0`, `7e0` for `7`) is a conflict. |
 | 2026-12-22 | v1.99 | configuration commands (#1362) | **§8.2** adds the offline procedures: export, repair of a stored value, and a new generation after a restore, with the steps the operator confirms outside the command. **§5.1** adds the three commands to the stdout and exit rule. |
 | 2026-12-22 | v1.98 | configuration upgrades (#1361) | **§5.1** states the stdout and exit rule of `dp-admin config-preflight`. **§8.2** adds the preview command, what startup does for each release history, what a release that replaces managed values must disclose, and why an upgrade refused before any step lists no changes. **§8.3** runs the preview before the upgrade. |
 | 2026-12-22 | v1.97 | configuration bootstrap (#1360) | **§5.1 and §8.2** cover guarded startup and the V78 first import, including resolved deployment values and refusal before startup when a managed entry cannot be resolved. |
