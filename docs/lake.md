@@ -1,6 +1,6 @@
 # The Managed Lake: Definitions, Deliveries, Publication and Reads
 
-**Status:** v1.53 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #996, the newest storage breakdown stays; #1015, planner isolation of invalid stored profiles; #1016, when large ordered appends are compaction candidates; #820, refuse incompatible field ids against an unapplied current release; #1013, two-CPU ordered delivery deadline measurements under shipped defaults; #1019, compaction at a zero scratch ceiling; #1020, a failed compaction keeps its committed groups; #1022, managed generation retirement triggers and projection-repair comparison; #1252, the retries of a throttled read; #1021, staged append TABLE-lease wait within admitted and executor clocks)
+**Status:** v1.54 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #996, the newest storage breakdown stays; #1015, planner isolation of invalid stored profiles; #1016, when large ordered appends are compaction candidates; #820, refuse incompatible field ids against an unapplied current release; #1013, two-CPU ordered delivery deadline measurements under shipped defaults; #1019, compaction at a zero scratch ceiling; #1020, a failed compaction keeps its committed groups; #1022, managed generation retirement triggers and projection-repair comparison; #1252, the retries of a throttled read; #1021, staged append TABLE-lease wait within admitted and executor clocks; #1317, loaded-host measurements for the wide ordered append)
 **Owner:** datapipelines.co core
 **Purpose:** What a managed lake table's definition is, how it moves through its lifecycle, how an environment brings
 its Iceberg table to the released definition, which schema changes are applied, and how a pipeline publishes an
@@ -536,7 +536,39 @@ with `pipeline.staging.scratch_limit_exceeded`, the delivery ends `FAILED` in ph
 nothing is committed. When the rows are too
 wide for one full-row sort in the staging memory limit (#1306), the scan first resolves the order over the sort keys and
 the rows' physical ids, then reads the staged rows in bounded batches, within the same memory and scratch limits. Each
-batch reads the staged result once, so such an append takes longer, under the node's usual timeout. A scan that still
+batch reads the staged result once, so such an append takes longer, under the node's usual timeout.
+
+Measured on 2026-12-23 (#1317) at revision `aa4bc2c67` with DuckDB 2.0.1.0 and NVMe scratch under load and the
+shipped limits of 1 GiB staging memory, 4 staging threads, a 10 GiB reservation per delivery, a 1 GiB landing-input
+ceiling, and a 512 MiB single-thread writer. The statement, node and execution timeouts were 60 s, 300 s and 600 s.
+The runs took place on a host with 96 online logical CPUs. The JVM reported 80 available processors and affinity
+`0-95`. The verification slice capped CPU at 80 CPU equivalents and memory at 200 GiB.
+
+The standing case published 4,096 rows of 100,000 bytes in 48.2 s through the execute response. The attached
+observer spent 0.1 s reading Scan 1 payloads. Host CPU busy was 6%, I/O full pressure was 78%, and minimum available
+host memory was 251 GiB.
+
+**large-a.** The append SQL expanded the compact landing input to 400,000 rows of 8,000 bytes. Scan 1 counted
+3,200,000,000 bytes of text and the batched scan ran. The deciding clock was the configured 300 s node timeout in
+writeback. The interrupted scan exited 246.1 s after the fallback marker. The client saw the node failure 246.9 s
+after the marker, after the writer and append port exited. The delivery ended `FAILED` in phase `publish` with its
+snapshot and revision count unchanged. The observed interval was right-censored with 274,432 rows fed to the writer.
+The append stopped during writer feed, before `COPY`. The observer measured 32.3 s for cursor reads and getters and
+212.0 s for feeding the writer. Sampled live scratch peaked at 5.37 GiB. Host CPU busy was 7%, I/O full pressure was
+75%, and minimum available host memory was 247 GiB.
+
+**large-b.** The append SQL expanded the compact landing input to 400,000 rows of 8,000 bytes. Scan 1 counted
+3,200,000,000 bytes of text and the batched scan ran. The deciding clock was the configured 300 s node timeout in
+writeback. The interrupted scan exited 251.1 s after the fallback marker. The client saw the node failure 251.3 s
+after the marker, after the writer and append port exited. The delivery ended `FAILED` in phase `publish` with its
+snapshot and revision count unchanged. The observed interval was right-censored with 294,912 rows fed to the writer.
+The append stopped during writer feed, before `COPY`. The observer measured 34.5 s for cursor reads and getters and
+214.8 s for feeding the writer. Sampled live scratch peaked at 5.13 GiB. Host CPU busy was 7%, I/O full pressure was
+74%, and minimum available host memory was 247 GiB.
+
+Publication and completed timing for a batched append of at least 3 GB remain open on #1317.
+
+A scan that still
 exhausts the memory limit is reported as `lake.append.failed`, with `pipeline.staging.memory_limit_exceeded` in the delivery's failure code. A floating-point sort column (#971) is ordered
 as Iceberg orders it: nulls first, then `-Infinity`, negative values, `-0.0` before `+0.0`, positive values,
 `+Infinity` and `NaN` last. The engine ranks the two zeros as equal, so the scan adds a tie-breaker on the sign of zero;
@@ -1501,6 +1533,7 @@ aggregate deliveries reserve from) and the part's scratch database.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-23 | v1.54 | 1317 (#1317) | §7 *Files are written in the table's order*. Loaded-host measurements at revision `aa4bc2c67`. on a host with 96 online logical CPUs. The JVM reported 80 available processors and affinity `0-95`. The verification slice capped CPU at 80 CPU equivalents and memory at 200 GiB. The observer-attached 409,600,000-byte case published in 48.2 s through the response. large-a (3,200,000,000 bytes of text). The deciding clock was the configured 300 s node timeout in writeback. The interrupted scan exited 246.1 s after the fallback marker. The client saw the node failure 246.9 s after the marker, after the writer and append port exited. The delivery ended `FAILED` in phase `publish` with its snapshot and revision count unchanged. large-b (3,200,000,000 bytes of text). The deciding clock was the configured 300 s node timeout in writeback. The interrupted scan exited 251.1 s after the fallback marker. The client saw the node failure 251.3 s after the marker, after the writer and append port exited. The delivery ended `FAILED` in phase `publish` with its snapshot and revision count unchanged. Publication and completed timing for a batched append of at least 3 GB remain open on #1317. |
 | 2026-12-21 | v1.53 | 1021 (#1021) — renumbered at merge after #1252's v1.52 | **§6, §7, §10:** remove the independent `admission.lease-wait-seconds` cutoff from staged append TABLE-lease acquisition; a staged delivery retains its ingestion slot and scratch while polling within the earliest of its original admitted `admission.job-timeout` deadline (`lake.table.busy` with `table_lease` and `admitted_deadline`), remaining node wall-clock time (`pipeline.node.timeout`, `phase = writeback`), remaining execution wall-clock time (`pipeline.execution.timeout`), or explicit caller cancellation (`execution_aborted`), with no FIFO guarantee. Date and qualify the November 2026 #997 two-delivery observation, retain §3 apply and §6 slot/scratch admission waits, and update §10's concurrent cleanup wait sentence. |
 | 2026-12-21 | v1.52 | 1252 (#1252) — renumbered at merge after #1022's v1.51 | §9 Reads: *The egress proxy* replaces "outlasts it" with the measured retries of a request answered 429 or 503 (eight attempts at the shipped settings, against three for a 500) and the modelled time of one such request (308.5 s, or 380 s under a `Retry-After`), and says what neither that figure nor the end-by bound covers. *The bound* names the throttling store beside the silent one. No setting changes. |
 | 2026-12-21 | v1.51 | 1022 (#1022) — renumbered at merge after #1020's v1.50 | §8 projection-repair overrun derivation adds the 1 s local comparison allowance (6 + 1 + 4 + 5 = 16 s, preserving the 16 s permitted overrun and 31 s total) and documents bounded comparison with unconditional peer publication; §9 *When it sees new data* documents duplicate projection-repair suppression, row-version advancement, mandatory fallback even at K, and `lake.generation_retired`. |
