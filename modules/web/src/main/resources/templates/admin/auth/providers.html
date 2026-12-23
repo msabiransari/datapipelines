@@ -120,6 +120,74 @@
         </table>
       </div>
     </div>
+
+    <section class="ds-card u-mt-md" th:if="${canManageSystemProviders == true}" data-testid="system-entry-section">
+      <h2 class="ds-title">Application entries</h2>
+      <p class="u-secondary">
+        Approve one exact browser origin and return, or one native return, under a provider's current trust revision.
+        A Business administrator binds the approval to a client separately. The provider's own origin and callback lists grant no entry.
+      </p>
+      <form class="u-mt-sm" method="get" hx-boost="false" data-entry-form="entry-list"
+            data-entry-route="/api/system/v1/admin/auth/providers/" data-testid="system-entry-list-form">
+        <div class="u-row u-wrap u-gap-sm u-mb-sm">
+          <input type="text" name="target_id" class="ds-input" placeholder="Provider ID" aria-label="Provider ID" required>
+          <input type="text" name="cursor" class="ds-input" placeholder="Next page cursor (optional)" aria-label="Next page cursor (optional)">
+        </div>
+        <button type="submit" class="ds-button ds-button-sm" data-verb="entry-list">List approvals</button>
+      </form>
+      <div class="dt-frame u-mt-sm">
+        <div class="dt-viewport" tabindex="-1">
+          <table class="ds-table" data-testid="system-entry-table">
+            <thead>
+              <tr>
+                <th>Approval</th>
+                <th>Side</th>
+                <th>Kind</th>
+                <th>Origin</th>
+                <th>Return</th>
+                <th>Trust revision</th>
+                <th>Revision</th>
+                <th>State</th>
+              </tr>
+            </thead>
+            <tbody data-entry-rows="entry-list"
+                   data-entry-columns="approval_id side kind origin redirect provider_revision approval_revision state"></tbody>
+          </table>
+        </div>
+      </div>
+      <form class="u-mt-md" method="post" hx-boost="false" data-entry-form="entry-approve"
+            data-entry-route="/api/system/v1/admin/auth/providers/" data-testid="system-entry-approve-form">
+        <div class="u-row u-wrap u-gap-sm u-mb-sm">
+          <input type="text" name="target_id" class="ds-input" placeholder="Provider ID" aria-label="Provider ID" required>
+          <input type="number" name="expected_provider_revision" class="ds-input" min="1" placeholder="Provider revision"
+                 aria-label="Provider revision" required>
+          <select name="side" class="ds-select" aria-label="Side" required>
+            <option value="business">Business</option>
+            <option value="system">System</option>
+          </select>
+          <select name="kind" class="ds-select" aria-label="Entry kind" required>
+            <option value="browser">Browser</option>
+            <option value="native">Native</option>
+          </select>
+          <input type="url" name="origin" class="ds-input" placeholder="Exact origin (browser entries)" aria-label="Exact origin (browser entries)">
+          <input type="url" name="redirect" class="ds-input" placeholder="Exact return URI" aria-label="Exact return URI" required>
+        </div>
+        <button type="submit" class="ds-button ds-button-sm" data-verb="entry-approve">Approve entry</button>
+      </form>
+      <form class="u-mt-sm" method="post" hx-boost="false" data-entry-form="entry-withdraw"
+            data-entry-route="/api/system/v1/admin/auth/providers/" data-testid="system-entry-withdraw-form">
+        <div class="u-row u-wrap u-gap-sm u-mb-sm">
+          <input type="text" name="target_id" class="ds-input" placeholder="Provider ID" aria-label="Provider ID" required>
+          <input type="number" name="expected_provider_revision" class="ds-input" min="1" placeholder="Provider revision"
+                 aria-label="Provider revision" required>
+          <input type="text" name="approval_id" class="ds-input" placeholder="Approval ID" aria-label="Approval ID" required>
+          <input type="number" name="expected_approval_revision" class="ds-input" min="1" placeholder="Approval revision"
+                 aria-label="Approval revision" required>
+          <input type="text" name="reason" class="ds-input" maxlength="256" placeholder="Reason" aria-label="Reason" required>
+        </div>
+        <button type="submit" class="ds-button ds-button-danger ds-button-sm" data-verb="entry-withdraw">Withdraw approval</button>
+      </form>
+    </section>
   </th:block>
 
   <!-- Business-side approved-provider view (strictly separate model; zero System secrets/URLs) -->
