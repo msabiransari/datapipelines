@@ -10,6 +10,7 @@ import co.datapipelines.application.configurationstore.MetadataConfigurationObse
 import co.datapipelines.application.configurationstore.MetadataConfigurationStatus
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
+import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContain
@@ -19,11 +20,16 @@ import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
+import org.postgresql.ds.PGSimpleDataSource
 import org.springframework.dao.CannotAcquireLockException
 import org.springframework.dao.DataAccessException
 import org.springframework.dao.QueryTimeoutException
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.datasource.DriverManagerDataSource
 import org.springframework.transaction.CannotCreateTransactionException
+import java.security.MessageDigest
 import java.sql.Connection
 import java.sql.DriverManager
 import java.time.Duration
@@ -151,6 +157,125 @@ class ConfigurationConnectionsIntegrationTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(Given::class)
+    fun `each pool opens its connections with its own read limit, and the metadata pool keeps what it was given`(given: Given) {
+        val plain = SharedPostgres.dataSource()
+        val primary = given.primary(plain)
+        val login = checkNotNull(plain.username)
+        val settings = Settings(primary)
+        ConfigurationConnections.over(primary).use { refresh ->
+            val after = Settings(primary)
+            val own = refresh.dataSource.connection.use(::opened)
+            val first = primary.connection.use(::opened)
+            println("event=configuration.connection_settings given=$given primary=${first.millis} refresh=${own.millis}")
+            assertSoftly {
+                withClue("the metadata pool keeps its URL, its driver properties and its wait") { after shouldBe settings }
+                withClue("a first connection of the metadata pool") { first shouldBe Opened(OPERATOR_LIMIT_MILLIS, NAME, login) }
+                withClue("a first connection of the refresh, opened before any work of a budget") {
+                    own shouldBe Opened(ConfigurationWorkBudget.SOCKET_LIMIT.toMillis().toInt(), NAME, login)
+                }
+            }
+        }
+        primary.close()
+    }
+
+    @Test
+    fun `a metadata pool whose connections it cannot bound is refused`() {
+        HikariDataSource().apply { dataSourceJNDI = "java:comp/env/jdbc/metadata" }.use { primary ->
+            shouldThrow<IllegalStateException> { ConfigurationConnections.over(primary) }
+        }
+    }
+
+    /** The five ways the metadata pool can be told its read limit, which is [OPERATOR_SECONDS] and not the refresh's. */
+    enum class Given {
+        PROPERTY,
+        URL_OVER_ANOTHER_PROPERTY,
+        URL_ALONE,
+        CLASS_NAME,
+        DATA_SOURCE,
+        ;
+
+        /** A pool that has not started, so that every connection read below is its first. */
+        fun primary(plain: DriverManagerDataSource): HikariDataSource {
+            val url = checkNotNull(plain.url)
+            val inUrl = url + (if ('?' in url) "&" else "?") + "socketTimeout=$OPERATOR_SECONDS&ApplicationName=$NAME"
+            return HikariDataSource().apply {
+                when (this@Given) {
+                    PROPERTY -> byUrl(url, plain).also { named(it) }.addDataSourceProperty(SOCKET, "$OPERATOR_SECONDS")
+                    URL_OVER_ANOTHER_PROPERTY -> byUrl(inUrl, plain).addDataSourceProperty(SOCKET, "30")
+                    URL_ALONE -> byUrl(inUrl, plain)
+                    CLASS_NAME -> {
+                        dataSourceClassName = PGSimpleDataSource::class.java.name
+                        mapOf("url" to url, "user" to plain.username, "password" to plain.password, SOCKET to "$OPERATOR_SECONDS")
+                            .forEach { (key, value) -> addDataSourceProperty(key, value) }
+                        named(this)
+                    }
+                    DATA_SOURCE -> dataSource = PGSimpleDataSource().apply { from(url, plain) }
+                }
+                connectionTimeout = METADATA_WAIT_MILLIS
+            }
+        }
+
+        private fun HikariDataSource.byUrl(
+            url: String,
+            plain: DriverManagerDataSource,
+        ): HikariDataSource =
+            apply {
+                jdbcUrl = url
+                username = plain.username
+                password = plain.password
+            }
+
+        private fun PGSimpleDataSource.from(
+            url: String,
+            plain: DriverManagerDataSource,
+        ) {
+            setUrl(url)
+            user = plain.username
+            password = plain.password
+            socketTimeout = OPERATOR_SECONDS
+            applicationName = NAME
+        }
+
+        private fun named(pool: HikariDataSource) = pool.addDataSourceProperty("ApplicationName", NAME)
+    }
+
+    /**
+     * What the metadata pool was given, compared by value. A failure shows its read limits and a digest of the rest, and never
+     * the URL, the properties or the login themselves.
+     */
+    private data class Settings(
+        val urlLimit: String?,
+        val propertyLimit: String?,
+        val waitMillis: Long,
+        val digest: String,
+    ) {
+        constructor(pool: HikariDataSource) : this(
+            pool.jdbcUrl?.substringAfter('?', "")?.split('&')?.lastOrNull { it.startsWith("$SOCKET=") }?.substringAfter('='),
+            pool.dataSourceProperties.getProperty(SOCKET),
+            pool.connectionTimeout,
+            digestOf(pool.jdbcUrl + pool.dataSourceProperties.toSortedMap(compareBy(Any::toString))),
+        )
+    }
+
+    /** A connection as it was opened: its read limit, read before anything else, then an option and the login it was given. */
+    private data class Opened(
+        val millis: Int,
+        val application: String,
+        val login: String,
+    )
+
+    private fun opened(connection: Connection): Opened {
+        val millis = connection.networkTimeout
+        return connection.createStatement().use { statement ->
+            statement.executeQuery("SELECT current_setting('application_name'), current_user").use { row ->
+                row.next()
+                Opened(millis, row.getString(1), row.getString(2))
+            }
+        }
+    }
+
     private data class End(
         val millis: Long,
         val failure: Any?,
@@ -176,9 +301,16 @@ class ConfigurationConnectionsIntegrationTest {
         const val METADATA_SIZE = 2
         const val METADATA_WAIT_MILLIS = 12_000L
         const val WAITED_MILLIS = 2_000L
+        const val OPERATOR_SECONDS = 47
+        const val OPERATOR_LIMIT_MILLIS = OPERATOR_SECONDS * 1_000
+        const val SOCKET = "socketTimeout"
+        const val NAME = "dp-metadata-pool"
 
         /** The budget and what a loaded machine needs to notice that it is spent. */
         const val LIMIT_MILLIS = 5_500L
+
+        fun digestOf(text: String): String =
+            MessageDigest.getInstance("SHA-256").digest(text.encodeToByteArray()).joinToString("") { "%02x".format(it) }.take(16)
 
         /** A registration long past its pruning time. */
         val EXPIRED_COPY =
