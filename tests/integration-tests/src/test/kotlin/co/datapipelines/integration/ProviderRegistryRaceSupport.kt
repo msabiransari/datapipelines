@@ -100,7 +100,8 @@ internal class RegistryDeployment(
         providerId: UUID,
         audience: String,
         exactReturn: String? = null,
-    ): VerifiedEntryRequest = entries.enter(caller, clientId, providerId, audience, exactReturn = exactReturn)
+        tenant: UUID? = null,
+    ): VerifiedEntryRequest = entries.enter(caller, clientId, providerId, audience, tenant, exactReturn)
 
     /** Runs a forced race over [BusinessMetadataContractHarness.race] and asserts the observer printed `wait_event_type=Lock`. */
     fun <A, B> race(

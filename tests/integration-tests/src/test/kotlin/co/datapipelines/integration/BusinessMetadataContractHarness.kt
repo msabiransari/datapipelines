@@ -125,6 +125,27 @@ internal class BusinessMetadataContractHarness(
             result
         }
 
+    /**
+     * Ends the connection of [command] while it waits, inside its transaction, for a row a connection of the test locks with
+     * [holdSql] (#1338): the process died before its commit. Returns what the command answered its caller.
+     */
+    fun <T> crashWhileWaiting(
+        holdSql: String,
+        command: () -> T,
+    ): T =
+        DriverManager.getConnection(contractDb.jdbcUrl, MetadataLogins.MIGRATOR, contractDb.password).use { holder ->
+            holder.autoCommit = false
+            check(firstText(holder, holdSql) != null) { "Nothing to hold: $holdSql" }
+            val holderPid = checkNotNull(firstText(holder, "SELECT pg_backend_pid()")).toInt()
+            val running = CompletableFuture.supplyAsync(command)
+            val backend = awaitBlockedBy(holderPid, running)
+            // Only the owner of the scratch cluster may end another login's connection.
+            check(onOwner { it.queryForObject("SELECT pg_terminate_backend(?)", Boolean::class.java, backend) } == true) {
+                "Backend $backend was not terminated"
+            }
+            running.get(RACE_SECONDS, TimeUnit.SECONDS).also { holder.rollback() }
+        }
+
     private fun firstText(
         connection: Connection,
         sql: String,

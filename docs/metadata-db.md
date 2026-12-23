@@ -1,9 +1,9 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.93 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.94 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-23
 
 ---
 
@@ -4361,6 +4361,8 @@ V79 ships a repeatable downgrade barrier (`R__browser_entry_approval_downgrade_b
 
 **Rollback refuses recorded entry closures.** A withdrawal or an entry end is an F02 transition whose authority (`entry_approval`, or the `entry_binding` operation binding) an earlier binary cannot decode, and the restored `chk_write_transitions_authority` would refuse the row. While any such transition is recorded the block below stops with no change; the way back is the verified checkpoint taken before V79.
 
+**Restoring a checkpoint.** A restored checkpoint, with the Business restore quarantine applied, keeps every approval withdrawn before it withdrawn and its fence closed at the same epoch, and refuses its pins and every session issued before it. A withdrawal or an entry end made after the checkpoint is not in it: that approval or entry comes back active, as every other revocation made after the checkpoint does. Follow [§7.16](#716-rolling-back-v77-publicauth_-and-business-v2-business_auth-registry-1293): capture the `entry.withdraw` rows of `public.auth_registry_audit` and the `client_entry.end` rows of `business_auth.audit_events` before the restore, and apply those withdrawals and ends again before the installation reopens.
+
 **Rolling back V79 (and optional Business V4) to V78** (when no migration later than V79 has been applied and all application instances are stopped):
 
 <!-- v79-rollback:start -->
@@ -4634,6 +4636,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-23 | v1.94 | V79 / Business V4 (#1338, restore) | **§7.18:** what a restored checkpoint keeps of withdrawn approvals and ended entries, and that a withdrawal or end made after the checkpoint is captured before the restore and applied again before the installation reopens. No schema change. |
 | 2026-12-23 | v1.93 | V79 / Business V4 (#1338, browser entry approval) | **§4.96–§4.97:** `public.auth_entry_approvals` (System-approved exact browser origin and return, or native return, per provider trust revision) and `auth_system_entries` with their grants. **§4.89:** `auth_registry_audit.approval_id`. **§4B:** Business V4 `business_auth.applications` and `client_entries`, the `UPDATE (app_key)` lock grant, the entry lock order and the upgrade (zero approvals and entries). `chk_write_transitions_authority` admits the shared `entry_approval` authority. **§5** ten index rows, **§5A/§5A.1** four environment-local rows (38 Business tables), **§7.18** rollback block and the repeatable `R__browser_entry_approval_downgrade_barrier.sql`; the block refuses while an entry closure is recorded. |
 | 2026-12-22 | v1.92 | V78 / Business V3 (#1337, shared login directory) | **§4.90–§4.95:** `public.auth_provider_namespaces`, `auth_identities`, `auth_identity_bindings`, `auth_directory_readiness`, `auth_directory_inventory` and `auth_directory_audit` with their grants. **§4.1:** `users.auth_identity_id` and `auth_identity_side`, required for a person. **§8.7:** the credential pin on `member_mfa_challenges`. **Business V3:** `identity_link_intents`, `identity_link_attempts` and the binding columns on `identity_links`. **§5A** classifies all of them environment-local. **§7.17:** the drain requirement, the start-up order, the hold reasons and the rollback. Round 4: addresses and subjects the directory can not hold, the comparison with Business off, a partly restored Business installation, and the audited repair with its decision columns; **§4B:** the directory keys in the one lock order, `RestoreQuarantine` included, and one owner per link ID. |
 | 2026-12-18 | v1.91 | startup order (#1293 round 5) | §Business V2: the provider configuration import commits between the public and the Business migration; the issuer backfill's ambiguous branch is unreachable under `uq_auth_providers_oidc_issuer`. No DDL change. Status line corrected from v1.89 (v1.90 had not raised it). |
