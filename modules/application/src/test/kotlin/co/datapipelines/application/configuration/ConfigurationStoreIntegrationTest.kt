@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionStatus
+import org.springframework.transaction.support.TransactionTemplate
 import org.springframework.transaction.TransactionSystemException
 import java.util.UUID
 import co.datapipelines.application.configuration.ConfigurationRefusalCode as Code
@@ -194,6 +195,31 @@ class ConfigurationStoreIntegrationTest {
                 listOf("save", ADMIN.actor, "invalid", "1", "[]", CORRELATION.toString()),
                 listOf("repair", OPERATOR.actor, "conflict", "${current.revision}", "[]", CORRELATION.toString()),
             )
+    }
+
+    @Test
+    fun `a failure row needs a first import that has committed`() {
+        val tables = CommandTables()
+        val store = tables.commandStore()
+        val failure = CommandFailure(OPERATOR.actor, CommandKind.REPAIR, target = null, reason = "unavailable", correlationId = CORRELATION)
+        // A migrated database on which nothing has started stays empty.
+        store.recordFailure(failure)
+        tables.failures().shouldBeEmpty()
+
+        val owner = TransactionTemplate(DataSourceTransactionManager(checkNotNull(SharedPostgres.ownerJdbc.dataSource)))
+        owner.executeWithoutResult {
+            // A first import in flight: its revision is written on the owner's connection and committed to nobody else yet.
+            SharedPostgres.ownerJdbc.update(
+                "INSERT INTO public.system_config_revisions (generation, revision, versions_json, minimum_reader_version, values_json, " +
+                    "origins_json, actor, action) VALUES (?, 1, '{}', 1, '{}', '{}', 'system:import', 'import')",
+                UUID.randomUUID(),
+            )
+            store.recordFailure(failure)
+            tables.failures().shouldBeEmpty()
+        }
+        // Committed, the same history says the first import is behind it, and the refusal is recorded without a target.
+        store.recordFailure(failure)
+        tables.failures() shouldBe listOf(listOf("repair", OPERATOR.actor, "unavailable", null, "[]", CORRELATION.toString()))
     }
 
     /** The first catalog with the note as a reference-only number, which only a host repair may set. */
