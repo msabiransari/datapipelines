@@ -30,6 +30,7 @@ own-module      co.datapipelines.calculators.CalculatorPurityTest  reaches the r
 own-module      co.datapipelines.config.AuthOAuthRulesTest  reaches the root (cwd,marker) through ConfigSnapshots.lakeDefaults to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.AuthProviderRulesTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.BusinessConfigValidatorTest  reaches the root (cwd,marker) through ConfigSnapshots.lakeDefaults to read only its own module: modules/app/src/main/resources/application.yml
+own-module      co.datapipelines.config.ConfigurationTimerRulesTest  reaches the root (cwd,marker) through ConfigSnapshots.lakeDefaults to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.ConfigValidatorDemoApiTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.ConfigValidatorEndpointsTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.ConfigValidatorExecutorTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
@@ -113,7 +114,9 @@ waived-for-cost co.datapipelines.config.SampleRoleProvisioningIntegrationTest  s
 # the migrations under modules/app. The merge gate and CI run them; follow-up issue named in #995.
 waived-for-cost co.datapipelines.ApplicationSmokeTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.application.admission.WriteAdmissionStoreIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.configuration.ConfigurationObservationsIntegrationTest  starts a container or context: PostgreSQLContainer via SharedPostgres
 waived-for-cost co.datapipelines.application.configuration.ConfigurationStoreIntegrationTest  starts a container or context: PostgreSQLContainer via SharedPostgres
+waived-for-cost co.datapipelines.application.configuration.ConfigurationWorkBudgetIntegrationTest  starts a container or context: PostgreSQLContainer via SharedPostgres
 waived-for-cost co.datapipelines.application.business.BusinessAuditIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.business.BusinessAdministratorInvariantIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.business.BusinessApprovalIntegrationTest  starts a container or context: PostgreSQLContainer
