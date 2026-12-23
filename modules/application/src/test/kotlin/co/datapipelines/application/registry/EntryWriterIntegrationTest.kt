@@ -2,10 +2,12 @@ package co.datapipelines.application.registry
 
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.BusinessBrowserPrincipal
+import co.datapipelines.auth.business.BusinessClientAdmissionRow
 import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.auth.business.BusinessProviderBindingRow
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeEach
@@ -97,6 +99,89 @@ class EntryWriterIntegrationTest {
     }
 
     @Test
+    fun `a repair of a client that already founded an application must name it, and writes nothing otherwise`() {
+        val one = world().pair("one")
+        val writer = accepting.entryWriter.shouldNotBeNull()
+        val first = bound(inTx(writer, VerifiedEntryIntent.FirstUse(one.values(), ATTESTATION)))
+        rig.businessEntryRepo.endEntry(first.entryId, first.entryRevision).shouldNotBeNull()
+
+        // The application key is the founding client's UUID, so this client can never found a fresh one.
+        refusal(inTx(writer, VerifiedEntryIntent.Repair(one.values(), ATTESTATION))) shouldBe
+            (CONFLICT to "repair_application_exists")
+        rig.count("business_auth.client_entries") shouldBe 1
+        rig.count("business_auth.applications") shouldBe 1
+
+        // Control: the reviewed replacement names the same application, and the same client binds into it.
+        val retained = VerifiedEntryIntent.Repair(one.values(), ATTESTATION, retainAppKey = first.appKey)
+        val again = bound(inTx(writer, retained))
+        again.appKey shouldBe first.appKey
+        again.entryId shouldNotBe first.entryId
+        rig.count("business_auth.client_entries", "status = 'ACTIVE'") shouldBe 1
+        rig.count("business_auth.applications") shouldBe 1
+    }
+
+    @Test
+    fun `a repair that retains the client's own application is refused when no such application exists`() {
+        val world = world()
+        val writer = accepting.entryWriter.shouldNotBeNull()
+        inTx(writer, VerifiedEntryIntent.FirstUse(world.pair("one").values(), ATTESTATION)).shouldBeInstanceOf<EntryBindOutcome.Bound>()
+        val two = world.pair("two")
+
+        val retainsOwn = VerifiedEntryIntent.Repair(two.values(), ATTESTATION, retainAppKey = two.clientId)
+        refusal(inTx(writer, retainsOwn)) shouldBe (CONFLICT to "entry_parent_missing")
+        rig.count("business_auth.client_entries") shouldBe 1
+        rig.count("business_auth.applications") shouldBe 1
+    }
+
+    @Test
+    fun `a second client joins a retained application under its key and inherits no admission`() {
+        val world = world()
+        val one = world.pair("one")
+        val two = world.pair("two")
+        val writer = accepting.entryWriter.shouldNotBeNull()
+        val first = bound(inTx(writer, VerifiedEntryIntent.FirstUse(one.values(), ATTESTATION)))
+        // Client one holds an admission and its scope, so there is something client two could wrongly inherit.
+        val admission =
+            rig.business
+                .createAdmission(world.operator, AdmissionCreateCmd(one.clientId, rig.biz.human(world.admin), AUDIENCE))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessClientAdmissionRow>>()
+                .value
+        rig.business
+            .createTenantBinding(world.operator, TenantBindingCreateCmd(admission.id, "business"))
+            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+        admissionsOf(one.clientId) shouldBe (1L to 1L)
+        admissionsOf(two.clientId) shouldBe (0L to 0L)
+
+        val joined = bound(inTx(writer, VerifiedEntryIntent.Repair(two.values(), ATTESTATION, retainAppKey = first.appKey)))
+        joined.appKey shouldBe first.appKey
+        joined.clientId shouldBe two.clientId
+        rig.text("SELECT founding_client_id::text FROM business_auth.applications WHERE app_key = ?", first.appKey) shouldBe
+            one.clientId.toString()
+        rig.count("business_auth.applications") shouldBe 1
+        // #1294 owns the allowance and setting rows of an application; the admission rows are the ones that exist here.
+        admissionsOf(two.clientId) shouldBe (0L to 0L)
+        admissionsOf(one.clientId) shouldBe (1L to 1L)
+    }
+
+    @Test
+    fun `a repair whose bind the plan refuses leaves no new application and no entry`() {
+        val world = world()
+        val writer = accepting.entryWriter.shouldNotBeNull()
+        inTx(writer, VerifiedEntryIntent.FirstUse(world.pair("one").values(), ATTESTATION)).shouldBeInstanceOf<EntryBindOutcome.Bound>()
+        val two = world.pair("two")
+        val stale = two.values().copy(expectedApprovalRevision = two.approval.approvalRevision + 1)
+
+        refusal(inTx(writer, VerifiedEntryIntent.Repair(stale, ATTESTATION))) shouldBe (CONFLICT to "revision_mismatch")
+        rig.count("business_auth.applications") shouldBe 1
+        rig.count("business_auth.client_entries") shouldBe 1
+
+        // Control: the current revision founds the application and binds.
+        bound(inTx(writer, VerifiedEntryIntent.Repair(two.values(), ATTESTATION))).appKey shouldBe two.clientId
+        rig.count("business_auth.applications") shouldBe 2
+        rig.count("business_auth.client_entries") shouldBe 2
+    }
+
+    @Test
     fun `a bind the locked trust refuses answers the plan's refusal and writes nothing`() {
         val world = world()
         val one = world.pair("one")
@@ -150,15 +235,27 @@ class EntryWriterIntegrationTest {
         intent: VerifiedEntryIntent,
     ): EntryBindOutcome = requireNotNull(tx.execute { writer.bind(intent) })
 
+    private fun bound(outcome: EntryBindOutcome): EntryReceipt = outcome.shouldBeInstanceOf<EntryBindOutcome.Bound>().receipt
+
+    /** The client's admission rows and the scope rows under them. */
+    private fun admissionsOf(clientId: UUID): Pair<Long, Long> =
+        rig.count("business_auth.client_admissions", "client_id = ?", clientId) to
+            rig.count(
+                "business_auth.admission_scopes",
+                "admission_id IN (SELECT id FROM business_auth.client_admissions WHERE client_id = ?)",
+                clientId,
+            )
+
     private fun refusal(outcome: EntryBindOutcome): Pair<Int, String> =
         outcome.shouldBeInstanceOf<EntryBindOutcome.Refused>().let { it.status to it.reason }
 
     private fun world(): World {
         val admin = rig.biz.bootstrapAdmin()
-        return World(rig.callers.live(admin), rig.superAdmin())
+        return World(admin, rig.callers.live(admin), rig.superAdmin())
     }
 
     private inner class World(
+        val admin: UUID,
         val operator: BusinessBrowserPrincipal,
         val superAdmin: AuthenticatedPrincipal,
     ) {

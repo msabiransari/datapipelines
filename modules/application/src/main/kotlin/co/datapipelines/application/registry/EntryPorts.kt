@@ -40,8 +40,10 @@ sealed interface VerifiedEntryIntent {
     ) : VerifiedEntryIntent
 
     /**
-     * R5 repair with proven zero usable administrative paths. It founds a fresh application unless [retainAppKey] names
-     * the application an explicitly reviewed replacement keeps.
+     * R5 repair with proven zero usable administrative paths. With no [retainAppKey] it founds a fresh application, and it is
+     * refused (`repair_application_exists`) when the client already founded one: the key of an application is its founding
+     * client's UUID, so that client can never found a second. An explicitly reviewed replacement names the application it
+     * keeps in [retainAppKey], the client's own included; a named application that does not exist is `entry_parent_missing`.
      */
     data class Repair(
         override val values: EntryBindValues,

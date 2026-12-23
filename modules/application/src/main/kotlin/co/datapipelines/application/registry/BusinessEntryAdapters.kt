@@ -12,7 +12,8 @@ import java.util.UUID
  * The private Business entry writer for #1298's R5 host adapter (#1338). It accepts only an R5 intent its
  * [R5HostVerifier] accepts, runs only inside the caller's open transaction under the caller's installation lock, and
  * applies the same locked trust and local checks as a management bind. A first use binds only a pristine installation;
- * a repair only one with history, into a fresh application unless the reviewed replacement retains its key.
+ * a repair only one with history, into a fresh application or the one the reviewed replacement names, never into an old
+ * application by default.
  *
  * A management intent is refused here: management binds run through the registry command, which owns their receipt,
  * audit and replay.
@@ -46,24 +47,35 @@ internal class JdbcEntryWriter(
     private fun write(intent: VerifiedEntryIntent): EntryBindOutcome {
         val installationId = entries.currentInstallationId() ?: return EntryBindOutcome.Refused(HTTP_UNAVAILABLE, "business_disabled")
         val pristine = entries.isPristine(installationId)
-        val appKey = (intent as? VerifiedEntryIntent.Repair)?.retainAppKey ?: intent.values.clientId
         val reason =
-            when {
-                intent is VerifiedEntryIntent.FirstUse && !pristine -> "installation_not_pristine"
-
-                intent is VerifiedEntryIntent.Repair && pristine -> "repair_requires_history"
-
-                appKey != intent.values.clientId && entries.findApplicationForUpdate(
-                    installationId,
-                    appKey,
-                ) == null -> "entry_parent_missing"
-
-                else -> null
+            when (intent) {
+                is VerifiedEntryIntent.FirstUse -> if (pristine) null else "installation_not_pristine"
+                is VerifiedEntryIntent.Repair -> if (pristine) "repair_requires_history" else parentRefusal(installationId, intent)
+                is VerifiedEntryIntent.Management -> MANAGEMENT_INTENT
             }
         if (reason != null) return EntryBindOutcome.Refused(HTTP_CONFLICT, reason)
+        val appKey = (intent as? VerifiedEntryIntent.Repair)?.retainAppKey ?: intent.values.clientId
         return when (val bound = plans.bindDirect(installationId, intent.values.clientId, commandOf(intent.values), appKey)) {
             is BusinessEntryPlans.Checked.Refused -> bound.plan.rejection.let { EntryBindOutcome.Refused(it.status, it.reason) }
             is BusinessEntryPlans.Checked.Ok -> EntryBindOutcome.Bound(receiptOf(installationId, bound.value))
+        }
+    }
+
+    /**
+     * A repair reuses an application only when the reviewed replacement names it, whichever client founded it. The key of
+     * an application is its founding client's UUID, so a client that already founded one can never found a fresh one: with
+     * no key named it is refused, and the host names the old application or registers a new client.
+     */
+    private fun parentRefusal(
+        installationId: UUID,
+        intent: VerifiedEntryIntent.Repair,
+    ): String? {
+        val retained = intent.retainAppKey
+        val parent = entries.findApplicationForUpdate(installationId, retained ?: intent.values.clientId)
+        return when {
+            retained == null && parent != null -> REPAIR_APPLICATION_EXISTS
+            retained != null && parent == null -> ENTRY_PARENT_MISSING
+            else -> null
         }
     }
 
@@ -104,6 +116,8 @@ internal class JdbcEntryWriter(
         const val TRANSACTION_REQUIRED = "transaction_required"
         const val R5_NOT_VERIFIED = "r5_not_verified"
         const val PRIMARY_UNAVAILABLE = "primary_unavailable"
+        const val REPAIR_APPLICATION_EXISTS = "repair_application_exists"
+        const val ENTRY_PARENT_MISSING = "entry_parent_missing"
         private const val HTTP_FORBIDDEN = 403
         private const val HTTP_CONFLICT = 409
         private const val HTTP_UNAVAILABLE = 503
