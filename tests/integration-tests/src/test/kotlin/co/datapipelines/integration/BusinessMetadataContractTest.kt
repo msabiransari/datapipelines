@@ -31,6 +31,7 @@ import co.datapipelines.authorization.WriteScopeKind
 import co.datapipelines.authorization.WriterSettlementOutcome
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.BeforeAll
