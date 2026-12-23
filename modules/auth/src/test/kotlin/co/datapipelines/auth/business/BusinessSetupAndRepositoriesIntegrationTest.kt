@@ -5,6 +5,7 @@ import co.datapipelines.auth.SharedPostgres
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
@@ -18,6 +19,8 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
 import java.sql.SQLException
 import java.sql.Timestamp
 import java.time.Duration
@@ -26,7 +29,7 @@ import java.util.UUID
 
 /**
  * Real PostgreSQL verification of `modules/auth/business` JDBC repositories and [BusinessSetupService] (#1292),
- * running under the least-privilege [MetadataLogins.RUNTIME] login against the shipped `V1__business_metadata.sql`.
+ * running under the least-privilege [MetadataLogins.RUNTIME] login against the shipped Business migrations.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @Suppress("LargeClass") // one repository family over one migrated scratch database
@@ -71,7 +74,7 @@ class BusinessSetupAndRepositoriesIntegrationTest {
                      business_auth.identity_links, business_auth.principals,
                      business_auth.datasource_bindings, business_auth.custom_role_permissions,
                      business_auth.custom_role_versions, business_auth.custom_roles,
-                     public.auth_identity_bindings, public.auth_identities CASCADE
+                     public.auth_identity_bindings, public.auth_identities, public.write_transitions, public.write_fences CASCADE
             """,
         )
         migratorJdbc.execute("DELETE FROM business_auth.tenants WHERE NOT is_default")
@@ -550,19 +553,7 @@ class BusinessSetupAndRepositoriesIntegrationTest {
         val holder = UUID.randomUUID()
         identityRepo.insertPrincipal(holder, "human")
         val assignment = assign(holder, "tenant", tenant)
-        migratorJdbc.update(
-            """
-            INSERT INTO business_auth.assignment_hold_members (assignment_id, principal_id, tenant_id, phase)
-            VALUES (?, ?, ?, 'active'), (?, ?, ?, 'ended')
-            """,
-            assignment,
-            holder,
-            tenant,
-            assignment,
-            holder,
-            tenant,
-        )
-        migratorJdbc.update("UPDATE business_auth.assignments SET hold_assignment_id = id WHERE id = ?", assignment)
+        markHeld(assignment)
         grantRepo.findAssignmentUsability(assignment)?.tenantAssignmentConflict shouldBe true
         grantRepo.findAssignmentUsability(assignment)?.roleUsable shouldBe false
         grantRepo.updateAssignmentStatus(assignment, "DISABLED", 2, "changed")?.status shouldBe "DISABLED"
@@ -577,6 +568,124 @@ class BusinessSetupAndRepositoriesIntegrationTest {
         assignmentSqlState("23503") {
             runtimeJdbc.update("UPDATE business_auth.assignments SET status = 'ACTIVE' WHERE id = ?", assignment)
         }
+    }
+
+    @Test
+    fun `settled closure releases the inventory and links the release to the original receipt`() {
+        val tenant = UUID.randomUUID()
+        installationRepo.insertTenant(tenant, "settled", "Settled")
+        val holder = UUID.randomUUID()
+        identityRepo.insertPrincipal(holder, "human")
+        val now = installationRepo.currentDbTime()
+        identityRepo.upsertMembership(UUID.randomUUID(), tenant, holder, "ACTIVE", now.minusSeconds(60), null)
+        val ended = assign(holder, "tenant", tenant, Duration.ofDays(-1))
+        migratorJdbc.update("UPDATE business_auth.assignments SET valid_until = ? WHERE id = ?", Timestamp.from(now), ended)
+        val survivor = assign(holder, "tenant", tenant)
+        markHeld(ended)
+        markHeld(survivor)
+        val disabled = grantRepo.updateAssignmentStatus(ended, "DISABLED", 2, "changed").shouldNotBeNull()
+        val transition = UUID.randomUUID()
+        val receipt = seedSettledGrantTransition(disabled, tenant, transition)
+        val holds = grantRepo.tenantAssignments
+        holds.recordHeldReduction(ended, receipt.id, transition)
+        grantRepo.lookupTenantAssignment(holder, tenant)?.conflict shouldBe true
+        holds.releaseIfSettled(holder, tenant, transition).shouldBeNull()
+
+        val transactions = TransactionTemplate(DataSourceTransactionManager(requireNotNull(runtimeJdbc.dataSource)))
+        transactions.executeWithoutResult {
+            installationRepo.settleCommandReceipt(receipt.id, "APPLIED", receipt.resultRef, 2L) shouldBe 1
+            holds.releaseIfSettled(holder, tenant, transition) shouldBe listOf(survivor)
+            val audit =
+                installationRepo.appendAuditEvent(
+                    correlationId = receipt.correlationId,
+                    action = "business.assignment_hold.released",
+                    scope = "tenant",
+                    tenantId = tenant,
+                    outcome = "ALLOWED",
+                    reasonCode = "assignment_intervals_reconciled",
+                    evidenceRef = receipt.id.toString(),
+                )
+            holds.recordRelease(receipt.id, audit)
+            runtimeJdbc.queryForObject(
+                "SELECT hold_release_audit_id FROM business_auth.command_receipts WHERE id = ?",
+                UUID::class.java,
+                receipt.id,
+            ) shouldBe audit
+        }
+
+        val current = grantRepo.lookupTenantAssignment(holder, tenant).shouldNotBeNull()
+        current.conflict shouldBe false
+        current.assignment?.id shouldBe survivor
+        grantRepo.findAssignment(ended)?.status shouldBe "DISABLED"
+        runtimeJdbc.queryForList("SELECT phase FROM business_auth.assignment_hold_members", String::class.java).shouldBeEmpty()
+    }
+
+    private fun markHeld(assignment: UUID) {
+        migratorJdbc.update(
+            """
+            INSERT INTO business_auth.assignment_hold_members (assignment_id, principal_id, tenant_id, phase)
+            SELECT a.id, a.principal_id, a.tenant_id, phase
+              FROM business_auth.assignments a CROSS JOIN (VALUES ('active'), ('ended')) phases(phase)
+             WHERE a.id = ?
+            """,
+            assignment,
+        )
+        migratorJdbc.update("UPDATE business_auth.assignments SET hold_assignment_id = id WHERE id = ?", assignment)
+    }
+
+    private fun seedSettledGrantTransition(
+        ended: BusinessAssignmentRow,
+        tenant: UUID,
+        transition: UUID,
+    ): BusinessCommandReceiptRow {
+        val identity = BusinessDigestSupport.sha256Hex(transition.toString())
+        migratorJdbc.update(
+            """
+            WITH input AS (SELECT ?::uuid AS id, decode(?, 'hex') AS digest, ?::text AS holder,
+                                  ?::text AS tenant, ?::text AS assignment, ?::text AS target),
+            inserted AS (
+                INSERT INTO public.write_transitions (
+                    transition_id, command_id, command_digest, caller_kind, caller_id, client_id, subject_id,
+                    action, namespace, scope, tenant_id, target_ref, target_pins_json,
+                    original_proof_digest, proof_kind, proof_digest, proof_expires_at,
+                    expected_revision, pending_revision, active_revision, state, created_at, completed_at,
+                    authority_namespace, authority_kind, authority_id
+                )
+                SELECT id, digest, digest, 'human', holder, 'fixture', holder,
+                       'grant.remove', 'business', 'tenant', tenant, target, '{"v":1,"action":"grant.remove"}'::jsonb,
+                       digest, 'admin', digest, now() + interval '1 minute',
+                       1, 2, 2, 'completed', now(), now(), 'business', 'grant', assignment
+                  FROM input RETURNING transition_id, command_id
+            ), closed AS (
+                INSERT INTO public.write_fences (fence_key, epoch, closed, transition_id)
+                SELECT command_id, 2, true, transition_id FROM inserted RETURNING fence_key, epoch, transition_id
+            )
+            INSERT INTO public.write_transition_fences (transition_id, fence_key, advanced_epoch)
+            SELECT transition_id, fence_key, epoch FROM closed
+            """,
+            transition,
+            identity,
+            ended.principalId.toString(),
+            tenant.toString(),
+            ended.id.toString(),
+            "business:assignment.disable:$identity",
+        )
+        return installationRepo.insertCommandReceipt(
+            id = UUID.randomUUID(),
+            commandIdentityKey = identity,
+            callerPrincipalId = ended.principalId,
+            clientId = null,
+            actorPrincipalId = null,
+            scope = "tenant",
+            tenantId = tenant,
+            commandKind = "assignment.disable",
+            requestDigest = identity,
+            state = "PENDING",
+            transitionId = transition,
+            resultRef = BusinessReductionPin(BusinessReductionTarget.ASSIGNMENT, ended.id, ended.status, ended.grantRevision).resultRef,
+            resultRevision = 2L,
+            correlationId = UUID.randomUUID(),
+        )
     }
 
     private fun assignmentSqlState(
