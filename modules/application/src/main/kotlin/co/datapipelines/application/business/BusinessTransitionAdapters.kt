@@ -103,7 +103,7 @@ internal class BusinessTransitionTargetResolver(
                 storedBindingScope(authority.ids)
             }
 
-            AuthorityKind.UPSTREAM -> {
+            AuthorityKind.UPSTREAM, AuthorityKind.ENTRY_APPROVAL -> {
                 null
             }
         }

@@ -41,6 +41,10 @@ class BusinessMetadataConfiguration {
     fun businessProviderRegistryRepository(jdbcTemplate: JdbcTemplate): BusinessProviderRegistryRepository =
         BusinessProviderRegistryRepository(jdbcTemplate)
 
+    /** Business applications and client entry bindings (#1338, Business V4); Business mode only. */
+    @Bean
+    fun businessEntryRepository(jdbcTemplate: JdbcTemplate): BusinessEntryRepository = BusinessEntryRepository(jdbcTemplate)
+
     @Bean
     fun businessSetupService(
         installationRepository: BusinessInstallationRepository,

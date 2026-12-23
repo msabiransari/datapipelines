@@ -18,6 +18,18 @@ sealed interface ResolvedTargetScope {
     }
 
     /**
+     * One shared System entry approval in namespace `"shared"` (#1338). Requires [WriteScopeKind.SYSTEM] and
+     * [AuthorityKind.ENTRY_APPROVAL]; no Business, tenant or workspace caller reaches it, whichever side it serves.
+     */
+    data class SharedEntryApproval(
+        val approvalId: String,
+    ) : ResolvedTargetScope {
+        init {
+            require(approvalId.isNotBlank()) { "approvalId must not be blank" }
+        }
+    }
+
+    /**
      * Workspace-owned System target in namespace `"system"`. Permitted to [WriteScopeKind.SYSTEM] or matching
      * [WriteScopeKind.WORKSPACE].
      */

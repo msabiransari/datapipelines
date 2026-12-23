@@ -8,6 +8,13 @@ import java.util.UUID
  * must stop. Nothing else builds a target by hand.
  */
 object WriteFenceTargets {
+    /** The namespace of trust both sides share: upstream providers and their entry approvals. */
+    const val SHARED_NAMESPACE = "shared"
+
+    /** The operation and resource parts of an [entryBinding] fence (#1338). */
+    const val ENTRY_BINDING_OPERATION = "entry_binding"
+    const val ENTRY_RESOURCE = "entry"
+
     fun client(
         namespace: String,
         clientId: String,
@@ -101,6 +108,18 @@ object WriteFenceTargets {
         principalId: UUID,
         tenantId: UUID,
     ): FenceTarget = operationBinding(namespace, "membership", principalId.toString(), tenantId.toString())
+
+    /**
+     * The fence of one shared System approval of an exact origin and return (#1338). Every admission that entered
+     * through the approval links it; withdrawing the approval closes exactly these lineages and no sibling approval.
+     */
+    fun entryApproval(approvalId: String): FenceTarget = FenceTarget(SHARED_NAMESPACE, FenceDimension.ENTRY_APPROVAL, listOf(approvalId))
+
+    /** The fence of one side-local entry binding (#1338); ending the binding closes only its own lineages. */
+    fun entryBinding(
+        namespace: String,
+        entryId: String,
+    ): FenceTarget = operationBinding(namespace, ENTRY_BINDING_OPERATION, entryId, ENTRY_RESOURCE)
 
     fun scopeKey(scope: BusinessScope): String =
         when (scope.kind) {

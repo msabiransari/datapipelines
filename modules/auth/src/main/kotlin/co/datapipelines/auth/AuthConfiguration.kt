@@ -261,6 +261,10 @@ class AuthConfiguration {
         objectMapper: ObjectMapper,
     ): AuthProviderRepository = AuthProviderRepository(jdbcTemplate, objectMapper)
 
+    /** The public entry-approval store (#1338), wired in both deployment modes; it never reads the Business schema. */
+    @Bean
+    fun authEntryRepository(jdbcTemplate: JdbcTemplate): AuthEntryRepository = AuthEntryRepository(jdbcTemplate)
+
     @Bean
     fun sharedLoginDirectoryRepository(
         jdbcTemplate: JdbcTemplate,

@@ -174,6 +174,7 @@ internal class BusinessRegistryLedger(
         reason: String,
         beforeRevision: Long?,
         afterRevision: Long?,
+        approvalId: UUID?,
     ) {
         installation.appendAuditEvent(
             correlationId = caller.correlationId,
@@ -186,7 +187,12 @@ internal class BusinessRegistryLedger(
             tenantId = caller.tenantId,
             beforeRevision = beforeRevision,
             afterRevision = afterRevision,
-            detailsJson = targetId?.let { """{"target_id":"$it"}""" } ?: "{}",
+            detailsJson =
+                when {
+                    targetId == null -> "{}"
+                    approvalId == null -> """{"target_id":"$targetId"}"""
+                    else -> """{"target_id":"$targetId","approval_id":"$approvalId"}"""
+                },
         )
     }
 

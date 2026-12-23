@@ -121,7 +121,7 @@ class AdminAuthWebTest {
             RegistryCommandOutcome.Rejected(409, "auth.provider.conflict", "revision_mismatch", "Stale")
 
         controller.list(50, 0).statusCode shouldBe HttpStatus.OK
-        controller.get(id).statusCode shouldBe HttpStatus.OK
+        controller.get(id, MockHttpServletRequest("GET", "/api/system/v1/admin/auth/providers/$id")).statusCode shouldBe HttpStatus.OK
 
         val req =
             MockHttpServletRequest("POST", "/api/system/v1/admin/auth/providers").apply {

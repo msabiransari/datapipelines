@@ -13,6 +13,9 @@ enum class AuthorityKind(
 
     /** An upstream identity provider: every write whose authority was learned from it, whoever the principal is. */
     UPSTREAM("upstream"),
+
+    /** One shared System approval of an exact origin and return (#1338); closed only by a System super admin. */
+    ENTRY_APPROVAL("entry_approval"),
     ;
 
     companion object {
@@ -127,6 +130,10 @@ sealed interface ClosureScope {
                 AuthorityKind.UPSTREAM -> {
                     setOf(WriteFenceTargets.upstreamAuthority(this.namespace, id))
                 }
+
+                AuthorityKind.ENTRY_APPROVAL -> {
+                    setOf(WriteFenceTargets.entryApproval(id))
+                }
             }
         }
 
@@ -185,6 +192,16 @@ sealed interface ClosureScope {
                 principalId: UUID,
                 tenantId: UUID,
             ): Authority = binding(namespace, "membership", principalId.toString(), tenantId.toString())
+
+            /** One shared System entry approval (#1338); the namespace is always `"shared"`. */
+            fun entryApproval(approvalId: UUID): Authority =
+                Authority(WriteFenceTargets.SHARED_NAMESPACE, AuthorityKind.ENTRY_APPROVAL, approvalId.toString())
+
+            /** One side-local entry binding (#1338), encoded as [WriteFenceTargets.entryBinding] encodes its fence. */
+            fun entryBinding(
+                namespace: String,
+                entryId: UUID,
+            ): Authority = binding(namespace, WriteFenceTargets.ENTRY_BINDING_OPERATION, entryId.toString(), WriteFenceTargets.ENTRY_RESOURCE)
         }
     }
 

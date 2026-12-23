@@ -8,6 +8,9 @@ import co.datapipelines.application.business.Sender
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRepository
+import co.datapipelines.auth.business.BusinessProviderBindingRow
+import co.datapipelines.auth.business.BusinessEntryRepository
+import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.AuthProviderRow
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.BusinessAuthRoutes
@@ -34,6 +37,7 @@ import co.datapipelines.authorization.BusinessPrincipalStatus
 import co.datapipelines.authorization.BusinessScope
 import co.datapipelines.authorization.BusinessSeedPins
 import co.datapipelines.authorization.ClientResolution
+import co.datapipelines.authorization.WriteFenceTargets
 import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.ProviderResolution
 import co.datapipelines.authorization.RegistrySide
@@ -45,6 +49,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.sun.net.httpserver.HttpServer
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.collections.shouldContainAll
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
@@ -80,6 +85,7 @@ class ProviderRegistryApplicationIntegrationTest {
     private lateinit var mfaRepo: MfaRepository
     private lateinit var providerRegistry: JdbcProviderRegistry
     private lateinit var clientRegistry: JdbcClientRegistry
+    private lateinit var entries: EntryFixture
     private val callers = RegistryCallers(biz)
     private lateinit var systemService: SystemAuthProviderService
     private lateinit var businessService: BusinessAuthRegistryService
@@ -110,7 +116,9 @@ class ProviderRegistryApplicationIntegrationTest {
         userRepo = UserRepository(namedJdbc)
         mfaRepo = MfaRepository(namedJdbc)
         providerRegistry = JdbcProviderRegistry(providerRepo)
-        clientRegistry = JdbcClientRegistry(businessRegistryRepo)
+        val entryRepo = AuthEntryRepository(jdbc)
+        val businessEntryRepo = BusinessEntryRepository(jdbc)
+        clientRegistry = JdbcClientRegistry(businessRegistryRepo, JdbcEntryRegistry(entryRepo, businessEntryRepo))
         stubServer = startStubIdp()
         stubBase = "http://127.0.0.1:${stubServer.address.port}"
         val digester = RegistryRequestDigester(ByteArray(32) { (it + 7).toByte() })
@@ -130,6 +138,7 @@ class ProviderRegistryApplicationIntegrationTest {
                 transactionManager = bed.transactionManager,
                 authority = bed.authority,
                 digester = digester,
+                entryRepository = entryRepo,
             )
         businessService =
             BusinessAuthRegistryService(
@@ -143,7 +152,10 @@ class ProviderRegistryApplicationIntegrationTest {
                 authority = bed.authority,
                 access = bed.runtime.registryAccess,
                 digester = digester,
+                entryRepository = businessEntryRepo,
+                entryApprovals = entryRepo,
             )
+        entries = EntryFixture(systemService, businessService)
     }
 
     @AfterAll
@@ -255,6 +267,144 @@ class ProviderRegistryApplicationIntegrationTest {
             .status shouldBe 409
     }
 
+    /**
+     * #1338 A.1: an interactive client whose legacy redirect and provider lists are valid resolves only through one exact
+     * System approval plus a separately authorized binding. Crossed pairs deny with zero effects; the exact pair resolves.
+     */
+    @Test
+    @Suppress("LongMethod")
+    fun `#1338 - an interactive client enters only through its approved exact pair and bound entry`() {
+        val adminId = biz.bootstrapAdmin()
+        val caller = callers.live(adminId)
+        val superAdmin = seedSuperAdmin()
+        val providerId = UUID.fromString("00000000-0000-4000-8000-00000000a001")
+        val (one, oneBinding) = entryClient(caller, providerId, "one", ONE_ORIGIN)
+        val (two, twoBinding) = entryClient(caller, providerId, "two", TWO_ORIGIN)
+        val user = admittedUser(adminId, caller, one, two)
+        val scope = BusinessScope.tenant(BusinessSeedPins.DEFAULT_TENANT_ID)
+        val exactOne = EntryFixture.request(one, providerId, ENTRY_AUDIENCE, ONE_ORIGIN, "$ONE_ORIGIN/cb")
+        val before = effectCounts()
+
+        // Valid legacy lists alone: a four-argument caller cannot obtain interactive authority, and no entry exists yet.
+        (clientRegistry.resolve(one, ENTRY_AUDIENCE, user, scope) as ClientResolution.Denied).reason shouldBe "entry_selection_required"
+        (clientRegistry.resolve(one, ENTRY_AUDIENCE, user, scope, exactOne) as ClientResolution.Denied).reason shouldBe "entry_not_approved"
+        effectCounts() shouldBe before
+
+        // The System approval alone is not an entry.
+        val pairOne = entries.approve(superAdmin, providerId, ONE_ORIGIN, "$ONE_ORIGIN/cb")
+        val pairTwo = entries.approve(superAdmin, providerId, TWO_ORIGIN, "$TWO_ORIGIN/cb")
+        (clientRegistry.resolve(one, ENTRY_AUDIENCE, user, scope, exactOne) as ClientResolution.Denied).reason shouldBe "entry_not_approved"
+
+        // Crossed at bind: client one cannot bind the pair approved for origin two, and nothing is written.
+        businessService
+            .bindClientEntry(caller, one, entries.bindCommand(caller, one, pairTwo, oneBinding, ENTRY_AUDIENCE))
+            .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+            .reason shouldBe "entry_origin_mismatch"
+        bed.migrator.queryForObject("SELECT count(*) FROM business_auth.client_entries", Long::class.java) shouldBe 0L
+
+        val entryOne = entries.bind(caller, one, pairOne, oneBinding, ENTRY_AUDIENCE)
+        entries.bind(caller, two, pairTwo, twoBinding, ENTRY_AUDIENCE)
+        val bound = effectCounts()
+
+        // Crossed at use: each origin with the other's return, and each client through the other's origin, deny uniformly.
+        listOf(
+            EntryFixture.request(one, providerId, ENTRY_AUDIENCE, ONE_ORIGIN, "$TWO_ORIGIN/cb"),
+            EntryFixture.request(one, providerId, ENTRY_AUDIENCE, TWO_ORIGIN, "$ONE_ORIGIN/cb"),
+            EntryFixture.request(two, providerId, ENTRY_AUDIENCE, TWO_ORIGIN, "$ONE_ORIGIN/cb"),
+            EntryFixture.request(two, providerId, ENTRY_AUDIENCE, ONE_ORIGIN, "$ONE_ORIGIN/cb"),
+        ).forEach { crossed ->
+            (clientRegistry.resolve(crossed.clientId, ENTRY_AUDIENCE, user, scope, crossed) as ClientResolution.Denied)
+                .reason shouldBe "entry_not_approved"
+        }
+        effectCounts() shouldBe bound
+
+        // The exact pair resolves, pinned to this entry and linked to the three fences.
+        val resolved = clientRegistry.resolve(one, ENTRY_AUDIENCE, user, scope, exactOne).shouldBeInstanceOf<ClientResolution.Resolved>()
+        val entry = resolved.admission.entry.shouldNotBeNull()
+        entry.pins.entryId shouldBe entryOne.entryId
+        entry.pins.approvalId shouldBe pairOne.approvalId
+        resolved.admission.fenceTargets.shouldContainAll(
+            WriteFenceTargets.upstreamAuthority(WriteFenceTargets.SHARED_NAMESPACE, providerId.toString()),
+            WriteFenceTargets.entryApproval(pairOne.approvalId.toString()),
+            WriteFenceTargets.entryBinding("business", entryOne.entryId.toString()),
+        )
+        clientRegistry
+            .resolve(two, ENTRY_AUDIENCE, user, scope, EntryFixture.request(two, providerId, ENTRY_AUDIENCE, TWO_ORIGIN, "$TWO_ORIGIN/cb"))
+            .shouldBeInstanceOf<ClientResolution.Resolved>()
+        effectCounts() shouldBe bound
+    }
+
+    /** One browser client at [origin] with valid legacy redirect and audience lists and one provider binding. */
+    private fun entryClient(
+        caller: BusinessBrowserPrincipal,
+        providerId: UUID,
+        code: String,
+        origin: String,
+    ): Pair<UUID, UUID> {
+        val client =
+            businessService
+                .createClient(
+                    caller,
+                    ClientCreateCmd(
+                        code = "entry-$code",
+                        displayName = "Entry $code",
+                        kind = "browser",
+                        browserOrigin = origin,
+                        redirects = listOf("$origin/cb"),
+                        audiences = listOf(ENTRY_AUDIENCE),
+                    ),
+                ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>()
+                .value.client
+        val binding =
+            businessService
+                .createProviderBinding(caller, ProviderBindingCreateCmd(providerId, client.id, ENTRY_AUDIENCE, "SSO $code"))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessProviderBindingRow>>()
+                .value
+        return client.id to binding.id
+    }
+
+    /** A member of the default tenant admitted to every client in [clients] for [ENTRY_AUDIENCE]. */
+    private fun admittedUser(
+        adminId: UUID,
+        caller: BusinessBrowserPrincipal,
+        vararg clients: UUID,
+    ): UUID {
+        val user = UUID.randomUUID()
+        biz.applied(BusinessAdminCommand.CreatePrincipal(user, BusinessPrincipalKind.HUMAN), adminId)
+        biz.applied(
+            BusinessAdminCommand.UpsertMembership(
+                UUID.randomUUID(),
+                BusinessSeedPins.DEFAULT_TENANT_ID,
+                user,
+                BusinessMembershipStatus.ACTIVE,
+                ValidityInterval(biz.now().minusSeconds(60), null),
+            ),
+            adminId,
+        )
+        clients.forEach { client ->
+            val admission =
+                businessService
+                    .createAdmission(caller, AdmissionCreateCmd(client, user, ENTRY_AUDIENCE))
+                    .shouldBeInstanceOf<RegistryCommandOutcome.Applied<co.datapipelines.auth.business.BusinessClientAdmissionRow>>()
+                    .value
+            businessService
+                .createTenantBinding(caller, TenantBindingCreateCmd(admission.id, "tenant", BusinessSeedPins.DEFAULT_TENANT_ID))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+        }
+        return user
+    }
+
+    /** What a resolution must never create: reservations, users, admissions, sessions and success receipts. */
+    private fun effectCounts(): List<Long> =
+        listOf(
+            "public.auth_directory_inventory",
+            "public.users",
+            "business_auth.client_admissions",
+            "business_auth.sessions",
+            "business_auth.command_receipts",
+            "public.write_admissions",
+        ).map { bed.migrator.queryForObject("SELECT count(*) FROM $it", Long::class.java) ?: -1L }
+
     @Test
     @Suppress("LongMethod")
     fun `business registry service manages all five collections and client registry isolates sibling admissions`() {
@@ -294,11 +444,17 @@ class ProviderRegistryApplicationIntegrationTest {
         val bindA =
             businessService
                 .createProviderBinding(caller, ProviderBindingCreateCmd(providerId, browserClient.id, "https://api.example/a", "SSO A"))
-                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessProviderBindingRow>>()
         val bindB =
             businessService
                 .createProviderBinding(caller, ProviderBindingCreateCmd(providerId, browserClient.id, "https://api.example/b", "SSO B"))
-                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessProviderBindingRow>>()
+        // #1338: the interactive client resolves only through an approved pair and a bound entry per resource.
+        val pair = entries.approve(seedSuperAdmin(), providerId, "https://portal.example", "https://portal.example/cb")
+        entries.bind(caller, browserClient.id, pair, bindA.value.id, "https://api.example/a")
+        entries.bind(caller, browserClient.id, pair, bindB.value.id, "https://api.example/b")
+        fun portal(audience: String) =
+            EntryFixture.request(browserClient.id, providerId, audience, "https://portal.example", "https://portal.example/cb")
         bindA.status shouldBe RegistryCommandOutcome.HTTP_CREATED
         bindB.status shouldBe RegistryCommandOutcome.HTTP_CREATED
         businessService.listProviderBindings(caller).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
@@ -342,10 +498,10 @@ class ProviderRegistryApplicationIntegrationTest {
 
         val tenantScope = BusinessScope.tenant(BusinessSeedPins.DEFAULT_TENANT_ID)
         clientRegistry
-            .resolve(browserClient.id, "https://api.example/a", user, tenantScope)
+            .resolve(browserClient.id, "https://api.example/a", user, tenantScope, portal("https://api.example/a"))
             .shouldBeInstanceOf<ClientResolution.Resolved>()
         clientRegistry
-            .resolve(browserClient.id, "https://api.example/b", user, tenantScope)
+            .resolve(browserClient.id, "https://api.example/b", user, tenantScope, portal("https://api.example/b"))
             .shouldBeInstanceOf<ClientResolution.Resolved>()
 
         // Disable admission A -> A denied, B still resolved!
@@ -355,10 +511,10 @@ class ProviderRegistryApplicationIntegrationTest {
                 .shouldBeInstanceOf<RegistryCommandOutcome.Applied<co.datapipelines.auth.business.BusinessClientAdmissionRow>>()
                 .value
         clientRegistry
-            .resolve(browserClient.id, "https://api.example/a", user, tenantScope)
+            .resolve(browserClient.id, "https://api.example/a", user, tenantScope, portal("https://api.example/a"))
             .shouldBeInstanceOf<ClientResolution.Denied>()
         clientRegistry
-            .resolve(browserClient.id, "https://api.example/b", user, tenantScope)
+            .resolve(browserClient.id, "https://api.example/b", user, tenantScope, portal("https://api.example/b"))
             .shouldBeInstanceOf<ClientResolution.Resolved>()
 
         // Re-enable A -> resolved again
@@ -366,7 +522,7 @@ class ProviderRegistryApplicationIntegrationTest {
             .updateAdmission(caller, admA.id, AdmissionUpdateCmd(expectedRevision = disabledA.revision, status = "ACTIVE"))
             .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
         clientRegistry
-            .resolve(browserClient.id, "https://api.example/a", user, tenantScope)
+            .resolve(browserClient.id, "https://api.example/a", user, tenantScope, portal("https://api.example/a"))
             .shouldBeInstanceOf<ClientResolution.Resolved>()
 
         // Service principal + service key pin + rotation
@@ -1234,6 +1390,9 @@ class ProviderRegistryApplicationIntegrationTest {
         apply { proof?.let { addHeader(BusinessRequestAuthorizer.PAGE_CONTEXT_HEADER, it) } }
 
     private companion object {
+        const val ENTRY_AUDIENCE = "https://api.example/entry"
+        const val ONE_ORIGIN = "https://one.example"
+        const val TWO_ORIGIN = "https://two.example"
         const val CLIENTS_PATH = "/api/business/v1/admin/auth/clients"
         const val UNREADABLE_PATH = "/fixture/a%2Fb"
         val STALE_PROOF: String = Digest32.of(ByteArray(32) { 6 }).hex()

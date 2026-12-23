@@ -622,7 +622,7 @@ class AuthProviderRepository(
         require(target.isSystem) { "Only a System row is read by the System registry" }
         return jdbc
             .query(
-                "SELECT ${target.stateExpression}, ${target.revisionColumn} FROM ${target.table} WHERE id = ?",
+                "SELECT ${target.stateExpression}, ${target.revisionColumn} FROM ${target.table} WHERE ${target.idColumn} = ?",
                 { rs, _ -> BusinessReductionPin(target, id, rs.getString(1), rs.getLong(2)) },
                 id,
             ).singleOrNull()
@@ -643,6 +643,7 @@ class AuthProviderRepository(
         beforeRevision: Long? = null,
         afterRevision: Long? = null,
         details: Map<String, Any?> = emptyMap(),
+        approvalId: UUID? = null,
     ): AuthRegistryAuditRow =
         requireNotNull(
             jdbc
@@ -650,11 +651,11 @@ class AuthProviderRepository(
                     """
                     INSERT INTO public.auth_registry_audit (
                         id, correlation_id, actor_user_id, provider_id, action, outcome,
-                        reason_code, before_revision, after_revision, details_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+                        reason_code, before_revision, after_revision, details_json, approval_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?)
                     RETURNING id, correlation_id, actor_user_id, provider_id, action, outcome,
                               reason_code, before_revision, after_revision,
-                              details_json::text AS details_json, created_at
+                              details_json::text AS details_json, created_at, approval_id
                     """,
                     AUDIT_MAPPER,
                     UUID.randomUUID(),
@@ -667,6 +668,7 @@ class AuthProviderRepository(
                     beforeRevision,
                     afterRevision,
                     objectMapper.writeValueAsString(details),
+                    approvalId,
                 ).singleOrNull(),
         )
 
@@ -679,7 +681,7 @@ class AuthProviderRepository(
                 """
                 SELECT id, correlation_id, actor_user_id, provider_id, action, outcome,
                        reason_code, before_revision, after_revision,
-                       details_json::text AS details_json, created_at
+                       details_json::text AS details_json, created_at, approval_id
                   FROM public.auth_registry_audit
                  ORDER BY created_at DESC, id DESC
                  LIMIT ?
@@ -692,7 +694,7 @@ class AuthProviderRepository(
                 """
                 SELECT id, correlation_id, actor_user_id, provider_id, action, outcome,
                        reason_code, before_revision, after_revision,
-                       details_json::text AS details_json, created_at
+                       details_json::text AS details_json, created_at, approval_id
                   FROM public.auth_registry_audit
                  WHERE provider_id = ?
                  ORDER BY created_at DESC, id DESC
@@ -834,6 +836,7 @@ class AuthProviderRepository(
                     afterRevision = rs.getObject("after_revision")?.let { (it as Number).toLong() },
                     detailsJson = rs.getString("details_json"),
                     createdAt = rs.getTimestamp("created_at").toInstant(),
+                    approvalId = rs.getObject("approval_id", UUID::class.java),
                 )
             }
 

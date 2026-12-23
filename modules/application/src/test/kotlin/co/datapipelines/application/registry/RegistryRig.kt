@@ -5,7 +5,9 @@ import co.datapipelines.application.business.BusinessScenario
 import co.datapipelines.application.business.BusinessTestBed
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthProperties
+import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.AuthProviderRepository
+import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.auth.AuthProviderRow
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.MfaRepository
@@ -46,6 +48,11 @@ internal class RegistryRig(
     private val named = NamedParameterJdbcTemplate(bed.dataSource)
     val providerRepo = AuthProviderRepository(jdbc, mapper)
     val registryRepo = BusinessProviderRegistryRepository(jdbc)
+    val entryRepo = AuthEntryRepository(jdbc)
+    val businessEntryRepo = BusinessEntryRepository(jdbc)
+
+    /** The Business client registry with the entry registry, as Business mode wires it (#1338). */
+    val clientRegistry = JdbcClientRegistry(registryRepo, JdbcEntryRegistry(entryRepo, businessEntryRepo))
     val digester = RegistryRequestDigester(ByteArray(DIGEST_KEY_BYTES) { (it + 7).toByte() })
 
     /** The discovery endpoint can answer 500, with discovery and key-set requests counted independently. */
@@ -82,6 +89,7 @@ internal class RegistryRig(
             transactionManager = bed.transactionManager,
             authority = authority,
             digester = digester,
+            entryRepository = entryRepo,
         )
 
     /** [trustedOrigins] are the operator's configured key-set and native-redirect origins (R5-D5); none by default. */
@@ -100,7 +108,12 @@ internal class RegistryRig(
         access = bed.runtime.registryAccess,
         digester = digester,
         trustedOrigins = trustedOrigins,
+        entryRepository = businessEntryRepo,
+        entryApprovals = entryRepo,
     )
+
+    /** Approves and binds entries through [system] and [business] (#1338). */
+    val entries = EntryFixture(system, business)
 
     fun reset() {
         bed.reset()

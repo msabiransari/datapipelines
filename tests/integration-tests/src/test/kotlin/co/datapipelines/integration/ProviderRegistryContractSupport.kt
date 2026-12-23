@@ -3,6 +3,9 @@ package co.datapipelines.integration
 import co.datapipelines.application.admission.WriteAdmissionDigests
 import co.datapipelines.application.registry.BusinessAuthRegistryService
 import co.datapipelines.application.registry.ClientRegistryRuntime
+import co.datapipelines.application.registry.EntryRegistryRuntime
+import co.datapipelines.auth.AuthEntryRepository
+import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.application.registry.ProviderRegistryRuntime
 import co.datapipelines.application.registry.RegistryRequestDigester
 import co.datapipelines.application.registry.SystemAuthProviderService
@@ -62,7 +65,7 @@ internal class RegistryContractReplica(
     val mfaRepo = MfaRepository(named)
     val businessRegistryRepo = BusinessProviderRegistryRepository(jdbc)
     val providerRegistry: ProviderRegistry = ProviderRegistryRuntime.create(providerRepo).providerRegistry
-    val clientRegistry: ClientRegistry = ClientRegistryRuntime.create(businessRegistryRepo).clientRegistry
+    val clientRegistry: ClientRegistry = ClientRegistryRuntime.create(businessRegistryRepo, EntryRegistryRuntime.create(AuthEntryRepository(jdbc), BusinessEntryRepository(jdbc))).clientRegistry
 
     /** The digest key is the deployment's, so two replicas of one deployment agree on every request digest (R2-D9). */
     private val digester = RegistryRequestDigester(digests.keyPin.bytes())

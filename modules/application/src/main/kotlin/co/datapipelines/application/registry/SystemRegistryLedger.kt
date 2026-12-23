@@ -113,6 +113,7 @@ internal class SystemRegistryLedger(
         reason: String,
         beforeRevision: Long?,
         afterRevision: Long?,
+        approvalId: UUID?,
     ) {
         repository.appendAudit(
             correlationId = correlationId,
@@ -123,6 +124,7 @@ internal class SystemRegistryLedger(
             reasonCode = reason,
             beforeRevision = beforeRevision,
             afterRevision = afterRevision,
+            approvalId = approvalId,
         )
     }
 

@@ -173,4 +173,6 @@ data class AuthRegistryAuditRow(
     val afterRevision: Long?,
     val detailsJson: String,
     val createdAt: Instant,
+    /** The entry approval an approval event changed (#1338); null for a provider event. */
+    val approvalId: UUID? = null,
 )

@@ -5,6 +5,9 @@ import co.datapipelines.application.registry.AdmissionUpdateCmd
 import co.datapipelines.application.registry.ClientCreateCmd
 import co.datapipelines.application.registry.ClientProfileView
 import co.datapipelines.application.registry.ClientRegistryRuntime
+import co.datapipelines.application.registry.EntryRegistryRuntime
+import co.datapipelines.auth.AuthEntryRepository
+import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.application.registry.ProviderBindingCreateCmd
 import co.datapipelines.application.registry.ProviderCreateCommand
 import co.datapipelines.application.registry.ProviderUpdateCommand
@@ -842,7 +845,11 @@ class ProviderRegistryContractTest {
                     DriverManager.getConnection(contractDb.jdbcUrl, MetadataLogins.RUNTIME, contractDb.password).use { connection ->
                         val counting = StatementCountingDataSource(SingleConnectionDataSource(connection, true))
                         val registry =
-                            ClientRegistryRuntime.create(BusinessProviderRegistryRepository(JdbcTemplate(counting))).clientRegistry
+                            ClientRegistryRuntime
+                                .create(
+                                    BusinessProviderRegistryRepository(JdbcTemplate(counting)),
+                                    EntryRegistryRuntime.create(AuthEntryRepository(JdbcTemplate(counting)), BusinessEntryRepository(JdbcTemplate(counting))),
+                                ).clientRegistry
                         val t0 = System.nanoTime()
                         registry.resolve(clientId, audience, principalId, scope).shouldBeInstanceOf<ClientResolution.Resolved>()
                         val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)

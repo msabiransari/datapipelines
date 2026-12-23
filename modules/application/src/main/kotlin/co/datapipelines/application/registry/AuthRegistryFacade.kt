@@ -2,6 +2,8 @@ package co.datapipelines.application.registry
 
 import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.BusinessRequestAuthorizer
+import co.datapipelines.auth.AuthEntryRepository
+import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.auth.business.BusinessGrantRepository
 import co.datapipelines.auth.business.BusinessIdentityRepository
 import co.datapipelines.auth.business.BusinessInstallationRepository
@@ -9,6 +11,7 @@ import co.datapipelines.auth.business.BusinessProviderRegistryRepository
 import co.datapipelines.authorization.BusinessBrowserCallerPort
 import co.datapipelines.authorization.BusinessSeedPins
 import co.datapipelines.authorization.ClientRegistry
+import co.datapipelines.authorization.EntryRegistry
 import co.datapipelines.authorization.ProviderRegistry
 
 /**
@@ -24,6 +27,22 @@ class ProviderRegistryRuntime private constructor(
 }
 
 /**
+ * Façade over the [EntryRegistry] (#1338) so `modules/web` wires it without a module edge to `modules/authorization`.
+ * The public approval reader is always installed; the Business entry reader only in Business mode. Without it a Business
+ * request is denied, and without #1239's System client reader a System request is unavailable.
+ */
+class EntryRegistryRuntime private constructor(
+    val entryRegistry: EntryRegistry,
+) {
+    companion object {
+        fun create(
+            approvals: AuthEntryRepository,
+            businessEntries: BusinessEntryRepository?,
+        ): EntryRegistryRuntime = EntryRegistryRuntime(JdbcEntryRegistry(approvals, businessEntries))
+    }
+}
+
+/**
  * Façade over [ClientRegistry] so `modules/web` wires the conditional Business client registry
  * without taking a compile-time dependency on `modules/authorization` (`module-structure.md §4.2`).
  */
@@ -31,8 +50,14 @@ class ClientRegistryRuntime private constructor(
     val clientRegistry: ClientRegistry,
 ) {
     companion object {
-        fun create(repository: BusinessProviderRegistryRepository): ClientRegistryRuntime =
-            ClientRegistryRuntime(JdbcClientRegistry(repository))
+        /**
+         * The Business client registry with the entry registry (#1338): an interactive client resolves only through one
+         * exact approved entry.
+         */
+        fun create(
+            repository: BusinessProviderRegistryRepository,
+            entries: EntryRegistryRuntime,
+        ): ClientRegistryRuntime = ClientRegistryRuntime(JdbcClientRegistry(repository, entries.entryRegistry))
     }
 }
 
