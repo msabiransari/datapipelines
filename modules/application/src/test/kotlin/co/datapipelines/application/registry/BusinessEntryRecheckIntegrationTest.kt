@@ -203,7 +203,10 @@ class BusinessEntryRecheckIntegrationTest {
     }
 
     private fun EntryWorld.recheckedPins(pins: EntryPins): EntryPins =
-        registry.recheck(pins).shouldBeInstanceOf<EntryResolution.Resolved>().entry.pins
+        registry
+            .recheck(pins)
+            .shouldBeInstanceOf<EntryResolution.Resolved>()
+            .entry.pins
 
     private fun EntryWorld.moveOrigin(
         pair: EntryPair,

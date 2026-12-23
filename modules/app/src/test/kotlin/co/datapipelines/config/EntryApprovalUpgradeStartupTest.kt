@@ -108,7 +108,8 @@ internal class EntryApprovalUpgradeStartupTest : ProviderUpgradeStartupBed() {
         businessVersions(url) shouldContainExactly listOf("1", "2", "3")
         val client = owner(url).queryForObject("SELECT id FROM business_auth.clients", UUID::class.java)
         owner(url).update(
-            "INSERT INTO business_auth.client_audiences (id, client_id, audience) VALUES (gen_random_uuid(), ?, 'https://api.example/legacy')",
+            "INSERT INTO business_auth.client_audiences (id, client_id, audience) " +
+                "VALUES (gen_random_uuid(), ?, 'https://api.example/legacy')",
             client,
         )
         browserClient(url, UUID.randomUUID())
@@ -196,7 +197,9 @@ internal class EntryApprovalUpgradeStartupTest : ProviderUpgradeStartupBed() {
 
     /** Every row, whole, of every table an upgrade must leave alone: IDs, states, revisions and generations. A column V79 adds is empty. */
     private fun rows(url: String): Map<String, List<String>> =
-        KEPT_TABLES.associateWith { owner(url).queryForList("SELECT jsonb_strip_nulls(to_jsonb(t))::text FROM ${kept(it)} t ORDER BY 1", String::class.java) }
+        KEPT_TABLES.associateWith {
+            owner(url).queryForList("SELECT jsonb_strip_nulls(to_jsonb(t))::text FROM ${kept(it)} t ORDER BY 1", String::class.java)
+        }
 
     /** People only: a first start also creates the installation's own system user, which no upgrade brings. */
     private fun kept(table: String) = if (table == "public.users") "(SELECT * FROM public.users WHERE kind = 'human')" else table
@@ -215,8 +218,7 @@ internal class EntryApprovalUpgradeStartupTest : ProviderUpgradeStartupBed() {
         owner.queryForList("SELECT side || ':' || generation FROM public.auth_identities", String::class.java) shouldBe listOf("system:1")
     }
 
-    private fun assertNothingApproved(url: String) =
-        ENTRY_TABLES.forEach { withClue(it) { count(owner(url), it) shouldBe 0L } }
+    private fun assertNothingApproved(url: String) = ENTRY_TABLES.forEach { withClue(it) { count(owner(url), it) shouldBe 0L } }
 
     private companion object {
         const val STARTS = 2

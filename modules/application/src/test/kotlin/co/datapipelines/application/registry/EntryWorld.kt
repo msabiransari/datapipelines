@@ -109,8 +109,7 @@ internal class EntryWorld(
             .request(pair.client.id, provider.id, AUDIENCE, pair.origin, pair.redirect)
             .copy(tenant = tenant?.let(EntryTenantConstraint::Fixed) ?: EntryTenantConstraint.None)
 
-    fun resolved(pair: EntryPair): ResolvedEntry =
-        registry.resolveEntry(request(pair)).shouldBeInstanceOf<EntryResolution.Resolved>().entry
+    fun resolved(pair: EntryPair): ResolvedEntry = registry.resolveEntry(request(pair)).shouldBeInstanceOf<EntryResolution.Resolved>().entry
 
     /** What a consumer that pinned [pins] is told now: `resolved`, or the refusal's reason. */
     fun recheck(pins: EntryPins): String =

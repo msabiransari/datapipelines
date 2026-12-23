@@ -74,7 +74,8 @@ class EntryTrustProviderRegistryContractTest {
             r1.businessService
                 .endClientEntry(caller, business.clientId, business.endCommand())
                 .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
-            val renewed = EntryLineage(this, provider.id, business.clientId, enter(business.clientId, provider.id, business.request.audience))
+            val renewed =
+                EntryLineage(this, provider.id, business.clientId, enter(business.clientId, provider.id, business.request.audience))
             renewed.pins.approvalId shouldNotBe business.pins.approvalId
             renewed.pins.entryId shouldNotBe business.pins.entryId
             listOf(r1, r2).forEach { replica ->
@@ -126,7 +127,8 @@ class EntryTrustProviderRegistryContractTest {
                     pins = TransitionPins(sourceId = one.pins.approvalId.toString(), sourceRevision = 1L),
                 )
 
-            r1.baseReplica.recovery.transitions.begin(command, businessContext()) shouldBe
+            r1.baseReplica.recovery.transitions
+                .begin(command, businessContext()) shouldBe
                 TransitionOutcome.Rejected(TransitionError.NOT_ALLOWED, "caller_refused")
             r1.baseReplica.targetResolver
                 .resolveAuthority(closure, businessContext(), underFenceLocks = false)
@@ -140,7 +142,12 @@ class EntryTrustProviderRegistryContractTest {
         successfulWithdrawals() shouldBe emptyList()
         lineages.forEach { lineage ->
             shouldBeOpen(lineage.approvalFence)
-            count("public.auth_entry_approvals", "approval_id = ? AND state = 'ACTIVE' AND approval_revision = 1", lineage.pins.approvalId) shouldBe 1L
+            count(
+                "public.auth_entry_approvals",
+                "approval_id = ? AND state = 'ACTIVE' AND approval_revision = 1",
+                lineage.pins.approvalId,
+            ) shouldBe
+                1L
             lineage.recheckOn(r2) shouldBe RESOLVED
         }
     }

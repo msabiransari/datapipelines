@@ -211,7 +211,11 @@ class BusinessRegistryInventoryE2eTest {
             withClue(role) {
                 request().get(client).statusCode() shouldBe 403
                 listOf("bind", "end").forEach { action ->
-                    request().contentType(ENTRY_MEDIA).body("""{"action":"$action"}""").put(client).statusCode() shouldBe 403
+                    request()
+                        .contentType(ENTRY_MEDIA)
+                        .body("""{"action":"$action"}""")
+                        .put(client)
+                        .statusCode() shouldBe 403
                 }
             }
         }

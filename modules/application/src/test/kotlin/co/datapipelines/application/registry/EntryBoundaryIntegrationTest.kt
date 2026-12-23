@@ -196,7 +196,13 @@ class EntryBoundaryIntegrationTest {
         val before = rows()
 
         fun refusal(command: ClientEntryBindCommand): Pair<Int, String?> {
-            val refused = rig.business.bindClientEntry(clientsOnly, second.id, command).shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+            val refused =
+                rig.business
+                    .bindClientEntry(
+                        clientsOnly,
+                        second.id,
+                        command,
+                    ).shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
             rows() shouldBe before
             return refused.status to refused.reason
         }

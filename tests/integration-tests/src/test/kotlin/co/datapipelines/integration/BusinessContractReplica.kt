@@ -65,11 +65,6 @@ import co.datapipelines.authorization.WriterSettlementOutcome
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
-import java.time.Clock
-import java.time.Instant
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-import javax.sql.DataSource
 import org.springframework.aop.framework.ProxyFactory
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
@@ -77,6 +72,11 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.TransactionManager
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource
 import org.springframework.transaction.interceptor.TransactionInterceptor
+import java.time.Clock
+import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import javax.sql.DataSource
 
 /**
  * The controlled authority later lanes own: a kind nobody was given answers unavailable, as in production; once given it
