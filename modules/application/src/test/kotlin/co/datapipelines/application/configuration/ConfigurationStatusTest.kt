@@ -102,6 +102,23 @@ class ConfigurationStatusTest {
     }
 
     @Test
+    fun `what a failed attempt read is shown only while it is fresh and the head is still the one it tried`() {
+        val good = SettingReading(Result.READ, num(14))
+        val other = SettingReading(Result.MISMATCH, num(99))
+
+        fun shown(
+            attempted: Long,
+            expired: Boolean,
+        ): List<Any?> {
+            found = listOf(failed(attempted, "readback_mismatch", good, expired, mapOf(DAYS to other)))
+            return days().let { listOf(it["status"].textValue(), it["reason_code"].textValue(), it["actual"], it["source"].textValue()) }
+        }
+        shown(2, expired = false) shouldBe listOf("failed", "readback_mismatch", num(99), "unknown")
+        shown(2, expired = true) shouldBe listOf("unknown", "expired", num(14), "database")
+        shown(1, expired = false) shouldBe listOf("pending", "awaiting_revision", num(14), "database")
+    }
+
+    @Test
     fun `an expired sample still shows what was read and when`() {
         found = listOf(sampled(expired = true, readings = SettingReading(Result.READ, num(14))))
         days()["actual"] shouldBe num(14)
@@ -144,7 +161,16 @@ class ConfigurationStatusTest {
         reason: String,
         reading: SettingReading,
         expired: Boolean = false,
-    ) = sampled(applied = 1, attempted = attempted, failure = reason, expired = expired, readings = reading)
+        disagreement: Map<String, SettingReading> = emptyMap(),
+    ) = instance(
+        serving,
+        applied = 1,
+        attempted = attempted,
+        failure = reason,
+        expired = expired,
+        readings = mapOf(DAYS to reading),
+        disagreement = disagreement,
+    )
 
     private fun sampled(
         readings: SettingReading,
@@ -171,6 +197,7 @@ class ConfigurationStatusTest {
         expired: Boolean = false,
         startup: Map<String, StartupInput> = emptyMap(),
         readings: Map<String, SettingReading> = emptyMap(),
+        disagreement: Map<String, SettingReading> = emptyMap(),
     ) = ConfigurationInstance(
         generation = FIRST,
         boot = boot,
@@ -182,6 +209,7 @@ class ConfigurationStatusTest {
         expired = expired,
         startup = startup,
         readings = readings,
+        disagreement = disagreement,
     )
 
     private companion object {

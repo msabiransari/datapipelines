@@ -38,6 +38,7 @@ class ConfigurationObservationsIntegrationTest {
     private val boot = ConfigurationBoot(FIRST, UUID.fromString("00000000-0000-4000-9000-000000000001"))
     private val head = fixture.head()
     private val good = mapOf(DAYS to SettingReading(SettingReading.Result.READ, num(14)))
+    private val other = mapOf(DAYS to SettingReading(SettingReading.Result.MISMATCH, num(99)))
 
     @Test
     fun `a failed attempt after the expiry is recorded and leaves the last sample and both deadlines`() {
@@ -163,6 +164,122 @@ class ConfigurationObservationsIntegrationTest {
         row().toString() shouldNotContain CANARY
     }
 
+    @Test
+    fun `a reading that disagrees is a failed attempt and renews nothing of the last good one`() {
+        val kept = goodThenHead()
+        for (seconds in listOf(10L, 20L)) {
+            now = start.plusSeconds(seconds)
+            observations.report(boot, 2 + seconds, fixture.head()) { other } shouldBe RECORDED
+            row().slice(*LAST_GOOD) shouldBe kept
+            row().slice("report_sequence", "attempted_revision", "attempted_at", "observed_at", "health", "reason_code") shouldBe
+                listOf("${2 + seconds}", "2", now.instant(), now.instant(), "failed", "readback_mismatch")
+            days().shown() shouldBe listOf("failed", "readback_mismatch", num(99), "unknown")
+            instance()["observed_at"].textValue() shouldBe "2026-01-01T00:00:00Z"
+        }
+        val beforePrune = start.plus(EXPIRY).plus(RETENTION).minusSeconds(1)
+        for ((sequence, moment) in listOf(30L to start.plus(EXPIRY), 31L to beforePrune)) {
+            now = moment
+            observations.report(boot, sequence, fixture.head()) { other } shouldBe RECORDED
+            row().slice(*LAST_GOOD) shouldBe kept
+            row().slice("report_sequence", "attempted_at", "observed_at") shouldBe listOf("$sequence", now.instant(), now.instant())
+            days().shown() shouldBe listOf("unknown", "expired", num(14), "database")
+            instance()["observed_at"].textValue() shouldBe "2026-01-01T00:00:00Z"
+        }
+        val last = row()
+        now = start.plus(EXPIRY).plus(RETENTION)
+        status.read()["instances"].size() shouldBe 0
+        observations.report(boot, 32, fixture.head()) { other } shouldBe NOT_REGISTERED
+        row() shouldBe last
+    }
+
+    @Test
+    fun `a matching reading before the pruning time renews the revision, the value and the deadlines`() {
+        goodThenHead()
+        now = start.plus(EXPIRY).plusSeconds(1)
+        observations.report(boot, 3, fixture.head()) { other } shouldBe RECORDED
+        now = now.plusSeconds(1)
+        observations.report(boot, 4, fixture.head()) { mapOf(DAYS to SettingReading(SettingReading.Result.READ, num(7))) } shouldBe RECORDED
+        row().slice(*LAST_GOOD) shouldBe
+            listOf("2", now.instant(), now.plus(EXPIRY).instant(), now.plus(EXPIRY).plus(RETENTION).instant())
+        row().getValue("observations_json").orEmpty() shouldNotContain "99"
+        days().shown() shouldBe listOf("applied", null, num(7), "database")
+        instance()["observed_at"].textValue() shouldBe "2026-01-01T00:00:32Z"
+    }
+
+    @Test
+    fun `a disagreement fails every setting of the attempt, each with the value just read, and a later failure replaces it`() {
+        observations.register(boot, emptyMap()) shouldBe RECORDED
+        val note = json.textNode("kept")
+        val read = SettingReading.Result.READ
+        observations.report(boot, 2, head) { good + (NOTE to SettingReading(read, json.textNode("old"))) } shouldBe RECORDED
+        now = start.plusSeconds(1)
+        observations.report(boot, 3, head) { other + (NOTE to SettingReading(read, note)) } shouldBe RECORDED
+        days().shown() shouldBe listOf("failed", "readback_mismatch", num(99), "unknown")
+        instance()["settings"][NOTE].shown() shouldBe listOf("failed", "readback_mismatch", note, "database")
+
+        now = start.plusSeconds(2)
+        observations.report(boot, 4, head) { other + (NOTE to SettingReading(SettingReading.Result.INACTIVE)) } shouldBe RECORDED
+        instance()["settings"][NOTE].shown() shouldBe listOf("unknown", "inactive", null, "unknown")
+
+        now = start.plusSeconds(3)
+        observations.attempt(boot, 5, head, ConfigurationFailure.READBACK_MISMATCH) shouldBe RECORDED
+        days().shown() shouldBe listOf("failed", "readback_mismatch", num(14), "database")
+        row().getValue("observations_json").orEmpty() shouldNotContain "99"
+    }
+
+    @Test
+    fun `a start without a good reading shows what it read until it expires, and no time`() {
+        observations.register(boot, emptyMap()) shouldBe RECORDED
+        val registered = row().slice("expires_at", "prune_at")
+        now = start.plusSeconds(1)
+        observations.report(boot, 2, head) { other } shouldBe RECORDED
+        row().getValue("sampled_at") shouldBe "null"
+        row().getValue("applied_revision") shouldBe "null"
+        row().slice("expires_at", "prune_at") shouldBe registered
+        days().shown() shouldBe listOf("failed", "readback_mismatch", num(99), "unknown")
+        instance()["observed_at"].isNull shouldBe true
+
+        now = start.plus(EXPIRY)
+        days().shown() shouldBe listOf("unknown", "no_sample", null, "unknown")
+        instance()["observed_at"].isNull shouldBe true
+    }
+
+    @Test
+    fun `a row from before the attempt detail is read as it was written`() {
+        observations.register(boot, emptyMap()) shouldBe RECORDED
+        observations.report(boot, 2, head) { good } shouldBe RECORDED
+        owner.update(
+            """
+            UPDATE public.system_config_instances SET health = 'failed', reason_code = 'readback_mismatch',
+                observations_json = jsonb_build_object(?::text, '{"result":"mismatch","actual":9}'::jsonb) WHERE boot_id = ?
+            """.trimIndent(),
+            DAYS,
+            boot.id,
+        ) shouldBe 1
+        days().shown() shouldBe listOf("failed", "readback_mismatch", num(9), "unknown")
+        now = start.plusSeconds(1)
+        observations.report(boot, 3, head) { good } shouldBe RECORDED
+        days().shown() shouldBe listOf("applied", null, num(14), "database")
+    }
+
+    /** The good 14 of the first revision, taken at [start], and then a second revision. Answers what must stay. */
+    private fun goodThenHead(): List<String?> {
+        observations.register(boot, emptyMap()) shouldBe RECORDED
+        observations.report(boot, 2, head) { good } shouldBe RECORDED
+        build.save(head, edit(7)).payload()
+        return row().slice(*LAST_GOOD)
+    }
+
+    private fun JsonNode.shown(): List<Any?> =
+        listOf(
+            this["status"].textValue(),
+            this["reason_code"].textValue(),
+            this["actual"].takeUnless { it.isNull },
+            this["source"].textValue(),
+        )
+
+    private fun OffsetDateTime.instant(): String = toInstant().toString()
+
     private fun instance(): JsonNode = status.read()["instances"].single()
 
     private fun days(): JsonNode = instance()["settings"][DAYS]
@@ -188,5 +305,8 @@ class ConfigurationObservationsIntegrationTest {
         val EXPIRY: Duration = Duration.ofSeconds(30)
         val RETENTION: Duration = Duration.ofSeconds(86_400)
         const val POLL = 5
+
+        /** The columns that only a complete good reading may write. */
+        val LAST_GOOD = arrayOf("applied_revision", "sampled_at", "expires_at", "prune_at")
     }
 }

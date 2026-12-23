@@ -114,7 +114,10 @@ interface ConfigurationObservations {
         startup: Map<String, StartupInput>,
     ): ObservationOutcome
 
-    /** Records [sample], taken under the lock so that its time is the time of the report. Without one it writes nothing. */
+    /**
+     * Records [sample], taken under the lock so that its time is the time of the report. Without one it writes nothing. A sample
+     * with a [SettingReading.Result.MISMATCH] is a failed [attempt] that also keeps what it read, apart from the last good one.
+     */
     fun report(
         boot: ConfigurationBoot,
         sequence: Long,
@@ -122,7 +125,7 @@ interface ConfigurationObservations {
         sample: () -> Map<String, SettingReading>?,
     ): ObservationOutcome
 
-    /** Records a failure to reach [attempted], and leaves the last sample, its time and both deadlines as they are. */
+    /** Records a failure to reach [attempted], and leaves the last good sample, its time and both deadlines as they are. */
     fun attempt(
         boot: ConfigurationBoot,
         sequence: Long,

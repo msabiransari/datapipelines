@@ -12,15 +12,18 @@ class ConfigurationInstance(
     val generation: UUID,
     val boot: UUID,
     val label: String,
-    /** When the last reading was taken, however often the process failed since. */
+    /** When the last good reading was taken, however often the process failed since. */
     val sampledAt: Instant?,
     val applied: Long?,
     val attempted: Long?,
-    /** Why the attempt after the last reading failed, if there was one. */
+    /** Why the attempt after the last good reading failed, if there was one. */
     val failure: String?,
     val expired: Boolean,
     val startup: Map<String, StartupInput>,
+    /** The last good readings. */
     val readings: Map<String, SettingReading>,
+    /** What the failed attempt read, when it failed because a consumer disagreed with the target. */
+    val disagreement: Map<String, SettingReading> = emptyMap(),
 )
 
 /** One consistent read of the head and of every start that reports on it. */
@@ -79,8 +82,9 @@ class ConfigurationStatus(
         key: String,
         target: JsonNode?,
     ): ObjectNode {
-        val reading = instance.readings[key]
-        val (status, reason) = decide(head, instance, reading, target)
+        val disputed = instance.disagreement[key]?.takeIf { !instance.expired && instance.attempted == head.revision }
+        val reading = disputed ?: instance.readings[key]
+        val (status, reason) = if (disputed != null) disagreed(disputed) else decide(head, instance, reading, target)
         val setting = json.objectNode()
         setting.put("status", status).put("reason_code", reason)
         setting.set<JsonNode>("actual", reading?.actual)
@@ -88,6 +92,10 @@ class ConfigurationStatus(
         setting.set<JsonNode>("startup_input", startup(instance.startup[key] ?: StartupInput(StartupInput.State.UNKNOWN)))
         return setting
     }
+
+    /** One disagreement fails the attempt as a whole. A key without a value still says why it has none. */
+    private fun disagreed(read: SettingReading): Pair<String, String?> =
+        if (read.result in WITHOUT_VALUE) UNKNOWN to read.result.wire else FAILED to ConfigurationFailure.READBACK_MISMATCH.wire
 
     private fun decide(
         head: ConfigurationHead,

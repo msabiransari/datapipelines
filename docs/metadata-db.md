@@ -3218,7 +3218,7 @@ actions set, reset, restore, define or both. Each element of an upgrade also hol
 ### 4.95 `system_config_instances` (#1360, V78)
 
 Local status keyed by generation and boot UUID, with instance and build labels, report sequence, applied and attempted
-revisions, observations, health and reason. The row distinguishes the last successful sample from the last attempt.
+revisions, observations, health and reason. A successful sample is one in which every consumer uses its target. The row distinguishes the last successful sample from the last attempt.
 Expiry, pruning and retirement use database timestamps. An index on generation and prune time supports retention.
 
 One row belongs to one start of one instance. `report_sequence` only grows, and a report with a sequence that is not
@@ -3226,17 +3226,29 @@ higher changes nothing. The deadlines follow the last successful sample and noth
 
 | Column | Meaning |
 |---|---|
-| `sampled_at` | When every live value was last read. `NULL` until the first success. |
+| `applied_revision` | The revision of the last successful sample. `NULL` until the first success. |
+| `sampled_at` | When every live value was last read and agreed with its target. `NULL` until the first success. |
 | `attempted_at` | When the instance last tried, whether or not it succeeded. |
-| `observed_at` | When the row was last written. It is not the time of the values in it. |
+| `observed_at` | When the row was last written. It is not the time of the values in it, and the status answer's own `observed_at` is `sampled_at`. |
 | `expires_at` | `sampled_at` + the expiry timer. From then on the status is unknown. |
 | `prune_at` | `expires_at` + the retention timer, or `retired_at` + the retention timer after an orderly stop. From then on the row is not listed and may be deleted. |
 
-A failed attempt keeps `sampled_at`, `expires_at` and `prune_at`, also when the sample has already expired: the row must
+A failed attempt keeps `applied_revision`, `sampled_at`, `expires_at` and `prune_at`, also when the sample has already expired: the row must
 still be able to say that the instance is alive and failing. `chk_system_config_instance_times` therefore compares
 `expires_at` with `sampled_at` and not with `observed_at` (#1363). It requires `sampled_at` and `attempted_at` at or before
 `observed_at`, `expires_at` after `sampled_at`, and `prune_at` at or after `expires_at`, or at or after `retired_at` once
 the row is retired. A retired row and a row past `prune_at` accept no further report.
+
+`observations_json` holds one object per managed key:
+
+| Member | Meaning |
+|---|---|
+| `startup_input` | What this start found in its deployment input. It never changes. |
+| `result`, `actual` | The last successful sample. Only the next successful one replaces them. |
+| `attempt` | `result` and `actual` of a later attempt in which a consumer used another value than its target (`readback_mismatch`), for every key read in it. The next attempt of any outcome replaces or removes it. |
+
+A disagreement is a failed attempt. While the row has not expired and the attempt was at the head, the status shows what the
+attempt read. From `expires_at` it shows the last successful sample again, as expired.
 
 The metadata runtime login gets `SELECT, UPDATE` on state, `SELECT, INSERT` on settings, revisions, commands and audit,
 and `SELECT, INSERT, UPDATE, DELETE` on instances. The migration login owns the tables. The runtime login has no schema
@@ -4332,7 +4344,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-23 | v1.96 | configuration refresh (#1363) | **§4.95** states what each time of an instance row means and which write moves it. `chk_system_config_instance_times` compares `expires_at` with `sampled_at` instead of `observed_at`, so an instance can record a failed attempt after its last sample expired. V78 is edited in place: it has not been released. |
+| 2026-12-23 | v1.96 | configuration refresh (#1363) | **§4.95** states what each time of an instance row means and which write moves it. `chk_system_config_instance_times` compares `expires_at` with `sampled_at` instead of `observed_at`, so an instance can record a failed attempt after its last sample expired. A reading that disagrees with its target is such an attempt: `observations_json` keeps it under `attempt`, apart from the last successful sample. V78 is edited in place: it has not been released. |
 | 2026-12-23 | v1.95 | configuration commands (#1362, round 3) | **§4.93** says a replay compares each `set` value within its JSON number kind and reads the kind from the receipt's result revision, because JSONB respells `command_json`. **§4.94** states that a refused mutation attempts one failure row where storage permits: none on a database that never started and holds no history, one with NULL target columns on an initialized copy whose completion marker is missing or reset, and none for a read or a usage error. No DDL change. |
 | 2026-12-22 | v1.94 | configuration commands (#1362) | **§4.93** states the transaction, replay and conflict rules of a receipt and what `command_json` and a host `actor` hold. **§4.94** states when a success and a failure row is written, and that an installation that never started gets none. No DDL change. |
 | 2026-12-22 | v1.93 | configuration upgrades (#1361) | **§4.92** adds `initial_absent` to the origin of a reset baseline. **§4.94** adds `policy` and `release_identity` to the elements of an upgrade event. No DDL change. |

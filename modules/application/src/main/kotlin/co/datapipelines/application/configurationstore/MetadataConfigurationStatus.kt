@@ -3,6 +3,7 @@ package co.datapipelines.application.configurationstore
 import co.datapipelines.application.configuration.ConfigurationInstance
 import co.datapipelines.application.configuration.ConfigurationInstances
 import co.datapipelines.application.configuration.ConfigurationState
+import co.datapipelines.application.configuration.SettingReading
 import com.fasterxml.jackson.databind.JsonNode
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
@@ -37,7 +38,7 @@ class MetadataConfigurationStatus internal constructor(
         return jdbc.query(
             """
             SELECT generation, boot_id, instance_id, applied_revision, attempted_revision, observations_json, health, reason_code,
-                   sampled_at, attempted_at, expires_at
+                   sampled_at, expires_at
             FROM public.system_config_instances
             WHERE generation = ? AND retired_at IS NULL AND prune_at > ?
             ORDER BY instance_id, boot_id
@@ -54,8 +55,7 @@ class MetadataConfigurationStatus internal constructor(
     ): ConfigurationInstance {
         val entries: JsonNode = ConfigurationJson.read(row.getString("observations_json"))
         val sampled = row.getObject("sampled_at", OffsetDateTime::class.java)
-        val attempted = row.getObject("attempted_at", OffsetDateTime::class.java)
-        val failed = row.getString("health") == "failed" && attempted != null && (sampled == null || attempted > sampled)
+        val failed = row.getString("health") == "failed"
         return ConfigurationInstance(
             generation = row.getObject("generation", UUID::class.java),
             boot = row.getObject("boot_id", UUID::class.java),
@@ -66,11 +66,17 @@ class MetadataConfigurationStatus internal constructor(
             failure = row.getString("reason_code").takeIf { failed },
             expired = now >= row.getObject("expires_at", OffsetDateTime::class.java),
             startup = entries.properties().associate { it.key to ConfigurationObservationJson.startup(it.value) },
-            readings =
-                entries
-                    .properties()
-                    .mapNotNull { (key, entry) -> ConfigurationObservationJson.reading(entry)?.let { key to it } }
-                    .toMap(),
+            readings = readings(entries, ConfigurationObservationJson::reading),
+            disagreement = if (failed) readings(entries, ConfigurationObservationJson::attempt) else emptyMap(),
         )
     }
+
+    private fun readings(
+        entries: JsonNode,
+        of: (JsonNode) -> SettingReading?,
+    ): Map<String, SettingReading> =
+        entries
+            .properties()
+            .mapNotNull { (key, entry) -> of(entry)?.let { key to it } }
+            .toMap()
 }

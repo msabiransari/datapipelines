@@ -63,6 +63,7 @@ internal class RecordingObservations : ConfigurationObservations {
         val sequence: Long = 1,
         val applied: Long? = null,
         val readings: Map<String, SettingReading> = emptyMap(),
+        val disagreement: Map<String, SettingReading> = emptyMap(),
         val attempted: Long? = null,
         val failure: ConfigurationFailure? = null,
         val retired: Boolean = false,
@@ -86,8 +87,19 @@ internal class RecordingObservations : ConfigurationObservations {
     ): ObservationOutcome =
         locked("report", boot) {
             val readings = sample() ?: return@locked ObservationOutcome.UNREADABLE
+            val disagrees = readings.values.any { it.result == SettingReading.Result.MISMATCH }
             update(boot, sequence) {
-                it.copy(applied = applied.revision, attempted = applied.revision, readings = readings, failure = null)
+                if (disagrees) {
+                    it.copy(attempted = applied.revision, disagreement = readings, failure = ConfigurationFailure.READBACK_MISMATCH)
+                } else {
+                    it.copy(
+                        applied = applied.revision,
+                        attempted = applied.revision,
+                        readings = readings,
+                        disagreement = emptyMap(),
+                        failure = null,
+                    )
+                }
             }
         }
 
@@ -97,7 +109,9 @@ internal class RecordingObservations : ConfigurationObservations {
         attempted: ConfigurationHead,
         failure: ConfigurationFailure,
     ): ObservationOutcome =
-        locked("attempt", boot) { update(boot, sequence) { it.copy(attempted = attempted.revision, failure = failure) } }
+        locked("attempt", boot) {
+            update(boot, sequence) { it.copy(attempted = attempted.revision, disagreement = emptyMap(), failure = failure) }
+        }
 
     override fun retire(
         boot: ConfigurationBoot,

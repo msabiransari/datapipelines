@@ -71,21 +71,22 @@ class MetadataConfigurationObservations internal constructor(
             val readings = sample() ?: return@locked ObservationOutcome.UNREADABLE
             val stored = observations(jdbc, boot) ?: return@locked NOT_REGISTERED
             val now = clock(jdbc)
-            val mismatch = readings.values.any { it.result == SettingReading.Result.MISMATCH }
+            if (readings.values.any { it.result == SettingReading.Result.MISMATCH }) {
+                val document = ConfigurationObservationJson.attempted(stored, readings)
+                return@locked failed(jdbc, boot, sequence, applied, ConfigurationFailure.READBACK_MISMATCH, document, now)
+            }
             updated(
                 jdbc.update(
                     """
                     UPDATE public.system_config_instances
                     SET report_sequence = ?, applied_revision = ?, attempted_revision = ?, observations_json = CAST(? AS jsonb),
-                        health = ?, reason_code = ?, observed_at = ?, sampled_at = ?, attempted_at = ?, expires_at = ?, prune_at = ?
+                        health = 'applied', reason_code = NULL, observed_at = ?, sampled_at = ?, attempted_at = ?, expires_at = ?, prune_at = ?
                     WHERE $LIVE
                     """.trimIndent(),
                     sequence,
                     applied.revision,
                     applied.revision,
                     ConfigurationObservationJson.sampled(stored, readings),
-                    if (mismatch) "failed" else "applied",
-                    ConfigurationFailure.READBACK_MISMATCH.wire.takeIf { mismatch },
                     now,
                     now,
                     now,
@@ -106,26 +107,41 @@ class MetadataConfigurationObservations internal constructor(
         failure: ConfigurationFailure,
     ): ObservationOutcome =
         locked(boot.generation) { jdbc ->
-            val now = clock(jdbc)
-            updated(
-                jdbc.update(
-                    """
-                    UPDATE public.system_config_instances
-                    SET report_sequence = ?, attempted_revision = ?, health = 'failed', reason_code = ?, observed_at = ?, attempted_at = ?
-                    WHERE $LIVE
-                    """.trimIndent(),
-                    sequence,
-                    attempted.revision,
-                    failure.wire,
-                    now,
-                    now,
-                    boot.generation,
-                    boot.id,
-                    sequence,
-                    now,
-                ),
-            )
+            val stored = observations(jdbc, boot) ?: return@locked NOT_REGISTERED
+            failed(jdbc, boot, sequence, attempted, failure, ConfigurationObservationJson.attempted(stored), clock(jdbc))
         }
+
+    /** The one write of every failed attempt. It leaves the applied revision, the time of the last good reading and both deadlines. */
+    @Suppress("LongParameterList") // one parameter per part of the written row
+    private fun failed(
+        jdbc: JdbcTemplate,
+        boot: ConfigurationBoot,
+        sequence: Long,
+        attempted: ConfigurationHead,
+        failure: ConfigurationFailure,
+        document: String,
+        now: OffsetDateTime,
+    ): ObservationOutcome =
+        updated(
+            jdbc.update(
+                """
+                UPDATE public.system_config_instances
+                SET report_sequence = ?, attempted_revision = ?, observations_json = CAST(? AS jsonb), health = 'failed',
+                    reason_code = ?, observed_at = ?, attempted_at = ?
+                WHERE $LIVE
+                """.trimIndent(),
+                sequence,
+                attempted.revision,
+                document,
+                failure.wire,
+                now,
+                now,
+                boot.generation,
+                boot.id,
+                sequence,
+                now,
+            ),
+        )
 
     override fun retire(
         boot: ConfigurationBoot,

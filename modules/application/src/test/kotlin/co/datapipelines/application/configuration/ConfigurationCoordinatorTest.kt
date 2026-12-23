@@ -179,6 +179,7 @@ class ConfigurationCoordinatorTest {
     @Test
     fun `a consumer that uses another value is reported with that value and not served`() {
         val server = ServingFixture().serving()
+        val sample = server.row().readings
         server.build.window.active = BoundNumber(9)
 
         server.coordinator.reconcile()
@@ -186,12 +187,19 @@ class ConfigurationCoordinatorTest {
         server.shouldRefuse(READBACK_MISMATCH)
         server
             .row()
-            .readings
+            .disagreement
             .getValue(WINDOW)
             .let { it.result to it.actual } shouldBe (SettingReading.Result.MISMATCH to num(9))
+        server.row().readings shouldBe sample
+        server.row().failure shouldBe ConfigurationFailure.READBACK_MISMATCH
         server.build.window.active = BoundNumber(14)
+        server.observations.outage = true
+        server.coordinator.reconcile()
+        server.shouldRefuse(ConfigurationReason.STORE_UNAVAILABLE)
+        server.observations.outage = false
         server.coordinator.reconcile()
         server.coordinator.admission shouldBe ConfigurationAdmission.Normal
+        server.row().disagreement shouldBe emptyMap()
     }
 
     @Test
@@ -204,6 +212,7 @@ class ConfigurationCoordinatorTest {
 
         server.shouldRefuse(READBACK_MISMATCH)
         server.row().readings shouldBe sample
+        server.row().disagreement shouldBe emptyMap()
         server.row().failure shouldBe ConfigurationFailure.READBACK_MISMATCH
     }
 
