@@ -115,10 +115,12 @@ internal class SystemRegistryLedger(
         afterRevision: Long?,
         approvalId: UUID?,
     ) {
+        // A command naming a provider that does not exist is audited without one (#1338): its row would break the
+        // provider key and lose the audit, turning a not-found into an unavailable answer.
         repository.appendAudit(
             correlationId = correlationId,
             actorUserId = actor.userId,
-            providerId = targetId,
+            providerId = targetId?.takeIf { repository.findProviderById(it) != null },
             action = kind,
             outcome = outcome.name,
             reasonCode = reason,

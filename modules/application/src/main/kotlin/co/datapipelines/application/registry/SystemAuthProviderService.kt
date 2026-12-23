@@ -171,6 +171,14 @@ class SystemAuthProviderService(
         preflight(actor)?.let { return it }
         val plans = entryPlans ?: return SystemRegistryErrors.unavailable(ENTRY_STORE_UNAVAILABLE)
         plans.withdrawInputRefusal(cmd)?.let { return it }
+        // The audit row names the approval only when it is one of this provider's: an approval's provider never changes,
+        // so this unlocked read cannot go stale. An unknown or foreign id audits with no approval and answers not found.
+        val auditedApproval =
+            try {
+                entryRows?.findApproval(cmd.approvalId)?.takeIf { it.providerId == providerId }?.approvalId
+            } catch (_: DataAccessException) {
+                return SystemRegistryErrors.unavailable(PRIMARY_UNAVAILABLE)
+            }
         val command =
             RegistryCommand(
                 kind = KIND_ENTRY_WITHDRAW,
@@ -179,7 +187,7 @@ class SystemAuthProviderService(
                 requestDigest = digester.digest(KIND_ENTRY_WITHDRAW, providerId.toString(), cmd),
                 expectedRevision = cmd.expectedProviderRevision,
                 correlationId = cmd.correlationId,
-                auditApprovalId = cmd.approvalId,
+                auditApprovalId = auditedApproval,
             ) { locked -> plans.withdraw(providerId, cmd, locked) }
         return engine.run(ledger(actor, cmd.correlationId), command)
     }

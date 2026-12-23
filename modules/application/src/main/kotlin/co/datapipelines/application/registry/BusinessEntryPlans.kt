@@ -231,8 +231,9 @@ internal class BusinessEntryPlans(
         if (local.live.any { it.appKey != appKey }) return Checked.Refused(conflict(GROUP_CONFLICT))
         val app = entries.findApplicationForUpdate(installationId, appKey)
         if (app == null && appKey != local.client.id) return Checked.Refused(conflict(GROUP_CONFLICT))
-        val uncovered =
-            sibling != null && entries.registrationsOfApplication(installationId, appKey).any { !covers(it.fixedTenantId, context) }
+        // Joining any existing application, named through a sibling or through the client's own live entries, needs
+        // coverage over every registration in it; only a newly founded application has none to cover.
+        val uncovered = app != null && entries.registrationsOfApplication(installationId, appKey).any { !covers(it.fixedTenantId, context) }
         return if (uncovered) Checked.Refused(conflictOrForbidden(TENANT_NOT_COVERED)) else Checked.Ok(appKey)
     }
 

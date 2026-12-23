@@ -5,6 +5,7 @@ import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.BusinessBrowserPrincipal
 import co.datapipelines.auth.business.BusinessProviderBindingRow
 import co.datapipelines.authorization.BusinessScope
+import co.datapipelines.authorization.BusinessSeedPins
 import co.datapipelines.authorization.ClientResolution
 import co.datapipelines.authorization.WriteAdmissionOutcome
 import co.datapipelines.authorization.WriteFenceTargets
@@ -121,6 +122,41 @@ class EntryClosureIntegrationTest {
         rig.count("business_auth.client_entries") shouldBe 2
     }
 
+    @Test
+    fun `withdrawing an approval of another provider or an unknown approval answers not found and audits no approval`() {
+        val world = world()
+        listOf(UUID.randomUUID(), world.one.approval.approvalId).forEachIndexed { index, approvalId ->
+            val provider = if (index == 0) PROVIDER else UUID.randomUUID()
+            val refused =
+                rig.system.withdrawEntry(
+                    world.superAdmin,
+                    provider,
+                    EntryWithdrawCommand(1L, approvalId, 1L, "not mine", UUID.randomUUID().toString()),
+                )
+            refused.shouldBeInstanceOf<RegistryCommandOutcome.Rejected>().status shouldBe HTTP_NOT_FOUND
+        }
+        rig.count("public.auth_registry_audit", "action = 'entry.withdraw' AND approval_id IS NOT NULL") shouldBe 0
+        rig.count("public.auth_entry_approvals", "state = 'ACTIVE'") shouldBe 2
+    }
+
+    @Test
+    fun `joining an application needs tenant coverage over every registration already in it`() {
+        val world = world()
+        biz.multiTenant(world.admin)
+        val tenant = biz.tenant(world.admin)
+        val fixed =
+            rig.entries.bind(world.operator, world.one.clientId, world.one.approval, world.one.bindingId, AUDIENCE, tenant = tenant)
+        val clientsOnly = rig.callers.holding(world.admin, BusinessSeedPins.CLIENTS_MANAGE_ID)
+        val second =
+            rig.entries.bindCommand(clientsOnly, world.two.clientId, world.two.approval, world.two.bindingId, AUDIENCE, sibling = fixed)
+        rig.entries.end(world.operator, world.two.entry).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+        registry
+            .bindClientEntry(clientsOnly, world.two.clientId, second)
+            .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+            .reason shouldBe BusinessEntryPlans.TENANT_NOT_COVERED
+        rig.count("business_auth.client_entries", "client_id = ? AND status = 'ACTIVE'", world.two.clientId) shouldBe 0
+    }
+
     private fun Any.reason(): String = (this as ClientResolution.Denied).reason
 
     /** Two browser clients at two origins sharing one issuer, each with its own approved pair, entry and session. */
@@ -134,7 +170,7 @@ class EntryClosureIntegrationTest {
         val assignment = biz.granted(admin, biz.grant(subject, role), approved = false)
         val one = lineage(admin, operator, superAdmin, subject, assignment, role, "one")
         val two = lineage(admin, operator, superAdmin, subject, assignment, role, "two")
-        return World(operator, superAdmin, subject, one, two)
+        return World(admin, operator, superAdmin, subject, one, two)
     }
 
     @Suppress("LongParameterList")
@@ -183,6 +219,7 @@ class EntryClosureIntegrationTest {
     }
 
     private inner class World(
+        val admin: UUID,
         val operator: BusinessBrowserPrincipal,
         val superAdmin: AuthenticatedPrincipal,
         val subject: UUID,
@@ -224,6 +261,7 @@ class EntryClosureIntegrationTest {
     private companion object {
         val PROVIDER: UUID = RegistryRig.SEEDED_PROVIDER
         const val AUDIENCE = "https://api.example.test/entry"
+        const val HTTP_NOT_FOUND = 404
         val UPSTREAM = WriteFenceTargets.upstreamAuthority(WriteFenceTargets.SHARED_NAMESPACE, PROVIDER.toString())
     }
 }
