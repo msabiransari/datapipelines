@@ -1,6 +1,5 @@
 package co.datapipelines.application.configuration
 
-import co.datapipelines.application.SharedPostgres
 import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -10,9 +9,10 @@ import java.util.UUID
 import co.datapipelines.application.configuration.ConfigurationReason as Reason
 import co.datapipelines.application.configuration.ConfigurationRefusalCode as Code
 
-/** Saves, previews, receipts and history over the real store of this module. */
+/** Saves, previews, receipts and history of the service, over a store in memory. */
 class ConfigurationCommandsTest {
-    private val fixture = CommandFixture()
+    private val rows = CommandMemory()
+    private val fixture = CommandFixture(rows)
 
     @Test
     fun `a process without the matching authority learns nothing and changes nothing`() {
@@ -186,7 +186,7 @@ class ConfigurationCommandsTest {
         fixture.failures().shouldBeEmpty()
         build.start()
         fixture.head() shouldBe base
-        SharedPostgres.ownerJdbc.execute("DELETE FROM public.system_config_state")
+        rows.loseSingleton()
         build.server.values(fixture.request()).shouldRefuse(Code.UNAVAILABLE, Reason.MISSING_SINGLETON)
     }
 
@@ -230,7 +230,7 @@ class ConfigurationCommandsTest {
                 .single()["changes"]
                 .single()
         listOf(item["action"].textValue(), item["before"]["value"], item["after"]["value"]).joinToString() shouldBe "restore, 9, 7"
-        fixture.revise("values_json", "values_json - '$DAYS'", revision = 1)
+        rows.damage(revision = 1) { it.revise(values = it.values - DAYS) }
         fixture.unchanged {
             build.save(fixture.head(), restore(1)).shouldRefuse(Code.INVALID, Reason.KEY_ABSENT_AT_REVISION, DAYS)
         }

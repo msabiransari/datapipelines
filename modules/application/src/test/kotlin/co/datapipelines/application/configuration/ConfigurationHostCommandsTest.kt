@@ -1,31 +1,23 @@
 package co.datapipelines.application.configuration
 
-import co.datapipelines.application.SharedPostgres
 import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.node.TextNode
 import io.kotest.matchers.collections.shouldBeEmpty
-import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldNotContain
 import org.junit.jupiter.api.Test
-import org.springframework.transaction.PlatformTransactionManager
-import org.springframework.transaction.TransactionStatus
-import org.springframework.transaction.TransactionSystemException
 import co.datapipelines.application.configuration.ConfigurationReason as Reason
 import co.datapipelines.application.configuration.ConfigurationRefusalCode as Code
 
-/** The host's repair and rotation, and what a failing store leaves behind, over the real store of this module. */
+/** The host's repair and rotation, over a store in memory. */
 class ConfigurationHostCommandsTest {
-    private val fixture = CommandFixture()
-
-    private fun invalid(
-        expression: String,
-        column: String = "values_json",
-    ) = fixture.revise(column, expression)
+    private val rows = CommandMemory()
+    private val fixture = CommandFixture(rows)
 
     @Test
     fun `a repair mends a head that no save or export accepts`() {
         fixture.build().start()
-        invalid("jsonb_set(values_json, '{$DAYS}', '\"$CANARY\"')")
+        rows.damage { it.revise(values = it.values + (DAYS to TextNode.valueOf(CANARY))) }
         val build = fixture.build()
         val base = fixture.head()
         fixture.unchanged {
@@ -44,7 +36,8 @@ class ConfigurationHostCommandsTest {
                 .single()
         history["changes"].single()["before"].isNull shouldBe true
         history["actor"].textValue() shouldBe "host:Operator One"
-        fixture.durable().last() shouldNotContain CANARY
+        history.toString() shouldNotContain CANARY
+        rows.durable().last() shouldNotContain CANARY
         build.host
             .export(fixture.request(OPERATOR))
             .payload()["values"][DAYS]
@@ -54,13 +47,13 @@ class ConfigurationHostCommandsTest {
     @Test
     fun `a repair restores a lost target but not a lost baseline`() {
         fixture.build().start()
-        invalid("values_json - '$DAYS'")
+        rows.damage { it.revise(values = it.values - DAYS) }
         val build = fixture.build()
         build.server
             .preview(fixture.request(), fixture.head().tag(), edit(7))
             .shouldRefuse(Code.UNAVAILABLE, Reason.MISSING_MANAGED_VALUE, DAYS)
         build.repair(fixture.head(), edit(7)).payload()
-        invalid("origins_json - '$DAYS'", column = "origins_json")
+        rows.damage { it.revise(origins = it.origins - DAYS) }
         fixture.unchanged {
             build.repair(fixture.head(), reset()).shouldRefuse(Code.UNAVAILABLE, Reason.INVALID_STATE, DAYS)
         }
@@ -107,82 +100,6 @@ class ConfigurationHostCommandsTest {
     }
 
     @Test
-    fun `a lost audit row takes the whole command with it`() {
-        val build = fixture.build().start()
-        fixture.unchanged {
-            fixture.failingAudit("success") {
-                build.save(fixture.head(), edit(7)).shouldRefuse(Code.UNAVAILABLE, Reason.AUDIT_FAILED)
-            }
-        }
-        fixture.failures().single() shouldBe listOf("save", ADMIN.actor, "audit_failed", "1", "[]", CORRELATION.toString())
-        build.storageFailures.size shouldBe 1
-
-        fixture
-            .failingAudit("failure") { build.save(fixture.head(), edit(CANARY)) }
-            .shouldRefuse(Code.INVALID, Reason.INVALID_VALUE, DAYS)
-        fixture.failures().size shouldBe 1
-        build.storageFailures.size shouldBe 2
-        build.signals.shouldBeEmpty()
-    }
-
-    @Test
-    fun `a refused commit is recorded once it is known to have failed`() {
-        val build = fixture.build().start()
-        fixture.unchanged {
-            fixture.failingAudit("success", deferred = true) {
-                build.save(fixture.head(), edit(7)).shouldRefuse(Code.UNAVAILABLE, Reason.COMMIT_FAILED)
-            }
-        }
-        fixture.failures().map { it[2] } shouldContainExactly listOf("unavailable")
-    }
-
-    @Test
-    fun `a commit whose answer was lost stands, and a retry finds it`() {
-        fixture.build().start()
-        val lost = fixture.build(transactions = { LostAnswer(it, commits = true) })
-        val base = fixture.head()
-        lost.save(base, edit(7), id("0b1")).shouldRefuse(Code.UNAVAILABLE, Reason.COMMIT_FAILED)
-        fixture.head().revision shouldBe 2
-        fixture.failures().shouldBeEmpty()
-        lost.save(base, edit(7), id("0b1")).payload()["replayed"].booleanValue() shouldBe true
-    }
-
-    @Test
-    fun `a commit still in doubt records no failure`() {
-        fixture.build().start()
-        lateinit var manager: LostAnswer
-        val hanging = fixture.build(transactions = { LostAnswer(it, commits = false).also { made -> manager = made } })
-        val base = fixture.head()
-        try {
-            hanging.save(base, edit(7), id("0b1")).shouldRefuse(Code.UNAVAILABLE, Reason.COMMIT_FAILED)
-        } finally {
-            manager.release()
-        }
-        fixture.failures().shouldBeEmpty()
-        hanging.storageFailures.size shouldBe 2
-        fixture.head() shouldBe base
-        hanging.save(base, edit(7), id("0b1")).payload()["replayed"].booleanValue() shouldBe false
-    }
-
-    /** Loses the answer of the first commit, whether the database got it or not. */
-    private class LostAnswer(
-        private val delegate: PlatformTransactionManager,
-        private val commits: Boolean,
-    ) : PlatformTransactionManager by delegate {
-        private var held: TransactionStatus? = null
-        private var lost = false
-
-        override fun commit(status: TransactionStatus) {
-            if (lost) return delegate.commit(status)
-            lost = true
-            if (commits) delegate.commit(status) else held = status
-            throw TransactionSystemException(CANARY)
-        }
-
-        fun release() = delegate.rollback(checkNotNull(held))
-    }
-
-    @Test
     fun `a failing notifier changes nothing about a committed save`() {
         val build = fixture.build().start()
         build.failSignal = true
@@ -193,15 +110,6 @@ class ConfigurationHostCommandsTest {
             ?.target
             ?.id shouldBe fixture.head()
         fixture.counts() shouldBe listOf(2, 1, 2)
-    }
-
-    @Test
-    fun `a damaged history answers with a closed reason`() {
-        val build = fixture.build(CommandFixture.releases(3)).start()
-        val owner = SharedPostgres.ownerJdbc
-        owner.update("DELETE FROM public.system_config_settings WHERE key = ? AND version = 2", DAYS) shouldBe 1
-        build.server.values(fixture.request()).shouldRefuse(Code.UNAVAILABLE, Reason.VERSION_GAP, DAYS)
-        build.repair(fixture.head(), reset()).shouldRefuse(Code.UNAVAILABLE, Reason.VERSION_GAP, DAYS)
     }
 
     @Test
