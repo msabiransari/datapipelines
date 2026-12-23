@@ -57,11 +57,11 @@ class EntryRestoreProviderRegistryContractTest {
         RegistryDeployment.withDeployment(harness, encKey = encKey) {
             val provider = createProvider("er").id
             val (one, two, three) = List(ENTRIES) { lineage(provider, "er-${it + 1}") }
-            val write = admitted(one, r1)
+            val write = admitLineage(one, r1)
             r1.systemService
                 .withdrawEntry(superAdmin, provider, one.withdrawCommand())
                 .shouldBeInstanceOf<RegistryCommandOutcome.Pending>()
-            settle(write, r2)
+            settleLineageWrite(write, r2)
             val closed = fence(one.approvalFence).also { it.closed shouldBe true }
             count("public.write_transitions", "state = 'completed'") shouldBe 1L
             val file = harness.checkpoint()

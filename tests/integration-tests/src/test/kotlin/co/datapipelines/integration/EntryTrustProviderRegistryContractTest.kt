@@ -46,7 +46,7 @@ class EntryTrustProviderRegistryContractTest {
             val provider = createProvider("et-trust")
             val business = lineage(provider.id, "et-trust-1")
             val system = systemEntry(provider.id, provider.revision)
-            settle(admitted(business, r1), r1)
+            settleLineageWrite(admitLineage(business, r1), r1)
             val open = fence(business.upstreamFence)
             listOf(r1, r2).forEach { answers(business, system, it) shouldBe List(ANSWERS) { RESOLVED } }
 
@@ -93,7 +93,7 @@ class EntryTrustProviderRegistryContractTest {
             val provider = createProvider("et-scope").id
             val one = lineage(provider, "et-scope-1")
             val two = lineage(provider, "et-scope-2")
-            listOf(one, two).forEach { settle(admitted(it, r1), r1) }
+            listOf(one, two).forEach { settleLineageWrite(admitLineage(it, r1), r1) }
             r1.baseReplica.resolvedScopes = { _, _ -> setOf(ResolvedTargetScope.SharedEntryApproval(two.pins.approvalId.toString())) }
 
             r1.systemService
@@ -115,7 +115,7 @@ class EntryTrustProviderRegistryContractTest {
             val provider = createProvider("et-biz").id
             val one = lineage(provider, "et-biz-1")
             val two = lineage(provider, "et-biz-2")
-            listOf(one, two).forEach { settle(admitted(it, r1), r1) }
+            listOf(one, two).forEach { settleLineageWrite(admitLineage(it, r1), r1) }
             val closure = ClosureScope.Authority.entryApproval(one.pins.approvalId)
             val command =
                 TransitionCommand(
@@ -222,7 +222,7 @@ class EntryTrustProviderRegistryContractTest {
                 .entryRegistry(reader)
                 .resolveEntry(
                     VerifiedEntryRequest(RegistrySide.SYSTEM, clientId, providerId, AUDIENCE, EntryKind.BROWSER, ORIGIN, REDIRECT),
-                ).word()
+                ).outcomeWord()
 
         fun recheckOn(replica: RegistryContractReplica): String =
             replica
@@ -239,7 +239,7 @@ class EntryTrustProviderRegistryContractTest {
                         clientId = clientId,
                         clientRevision = 1L,
                     ),
-                ).word()
+                ).outcomeWord()
     }
 
     private companion object {

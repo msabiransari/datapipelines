@@ -87,14 +87,14 @@ internal class EntryLineage(
             is ClientResolution.Unavailable -> "unavailable:${answer.reason}"
         }
 
-    fun recheckOn(replica: RegistryContractReplica): String = replica.entryRegistry().recheck(pins).word()
+    fun recheckOn(replica: RegistryContractReplica): String = replica.entryRegistry().recheck(pins).outcomeWord()
 
     private companion object {
         const val ENTRY_FENCES = 3
     }
 }
 
-internal fun EntryResolution.word(): String =
+internal fun EntryResolution.outcomeWord(): String =
     when (this) {
         is EntryResolution.Resolved -> RESOLVED
         is EntryResolution.Denied -> reason
@@ -126,13 +126,13 @@ internal fun RegistryDeployment.tenantLineage(
 }
 
 /** Provisions the fences of one write of [lineage] and admits it on [replica]. */
-internal fun RegistryDeployment.admitted(
+internal fun RegistryDeployment.admitLineage(
     lineage: EntryLineage,
     replica: RegistryContractReplica,
 ): WriteAdmissionRecord = admit(lineage.dependant, replica).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
 
 /** The write settles through its own receipt, and the recovery worker of [replica] then sees it. */
-internal fun RegistryDeployment.settle(
+internal fun RegistryDeployment.settleLineageWrite(
     write: WriteAdmissionRecord,
     replica: RegistryContractReplica,
 ) {

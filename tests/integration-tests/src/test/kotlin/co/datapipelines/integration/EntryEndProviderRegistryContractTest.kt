@@ -31,7 +31,7 @@ class EntryEndProviderRegistryContractTest {
     fun `an administrative entry that ends first denies its waiting write and leaves the tenant entry of the client admitted`() {
         RegistryDeployment.withDeployment(harness) {
             val (chooser, tenant) = twoEntries("ee-first")
-            admitted(tenant, r2)
+            admitLineage(tenant, r2)
             val write = writeCommand(chooser.dependant, r2)
             r2.baseReplica.admissionStore.provisionFences(write.fenceTargets.map(harness.digests::fenceKey))
             inspect(chooser, revision = 1L) shouldBe ClosureEvidence.NotEnded("entry_not_ended")
@@ -55,7 +55,7 @@ class EntryEndProviderRegistryContractTest {
     fun `a write admitted first keeps the end pending and its evidence names that write until it settles`() {
         RegistryDeployment.withDeployment(harness) {
             val (chooser, tenant) = twoEntries("ee-second")
-            admitted(tenant, r2)
+            admitLineage(tenant, r2)
             val write = writeCommand(chooser.dependant, r1)
             r1.baseReplica.admissionStore.provisionFences(write.fenceTargets.map(harness.digests::fenceKey))
 
@@ -72,7 +72,7 @@ class EntryEndProviderRegistryContractTest {
             inspect(chooser) shouldBe evidence(chooser, pending.transitionId, settled = false, open.decisionId)
             assertOnlyTheChooserEnded(chooser, tenant)
 
-            settle(open, r2)
+            settleLineageWrite(open, r2)
 
             inspect(chooser) shouldBe evidence(chooser, pending.transitionId, settled = true, open.decisionId)
             r1.businessService.endClientEntry(caller, chooser.clientId, chooser.endCommand()).shouldReplay(pending.transitionId)
@@ -105,8 +105,8 @@ class EntryEndProviderRegistryContractTest {
         var before: Restarted? = null
         RegistryDeployment.withDeployment(harness) {
             val (chooser, tenant) = twoEntries("ee-restart")
-            admitted(tenant, r1)
-            val open = admitted(chooser, r1)
+            admitLineage(tenant, r1)
+            val open = admitLineage(chooser, r1)
             val pending =
                 r1.businessService
                     .endClientEntry(caller, chooser.clientId, chooser.endCommand())
@@ -181,7 +181,7 @@ class EntryEndProviderRegistryContractTest {
         shouldBeOpen(WriteFenceTargets.client(RegistryDeployment.NS, chooser.clientId.toString()))
         biz.text("SELECT state FROM business_auth.clients WHERE id = ?", chooser.clientId) shouldBe "ACTIVE"
         listOf(chooser.recheckOn(r2), tenant.recheckOn(r2)) shouldBe listOf("entry_ended", RESOLVED)
-        listOf(r1, r2).forEach { admitted(tenant, it) }
+        listOf(r1, r2).forEach { admitLineage(tenant, it) }
     }
 
     private class Restarted(

@@ -39,7 +39,7 @@ class EntryWithdrawalProviderRegistryContractTest {
             withdrawn.shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>().status shouldBe RegistryCommandOutcome.HTTP_OK
             admission shouldBe WriteAdmissionOutcome.Denied(reason = FENCE_CLOSED)
             count("public.write_admissions") shouldBe 0L
-            admitted(two, r2)
+            admitLineage(two, r2)
             assertRepeatsChangeNothing(one, two)
         }
     }
@@ -65,7 +65,7 @@ class EntryWithdrawalProviderRegistryContractTest {
             // The launch proof travels in a response header only: no rendering of the result carries it.
             pending.toString().contains(pending.proof.shouldNotBeNull()) shouldBe false
             admit(one.dependant, r1) shouldBe WriteAdmissionOutcome.Denied(reason = FENCE_CLOSED)
-            admitted(two, r1)
+            admitLineage(two, r1)
             val waiting =
                 r1.systemService
                     .withdrawEntry(superAdmin, provider, one.withdrawCommand())
@@ -74,7 +74,7 @@ class EntryWithdrawalProviderRegistryContractTest {
                 Triple(RegistryCommandOutcome.HTTP_ACCEPTED, "PENDING", pending.transitionId)
             waiting.pending.shouldNotBeNull().proof shouldBe null
 
-            settle(open, r2)
+            settleLineageWrite(open, r2)
 
             r1.systemService.withdrawEntry(superAdmin, provider, one.withdrawCommand()).shouldReplay(pending.transitionId)
             assertRepeatsChangeNothing(one, two)
@@ -104,7 +104,7 @@ class EntryWithdrawalProviderRegistryContractTest {
             val provider = createProvider("ew-crash").id
             val one = lineage(provider, "ew-crash-1")
             val two = lineage(provider, "ew-crash-2")
-            listOf(one, two).forEach { settle(admitted(it, r1), r1) }
+            listOf(one, two).forEach { settleLineageWrite(admitLineage(it, r1), r1) }
             val before = fence(one.approvalFence)
 
             val lost =
@@ -134,7 +134,7 @@ class EntryWithdrawalProviderRegistryContractTest {
             val provider = createProvider("ew-lost").id
             val one = lineage(provider, "ew-lost-1")
             val two = lineage(provider, "ew-lost-2")
-            settle(admitted(two, r1), r1)
+            settleLineageWrite(admitLineage(two, r1), r1)
             r1.systemService.withdrawEntry(superAdmin, provider, one.withdrawCommand())
             val transition = transitionOf(one.pins.approvalId.toString())
 
@@ -154,8 +154,8 @@ class EntryWithdrawalProviderRegistryContractTest {
             val provider = createProvider("ew-restart").id
             val one = lineage(provider, "ew-restart-1")
             val two = lineage(provider, "ew-restart-2")
-            admitted(two, r1)
-            admitted(one, r1)
+            admitLineage(two, r1)
+            admitLineage(one, r1)
             val pending =
                 r1.systemService
                     .withdrawEntry(superAdmin, provider, one.withdrawCommand())
