@@ -36,6 +36,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.TransactionException
 import org.springframework.transaction.support.TransactionTemplate
+import java.io.IOException
 import java.io.InputStream
 import java.io.PrintStream
 import java.sql.SQLException
@@ -72,6 +73,8 @@ object DpAdminMain {
     private const val EXIT_USAGE = 2
     private const val MAX_CAUSE_DEPTH = 16
     private const val BOOTSTRAP_ADMIN_EMAIL_PROPERTY = "datapipelines.auth.bootstrap-admin-email"
+    private const val RESET_UNREADABLE =
+        "dp-admin: config-reset could not read its proposal from stdin; nothing was submitted. Run the command again."
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -125,11 +128,20 @@ object DpAdminMain {
         beforeIssue: () -> Unit = {},
         stdin: InputStream = System.`in`,
     ): Int {
+        // Only config-reset reads its document while the command is parsed, before any context exists: a failed read submits nothing.
         val command =
-            parseCommand(args, stdin) ?: run {
-                printUsage(err)
-                return EXIT_USAGE
+            try {
+                parseCommand(args, stdin)
+            } catch (
+                _: IOException,
+            ) {
+                err.println(RESET_UNREADABLE)
+                return EXIT_ERROR
             }
+        if (command == null) {
+            printUsage(err)
+            return EXIT_USAGE
+        }
         val outcome =
             runWithContext(propertyOverrides, err, closeContext, extraInitializers) { ctx ->
                 when (command) {

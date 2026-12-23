@@ -42,12 +42,14 @@ import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.boot.test.system.CapturedOutput
 import org.springframework.boot.test.system.OutputCaptureExtension
 import org.springframework.context.annotation.AnnotationConfigApplicationContext
+import java.io.IOException
 import java.io.InputStream
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /** The configuration commands over real databases, processes and connections (#1362). Row 6 builds on this class. */
@@ -133,10 +135,12 @@ class ConfigurationCommandsIntegrationTest {
         store.changesNothing {
             shouldRefuseUsage(store)
             shouldRefuseDocuments(store, output)
+            shouldRefuseAnOversizeDocument(store)
         }
         store.changesNothing { shouldAnswerWithIdleInput(store) }
         shouldKeepEachTextInItsField(store)
         shouldAcceptTheLargestInput(store)
+        shouldSurviveAFailedRead(store, output)
         shouldRefuseWithoutTheModule()
     }
 
@@ -195,6 +199,120 @@ class ConfigurationCommandsIntegrationTest {
     /** Input that must not be touched. It holds nothing yet, and reading it is an error. */
     private object UnreadableInput : InputStream() {
         override fun read(): Int = error("dp-admin read an input it must refuse first")
+    }
+
+    /** [document] and then no end: a read past it does not return until the stream is closed. */
+    private class UnendingInput(
+        private val document: ByteArray,
+    ) : InputStream() {
+        private val closed = CountDownLatch(1)
+        private var given = 0
+
+        override fun read(): Int {
+            if (given < document.size) return document[given++].toInt() and 0xFF
+            closed.await()
+            return -1
+        }
+
+        override fun close() = closed.countDown()
+    }
+
+    /** [document], then an [IOException] carrying [canary] on every further read. There is no end. */
+    private class FailingInput(
+        private val document: ByteArray,
+        private val canary: String,
+    ) : InputStream() {
+        private var given = 0
+
+        /** How many reads have failed. */
+        var failures = 0
+            private set
+
+        override fun read(): Int {
+            val one = ByteArray(1)
+            return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 0xFF
+        }
+
+        override fun read(
+            buffer: ByteArray,
+            offset: Int,
+            length: Int,
+        ): Int {
+            if (given == document.size) {
+                failures++
+                throw IOException(canary)
+            }
+            val size = minOf(length, document.size - given)
+            document.copyInto(buffer, offset, given, given + size)
+            given += size
+            return size
+        }
+    }
+
+    /**
+     * A read of the reset document that fails after valid flags is one safe line and exit 1. No command reached the store, and
+     * the same flags, ID and document on a sound stream then commit once and replay (#1362 r3.2).
+     */
+    private fun shouldSurviveAFailedRead(
+        store: CommandInstallation,
+        output: CapturedOutput,
+    ) {
+        val args = arrayOf("config-reset") + commandFlags(store.head(), commandId("0b7"))
+        val document = set(31)
+        val rows = store.durable()
+        val events = store.failures()
+        val broken = FailingInput(document.toByteArray(), READ_CANARY)
+
+        val attempt = runCatching { store.cli(v1, *args, stdin = broken) }
+        withClue("a failed read did not return normally: ${attempt.exceptionOrNull()?.cause}") { attempt.isSuccess shouldBe true }
+        val failed = attempt.getOrThrow()
+        broken.failures shouldBe 1
+        (failed.exitCode to failed.stdout) shouldBe (1 to "")
+        failed.stderr shouldBe "$READ_FAILURE${System.lineSeparator()}"
+        // Neither stream of `dp-admin` nor anything the test JVM printed holds the input, the failure or a frame.
+        for (unsafe in listOf(READ_CANARY, document, "Exception", "\tat ")) {
+            failed.stdout shouldNotContain unsafe
+            failed.stderr shouldNotContain unsafe
+        }
+        output.all shouldNotContain READ_CANARY
+        output.all shouldNotContain "\tat co.datapipelines.web.admin"
+        // Nothing of the command the operator tried to send is stored.
+        store.columnsHolding(commandId("0b7").toString()).shouldBeEmpty()
+        store.durable() shouldBe rows
+        store.failures() shouldBe events
+
+        // The control that moves the state: the same command on a sound stream commits once, and then replays.
+        val before = store.durable()
+        val committed = store.accepts { store.cli(v1, *args, stdin = document.byteInputStream()).payload() }
+        store.durable() shouldNotBe before
+        val replay = store.changesNothing { store.cli(v1, *args, stdin = document.byteInputStream()).payload() }
+        replay["replayed"].booleanValue() shouldBe true
+        committed["replayed"].booleanValue() shouldBe false
+        (replay as ObjectNode).without<JsonNode>("replayed") shouldBe (committed as ObjectNode).without<JsonNode>("replayed")
+    }
+
+    /**
+     * A document of the limit plus one byte is longer than any accepted one whatever it holds, so it is refused as a proposal
+     * and not taken for a missing one, which would be a usage error that leaves no event (#1362 r3.1).
+     */
+    private fun shouldRefuseAnOversizeDocument(store: CommandInstallation) {
+        val blank = " ".repeat(ConfigurationProposal.MAX_BYTES + 1)
+        val args = arrayOf("config-reset") + commandFlags(store.head(), commandId("0b4"))
+
+        /** The refusal comes within the deadline, writes one sanitized event and nothing else. */
+        fun refused(input: InputStream) {
+            val rows = store.durable()
+            val events = store.failures()
+            val from = store.databaseClock()
+            val result = concurrently { store.cli(v1, *args, stdin = input) }.outcome().shouldRefuse("malformed_proposal")
+            store.failureEvent(result.correlationId(), from, store.databaseClock(), "repair", HOST.actor, "invalid", null)
+            store.failures() shouldBe events + "invalid"
+            store.durable() shouldBe rows
+        }
+
+        refused((blank + set(31)).byteInputStream())
+        // The read stops at the limit, so a suffix that never arrives is not waited for.
+        UnendingInput(blank.toByteArray()).use { refused(it) }
     }
 
     private fun shouldRefuseDocuments(
@@ -871,6 +989,9 @@ class ConfigurationCommandsIntegrationTest {
         const val CANARY = "canary-configuration-5d20"
         const val DEADLINE_SECONDS = 120L
         const val CONFLICT = "command_conflict/command_conflict"
+        const val READ_CANARY = "canary-stdin-read-6e91"
+        const val READ_FAILURE =
+            "dp-admin: config-reset could not read its proposal from stdin; nothing was submitted. Run the command again."
         val STDERR_CORRELATION = Regex("correlation_id=([0-9a-f-]{36})")
     }
 }

@@ -65,8 +65,8 @@ internal object DpAdminConfigurationCommands {
     }
 
     /**
-     * Null for anything that is a usage error. Reset reads its document from [stdin] once its flags are right. The other two
-     * take none, and refuse input that is already there without waiting for any.
+     * Null for anything that is a usage error. Reset reads its document from [stdin] once its flags are right, and a read
+     * that fails throws to the caller. The other two take none, and refuse input that is already there without waiting for any.
      */
     fun parse(
         name: String,
@@ -141,7 +141,9 @@ internal object DpAdminConfigurationCommands {
         val command = command(flags) ?: return null
         // One byte more than the limit, so that the service can tell a longer document from a full one.
         val proposal = stdin.readNBytes(ConfigurationProposal.MAX_BYTES + 1)
-        return HostRequest.Reset(caller, command, proposal).takeUnless { proposal.all(::isJsonWhitespace) }
+        // A full sentinel is longer than any accepted document whatever it holds, so the service refuses it as one.
+        val missing = proposal.size <= ConfigurationProposal.MAX_BYTES && proposal.all(::isJsonWhitespace)
+        return HostRequest.Reset(caller, command, proposal).takeUnless { missing }
     }
 
     private fun parseRotate(rest: List<String>): HostRequest? {

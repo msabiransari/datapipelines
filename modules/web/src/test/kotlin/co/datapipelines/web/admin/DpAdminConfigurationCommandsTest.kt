@@ -129,6 +129,45 @@ class DpAdminConfigurationCommandsTest {
     }
 
     @Test
+    fun `a blank document at the byte limit is an oversize proposal and not a missing one (#1362)`() {
+        reset(valid.arguments(), " ".repeat(ConfigurationProposal.MAX_BYTES)).shouldBeNull()
+        val sentinel = reset(valid.arguments(), " ".repeat(ConfigurationProposal.MAX_BYTES + 1)).shouldBeInstanceOf<HostRequest.Reset>()
+        sentinel.proposal.size shouldBe ConfigurationProposal.MAX_BYTES + 1
+    }
+
+    @Test
+    fun `a reset document that cannot be read is one safe line and exit 1 (#1362)`() {
+        val broken =
+            object : InputStream() {
+                override fun read(): Int = throw IOException("password=$CANARY")
+
+                override fun read(
+                    buffer: ByteArray,
+                    offset: Int,
+                    length: Int,
+                ): Int = throw IOException("password=$CANARY")
+            }
+        val out = ByteArrayOutputStream()
+        val err = ByteArrayOutputStream()
+        DpAdminMain.execute(arrayOf("config-reset") + valid.arguments(), PrintStream(out), PrintStream(err), stdin = broken) shouldBe 1
+        out.size() shouldBe 0
+        err.toString(Charsets.UTF_8) shouldBe READ_FAILURE + System.lineSeparator()
+
+        // Wrong flags are refused before anything is read, so they are still a usage error on a stream that cannot be read.
+        val usageOut = ByteArrayOutputStream()
+        val usageErr = ByteArrayOutputStream()
+        DpAdminMain.execute(
+            arrayOf("config-reset", "--force", "yes"),
+            PrintStream(usageOut),
+            PrintStream(usageErr),
+            stdin = broken,
+        ) shouldBe
+            2
+        usageOut.size() shouldBe 0
+        usageErr.toString(Charsets.UTF_8) shouldNotContain READ_FAILURE
+    }
+
+    @Test
     fun `a usage error prints every form and nothing the caller typed (#1362)`() {
         for (name in listOf("config-export", "config-reset", "config-rotate-generation")) {
             val out = ByteArrayOutputStream()
@@ -172,5 +211,7 @@ class DpAdminConfigurationCommandsTest {
 
     private companion object {
         const val CANARY = "CANARY-1362-DO-NOT-PRINT"
+        const val READ_FAILURE =
+            "dp-admin: config-reset could not read its proposal from stdin; nothing was submitted. Run the command again."
     }
 }
