@@ -43,9 +43,9 @@ class RegistryReductionPinsIntegrationTest {
     fun close() = rig.close()
 
     @Test
-    fun `R3-D14 - the six 1292 targets and eight registry targets are exactly BusinessReductionTarget entries`() {
-        val combined = BUSINESS_CORE_TARGETS + REGISTRY_TARGETS
-        combined.size shouldBe 14
+    fun `R3-D14 - the six 1292 targets, eight registry targets and three 1338 entry targets are exactly BusinessReductionTarget entries`() {
+        val combined = BUSINESS_CORE_TARGETS + REGISTRY_TARGETS + ENTRY_TARGETS
+        combined.size shouldBe 17
         combined shouldContainExactlyInAnyOrder BusinessReductionTarget.entries
     }
 
@@ -389,6 +389,14 @@ class RegistryReductionPinsIntegrationTest {
                 BusinessReductionTarget.CLIENT_REDIRECT,
                 BusinessReductionTarget.SERVICE_KEY,
                 BusinessReductionTarget.ADMISSION_SCOPE,
+            )
+
+        /** #1338: the System approval, the System entry and the Business client entry each carry their own revision pin. */
+        val ENTRY_TARGETS =
+            listOf(
+                BusinessReductionTarget.ENTRY_APPROVAL,
+                BusinessReductionTarget.SYSTEM_ENTRY,
+                BusinessReductionTarget.CLIENT_ENTRY,
             )
     }
 }
