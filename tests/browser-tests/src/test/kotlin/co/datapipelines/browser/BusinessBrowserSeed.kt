@@ -19,8 +19,12 @@ internal class BusinessBrowserSeed(
 ) {
     private val operatorClient = UUID.randomUUID()
 
-    /** The first administrator, admitted on a client of its own, with a current session on it. */
-    fun administratorCaller(issuer: String): StubCaller {
+    /**
+     * The first administrator, admitted on a client of its own, with a current session on it. The confirmation names
+     * no issuer or subject: #1337 refuses those legacy fields on command setup (`legacy_identity_fields_forbidden`), and
+     * the stub caller port answers for this administrator without a login identity.
+     */
+    fun administratorCaller(): StubCaller {
         val admin = UUID.randomUUID()
         val facade = host.bean(FACADE)
         val issued =
@@ -47,8 +51,8 @@ internal class BusinessBrowserSeed(
                 "auth.business.BusinessSetupConfirmRequest",
                 token,
                 admin,
-                issuer,
-                "sub-$admin",
+                null,
+                null,
                 OPERATOR,
                 null,
                 null,

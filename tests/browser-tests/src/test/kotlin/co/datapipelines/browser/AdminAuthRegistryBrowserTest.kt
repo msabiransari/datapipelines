@@ -2,6 +2,7 @@ package co.datapipelines.browser
 
 import com.microsoft.playwright.Page
 import com.microsoft.playwright.Request
+import com.microsoft.playwright.Response
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -169,6 +170,57 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
     }
 
     @Test
+    fun `W10 - a super admin approves and lists one exact entry on the System panel, and a withdrawal is refused without the runtime`() {
+        signInAsSuperAdmin()
+        val registration = "w10-entry-${suffix()}"
+        page.navigate("$baseUrl/admin/auth/providers")
+        val body =
+            """{"registration_id":"$registration","display_name":"Entry","protocol":"oauth2","client_id":"c",""" +
+                OAUTH2_VALUES.entries.joinToString(",") { (k, v) -> "\"$k\":\"$v\"" } + ""","scopes":["read:user"]}"""
+        val (created, reply) = postFromPage(PROVIDERS_API, body)
+        withClue(reply) { created shouldBe HTTP_CREATED }
+        val (providerId, revision) = providerColumns(registration, "id", "revision")
+        val origin = "https://$registration.example"
+        page.navigate("$baseUrl/admin/auth/providers")
+
+        val approve = "[data-testid=system-entry-approve-form]"
+        page.fill("$approve [name=target_id]", providerId)
+        page.fill("$approve [name=expected_provider_revision]", revision)
+        page.selectOption("$approve [name=side]", "system")
+        page.selectOption("$approve [name=kind]", "browser")
+        page.fill("$approve [name=origin]", origin)
+        page.fill("$approve [name=redirect]", "$origin/back")
+        val approved = entryCommand(providerId) { page.click("$approve [data-verb=entry-approve]") }
+        withClue(approved.text()) { approved.status() shouldBe HTTP_OK }
+        approved.request().headerValue("Idempotency-Key").orEmpty().length shouldBe UUID_CHARS
+        val approvalId = jsonText(approved.text(), "data", "approval_id")
+        approvals(providerId) shouldBe listOf("$approvalId|system|browser|$origin|$origin/back|$revision|1|ACTIVE")
+        page.waitForCondition { page.locator(FEEDBACK).textContent() == "Saved." }
+
+        val list = "[data-testid=system-entry-list-form]"
+        page.fill("$list [name=target_id]", providerId)
+        page.click("$list [data-verb=entry-list]")
+        page.locator("[data-testid=system-entry-table] td:text-is(\"$approvalId\")").waitFor()
+        page.locator("[data-testid=system-entry-table] tbody tr").count() shouldBe 1
+
+        val withdraw = "[data-testid=system-entry-withdraw-form]"
+        page.fill("$withdraw [name=target_id]", providerId)
+        page.fill("$withdraw [name=expected_provider_revision]", revision)
+        page.fill("$withdraw [name=approval_id]", approvalId)
+        page.fill("$withdraw [name=expected_approval_revision]", "1")
+        page.fill("$withdraw [name=reason]", "w10 retired")
+        val withdrawn = entryCommand(providerId) { page.click("$withdraw [data-verb=entry-withdraw]") }
+        // A withdrawal ends authority through F02, and no deployment registers the transition runtime yet (#1327, as
+        // W8's disable): it is refused, the page shows the message, and the approval is unchanged.
+        withClue(withdrawn.text()) { withdrawn.status() shouldBe HTTP_UNAVAILABLE }
+        jsonText(withdrawn.text(), "error", "details", "reason") shouldBe "transition_runtime_unavailable"
+        page.waitForCondition { page.locator(FEEDBACK).textContent() == jsonText(withdrawn.text(), "error", "message") }
+        approvals(providerId) shouldBe listOf("$approvalId|system|browser|$origin|$origin/back|$revision|1|ACTIVE")
+        // The approval never moved the provider's own trust revision.
+        providerColumns(registration, "revision") shouldBe listOf(revision)
+    }
+
+    @Test
     fun `W8 - one provider registration after returning through the Auth index`() {
         signInAsSuperAdmin()
         BrowserDiscoveryStub().use { stub ->
@@ -300,6 +352,23 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
                 ).use { rs -> if (rs.next()) columns.indices.map { rs.getString(it + 1) } else emptyList() }
         }
 
+    /** The entry PUT the panel's script sends for [providerId], answered. */
+    private fun entryCommand(
+        providerId: String,
+        action: () -> Unit,
+    ): Response =
+        page.waitForResponse({ it.url().endsWith("$PROVIDERS_API/$providerId") && it.request().method() == "PUT" }, action)
+
+    /** Every approval of [providerId], one pipe-joined row each, oldest first. */
+    private fun approvals(providerId: String): List<String> =
+        db { statement ->
+            statement
+                .executeQuery(
+                    "SELECT concat_ws('|', approval_id, side, kind, origin, redirect, provider_revision, approval_revision, state) " +
+                        "FROM public.auth_entry_approvals WHERE provider_id = '$providerId'::uuid ORDER BY created_at",
+                ).use { rs -> generateSequence { if (rs.next()) rs.getString(1) else null }.toList() }
+        }
+
     private fun <T> db(block: (Statement) -> T): T =
         DriverManager.getConnection(SharedBrowserE2e.jdbcUrl, SharedBrowserE2e.username, SharedBrowserE2e.password).use { c ->
             c.createStatement().use(block)
@@ -321,11 +390,14 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
             registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
         }
 
+        const val HTTP_OK = 200
         const val HTTP_CREATED = 201
         const val HTTP_FORBIDDEN = 403
         const val HTTP_CONFLICT = 409
         const val HTTP_UNAVAILABLE = 503
         const val SUFFIX = 8
+        const val UUID_CHARS = 36
+        const val FEEDBACK = "#auth-admin-feedback"
         const val PROVIDERS_API = "/api/system/v1/admin/auth/providers"
         val OAUTH2_VALUES =
             linkedMapOf(
