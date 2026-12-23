@@ -1,5 +1,6 @@
 package co.datapipelines.integration
 
+import co.datapipelines.application.registry.EntryWithdrawCommand
 import co.datapipelines.application.registry.RegistryCommandOutcome
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.authorization.WriteAdmissionOutcome
@@ -26,13 +27,14 @@ class EntryWithdrawalProviderRegistryContractTest {
             val provider = createProvider("ew-first").id
             val one = lineage(provider, "ew-first-1")
             val two = lineage(provider, "ew-first-2")
+            val command = one.withdrawCommand()
             val write = writeCommand(one.dependant, r2)
             r2.baseReplica.admissionStore.provisionFences(write.fenceTargets.map(harness.digests::fenceKey))
 
             val (withdrawn, admission) =
                 race(
                     fenceLockSql(one.approvalFence),
-                    first = { r1.systemService.withdrawEntry(superAdmin, provider, one.withdrawCommand()) },
+                    first = { r1.systemService.withdrawEntry(superAdmin, provider, command) },
                     second = { r2.baseReplica.admissionStore.admit(write) },
                 )
 
@@ -40,7 +42,7 @@ class EntryWithdrawalProviderRegistryContractTest {
             admission shouldBe WriteAdmissionOutcome.Denied(reason = FENCE_CLOSED)
             count("public.write_admissions") shouldBe 0L
             admitLineage(two, r2)
-            assertRepeatsChangeNothing(one, two)
+            assertRepeatsChangeNothing(one, two, command)
         }
     }
 
@@ -50,6 +52,7 @@ class EntryWithdrawalProviderRegistryContractTest {
             val provider = createProvider("ew-second").id
             val one = lineage(provider, "ew-second-1")
             val two = lineage(provider, "ew-second-2")
+            val command = one.withdrawCommand()
             val write = writeCommand(one.dependant, r1)
             r1.baseReplica.admissionStore.provisionFences(write.fenceTargets.map(harness.digests::fenceKey))
 
@@ -57,7 +60,7 @@ class EntryWithdrawalProviderRegistryContractTest {
                 race(
                     fenceLockSql(one.approvalFence),
                     first = { r1.baseReplica.admissionStore.admit(write) },
-                    second = { r2.systemService.withdrawEntry(superAdmin, provider, one.withdrawCommand()) },
+                    second = { r2.systemService.withdrawEntry(superAdmin, provider, command) },
                 )
 
             val open = admission.shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record
@@ -68,7 +71,7 @@ class EntryWithdrawalProviderRegistryContractTest {
             admitLineage(two, r1)
             val waiting =
                 r1.systemService
-                    .withdrawEntry(superAdmin, provider, one.withdrawCommand())
+                    .withdrawEntry(superAdmin, provider, command)
                     .shouldBeInstanceOf<RegistryCommandOutcome.Replayed>()
             Triple(waiting.status, waiting.state, waiting.transitionId) shouldBe
                 Triple(RegistryCommandOutcome.HTTP_ACCEPTED, "PENDING", pending.transitionId)
@@ -76,8 +79,8 @@ class EntryWithdrawalProviderRegistryContractTest {
 
             settleLineageWrite(open, r2)
 
-            r1.systemService.withdrawEntry(superAdmin, provider, one.withdrawCommand()).shouldReplay(pending.transitionId)
-            assertRepeatsChangeNothing(one, two)
+            r1.systemService.withdrawEntry(superAdmin, provider, command).shouldReplay(pending.transitionId)
+            assertRepeatsChangeNothing(one, two, command)
         }
     }
 
@@ -104,12 +107,13 @@ class EntryWithdrawalProviderRegistryContractTest {
             val provider = createProvider("ew-crash").id
             val one = lineage(provider, "ew-crash-1")
             val two = lineage(provider, "ew-crash-2")
+            val command = one.withdrawCommand()
             listOf(one, two).forEach { settleLineageWrite(admitLineage(it, r1), r1) }
             val before = fence(one.approvalFence)
 
             val lost =
                 harness.crashWhileWaiting(fenceLockSql(one.approvalFence)) {
-                    r1.systemService.withdrawEntry(superAdmin, provider, one.withdrawCommand())
+                    r1.systemService.withdrawEntry(superAdmin, provider, command)
                 }
 
             lost.shouldBeRefused(HTTP_UNAVAILABLE, "metadata_unavailable")
@@ -122,9 +126,9 @@ class EntryWithdrawalProviderRegistryContractTest {
             one.recheckOn(r2) shouldBe RESOLVED
 
             r2.systemService
-                .withdrawEntry(superAdmin, provider, one.withdrawCommand())
+                .withdrawEntry(superAdmin, provider, command)
                 .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
-            assertRepeatsChangeNothing(one, two)
+            assertRepeatsChangeNothing(one, two, command)
         }
     }
 
@@ -134,16 +138,17 @@ class EntryWithdrawalProviderRegistryContractTest {
             val provider = createProvider("ew-lost").id
             val one = lineage(provider, "ew-lost-1")
             val two = lineage(provider, "ew-lost-2")
+            val command = one.withdrawCommand()
             settleLineageWrite(admitLineage(two, r1), r1)
-            r1.systemService.withdrawEntry(superAdmin, provider, one.withdrawCommand())
+            r1.systemService.withdrawEntry(superAdmin, provider, command)
             val transition = transitionOf(one.pins.approvalId.toString())
 
             harness.openReplica().use { base ->
                 RegistryContractReplica(base, harness.digests, RegistryContractReplica.newKeyBase64()).use { fresh ->
-                    fresh.systemService.withdrawEntry(superAdmin, provider, one.withdrawCommand()).shouldReplay(transition)
+                    fresh.systemService.withdrawEntry(superAdmin, provider, command).shouldReplay(transition)
                 }
             }
-            assertRepeatsChangeNothing(one, two)
+            assertRepeatsChangeNothing(one, two, command)
         }
     }
 
@@ -154,13 +159,14 @@ class EntryWithdrawalProviderRegistryContractTest {
             val provider = createProvider("ew-restart").id
             val one = lineage(provider, "ew-restart-1")
             val two = lineage(provider, "ew-restart-2")
+            val command = one.withdrawCommand()
             admitLineage(two, r1)
             admitLineage(one, r1)
             val pending =
                 r1.systemService
-                    .withdrawEntry(superAdmin, provider, one.withdrawCommand())
+                    .withdrawEntry(superAdmin, provider, command)
                     .shouldBeInstanceOf<RegistryCommandOutcome.Pending>()
-            before = Restarted(admin, superAdmin, one, two, pending.transitionId)
+            before = Restarted(admin, superAdmin, one, two, command, pending.transitionId)
         }
         val stopped = requireNotNull(before)
         RegistryDeployment.withDeployment(harness, reopen = stopped.admin) {
@@ -170,7 +176,7 @@ class EntryWithdrawalProviderRegistryContractTest {
 
             biz.sweep(r2.baseReplica)
 
-            r1.systemService.withdrawEntry(stopped.caller, one.providerId, one.withdrawCommand()).shouldReplay(stopped.transition)
+            r1.systemService.withdrawEntry(stopped.caller, one.providerId, stopped.command).shouldReplay(stopped.transition)
             assertWithdrawnOnce(one, stopped.two)
         }
     }
@@ -179,11 +185,12 @@ class EntryWithdrawalProviderRegistryContractTest {
     private fun RegistryDeployment.assertRepeatsChangeNothing(
         one: EntryLineage,
         two: EntryLineage,
+        command: EntryWithdrawCommand,
     ) {
         assertWithdrawnOnce(one, two)
         val transition = transitionOf(one.pins.approvalId.toString())
         listOf(r1, r2).forEach { replica ->
-            replica.systemService.withdrawEntry(superAdmin, one.providerId, one.withdrawCommand()).shouldReplay(transition)
+            replica.systemService.withdrawEntry(superAdmin, one.providerId, command).shouldReplay(transition)
             assertWithdrawnOnce(one, two)
         }
     }
@@ -193,6 +200,7 @@ class EntryWithdrawalProviderRegistryContractTest {
         val caller: AuthenticatedPrincipal,
         val one: EntryLineage,
         val two: EntryLineage,
+        val command: EntryWithdrawCommand,
         val transition: UUID,
     )
 

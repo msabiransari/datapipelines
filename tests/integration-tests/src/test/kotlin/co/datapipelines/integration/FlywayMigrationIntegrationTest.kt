@@ -3315,6 +3315,7 @@ class FlywayMigrationIntegrationTest {
                 "chk_auth_providers_revoked",
                 "chk_auth_providers_secret_seal",
                 "chk_auth_providers_state",
+                "chk_auth_providers_trust_revision",
                 "chk_auth_providers_versions",
                 "chk_auth_registry_audit_action",
                 "chk_auth_registry_audit_details",

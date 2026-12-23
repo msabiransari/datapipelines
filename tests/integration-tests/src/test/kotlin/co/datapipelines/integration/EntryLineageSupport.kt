@@ -62,9 +62,9 @@ internal class EntryLineage(
     val upstreamFence: FenceTarget get() =
         WriteFenceTargets.upstreamAuthority(WriteFenceTargets.SHARED_NAMESPACE, providerId.toString())
 
-    fun withdrawCommand(): EntryWithdrawCommand =
+    fun withdrawCommand(on: RegistryContractReplica = deployment.r1): EntryWithdrawCommand =
         EntryWithdrawCommand(
-            expectedProviderRevision = requireNotNull(deployment.r1.providerRepo.findProviderById(providerId)).revision,
+            expectedProviderRevision = requireNotNull(on.providerRepo.findProviderById(providerId)).revision,
             approvalId = pins.approvalId,
             expectedApprovalRevision = pins.approvalRevision,
             reason = "withdrawn by the contract test",

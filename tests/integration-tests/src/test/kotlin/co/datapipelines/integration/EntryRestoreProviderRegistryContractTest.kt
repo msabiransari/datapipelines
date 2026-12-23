@@ -41,7 +41,7 @@ class EntryRestoreProviderRegistryContractTest {
                 it.recheckOn(r2) shouldBe RESOLVED
             }
             r1.systemService
-                .withdrawEntry(superAdmin, taken.two.providerId, taken.two.withdrawCommand())
+                .withdrawEntry(superAdmin, taken.two.providerId, taken.two.withdrawCommand(r1))
                 .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
             r1.businessService
                 .endClientEntry(fresh, taken.three.clientId, taken.three.endCommand())
