@@ -15,8 +15,8 @@ import org.junit.jupiter.api.Test
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionStatus
-import org.springframework.transaction.support.TransactionTemplate
 import org.springframework.transaction.TransactionSystemException
+import org.springframework.transaction.support.TransactionTemplate
 import java.util.UUID
 import co.datapipelines.application.configuration.ConfigurationRefusalCode as Code
 
