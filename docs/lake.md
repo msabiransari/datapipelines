@@ -1,6 +1,6 @@
 # The Managed Lake: Definitions, Deliveries, Publication and Reads
 
-**Status:** v1.54 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #996, the newest storage breakdown stays; #1015, planner isolation of invalid stored profiles; #1016, when large ordered appends are compaction candidates; #820, refuse incompatible field ids against an unapplied current release; #1013, two-CPU ordered delivery deadline measurements under shipped defaults; #1019, compaction at a zero scratch ceiling; #1020, a failed compaction keeps its committed groups; #1022, managed generation retirement triggers and projection-repair comparison; #1252, the retries of a throttled read; #1021, staged append TABLE-lease wait within admitted and executor clocks; #1317, loaded-host measurements for the wide ordered append)
+**Status:** v1.55 (#798, dp-lake P3; #810, #811, #812; #799, delivery and append; #818, managed reads and reader leases; #845, the reads' egress proxy; #851, the abandoned metadata read's bound; #824, the managed retire ceiling; #858, the settlement tick's socket bound; #866, the abandoned read's derived end; #822, the apply returns an outcome on every path; #814, discard and purge-draft audited; #878, the catalog connection's socket bound; #939, the protection window from configuration; #935, the sort columns; #967, the truncate partition refusal; #958, the remover; #957, maintenance runs; #956, profiles; #961, lateness per feed; #960, keep rules; #968, ordered appends; #959, the maintenance planner; #963, the manifest rewrite; #962, the cleanup and purge deletion parts; #964, the storage breakdown; #969, compaction; #994, a streamed scan that ended short; #997, the read test after compaction; #971, floating sort columns; #1264, compaction written by DuckDB `COPY`; #1265, appends written by DuckDB `COPY`; #996, the newest storage breakdown stays; #1015, planner isolation of invalid stored profiles; #1016, when large ordered appends are compaction candidates; #820, refuse incompatible field ids against an unapplied current release; #1013, two-CPU ordered delivery deadline measurements under shipped defaults; #1019, compaction at a zero scratch ceiling; #1020, a failed compaction keeps its committed groups; #1022, managed generation retirement triggers and projection-repair comparison; #1252, the retries of a throttled read; #1021, staged append TABLE-lease wait within admitted and executor clocks; #1317, loaded-host measurements for the wide ordered append; #1273, output row-group settings and measured legacy input coverage)
 **Owner:** datapipelines.co core
 **Purpose:** What a managed lake table's definition is, how it moves through its lifecycle, how an environment brings
 its Iceberg table to the released definition, which schema changes are applied, and how a pipeline publishes an
@@ -1084,7 +1084,7 @@ keys afterwards ([Configuration §3.36](configuration.md#336-managed-lake-dp-lak
 | `maintenance.compact_small_file_ratio` | 0.75 | above 0, below 1 |
 | `maintenance.rewrite_manifests_min_count` | 100 | at least 2 |
 | `maintenance.cleanup_interval_hours` | 24 | at least 1 |
-| `write.row_group_bytes` | 1 MiB | at least 64 KiB, at most the target file size (compaction writes at most 8 MiB, below) |
+| `write.row_group_bytes` | 1 MiB | at least 64 KiB, at most the target file size (both writers apply the effective setting below) |
 | `retention.keep` | `[]` | a list of `{period, keep_for: {n, unit}}`, below |
 | `retention.keep_time_zone` | `UTC` | an IANA zone the JVM resolves |
 | `reporting.lateness_sample` | 20 | 2 – 200 |
@@ -1121,16 +1121,23 @@ change that changes nothing writes nothing. No route, tool or screen reaches it 
 a time with a `lake.table.pause_changed` audit row; a set beyond 7 days is refused `lake.profile.invalid` with the key's
 path, and a `purged` table takes no pause (clearing is always allowed).
 
-**The append writer** reads the table's profile at the start of each append (`LakeProfiles.forTable`): it rolls a data
-file at `maintenance.target_file_bytes` and sets `write.parquet.row-group-size-bytes` from `write.row_group_bytes`. An
-edit or a reassignment applies at the next append, with no restart.
+**The append writer** reads the table's profile at the start of each append (`LakeProfiles.forTable`). An edit or
+reassignment applies at the next append, with no restart. It rolls files at `maintenance.target_file_bytes` and passes
+the smallest of `write.row_group_bytes`, the file target and 8 MiB as DuckDB's row-group byte setting. A saved group
+target of 512 MiB with a 512 MiB file target therefore gives an 8 MiB row-group setting.
 
-**Compaction's writer** (#1264) reads the same two values at each group: it rolls an output at
-`maintenance.target_file_bytes` and ends a row group at the smallest of `write.row_group_bytes`, the target file size
-and 8 MiB. The 8 MiB ceiling is one fixed safety bound of the writer, not a profile value: a stored row-group size above
-it (the save rule admits up to the target) is kept and still governs the append writer, but compaction writes 8 MiB row
-groups. DuckDB also ends a row group at 122,880 rows whatever its bytes, so a narrow table's row groups can be smaller
-than the byte target.
+**Compaction's writer** (#1264) uses the same DuckDB `COPY` settings with the table profile it reads for the run. Both writers
+also use DuckDB's native 122,880-row target, so narrow groups may fill by row count first. Encoding and batch
+boundaries can produce footer sizes above the byte setting. The setting applies to new output only. Legacy input files
+keep their original row groups until rewritten, and compaction must read those groups within its memory and scratch
+budget.
+
+On 2026-12-23, one workstation trial used 300,000 rows across two columns with 8,192-byte text values, 1 GiB of DuckDB
+memory, four threads and managed scratch factor 7. Unsorted reads reached EOF with row groups up to 537,659,597 B of
+uncompressed footer size. Ordered reads hit the DuckDB memory limit in all six bands, starting with the band whose
+largest group was 1,050,218 B. Managed compaction in those bands exhausted scratch after receiving its grant and left
+the published state unchanged. A separate positive control verified a replacement with a 16,801,936 B input group. These
+results apply to the tested fixtures and workstation.
 
 **Lateness** (record §11b call 46; `co.datapipelines.lake.reporting`, #961) is judged per feed from the delivery
 ledger ([§6](#6-deliveries)) with the table's three `reporting.*` values, when asked; nothing is stored and nothing is
@@ -1533,6 +1540,7 @@ aggregate deliveries reserve from) and the part's scratch database.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-23 | v1.55 | 1273 (#1273) — renumbered at merge after #1317's v1.54 | Document the shared append and compaction row-group setting and the observed read and rewrite outcomes for existing groups in §11 Profiles. |
 | 2026-12-23 | v1.54 | 1317 (#1317) | §7 *Files are written in the table's order*. Loaded-host measurements at revision `aa4bc2c67`. on a host with 96 online logical CPUs. The JVM reported 80 available processors and affinity `0-95`. The verification slice capped CPU at 80 CPU equivalents and memory at 200 GiB. The observer-attached 409,600,000-byte case published in 48.2 s through the response. large-a (3,200,000,000 bytes of text). The deciding clock was the configured 300 s node timeout in writeback. The interrupted scan exited 246.1 s after the fallback marker. The client saw the node failure 246.9 s after the marker, after the writer and append port exited. The delivery ended `FAILED` in phase `publish` with its snapshot and revision count unchanged. large-b (3,200,000,000 bytes of text). The deciding clock was the configured 300 s node timeout in writeback. The interrupted scan exited 251.1 s after the fallback marker. The client saw the node failure 251.3 s after the marker, after the writer and append port exited. The delivery ended `FAILED` in phase `publish` with its snapshot and revision count unchanged. Publication and completed timing for a batched append of at least 3 GB remain open on #1317. |
 | 2026-12-21 | v1.53 | 1021 (#1021) — renumbered at merge after #1252's v1.52 | **§6, §7, §10:** remove the independent `admission.lease-wait-seconds` cutoff from staged append TABLE-lease acquisition; a staged delivery retains its ingestion slot and scratch while polling within the earliest of its original admitted `admission.job-timeout` deadline (`lake.table.busy` with `table_lease` and `admitted_deadline`), remaining node wall-clock time (`pipeline.node.timeout`, `phase = writeback`), remaining execution wall-clock time (`pipeline.execution.timeout`), or explicit caller cancellation (`execution_aborted`), with no FIFO guarantee. Date and qualify the November 2026 #997 two-delivery observation, retain §3 apply and §6 slot/scratch admission waits, and update §10's concurrent cleanup wait sentence. |
 | 2026-12-21 | v1.52 | 1252 (#1252) — renumbered at merge after #1022's v1.51 | §9 Reads: *The egress proxy* replaces "outlasts it" with the measured retries of a request answered 429 or 503 (eight attempts at the shipped settings, against three for a 500) and the modelled time of one such request (308.5 s, or 380 s under a `Retry-After`), and says what neither that figure nor the end-by bound covers. *The bound* names the throttling store beside the silent one. No setting changes. |
