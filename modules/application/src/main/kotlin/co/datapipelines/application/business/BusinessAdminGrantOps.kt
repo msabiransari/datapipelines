@@ -62,7 +62,6 @@ internal class BusinessAdminGrantOps(
         val tenantMissing = cmd.targetScope.tenantId != null && tenant == null
         val tenantRefusal = tenant?.let { identityOps.newTenantAccessRefusal(it, facts) }
         val endedAt = endedSourceRevision(cmd)
-        val overlaps = activeAssignments(cmd).any { it.interval().overlaps(cmd.validity) }
         val failure =
             when {
                 principal == null -> OpResult.Fail(BusinessError.CONCEALED, BusinessAdminIdentityOps.PRINCIPAL_NOT_FOUND)
@@ -72,10 +71,21 @@ internal class BusinessAdminGrantOps(
                 rolePins.ofGrant(cmd) == null -> OpResult.Fail(BusinessError.CONFLICT, "role_version_not_assignable")
                 endedAt != null && cmd.sourceRevision <= endedAt -> staleSource()
                 grantRepo.findAssignment(cmd.assignmentId) != null -> OpResult.Fail(BusinessError.CONFLICT, "assignment_id_taken")
-                overlaps -> OpResult.Fail(BusinessError.CONFLICT, "overlapping_active_assignment")
-                else -> null
+                else -> grantConflict(cmd, principal.kind)?.let { OpResult.Fail(BusinessError.CONFLICT, it) }
             }
         return failure ?: OpResult.Ok("assignment:${cmd.assignmentId}", subjectPrincipalId = cmd.principalId) { insert(cmd) }
+    }
+
+    private fun grantConflict(
+        cmd: BusinessAdminCommand.GrantAssignment,
+        principalKind: String,
+    ): String? {
+        val tenantId = cmd.targetScope.tenantId
+        return if (principalKind == "human" && tenantId != null) {
+            grantRepo.tenantAssignments.grantRefusal(cmd.principalId, tenantId, cmd.validity.validFrom, cmd.validity.validUntil)
+        } else {
+            "overlapping_active_assignment".takeIf { activeAssignments(cmd).any { it.interval().overlaps(cmd.validity) } }
+        }
     }
 
     private fun insert(cmd: BusinessAdminCommand.GrantAssignment) {

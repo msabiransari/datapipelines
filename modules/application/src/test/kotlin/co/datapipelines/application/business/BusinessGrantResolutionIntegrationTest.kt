@@ -12,12 +12,16 @@ import co.datapipelines.authorization.BusinessScope
 import co.datapipelines.authorization.BusinessSeedPins
 import co.datapipelines.authorization.BusinessTenantStatus
 import co.datapipelines.authorization.LiveAuthorityVerdict
+import co.datapipelines.authorization.TenantAssignmentResult
+import co.datapipelines.authorization.ValidityInterval
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.Test
 import java.sql.Connection
+import java.sql.Timestamp
+import java.time.Duration
 import java.util.UUID
 
 /** A grant resolves only for the principal it belongs to, and only while everything it depends on holds (#1292 A1). */
@@ -169,5 +173,152 @@ internal class BusinessGrantResolutionIntegrationTest : BusinessPortSuite() {
         biz.resolve(request) shouldBe rejected("assignment_inactive")
         biz.applied(BusinessAdminCommand.PrepareDisable("maintenance"), admin)
         biz.resolve(request) shouldBe rejected("business_disabled", BusinessError.IMPAIRED)
+    }
+
+    @Test
+    fun `subject and actor tenant holds each defeat a previously usable assignment on both clients`() {
+        biz.multiTenant(admin)
+        val tenant = biz.tenant(admin)
+        val independentTenant = biz.tenant(admin)
+        val subject = Holder()
+        val actor = Holder()
+        val subjectGrant = tenantGrant(subject, tenant)
+        val actorGrant = tenantGrant(actor, tenant)
+        val independentGrant = tenantGrant(subject, independentTenant)
+        val otherClient = biz.client(admin)
+        biz.admitted(admin, otherClient, subject.id)
+        holds(BusinessControlledAuthorityKind.ACTING, actor.id)
+        val acting = subject.request(subjectGrant).copy(actorPrincipalId = actor.id, actorAssignmentId = actorGrant)
+
+        biz.resolve(acting).shouldBeInstanceOf<BusinessGrantResolution.Resolved>()
+        biz.resolve(acting.copy(clientId = otherClient)).shouldBeInstanceOf<BusinessGrantResolution.Resolved>()
+        bed.runtime.tenantAssignments
+            .current(subject.id, tenant)
+            .shouldBeInstanceOf<TenantAssignmentResult.Resolved>()
+
+        bed.markLegacyAssignments(actorGrant)
+        biz.resolve(acting) shouldBe rejected("tenant_assignment_conflict")
+        biz.resolve(acting.copy(actorAssignmentId = actor.assignmentId)).shouldBeInstanceOf<BusinessGrantResolution.Resolved>()
+        bed.markLegacyAssignments(subjectGrant)
+
+        listOf(clientId, otherClient).forEach { client ->
+            biz.resolve(subject.request(subjectGrant).copy(clientId = client)) shouldBe rejected("tenant_assignment_conflict")
+        }
+        bed.runtime.tenantAssignments.current(subject.id, tenant) shouldBe
+            TenantAssignmentResult.Rejected(BusinessError.DENIED, "tenant_assignment_conflict")
+        biz.resolve(subject.request(independentGrant)).shouldBeInstanceOf<BusinessGrantResolution.Resolved>()
+        biz.resolve(subject.request()).shouldBeInstanceOf<BusinessGrantResolution.Resolved>()
+    }
+
+    @Test
+    fun `scope discovery supports a loginless human and a failed cardinality read refuses a warmed resolution`() {
+        biz.multiTenant(admin)
+        val tenant = biz.tenant(admin)
+        val loginless = biz.human(admin)
+        val holder = Holder()
+        biz.member(admin, tenant, loginless)
+        val assignment = biz.granted(admin, biz.grant(loginless, holder.roleId, BusinessScope.tenant(tenant)), approved = false)
+        val request = holder.request(tenantGrant(holder, tenant))
+
+        val resolved =
+            bed.runtime.tenantAssignments
+                .current(loginless, tenant)
+                .shouldBeInstanceOf<TenantAssignmentResult.Resolved>()
+        resolved.assignment.id shouldBe assignment
+        resolved.roleVersion shouldBe 1
+        resolved.authorizationRevision shouldBe biz.revision()
+        biz.resolve(request).shouldBeInstanceOf<BusinessGrantResolution.Resolved>()
+        biz.resolve(request.copy(principalId = loginless, assignmentId = assignment)) shouldBe rejected("client_not_admitted")
+
+        bed.migrator.execute("REVOKE SELECT ON business_auth.assignment_hold_members FROM dp_runtime")
+        try {
+            biz.resolve(request) shouldBe rejected("tenant_assignment_unavailable", BusinessError.IMPAIRED)
+            bed.runtime.tenantAssignments.current(loginless, tenant) shouldBe
+                TenantAssignmentResult.Rejected(BusinessError.IMPAIRED, "tenant_assignment_unavailable")
+        } finally {
+            bed.migrator.execute("GRANT SELECT ON business_auth.assignment_hold_members TO dp_runtime")
+        }
+        biz.resolve(request).shouldBeInstanceOf<BusinessGrantResolution.Resolved>()
+    }
+
+    @Test
+    fun `a settled reduction releases the whole pair and preserves the surviving assignment and original receipt`() {
+        biz.multiTenant(admin)
+        val tenant = biz.tenant(admin)
+        val holder = Holder()
+        val first = tenantGrant(holder, tenant)
+        val scope = BusinessScope.tenant(tenant)
+        val secondRole = biz.standardRole(admin, biz.ordinaryPermission(admin))
+        val firstCutoff = biz.now().plus(Duration.ofHours(1))
+        bed.migrator.update("UPDATE business_auth.assignments SET valid_until = ? WHERE id = ?", Timestamp.from(firstCutoff), first)
+        val secondCutoff = firstCutoff.plus(Duration.ofHours(1))
+        val second = biz.grant(holder.id, secondRole, scope, validity = ValidityInterval(firstCutoff, secondCutoff))
+        biz.granted(admin, second, approved = false)
+        val third = biz.grant(holder.id, secondRole, scope, validity = ValidityInterval(secondCutoff, null))
+        biz.granted(admin, third, approved = false)
+        bed.markLegacyAssignments(first, second.assignmentId, third.assignmentId)
+        bed.migrator.update("UPDATE business_auth.assignments SET valid_until = NULL WHERE id = ?", first)
+
+        biz.resolve(holder.request(first)) shouldBe rejected("tenant_assignment_conflict")
+        val beforeFirstClose = biz.revision()
+        biz.applied(BusinessAdminCommand.DisableAssignment(third.assignmentId, scope, 2, "reconcile"), admin)
+        biz.revision() shouldBe beforeFirstClose + 1
+        biz.count("business_auth.assignment_hold_members") shouldBe 5L
+        biz.resolve(holder.request(first)) shouldBe rejected("tenant_assignment_conflict")
+
+        val revision = biz.revision()
+        val reduce = BusinessAdminCommand.DisableAssignment(second.assignmentId, scope, 2, "reconcile")
+        val sender = Sender(admin, revision = revision)
+        val receipt = biz.applied(reduce, sender)
+
+        biz.revision() shouldBe revision + 2
+        val after = bed.repositories.grants.findAssignment(second.assignmentId)
+        after?.status shouldBe "DISABLED"
+        after?.grantRevision shouldBe 2L
+        after?.holdAssignmentId shouldBe null
+        biz.count("business_auth.assignment_hold_members") shouldBe 0L
+        bed.migrator.queryForObject(
+            "SELECT details_json->'surviving_assignment_ids'->>0 FROM business_auth.audit_events WHERE evidence_ref = ?",
+            String::class.java,
+            receipt.receiptId.toString(),
+        ) shouldBe first.toString()
+        biz
+            .resolve(holder.request(first))
+            .shouldBeInstanceOf<BusinessGrantResolution.Resolved>()
+            .assignment.id shouldBe first
+        biz.applied(reduce, sender).receiptId shouldBe receipt.receiptId
+        biz.revision() shouldBe revision + 2
+    }
+
+    @Test
+    fun `restore quarantine removes the active key of a held assignment and keeps the pair closed without F02 evidence`() {
+        biz.multiTenant(admin)
+        val tenant = biz.tenant(admin)
+        val holder = Holder()
+        val id = tenantGrant(holder, tenant)
+        bed.markLegacyAssignments(id)
+
+        biz.applied(BusinessAdminCommand.RestoreQuarantine(revokedAssignmentIds = setOf(id), reason = "restore"), admin)
+
+        val grant =
+            bed.repositories.grants
+                .findAssignment(id)
+                .shouldNotBeNull()
+        grant.status shouldBe "REVOKED"
+        grant.holdAssignmentId shouldBe id
+        bed.migrator.queryForList(
+            "SELECT phase FROM business_auth.assignment_hold_members WHERE assignment_id = ?",
+            String::class.java,
+            id,
+        ) shouldBe listOf("ended")
+        biz.resolve(holder.request(id)) shouldBe rejected("tenant_assignment_conflict")
+    }
+
+    private fun tenantGrant(
+        holder: Holder,
+        tenantId: UUID,
+    ): UUID {
+        biz.member(admin, tenantId, holder.id)
+        return biz.granted(admin, biz.grant(holder.id, holder.roleId, BusinessScope.tenant(tenantId)), approved = false)
     }
 }

@@ -150,6 +150,33 @@ class BrowserEntryApprovalDowngradeBarrierIntegrationTest {
         validate(shipped, shippedBarriers) shouldBe null
     }
 
+    @Test
+    @Order(7)
+    fun `Business V5 refuses the prior migration inventory and restoring a V4 checkpoint validates again`() {
+        val harness = BusinessMetadataContractHarness(db)
+        val old = flyway(listOf(shippedBusiness), business = true)
+        val publicHistory = history()
+        val priorBusinessHistory = businessHistory()
+        val checkpoint = harness.checkpoint()
+        try {
+            val v5 = repoFile("modules/app/src/main/resources/db/business-auth")
+            migrateBusiness(v5)
+            businessHistory() shouldContain "5"
+            query("SELECT script FROM business_auth.flyway_schema_history WHERE version IS NULL") shouldContain
+                "R__tenant_role_cardinality_downgrade_barrier.sql"
+            shouldThrow<IllegalStateException> { invoke(old, "migrate") }.message shouldContain
+                "Detected applied migration not resolved locally"
+            shouldThrow<SQLException> { execute(documentedRollback()) }.message shouldContain
+                "V79 rollback refused: later Business migrations (5) are applied"
+            history() shouldBe publicHistory
+        } finally {
+            harness.restore(checkpoint)
+        }
+        history() shouldBe publicHistory
+        businessHistory() shouldBe priorBusinessHistory
+        invoke(flyway(listOf(shippedBusiness), business = true), "validate")
+    }
+
     private fun stage(
         work: Path,
         name: String,

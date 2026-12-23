@@ -12,6 +12,7 @@ import co.datapipelines.authorization.BusinessDefinitions
 import co.datapipelines.authorization.BusinessDirectory
 import co.datapipelines.authorization.BusinessDomainOccupancy
 import co.datapipelines.authorization.BusinessGrantStore
+import co.datapipelines.authorization.BusinessTenantAssignmentReader
 import co.datapipelines.authorization.TransitionService
 import org.springframework.transaction.PlatformTransactionManager
 
@@ -68,6 +69,7 @@ class BusinessMetadataRuntime private constructor(
     private class Ports(
         val directory: BusinessDirectory,
         val grants: BusinessGrantStore,
+        val tenantAssignments: BusinessTenantAssignmentReader,
         val definitions: BusinessDefinitions,
         val administration: BusinessAdministration,
         val transitionAdapters: BusinessTransitionAdapters,
@@ -80,6 +82,8 @@ class BusinessMetadataRuntime private constructor(
     val directory: BusinessDirectory get() = active().directory
 
     val grants: BusinessGrantStore get() = active().grants
+
+    val tenantAssignments: BusinessTenantAssignmentReader get() = active().tenantAssignments
 
     val definitions: BusinessDefinitions get() = active().definitions
 
@@ -149,6 +153,7 @@ class BusinessMetadataRuntime private constructor(
                 Ports(
                     directory = JdbcBusinessDirectory(repos.identity),
                     grants = grants,
+                    tenantAssignments = JdbcBusinessTenantAssignmentReader(repos.grants),
                     definitions = JdbcBusinessDefinitions(repos, transactions),
                     administration =
                         BusinessAdminExecutor(

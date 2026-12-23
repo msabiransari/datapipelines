@@ -290,6 +290,7 @@ data class BusinessAssignmentRow(
     val validFrom: Instant,
     val validUntil: Instant?,
     val revokedAt: Instant?,
+    val holdAssignmentId: UUID? = null,
 )
 
 data class BusinessApprovalRow(
@@ -370,6 +371,7 @@ data class BusinessAssignmentUsabilityRow(
     val tenantActive: Boolean,
     val membershipCurrent: Boolean,
     val roleUsable: Boolean,
+    val tenantAssignmentConflict: Boolean,
 )
 
 /** Who holds a code, in any definition kind or as a custom role. */
@@ -416,6 +418,18 @@ data class BusinessGrantLookupRow(
     val perRoleGeneration: Long?,
     val evictionGeneration: Long?,
     val evaluatedAt: Instant,
+    val tenantAssignmentConflict: Boolean,
+    val actorTenantAssignmentConflict: Boolean,
+)
+
+/** A tenant authority lookup shares one database time and authorization revision with its assignment. */
+data class BusinessTenantAssignmentSnapshot(
+    val serviceState: String,
+    val authorizationRevision: Long,
+    val evaluatedAt: Instant,
+    val conflict: Boolean,
+    val assignment: BusinessAssignmentRow?,
+    val roleVersion: Int?,
 )
 
 data class BusinessSetupIssueRequest(

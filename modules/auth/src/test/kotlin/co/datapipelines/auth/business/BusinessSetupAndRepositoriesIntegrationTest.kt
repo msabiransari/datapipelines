@@ -16,7 +16,10 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.jdbc.core.JdbcTemplate
+import java.sql.SQLException
+import java.sql.Timestamp
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -62,7 +65,7 @@ class BusinessSetupAndRepositoriesIntegrationTest {
         migratorJdbc.execute(
             """
             TRUNCATE business_auth.audit_events, business_auth.command_receipts, business_auth.setup_proofs,
-                     business_auth.approvals, business_auth.sessions, business_auth.assignments,
+                     business_auth.approvals, business_auth.sessions, business_auth.assignments, business_auth.assignment_hold_members,
                      business_auth.service_mappings, business_auth.client_admissions, business_auth.clients,
                      business_auth.memberships, business_auth.identity_link_attempts, business_auth.identity_link_intents,
                      business_auth.identity_links, business_auth.principals,
@@ -468,6 +471,120 @@ class BusinessSetupAndRepositoriesIntegrationTest {
         identityRepo.matchesReductionPin(pin.copy(state = "DISABLED")).shouldBeFalse()
         identityRepo.matchesReductionPin(pin.copy(revision = pin.revision + 1)).shouldBeFalse()
         identityRepo.matchesReductionPin(pin.copy(id = UUID.randomUUID())).shouldBeFalse()
+    }
+
+    @Test
+    fun `principal kind is mandatory and bound to the principal on both writes and kind changes`() {
+        val principal = UUID.randomUUID()
+        val owner = UUID.randomUUID()
+        identityRepo.insertPrincipal(owner, "human")
+        identityRepo.insertPrincipal(principal, "human")
+        val assignment = assign(principal)
+        val sql = """
+            INSERT INTO business_auth.assignments
+                (id, principal_id, role_namespace, role_id, standard_role_id, scope, provenance, valid_from)
+            VALUES (gen_random_uuid(), ?, 'standard', ?, ?, 'business', 'test', clock_timestamp())
+            """
+        val role = BusinessSeedConstants.ADMIN_ROLE_ID
+        assignmentSqlState("23502") { runtimeJdbc.update(sql, principal, role, role) }
+        assignmentSqlState("23503") {
+            runtimeJdbc.update("UPDATE business_auth.assignments SET principal_kind = 'service' WHERE id = ?", assignment)
+        }
+        assignmentSqlState("23503") {
+            runtimeJdbc.update(
+                "UPDATE business_auth.principals SET kind = 'service', owner_principal_id = ? WHERE id = ?",
+                owner,
+                principal,
+            )
+        }
+        runtimeJdbc.queryForObject(
+            "SELECT principal_kind FROM business_auth.assignments WHERE id = ?",
+            String::class.java,
+            assignment,
+        ) shouldBe "human"
+    }
+
+    @Test
+    fun `adjacent intervals are accepted and raw extensions and resumes into occupied intervals are refused`() {
+        val tenant = UUID.randomUUID()
+        installationRepo.insertTenant(tenant, "cardinality-test", "Cardinality test")
+        val holder = UUID.randomUUID()
+        identityRepo.insertPrincipal(holder, "human")
+        val first = assign(holder, "tenant", tenant, Duration.ofDays(-1))
+        val boundary = installationRepo.currentDbTime().plus(Duration.ofDays(1))
+        migratorJdbc.update("UPDATE business_auth.assignments SET valid_until = ? WHERE id = ?", Timestamp.from(boundary), first)
+        val second =
+            grantRepo
+                .insertAssignment(
+                    UUID.randomUUID(),
+                    holder,
+                    "standard",
+                    BusinessSeedConstants.ADMIN_ROLE_ID,
+                    null,
+                    "tenant",
+                    tenant,
+                    "test",
+                    boundary,
+                    null,
+                ).id
+        grantRepo.lookupTenantAssignment(holder, tenant)?.assignment.shouldBeNull()
+        grantRepo.tenantAssignments.grantRefusal(holder, tenant, boundary, null) shouldBe "overlapping_active_assignment"
+        grantRepo.tenantAssignments.grantRefusal(holder, UUID.randomUUID(), boundary, null).shouldBeNull()
+        assignmentSqlState("23P01") {
+            runtimeJdbc.update("UPDATE business_auth.assignments SET valid_until = NULL WHERE id = ?", first)
+        }
+
+        grantRepo.updateAssignmentStatus(second, "DISABLED", 2, "changed")?.status shouldBe "DISABLED"
+        runtimeJdbc.update("UPDATE business_auth.assignments SET valid_until = NULL WHERE id = ?", first) shouldBe 1
+        assignmentSqlState("23P01") {
+            runtimeJdbc.update("UPDATE business_auth.assignments SET status = 'ACTIVE' WHERE id = ?", second)
+        }
+        grantRepo.findAssignment(second)?.status shouldBe "DISABLED"
+        grantRepo.findAssignment(first)?.validUntil.shouldBeNull()
+    }
+
+    @Test
+    fun `an ended hold member without matched closure remains unsettled and cannot be resumed`() {
+        val tenant = UUID.randomUUID()
+        installationRepo.insertTenant(tenant, "held", "Held")
+        val holder = UUID.randomUUID()
+        identityRepo.insertPrincipal(holder, "human")
+        val assignment = assign(holder, "tenant", tenant)
+        migratorJdbc.update(
+            """
+            INSERT INTO business_auth.assignment_hold_members (assignment_id, principal_id, tenant_id, phase)
+            VALUES (?, ?, ?, 'active'), (?, ?, ?, 'ended')
+            """,
+            assignment,
+            holder,
+            tenant,
+            assignment,
+            holder,
+            tenant,
+        )
+        migratorJdbc.update("UPDATE business_auth.assignments SET hold_assignment_id = id WHERE id = ?", assignment)
+        grantRepo.findAssignmentUsability(assignment)?.tenantAssignmentConflict shouldBe true
+        grantRepo.findAssignmentUsability(assignment)?.roleUsable shouldBe false
+        grantRepo.updateAssignmentStatus(assignment, "DISABLED", 2, "changed")?.status shouldBe "DISABLED"
+        grantRepo.tenantAssignments.recordHeldReduction(assignment, UUID.randomUUID(), UUID.randomUUID())
+
+        grantRepo.tenantAssignments.releaseIfSettled(holder, tenant, UUID.randomUUID()).shouldBeNull()
+        runtimeJdbc.queryForList(
+            "SELECT phase FROM business_auth.assignment_hold_members WHERE assignment_id = ?",
+            String::class.java,
+            assignment,
+        ) shouldBe listOf("ended")
+        assignmentSqlState("23503") {
+            runtimeJdbc.update("UPDATE business_auth.assignments SET status = 'ACTIVE' WHERE id = ?", assignment)
+        }
+    }
+
+    private fun assignmentSqlState(
+        expected: String,
+        attempt: () -> Unit,
+    ) {
+        val failure = shouldThrow<DataIntegrityViolationException> { attempt() }
+        (failure.mostSpecificCause as SQLException).sqlState shouldBe expected
     }
 
     @Test

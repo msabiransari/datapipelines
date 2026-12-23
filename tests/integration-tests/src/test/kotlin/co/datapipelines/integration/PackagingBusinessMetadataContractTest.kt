@@ -211,9 +211,10 @@ class PackagingBusinessMetadataContractTest {
                     "WHERE table_schema = 'business_auth' AND table_type = 'BASE TABLE' ORDER BY 1",
             )
         // #1292 V1 left 30; #1293 V2 adds 5; #1337 V3 adds identity_link_intents and identity_link_attempts;
-        // #1338 V4 adds applications and client_entries.
-        tables.size shouldBe 39
+        // #1338 V4 adds applications and client_entries; #1339 V5 adds assignment_hold_members.
+        tables.size shouldBe 40
         tables shouldContain "flyway_schema_history"
+        tables shouldContain "assignment_hold_members"
         queryList(conn, "SELECT trigger_name FROM information_schema.triggers WHERE trigger_schema = 'business_auth'").shouldBeEmpty()
         queryList(
             conn,

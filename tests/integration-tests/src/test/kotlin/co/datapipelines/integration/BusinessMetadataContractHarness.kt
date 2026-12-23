@@ -2,13 +2,16 @@ package co.datapipelines.integration
 
 import co.datapipelines.application.admission.WriteAdmissionDigests
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DriverManagerDataSource
+import org.springframework.transaction.support.TransactionTemplate
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.sql.Connection
 import java.sql.DriverManager
 import java.time.Duration
+import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
@@ -219,6 +222,55 @@ internal class BusinessMetadataContractHarness(
         }
     }
 
+    /** Runs the contender while a raw insert from the first transaction remains uncommitted. */
+    fun <T> raceAgainstInsert(
+        insert: (Connection) -> Unit,
+        contender: () -> T,
+    ): T =
+        DriverManager.getConnection(contractDb.jdbcUrl, MetadataLogins.RUNTIME, contractDb.password).use { connection ->
+            connection.autoCommit = false
+            insert(connection)
+            val backend = requireNotNull(firstText(connection, "SELECT pg_backend_pid()")).toInt()
+            val running = CompletableFuture.supplyAsync(contender)
+            try {
+                awaitBlockedBy(backend, running)
+                connection.commit()
+            } finally {
+                connection.rollback()
+            }
+            running.get(RACE_SECONDS, TimeUnit.SECONDS)
+        }
+
+    fun runtimeConnection(): Connection = DriverManager.getConnection(contractDb.jdbcUrl, MetadataLogins.RUNTIME, contractDb.password)
+
+    /** Stages two adjacent fixtures as the overlapping inventory the upgrade would have held. */
+    fun stageLegacyOverlap(
+        first: UUID,
+        second: UUID,
+    ) {
+        val transactions = TransactionTemplate(DataSourceTransactionManager(requireNotNull(migrator.dataSource)))
+        transactions.executeWithoutResult {
+            migrator.execute("SET CONSTRAINTS business_auth.ex_business_assignments_tenant_hold DEFERRED")
+            migrator.update(
+                """
+                INSERT INTO business_auth.assignment_hold_members (assignment_id, principal_id, tenant_id, phase)
+                SELECT id, principal_id, tenant_id, phase
+                  FROM business_auth.assignments CROSS JOIN (VALUES ('active'), ('ended')) phases (phase)
+                 WHERE id IN (?, ?)
+                """,
+                first,
+                second,
+            )
+            migrator.update("UPDATE business_auth.assignments SET hold_assignment_id = id WHERE id IN (?, ?)", first, second)
+            migrator.update(
+                "UPDATE business_auth.assignments SET valid_from = (SELECT valid_from FROM business_auth.assignments WHERE id = ?) " +
+                    "WHERE id = ?",
+                first,
+                second,
+            )
+        }
+    }
+
     fun runPackagedDpAdmin(
         targetDb: SharedE2e.SharedPostgresRef,
         businessEnabled: Boolean,
@@ -390,7 +442,7 @@ private const val BUSINESS_RESET_SQL =
              public.auth_registry_audit, public.auth_registry_commands, public.auth_provider_versions,
              public.auth_providers, public.users,
              business_auth.audit_events, business_auth.command_receipts, business_auth.setup_proofs,
-             business_auth.approvals, business_auth.sessions, business_auth.assignments,
+             business_auth.approvals, business_auth.sessions, business_auth.assignments, business_auth.assignment_hold_members,
              business_auth.service_mappings, business_auth.service_keys, business_auth.admission_scopes,
              business_auth.client_admissions, business_auth.client_audiences, business_auth.client_redirects,
              business_auth.clients, business_auth.provider_bindings,

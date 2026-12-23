@@ -4,7 +4,9 @@ import co.datapipelines.auth.MetadataLogins
 import co.datapipelines.auth.RepoFiles
 import co.datapipelines.auth.SharedPostgres
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DriverManagerDataSource
+import org.springframework.transaction.support.TransactionTemplate
 import java.util.UUID
 
 /**
@@ -25,6 +27,8 @@ internal class BusinessAuthSchema private constructor(
                 "V2__business_provider_registry.sql",
                 "V3__business_shared_login_directory.sql",
                 "V4__business_client_entries.sql",
+                "V5__tenant_role_cardinality.sql",
+                "R__tenant_role_cardinality_downgrade_barrier.sql",
             )
 
         fun create(database: String): BusinessAuthSchema {
@@ -34,7 +38,11 @@ internal class BusinessAuthSchema private constructor(
             val runtime = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.RUNTIME, scratch.password))
             migrator.execute("CREATE SCHEMA IF NOT EXISTS business_auth")
             val business = BUSINESS_MIGRATIONS.map { "$RESOURCES/business-auth/$it" }
-            (RepoFiles.MIGRATION_PATHS + business).forEach { migrator.execute(MetadataLogins.migration(RepoFiles.read(it))) }
+            RepoFiles.MIGRATION_PATHS.forEach { migrator.execute(MetadataLogins.migration(RepoFiles.read(it))) }
+            val transactions = TransactionTemplate(DataSourceTransactionManager(requireNotNull(migrator.dataSource)))
+            business.forEach { path ->
+                transactions.executeWithoutResult { migrator.execute(MetadataLogins.migration(RepoFiles.read(path))) }
+            }
             migrator.execute(SEED_PROVIDER)
             migrator.execute(RepoFiles.read("$RESOURCES/reconciliation/V78__shared_login_directory_reconcile.sql"))
             return BusinessAuthSchema(migrator, runtime)

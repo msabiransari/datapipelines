@@ -81,6 +81,14 @@ class BenchmarkBusinessMetadataContractTest {
         }
     }
 
+    @Test
+    fun `tenant assignment grant and resolve paths at concurrency 1 and 16`() {
+        val benchmark = TenantAssignmentBenchmark(harness, WARM_UP, COMMANDS, ::timedRuns)
+        TenantAssignmentBenchmark.Path.entries.forEach { path ->
+            listOf(1, CONCURRENCY).forEach { workers -> benchmark.measure(path, workers) }
+        }
+    }
+
     private enum class DirectoryPath { FIRST_PROVISIONING, RETURNING_BOUND, CONFLICTING_RESERVATION, UNAVAILABLE_HOLD }
 
     private enum class DirectoryMode { COLD, WARM }

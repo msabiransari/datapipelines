@@ -93,22 +93,27 @@ internal class BusinessAdminCore(
                 rotateRestoreEpoch = change.rotateRestoreEpoch,
                 serviceState = change.serviceState,
             )
-        return repos.installation.insertCommandReceipt(
-            id = UUID.randomUUID(),
-            commandIdentityKey = attempt.identityKey,
-            callerPrincipalId = attempt.proof.callerPrincipalId,
-            clientId = attempt.proof.clientId,
-            actorPrincipalId = attempt.proof.actorPrincipalId,
-            scope = attempt.command.scope.kind.wire,
-            tenantId = attempt.command.scope.tenantId,
-            commandKind = attempt.command.commandKind,
-            requestDigest = attempt.digest,
-            state = if (transitionId == null) BusinessReceipts.APPLIED else BusinessReceipts.PENDING,
-            transitionId = transitionId,
-            resultRef = resultRef,
-            resultRevision = updated.authorizationRevision,
-            correlationId = attempt.proof.correlationId,
-        )
+        val receipt =
+            repos.installation.insertCommandReceipt(
+                id = UUID.randomUUID(),
+                commandIdentityKey = attempt.identityKey,
+                callerPrincipalId = attempt.proof.callerPrincipalId,
+                clientId = attempt.proof.clientId,
+                actorPrincipalId = attempt.proof.actorPrincipalId,
+                scope = attempt.command.scope.kind.wire,
+                tenantId = attempt.command.scope.tenantId,
+                commandKind = attempt.command.commandKind,
+                requestDigest = attempt.digest,
+                state = if (transitionId == null) BusinessReceipts.APPLIED else BusinessReceipts.PENDING,
+                transitionId = transitionId,
+                resultRef = resultRef,
+                resultRevision = updated.authorizationRevision,
+                correlationId = attempt.proof.correlationId,
+            )
+        if (transitionId != null && ready.facts.assignment?.holdAssignmentId != null) {
+            repos.grants.tenantAssignments.recordHeldReduction(ready.facts.assignment.id, receipt.id, transitionId)
+        }
+        return receipt
     }
 
     private fun verified(

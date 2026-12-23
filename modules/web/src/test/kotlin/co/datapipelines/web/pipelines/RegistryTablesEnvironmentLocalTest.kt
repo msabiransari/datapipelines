@@ -23,6 +23,12 @@ class RegistryTablesEnvironmentLocalTest {
         }
     }
 
+    @Test
+    fun `Business tenant assignment holds stay on the installation that detected them`() {
+        val snapshot = PromotionCompletenessScanner(RepositorySources.load(repoRoot())).scan()
+        snapshot.docRows[SqlSchemaText.keyOf("business_auth.assignment_hold_members")]?.classification shouldBe "environment-local"
+    }
+
     private fun repoRoot(): File =
         generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
             .first { File(it, "settings.gradle.kts").isFile }

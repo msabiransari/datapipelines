@@ -118,9 +118,10 @@ internal class BusinessScenario(
     ) {
         val rows =
             bed.migrator.query(
-                "SELECT action, outcome, reason_code FROM business_auth.audit_events WHERE correlation_id = ?",
+                "SELECT action, outcome, reason_code FROM business_auth.audit_events WHERE correlation_id = ? AND action = ?",
                 { rs, _ -> Triple(rs.getString(1), rs.getString(2), rs.getString(3)) },
                 correlationId,
+                command.commandKind,
             )
         withClue("audit rows of $command answered $outcome") {
             rows.size shouldBe 1

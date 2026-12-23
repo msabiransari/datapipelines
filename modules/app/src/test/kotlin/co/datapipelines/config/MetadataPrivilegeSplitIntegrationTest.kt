@@ -84,6 +84,41 @@ class MetadataPrivilegeSplitIntegrationTest {
         admin.execute("ALTER DEFAULT PRIVILEGES FOR ROLE ${MetadataLogins.MIGRATOR} IN SCHEMA public GRANT ALL ON SEQUENCES TO $targets")
     }
 
+    @Test
+    fun `the Business runtime can read and delete hold members but cannot manufacture or rewrite them`() {
+        val url = SharedPostgres.scratchDatabase("metadata_split_business_hold")
+        MetadataLogins.provision(url, postgres.username, postgres.password)
+        val flyway =
+            Flyway
+                .configure()
+                .dataSource(login(url, MetadataLogins.MIGRATOR))
+                .locations("classpath:db/migration", "classpath:db/downgrade-barrier")
+                .placeholders(mapOf("runtimeRole" to MetadataLogins.RUNTIME))
+                .load()
+        MetadataLoginGuard(MetadataLogins.RUNTIME, login(url, MetadataLogins.RUNTIME), businessEnabled = true).migrate(flyway)
+        val grants =
+            administrator(url).queryForList(
+                """
+            SELECT privilege_type FROM information_schema.role_table_grants
+             WHERE table_schema = 'business_auth' AND table_name = 'assignment_hold_members' AND grantee = ?
+             ORDER BY privilege_type
+            """,
+                String::class.java,
+                MetadataLogins.RUNTIME,
+            )
+        grants shouldBe listOf("DELETE", "SELECT")
+        val runtime = runtime(url)
+        runtime.queryForObject("SELECT count(*) FROM business_auth.assignment_hold_members", Long::class.java) shouldBe 0L
+        runtime.update("DELETE FROM business_auth.assignment_hold_members WHERE FALSE") shouldBe 0
+        listOf(
+            "INSERT INTO business_auth.assignment_hold_members VALUES (gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'active')",
+            "UPDATE business_auth.assignment_hold_members SET phase = 'ended' WHERE FALSE",
+        ).forEach { sql ->
+            val failure = shouldThrow<DataAccessException> { runtime.execute(sql) }
+            (failure.mostSpecificCause as SQLException).sqlState shouldBe INSUFFICIENT_PRIVILEGE
+        }
+    }
+
     // ------------------------------------------------------------------ the state the migrations leave
 
     @Test

@@ -53,6 +53,7 @@ internal data class ContractSender(
     val retryId: String = "retry-${UUID.randomUUID()}",
     val approvalId: UUID? = null,
     val correlationId: UUID? = null,
+    val clientId: UUID = BusinessContractScenario.OPERATOR_CLIENT,
 )
 
 /** A person with one grant, one client admission and one session that selects the grant. */
@@ -89,7 +90,7 @@ internal class BusinessContractScenario(
         val proof =
             BusinessAdminProof(
                 callerPrincipalId = sender.caller,
-                clientId = OPERATOR_CLIENT,
+                clientId = sender.clientId,
                 retryId = sender.retryId,
                 correlationId = sender.correlationId ?: UUID.randomUUID(),
                 approvalId = sender.approvalId,
