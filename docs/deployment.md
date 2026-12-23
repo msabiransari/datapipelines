@@ -1,9 +1,9 @@
 # Deployment & Packaging Specification
 
-**Status:** v1.97
+**Status:** v1.98
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-21
+**Last updated:** 2026-12-22
 
 ---
 
@@ -345,6 +345,14 @@ The app must reach:
   max-age, cannot reach the store, or refuses the store itself (its stamped 403: the proxy's allowlist names another
   authority than the app's — a lake value changed on one side only). A temporary accommodation until
   [duckdb-httpfs#519](https://github.com/duckdb/duckdb-httpfs/issues/519) lands.
+- **DuckDB's extension repository, for a runtime without the bundled extensions (#1329)**: with
+  `datapipelines.duckdb.extension-directory` unset and an extension missing locally (`httpfs`, `aws`, `avro`,
+  `iceberg`), the app downloads it directly from `extensions.duckdb.org` when a lake engine is set up — a managed or
+  external LAKE datasource, or the append and compaction storage setup. The managed lake's egress proxy does not carry
+  this call: the proxy forwards only to the configured store, so it leaves the app directly. The shipped image makes
+  none: it bundles the four extensions at build time, and the reference compose file and the default Helm chart use
+  those files, with no runtime extension download
+  ([Configuration §3.25](configuration.md#325-duckdb-extension-directory-dp-lake)).
 
 The app **does not** require inbound network access beyond the HTTP/MCP ports it serves.
 
@@ -2084,6 +2092,7 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-22 | v1.98 | 1329 (#1329) | **§4.3:** a new "The app must reach" bullet — a LAKE runtime without the bundled extension directory downloads a missing DuckDB extension directly from `extensions.duckdb.org`, never through the managed lake's store-only proxy; the shipped image bundles the four extensions at build time, and reference Compose and the default Helm chart make no runtime extension download. No behaviour change. |
 | 2026-12-21 | v1.97 | 1009 (#1009) | **§6.6:** explain how the cgroup v1 inherited limit enters process memory admission and which ancestors are visible on v2. |
 | 2026-12-18 | v1.96 | 1293 (#1293, provider registry, round 5) | **§5.1, Business bullets:** the start-up order with Business enabled — public migration, provider configuration import, Business migration — and what an operator configures before enabling Business on an installation with identity links. |
 | 2026-12-16 | v1.95 | 1289 (#1289, R02b result recovery) | **§7.2:** what an operator does after restoring PostgreSQL or Redis while results are shared. Nothing changes for the shipped configuration. |
