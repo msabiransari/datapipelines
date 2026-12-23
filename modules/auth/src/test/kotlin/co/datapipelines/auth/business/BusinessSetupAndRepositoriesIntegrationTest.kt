@@ -581,8 +581,7 @@ class BusinessSetupAndRepositoriesIntegrationTest {
         val ended = assign(holder, "tenant", tenant, Duration.ofDays(-1))
         migratorJdbc.update("UPDATE business_auth.assignments SET valid_until = ? WHERE id = ?", Timestamp.from(now), ended)
         val survivor = assign(holder, "tenant", tenant)
-        markHeld(ended)
-        markHeld(survivor)
+        markHeld(ended, survivor)
         val disabled = grantRepo.updateAssignmentStatus(ended, "DISABLED", 2, "changed").shouldNotBeNull()
         val transition = UUID.randomUUID()
         val receipt = seedSettledGrantTransition(disabled, tenant, transition)
@@ -620,17 +619,26 @@ class BusinessSetupAndRepositoriesIntegrationTest {
         runtimeJdbc.queryForList("SELECT phase FROM business_auth.assignment_hold_members", String::class.java).shouldBeEmpty()
     }
 
-    private fun markHeld(assignment: UUID) {
-        migratorJdbc.update(
-            """
-            INSERT INTO business_auth.assignment_hold_members (assignment_id, principal_id, tenant_id, phase)
-            SELECT a.id, a.principal_id, a.tenant_id, phase
-              FROM business_auth.assignments a CROSS JOIN (VALUES ('active'), ('ended')) phases(phase)
-             WHERE a.id = ?
-            """,
-            assignment,
-        )
-        migratorJdbc.update("UPDATE business_auth.assignments SET hold_assignment_id = id WHERE id = ?", assignment)
+    private fun markHeld(
+        first: UUID,
+        second: UUID = first,
+    ) {
+        val transactions = TransactionTemplate(DataSourceTransactionManager(requireNotNull(migratorJdbc.dataSource)))
+        transactions.executeWithoutResult {
+            migratorJdbc.execute("SET CONSTRAINTS business_auth.ex_business_assignments_tenant_hold DEFERRED")
+            migratorJdbc.update(
+                """
+                INSERT INTO business_auth.assignment_hold_members (assignment_id, principal_id, tenant_id, phase)
+                SELECT a.id, a.principal_id, a.tenant_id, phase
+                  FROM business_auth.assignments a CROSS JOIN (VALUES ('active'), ('ended')) phases(phase)
+                 WHERE a.id IN (?, ?)
+                """,
+                first,
+                second,
+            )
+            migratorJdbc.update("UPDATE business_auth.assignments SET hold_assignment_id = id WHERE id IN (?, ?)", first, second)
+            migratorJdbc.execute("SET CONSTRAINTS business_auth.ex_business_assignments_tenant_hold IMMEDIATE")
+        }
     }
 
     private fun seedSettledGrantTransition(
