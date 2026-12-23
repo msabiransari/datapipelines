@@ -545,10 +545,20 @@ during a change sees either the old set or the new one, and never a mixture.
 |---|---|---|---|
 | Starting: the first read, readback and report are not done | 503 | Not open yet | The first complete round. |
 | Degraded: PostgreSQL did not answer, or a value could not be applied or read back | 503 | Scheduled runs that need a managed setting wait and are tried again. Running work goes on with the values it started with. Changes to the settings are refused. | A read, a readback and a stored report that all succeed. The instance keeps trying. |
-| Latched: PostgreSQL holds a history this process must not go on with, such as another generation, a lower revision, an altered entry or a release that needs a newer build | 503 | The scheduler stops for good on this instance and its running executions are cancelled, as in a shutdown | A restart of a compatible build. Repairing the database does not reopen the running process. |
+| Latched: PostgreSQL holds a history this process must not go on with, such as another generation, a lower revision, an altered entry or a release that needs a newer build | 503 | No scheduled run starts from that moment. The scheduler stops for good on this instance and its running executions are cancelled, as in a shutdown | A restart of a compatible build. Repairing the database does not reopen the running process. |
 
 An installation that a newer build has already upgraded in a compatible way does not take the older instances out of
 service. They keep running, report the entries they do not know as unknown, and refuse to preview or save a change.
+
+One read, one report, one cleanup and one status answer each take at most 5 seconds of database work, and the wait for a
+connection counts. An instance therefore keeps up to 3 connections of its own for them, besides those of
+`SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE`: with the default of 10, plan 13 connections per instance under the runtime
+login. They use the same address, login and settings as the metadata pool, wait at most 4 seconds for a free connection (less
+if the metadata pool waits less), and leave the wait of the metadata pool as it is configured. An instance whose metadata pool
+is busy can still confirm its settings.
+
+A reading that disagrees with the installed value is a failed attempt, not a new status: the instance is degraded, and the time
+and the deadlines of its last good reading stay.
 
 A crash or a lost network leaves the last status of an instance in place until it expires; then it reads as unknown, and it
 is no longer listed after the retention time. An orderly stop removes it at once.
@@ -2296,7 +2306,7 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-23 | v1.102 | configuration refresh (#1363) | **§6.2** adds how each instance follows the settings held in PostgreSQL, the three conditions in which `/ready` is 503 because of them, and what ends each one. |
+| 2026-12-23 | v1.102 | configuration refresh (#1363) | **§6.2** adds how each instance follows the settings held in PostgreSQL, the three conditions in which `/ready` is 503 because of them, what ends each one, and the 3 connections per instance that the refresh has to itself. |
 | 2026-12-23 | v1.101 | configuration commands (#1362, round 4) | **§8.2** says that a proposal `config-reset` cannot read from stdin is a failure and not a refusal: exit `1`, one line on stderr, nothing submitted and no audit row. The exit-1 row says which stderr a refusal gives and which any other failure gives. A document longer than 64 KiB is refused like any other invalid one, whatever it holds. |
 | 2026-12-23 | v1.100 | configuration commands (#1362, round 3) | **§8.2** separates what the host commands store from what the history shows: the operator is the actor (`host:<name>`), the reason and the backup reference stay in the accepted command, and the history shows only the changed keys' before and after values, never the submitted document. The exit-1 row and the first-start paragraphs say that a refused change tries to write one audit row where storage permits: none on a database that never started, one without a revision on an initialized installation whose marker was reset or removed. A repeat under the same operation ID with a number in another form (`7.0`, `7e0` for `7`) is a conflict. |
 | 2026-12-22 | v1.99 | configuration commands (#1362) | **§8.2** adds the offline procedures: export, repair of a stored value, and a new generation after a restore, with the steps the operator confirms outside the command. **§5.1** adds the three commands to the stdout and exit rule. |

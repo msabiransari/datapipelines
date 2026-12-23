@@ -11,7 +11,8 @@ import java.util.concurrent.Executor
 import javax.sql.DataSource
 
 /**
- * One short transaction whose waits all fit one budget. It starts before the connection is asked for, and before each
+ * One short transaction whose waits all fit one budget. It starts before the connection is asked for, which [dataSource] must
+ * give or refuse within it: a running server passes the ones of [ConfigurationConnections]. Before each
  * statement the time still left becomes that statement's limit in PostgreSQL, for its work and for its locks. The connection
  * also gets a read limit [SOCKET_GRACE] longer than the budget, for a server that accepts and never answers.
  */
@@ -49,7 +50,7 @@ internal class ConfigurationWorkBudget(
             // To PostgreSQL a limit of 0 means none, so a spent budget ends the transaction instead.
             if (left < 1) throw QueryTimeoutException("configuration_work_budget_spent")
             val connection = stmt.connection
-            connection.setNetworkTimeout(DIRECT, SOCKET_LIMIT_MILLIS)
+            connection.setNetworkTimeout(DIRECT, SOCKET_LIMIT.toMillis().toInt())
             connection.prepareStatement(LIMITS).use { limits ->
                 limits.setString(1, "${left}ms")
                 limits.setString(2, "${left}ms")
@@ -61,7 +62,7 @@ internal class ConfigurationWorkBudget(
     companion object {
         val BUDGET: Duration = Duration.ofSeconds(5)
         val SOCKET_GRACE: Duration = Duration.ofSeconds(5)
-        private val SOCKET_LIMIT_MILLIS = BUDGET.plus(SOCKET_GRACE).toMillis().toInt()
+        val SOCKET_LIMIT: Duration = BUDGET.plus(SOCKET_GRACE)
         private const val LIMITS = "SELECT set_config('lock_timeout', ?, true), set_config('statement_timeout', ?, true)"
         private val DIRECT = Executor { it.run() }
     }

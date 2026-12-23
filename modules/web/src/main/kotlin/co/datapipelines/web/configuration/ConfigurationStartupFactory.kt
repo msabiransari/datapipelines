@@ -17,6 +17,7 @@ import co.datapipelines.application.configuration.SettingsCatalog
 import co.datapipelines.application.configuration.SettingsCatalogLoader
 import co.datapipelines.application.configuration.StartupInput
 import co.datapipelines.application.configurationstore.BoundedConfigurationStore
+import co.datapipelines.application.configurationstore.ConfigurationConnections
 import co.datapipelines.application.configurationstore.ConfigurationProcess
 import co.datapipelines.application.configurationstore.MetadataConfigurationObservations
 import co.datapipelines.application.configurationstore.MetadataConfigurationStore
@@ -97,16 +98,19 @@ class ConfigurationStartupFactory {
         catalog: SettingsCatalog,
     ): ConfigurationImportInputs = ConfigurationImportInputs { DeploymentConfigurationInputs(environment, catalog).read() }
 
+    /** For the reads, the reports and the status of a running server. The import and the commands use the metadata pool. */
+    @Bean
+    fun configurationConnections(dataSource: DataSource): ConfigurationConnections = ConfigurationConnections.over(dataSource)
+
     /** The label of the process is generated, because a host name or a path would say where it runs. */
     @Bean
     fun configurationObservations(
-        dataSource: DataSource,
-        @Qualifier("metadataTransactionManager") transactions: PlatformTransactionManager,
+        connections: ConfigurationConnections,
         properties: ConfigurationRefreshProperties,
         build: ObjectProvider<BuildProperties>,
     ): ConfigurationObservations {
         val process = ConfigurationProcess.of("i-" + UUID.randomUUID().toString().take(LABEL_CHARS), build.ifAvailable?.version)
-        return MetadataConfigurationObservations(dataSource, transactions, process, properties.timings)
+        return MetadataConfigurationObservations(connections.dataSource, connections.transactions, process, properties.timings)
     }
 
     @Bean
@@ -117,7 +121,7 @@ class ConfigurationStartupFactory {
         store: ConfigurationStore,
         environment: ConfigurableEnvironment,
         dataSource: DataSource,
-        @Qualifier("metadataTransactionManager") transactions: PlatformTransactionManager,
+        connections: ConfigurationConnections,
         notifier: ConfigurationChangeNotifier,
         inputs: ConfigurationImportInputs,
         observations: ConfigurationObservations,
@@ -135,7 +139,7 @@ class ConfigurationStartupFactory {
                 newGeneration = UUID::randomUUID,
                 now = { metadataConfigurationTime(dataSource) },
                 notifier = notifier,
-                reads = BoundedConfigurationStore(dataSource, transactions),
+                reads = BoundedConfigurationStore(connections.dataSource, connections.transactions),
                 publishes = false,
             )
         return ConfigurationInitializer(provider, engine, adapters, observations, participants.orderedStream().toList(), events) {

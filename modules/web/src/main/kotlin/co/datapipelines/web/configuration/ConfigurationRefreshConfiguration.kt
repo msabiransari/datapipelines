@@ -8,6 +8,7 @@ import co.datapipelines.application.configuration.ConfigurationSnapshotProvider
 import co.datapipelines.application.configuration.ConfigurationStatus
 import co.datapipelines.application.configuration.SettingsAdapterRegistry
 import co.datapipelines.application.configuration.SettingsCatalog
+import co.datapipelines.application.configurationstore.ConfigurationConnections
 import co.datapipelines.application.configurationstore.MetadataConfigurationStatus
 import co.datapipelines.scheduler.LaunchPermission
 import co.datapipelines.scheduler.SchedulerAdmission
@@ -82,12 +83,13 @@ class ConfigurationRefreshConfiguration {
 
     @Bean
     fun configurationStatus(
-        dataSource: DataSource,
-        @Qualifier("metadataTransactionManager") transactions: PlatformTransactionManager,
+        connections: ConfigurationConnections,
         properties: ConfigurationRefreshProperties,
         initialized: InitializedConfiguration,
     ): ConfigurationStatus =
-        ConfigurationStatus(MetadataConfigurationStatus(dataSource, transactions), properties.pollSeconds) { initialized.servingBoot?.id }
+        ConfigurationStatus(MetadataConfigurationStatus(connections.dataSource, connections.transactions), properties.pollSeconds) {
+            initialized.servingBoot?.id
+        }
 
     @Bean
     fun serverConfigurationCommands(

@@ -114,6 +114,7 @@ waived-for-cost co.datapipelines.config.SampleRoleProvisioningIntegrationTest  s
 # the migrations under modules/app. The merge gate and CI run them; follow-up issue named in #995.
 waived-for-cost co.datapipelines.ApplicationSmokeTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.application.admission.WriteAdmissionStoreIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.configuration.ConfigurationConnectionsIntegrationTest  starts a container or context: PostgreSQLContainer via SharedPostgres
 waived-for-cost co.datapipelines.application.configuration.ConfigurationObservationsIntegrationTest  starts a container or context: PostgreSQLContainer via SharedPostgres
 waived-for-cost co.datapipelines.application.configuration.ConfigurationStoreIntegrationTest  starts a container or context: PostgreSQLContainer via SharedPostgres
 waived-for-cost co.datapipelines.application.configuration.ConfigurationWorkBudgetIntegrationTest  starts a container or context: PostgreSQLContainer via SharedPostgres
