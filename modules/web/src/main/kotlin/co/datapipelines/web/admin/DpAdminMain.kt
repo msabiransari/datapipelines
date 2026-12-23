@@ -36,6 +36,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.TransactionException
 import org.springframework.transaction.support.TransactionTemplate
+import java.io.IOException
 import java.io.InputStream
 import java.io.PrintStream
 import java.sql.SQLException
@@ -51,7 +52,8 @@ import kotlin.system.exitProcess
  * Boots a minimal non-web Spring context with JDBC + Jackson only — no web listener, no Flyway,
  * no schedulers, no seeders, and no Redis — using the deployment's existing restricted runtime
  * database credentials. All framework output and diagnostics go to `stderr`. On exit 0,
- * `stdout` carries the single one-time authorization token (or rewrap summary). A nonzero
+ * `stdout` carries the single one-time authorization token, the rewrap summary, or the one JSON
+ * object of `config-export`, `config-reset` and `config-rotate-generation` (#1362). A nonzero
  * exit means nothing usable was delivered, and callers discard anything on `stdout`. The one
  * exception is `config-preflight` (#1361): its report is one JSON line on exit 0 and also on exit 1
  * when the report itself names a refusal. Its other failures leave `stdout` empty.
@@ -62,7 +64,8 @@ import kotlin.system.exitProcess
  * written to stdout, flushed and checked with `checkError()`. A failed write is a stderr diagnostic
  * and exit 1. So for every other command a nonzero exit means no usable output was delivered:
  * anything that reached stdout is discarded and the operator runs the command again (a second
- * bootstrap revokes the first authorization).
+ * bootstrap revokes the first authorization, and a reset or rotation with the same operation ID
+ * returns the receipt of the one that was committed).
  */
 object DpAdminMain {
     private const val EXIT_OK = 0
@@ -70,6 +73,8 @@ object DpAdminMain {
     private const val EXIT_USAGE = 2
     private const val MAX_CAUSE_DEPTH = 16
     private const val BOOTSTRAP_ADMIN_EMAIL_PROPERTY = "datapipelines.auth.bootstrap-admin-email"
+    private const val RESET_UNREADABLE =
+        "dp-admin: config-reset could not read its proposal from stdin; nothing was submitted. Run the command again."
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -123,11 +128,20 @@ object DpAdminMain {
         beforeIssue: () -> Unit = {},
         stdin: InputStream = System.`in`,
     ): Int {
+        // Only config-reset reads its document while the command is parsed, before any context exists: a failed read submits nothing.
         val command =
-            parseCommand(args) ?: run {
-                printUsage(err)
-                return EXIT_USAGE
+            try {
+                parseCommand(args, stdin)
+            } catch (
+                _: IOException,
+            ) {
+                err.println(RESET_UNREADABLE)
+                return EXIT_ERROR
             }
+        if (command == null) {
+            printUsage(err)
+            return EXIT_USAGE
+        }
         val outcome =
             runWithContext(propertyOverrides, err, closeContext, extraInitializers) { ctx ->
                 when (command) {
@@ -151,6 +165,10 @@ object DpAdminMain {
                     Command.ConfigurationPreflight -> {
                         val report = DpAdminConfigurationPreflight.run(ctx)
                         Outcome(if (report.errors.isEmpty()) EXIT_OK else EXIT_ERROR, report.json(), reportsRefusal = true)
+                    }
+
+                    is Command.Configuration -> {
+                        DpAdminConfigurationCommands.run(ctx, command.host, err)?.let { Outcome(EXIT_OK, it) } ?: FAILED
                     }
                 }
             }
@@ -205,10 +223,17 @@ object DpAdminMain {
         ) : Command
 
         data object ConfigurationPreflight : Command
+
+        class Configuration(
+            val host: DpAdminConfigurationCommands.HostRequest,
+        ) : Command
     }
 
     @Suppress("ReturnCount")
-    private fun parseCommand(args: Array<String>): Command? {
+    private fun parseCommand(
+        args: Array<String>,
+        stdin: InputStream,
+    ): Command? {
         if (args.isEmpty()) return null
         return when (args[0]) {
             "mfa-bootstrap" -> {
@@ -225,6 +250,10 @@ object DpAdminMain {
 
             "config-preflight" -> {
                 Command.ConfigurationPreflight.takeIf { args.size == 1 }
+            }
+
+            "config-export", "config-reset", "config-rotate-generation" -> {
+                DpAdminConfigurationCommands.parse(args[0], args.drop(1), stdin)?.let(Command::Configuration)
             }
 
             else -> {
@@ -529,6 +558,7 @@ object DpAdminMain {
         err.println("  dp-admin mfa-rewrap [--batch-size <1..1000>]")
         DpAdminBusinessCommands.printUsageLines(err)
         err.println("  dp-admin config-preflight")
+        DpAdminConfigurationCommands.printUsageLines(err)
     }
 
     private class EnvKeyProviderConfig(

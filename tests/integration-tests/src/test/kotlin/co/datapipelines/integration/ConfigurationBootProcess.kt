@@ -103,21 +103,69 @@ internal class ConfigurationBootProcess(
             properties: Map<String, String>,
             boundary: String,
         ): ConfigurationBootProcess {
-            val fixture = crashFixture(directory)
-            return ConfigurationBootProcess(
+            val fixture =
+                probeFixture(directory, ConfigurationCrashProbe::class.java, crashClasses, listOf("configuration/bootstrap-catalog.yml"))
+            return probe(
                 directory,
-                listOf(
-                    "-Dloader.main=${ConfigurationCrashProbe::class.java.name}",
-                    "-Dloader.path=$fixture",
-                    "-jar",
-                    bootJar().toString(),
-                    boundary,
-                ) + properties.map { (key, value) -> "--$key=$value" },
+                fixture,
+                ConfigurationCrashProbe::class.java,
+                properties.map { (key, value) ->
+                    "--$key=$value"
+                },
+                boundary,
             )
         }
 
-        private fun crashFixture(directory: Path): Path {
-            val probe = ConfigurationCrashProbe::class.java
+        /** `dp-admin` with [args] in a JVM of its own that stops at one edge of its commit, over the login in [environment]. */
+        fun commandProbe(
+            directory: Path,
+            environment: Map<String, String>,
+            boundary: String,
+            args: List<String>,
+        ): ConfigurationBootProcess {
+            val probe = ConfigurationCommandProbe::class.java
+            return probe(directory, probeFixture(directory, probe, commandClasses, shippedCatalogs), probe, args, boundary, environment)
+        }
+
+        private fun probe(
+            directory: Path,
+            fixture: Path,
+            main: Class<*>,
+            args: List<String>,
+            boundary: String,
+            environment: Map<String, String> = emptyMap(),
+        ): ConfigurationBootProcess {
+            val launch = listOf("-Dloader.main=${main.name}", "-Dloader.path=$fixture", "-jar", bootJar().toString(), boundary)
+            return ConfigurationBootProcess(directory, launch + args, environment)
+        }
+
+        private val crashClasses =
+            setOf(
+                "ConfigurationCrashProbe",
+                "ConfigurationBootInputs",
+                "ConfigurationFirstRead",
+                "ConfigurationProbeWiringKt",
+                "ConfigurationTestSetting",
+            )
+        private val commandClasses =
+            setOf(
+                "ConfigurationCommandProbe",
+                "ConfigurationProbeWiringKt",
+                "ConfigurationTestSetting",
+                "ConfigurationUpgradeFixtureKt",
+                "ShippedAdapters",
+                "ShippedSettings",
+            )
+        private val shippedCatalogs =
+            listOf("window-history", "value-first-history", "promoted-window", "first-writer-catalog").map { "upgrade/$it.yml" }
+
+        // Copies only [classNames]. The application must not discover other suites' Spring configuration.
+        private fun probeFixture(
+            directory: Path,
+            probe: Class<*>,
+            classNames: Set<String>,
+            resources: List<String>,
+        ): Path {
             val classes =
                 Path.of(
                     probe.protectionDomain.codeSource.location
@@ -126,16 +174,6 @@ internal class ConfigurationBootProcess(
             val packagePath = probe.packageName.replace('.', '/')
             val fixture = Files.createTempDirectory(directory, "configuration-crash-fixture-")
             val target = Files.createDirectories(fixture.resolve(packagePath))
-            val classNames =
-                setOf(
-                    "ConfigurationCrashProbe",
-                    "ConfigurationBootInputs",
-                    "ConfigurationFirstRead",
-                    "ConfigurationProbeWiringKt",
-                    "ConfigurationTestSetting",
-                )
-
-            // Copy only probe classes. The application must not discover other suites' Spring configuration.
             Files.list(classes.resolve(packagePath)).use { paths ->
                 paths
                     .filter { path ->
@@ -143,9 +181,10 @@ internal class ConfigurationBootProcess(
                         name.endsWith(".class") && name.substringBefore('$').removeSuffix(".class") in classNames
                     }.forEach { Files.copy(it, target.resolve(it.fileName)) }
             }
-            val resource = "configuration/bootstrap-catalog.yml"
-            Files.createDirectories(fixture.resolve("configuration"))
-            requireNotNull(probe.getResourceAsStream("/$resource")).use { Files.copy(it, fixture.resolve(resource)) }
+            resources.forEach { resource ->
+                Files.createDirectories(fixture.resolve(resource).parent)
+                requireNotNull(probe.getResourceAsStream("/$resource")).use { Files.copy(it, fixture.resolve(resource)) }
+            }
             return fixture
         }
 

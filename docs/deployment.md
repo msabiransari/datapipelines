@@ -1,9 +1,9 @@
 # Deployment & Packaging Specification
 
-**Status:** v1.98
+**Status:** v1.101
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-23
 
 ---
 
@@ -375,7 +375,7 @@ The app **fail-fasts** on startup if any of the following is missing. Full defin
    - **First admin (OIDC-only):** sign in once through the configured IdP so the bootstrap admin row is materialized and lands on `/auth/mfa/enroll`, then run `dp-admin mfa-bootstrap --bootstrap-admin` (or `--member <uuid>` for any eligible active human member) on the host. `dp-admin` runs under the existing restricted runtime database login and never creates or elevates users. Issuing the token ends every open sign-in for that member. Sign in again and enter the token on the new `/auth/mfa/enroll` page within 15 minutes.
    - **Subsequent members & assisted recovery:** any enrolled super admin calls `POST /api/v1/auth/mfa/members/{id}/recovery` to reset a member's factor (immediately invalidating all active sessions across replicas) and obtain a 15-minute single-use enrollment token (`Cache-Control: no-store`). If the last super admin loses their authenticator, recover them on the host with `dp-admin mfa-bootstrap --bootstrap-admin` or `dp-admin mfa-bootstrap --member <uuid>`. Issuing the token ends every open sign-in for that member. Sign in again and enter the token on the new `/auth/mfa/enroll` page within 15 minutes.
    - **Encryption key rotation rewrap:** after every replica is running with the new key version as current (for multi-replica rolling restarts, configure the new key everywhere before switching `datapipelines.db.encryption-key-current`), run `dp-admin mfa-rewrap --batch-size 100` until one run exits `0` with stdout `rewrapped=<n> remaining=0 pending=0 current_key_version=<v>`. On exit `0`, stdout prints `rewrapped=<n> remaining=<n> pending=<n> current_key_version=<v>`: `remaining` counts active authenticators still on an older key (run `dp-admin mfa-rewrap` again to rewrap them), and `pending` counts every setup in progress (enrollment or replacement) still open on an older key. Each run first closes the setups on an older key that expired more than a minute ago, waiting for one that is completing at that moment, so a setup leaves `pending` only by completing (its seed is then counted in `remaining`) or by being closed (`pending` above `0` with no failed row is exit `0` — wait until those setups finish or expire, then run `dp-admin mfa-rewrap` again after the minute has passed). Each member's seed is rewrapped in its own transaction. A seed that cannot be opened, resealed or verified is left as it was and passed over; the run then exits `1` with nothing on stdout, and stderr names each such member (`dp-admin: rewrap failed member=<uuid> failure=<class>`) and ends with `dp-admin: rewrap incomplete rewrapped=<n> failed=<n> remaining=<n> pending=<n> current_key_version=<v>`. Seeds rewrapped in that run stay rewrapped. A failed seed keeps `remaining` above `0`, so the old key cannot be retired yet: reset that member's factor with assisted recovery or `dp-admin mfa-bootstrap --member <uuid>` (an inactive factor is no longer counted), then run the rewrap again. Remove an additional version (by deleting its entry from `datapipelines.db.encryption-keys`) only after every replica runs with a newer version as current, one `dp-admin mfa-rewrap` run prints `remaining=0 pending=0`, and every other store in the [shared-key retirement checklist](datasources.md#73-key-rotation) is clear of that version. Version 1 (`datapipelines.db.encryption-key`) stays configured: the shipped `env` provider refuses to start without it.
-   - **Exit codes and stdout:** `dp-admin` writes its one stdout line (the token, the rewrap summary, or the configuration report) as its last step. Every command except `config-preflight` writes it only on exit `0`. For those commands a nonzero exit means no usable output was delivered: discard anything that reached stdout and run the command again (a second `mfa-bootstrap` revokes the first authorization). `config-preflight` also writes its report on exit `1` when the upgrade would be refused, so read that report ([§8.2](#82-database-migrations)). Exit `1` with an empty stdout means it could not produce a report, and stderr says why. Exit `2` is a usage error. A failure while the command shuts down after its result is one stderr line and does not change the exit code.
+   - **Exit codes and stdout:** `dp-admin` writes its one stdout line (the token, the rewrap summary, the configuration report, or the JSON object of `config-export`, `config-reset` and `config-rotate-generation`) as its last step. Every command except `config-preflight` writes it only on exit `0`. For those commands a nonzero exit means no usable output was delivered: discard anything that reached stdout and run the command again (a second `mfa-bootstrap` revokes the first authorization; a `config-reset` or `config-rotate-generation` repeated with the same arguments returns the receipt of the change it already made, [§8.2](#82-database-migrations)). `config-preflight` also writes its report on exit `1` when the upgrade would be refused, so read that report ([§8.2](#82-database-migrations)). Exit `1` with an empty stdout means it could not produce a report, and stderr says why. Exit `2` is a usage error. A failure while the command shuts down after its result is one stderr line and does not change the exit code.
    - **Optional Business metadata bootstrap and recovery (#1292):** gated on `DATAPIPELINES_BUSINESS_ENABLED=true` (exits `1` when disabled). `dp-admin` exposes three internal host commands using the restricted runtime database login:
      - `dp-admin business-bootstrap --target <uuid> --operator <id> --evidence <ref> --reason <code> --revision <positive-int>` — valid only while setup is incomplete and no usable administrator exists (an active person with an active, currently valid "business.admin" grant at Business scope); persists only the SHA-256 digest of a 256-bit 10-minute one-time proof, supersedes prior pending bootstrap proofs, and writes only the token to stdout on exit `0`.
      - `dp-admin business-recover --target <uuid> --operator <id> --reviewer <id> --evidence <ref> --reason <code> --revision <positive-int>` — break-glass recovery valid only after prior setup and total administrator loss (zero usable administrators), requiring a reviewer distinct from both operator and target; writes only the 10-minute one-time token to stdout on exit `0`.
@@ -1343,6 +1343,116 @@ The one line on stdout is a JSON report:
 
 The preview describes the database at that moment. Startup reads it again under its lock and decides for itself.
 
+**Inspect the stored configuration (`dp-admin config-export`, #1362).** Prints the active values as one JSON line. It
+takes no arguments and no input, and writes nothing.
+
+```json
+{"generation":"…","revision":4,"values":{"…":14},"origins":{"…":{"value":14,"input_kind":"packaged_default","alias":null}}}
+```
+
+- `values` holds the stored value of every managed setting and `origins` holds its baseline, the value a reset returns
+  to. `input_kind` and `alias` say where the baseline came from when the setting became managed.
+- `null` means the setting is absent.
+- The export is complete or there is none. When one stored value is missing or not valid, or this build cannot read the
+  database, the command exits `1` with an empty stdout and stderr gives the reason and the setting's key.
+- A build without managed settings prints empty `values` and `origins`.
+
+**Repair a stored value (`dp-admin config-reset`, #1362).** Use this when a stored value prevents the servers from
+starting. Use the same build as the last server that started: a build with a different release history is refused
+(`incompatible`). Find the active generation and revision in stderr of the refused command or in the last export.
+
+```bash
+docker compose -f deploy/compose.yml run --rm --no-deps -T --entrypoint dp-admin datapipelines config-reset \
+  --operator "<name>" --reason "<why>" \
+  --expected-generation <uuid> --expected-revision <n> --operation-id <new uuid> < proposal.json
+```
+
+The proposal is a JSON document of at most 64 KiB on stdin:
+
+```json
+{"changes":[{"key":"…","action":"set","value":9},{"key":"…","action":"reset"}]}
+```
+
+- `set` stores the given value. `reset` returns the setting to its stored baseline. Neither reads a deployment value.
+- One proposal must repair every broken setting. If anything is still missing or not valid after the changes, the whole
+  proposal is refused and the database is unchanged.
+- A document longer than 64 KiB is refused like any other invalid one (`malformed_proposal`), whatever it holds.
+- The repair is a new revision with a receipt and an audit event. Earlier revisions stay as they were.
+- It repairs values only. It does not repair a lost baseline, a damaged release history or a dangling pointer. Restore
+  a verified backup for those.
+- Do not put a secret in `--operator`, `--reason`, `--backup-ref` or a value. All four are stored, each in its own place:
+
+  | Input | Stored in | Shown in the history |
+  |---|---|---|
+  | `--operator` | The actor of the revision, the accepted command and the audit event, as `host:<name>` | The actor, as `host:<name>`. A principal ID or `system:upgrade` typed here is stored and shown the same way. |
+  | `--reason`, `--backup-ref` | The accepted command only ([Metadata DB §4.93](metadata-db.md#493-system_config_commands-1360-v78)) | Nothing. They are kept for audit, and so that a repeat of the same command is recognized. |
+  | A value in the proposal | The revision and the accepted command | The value before and after each changed key, with a secret's value left out |
+
+  The history does not show the submitted document.
+
+**Start a new generation after a restore (`dp-admin config-rotate-generation`, #1362).** A restored database holds an
+older revision number that the running servers and open editors may have seen before with other values. A new
+generation makes every earlier tag stale. The values, baselines and installed release steps are carried over unchanged.
+
+The command cannot tell whether other servers are still running or whether the backup is the right one. Before you run
+it:
+
+1. Drain the writers and stop every instance.
+2. Isolate the database so that no other server can reach it. An absent heartbeat is not proof of isolation.
+3. Confirm out of band which backup was restored and that the deployment material (image, environment, configuration
+   files, encryption keys) belongs to it. Keep that evidence yourself. `--backup-ref` records only a reference to it.
+4. If results are shared, quarantine them ([§7.2](#72-redis)). Rotation does not do it.
+5. Run `config-export` and compare the values with the backup you intended to restore.
+
+```bash
+docker compose -f deploy/compose.yml run --rm --no-deps -T --entrypoint dp-admin datapipelines config-rotate-generation \
+  --operator "<name>" --reason "<why>" \
+  --expected-generation <uuid> --expected-revision <n> --operation-id <new uuid> --backup-ref "<reference>"
+```
+
+Then run `config-export` again. Its generation must be the receipt's `new_generation`, its revision `1` and its values
+those you compared before. End the isolation only when all of them agree. On any doubt keep it in place.
+
+Use the build that last started on the restored database. A build with a different release history is refused
+(`incompatible`), whether it is older or newer. Upgrade after the rotation.
+
+**Rules both changes share.**
+
+- Every flag is required once, with its value as a separate argument. Limits are 128 characters for the operator, 512
+  for the reason and 256 for the backup reference, without control characters. UUIDs are lowercase with hyphens.
+- `--expected-generation` and `--expected-revision` must name the active revision, otherwise the command is refused
+  (`stale`).
+- Create a new `--operation-id` for each change. If the answer was lost, run the **same** command again with the same
+  arguments and proposal. It returns the first receipt with `"replayed":true` and changes nothing. The same ID with
+  anything different is refused (`command_conflict`), including a number sent in another form: `7.0` and `7e0` are not
+  `7`. After `commit_failed` the outcome is not known, and this repeat settles it.
+- Success writes a receipt to stdout and exits `0`. `config-reset` prints `operation_id`, `generation`, `revision`,
+  `changed_keys`, `saved_at` and `replayed`. `config-rotate-generation` prints `operation_id`, `old_generation`,
+  `new_generation`, `head_revision` and `replayed`.
+
+| Exit | stdout | Meaning |
+|---|---|---|
+| `0` | JSON | The export, or the receipt of a committed or repeated change. |
+| `1` | Empty | Refused or failed. A refusal gives `reason=…` on stderr, the key and active revision when known, and a correlation ID, and tries to write one audit row with that ID, where storage permits (below). Any other failure says what failed in a `dp-admin:` line, without a reason or a correlation ID. |
+| `2` | Empty | Usage error: a flag is missing, repeated, unknown or malformed, `config-reset` got no proposal, or another command got input. |
+
+If `config-reset` cannot read its proposal from stdin, it exits `1` with one such line, which holds nothing of the input.
+Nothing was submitted and nothing was stored, so the same command can be run again on a sound input.
+
+These commands never import a configuration and never install a release step. On a database that has not completed its
+first start they exit `1`. A refused change (`config-reset` or `config-rotate-generation`) then tries to write one audit
+row and nothing more, where storage permits ([Metadata DB §4.94](metadata-db.md#494-system_config_audit-1360-v78)):
+
+- A migrated database on which nothing has started gets no row, because its first start refuses a store that holds any
+  event. The first import stays possible.
+- An initialized installation whose completion marker was reset or removed gets one row that names no revision, because
+  its stored history shows that the first import is behind it. Such an installation is damaged: the row records the
+  refusal and does not repair the marker. Recover it from a verified backup.
+- If the row cannot be written, the command still exits `1` with its original reason on stderr.
+
+`config-export`, a usage error (exit `2`), a proposal that could not be read and a repeated successful change write no
+audit row.
+
 **Configuration changes on later starts (#1361).** Each start compares the release history in the database with the one
 in the build.
 
@@ -2164,6 +2274,9 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-23 | v1.101 | configuration commands (#1362, round 4) | **§8.2** says that a proposal `config-reset` cannot read from stdin is a failure and not a refusal: exit `1`, one line on stderr, nothing submitted and no audit row. The exit-1 row says which stderr a refusal gives and which any other failure gives. A document longer than 64 KiB is refused like any other invalid one, whatever it holds. |
+| 2026-12-23 | v1.100 | configuration commands (#1362, round 3) | **§8.2** separates what the host commands store from what the history shows: the operator is the actor (`host:<name>`), the reason and the backup reference stay in the accepted command, and the history shows only the changed keys' before and after values, never the submitted document. The exit-1 row and the first-start paragraphs say that a refused change tries to write one audit row where storage permits: none on a database that never started, one without a revision on an initialized installation whose marker was reset or removed. A repeat under the same operation ID with a number in another form (`7.0`, `7e0` for `7`) is a conflict. |
+| 2026-12-22 | v1.99 | configuration commands (#1362) | **§8.2** adds the offline procedures: export, repair of a stored value, and a new generation after a restore, with the steps the operator confirms outside the command. **§5.1** adds the three commands to the stdout and exit rule. |
 | 2026-12-22 | v1.98 | configuration upgrades (#1361) | **§5.1** states the stdout and exit rule of `dp-admin config-preflight`. **§8.2** adds the preview command, what startup does for each release history, what a release that replaces managed values must disclose, and why an upgrade refused before any step lists no changes. **§8.3** runs the preview before the upgrade. |
 | 2026-12-22 | v1.97 | configuration bootstrap (#1360) | **§5.1 and §8.2** cover guarded startup and the V78 first import, including resolved deployment values and refusal before startup when a managed entry cannot be resolved. |
 | 2026-12-18 | v1.96 | 1293 (#1293, provider registry, round 5) | **§5.1, Business bullets:** the start-up order with Business enabled — public migration, provider configuration import, Business migration — and what an operator configures before enabling Business on an installation with identity links. |

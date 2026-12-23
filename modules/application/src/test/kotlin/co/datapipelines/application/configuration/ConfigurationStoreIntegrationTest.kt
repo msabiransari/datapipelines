@@ -5,12 +5,20 @@ import co.datapipelines.application.configurationstore.MetadataConfigurationStor
 import co.datapipelines.application.configurationstore.metadataConfigurationTime
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.node.ObjectNode
 import io.kotest.assertions.withClue
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.TransactionStatus
+import org.springframework.transaction.TransactionSystemException
+import org.springframework.transaction.support.TransactionTemplate
 import java.util.UUID
+import co.datapipelines.application.configuration.ConfigurationRefusalCode as Code
 
 class ConfigurationStoreIntegrationTest {
     @BeforeEach
@@ -107,6 +115,217 @@ class ConfigurationStoreIntegrationTest {
         val default = definition.shape.default as SettingDefault.Literal
         default.value.path("small~/").isBigDecimal shouldBe true
         roundTrip(fixture.catalog, fixture.registry, 8)
+    }
+
+    @Test
+    fun `every command returns and stores its documented example`() {
+        val tables = CommandTables()
+        val fixture = CommandFixture(tables)
+        val proposal = CommandDocuments.JSON.writeValueAsBytes(golden("proposal"))
+        val request = fixture.request()
+
+        fun at(minute: Int) {
+            fixture.now = fixture.now.plusSeconds(60L * minute - fixture.now.epochSecond % 3600)
+        }
+
+        val first = fixture.build().start()
+        first.preview(fixture.head(), proposal).payload() shouldBe golden("preview")
+        first
+            .preview(fixture.head(), edit(0))
+            .refusal()
+            .details()
+            .wire() shouldBe golden("validation-error")
+
+        at(minute = 1)
+        val operation = id("0b1")
+        val base = fixture.head()
+        first.save(base, proposal, operation).payload() shouldBe golden("receipt")
+        first.save(base, proposal, operation).payload() shouldBe golden("receipt").replayed()
+        CommandDocuments.JSON.readTree(tables.command()) shouldBe golden("stored-command")
+
+        at(minute = 2)
+        val third = fixture.build(CommandFixture.releases(3)).start()
+        third.server.historyDetail(request, 3).payload() shouldBe golden("history-detail")
+
+        at(minute = 3)
+        third.repair(fixture.head(), reset(DAYS), id("0b2")).payload()["changed_keys"].map { it.textValue() } shouldBe listOf(DAYS)
+        third.server.catalog(request).payload() shouldBe golden("catalog")
+        third.server.values(request).payload() shouldBe golden("values")
+        third.host.export(fixture.request(OPERATOR)).payload() shouldBe golden("values")
+        third.server.history(request).payload() shouldBe golden("history")
+
+        at(minute = 4)
+        fixture.generation = SECOND
+        val old = fixture.head()
+        third.rotate(old, id("0b3")).payload() shouldBe golden("rotation-receipt")
+        third.rotate(old, id("0b3")).refusal().reason shouldBe ConfigurationReason.GENERATION_CHANGED
+        val next = fixture.build(CommandFixture.releases(3))
+        next.rotate(old, id("0b3")).payload() shouldBe golden("rotation-receipt").replayed()
+    }
+
+    @Test
+    fun `a retry keeps the number kind of the accepted value`() {
+        val tables = CommandTables()
+        val fixture = CommandFixture(tables)
+        val build = fixture.build(numberedNote).start()
+        val base = fixture.head()
+        val first = id("0b1")
+        val proposal = numberToken("1e1", NOTE)
+        build.save(base, proposal).shouldRefuse(Code.READ_ONLY, ConfigurationReason.READ_ONLY, NOTE)
+        val receipt = build.repair(base, proposal, first).payload()
+        // JSONB respells the accepted token, so the stored request alone cannot tell 1e1 from 10.
+        val stored =
+            checkNotNull(
+                owner.queryForObject(
+                    "SELECT command_json FROM public.system_config_commands WHERE operation_id = ?",
+                    String::class.java,
+                    first,
+                ),
+            )
+        mapper.readTree(stored)["changes"].single()["value"].isIntegralNumber shouldBe true
+        build.repair(fixture.head(), edit(11, key = NOTE), id("0b2")).payload()
+        val current = fixture.head()
+        fixture.unchanged {
+            build.repair(base, proposal, first).payload() shouldBe receipt.replayed()
+            build.repair(base, edit(10, key = NOTE), first).shouldRefuse(Code.COMMAND_CONFLICT, ConfigurationReason.COMMAND_CONFLICT)
+        }
+        fixture.counts() shouldBe listOf(3, 2, 3)
+        fixture.failures() shouldBe
+            listOf(
+                listOf("save", ADMIN.actor, "invalid", "1", "[]", CORRELATION.toString()),
+                listOf("repair", OPERATOR.actor, "conflict", "${current.revision}", "[]", CORRELATION.toString()),
+            )
+    }
+
+    @Test
+    fun `a failure row needs a first import that has committed`() {
+        val tables = CommandTables()
+        val store = tables.commandStore()
+        val failure = CommandFailure(OPERATOR.actor, CommandKind.REPAIR, target = null, reason = "unavailable", correlationId = CORRELATION)
+        // A migrated database on which nothing has started stays empty.
+        store.recordFailure(failure)
+        tables.failures().shouldBeEmpty()
+
+        val owner = TransactionTemplate(DataSourceTransactionManager(checkNotNull(SharedPostgres.ownerJdbc.dataSource)))
+        owner.executeWithoutResult {
+            // A first import in flight: its revision is written on the owner's connection and committed to nobody else yet.
+            SharedPostgres.ownerJdbc.update(
+                "INSERT INTO public.system_config_revisions (generation, revision, versions_json, minimum_reader_version, values_json, " +
+                    "origins_json, actor, action) VALUES (?, 1, '{}', 1, '{}', '{}', 'system:import', 'import')",
+                UUID.randomUUID(),
+            )
+            store.recordFailure(failure)
+            tables.failures().shouldBeEmpty()
+        }
+        // Committed, the same history says the first import is behind it, and the refusal is recorded without a target.
+        store.recordFailure(failure)
+        tables.failures() shouldBe listOf(listOf("repair", OPERATOR.actor, "unavailable", null, "[]", CORRELATION.toString()))
+    }
+
+    /** The first catalog with the note as a reference-only number, which only a host repair may set. */
+    private val numberedNote =
+        CommandFixture
+            .releases(1)
+            .replace("example: hello\n", "example: 10\n")
+            .replace(
+                "type: string\n    constraints: {min_length: 0, max_length: 100}\n",
+                "type: number\n    constraints: {min: 0, max: 100}\n",
+            )
+
+    @Test
+    fun `a lost audit row takes the whole command with it`() {
+        val tables = CommandTables()
+        val fixture = CommandFixture(tables)
+        val build = fixture.build().start()
+        fixture.unchanged {
+            tables.failingAudit("success") {
+                build.save(fixture.head(), edit(7)).shouldRefuse(Code.UNAVAILABLE, ConfigurationReason.AUDIT_FAILED)
+            }
+        }
+        fixture.failures().single() shouldBe listOf("save", ADMIN.actor, "audit_failed", "1", "[]", CORRELATION.toString())
+        build.storageFailures.size shouldBe 1
+
+        tables
+            .failingAudit("failure") { build.save(fixture.head(), edit(CANARY)) }
+            .shouldRefuse(Code.INVALID, ConfigurationReason.INVALID_VALUE, DAYS)
+        fixture.failures().size shouldBe 1
+        build.storageFailures.size shouldBe 2
+        build.signals.shouldBeEmpty()
+    }
+
+    @Test
+    fun `a refused commit is recorded once it is known to have failed`() {
+        val tables = CommandTables()
+        val fixture = CommandFixture(tables)
+        val build = fixture.build().start()
+        fixture.unchanged {
+            tables.failingAudit("success", deferred = true) {
+                build.save(fixture.head(), edit(7)).shouldRefuse(Code.UNAVAILABLE, ConfigurationReason.COMMIT_FAILED)
+            }
+        }
+        fixture.failures().map { it[2] } shouldContainExactly listOf("unavailable")
+    }
+
+    @Test
+    fun `a commit whose answer was lost stands, and a retry finds it`() {
+        val tables = CommandTables()
+        val fixture = CommandFixture(tables)
+        fixture.build().start()
+        val lost = fixture.build(store = tables.commandStore { LostAnswer(it, commits = true) })
+        val base = fixture.head()
+        lost.save(base, edit(7), id("0b1")).shouldRefuse(Code.UNAVAILABLE, ConfigurationReason.COMMIT_FAILED)
+        fixture.head().revision shouldBe 2
+        fixture.failures().shouldBeEmpty()
+        lost.save(base, edit(7), id("0b1")).payload()["replayed"].booleanValue() shouldBe true
+    }
+
+    @Test
+    fun `a commit still in doubt records no failure`() {
+        val tables = CommandTables()
+        val fixture = CommandFixture(tables)
+        fixture.build().start()
+        lateinit var manager: LostAnswer
+        val hanging = fixture.build(store = tables.commandStore { LostAnswer(it, commits = false).also { made -> manager = made } })
+        val base = fixture.head()
+        try {
+            hanging.save(base, edit(7), id("0b1")).shouldRefuse(Code.UNAVAILABLE, ConfigurationReason.COMMIT_FAILED)
+        } finally {
+            manager.release()
+        }
+        fixture.failures().shouldBeEmpty()
+        hanging.storageFailures.size shouldBe 2
+        fixture.head() shouldBe base
+        hanging.save(base, edit(7), id("0b1")).payload()["replayed"].booleanValue() shouldBe false
+    }
+
+    @Test
+    fun `a damaged history answers with a closed reason`() {
+        val tables = CommandTables()
+        val fixture = CommandFixture(tables)
+        val build = fixture.build(CommandFixture.releases(3)).start()
+        tables.loseRelease(DAYS, version = 2)
+        build.server.values(fixture.request()).shouldRefuse(Code.UNAVAILABLE, ConfigurationReason.VERSION_GAP, DAYS)
+        build.repair(fixture.head(), reset(DAYS)).shouldRefuse(Code.UNAVAILABLE, ConfigurationReason.VERSION_GAP, DAYS)
+    }
+
+    private fun JsonNode.replayed(): JsonNode = deepCopy<ObjectNode>().put("replayed", true)
+
+    /** Loses the answer of the first commit, whether the database got it or not. */
+    private class LostAnswer(
+        private val delegate: PlatformTransactionManager,
+        private val commits: Boolean,
+    ) : PlatformTransactionManager by delegate {
+        private var held: TransactionStatus? = null
+        private var lost = false
+
+        override fun commit(status: TransactionStatus) {
+            if (lost) return delegate.commit(status)
+            lost = true
+            if (commits) delegate.commit(status) else held = status
+            throw TransactionSystemException(CANARY)
+        }
+
+        fun release() = delegate.rollback(checkNotNull(held))
     }
 
     private fun roundTrip(

@@ -1,0 +1,109 @@
+{
+    "generation": "00000000-0000-4000-8000-000000000001",
+    "revision": 4,
+    "items": [
+        {
+            "generation": "00000000-0000-4000-8000-000000000001",
+            "revision": 4,
+            "saved_at": "2026-01-01T00:03:00Z",
+            "actor": "host:Operator One",
+            "action": "repair",
+            "changes": [
+                {
+                    "key": "test.window-days",
+                    "action": "reset",
+                    "before": {
+                        "version": 3,
+                        "value": 10
+                    },
+                    "after": {
+                        "version": 3,
+                        "value": 14
+                    }
+                }
+            ]
+        },
+        {
+            "generation": "00000000-0000-4000-8000-000000000001",
+            "revision": 3,
+            "saved_at": "2026-01-01T00:02:00Z",
+            "actor": "system:upgrade",
+            "action": "upgrade",
+            "changes": [
+                {
+                    "key": "test.window-days",
+                    "action": "define",
+                    "before": {
+                        "version": 1,
+                        "value": 7
+                    },
+                    "after": {
+                        "version": 2,
+                        "value": 7
+                    }
+                },
+                {
+                    "key": "test.window-days",
+                    "action": "set",
+                    "before": {
+                        "version": 2,
+                        "value": 7
+                    },
+                    "after": {
+                        "version": 3,
+                        "value": 10
+                    }
+                }
+            ]
+        },
+        {
+            "generation": "00000000-0000-4000-8000-000000000001",
+            "revision": 2,
+            "saved_at": "2026-01-01T00:01:00Z",
+            "actor": "00000000-0000-4000-8000-0000000000a1",
+            "action": "save",
+            "changes": [
+                {
+                    "key": "test.window-days",
+                    "action": "set",
+                    "before": {
+                        "version": 1,
+                        "value": 14
+                    },
+                    "after": {
+                        "version": 1,
+                        "value": 7
+                    }
+                }
+            ]
+        },
+        {
+            "generation": "00000000-0000-4000-8000-000000000001",
+            "revision": 1,
+            "saved_at": "2026-01-01T00:00:00Z",
+            "actor": "system:import",
+            "action": "import",
+            "changes": [
+                {
+                    "key": "test.window-days",
+                    "action": "both",
+                    "before": null,
+                    "after": {
+                        "version": 1,
+                        "value": 14
+                    }
+                },
+                {
+                    "key": "test.window-note",
+                    "action": "both",
+                    "before": null,
+                    "after": {
+                        "version": 1,
+                        "value": null
+                    }
+                }
+            ]
+        }
+    ],
+    "next_cursor": null
+}

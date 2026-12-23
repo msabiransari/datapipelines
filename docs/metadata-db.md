@@ -1,9 +1,9 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.93 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.95 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-23
 
 ---
 
@@ -3178,12 +3178,42 @@ Immutable receipts keyed by `(request_generation, operation_id)`. Keep the actor
 original base and result receipt. A rotation receipt names the old generation and references revision 1 of the destination.
 Both base and result refer to durable revisions.
 
+- **One transaction (#1362).** A save, a repair and a rotation each lock the singleton, then append the revision, the
+  receipt and the success audit row and move the pointer. All of them commit or none does.
+- **Replay before comparison.** The receipt is looked up under the lock before the base is compared with the head. A caller
+  that lost the answer therefore gets the same receipt after the head has moved. Another actor, action, base, change,
+  reason or backup reference under the same key is a conflict. A `set` value compares by magnitude inside its JSON number
+  kind, so `7.0` and `7e0` are not `7`. JSONB respells a number in `command_json` (`1e1` is stored as `10`), so the
+  lookup joins the receipt to its result revision and takes each kind from that revision's `values_json` with its
+  `exact_numbers_json` (#1362).
+- **Reach of a receipt.** A save or repair receipt answers only while its generation is active. A rotation receipt is found
+  under the generation it left and answers only while its destination is active.
+- **Stored command.** `command_json` holds the action, the base and the accepted changes, and for a host command its reason
+  and backup reference. The operator is only in `actor`, as `host:<name>`, which no principal ID and no `system:` actor
+  can equal.
+- **Retention.** Receipts, revisions and audit rows are kept. Nothing in this module deletes them.
+
 ### 4.94 `system_config_audit` (#1360, V78)
 
 Append-only events for import, upgrade, save, repair and rotate. Each event includes a safe actor, outcome, optional
 closed reason, affected revision when known, correlation ID and database time. Changes are an ordered JSON array with
 actions set, reset, restore, define or both. Each element of an upgrade also holds the step's `policy` and the
 `release_identity` of the installed release history.
+
+- **Success rows (#1362).** One for each committed revision, in the transaction that commits it. If this row cannot be
+  written the command fails (`audit_failed`) and nothing is stored. A rotation changes no value, so its list is empty.
+- **Failure rows.** A refused save, repair or rotation attempts one row, in its own transaction after the command has
+  rolled back, wherever storage permits. Its reason is one of `denied`, `stale`, `conflict`, `invalid`, `incompatible`,
+  `audit_failed` and `unavailable`. It holds no submitted value. If the row cannot be written the caller still gets the
+  original refusal.
+- **Before the first start** a migrated database that holds no history gets no failure row. Startup refuses an installation
+  that has history but no completed marker, so such a row would block the first import. The database decides at the
+  insert: a completed marker, or any stored release entry or revision, admits the row. A first import that has not
+  committed is not seen, so it still gets a clean store.
+- **A damaged initialized copy** (its completion marker missing or reset while its release entries or revisions remain)
+  does get the row. Its target columns are `NULL` when no completed head could be read; the target is never taken from
+  the caller's expected revision. The marker is not repaired.
+- A replay writes no row, and neither does a read or a usage error.
 
 ### 4.95 `system_config_instances` (#1360, V78)
 
@@ -4285,6 +4315,8 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-23 | v1.95 | configuration commands (#1362, round 3) | **§4.93** says a replay compares each `set` value within its JSON number kind and reads the kind from the receipt's result revision, because JSONB respells `command_json`. **§4.94** states that a refused mutation attempts one failure row where storage permits: none on a database that never started and holds no history, one with NULL target columns on an initialized copy whose completion marker is missing or reset, and none for a read or a usage error. No DDL change. |
+| 2026-12-22 | v1.94 | configuration commands (#1362) | **§4.93** states the transaction, replay and conflict rules of a receipt and what `command_json` and a host `actor` hold. **§4.94** states when a success and a failure row is written, and that an installation that never started gets none. No DDL change. |
 | 2026-12-22 | v1.93 | configuration upgrades (#1361) | **§4.92** adds `initial_absent` to the origin of a reset baseline. **§4.94** adds `policy` and `release_identity` to the elements of an upgrade event. No DDL change. |
 | 2026-12-22 | v1.92 | configuration bootstrap (#1360) | **§4.90–§4.95, §5, §5A and §7.17** document the six V78 configuration tables, their local scope and runtime grants, and the first-run singleton. |
 | 2026-12-18 | v1.91 | startup order (#1293 round 5) | §Business V2: the provider configuration import commits between the public and the Business migration; the issuer backfill's ambiguous branch is unreachable under `uq_auth_providers_oidc_issuer`. No DDL change. Status line corrected from v1.89 (v1.90 had not raised it). |

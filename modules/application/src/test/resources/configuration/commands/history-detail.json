@@ -1,0 +1,53 @@
+{
+    "generation": "00000000-0000-4000-8000-000000000001",
+    "revision": 3,
+    "saved_at": "2026-01-01T00:02:00Z",
+    "actor": "system:upgrade",
+    "action": "upgrade",
+    "changes": [
+        {
+            "key": "test.window-days",
+            "action": "define",
+            "before": {
+                "version": 1,
+                "value": 7
+            },
+            "after": {
+                "version": 2,
+                "value": 7
+            }
+        },
+        {
+            "key": "test.window-days",
+            "action": "set",
+            "before": {
+                "version": 2,
+                "value": 7
+            },
+            "after": {
+                "version": 3,
+                "value": 10
+            }
+        }
+    ],
+    "values": {
+        "test.window-days": 10,
+        "test.window-note": null
+    },
+    "origins": {
+        "test.window-days": {
+            "value": 14,
+            "input_kind": "packaged_default",
+            "alias": null
+        },
+        "test.window-note": {
+            "value": null,
+            "input_kind": "packaged_default",
+            "alias": null
+        }
+    },
+    "versions": {
+        "test.window-days": 3,
+        "test.window-note": 1
+    }
+}
