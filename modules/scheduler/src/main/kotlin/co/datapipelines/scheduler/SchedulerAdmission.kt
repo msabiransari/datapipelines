@@ -30,6 +30,8 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class SchedulerAdmission(
     private val shutdownWait: Duration,
+    /** [LaunchPermission.closed]: the deployment's own decision that this process admits nothing more, read at every admission. */
+    private val closed: () -> Boolean = { false },
     /** Pauses db-scheduler's polling; a no-op where the scheduler never started (API mode). */
     private val pausePolling: () -> Unit = {},
 ) : SmartLifecycle {
@@ -41,10 +43,10 @@ class SchedulerAdmission(
     val launching: Int get() = inFlight.get()
 
     /** True while admissions are accepted. */
-    val isOpen: Boolean get() = open.get()
+    val isOpen: Boolean get() = open.get() && !isFenced
 
-    /** True once [fence] has closed this gate for the rest of the process. */
-    val isFenced: Boolean get() = fence.get()
+    /** True once [fence] or the deployment has closed this gate for the rest of the process. */
+    val isFenced: Boolean get() = fence.get() || closed()
 
     /**
      * Runs [body] inside the gate, or returns null WITHOUT running it when the gate is closed. The
@@ -54,7 +56,7 @@ class SchedulerAdmission(
     fun <T> admit(body: () -> T): T? {
         inFlight.incrementAndGet()
         try {
-            if (!open.get() || fence.get()) return null
+            if (!isOpen) return null
             return body()
         } finally {
             inFlight.decrementAndGet()
@@ -66,8 +68,8 @@ class SchedulerAdmission(
     }
 
     /**
-     * Closes the gate for good, in the order and with the wait of [stop]. Neither a later [start] nor the start gate opens it or
-     * the polling again: only a new process admits.
+     * Closes the gate for good and quiesces what is behind it, in the order and with the wait of [stop]. Neither a later [start]
+     * nor the start gate opens it or the polling again: only a new process admits.
      */
     fun fence() {
         fence.set(true)

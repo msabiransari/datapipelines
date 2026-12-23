@@ -1,5 +1,6 @@
 package co.datapipelines.scheduler
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
@@ -9,6 +10,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.time.Duration
 import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -271,6 +273,32 @@ class SchedulerPolicyIntegrationTest {
         h.worker.handle(run.id).shouldBeInstanceOf<WorkerDecision.RetryAt>()
         h.runs.find(run.id)!!.state shouldBe RunState.QUEUED
         h.executor.startCount.get() shouldBe 0
+    }
+
+    @Test
+    fun `a closed deployment refuses a queued and a revived delivery at the gate, before it reads or counts anything`() {
+        val permission =
+            object : LaunchPermission {
+                @Volatile override var closed = false
+
+                override fun permits(run: Admission): Boolean = true
+            }
+        val h = SchedulerHarness(launches = permission)
+        val run = dueRun(h)
+        permission.closed = true
+        val retry = WorkerDecision.RetryAt(h.clock.instant().plus(ScheduledRunWorker.SHUTDOWN_RETRY))
+
+        h.worker.handle(run.id) shouldBe retry
+
+        h.runs.find(run.id) shouldBe run
+        listOf(h.capacity.asked.get(), h.executor.prepared.size, h.executor.startCount.get()) shouldBe listOf(0, 0, 0)
+
+        val revived = JsonNodeFactory.instance.objectNode()
+        h.runs.claim(run.id, UUID.randomUUID(), revived, "a lost worker", h.clock.instant()) shouldBe true
+        val starting = h.runs.find(run.id)
+        h.worker.handle(run.id) shouldBe retry
+        h.runs.find(run.id) shouldBe starting
+        starting?.state shouldBe RunState.STARTING
     }
 
     @Test

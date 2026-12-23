@@ -4,6 +4,7 @@ import co.datapipelines.pipeline.PipelineErrorCodes
 import com.github.kagkarlsson.scheduler.Scheduler
 import com.github.kagkarlsson.scheduler.SchedulerState
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
@@ -81,6 +82,22 @@ class SchedulerUnitTest {
         admission.fence()
 
         listOf(admission.isFenced, admission.isOpen, admission.admit { 1 }, pauses) shouldBe listOf(true, false, null, 1)
+        admission.start()
+        listOf(admission.isOpen, admission.admit { 1 }) shouldBe listOf(false, null)
+    }
+
+    @Test
+    fun `the deployment closes the gate at once, before anything pauses the polling, and no start opens it`() {
+        var closed = false
+        var pauses = 0
+        val admission = SchedulerAdmission(Duration.ZERO, { closed }, pausePolling = { pauses++ })
+        admission.start()
+        admission.admit { 1 } shouldBe 1
+
+        val during = admission.admit { 1.also { closed = true } }
+
+        withClue("a launch that was already inside goes on") { during shouldBe 1 }
+        listOf(admission.isFenced, admission.isOpen, admission.admit { 1 }, pauses) shouldBe listOf(true, false, null, 0)
         admission.start()
         listOf(admission.isOpen, admission.admit { 1 }) shouldBe listOf(false, null)
     }

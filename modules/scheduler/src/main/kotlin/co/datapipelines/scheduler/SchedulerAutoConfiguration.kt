@@ -119,13 +119,17 @@ class SchedulerAutoConfiguration {
     /**
      * The admission gate — the lifecycle bean that stops BEFORE the execution drain (record §7.2,
      * A7). The `Scheduler` is looked up lazily: it depends on the task beans, which depend on the
-     * worker, which depends on this gate.
+     * worker, which depends on this gate. The permission is looked up lazily too, at the first admission.
      */
     @Bean
     fun schedulerAdmission(
         properties: SchedulerProperties,
         scheduler: ObjectProvider<Scheduler>,
-    ): SchedulerAdmission = SchedulerAdmission(properties.shutdownWait) { scheduler.ifAvailable?.pause() }
+        launches: ObjectProvider<LaunchPermission>,
+    ): SchedulerAdmission {
+        val permission by lazy { launches.ifAvailable ?: LaunchPermission.ALWAYS }
+        return SchedulerAdmission(properties.shutdownWait, { permission.closed }) { scheduler.ifAvailable?.pause() }
+    }
 
     @Bean
     @Suppress("LongParameterList") // the dispatcher's collaborators, each one a step of its KDoc

@@ -223,8 +223,11 @@ A dispatching instance starts polling after it has read the settings held in Pos
 it cannot confirm the settings it runs ([Deployment §6.2](deployment.md#62-multi-instance-horizontal-scaling-production)),
 a worker that takes a run which needs a managed setting puts it back for 10 seconds, before it asks for capacity and
 without claiming the run; every other run goes on. When the instance finds a settings history it must not go on with, its
-admission gate closes for good: polling stops, launches in progress get the wait of §8.2, and only a restart opens the gate
-again. Its queued runs are taken by the other instances.
+admission gate closes for good, for every run. The gate reads that decision itself at each delivery, so nothing starts after
+it, a revived delivery is not examined, and a refused run stays `queued` without an attempt counted. The rest follows on a
+thread of its own: polling stops, launches in progress get the wait of §8.2, and running executions are cancelled. The system
+jobs of §8.5 do not pass the gate; they end when polling stops. Only a restart opens the gate again. Its queued runs are taken
+by the other instances.
 
 ### 8.3 Watching it
 
@@ -271,7 +274,7 @@ for the dispatcher, the reconciler and the notifier); the boot refuses a smaller
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-23 | v1.15 | configuration refresh (#1363) | New **§8.2A**: polling starts after the first read of the installed settings, a run that needs a managed setting waits while they cannot be confirmed, and an incompatible history closes the admission gate until a restart. |
+| 2026-12-23 | v1.15 | configuration refresh (#1363) | New **§8.2A**: polling starts after the first read of the installed settings, a run that needs a managed setting waits while they cannot be confirmed, and an incompatible history closes the admission gate, at the moment it is found, until a restart. |
 | 2026-11-14 | v1.14 | 957 (#957) | §6: the system identity holds five permissions, `lake.maintain` only with no workspace. §8.1: `threads` default 2 → 3. New **§8.5 System jobs**: `KeyedSystemJob`, `RecurringSystemJob` and `SystemJobQueue` (enqueue-if-absent, move a queued instance only); the lake's `lake-maintenance` task is the first; threads ≥ maintenance slots + 2. |
 | 2026-11-12 | v1.13 | 325 (#325) | §5.1: the lifecycle-write bound is capped at 25 s below the 30 s start wait (else a fail-closed run ends `unknown`, not `record_unwritable`); a refused run's late RUNNING insert is reaped by the stale sweep beside its `record_unwritable` trail — stated, not fixed. |
 | 2026-11-11 | v1.12 | #786 U2 schedules pin exact versions | §1, §2.1: payload schema 2 — `{"pipeline", "version": <int>}` pins one exact version; `current`/`latest` refused by name; the pin is validated at save under the pinned pipeline's workspace guard (eligible: RELEASED, or DRAFT where authoring is enabled); a stored schema-1 payload is refused `payload_schema_unsupported`, never upgraded at read time; the upgrade converts live schema-1 schedules in place (only the version selector changes). §5: `not_started` gains `version_not_eligible` and `payload_schema_unsupported` (both block); `pointer_null` is schema-1 history. Round 7: the launch re-checks the pinned version's eligibility on the same read as the body (a prepared copy can outlive a repin and the old version's discard); the conversion pins each queued run to ITS OWN pipeline's CURRENT. |

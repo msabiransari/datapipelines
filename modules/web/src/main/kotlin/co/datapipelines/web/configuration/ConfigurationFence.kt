@@ -13,9 +13,10 @@ data class ConfigurationAdmissionChanged(
 )
 
 /**
- * Quiesces this process once the primary has proved that it holds a history it must not go on with: the scheduler's gate closes
- * for good and its polling pauses, launches in progress get their bounded wait, and then the executions of this process are
- * cancelled as a shutdown cancels them. The work runs once, on its own thread, because it waits.
+ * Quiesces this process once the primary has proved that it holds a history it must not go on with: the scheduler's polling
+ * pauses, launches in progress get their bounded wait, and then the executions of this process are cancelled as a shutdown
+ * cancels them. The work runs once, on its own thread, because it waits. It does not have to be quick: the scheduler's gate
+ * refuses every new launch from the latch itself ([ManagedLaunches.closed]).
  */
 class ConfigurationFence(
     private val scheduler: () -> SchedulerAdmission?,
