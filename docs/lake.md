@@ -537,13 +537,16 @@ nothing is committed. When the rows are too
 wide for one full-row sort in the staging memory limit (#1306), the scan first resolves the order over the sort keys and
 the rows' physical ids, then reads the staged rows in bounded batches, within the same memory and scratch limits. Each
 batch reads the staged result once, so such an append takes longer, under the node's usual timeout. Measured on
-2026-12-22 (#1317), at the shipped limits on a 96-CPU workstation (80 usable by the run) with NVMe scratch: 4,096 rows
-of 100,000 bytes published in 46 s, and 400,000 rows of 8,000 bytes (3,200,000,000 bytes of text, which the append's own
-SQL expanded from a small input) did not publish. In both of its two runs the 300 s node timeout expired while the
-batched scan was active, 247.9 s and 247.2 s after it took over. By the time each append stopped, 294,912 and 299,008
-rows had reached the writer and its `COPY` had not started. Reading the batches took 34 to 35 s of the scan and feeding
-the writer's database 216 to 218 s. Each delivery ended `FAILED` in phase `publish` and nothing was committed. The large
-runs were cut off, so they give no completed time or rate, and other shapes and hosts need their own measurement. A scan that still
+2026-12-23 (#1317) at revision `976aeed89`, at the shipped limits (1 GiB staging memory, 4 threads, 10 GiB scratch, the
+60 s statement and 300 s node timeouts) on a 96-CPU workstation (80 usable by the run, 200 GiB of memory) with NVMe
+scratch, while the host carried other work (13 to 14% of its CPU busy, all its running tasks stalled on I/O 57 to 59% of
+the time): 4,096 rows of 100,000 bytes published in 49 s, and 400,000 rows of 8,000 bytes (3,200,000,000 bytes of text,
+which the append's own SQL expanded from a small input) did not publish. In both of its two runs the 300 s node timeout
+expired while the batched scan was active, 242.0 s and 243.7 s after it took over. By the time each append stopped,
+257,280 and 276,480 rows had reached the writer and its `COPY` had not started. Reading the batches took 33 to 34 s of
+the scan and feeding the writer's database 206 to 208 s. Each delivery ended `FAILED` in phase `publish` and nothing was
+committed. The two runs' load stayed within the comparison bounds fixed before the measurement, so they repeat one
+outcome; they were cut off, so they give no completed time or rate, and other shapes and hosts need their own measurement. A scan that still
 exhausts the memory limit is reported as `lake.append.failed`, with `pipeline.staging.memory_limit_exceeded` in the delivery's failure code. A floating-point sort column (#971) is ordered
 as Iceberg orders it: nulls first, then `-Infinity`, negative values, `-0.0` before `+0.0`, positive values,
 `+Infinity` and `NaN` last. The engine ranks the two zeros as equal, so the scan adds a tie-breaker on the sign of zero;
@@ -1508,7 +1511,7 @@ aggregate deliveries reserve from) and the part's scratch database.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-22 | v1.54 | 1317 (#1317) | §7 *Files are written in the table's order*: the measured limit of the batched scan for wide rows. 3,200,000,000 bytes of text reached the 300 s node timeout in both runs, with the scan active and nothing committed; the 409,600,000-byte case published in 46 s. No setting or algorithm changes. |
+| 2026-12-23 | v1.54 | 1317 (#1317) | §7 *Files are written in the table's order*: the measured limit of the batched scan for wide rows, on a loaded host at revision `976aeed89`. 3,200,000,000 bytes of text reached the 300 s node timeout in both runs, with the scan active and nothing committed; the 409,600,000-byte case published in 49 s. No setting or algorithm changes. |
 | 2026-12-21 | v1.53 | 1021 (#1021) — renumbered at merge after #1252's v1.52 | **§6, §7, §10:** remove the independent `admission.lease-wait-seconds` cutoff from staged append TABLE-lease acquisition; a staged delivery retains its ingestion slot and scratch while polling within the earliest of its original admitted `admission.job-timeout` deadline (`lake.table.busy` with `table_lease` and `admitted_deadline`), remaining node wall-clock time (`pipeline.node.timeout`, `phase = writeback`), remaining execution wall-clock time (`pipeline.execution.timeout`), or explicit caller cancellation (`execution_aborted`), with no FIFO guarantee. Date and qualify the November 2026 #997 two-delivery observation, retain §3 apply and §6 slot/scratch admission waits, and update §10's concurrent cleanup wait sentence. |
 | 2026-12-21 | v1.52 | 1252 (#1252) — renumbered at merge after #1022's v1.51 | §9 Reads: *The egress proxy* replaces "outlasts it" with the measured retries of a request answered 429 or 503 (eight attempts at the shipped settings, against three for a 500) and the modelled time of one such request (308.5 s, or 380 s under a `Retry-After`), and says what neither that figure nor the end-by bound covers. *The bound* names the throttling store beside the silent one. No setting changes. |
 | 2026-12-21 | v1.51 | 1022 (#1022) — renumbered at merge after #1020's v1.50 | §8 projection-repair overrun derivation adds the 1 s local comparison allowance (6 + 1 + 4 + 5 = 16 s, preserving the 16 s permitted overrun and 31 s total) and documents bounded comparison with unconditional peer publication; §9 *When it sees new data* documents duplicate projection-repair suppression, row-version advancement, mandatory fallback even at K, and `lake.generation_retired`. |
