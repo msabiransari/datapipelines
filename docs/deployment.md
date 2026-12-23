@@ -1,6 +1,6 @@
 # Deployment & Packaging Specification
 
-**Status:** v1.100
+**Status:** v1.101
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
 **Last updated:** 2026-12-23
@@ -1367,7 +1367,8 @@ docker compose -f deploy/compose.yml run --rm --no-deps -T --entrypoint dp-admin
   --expected-generation <uuid> --expected-revision <n> --operation-id <new uuid> < proposal.json
 ```
 
-The proposal is a JSON document of at most 64 KiB on stdin:
+The proposal is a JSON document of at most 64 KiB on stdin. A longer document is refused like any other invalid one,
+whatever it holds:
 
 ```json
 {"changes":[{"key":"…","action":"set","value":9},{"key":"…","action":"reset"}]}
@@ -1432,8 +1433,11 @@ Use the build that last started on the restored database. A build with a differe
 | Exit | stdout | Meaning |
 |---|---|---|
 | `0` | JSON | The export, or the receipt of a committed or repeated change. |
-| `1` | Empty | Refused or failed. stderr gives `reason=…`, the key and active revision when known, and a correlation ID. A refused change tries to write one audit row with that ID, where storage permits (below). |
+| `1` | Empty | Refused or failed. A refusal gives `reason=…` on stderr, the key and active revision when known, and a correlation ID, and tries to write one audit row with that ID, where storage permits (below). Any other failure says what failed in a `dp-admin:` line, without a reason or a correlation ID. |
 | `2` | Empty | Usage error: a flag is missing, repeated, unknown or malformed, `config-reset` got no proposal, or another command got input. |
+
+If `config-reset` cannot read its proposal from stdin, it exits `1` with one such line, which holds nothing of the input.
+Nothing was submitted and nothing was stored, so the same command can be run again on a sound input.
 
 These commands never import a configuration and never install a release step. On a database that has not completed its
 first start they exit `1`. A refused change (`config-reset` or `config-rotate-generation`) then tries to write one audit
@@ -1446,7 +1450,8 @@ row and nothing more, where storage permits ([Metadata DB §4.94](metadata-db.md
   refusal and does not repair the marker. Recover it from a verified backup.
 - If the row cannot be written, the command still exits `1` with its original reason on stderr.
 
-`config-export`, a usage error (exit `2`) and a repeated successful change write no audit row.
+`config-export`, a usage error (exit `2`), a proposal that could not be read and a repeated successful change write no
+audit row.
 
 **Configuration changes on later starts (#1361).** Each start compares the release history in the database with the one
 in the build.
@@ -2269,6 +2274,7 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-23 | v1.101 | configuration commands (#1362, round 4) | **§8.2** says that a proposal `config-reset` cannot read from stdin is a failure and not a refusal: exit `1`, one line on stderr, nothing submitted and no audit row. The exit-1 row says which stderr a refusal gives and which any other failure gives. A document longer than 64 KiB is refused like any other invalid one, whatever it holds. |
 | 2026-12-23 | v1.100 | configuration commands (#1362, round 3) | **§8.2** separates what the host commands store from what the history shows: the operator is the actor (`host:<name>`), the reason and the backup reference stay in the accepted command, and the history shows only the changed keys' before and after values, never the submitted document. The exit-1 row and the first-start paragraphs say that a refused change tries to write one audit row where storage permits: none on a database that never started, one without a revision on an initialized installation whose marker was reset or removed. A repeat under the same operation ID with a number in another form (`7.0`, `7e0` for `7`) is a conflict. |
 | 2026-12-22 | v1.99 | configuration commands (#1362) | **§8.2** adds the offline procedures: export, repair of a stored value, and a new generation after a restore, with the steps the operator confirms outside the command. **§5.1** adds the three commands to the stdout and exit rule. |
 | 2026-12-22 | v1.98 | configuration upgrades (#1361) | **§5.1** states the stdout and exit rule of `dp-admin config-preflight`. **§8.2** adds the preview command, what startup does for each release history, what a release that replaces managed values must disclose, and why an upgrade refused before any step lists no changes. **§8.3** runs the preview before the upgrade. |
