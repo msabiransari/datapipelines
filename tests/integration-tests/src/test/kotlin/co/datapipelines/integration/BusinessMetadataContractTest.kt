@@ -39,6 +39,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
 import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.dao.DataIntegrityViolationException
 import java.sql.SQLException
@@ -113,6 +114,12 @@ class BusinessMetadataContractTest {
     @Test
     fun `a one completion budget serves F02 and a ready pair while another pair stays held`() {
         AssignmentRecoveryContractScenario(harness).completeBothQueues()
+    }
+
+    @ParameterizedTest
+    @EnumSource(CompletionFailure::class)
+    fun `a held pair whose completion always fails does not keep a younger pair from its release`(failure: CompletionFailure) {
+        HeldCompletionFailureScenario(harness).failingPairDoesNotKeepTheHead(failure)
     }
 
     @Test

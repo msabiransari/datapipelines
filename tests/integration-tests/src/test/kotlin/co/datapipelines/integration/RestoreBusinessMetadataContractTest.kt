@@ -25,6 +25,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
 import org.junit.jupiter.params.provider.ValueSource
 import java.util.UUID
 
@@ -619,6 +620,37 @@ class RestoreBusinessMetadataContractTest {
             peer.revision() shouldBe revision
         }
         verifier.history = verifier.history.copy(settlements = listOf(proof))
+    }
+
+    @Test
+    fun `a quarantine after the V6 upgrade governs instead of an unordered legacy marker`() {
+        RestoreMarkerUpgradeScenario(harness, database).postUpgradeMarkerGoverns()
+    }
+
+    @Test
+    fun `a protective close stores only identifiers its evidence and the reconciled observation agree on`() {
+        RecoveryProviderContractScenario(harness).continuationAgreesWithObservation()
+    }
+
+    @Test
+    fun `a protective close without a scope observer stores the identifiers of its evidence`() {
+        RecoveryProviderContractScenario(harness).continuationWithoutObserver()
+    }
+
+    @ParameterizedTest
+    @EnumSource(ProviderFault::class, names = ["NONE", "OBSERVER_SUPERSEDED", "CLOSE_THROWS"], mode = EnumSource.Mode.EXCLUDE)
+    fun `a recovery provider that fails refuses the command as pending and keeps its audit row`(fault: ProviderFault) {
+        RecoveryProviderContractScenario(harness).failingProvider(fault)
+    }
+
+    @Test
+    fun `an evidence provider that fails refuses even a grant without predecessors`() {
+        RecoveryProviderContractScenario(harness).unneededEvidenceFails()
+    }
+
+    @Test
+    fun `an observation that fails to close leaves the committed answer and the refusal audit alone`() {
+        RecoveryProviderContractScenario(harness).failingCloseKeepsTheAnswer()
     }
 
     private fun BusinessContractScenario.sessionOf(

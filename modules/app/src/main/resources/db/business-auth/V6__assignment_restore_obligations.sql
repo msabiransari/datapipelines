@@ -4,24 +4,30 @@ LOCK TABLE business_auth.installation IN ACCESS EXCLUSIVE MODE;
 LOCK TABLE business_auth.assignments IN ACCESS EXCLUSIVE MODE;
 LOCK TABLE business_auth.command_receipts IN ACCESS EXCLUSIVE MODE;
 
+-- Only this backfill sets backfilled. Every marker the V6 writer appends is ordered and later than all backfilled ones.
 CREATE TABLE business_auth.assignment_restore_boundaries (
     installation_id UUID NOT NULL,
     receipt_id UUID NOT NULL REFERENCES business_auth.command_receipts (id),
     authorization_revision BIGINT CHECK (authorization_revision > 0),
     restore_epoch BIGINT CHECK (restore_epoch > 0),
-    PRIMARY KEY (installation_id, receipt_id)
+    backfilled BOOLEAN NOT NULL DEFAULT FALSE,
+    PRIMARY KEY (installation_id, receipt_id),
+    CHECK (backfilled OR (authorization_revision IS NOT NULL AND restore_epoch IS NOT NULL))
 );
 CREATE UNIQUE INDEX idx_business_assignment_restore_boundary_order
     ON business_auth.assignment_restore_boundaries (installation_id, authorization_revision DESC);
 
-INSERT INTO business_auth.assignment_restore_boundaries (installation_id, receipt_id, authorization_revision, restore_epoch)
+INSERT INTO business_auth.assignment_restore_boundaries (
+    installation_id, receipt_id, authorization_revision, restore_epoch, backfilled
+)
 SELECT i.installation_id, r.id,
        CASE WHEN r.result_revision <= i.authorization_revision AND NOT EXISTS (
           SELECT 1 FROM business_auth.command_receipts other WHERE other.id <> r.id AND other.result_revision = r.result_revision
        ) THEN r.result_revision END,
        CASE WHEN r.result_ref ~ '^restore_quarantine:epoch=[1-9][0-9]{0,18}$' THEN
           CASE WHEN substring(r.result_ref FROM 26)::numeric <= i.restore_epoch THEN substring(r.result_ref FROM 26)::bigint END
-       END
+       END,
+       TRUE
   FROM business_auth.installation i CROSS JOIN business_auth.command_receipts r
  WHERE r.state = 'APPLIED' AND r.command_kind = 'installation.restore_quarantine';
 

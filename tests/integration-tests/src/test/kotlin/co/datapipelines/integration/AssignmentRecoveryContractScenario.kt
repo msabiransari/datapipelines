@@ -564,9 +564,8 @@ internal class AssignmentRecoveryContractScenario(
         verifier: BusinessRestoreEvidence,
     ) {
         val original = verifier.admission
-        val select = "SELECT attempts::bigint FROM business_auth.assignment_hold_recovery WHERE audit_id IS NULL"
         val revision = biz.revision()
-        val attempts = biz.number(select)
+        val attempts = biz.number(PENDING_ATTEMPTS)
         try {
             verifier.admission = BusinessAssignmentScopeAdmission.Unknown
             forceDue()
@@ -579,7 +578,7 @@ internal class AssignmentRecoveryContractScenario(
             verifier.unavailable = false
             verifier.admission = original
         }
-        biz.number(select) shouldBe attempts + 2
+        biz.number(PENDING_ATTEMPTS) shouldBe attempts + 2
         biz.number("SELECT count(*) FROM business_auth.assignment_hold_members") shouldBe 3L
         biz.number("SELECT count(*) FROM business_auth.assignment_restore_discharges") shouldBe 0L
         biz.revision() shouldBe revision
@@ -604,8 +603,11 @@ internal class AssignmentRecoveryContractScenario(
             biz.refused(followup.replacement, ContractSender(followup.admin)) shouldBe
                 ContractRefusal(BusinessError.IMPAIRED, "metadata_unavailable")
         } else {
+            val attempts = biz.number(PENDING_ATTEMPTS)
             forceDue()
             tickScheduled(peer)
+            biz.number(PENDING_ATTEMPTS) shouldBe attempts + 1
+            forceDue()
         }
         biz.revision() shouldBe before
         biz.receiptState(followup.failed.receiptId) shouldBe "PENDING"
@@ -627,5 +629,9 @@ internal class AssignmentRecoveryContractScenario(
         } finally {
             registryType.getMethod("close").invoke(meters)
         }
+    }
+
+    private companion object {
+        const val PENDING_ATTEMPTS = "SELECT attempts::bigint FROM business_auth.assignment_hold_recovery WHERE audit_id IS NULL"
     }
 }

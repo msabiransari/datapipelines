@@ -1,6 +1,6 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.98 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.99 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
 **Last updated:** 2026-12-24
@@ -3649,7 +3649,7 @@ All 47 optional `business_auth` product tables (plus Flyway's own `business_auth
 | `business_auth.service_mappings` | environment-local | BusinessServiceMapping | — | — | Local confidential-client to service-principal bindings (#1292); never promoted |
 | `business_auth.assignments` | environment-local | BusinessAssignment | — | — | Local role assignments, validity intervals, and revocations (#1292); never promoted |
 | `business_auth.assignment_hold_members` | environment-local | BusinessAssignmentHold | — | — | Migration inventory for disputed human tenant intervals (#1339); never promoted |
-| `business_auth.assignment_restore_boundaries` | environment-local | BusinessAssignmentRestoreBoundary | — | — | Receipt-ordered quarantine boundaries, including empty commands (#1339) |
+| `business_auth.assignment_restore_boundaries` | environment-local | BusinessAssignmentRestoreBoundary | — | — | Receipt-ordered quarantine boundaries, including empty commands, and whether the V6 upgrade reconstructed them (#1339) |
 | `business_auth.assignment_births` | environment-local | BusinessAssignmentBirth | — | — | Original tenant assignment creation receipts and revisions (#1339) |
 | `business_auth.assignment_restore_observations` | environment-local | BusinessAssignmentRestoreObservation | — | — | Quarantined predecessors and their original interval, provenance, hold and revision pins (#1339) |
 | `business_auth.assignment_reduction_pins` | environment-local | BusinessAssignmentReductionPin | — | — | Original F02 assignment result pins retained through rejection (#1339) |
@@ -4551,11 +4551,17 @@ Business enabled, startup retains the public migration, provider import and dire
 the Business repeatable downgrade marker through the V5 target before V6 runs as the database owner. V6 retains the
 original assignments, receipts, transition pins and inventory. It reconstructs quarantine boundaries from applied
 receipts and binds exact creation receipts where available. Ambiguous provenance requires independent reconciliation.
-Startup validates the inventory, receipt bindings and exclusions before opening the Business runtime.
+A reconstructed boundary is marked `backfilled` and may have no provable order; one without an order governs until the
+first quarantine after the upgrade. A boundary the V6 writer appends always has its order and is later than every
+backfilled one, so the latest of those governs from then on. A grant made at or before the governing boundary, or whose
+creation has no provable order, still requires independent evidence. Startup validates the inventory, receipt bindings
+and exclusions before opening the Business runtime.
 
 The normal runtime can select and append the restore records. Only the due time, recovery pins and release audit of
 pending episode rows can be updated. The episode and its per-receipt links record the removal of the held inventory.
 The worker validates the deferred exclusion in the release transaction before any future Recovery sequence allocation.
+When an attempt at an episode fails, during its discovery or in its locked completion, a separate transaction moves the
+due time by the worker's bounded backoff and counts the attempt. Other due pairs are then served before the retry.
 
 The applied `R__assignment_restore_downgrade_barrier.sql` makes a pre-V6 Business binary refuse Flyway validation.
 Restore the verified pre-V6 checkpoint in a fenced environment to rehearse rollback. Keep Business traffic off until
@@ -4751,6 +4757,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-24 | v1.99 | Business V6 in place (#1339, restore markers) | **§7.20:** `business_auth.assignment_restore_boundaries` gains `backfilled BOOLEAN NOT NULL DEFAULT FALSE`, set only by the V6 backfill, and a CHECK that every other boundary has a revision and a restore epoch. The latest boundary written after the upgrade governs; an unordered legacy one governs only until then. A failed completion of a held episode defers it like a failed discovery. |
 | 2026-12-24 | v1.98 | V79 / Business V4 (#1338, restore) | **§7.18 only, no DDL change:** replaying captured withdrawals and entry ends after a restore is necessary and never sufficient to reopen. Reopening needs fencing before traffic, an independent end witness and settlement by the original writers; otherwise the installation stays closed. Replaces the v1.94 guidance. |
 | 2026-12-24 | v1.97 | V78 (#1337 r13, shared login directory) | **§4.94, §7.17:** a person's staged credential is the checkpoint's observation, as a Business link's already is, and the reconciliation never rewrites it. A person whose own row names another credential than the staged row is held `CONFLICT_AMBIGUOUS_OWNER`; block F settles the person without the credential once they are on the `bootstrap` placeholder, and block G, which now takes `source_kind`, accepts the credential they name now. `chk_auth_directory_inventory_accepted` admits a pair on a person too. |
 | 2026-12-24 | v1.96 | V78 (#1337 r11, shared login directory) | **§7.17 only:** a staged address is keyed as the application normalizes it on any collation, and a non-ASCII one is held for repair; a Business link that names another credential than its staged row is held `CONFLICT_AMBIGUOUS_OWNER` and released only by the new block G, which records the accepted pair in `decision_accepted_issuer` and `decision_accepted_subject`; block F clears that pair; the rollback drops `public.auth_legacy_login_email_key`. |
