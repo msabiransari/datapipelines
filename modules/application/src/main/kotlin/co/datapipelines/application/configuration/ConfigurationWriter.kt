@@ -62,14 +62,7 @@ internal class ConfigurationWriter(
                 attempt.request.correlationId,
                 uncertain,
             )
-        try {
-            store.recordFailure(failure)
-        } catch (
-            // A best-effort row. The caller already has the reason of the command itself.
-            @Suppress("TooGenericExceptionCaught") unrecorded: RuntimeException,
-        ) {
-            gate.report(unrecorded)
-        }
+        store.auditFailure(failure, gate)
         return answer
     }
 

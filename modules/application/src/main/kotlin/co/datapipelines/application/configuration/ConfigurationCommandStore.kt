@@ -4,10 +4,17 @@ import com.fasterxml.jackson.databind.JsonNode
 import java.time.Instant
 import java.util.UUID
 
+/** A preview may fail admission but can never own a revision or a receipt. */
+sealed interface FailureAction : CatalogToken {
+    data object Preview : FailureAction {
+        override val wire = "preview"
+    }
+}
+
 /** The three commands that write a revision of their own, as the revision, receipt and audit tables spell them. */
 enum class CommandKind(
     override val wire: String,
-) : CatalogToken {
+) : FailureAction {
     SAVE("save"),
     REPAIR("repair"),
     ROTATE("rotate"),
@@ -104,7 +111,7 @@ class CommandEntry(
  */
 class CommandFailure(
     val actor: String,
-    val kind: CommandKind,
+    val kind: FailureAction,
     val target: ConfigurationHead?,
     val reason: String,
     val correlationId: UUID,
@@ -117,6 +124,20 @@ data class CommandIdentity(
     val requestGeneration: UUID,
     val operationId: UUID,
 )
+
+/** Run once after the deciding transaction ends. A failed insert preserves the original refusal. */
+internal fun ConfigurationCommandStore.auditFailure(
+    failure: CommandFailure,
+    gate: CommandGate,
+) {
+    try {
+        recordFailure(failure)
+    } catch (
+        @Suppress("TooGenericExceptionCaught") unrecorded: RuntimeException,
+    ) {
+        gate.report(unrecorded)
+    }
+}
 
 /** The success audit row could not be written. The whole transaction rolls back. */
 class ConfigurationAuditException(

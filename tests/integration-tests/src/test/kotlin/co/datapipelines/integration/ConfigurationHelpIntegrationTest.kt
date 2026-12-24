@@ -156,13 +156,20 @@ class ConfigurationHelpIntegrationTest {
                 }
                 val request = mapOf("name" to "docs_get", "arguments" to mapOf("name" to ConfigurationHelpMcp.NAME))
                 val refused = reads.mcp.invoke("tools/call", request)
+                refused.statusCode() shouldBe 503
+                refused.headers().firstValue("Cache-Control").orElse("") shouldBe "no-store"
+                parsedJson(refused.body()).path("error").path("code").asText() shouldBe "configuration.unavailable"
                 refused.body() shouldNotContain NEXT_HELP_TEXT
-                parsedJson(refused.body()).path("error").path("code").asInt() shouldBe -32603
                 val resource = reads.mcp.invoke("resources/read", mapOf("uri" to ConfigurationHelpMcp.RESOURCE))
+                resource.statusCode() shouldBe 503
+                resource.headers().firstValue("Cache-Control").orElse("") shouldBe "no-store"
+                parsedJson(resource.body()).path("error").path("code").asText() shouldBe "configuration.unavailable"
                 resource.body() shouldNotContain NEXT_HELP_TEXT
-                parsedJson(resource.body()).path("error").path("code").asInt() shouldBe -32603
                 val listing = reads.mcp.invoke("resources/list", emptyMap())
-                parsedJson(listing.body()).path("error").path("code").asInt() shouldBe -32603
+                listing.statusCode() shouldBe 503
+                listing.headers().firstValue("Cache-Control").orElse("") shouldBe "no-store"
+                parsedJson(listing.body()).path("error").path("code").asText() shouldBe "configuration.unavailable"
+                listing.body() shouldNotContain NEXT_HELP_TEXT
             }
         }
     }

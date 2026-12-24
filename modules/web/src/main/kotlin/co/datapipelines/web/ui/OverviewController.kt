@@ -1,13 +1,19 @@
 package co.datapipelines.web.ui
 
+import co.datapipelines.application.configuration.ConfigurationUnavailableException
 import co.datapipelines.application.lens.PromoterLens
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
 import co.datapipelines.web.api.currentPrincipal
 import co.datapipelines.web.configuration.ActivityWindow
 import jakarta.servlet.http.HttpServletRequest
+import org.springframework.http.CacheControl
+import org.springframework.http.HttpStatus
+import org.springframework.http.MediaType
+import org.springframework.http.ResponseEntity
 import org.springframework.stereotype.Controller
 import org.springframework.ui.Model
+import org.springframework.web.bind.annotation.ExceptionHandler
 import org.springframework.web.bind.annotation.GetMapping
 import java.time.Instant
 
@@ -93,9 +99,28 @@ class OverviewController(
         return VIEW
     }
 
+    /**
+     * A new capture of the managed activity window that the configuration admission refuses (#1365 A4): a fixed page, 503 and
+     * no-store, which names no reason, value or stored text. A capture already held finishes, and nothing else on the server
+     * is refused because of it.
+     */
+    @ExceptionHandler(ConfigurationUnavailableException::class)
+    fun unavailable(): ResponseEntity<String> =
+        ResponseEntity
+            .status(HttpStatus.SERVICE_UNAVAILABLE)
+            .cacheControl(CacheControl.noStore())
+            .contentType(MediaType(MediaType.TEXT_HTML, Charsets.UTF_8))
+            .body(UNAVAILABLE_PAGE)
+
     companion object {
         /** The one model attribute the template reads every number from. */
         const val MODEL = "overview"
         const val VIEW = "overview/family"
+
+        /** The page of a refused capture. Fixed text: no template, model or request value reaches it. */
+        const val UNAVAILABLE_PAGE =
+            "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Overview unavailable</title></head><body>" +
+                "<h1>Overview unavailable</h1><p>Settings are temporarily unavailable on this server. Try again in a moment.</p>" +
+                "</body></html>\n"
     }
 }

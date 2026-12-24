@@ -1,6 +1,7 @@
 package co.datapipelines.web.configuration
 
 import co.datapipelines.application.configuration.ConfigurationAccess
+import co.datapipelines.application.configuration.ConfigurationAdmission
 import co.datapipelines.application.configuration.ConfigurationChangeNotifier
 import co.datapipelines.application.configuration.ConfigurationCommands
 import co.datapipelines.application.configuration.ConfigurationCoordinator
@@ -10,12 +11,15 @@ import co.datapipelines.application.configuration.SettingsAdapterRegistry
 import co.datapipelines.application.configuration.SettingsCatalog
 import co.datapipelines.application.configurationstore.ConfigurationConnections
 import co.datapipelines.application.configurationstore.MetadataConfigurationStatus
+import co.datapipelines.auth.AuthErrorWriter
+import co.datapipelines.auth.MfaRepository
 import co.datapipelines.scheduler.LaunchPermission
 import co.datapipelines.scheduler.SchedulerAdmission
 import co.datapipelines.web.config.ExecutionDrainLifecycle
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.boot.context.properties.bind.Binder
+import org.springframework.boot.web.servlet.FilterRegistrationBean
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.core.env.Environment
@@ -23,6 +27,7 @@ import org.springframework.data.redis.connection.RedisConnectionFactory
 import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.data.redis.listener.ChannelTopic
 import org.springframework.data.redis.listener.RedisMessageListenerContainer
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
 import javax.sql.DataSource
 
@@ -105,6 +110,24 @@ class ConfigurationRefreshConfiguration {
             ConfigurationCommandFactory(dataSource, transactions, catalog, adapters, ConfigurationStorageLog::commandFailed)
         return ServerConfigurationCommands { access -> factory.server(access, provider, notifier, coordinator) }
     }
+
+    /** The live session check of the configuration routes, over the same primary pool the command service writes through. */
+    @Bean
+    fun configurationSessionAccess(dataSource: DataSource): ConfigurationSessionAccess =
+        ConfigurationSessionAccess(dataSource, MfaRepository(NamedParameterJdbcTemplate(dataSource)))
+
+    /** The latch at the door, on every path of the application listener, between the correlation id and CORS (#1365 L6). */
+    @Bean
+    fun configurationAdmissionFilterRegistration(
+        coordinator: ConfigurationCoordinator,
+        errorWriter: AuthErrorWriter,
+    ): FilterRegistrationBean<ConfigurationAdmissionFilter> =
+        FilterRegistrationBean(
+            ConfigurationAdmissionFilter({ coordinator.admission is ConfigurationAdmission.Latched }, errorWriter),
+        ).apply {
+            order = ConfigurationAdmissionFilter.ORDER
+            isAsyncSupported = true
+        }
 
     /** The deployment is read only when this build has no consumer registered for the setting, whatever the input holds. */
     @Bean

@@ -188,6 +188,7 @@ internal class ConfigurationBootProcess(
             setOf(
                 "ConfigurationFirstRead",
                 "ConfigurationUpgradeFixtureKt",
+                "EntryDiscovery",
                 "FleetCatalog",
                 "FleetConnections",
                 "FleetConnectionsKt",

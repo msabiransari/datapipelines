@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.datasource.DriverManagerDataSource
+import java.util.UUID
 
 /** The pipelines and schedules of one scheduling server, made over its own HTTP surface. */
 internal class FleetWork(
@@ -80,9 +81,50 @@ internal class FleetWork(
         return "$schedule/runs/${server.post("$schedule/run", "{}")["id"].textValue()}"
     }
 
+    /**
+     * Records one run of [name] through the schedule service of the server, not its route, and returns the address [request]
+     * returns. A latched server refuses the route at its door (#1365 L6); the row is written all the same, where another peer's
+     * delivery would write it, so the scheduler of that server still decides about the run.
+     */
+    fun recordThroughConsole(name: String): String {
+        val schedule = schedules.getValue(name)
+        val workspace =
+            site.migrator.queryForMap("SELECT workspace_id FROM public.schedules WHERE id = ?::uuid", schedule)["workspace_id"]
+        val run = server.ask("record-run $workspace $schedule")["id"].textValue()
+        return "/api/v1/schedules/$schedule/runs/$run"
+    }
+
     fun run(address: String): JsonNode = server.read(address)
 
     fun state(address: String): String = run(address)["state"].textValue()
+
+    /** The state of the run at [address], read from the shared tables: a latched server refuses its own run route (#1365 L6). */
+    fun storedState(address: String): String =
+        requireNotNull(
+            site.migrator.queryForObject(
+                "SELECT state FROM public.schedule_runs WHERE id = ?::uuid",
+                String::class.java,
+                address.substringAfterLast('/'),
+            ),
+        )
+
+    /** The status of the execution of the run at [address], its id read from the shared tables as [execution] reads it over the route. */
+    fun storedExecution(address: String): String =
+        requireNotNull(
+            site.migrator.queryForObject(
+                "SELECT status FROM public.pipeline_executions WHERE execution_id = ?::uuid",
+                String::class.java,
+                storedExecutionId(address)?.toString(),
+            ),
+        )
+
+    /** The execution a run was given at its claim; [admissionOf] reads it from the same row. */
+    private fun storedExecutionId(address: String): UUID? =
+        site.migrator
+            .queryForMap(
+                "SELECT execution_id FROM public.schedule_runs WHERE id = ?::uuid",
+                address.substringAfterLast('/'),
+            )["execution_id"] as UUID?
 
     fun awaitRun(
         address: String,

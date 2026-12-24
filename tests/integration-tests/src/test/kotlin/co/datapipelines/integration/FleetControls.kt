@@ -143,7 +143,8 @@ internal class FleetControls(
         )
     }
 
-    fun run(command: List<String>): JsonNode = arranged(command) ?: help.command(command, context) ?: answered(command)
+    fun run(command: List<String>): JsonNode =
+        arranged(command) ?: help.command(command, context) ?: scheduled(command) ?: answered(command)
 
     /** The commands that only arrange this server, or null for one that asks it something. */
     private fun arranged(command: List<String>): JsonNode? =
@@ -183,7 +184,53 @@ internal class FleetControls(
             "admit" -> admit()
             "timed" -> timed(command[1])
             "connection" -> connection(command[1])
+            "mappings" -> mappings()
             else -> error("unknown_fleet_command")
+        }
+
+    /** The commands that reach the scheduler's service of this process, whose types are not on the test classpath; null for any other. */
+    private fun scheduled(command: List<String>): JsonNode? =
+        when (command.first()) {
+            "record-run" -> recordedRun(command[1], command[2])
+            else -> null
+        }
+
+    /**
+     * Records one manual run of the schedule [schedule] of [workspace] as the run route does (#1365): the real
+     * `ScheduleService.runNow` bean of this process, reached by name like [admit] reaches the gate. The route stands behind the
+     * door, which refuses every request once this process is latched; this channel does not. Answers with the id of the new run.
+     */
+    private fun recordedRun(
+        workspace: String,
+        schedule: String,
+    ): JsonNode {
+        val service = context.getBean(Class.forName("co.datapipelines.scheduler.ScheduleService"))
+        val runNow =
+            service.javaClass.getMethod(
+                "runNow",
+                UUID::class.java,
+                UUID::class.java,
+                UUID::class.java,
+                String::class.java,
+            )
+        val written = runNow.invoke(service, UUID.fromString(workspace), UUID.fromString(schedule), ADMIN, null)
+        val run = written.javaClass.getMethod("getValue").invoke(written)
+        val id = run.javaClass.getMethod("getId").invoke(run)
+        return JSON.createObjectNode().put("id", id.toString())
+    }
+
+    /** Every registered MVC (verb, pattern) of this process, as the role walk discovers them, with a concrete path for each. */
+    private fun mappings(): JsonNode =
+        JSON.createArrayNode().apply {
+            EntryDiscovery.handlerMethods(context).forEach { entry ->
+                entry.verbs.forEach { verb ->
+                    addObject()
+                        .put("method", verb)
+                        .put("pattern", entry.pattern)
+                        .put("path", EntryDiscovery.concretePath(entry.pattern))
+                        .put("public", entry.public)
+                }
+            }
         }
 
     /** One work of the refresh through its real bean, on the monotonic clock of this process. */

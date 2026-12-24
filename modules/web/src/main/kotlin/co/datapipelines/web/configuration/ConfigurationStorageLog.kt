@@ -11,6 +11,8 @@ internal object ConfigurationStorageLog {
 
     fun commandFailed(failure: RuntimeException) = failed("command", failure)
 
+    fun statusFailed(failure: RuntimeException) = failed("status", failure)
+
     private fun failed(
         work: String,
         failure: RuntimeException,

@@ -72,7 +72,7 @@ class WebCorsConfiguration(
     }
 
     /**
-     * Just after [CorrelationIdFilter] and well before Spring Security.
+     * Just after [CorrelationIdFilter] and the configuration latch (#1365 L6), and well before Spring Security.
      *
      * The parameter is `@Qualifier`-pinned: in the full application context Spring MVC's
      * `HandlerMappingIntrospector` bean *implements* `CorsConfigurationSource`, so an unqualified
@@ -84,7 +84,7 @@ class WebCorsConfiguration(
         @Qualifier("corsConfigurationSource") source: CorsConfigurationSource,
     ): FilterRegistrationBean<CorsFilter> =
         FilterRegistrationBean(CorsFilter(source)).apply {
-            order = CorrelationIdFilter.ORDER + 1
+            order = CorrelationIdFilter.ORDER + 2
             isAsyncSupported = true
         }
 
