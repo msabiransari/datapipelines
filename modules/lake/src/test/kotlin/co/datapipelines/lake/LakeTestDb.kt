@@ -4,7 +4,7 @@ import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.datasource.DriverManagerDataSource
-import org.testcontainers.containers.PostgreSQLContainer
+import org.testcontainers.postgresql.PostgreSQLContainer
 import java.io.File
 import java.security.SecureRandom
 import java.sql.Connection
@@ -34,7 +34,7 @@ internal object LakeTestDb {
 
     private const val PASSWORD_BYTES = 16
 
-    private val postgres: PostgreSQLContainer<*> by lazy {
+    private val postgres: PostgreSQLContainer by lazy {
         PostgreSQLContainer(IMAGE)
             .withDatabaseName(DATABASE)
             .withUsername("dp")
@@ -119,7 +119,7 @@ internal object LakeTestDb {
         JdbcTemplate(DriverManagerDataSource(postgres.jdbcUrl, postgres.username, postgres.password))
     }
 
-    private fun boot(container: PostgreSQLContainer<*>) {
+    private fun boot(container: PostgreSQLContainer) {
         container.start()
         DriverManager.getConnection(urlFor(container, "postgres"), container.username, container.password).use { connection ->
             connection.createStatement().use { statement ->
@@ -161,7 +161,7 @@ internal object LakeTestDb {
     }
 
     private fun urlFor(
-        container: PostgreSQLContainer<*>,
+        container: PostgreSQLContainer,
         database: String,
     ): String = container.jdbcUrl.substringBeforeLast('/').substringBefore('?') + "/" + database
 

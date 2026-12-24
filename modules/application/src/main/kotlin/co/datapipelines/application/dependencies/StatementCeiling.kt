@@ -170,7 +170,7 @@ class PostgresStatementCeiling(
             }
         }
 
-        override fun <T : Any?> execute(action: ConnectionCallback<T>): T? {
+        override fun <T : Any?> execute(action: ConnectionCallback<T>): T {
             check(active.get() == null) { "a raw connection callback bypasses the per-statement release bound" }
             return super.execute(action)
         }

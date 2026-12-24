@@ -5,6 +5,13 @@
 spring:
   application:
     name: datapipelines
+  # #834 — Boot 4 auto-configures Jackson 3 and puts it on the MVC converter by default. The REST surface
+  # keeps its Jackson 2 mapper (Boot's Jackson 2 ObjectMapper from spring-boot-jackson2, built over
+  # RequestLimits.jsonFactory by RequestBodyCapFilter's customizer) as the converter's mapper until the
+  # Jackson 3 migration. Spring Boot's own framework key; datapipelines defines no key of its own for it.
+  http:
+    converters:
+      preferred-json-mapper: jackson2
   datasource:
     url: ${SPRING_DATASOURCE_URL}
     username: ${SPRING_DATASOURCE_USERNAME}
@@ -128,6 +135,14 @@ management:
         # is the scrape of the Micrometer registry `modules/app` ships (#708).
         # ApplicationSmokeTest asserts the actuator index lists exactly these two.
         include: "health,prometheus"
+  endpoint:
+    health:
+      probes:
+        # #834: Boot 4 turns its liveness/readiness health groups on by default (Boot 3 left them off
+        # outside Kubernetes); they would add a `groups` list to the status-only management health
+        # (#806) and two more management paths. The product's probes are its own root `/health` and
+        # `/ready` (observability.md §6). Spring Boot's own framework key, kept at its Boot 3 default.
+        enabled: false
   health:
     # Boot's default disk-space indicator stays disabled (#940, observability.md §6.1). It
     # checks a path and threshold of its own — by default the working directory against

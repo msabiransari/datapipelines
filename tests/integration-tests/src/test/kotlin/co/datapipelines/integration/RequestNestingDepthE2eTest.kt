@@ -129,13 +129,21 @@ class RequestNestingDepthE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
     }
 
     @Test
-    fun `a spring-bound route refuses a body one level past the bound as its family's 400`() {
+    fun `a spring-bound route refuses a body one level past the bound as its family's 400 and reads one at the bound`() {
         ensureSeeded()
-        val over = rest("POST", "/api/v1/pipelines/${UUID.randomUUID()}/versions/1/checks/run", deepArray(MAX_NESTING_DEPTH + 1))
+        val route = "/api/v1/pipelines/${UUID.randomUUID()}/versions/1/checks/run"
+        val over = rest("POST", route, deepArray(MAX_NESTING_DEPTH + 1))
         withClue(over.body().asString()) {
             over.statusCode() shouldBe 400
             over.body().asString() shouldContain """"reason":"malformed_json""""
             over.body().asString() shouldContain "nesting depth"
+        }
+        // At the bound the converter reads the body and the handler answers for the absent pipeline (#834).
+        val at = rest("POST", route, deepArray(MAX_NESTING_DEPTH))
+        withClue(at.body().asString()) {
+            at.statusCode() shouldBe 404
+            at.body().asString() shouldContain """"code":"$PIPELINE_NOT_FOUND""""
+            at.body().asString() shouldNotContain "nesting depth"
         }
     }
 
@@ -329,6 +337,9 @@ class RequestNestingDepthE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
         const val DASHBOARD_MALFORMED = "dashboard.validation.body_invalid"
         const val PARAMETER_MALFORMED = "parameter.validation.body_invalid"
         const val CAPTURE_MALFORMED = "execution.capture.invalid"
+
+        /** `ApiErrors.pipelineNotFound`'s catalogued code: what `runChecks` answers for an absent pipeline. */
+        const val PIPELINE_NOT_FOUND = "pipeline.execution.not_found"
 
         /** `{` request, `params`, `arguments`: the nesting a tools/call spends before its arguments' values. */
         const val MCP_ENVELOPE_DEPTH = 3

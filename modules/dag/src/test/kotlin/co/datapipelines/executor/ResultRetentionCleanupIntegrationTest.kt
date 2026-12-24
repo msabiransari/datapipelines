@@ -372,7 +372,7 @@ class ResultRetentionCleanupIntegrationTest {
 private class DirectoryGate(
     redis: StringRedisTemplate,
     private val pausing: Write,
-) : StringRedisTemplate(requireNotNull(redis.connectionFactory)) {
+) : ScriptObservingRedisTemplate(requireNotNull(redis.connectionFactory)) {
     enum class Write { ADD, REMOVE }
 
     private val reached = CountDownLatch(1)
@@ -392,15 +392,13 @@ private class DirectoryGate(
         }
     }
 
-    override fun <T : Any?> execute(
-        script: RedisScript<T>,
+    override fun beforeScript(
+        script: RedisScript<*>,
         keys: List<String>,
-        vararg args: Any,
-    ): T & Any {
+    ) {
         if (keys == listOf(RedisResultBudgetTracker.WORKSPACES_KEY)) {
             pass(if ("HDEL" in script.scriptAsString) Write.REMOVE else Write.ADD)
         }
-        return super.execute(script, keys, *args)
     }
 
     override fun opsForSet(): SetOperations<String, String> {

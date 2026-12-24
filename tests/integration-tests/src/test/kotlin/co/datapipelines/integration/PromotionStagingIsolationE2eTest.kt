@@ -36,9 +36,9 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
 import org.springframework.context.ConfigurableApplicationContext
 import org.testcontainers.containers.GenericContainer
-import org.testcontainers.containers.PostgreSQLContainer
 import org.testcontainers.junit.jupiter.Container
 import org.testcontainers.junit.jupiter.Testcontainers
+import org.testcontainers.postgresql.PostgreSQLContainer
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.ServiceLoader
@@ -566,15 +566,15 @@ class PromotionStagingIsolationE2eTest {
 
         @Container
         @JvmStatic
-        val pgDev: PostgreSQLContainer<*> = PostgreSQLContainer("postgres:16-alpine")
+        val pgDev: PostgreSQLContainer = PostgreSQLContainer("postgres:16-alpine")
 
         @Container
         @JvmStatic
-        val pgUat: PostgreSQLContainer<*> = PostgreSQLContainer("postgres:16-alpine")
+        val pgUat: PostgreSQLContainer = PostgreSQLContainer("postgres:16-alpine")
 
         @Container
         @JvmStatic
-        val pgProd: PostgreSQLContainer<*> = PostgreSQLContainer("postgres:16-alpine")
+        val pgProd: PostgreSQLContainer = PostgreSQLContainer("postgres:16-alpine")
 
         @Container
         @JvmStatic

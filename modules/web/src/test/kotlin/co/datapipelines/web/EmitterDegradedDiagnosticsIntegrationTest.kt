@@ -196,7 +196,7 @@ class EmitterDegradedDiagnosticsIntegrationTest {
             }
         }
 
-        fun jdbcRow(executionId: UUID): Map<String, Any> =
+        fun jdbcRow(executionId: UUID): Map<String, Any?> =
             JdbcTemplate(
                 pool,
             ).queryForMap(

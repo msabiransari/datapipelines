@@ -35,8 +35,9 @@ abstract class AbstractDialectAdapter(
      * suite), so the two DuckDB-family adapters override this to false and the D6 layer-2a
      * executor re-check carries their enforcement alone.
      *
-     * What HikariCP 6.3.3 actually does (read from `PoolBase.setupConnection` bytecode,
-     * 2026-09-08): `if (connection.isReadOnly() != pool.isReadOnly) connection.setReadOnly(pool.isReadOnly)`.
+     * What HikariCP actually does (read from the 6.3.3 `PoolBase.setupConnection` bytecode,
+     * 2026-09-08; the method is unchanged in the pinned 7.0.2, #834):
+     * `if (connection.isReadOnly() != pool.isReadOnly) connection.setReadOnly(pool.isReadOnly)`.
      * So for a driver that refuses to CHANGE the flag, the pool's flag must MIRROR the state
      * the connection opens in — see [poolReadOnlyFlag]. "Never set it" (089) broke the other
      * half: a DuckDB file opened `access_mode=READ_ONLY` reports `isReadOnly() == true`, the

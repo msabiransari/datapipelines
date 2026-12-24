@@ -3,9 +3,9 @@ package co.datapipelines.web
 import io.kotest.matchers.shouldBe
 import io.lettuce.core.resource.ClientResources
 import org.junit.jupiter.api.Test
-import org.springframework.boot.actuate.autoconfigure.data.redis.RedisHealthContributorAutoConfiguration
 import org.springframework.boot.autoconfigure.AutoConfigurations
-import org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
+import org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration
+import org.springframework.boot.data.redis.autoconfigure.health.DataRedisHealthContributorAutoConfiguration
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
 import org.springframework.context.annotation.ComponentScan
 import org.springframework.context.annotation.Configuration
@@ -19,7 +19,7 @@ class RedisClientAuthorityBootTest {
     private val runner =
         ApplicationContextRunner()
             .withConfiguration(
-                AutoConfigurations.of(RedisAutoConfiguration::class.java, RedisHealthContributorAutoConfiguration::class.java),
+                AutoConfigurations.of(DataRedisAutoConfiguration::class.java, DataRedisHealthContributorAutoConfiguration::class.java),
             ).withUserConfiguration(HouseRedisScan::class.java)
 
     @Test

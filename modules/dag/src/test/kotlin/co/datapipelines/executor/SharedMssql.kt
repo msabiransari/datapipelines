@@ -1,7 +1,7 @@
 package co.datapipelines.executor
 
 import org.junit.jupiter.api.Assumptions.assumeTrue
-import org.testcontainers.containers.MSSQLServerContainer
+import org.testcontainers.mssqlserver.MSSQLServerContainer
 import org.testcontainers.utility.DockerImageName
 import java.sql.DriverManager
 import java.time.Duration
@@ -36,7 +36,7 @@ internal object SharedMssql {
     }
 
     /** The shared container, started and given its database on first touch. */
-    val mssql: MSSQLServerContainer<*> by lazy {
+    val mssql: MSSQLServerContainer by lazy {
         MSSQLServerContainer(DockerImageName.parse(IMAGE))
             .acceptLicense()
             .withStartupTimeout(startupCeiling)
@@ -51,7 +51,7 @@ internal object SharedMssql {
         port: Int = mssql.getMappedPort(MSSQLServerContainer.MS_SQL_SERVER_PORT),
     ): String = "jdbc:sqlserver://$host:$port;databaseName=$DATABASE;encrypt=false;trustServerCertificate=true"
 
-    private fun boot(container: MSSQLServerContainer<*>) {
+    private fun boot(container: MSSQLServerContainer) {
         container.start()
         DriverManager.getConnection(container.jdbcUrl, container.username, container.password).use { connection ->
             connection.createStatement().use { statement ->

@@ -197,12 +197,13 @@ internal class RemoverHarness(
 
     /** Every revision's metadata location of [fixture], oldest first (the catalog's own record of the commits). */
     fun revisions(fixture: Fixture): List<String> =
-        jdbc.queryForList(
-            "SELECT metadata_location FROM lake_table_revisions WHERE namespace = ? AND table_name = ? ORDER BY seq",
-            String::class.java,
-            namespace,
-            fixture.name,
-        )
+        jdbc
+            .queryForList(
+                "SELECT metadata_location FROM lake_table_revisions WHERE namespace = ? AND table_name = ? ORDER BY seq",
+                String::class.java,
+                namespace,
+                fixture.name,
+            ).map { checkNotNull(it) { "lake_table_revisions.metadata_location is NOT NULL" } }
 
     fun put(
         key: String,

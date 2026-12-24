@@ -309,7 +309,7 @@ class ApiExceptionHandler {
         return ResponseEntity.status(status).contentType(JSON).body(
             ApiErrorResponse.of(
                 code = if (notFound) PipelineErrorCodes.Execution.NOT_FOUND else INTERNAL_STAND_IN_CODE,
-                message = error.reason ?: status.reasonPhrase,
+                message = error.reason ?: fallbackReasonPhrase(status),
                 details = mapOf(ApiErrors.REASON to if (notFound) "endpoint_not_found" else "response_status"),
                 userMessage =
                     if (notFound) {
@@ -474,6 +474,22 @@ internal fun clientDisconnected(
     log.debug("disconnected {} {}: {}", request.method, request.requestURI, error::class.java.name)
     return true
 }
+
+/**
+ * The message a deliberate refusal with no reason of its own answers with, for both advices ([ApiExceptionHandler] and
+ * `UiExceptionHandler`). Framework 7 renamed two reason phrases (413 to "Content Too Large", 422 to "Unprocessable
+ * Content"); these fallbacks keep the wording they answered with before the Boot 4 move (#834).
+ */
+internal fun fallbackReasonPhrase(status: HttpStatus): String =
+    when (status.value()) {
+        HttpStatus.CONTENT_TOO_LARGE.value() -> LEGACY_413_REASON
+        HttpStatus.UNPROCESSABLE_CONTENT.value() -> LEGACY_422_REASON
+        else -> status.reasonPhrase
+    }
+
+/** The 413 and 422 reason phrases the no-reason fallbacks answered with on Framework 6 (#834). */
+internal const val LEGACY_413_REASON = "Payload Too Large"
+internal const val LEGACY_422_REASON = "Unprocessable Entity"
 
 /** Tomcat's client-write failure, named by simple class name so `modules/web` never imports the servlet container. */
 private const val CLIENT_ABORT_SIMPLE_NAME = "ClientAbortException"

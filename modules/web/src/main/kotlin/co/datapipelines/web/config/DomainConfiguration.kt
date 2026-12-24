@@ -836,5 +836,5 @@ private class SpringKeyProviderConfig(
         Binder
             .get(environment)
             .bind(key, Bindable.mapOf(String::class.java, String::class.java))
-            .orElse(emptyMap())
+            .orElseGet { emptyMap() }
 }

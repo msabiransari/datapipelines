@@ -274,7 +274,7 @@ internal class DeliverySettlementHarness(
     fun byId(table: UUID = tableId): List<LakeDelivery> =
         jdbc
             .queryForList("SELECT id FROM lake_deliveries WHERE table_id = ? ORDER BY id", UUID::class.java, table)
-            .map { requireNotNull(repository.find(it)) }
+            .map { requireNotNull(repository.find(checkNotNull(it) { "lake_deliveries.id is the primary key" })) }
 
     fun unknown(): LakeDelivery {
         val received = receive()

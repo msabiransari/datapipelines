@@ -28,7 +28,7 @@ import org.springframework.context.annotation.Configuration
 import org.springframework.scheduling.support.ScheduledTaskObservationContext
 import org.testcontainers.DockerClientFactory
 import org.testcontainers.containers.GenericContainer
-import org.testcontainers.containers.PostgreSQLContainer
+import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
 import java.security.SecureRandom
 import java.sql.Connection
@@ -68,7 +68,7 @@ import java.util.concurrent.atomic.AtomicReference
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @Timeout(value = 6, unit = TimeUnit.MINUTES)
 class ScheduledJobsMetadataBoundsE2eTest {
-    private val postgres: PostgreSQLContainer<*> =
+    private val postgres: PostgreSQLContainer =
         PostgreSQLContainer("postgres:16-alpine").withDatabaseName("datapipelines_837").withUsername("dp").withPassword("dp")
     private val redis: GenericContainer<*> =
         GenericContainer(DockerImageName.parse("redis:7-alpine"))

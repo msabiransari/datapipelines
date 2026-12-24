@@ -2,8 +2,8 @@ package co.datapipelines.integration
 
 import org.springframework.context.ApplicationContext
 import org.testcontainers.containers.GenericContainer
-import org.testcontainers.containers.PostgreSQLContainer
 import org.testcontainers.containers.wait.strategy.Wait
+import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
@@ -80,7 +80,7 @@ internal object SharedE2e {
         private set
 
     /** The shared Postgres, started and reset to an empty database on first touch. */
-    val postgres: PostgreSQLContainer<*> by lazy {
+    val postgres: PostgreSQLContainer by lazy {
         PostgreSQLContainer(PG_IMAGE)
             .withDatabaseName(DATABASE)
             .withUsername(USER)
@@ -220,7 +220,7 @@ internal object SharedE2e {
     )
 
     private inline fun withAdminConnection(
-        container: PostgreSQLContainer<*>,
+        container: PostgreSQLContainer,
         block: (java.sql.Statement) -> Unit,
     ) {
         val adminUrl = urlFor(container, "postgres")
@@ -230,7 +230,7 @@ internal object SharedE2e {
     }
 
     private fun urlFor(
-        container: PostgreSQLContainer<*>,
+        container: PostgreSQLContainer,
         database: String,
     ): String = container.jdbcUrl.substringBeforeLast('/').substringBefore('?') + "/" + database
 }

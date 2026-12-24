@@ -227,7 +227,10 @@ class OidcLoginIntegrationTest {
         events() shouldContain "auth.user.admin_granted"
     }
 
-    private fun events(): List<String> = jdbc.jdbcTemplate.queryForList("SELECT event FROM audit_log", String::class.java)
+    private fun events(): List<String> =
+        jdbc.jdbcTemplate.queryForList("SELECT event FROM audit_log", String::class.java).map {
+            checkNotNull(it) { "audit_log.event is NOT NULL" }
+        }
 
     /**
      * #197 — the avatar CSP narrowing, over the real login. The auth slice scans only

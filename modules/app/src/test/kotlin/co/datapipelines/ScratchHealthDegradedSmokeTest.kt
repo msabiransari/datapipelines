@@ -11,9 +11,10 @@ import io.kotest.matchers.string.shouldNotContain
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.resttestclient.TestRestTemplate
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.context.TestConfiguration
-import org.springframework.boot.test.web.client.TestRestTemplate
 import org.springframework.boot.test.web.server.LocalManagementPort
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Import
@@ -38,6 +39,7 @@ import java.util.Base64
  * Booted like [ApplicationSmokeTest] (the same property set, the in-process OIDC discovery stub, the module's shared
  * containers); it is a class of its own because the pinned reading is a different context.
  */
+@AutoConfigureTestRestTemplate // Boot 4 registers TestRestTemplate only on request (#834)
 @SpringBootTest(
     classes = [DatapipelinesApplication::class],
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,

@@ -49,7 +49,7 @@ internal data class PostgresEffectiveTarget(
 
         /**
          * @param properties the driver properties beside the URL. A `user` among them wins over [username], which is
-         *   HikariCP's own rule (`DriverDataSource`, 6.3.3); a URL argument wins over both, which is pgjdbc's.
+         *   HikariCP's own rule (`DriverDataSource`, 6.3.3 and 7.0.2); a URL argument wins over both, which is pgjdbc's.
          */
         fun resolve(
             jdbcUrl: String,

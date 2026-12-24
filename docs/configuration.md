@@ -1,8 +1,8 @@
 # Configuration Reference
 
-**Status:** v1.135 (operator reference; source-traced configuration authority)
+**Status:** v1.136 (operator reference; source-traced configuration authority)
 **Owner:** datapipelines.co core
-**Last updated:** 2026-12-21
+**Last updated:** 2026-12-24
 
 ---
 
@@ -271,6 +271,7 @@ These framework key paths appear in `application.yml` as internal wiring. They a
 | Path | Why it exists |
 |---|---|
 | `spring.application.name` | Log/metric attribution (`datapipelines`) |
+| `spring.http.converters.preferred-json-mapper` | `jackson2` keeps MVC on the configured Jackson 2 mapper so it enforces the request depth limit. |
 | `spring.flyway.enabled` | `true`: enables startup metadata migrations through Boot's Flyway auto-configuration. |
 | `spring.flyway.locations` | `classpath:db/migration,classpath:db/downgrade-barrier`: migration scripts packaged by the app module — the versioned scripts, and the repeatable downgrade barrier (#1037; [Metadata DB §7.4](metadata-db.md#74-rolling-back-v65-published-method-identities-1037)) kept in its own location so tooling that applies the versioned scripts by name never meets it. |
 | `spring.flyway.baseline-on-migrate` | `false`: do not automatically baseline a pre-existing nonempty schema; follow [Deployment §8.2](deployment.md#82-database-migrations). |
@@ -286,6 +287,7 @@ These framework key paths appear in `application.yml` as internal wiring. They a
 | `db-scheduler.shutdown-max-wait` | Delegates to the scheduler shutdown budget in §3.29, adding `s`. |
 | `db-scheduler.table-name` | `scheduled_tasks`: metadata table used by the scheduler library. |
 | `db-scheduler.immediate-execution-enabled` | `true`: wake the local scheduler when an execution is scheduled. |
+| `management.endpoint.health.probes.enabled` | `false` disables Boot's liveness and readiness groups to keep management health status-only. Use the application's `/health` and `/ready` probes. |
 | `management.endpoints.web.exposure.include` | `"health,prometheus"` — served on the **management port** only, both anonymously there: the port, not a credential, is the boundary ([Observability §4.2](observability.md#42-exposure), [§6.4](observability.md#64-actuator-security)). Widening it does not widen the anonymous surface — the permit names the two paths (auth.md §8.6.1), so any further endpoint needs a session. **Must not be set to `""` or `exclude: "*"`:** Spring's `@ConditionalOnAvailableEndpoint` keys bean creation off exposure, so an empty include falls back to Boot's default set (re-exposing health on whatever port serves actuator), and excluding everything deletes the `HealthEndpoint` bean the root `/health` controller injects — context startup fails outright. |
 | `management.health.diskspace.enabled` | `false` — the health contract has no disk component ([REST API §11.1](rest-api.md#111-health-check)) |
 
@@ -886,6 +888,9 @@ Complete — a deployment assembled from this block gets the framework wiring (�
 spring:
   application:
     name: datapipelines
+  http:
+    converters:
+      preferred-json-mapper: jackson2
   datasource:
     url: ${SPRING_DATASOURCE_URL}
     username: ${SPRING_DATASOURCE_USERNAME}
@@ -924,6 +929,10 @@ management:
     web:
       exposure:
         include: "health,prometheus"   # both anonymous on this port; never "" and never exclude:"*" — see §3.14
+  endpoint:
+    health:
+      probes:
+        enabled: false
   health:
     diskspace:
       enabled: false
@@ -1624,6 +1633,7 @@ The Helm input reference already lives in the commented `deploy/helm/datapipelin
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-24 | v1.136 | 834 (#834) | **§3.14** adds two framework wiring keys for Spring Boot 4.1: `spring.http.converters.preferred-json-mapper` (`jackson2`, keeps MVC on the configured Jackson 2 mapper so it enforces the request depth limit) and `management.endpoint.health.probes.enabled` (`false`, keeps management health status-only; the application's `/health` and `/ready` stay the probes). **§5** template: the matching `spring.http.converters` and `management.endpoint.health.probes` subtrees. No other key, default or Lake text changes. |
 | 2026-12-21 | v1.135 | 1021 (#1021) — renumbered at merge after #1019's v1.134 | **§3.36** `datapipelines.lake.admission.lease-wait-seconds` and **§8** `LakeWritebackRunner` consumer clause: `admission.lease-wait-seconds` continues to bound ingestion slot/scratch admission (`DeliveryAdmission`) and definition apply lease waits (`LakeApplyLeases`), but no longer caps staged append TABLE-lease waits in `LakeWritebackRunner`, which poll within the original admitted `admission.job-timeout` deadline, remaining node/execution wall clocks, or explicit caller cancellation while holding the slot and scratch with no FIFO guarantee. |
 | 2026-12-21 | v1.134 | 1019 (#1019) — renumbered at merge after #1013's v1.133 | **§3.36** `admission.max-delivery-bytes` and `maintenance.compaction-scratch-factor`: a zero declaration ceiling (`max-delivery-bytes × staging-expansion-factor` equal to `scratch-bytes`) stops compaction — the planner reports otherwise-due compaction `capacity` and queues no task for it alone, the part declares nothing, and startup logs one WARN `lake.maintenance.compaction_unavailable`; how to leave positive headroom and how a temporary refusal at a positive ceiling differs. **§7** managed-lake rule: the delivery/scratch equality is valid and is compaction's zero. No key, default or template change. |
 | 2026-12-21 | v1.133 | 1013 (#1013) — renumbered at merge after #1009's v1.132 | **§3.2** documents the four clocks of an ordered delivery execution and the fresh two-CPU trials with measured workload activity. The 1 GiB Wide series passed and the 1 GiB Mixed append reached the node timeout at 305.05 s. The observed adjacent Mixed bracket was 720/721 MiB. Both shapes passed three runs at 672 MiB. The overridden 2 GiB Mixed comparison published in 768.08 s node. **§3.36** traces the admitted-job clock through leases, internal statements, cursor draining and writer staging. #997 owns calibration and A2 / A11 at the adopted bound. |

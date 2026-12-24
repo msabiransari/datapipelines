@@ -1,6 +1,5 @@
 package co.datapipelines.auth
 
-import io.jsonwebtoken.Claims
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
@@ -44,12 +43,7 @@ class OidcSignedInBounceFilterTest {
         subject: String,
         mfaAt: Long? = Instant.now().epochSecond,
         mfaEpoch: Int? = 1,
-    ): Claims =
-        mockk<Claims>().also {
-            every { it.subject } returns subject
-            every { it[JwtService.MFA_AT_CLAIM] } returns mfaAt
-            every { it[JwtService.MFA_EPOCH_CLAIM] } returns mfaEpoch
-        }
+    ): SessionClaims = SessionClaims(mapOf("sub" to subject, JwtService.MFA_AT_CLAIM to mfaAt, JwtService.MFA_EPOCH_CLAIM to mfaEpoch))
 
     private fun authority(
         active: Boolean = true,

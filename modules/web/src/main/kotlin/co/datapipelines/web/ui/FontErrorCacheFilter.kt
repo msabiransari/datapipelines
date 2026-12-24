@@ -6,7 +6,7 @@ import jakarta.servlet.ServletOutputStream
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import jakarta.servlet.http.HttpServletResponseWrapper
-import org.springframework.boot.autoconfigure.security.SecurityProperties
+import org.springframework.boot.security.autoconfigure.web.servlet.SecurityFilterProperties
 import org.springframework.web.filter.OncePerRequestFilter
 import java.io.PrintWriter
 
@@ -128,8 +128,8 @@ class FontErrorCacheFilter : OncePerRequestFilter() {
     }
 
     companion object {
-        /** Just ahead of the Spring Security chain (`SecurityProperties.DEFAULT_FILTER_ORDER` = -100). */
-        const val ORDER: Int = SecurityProperties.DEFAULT_FILTER_ORDER - 1
+        /** Just ahead of the Spring Security chain (`SecurityFilterProperties.DEFAULT_FILTER_ORDER` = -100). */
+        const val ORDER: Int = SecurityFilterProperties.DEFAULT_FILTER_ORDER - 1
 
         /** The first status that is an error: a client error (4xx) or a server error (5xx). */
         const val FIRST_ERROR_STATUS: Int = 400

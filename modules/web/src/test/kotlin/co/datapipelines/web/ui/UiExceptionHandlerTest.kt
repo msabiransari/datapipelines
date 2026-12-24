@@ -200,6 +200,27 @@ class UiExceptionHandlerTest {
         (toast.body as String) shouldContain "Local login is disabled"
     }
 
+    /** #834: the toast fallback keeps its pre-Framework-7 413 and 422 wording, like the REST envelope's. */
+    @Test
+    fun `a no-reason refusal toast keeps the 413 and 422 wording it answered with before Framework 7`() {
+        val expected =
+            listOf(
+                HttpStatus.CONTENT_TOO_LARGE to "Payload Too Large",
+                HttpStatus.UNPROCESSABLE_CONTENT to "Unprocessable Entity",
+                HttpStatus.CONFLICT to "Conflict",
+            )
+        for ((status, wording) in expected) {
+            val toast =
+                handler
+                    .onResponseStatus(ResponseStatusException(status), mockRequest(htmx = true))
+                    .shouldBeInstanceOf<ResponseEntity<*>>()
+            withClue(status) {
+                toast.statusCode.value() shouldBe status.value()
+                (toast.body as String) shouldContain wording
+            }
+        }
+    }
+
     @Test
     fun `a domain exception takes the catalog status, and its message never reaches the toast`() {
         val error =

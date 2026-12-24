@@ -19,7 +19,7 @@ import org.junit.jupiter.api.Test
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpMethod
 import org.springframework.http.MediaType
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter
+import org.springframework.http.converter.HttpMessageConverter
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.content
@@ -126,10 +126,20 @@ class RegistryRequestLimitsWebTest {
             .response.contentAsString
     }
 
+    /**
+     * The stand-alone MockMvc converter over a supplied Jackson 2 mapper. Framework 7 deprecates
+     * `MappingJackson2HttpMessageConverter`; it is named in full inside this one suppressed fixture until
+     * the Jackson 3 migration (#834).
+     */
+    @Suppress("DEPRECATION") // Boot 4 / Framework 7 deprecate the Jackson 2 types; kept until the Jackson 3 migration (#1378)
+    private fun jackson2Converter(mapper: com.fasterxml.jackson.databind.ObjectMapper): HttpMessageConverter<*> =
+        org.springframework.http.converter.json
+            .MappingJackson2HttpMessageConverter(mapper)
+
     private fun mvc(controller: Any): MockMvc =
         MockMvcBuilders
             .standaloneSetup(controller)
-            .setMessageConverters(MappingJackson2HttpMessageConverter(RequestLimits.requestMapper(ObjectMapper())))
+            .setMessageConverters(jackson2Converter(RequestLimits.requestMapper(ObjectMapper())))
             .setControllerAdvice(ApiExceptionHandler())
             .build()
 

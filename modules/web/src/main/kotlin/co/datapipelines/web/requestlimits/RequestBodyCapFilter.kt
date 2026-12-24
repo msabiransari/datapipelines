@@ -21,8 +21,7 @@ import org.apache.catalina.connector.Request
 import org.apache.catalina.connector.Response
 import org.apache.catalina.valves.ValveBase
 import org.slf4j.LoggerFactory
-import org.springframework.boot.autoconfigure.jackson.Jackson2ObjectMapperBuilderCustomizer
-import org.springframework.boot.web.embedded.tomcat.TomcatContextCustomizer
+import org.springframework.boot.tomcat.TomcatContextCustomizer
 import org.springframework.boot.web.servlet.FilterRegistrationBean
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -465,10 +464,17 @@ class RequestLimitsConfiguration {
      * defaults (pipeline-contract §13.21). The MCP transport's mapper is built over the same
      * factory in [co.datapipelines.mcp.McpServerFactory], and every route that parses its own
      * `String` body reads it through [RequestLimits.requestMapper] (#291).
+     *
+     * Boot 4 auto-configures Jackson 3 by default; `spring-boot-jackson2` keeps this Jackson 2 mapper and
+     * `spring.http.converters.preferred-json-mapper=jackson2` puts it on the MVC converter (#834). The
+     * customizer type is deprecated there, so it is named in full inside the one suppressed declaration.
      */
     @Bean
-    fun requestStreamReadConstraintsCustomizer(): Jackson2ObjectMapperBuilderCustomizer =
-        Jackson2ObjectMapperBuilderCustomizer { builder -> builder.factory(RequestLimits.jsonFactory()) }
+    @Suppress("DEPRECATION") // Boot 4 / Framework 7 deprecate the Jackson 2 types; kept until the Jackson 3 migration (#1378)
+    fun requestStreamReadConstraintsCustomizer(): org.springframework.boot.jackson2.autoconfigure.Jackson2ObjectMapperBuilderCustomizer =
+        org.springframework.boot.jackson2.autoconfigure.Jackson2ObjectMapperBuilderCustomizer { builder ->
+            builder.factory(RequestLimits.jsonFactory())
+        }
 
     companion object {
         /**

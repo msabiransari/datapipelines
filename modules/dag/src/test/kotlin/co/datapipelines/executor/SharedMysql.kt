@@ -1,6 +1,6 @@
 package co.datapipelines.executor
 
-import org.testcontainers.containers.MySQLContainer
+import org.testcontainers.mysql.MySQLContainer
 import java.sql.DriverManager
 import java.time.Duration
 
@@ -54,7 +54,7 @@ internal object SharedMysql {
     private val startupCeiling: Duration = Duration.ofMinutes(5)
 
     /** The shared container, started and reset on first touch. */
-    val mysql: MySQLContainer<*> by lazy {
+    val mysql: MySQLContainer by lazy {
         MySQLContainer(IMAGE)
             .withDatabaseName(DATABASE)
             .withStartupTimeout(startupCeiling)
@@ -62,7 +62,7 @@ internal object SharedMysql {
             .also(::boot)
     }
 
-    private fun boot(container: MySQLContainer<*>) {
+    private fun boot(container: MySQLContainer) {
         container.start()
         val rootUrl = container.jdbcUrl.substringBeforeLast('/') + "/mysql"
         DriverManager.getConnection(rootUrl, "root", container.password).use { connection ->

@@ -3,7 +3,7 @@ package co.datapipelines.datasources
 import co.datapipelines.typesystem.Dialect
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
-import org.testcontainers.containers.MSSQLServerContainer
+import org.testcontainers.mssqlserver.MSSQLServerContainer
 import org.testcontainers.utility.DockerImageName
 import java.nio.file.Files
 import java.nio.file.Path
@@ -80,7 +80,7 @@ class MssqlConnectivityIntegrationTest {
     }
 
     /** The image pin, the license, and the log capture (stderr + a local buffer) — per attempt. */
-    private fun newMssql(log: StringBuilder): MSSQLServerContainer<*> =
+    private fun newMssql(log: StringBuilder): MSSQLServerContainer =
         MSSQLServerContainer(DockerImageName.parse(IMAGE))
             .acceptLicense()
             .withLogConsumer { frame ->
@@ -96,7 +96,7 @@ class MssqlConnectivityIntegrationTest {
      * to drain and relaunch once. Any other failure, or a second AIO death, throws — with the
      * container's own log already in this test's stderr.
      */
-    private fun startMssql(): MSSQLServerContainer<*> {
+    private fun startMssql(): MSSQLServerContainer {
         var attempt = 1
         while (true) {
             val log = StringBuilder()

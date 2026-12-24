@@ -58,15 +58,12 @@ class CookieOAuth2AuthorizationRequestRepository(
 
     override fun loadAuthorizationRequest(request: HttpServletRequest): OAuth2AuthorizationRequest? = readCookie(request)?.let(::decode)
 
+    /** Security 7 passes a built request here (the redirect filter); removal goes through [removeAuthorizationRequest]. */
     override fun saveAuthorizationRequest(
-        authorizationRequest: OAuth2AuthorizationRequest?,
+        authorizationRequest: OAuth2AuthorizationRequest,
         request: HttpServletRequest,
         response: HttpServletResponse,
     ) {
-        if (authorizationRequest == null) {
-            expire(response)
-            return
-        }
         response.addCookie(
             Cookie(COOKIE, encode(authorizationRequest)).apply {
                 isHttpOnly = true

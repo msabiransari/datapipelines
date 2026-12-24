@@ -190,11 +190,12 @@ class RegistryReceiptAuthorityIntegrationTest {
     }
 
     private fun receipts(principal: UUID): List<String> =
-        rig.bed.migrator.queryForList(
-            "SELECT row_to_json(r)::text FROM business_auth.command_receipts r WHERE caller_principal_id = ? ORDER BY id",
-            String::class.java,
-            principal,
-        )
+        rig.bed.migrator
+            .queryForList(
+                "SELECT row_to_json(r)::text FROM business_auth.command_receipts r WHERE caller_principal_id = ? ORDER BY id",
+                String::class.java,
+                principal,
+            ).map { checkNotNull(it) { "row_to_json of a row is never NULL" } }
 
     private fun repeatedAudits(caller: BusinessBrowserPrincipal): Long =
         rig.count("business_auth.audit_events", "correlation_id = ? AND outcome = 'REPEATED'", caller.correlationId)

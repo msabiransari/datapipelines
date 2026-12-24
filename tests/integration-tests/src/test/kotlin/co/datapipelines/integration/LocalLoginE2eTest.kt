@@ -316,9 +316,12 @@ class LocalLoginE2eTest : SharedTwoProviderOidcE2eBase() {
             .any { it.contains("dp_session rejected") && it.contains("path=/logout") } shouldBe true
     }
 
-    /** True only when the response explicitly EXPIRES dp_session (Max-Age=0), never for a mint. */
+    /** True only when the response explicitly EXPIRES dp_session, never for a mint. */
     private fun clearsSession(response: io.restassured.response.Response): Boolean =
-        response.detailedCookies().asList().any { it.name == "dp_session" && it.maxAge == 0L }
+        response.headers
+            .getValues("Set-Cookie")
+            .map(SetCookie::parse)
+            .any { it.name == "dp_session" && it.deletes }
 
     private class DashboardRender(
         val csrf: String,

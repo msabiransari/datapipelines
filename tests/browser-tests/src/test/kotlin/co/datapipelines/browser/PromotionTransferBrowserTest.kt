@@ -19,7 +19,7 @@ import org.springframework.context.ConfigurableApplicationContext
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.testcontainers.containers.GenericContainer
-import org.testcontainers.containers.PostgreSQLContainer
+import org.testcontainers.postgresql.PostgreSQLContainer
 import java.net.InetSocketAddress
 import java.net.URI
 import java.net.URLDecoder
@@ -577,8 +577,8 @@ class PromotionTransferBrowserTest : BrowserSuite() {
 
     @Suppress("LongParameterList")
     private fun runTwoContextPairFlow(
-        pgDev: PostgreSQLContainer<*>,
-        pgUat: PostgreSQLContainer<*>,
+        pgDev: PostgreSQLContainer,
+        pgUat: PostgreSQLContainer,
         devBaseUrl: String,
         uatBaseUrl: String,
         secret: String,
@@ -654,7 +654,7 @@ class PromotionTransferBrowserTest : BrowserSuite() {
     }
 
     private fun seedUiAndApiPairFamilies(
-        pgDev: PostgreSQLContainer<*>,
+        pgDev: PostgreSQLContainer,
         devBaseUrl: String,
         devAuth: RestAuth,
         adminId: String,
@@ -713,7 +713,7 @@ class PromotionTransferBrowserTest : BrowserSuite() {
 
     private fun assertPairDroppedReplyAndResume(
         pairPage: Page,
-        pgUat: PostgreSQLContainer<*>,
+        pgUat: PostgreSQLContainer,
         devBaseUrl: String,
         relay: FaultHttpRelay,
     ) {
@@ -1186,7 +1186,7 @@ class PromotionTransferBrowserTest : BrowserSuite() {
     // ------------------------------------------------------------------ standalone pair helpers
 
     private fun bootStandaloneApp(
-        pg: PostgreSQLContainer<*>,
+        pg: PostgreSQLContainer,
         redis: GenericContainer<*>,
         envName: String,
         authoring: Boolean,
@@ -1218,7 +1218,7 @@ class PromotionTransferBrowserTest : BrowserSuite() {
             )
 
     private fun seedStandaloneAdmin(
-        pg: PostgreSQLContainer<*>,
+        pg: PostgreSQLContainer,
         email: String,
         password: String,
         encryptionKey: String,
@@ -1295,7 +1295,7 @@ class PromotionTransferBrowserTest : BrowserSuite() {
     }
 
     private fun stampReleasedOn(
-        pg: PostgreSQLContainer<*>,
+        pg: PostgreSQLContainer,
         adminId: String,
         table: String,
         versionsTable: String,
@@ -1314,7 +1314,7 @@ class PromotionTransferBrowserTest : BrowserSuite() {
     }
 
     private fun scalarOn(
-        pg: PostgreSQLContainer<*>,
+        pg: PostgreSQLContainer,
         sql: String,
     ): String =
         DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->

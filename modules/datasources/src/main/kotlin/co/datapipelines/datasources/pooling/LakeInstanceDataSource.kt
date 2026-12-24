@@ -17,7 +17,7 @@ import javax.sql.DataSource
  * every duplicate. Nothing global is re-run beside active readers — no `SET memory_limit`, no
  * `CREATE OR REPLACE VIEW` — on routine connection creation.
  *
- * HikariCP picks the overload by the config (verified on the pinned 6.3.3 `PoolBase`:
+ * HikariCP picks the overload by the config (verified on the 6.3.3 `PoolBase`, unchanged in the pinned 7.0.2 with no credentials provider:
  * `username == null ? getConnection() : getConnection(username, password)`), and a `kind:
  * password` lake — an S3 key pair — carries its key id as the username. Both overloads
  * therefore open the SAME thing: a duplicate of the owner, which was itself opened through the
@@ -34,7 +34,7 @@ class LakeInstanceDataSource(
 ) : DataSource {
     /**
      * Hikari sets this from its `connectionTimeout` at pool start (`PoolBase.setLoginTimeout`,
-     * pinned 6.3.3) and reads it back at shutdown as the bound on how long it waits for a
+     * 6.3.3 and the pinned 7.0.2) and reads it back at shutdown as the bound on how long it waits for a
      * physical connection that is mid-creation on its creator thread before closing the bag —
      * a connection created after that point can no longer be added and would leak. Honouring
      * the value (rather than answering 0, which makes that wait zero) keeps that wait real;

@@ -32,7 +32,7 @@ import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.autoconfigure.AutoConfiguration
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
-import org.springframework.boot.autoconfigure.security.SecurityProperties
+import org.springframework.boot.security.autoconfigure.web.servlet.SecurityFilterProperties
 import org.springframework.boot.web.servlet.FilterRegistrationBean
 import org.springframework.boot.web.servlet.ServletRegistrationBean
 import org.springframework.context.annotation.Bean
@@ -580,14 +580,14 @@ class McpServerAutoConfiguration {
 
     /**
      * Registers [McpAuthFilter] on `/mcp` **after** the Spring Security chain
-     * ([SecurityProperties.DEFAULT_FILTER_ORDER]), because it reads the principal that chain
+     * ([SecurityFilterProperties.DEFAULT_FILTER_ORDER]), because it reads the principal that chain
      * established. Registering it earlier would make every MCP request look unauthenticated.
      */
     @Bean
     fun mcpAuthFilterRegistration(filter: McpAuthFilter): FilterRegistrationBean<McpAuthFilter> =
         FilterRegistrationBean(filter).apply {
             addUrlPatterns(McpServerFactory.ENDPOINT)
-            order = SecurityProperties.DEFAULT_FILTER_ORDER + FILTER_ORDER_OFFSET
+            order = SecurityFilterProperties.DEFAULT_FILTER_ORDER + FILTER_ORDER_OFFSET
             isAsyncSupported = true
         }
 

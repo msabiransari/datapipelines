@@ -70,7 +70,7 @@ class SiteDemoApiSectionTest {
                     .buildApplication(MockServletContext())
                     .buildExchange(MockHttpServletRequest(), MockHttpServletResponse()),
             )
-        model.asMap().forEach { (k, v) -> context.setVariable(k, v) }
+        context.setVariables(model.asMap())
         return engine.process(view, context)
     }
 }

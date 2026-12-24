@@ -57,7 +57,7 @@ class ScheduleRepository(
                     textArray(NotificationEvent.entries.filter { it in schedule.notificationEvents }.map { it.wire }),
             ),
             rowMapper,
-        )!!
+        )
 
     /** A LIVE schedule of [workspaceId]; a deleted one is absent. */
     fun findLive(
@@ -118,7 +118,7 @@ class ScheduleRepository(
                 WHERE workspace_id = :ws AND created_by = :by AND idempotency_key = :key
                 """.trimIndent(),
                 mapOf("ws" to workspaceId, "by" to createdBy, "key" to key),
-            ) { rs, n -> rowMapper.mapRow(rs, n)!! to rs.getString("idempotency_hash") }
+            ) { rs, n -> rowMapper.mapRow(rs, n) to rs.getString("idempotency_hash") }
             .singleOrNull()
 
     /**

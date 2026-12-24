@@ -226,7 +226,7 @@ class HikariConnectionPool(
     private val guardedLeases: MutableMap<Connection, Connection> = Collections.synchronizedMap(WeakHashMap())
 
     /**
-     * HikariCP 6.3.3's `HikariPool.createTimeoutException` (pinned sources): a pool-growth
+     * HikariCP's `HikariPool.createTimeoutException` (6.3.3; byte-identical in the pinned 7.0.2, #834): a pool-growth
      * failure surfaces as the pool's `SQLTransientConnectionException` whose SQLState/errorCode
      * are COPIED from the last failed create and whose `nextException` carries the driver's own
      * exception — so a wrong restricted-user password (H2 `28000`) IS observable here, on the
@@ -273,7 +273,7 @@ class HikariConnectionPool(
      *
      * `softEvictConnections` marks every entry evicted and closes the ones the bag can reserve —
      * i.e. the idle ones — while an in-use entry is closed when its borrower returns it
-     * (verified against the pinned HikariCP 6.3.3 `HikariPool.softEvictConnection`, whose
+     * (verified against HikariCP 6.3.3's `HikariPool.softEvictConnection`, byte-identical in the pinned 7.0.2, whose
      * `connectionBag.reserve` succeeds only for `STATE_NOT_IN_USE`). Without the `minimumIdle`
      * write first, the pool's own house-keeper would top it back up every 30 s for the whole
      * retirement window — opening fresh connections to a database whose datasource was just
@@ -288,7 +288,7 @@ class HikariConnectionPool(
     }
 
     /**
-     * `HikariDataSource.evictConnection` — the pinned HikariCP 6.3.3's per-connection discard: on a
+     * `HikariDataSource.evictConnection` — HikariCP's per-connection discard (6.3.3; unchanged in the pinned 7.0.2): on a
      * connection its borrower has not closed "the eviction is immediate" — the entry leaves the bag,
      * its physical connection is closed on the pool's close executor, and the pool refills towards
      * `minimumIdle`; the borrower's later `close()` finds an evicted entry and returns nothing (its
@@ -324,7 +324,7 @@ class HikariConnectionPool(
      * release, which closes every physical handle the generation still owns (one Hikari abandoned
      * at that ceiling included: a duplicate does not outlive its generation) and the retained
      * connection. The close attempts start BEFORE Hikari's shutdown because that shutdown's first act
-     * is `addConnectionExecutor.awaitTermination(loginTimeout)` (HikariCP 6.3.3, read off the
+     * is `addConnectionExecutor.awaitTermination(loginTimeout)` (HikariCP 6.3.3 and 7.0.2, read off the
      * bytecode), so a stuck connection creation cannot delay starting those attempts. Hikari's later
      * abort of a handle the interrupt already closed is harmless: the driver refuses `abort`,
      * Hikari falls back to `close()`, and a handle mid-close or closed returns at once
@@ -1313,9 +1313,9 @@ class ConnectionPoolManager(
          *
          * The captured `jdbcUrl`/`driverClassName` are deliberately LEFT on the config:
          * `HikariConfig.validate()` skips every field check once `dataSource` is set with no
-         * `dataSourceClassName` (they are ignored, not mutually exclusive), while the
-         * `setDriverClassName(null)` that "clearing" would require loads a class whose name is
-         * null — an unconditional `NullPointerException` on HikariCP 6.3.x. Only
+         * `dataSourceClassName` (they are ignored, not mutually exclusive), so clearing them buys
+         * nothing (and the `setDriverClassName(null)` it would take threw an unconditional
+         * `NullPointerException` on HikariCP 6.3.x; 7.0.2 accepts it, #834). Only
          * `connectionInitSql` is nulled, so the pool cannot re-run the joined init on the
          * duplicates (global SETs and `CREATE OR REPLACE VIEW` beside active readers are exactly
          * what the once-per-generation rule removes).

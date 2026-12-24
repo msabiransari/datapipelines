@@ -147,26 +147,29 @@ class ProviderAndClientReplayIntegrationTest {
         kind: String,
         id: UUID,
     ): List<String> =
-        rig.bed.migrator.queryForList(
-            "SELECT outcome FROM $table WHERE correlation_id = ? AND action = ? ORDER BY outcome",
-            String::class.java,
-            id,
-            kind,
-        )
+        rig.bed.migrator
+            .queryForList(
+                "SELECT outcome FROM $table WHERE correlation_id = ? AND action = ? ORDER BY outcome",
+                String::class.java,
+                id,
+                kind,
+            ).map { checkNotNull(it) { "the outcome column is NOT NULL" } }
 
     private fun redirectRows(client: UUID): List<String> =
-        rig.bed.migrator.queryForList(
-            "SELECT md5(row_to_json(r)::text) FROM business_auth.client_redirects r WHERE client_id = ? ORDER BY id",
-            String::class.java,
-            client,
-        )
+        rig.bed.migrator
+            .queryForList(
+                "SELECT md5(row_to_json(r)::text) FROM business_auth.client_redirects r WHERE client_id = ? ORDER BY id",
+                String::class.java,
+                client,
+            ).map { checkNotNull(it) { "md5 of a row is never NULL" } }
 
     private fun providerVersions(provider: UUID): List<String> =
-        rig.bed.migrator.queryForList(
-            "SELECT md5(row_to_json(v)::text) FROM public.auth_provider_versions v WHERE provider_id = ? ORDER BY revision",
-            String::class.java,
-            provider,
-        )
+        rig.bed.migrator
+            .queryForList(
+                "SELECT md5(row_to_json(v)::text) FROM public.auth_provider_versions v WHERE provider_id = ? ORDER BY revision",
+                String::class.java,
+                provider,
+            ).map { checkNotNull(it) { "md5 of a row is never NULL" } }
 
     private companion object {
         const val KEY = "registry-replay"
