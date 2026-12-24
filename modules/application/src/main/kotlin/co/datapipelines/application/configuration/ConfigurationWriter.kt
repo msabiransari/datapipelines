@@ -96,7 +96,7 @@ internal class ConfigurationWriter(
             if (!gate.admits(request, operation)) return refused(DENIED)
             return when (command) {
                 is WriteCommand.Malformed -> refused(command.reason)
-                is WriteCommand.Ready -> onHead(tx, command)
+                is WriteCommand.Ready -> gate.suspension()?.let(Result::Refused) ?: onHead(tx, command)
             }
         }
 

@@ -1,10 +1,13 @@
 package co.datapipelines.application.configurationstore
 
 import co.datapipelines.application.configuration.ConfigurationHead
+import co.datapipelines.application.configuration.ConfigurationHistoryException
 import co.datapipelines.application.configuration.ConfigurationRevision
 import co.datapipelines.application.configuration.ConfigurationState
+import co.datapipelines.application.configuration.ConfigurationStructureException
 import co.datapipelines.application.configuration.SettingOwner
 import co.datapipelines.application.configuration.SettingRelease
+import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.JdbcTemplate
 import java.sql.ResultSet
 import java.time.OffsetDateTime
@@ -52,17 +55,35 @@ internal class ConfigurationStateReader(
                 SELECT saved_at, minimum_reader_version, versions_json, values_json, origins_json, exact_numbers_json
                 FROM public.system_config_revisions WHERE generation = ? AND revision = ?
                 """.trimIndent(),
-                { row, _ -> revision(row, id) },
+                { row, _ -> structural { revision(row, id) } },
                 id.generation,
                 id.revision,
             ).singleOrNull()
+
+    /**
+     * A complete row that does not decode proves damage, which a failed query does not. The refusal keeps a typed history fault
+     * and otherwise carries nothing of the row.
+     */
+    @Suppress("TooGenericExceptionCaught", "SwallowedException")
+    private fun <T> structural(decode: () -> T): T =
+        try {
+            decode()
+        } catch (failure: DataAccessException) {
+            throw failure
+        } catch (failure: ConfigurationHistoryException) {
+            throw failure
+        } catch (failure: RuntimeException) {
+            throw ConfigurationStructureException()
+        }
 
     private fun revision(
         row: ResultSet,
         id: ConfigurationHead,
     ): ConfigurationRevision {
         val versionsJson = row.getString("versions_json")
-        val catalog = ConfigurationReleaseJson.decode(releases(versionsJson), ConfigurationJson.versions(versionsJson))
+        // Decoded before the query below hands the same text to PostgreSQL, where a bad version would look like a failed query.
+        val versions = ConfigurationJson.versions(versionsJson)
+        val catalog = ConfigurationReleaseJson.decode(releases(versionsJson), versions)
         val exactNumbers = ConfigurationJson.read(row.getString("exact_numbers_json"))
         val values = ConfigurationJson.values(ConfigurationJson.readDocument(row.getString("values_json"), exactNumbers.path("values")))
         val origins =

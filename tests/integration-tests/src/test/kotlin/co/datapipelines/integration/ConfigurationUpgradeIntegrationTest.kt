@@ -197,7 +197,7 @@ class ConfigurationUpgradeIntegrationTest {
         external.start(ShippedSettings.promoted.first(1).external(), preflightInput("21")) { it.firstRead.value shouldBe null }
         val input = preflightInput("21")
         external.start(ShippedSettings.promoted, input) { it.shouldServe(2, 14, listOf(14, "release_seed", null, false)) }
-        input.calls.get() shouldBe 0
+        (input.supplies.get() to input.calls.get()) shouldBe (0 to 0)
         external.counts() shouldBe ConfigurationCounts(2, 2, 2, 1)
         external.json("system_config_audit", "changes_json", "action = 'upgrade'").map { it["before"] to it["after"] } shouldBe
             listOf(json("""{"version":1}""") to json("""{"version":2,"value":14}"""))

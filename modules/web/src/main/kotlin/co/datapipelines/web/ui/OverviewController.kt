@@ -4,6 +4,7 @@ import co.datapipelines.application.lens.PromoterLens
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
 import co.datapipelines.web.api.currentPrincipal
+import co.datapipelines.web.configuration.ActivityWindow
 import jakarta.servlet.http.HttpServletRequest
 import org.springframework.stereotype.Controller
 import org.springframework.ui.Model
@@ -24,7 +25,7 @@ import java.time.Instant
  * and so is Recently updated, both under the caller's [PromoterLens] view — a
  * promoter's numbers and list are the admitted ones, never the workspace's. The clock is read
  * ONCE per request too (#598b): the chart read's weeks and the recent list's ages share it, and
- * the actively developed window is [UiProperties.activelyDevelopedDays]. Nothing here writes;
+ * the actively developed window is captured once, from [ActivityWindow]. Nothing here writes;
  * the page's one interaction, copying the starter prompt, is clipboard-only (`overview.mjs`).
  */
 @Controller
@@ -33,7 +34,7 @@ class OverviewController(
     private val recent: FamilyRecent,
     private val themeResolver: ThemeResolver,
     private val lens: PromoterLens,
-    private val ui: UiProperties,
+    private val window: ActivityWindow,
 ) : ShellPage {
     @GetMapping("/overview/pipelines")
     @RequiredScope(Permission.PIPELINE_READ)
@@ -86,7 +87,7 @@ class OverviewController(
         val lensed = runCatching { !family.lens(view).isEverything }.getOrDefault(true)
         val now = Instant.now()
         // One chart read per request: the lifecycle strip, activity columns and release history.
-        val charts = inventory.chartsFor(family.navigation, workspaceId, view, now, ui.activelyDevelopedDays)
+        val charts = inventory.chartsFor(family.navigation, workspaceId, view, now, window.activeDays())
         val page = OverviewPage.of(family, lensed, charts, latest, now)
         model.addAttribute(MODEL, page)
         return VIEW

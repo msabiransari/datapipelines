@@ -4,12 +4,19 @@ import co.datapipelines.application.configuration.ConfigurationReason.COMMIT_FAI
 import co.datapipelines.application.configuration.ConfigurationReason.INCOMPATIBLE
 import co.datapipelines.application.configuration.ConfigurationReason.INVALID_STATE
 import co.datapipelines.application.configuration.ConfigurationReason.MISSING_SINGLETON
+import co.datapipelines.application.configuration.ConfigurationReason.MIXED_HISTORY
 import co.datapipelines.application.configuration.ConfigurationReason.STALE
 import co.datapipelines.application.configuration.ConfigurationReason.STORE_UNAVAILABLE
 import co.datapipelines.application.configuration.ConfigurationReason.UNEXPECTED_FIRST_RUN
 import co.datapipelines.application.configuration.ConfigurationReason.VERSION_GAP
 import java.time.Instant
 import java.util.UUID
+
+/** What one read of the primary found. [head] is the committed target it judged, if the read came that far. */
+class ConfigurationRefresh(
+    val outcome: ConfigurationOutcome,
+    val head: ConfigurationHead?,
+)
 
 /** Evaluates configuration under one coherent state lock. Consumers capture the provider after commit. */
 class ConfigurationEngine(
@@ -23,6 +30,10 @@ class ConfigurationEngine(
     private val notifier: ConfigurationChangeNotifier,
     rules: List<ConfigurationRule> = emptyList(),
     private val readerVersion: Int = READER_CONTRACT_VERSION,
+    /** The store of [refresh], where a server puts one whose every wait is bounded. */
+    private val reads: ConfigurationStore = store,
+    /** Whether a commit or a load also publishes here. In a server only [ConfigurationCoordinator] publishes. */
+    private val publishes: Boolean = true,
 ) {
     private val catalog = catalog.detached()
     private val candidates = ConfigurationCandidate(now)
@@ -47,6 +58,35 @@ class ConfigurationEngine(
             }
         }
 
+    /**
+     * Reads the committed head again for a process that already serves. It classifies the history before it compares revisions,
+     * so an unchanged head proves the history as well. It never imports or installs a release.
+     */
+    fun refresh(): ConfigurationRefresh {
+        var seen: ConfigurationHead? = null
+        val outcome =
+            locked(reads) { tx ->
+                val prior = provider.capture()?.target?.id
+                val state = tx.readState() ?: return@locked refusal(MISSING_SINGLETON, prior)
+                val head = state.completedHead() ?: return@locked refusal(state.unusableHeadReason(prior), prior)
+                seen = head.id
+                headProblem(head, prior) ?: historyProblem(head, prior) ?: reconcileHead(head, prior)
+            }
+        return ConfigurationRefresh(outcome, seen)
+    }
+
+    /** This build installed all it ships before it served, so an installation behind it has lost a step since. */
+    private fun historyProblem(
+        head: ConfigurationRevision,
+        prior: ConfigurationHead?,
+    ): ConfigurationOutcome.Refused? =
+        when (val relation = compareHistories(head.installedCatalog, catalog)) {
+            is HistoryRelation.Incoherent -> relation.problems.first().copy(requiresFence = prior != null)
+            is HistoryRelation.ShippedAhead -> refusal(INVALID_STATE, prior)
+            HistoryRelation.Mixed -> refusal(MIXED_HISTORY, prior)
+            HistoryRelation.InstalledAhead, HistoryRelation.Equal -> null
+        }
+
     /** Checks the entire proposal and prepares its bindings without writing or publishing. */
     fun preview(
         base: ConfigurationHead,
@@ -69,9 +109,9 @@ class ConfigurationEngine(
         edits: List<ConfigurationEdit>,
     ): ConfigurationOutcome = commands.repair(state, base, edits, commands.applied())
 
-    /** For a command that committed its own transaction: publishes to this process and tells the others. */
+    /** For a command that committed its own transaction: publishes to this process, unless its coordinator does, and tells it. */
     internal fun committed(snapshot: ConfigurationSnapshot) {
-        provider.publish(snapshot)
+        if (publishes) provider.publish(snapshot)
         announce(snapshot.target.id)
     }
 
@@ -196,11 +236,14 @@ class ConfigurationEngine(
             is Preparation.Ready -> result(ConfigurationSnapshot(target, prepared.bindings, prepared.unsupported))
         }
 
-    private fun locked(evaluate: (LockedConfiguration) -> ConfigurationOutcome): ConfigurationOutcome {
+    private fun locked(
+        source: ConfigurationStore = store,
+        evaluate: (LockedConfiguration) -> ConfigurationOutcome,
+    ): ConfigurationOutcome {
         var writing = false
         val result =
             try {
-                store.withLockedState { tx ->
+                source.withLockedState { tx ->
                     evaluate(tx).also { outcome ->
                         writing = outcome.writes()
                         write(outcome, tx)
@@ -208,18 +251,20 @@ class ConfigurationEngine(
                 }
             } catch (broken: ConfigurationHistoryException) {
                 return ConfigurationOutcome.Refused(VERSION_GAP, broken.key.takeIf { catalog.find(it) != null })
+            } catch (_: ConfigurationStructureException) {
+                return ConfigurationOutcome.Refused(INVALID_STATE)
             } catch (_: RuntimeException) {
                 return ConfigurationOutcome.Refused(if (writing) COMMIT_FAILED else STORE_UNAVAILABLE)
             }
         return when (result) {
             is ConfigurationOutcome.Applied -> published(result)
-            is ConfigurationOutcome.Saved -> result.also { provider.publish(it.prepared) }
+            is ConfigurationOutcome.Saved -> result.also { if (publishes) provider.publish(it.prepared) }
             else -> result
         }
     }
 
     private fun ConfigurationOutcome.writes(): Boolean =
-        this is ConfigurationOutcome.Saved || (this is ConfigurationOutcome.Applied && (imported || upgrade != null))
+        this is ConfigurationOutcome.Saved || (this is ConfigurationOutcome.Applied && committed)
 
     private fun write(
         outcome: ConfigurationOutcome,
@@ -245,7 +290,7 @@ class ConfigurationEngine(
     }
 
     private fun published(result: ConfigurationOutcome.Applied): ConfigurationOutcome {
-        val published = provider.publish(result.snapshot)
+        val published = !publishes || provider.publish(result.snapshot)
         result.upgrade?.let { announce(it.target.id) }
         return if (published) result else ConfigurationOutcome.Unchanged
     }

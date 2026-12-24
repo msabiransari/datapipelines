@@ -36,6 +36,20 @@ internal class ConfigurationBootProcess(
 
     fun logs(): String = output.readText()
 
+    val alive: Boolean get() = process.isAlive
+
+    /** Writes one line to the child's standard input. */
+    fun send(line: String) =
+        synchronized(process) {
+            process.outputStream.write("$line\n".encodeToByteArray())
+            process.outputStream.flush()
+        }
+
+    /** Asks the child to end, as a service manager does, and returns at once. It can still be spoken to while it shuts down. */
+    fun terminate() {
+        process.toHandle().destroy()
+    }
+
     fun awaitReady() {
         val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(1)).build()
         await("ready") { log ->
@@ -127,6 +141,19 @@ internal class ConfigurationBootProcess(
             return probe(directory, probeFixture(directory, probe, commandClasses, shippedCatalogs), probe, args, boundary, environment)
         }
 
+        /** One server of a fleet. [options] name its build and what its start does. */
+        fun fleetServer(
+            directory: Path,
+            properties: Map<String, String>,
+            environment: Map<String, String>,
+            options: List<String>,
+        ): ConfigurationBootProcess {
+            val probe = FleetServerProbe::class.java
+            val args = properties.map { (key, value) -> "--$key=$value" }
+            val fixture = probeFixture(directory, probe, fleetClasses, listOf(FleetCatalog.RESOURCE.removePrefix("/")))
+            return probe(directory, fixture, probe, args, options.joinToString(","), environment)
+        }
+
         private fun probe(
             directory: Path,
             fixture: Path,
@@ -155,6 +182,18 @@ internal class ConfigurationBootProcess(
                 "ConfigurationUpgradeFixtureKt",
                 "ShippedAdapters",
                 "ShippedSettings",
+            )
+        private val fleetClasses =
+            setOf(
+                "ConfigurationFirstRead",
+                "ConfigurationUpgradeFixtureKt",
+                "FleetCatalog",
+                "FleetConnections",
+                "FleetConnectionsKt",
+                "FleetControls",
+                "FleetGate",
+                "FleetServerProbe",
+                "FleetView",
             )
         private val shippedCatalogs =
             listOf("window-history", "value-first-history", "promoted-window", "first-writer-catalog").map { "upgrade/$it.yml" }
@@ -225,7 +264,7 @@ internal object ConfigurationCrashProbe {
         SpringApplicationBuilder(DatapipelinesApplication::class.java)
             .initializers(
                 ApplicationContextInitializer<GenericApplicationContext> { context ->
-                    input.install(context.environment.propertySources)
+                    input.install(context)
                     installBootstrapFixture(context)
                     installPause(context, boundary)
                 },

@@ -6,6 +6,7 @@ import co.datapipelines.pipeline.Inventory
 import co.datapipelines.pipeline.MaturityBin
 import co.datapipelines.pipeline.ReleaseBin
 import co.datapipelines.pipeline.SearchNeedle
+import co.datapipelines.web.configuration.ActivitySetting
 import co.datapipelines.web.ui.site.REPORT_PROBLEM_URL
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainExactly
@@ -158,8 +159,8 @@ internal object OverviewRenderSupport {
     /** The strip's first three notes — the frame's words, the same for every family. */
     private val STRIP_NOTES = listOf("Across this workspace", "Released, with no open changes", "Awaiting their first release")
 
-    /** The actively developed window the E2E reads use: `datapipelines.ui.actively-developed-days`' default ([UiProperties]). */
-    const val ACTIVE_DAYS = UiProperties.DEFAULT_ACTIVELY_DEVELOPED_DAYS
+    /** The actively developed window the E2E reads use: `datapipelines.ui.actively-developed-days`' default. */
+    const val ACTIVE_DAYS = ActivitySetting.DEFAULT_DAYS
 
     /** The fixed clock of the render tests. */
     val NOW: Instant = Instant.parse("2026-10-18T05:00:00Z")

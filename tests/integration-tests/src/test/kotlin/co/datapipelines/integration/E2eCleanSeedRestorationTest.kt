@@ -1,8 +1,10 @@
 package co.datapipelines.integration
 
 import co.datapipelines.application.configuration.ConfigurationSnapshotProvider
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldStartWith
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.jdbc.core.JdbcTemplate
@@ -56,38 +58,47 @@ class E2eCleanSeedRestorationTest : SharedOneProviderOidcE2eBase() {
         jdbc.queryForList(PROFILE_ROWS, String::class.java) shouldBe migrated
     }
 
-    @Autowired private lateinit var provider: ConfigurationSnapshotProvider
-
+    /** On a database of its own. No other context reads it, so a second import cannot close the admission of a live server. */
     @Test
-    fun `both resets restore the migrated configuration seed and a fresh context imports it`() {
-        val migrated = ConfigurationBootDatabase("configuration_seed_reference")
-        migrated.migrateThrough("78")
-        val literal = listOf(listOf(1, true, null, null, null))
-        configurationSeed(migrated.migrator) shouldBe literal
+    fun `a migrated installation is new and a fresh context imports it once`() {
+        val owned = ConfigurationBootDatabase("configuration_seed_reference")
+        owned.migrateThrough("78")
+        configurationSeed(owned.migrator) shouldBe listOf(listOf(1, true, null, null, null))
 
-        val postgres = SharedE2e.postgres
-        val existing =
-            ConfigurationBootDatabase(SharedE2e.SharedPostgresRef(postgres.jdbcUrl, postgres.username, postgres.password))
-        val cached = requireNotNull(provider.capture()).target.id
-        existing.boot(managedFixture = false).close()
-        check(existing.head() != null) { "Expected an initialized shared database before reset" }
-        E2eClean.beforeSeeding()
-        configurationSeed(jdbc) shouldBe configurationSeed(migrated.migrator)
-        requireNotNull(provider.capture()).target.id shouldBe cached
+        val imported =
+            owned.boot(managedFixture = false).use { fresh ->
+                requireNotNull(fresh.getBean(ConfigurationSnapshotProvider::class.java).capture()).target.id
+            }
+        imported.revision shouldBe 1L
+        owned.head() shouldBe imported
+        owned.imports() shouldBe 1
 
-        existing.boot(managedFixture = false).close()
-        val beforeReset = requireNotNull(existing.head())
-        E2eClean.beforeContext()
-        configurationSeed(jdbc) shouldBe literal
-        requireNotNull(provider.capture()).target.id shouldBe cached
-        existing.boot(managedFixture = false).use { fresh ->
+        owned.migrator.execute("TRUNCATE ${configurationTables(owned.migrator).joinToString { "public.$it" }}")
+        owned.migrator.execute("INSERT INTO public.system_config_state (singleton_key, first_run) VALUES (1, TRUE)")
+        owned.boot(managedFixture = false).use { fresh ->
             val head = requireNotNull(fresh.getBean(ConfigurationSnapshotProvider::class.java).capture()).target.id
-            check(head.generation != beforeReset.generation) { "Reset must be followed by a fresh import" }
+            check(head.generation != imported.generation) { "A new installation must be followed by a fresh import" }
             head.revision shouldBe 1L
-            existing.head() shouldBe head
-            existing.imports() shouldBe 1
+            owned.head() shouldBe head
+            owned.imports() shouldBe 1
         }
     }
+
+    @Test
+    fun `no reset can reach the configuration tables through a foreign key`() {
+        val references = "SELECT DISTINCT conrelid::regclass::text FROM pg_constraint WHERE contype = 'f' AND confrelid::regclass::text "
+        val prefix = E2eClean.CONFIGURATION_TABLES.replace("_", "\\_")
+        configurationTables(jdbc) shouldHaveSize 6
+        jdbc.queryForList("$references LIKE '$prefix%'", String::class.java).forEach { it shouldStartWith E2eClean.CONFIGURATION_TABLES }
+        jdbc
+            .queryForList("$references NOT LIKE '$prefix%' AND conrelid::regclass::text LIKE '$prefix%'", String::class.java)
+            .shouldBeEmpty()
+    }
+
+    private fun configurationTables(reader: JdbcTemplate): List<String> =
+        reader
+            .queryForList("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename", String::class.java)
+            .filter { it.startsWith(E2eClean.CONFIGURATION_TABLES) }
 
     private fun configurationSeed(reader: JdbcTemplate): List<List<Any?>> =
         reader.query(

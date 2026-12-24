@@ -1,8 +1,8 @@
 # Configuration Reference
 
-**Status:** v1.131 (operator reference; source-traced configuration authority)
+**Status:** v1.132 (operator reference; source-traced configuration authority)
 **Owner:** datapipelines.co core
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-23
 
 ---
 
@@ -1446,6 +1446,32 @@ Examples and how to change these settings:
 
 [//]: # (settings business-identities end)
 
+### 3.38 Configuration refresh (#1363)
+
+Every instance reads the settings held in PostgreSQL at startup, after a change saved on it, on a Redis message from
+another instance, when its Redis subscription returns, and once per reconciliation period. PostgreSQL is the only source
+of the values: the Redis message says that something changed and never what. These four timers stay deployment settings.
+[Deployment §6.2](deployment.md#62-multi-instance-horizontal-scaling-production) says what an instance does when it cannot
+read or apply the settings.
+
+[//]: # (settings configuration-refresh begin)
+
+| YAML path | Default | Description |
+|---|---|---|
+| `datapipelines.configuration.reconcile-seconds` | `10` | Seconds between two reads of the installed settings by one instance, and between two status reports of the values it runs. A change normally arrives at once through Redis; this read finds the ones whose message was lost. Whole number ≥ 1. |
+| `datapipelines.configuration.expiry-seconds` | `30` | Seconds after an instance last read its live values until its status shows as unknown. At least three times the reconciliation period, so one or two missed reads do not hide a running instance. |
+| `datapipelines.configuration.poll-seconds` | `5` | Seconds a page should wait between two reads of the installation status. The status answer carries this number. Whole number ≥ 1. |
+| `datapipelines.configuration.retention-seconds` | `86400` | Seconds an expired status stays listed before it is left out and deleted. An instance that shut down in order leaves the list at once; its row is deleted after the same time. Whole number ≥ 1. |
+
+Examples and how to change these settings:
+
+- `datapipelines.configuration.reconcile-seconds`: for example `5` seconds. A change whose Redis message was lost arrives within about 5 seconds instead of 10. Risk: Set the expiry with it: the expiry must be at least three times this period. To change it: Set `DATAPIPELINES_CONFIGURATION_RECONCILE_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.configuration.expiry-seconds`: for example `60` seconds. An instance that stopped reporting still shows its last status for a minute. To change it: Set `DATAPIPELINES_CONFIGURATION_EXPIRY_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.configuration.poll-seconds`: for example `10` seconds. An open status page asks again every 10 seconds. To change it: Set `DATAPIPELINES_CONFIGURATION_POLL_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.configuration.retention-seconds`: for example `3600` seconds. An instance that crashed disappears from the status an hour after its status expired. To change it: Set `DATAPIPELINES_CONFIGURATION_RETENTION_SECONDS` in the deployment environment, then restart every instance.
+
+[//]: # (settings configuration-refresh end)
+
 ---
 
 ## 4. Precedence
@@ -1875,6 +1901,11 @@ datapipelines:
       orphan-grace-hours: ${DATAPIPELINES_LAKE_RETENTION_ORPHAN_GRACE_HOURS:72}
   business:
     enabled: ${DATAPIPELINES_BUSINESS_ENABLED:false}
+  configuration:
+    reconcile-seconds: ${DATAPIPELINES_CONFIGURATION_RECONCILE_SECONDS:10}
+    expiry-seconds: ${DATAPIPELINES_CONFIGURATION_EXPIRY_SECONDS:30}
+    poll-seconds: ${DATAPIPELINES_CONFIGURATION_POLL_SECONDS:5}
+    retention-seconds: ${DATAPIPELINES_CONFIGURATION_RETENTION_SECONDS:86400}
 
 db-scheduler:
   threads: ${datapipelines.scheduler.threads}
@@ -1952,7 +1983,7 @@ On startup, the app validates:
 - `DATAPIPELINES_DB_ENCRYPTION_KEY` is exactly 32 bytes decoded.
 - **Key provider (§3.20):** `datapipelines.db.key-provider` names a provider this build ships (a violation lists them and points at `docs/key-providers.md`), and that provider's own settings are present and well-formed. For `env`: every entry of `datapipelines.db.encryption-keys` has an integer version in `1..255` that is not `1`, and a value that decodes to exactly 32 bytes; `datapipelines.db.encryption-key-current` is an integer naming a configured version (the violation lists which versions ARE configured). An unknown provider name short-circuits the rest — reporting `env`'s key rules to an operator who asked for `aws-kms` is noise they cannot act on.
 - `DATAPIPELINES_UI_THEME` matches a vendored theme directory.
-- **Actively developed window (§3.10, #598b):** `datapipelines.ui.actively-developed-days`, when present, is an integer ≥ 1 — `0`, a negative or a non-integer refuses startup naming the key and the value. An absent key is not a violation: the binder default (14) applies.
+- **Actively developed window (§3.10, #598b):** `datapipelines.ui.actively-developed-days`, when present, is an integer ≥ 1 — `0`, a negative or a non-integer refuses startup naming the key and the value. An absent key is not a violation: the default (14) applies. The rule holds while the deployment owns the setting. Once a release brings it under PostgreSQL and the build carries its consumer, startup neither reads nor judges the deployment value, and a leftover bad one is reported as ignored in the installation status (#1363).
 - At least one authentication method: a fully-configured provider or `datapipelines.auth.local.enabled=true`. Fully configured means non-empty `client-id` and `client-secret` plus, for `protocol: oidc`, `issuer-uri`, and for `protocol: oauth2`, `authorization-uri`, `token-uri`, `user-info-uri`, `user-name-attribute` and a non-empty `scopes`. A provider entry with an empty `client-id` is ignored with a WARN — it does not count, and it is not a violation on its own.
 - **Each provider entry against its protocol (#655, auth.md §5.1),** every violation naming the provider and the key: `protocol` is `oidc` or `oauth2`; an `oidc` entry has an `issuer-uri` and none of the `oauth2`-only keys; an `oauth2` entry has the five required keys, no `issuer-uri` and no `openid` scope, and every endpoint it names (`emails-uri` included) is `https://` with a host — plain `http://` only to `localhost` / `127.0.0.1`. The provider list is read as the application binds it (the Binder), so a higher-precedence source that re-declares the list replaces it whole and never inherits a key from `application.yml`'s entry at the same index. The `hardened` posture's "a provider is configured" (§3.23) uses the same per-protocol completeness.
 - `datapipelines.auth.local.bootstrap-password` and `datapipelines.auth.local.bootstrap-password-hash` are never both set; either seed requires `datapipelines.auth.local.enabled=true` AND `datapipelines.auth.bootstrap-admin-email` — each violation names both keys.
@@ -1995,6 +2026,7 @@ On startup, the app validates:
 - **Scheduler threads for lake maintenance (§3.29, §3.36, #957):** with `datapipelines.lake.enabled=true` and `datapipelines.scheduler.enabled=true`, `datapipelines.scheduler.threads` is a positive whole number and at least `datapipelines.lake.admission.max-concurrent-maintenance` + 2 — one thread per admitted maintenance run, one for the maintenance planner, one always free for the dispatcher, the reconciler and the notifier ([Lake §11](lake.md#11-maintenance-runs)). The refusal names both keys and both values. A disabled lake or scheduler is not judged; a malformed maintenance value is named by the managed-lake rule above, not twice. The shipped defaults (3 and 1) pass.
 - **Business approved origins (§3.37, #1293 round 5):** every entry of `datapipelines.business.auth.managed-jwks-origins` and `datapipelines.business.auth.native-redirect-origins` must be one exact `https` origin (scheme, host and optional port; no user info, path, query or fragment); a bad entry refuses startup naming the key and the entry. An empty list is valid and refuses every managed key set or native client.
 - **Optional Business switch (§3.37, #1292):** `datapipelines.business.enabled`, when set, must be strictly `true` or `false` (case-insensitive after trimming; blank or non-boolean text refuses startup naming the key and `DATAPIPELINES_BUSINESS_ENABLED`). `ConfigValidatorPrecedence` orders `BusinessProperties` and Flyway after `ConfigValidator`. After System Flyway, `MetadataLoginGuard` enforces `business_auth` ownership, default-privilege, and history-isolation rules on every deployment where `business_auth` exists, runs the isolated `business_auth` Flyway history only when enabled, and refuses disablement while unsettled Business write admissions, transitions, or pending command receipts exist.
+- **Configuration refresh timers (§3.38, #1363):** each of the four `datapipelines.configuration.*-seconds` keys, when set, is a whole number from 1 to 2147483647, and `expiry-seconds` is at least three times `reconcile-seconds`, counting the default of an unset key. They are judged at every startup, whoever owns the other settings.
 - **The boot line (§3.23):** `event=config.posture env=<env> posture=<posture> authoring=<on|off> demo=<families>` is logged once (the label's only consumer — no code branches on it, pinned by a guard test). When a promotion receiver key is configured AND `datapipelines.deployment.authoring-enabled=true`, log a structured WARN — a promotion receiver should not author (Versioning D7), though a one-box deployment may legitimately be both. And when authoring is DISABLED while draft pipeline/template versions still exist, startup FAILS naming them: someone authored on a receiver and version alignment may already be broken (Versioning §5.5/§9.3).
 
 The validator's own test suite must assert that the documented laptop setup (`deploy/env/defaults.env` + `deploy/secrets.env`, §6) passes the **production** rules — so a broken local value gets fixed at the data, never by weakening the check.
@@ -2022,7 +2054,7 @@ The following index records the bindings, wiring and effect-producing consumers 
 | §3.7: both rate-limit keys | `WebProperties.kt` (`RateLimitProperties`) → web rate-limiter wiring | `modules/web/src/main/kotlin/co/datapipelines/web/ratelimit/RateLimiter.kt` (`RedisRateLimiter.consume` / `hit`) consumes both Redis fixed windows keyed by user and epoch second/minute. Both limits must be positive; backend failure refuses requests. |
 | §3.8: idempotency TTL | `WebProperties.kt` (`IdempotencyProperties`) → `WebSurfaceConfiguration.executionLauncher` | `modules/application/src/main/kotlin/co/datapipelines/application/ExecutionLauncher.kt` passes the TTL to `modules/dag/src/main/kotlin/co/datapipelines/executor/IdempotencyStore.kt` (`RedisIdempotencyStore.reserve`), which uses Redis `setIfAbsent` with that expiry and records the same expiration timestamp. No binding-time positivity check exists. |
 | §3.9: all three template keys | `modules/templates/src/main/kotlin/co/datapipelines/templates/TemplatesProperties.kt` → `TemplatesConfiguration.workspaceTemplateEngines` / `templateValidator` | In the same directory, `WorkspaceTemplateEngines.kt`, `RepositoryTemplateRegistry.kt` and `InterruptibleConfiguration.kt` apply cache limits per workspace; `TemplateEngine.kt` times out the render future and interrupts its worker; `TemplateValidator.kt` rejects over-cap bodies before parsing. The body limit counts Kotlin string characters, not UTF-8 bytes. |
-| §3.10: both UI keys | `modules/web/src/main/kotlin/co/datapipelines/web/ui/UiProperties.kt`; app `ConfigValidator` checks theme and positive days | `ThemeResolver.kt` in the same directory prefers a saved user theme to the deployment default; `OverviewController.kt` passes actively-developed-days to `FamilyInventory.chartsFor`. The source of the metric is the family's last draft write. |
+| §3.10: both UI keys | Theme: `modules/web/src/main/kotlin/co/datapipelines/web/ui/UiProperties.kt`. Activity window: `modules/web/src/main/kotlin/co/datapipelines/web/configuration/ActivityWindow.kt`, bound by `ConfigurationRefreshConfiguration.activityWindow` while the deployment owns it and read from the applied revision once PostgreSQL does. App `ConfigValidator` checks the theme, and the days while the deployment owns them | `ThemeResolver.kt` beside `UiProperties.kt` prefers a saved user theme to the deployment default; `OverviewController.kt` passes actively-developed-days to `FamilyInventory.chartsFor`. The source of the metric is the family's last draft write. |
 | §3.11: all three execution-history keys | `WebProperties.kt` (`ExecutionsProperties`) → `EngineConfiguration`, `SweepSchedulingConfiguration` and `RetentionSchedulingConfiguration` | `modules/dag/src/main/kotlin/co/datapipelines/executor/PipelineExecutor.kt` and `NodeRunner.kt` apply full/structured error detail. `StaleExecutionSweeper.kt` applies stale-timeout only to heartbeat-null rows. Retention wiring feeds event-retention-days to `ExecutionEventRetention`, `DashboardRefreshRetention` and `ParameterEvaluationRetention`; these remove completed history, not pipeline execution rows. |
 | §3.12: audit retention | `modules/auth/src/main/kotlin/co/datapipelines/auth/AuditProperties.kt` → web `RetentionSchedulingConfiguration.auditLogRetention` | `modules/auth/src/main/kotlin/co/datapipelines/auth/AuditLogRetention.kt` reads a database-clock cutoff and deletes bounded batches. The binding and consumer both enforce 30..3650 days. |
 | §3.16: maximum composition depth | `WebProperties.kt` (`PipelineProperties`) → `DomainConfiguration.pipelineValidator`, `EngineConfiguration.executorConfig` and `EndpointsConfiguration.readOnlyPipelineRule` | `modules/pipeline-contract/src/main/kotlin/co/datapipelines/pipeline/PipelineValidator.kt` checks saved composition; `modules/web/src/main/kotlin/co/datapipelines/web/pipelines/SubPipelineExecutionRunner.kt` checks runtime child depth; `modules/application/src/main/kotlin/co/datapipelines/application/endpoints/ReadOnlyPipelineRule.kt` bounds endpoint graph traversal. Binding requires at least one. |
@@ -2099,6 +2131,7 @@ The following index records the bindings, wiring and effect-producing consumers 
 | §3.15: logging format | `modules/app/src/main/kotlin/co/datapipelines/logging/ObservabilityLoggingFormatPostProcessor.kt` validates the format before logging starts and sets structured-logging properties | `modules/app/src/main/resources/logback-spring.xml` selects `modules/app/src/main/kotlin/co/datapipelines/logging/FormatSwitchingEncoder.kt`; JSON uses redaction/customization and disables the startup banner. |
 | §3.15: reserved tracing controls | `tracing.enabled` is declared in packaged YAML; `tracing.endpoint` has no packaged binding | No runtime consumer, OpenTelemetry SDK/exporter dependency or tracing bridge is present in the shipped source/dependency graph. These declarations do not enable telemetry export; [Observability §9.1](observability.md#91-configuration-keys) also records the deferred wiring. |
 | §3.37: `datapipelines.business.enabled` | `modules/auth/src/main/kotlin/co/datapipelines/auth/business/BusinessProperties.kt`; validated by `modules/app/src/main/kotlin/co/datapipelines/config/BusinessRules.kt` and ordered by `ConfigValidatorPrecedence` | `modules/app/src/main/kotlin/co/datapipelines/config/MetadataLoginGuard.kt` gates the isolated `business_auth` Flyway migration and disable/re-enable lifecycle; `BusinessMetadataConfiguration` (`modules/auth`) and `BusinessWebConfiguration` (`modules/web`) load Business beans only when enabled, and `DpAdminMain` refuses Business setup commands when disabled. |
+| §3.38: all four configuration refresh keys | `modules/web/src/main/kotlin/co/datapipelines/web/configuration/ConfigurationRefreshProperties.kt`; validated by `modules/app/src/main/kotlin/co/datapipelines/config/ConfigurationTimerRules.kt` and ordered by `ConfigValidatorPrecedence` | `modules/web/src/main/kotlin/co/datapipelines/web/configuration/ConfigurationReconciliationJob.kt` runs at the reconciliation period; `modules/application/src/main/kotlin/co/datapipelines/application/configurationstore/MetadataConfigurationObservations.kt` writes the expiry and retention deadlines; `modules/application/src/main/kotlin/co/datapipelines/application/configurationstore/MetadataConfigurationStatus.kt` answers the status with the poll period. |
 
 ## 9. Keeping this reference current
 
@@ -2237,6 +2270,7 @@ The Helm input reference already lives in the commented `deploy/helm/datapipelin
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-23 | v1.132 | configuration refresh (#1363) | New **§3.38 Configuration refresh**: `datapipelines.configuration.reconcile-seconds` (10), `expiry-seconds` (30), `poll-seconds` (5) and `retention-seconds` (86400), with their §5 lines, their §7 rule and their §8 trace. **§3.10, §7:** the activity window is judged as a deployment value only while the deployment owns it; no default change. |
 | 2026-12-22 | v1.131 | configuration upgrades (#1361) | **§9** explains what each entry policy does to the definition, the stored value and the reset value of an installation. No key, default or template change. |
 | 2026-12-21 | v1.130 | 1358 (#1358, settings catalog) | §§2–3: the setting tables are generated from `config/settings.yml`, and each is followed by a list of safe examples and change instructions. §§1, 9: where to edit and how to regenerate. No key, default or template change. |
 | 2026-12-18 | v1.129 | 1293 (#1293 round 5) | **§3.37** gains `datapipelines.business.auth.managed-jwks-origins` and `datapipelines.business.auth.native-redirect-origins` (default empty: no managed key set is fetched and no native client is registered until an origin is listed). **§7:** each entry must be one exact `https` origin, else startup refuses. |

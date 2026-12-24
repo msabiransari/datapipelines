@@ -1,0 +1,110 @@
+{
+    "generation": "00000000-0000-4000-8000-000000000001",
+    "revision": 2,
+    "poll_seconds": 5,
+    "serving_boot_id": "00000000-0000-4000-9000-000000000001",
+    "instances": [
+        {
+            "generation": "00000000-0000-4000-8000-000000000001",
+            "instance_id": "instance-a",
+            "boot_id": "00000000-0000-4000-9000-000000000001",
+            "observed_at": "2026-01-01T00:00:00Z",
+            "applied_revision": 2,
+            "attempted_revision": 2,
+            "settings": {
+                "test.window-days": {
+                    "status": "applied",
+                    "reason_code": null,
+                    "actual": 7,
+                    "source": "database",
+                    "startup_input": {
+                        "state": "observed",
+                        "input_kind": "environment",
+                        "alias": "TEST_WINDOW_DAYS",
+                        "value": 30
+                    }
+                },
+                "test.window-note": {
+                    "status": "unknown",
+                    "reason_code": "no_sample",
+                    "actual": null,
+                    "source": "unknown",
+                    "startup_input": {
+                        "state": "invalid_ignored",
+                        "input_kind": "environment",
+                        "alias": null,
+                        "value": null
+                    }
+                }
+            }
+        },
+        {
+            "generation": "00000000-0000-4000-8000-000000000001",
+            "instance_id": "instance-b",
+            "boot_id": "00000000-0000-4000-9000-000000000002",
+            "observed_at": "2026-01-01T00:00:00Z",
+            "applied_revision": 1,
+            "attempted_revision": 2,
+            "settings": {
+                "test.window-days": {
+                    "status": "failed",
+                    "reason_code": "bind_failed",
+                    "actual": 14,
+                    "source": "database",
+                    "startup_input": {
+                        "state": "unknown",
+                        "input_kind": "unknown",
+                        "alias": null,
+                        "value": null
+                    }
+                },
+                "test.window-note": {
+                    "status": "unknown",
+                    "reason_code": "no_sample",
+                    "actual": null,
+                    "source": "unknown",
+                    "startup_input": {
+                        "state": "unknown",
+                        "input_kind": "unknown",
+                        "alias": null,
+                        "value": null
+                    }
+                }
+            }
+        },
+        {
+            "generation": "00000000-0000-4000-8000-000000000001",
+            "instance_id": "instance-c",
+            "boot_id": "00000000-0000-4000-9000-000000000003",
+            "observed_at": null,
+            "applied_revision": null,
+            "attempted_revision": null,
+            "settings": {
+                "test.window-days": {
+                    "status": "unknown",
+                    "reason_code": "no_sample",
+                    "actual": null,
+                    "source": "unknown",
+                    "startup_input": {
+                        "state": "absent",
+                        "input_kind": "unknown",
+                        "alias": null,
+                        "value": null
+                    }
+                },
+                "test.window-note": {
+                    "status": "unknown",
+                    "reason_code": "no_sample",
+                    "actual": null,
+                    "source": "unknown",
+                    "startup_input": {
+                        "state": "unknown",
+                        "input_kind": "unknown",
+                        "alias": null,
+                        "value": null
+                    }
+                }
+            }
+        }
+    ]
+}

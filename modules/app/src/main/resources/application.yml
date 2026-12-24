@@ -762,6 +762,12 @@ datapipelines:
   # When false, no business_auth schema or Flyway history is created and no Business beans load.
   business:
     enabled: ${DATAPIPELINES_BUSINESS_ENABLED:false}
+  # §3.38 (#1363) — how each instance follows the settings held in PostgreSQL. Whole seconds; expiry >= 3 x reconcile.
+  configuration:
+    reconcile-seconds: ${DATAPIPELINES_CONFIGURATION_RECONCILE_SECONDS:10}
+    expiry-seconds: ${DATAPIPELINES_CONFIGURATION_EXPIRY_SECONDS:30}
+    poll-seconds: ${DATAPIPELINES_CONFIGURATION_POLL_SECONDS:5}
+    retention-seconds: ${DATAPIPELINES_CONFIGURATION_RETENTION_SECONDS:86400}
 
 # db-scheduler's starter reads its OWN prefix; every value is a datapipelines.scheduler.* key above
 # (configuration.md §3.29 is the one definition — D8), so the library's defaults (10 threads, a

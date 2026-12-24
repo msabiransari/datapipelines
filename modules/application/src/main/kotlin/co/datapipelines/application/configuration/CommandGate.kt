@@ -20,6 +20,7 @@ internal data class CommandProblem(
 /** The authority of this process and what it reports about storage. */
 internal class CommandGate(
     private val access: ConfigurationAccess?,
+    private val serving: ConfigurationAdmissionDecision?,
     private val catalog: SettingsCatalog,
     private val storageFailure: (RuntimeException) -> Unit,
 ) {
@@ -27,6 +28,15 @@ internal class CommandGate(
         request: ConfigurationRequest,
         operation: ConfigurationOperation,
     ): Boolean = access?.admits(request.caller, operation) == true
+
+    /** Why this process may not prepare or write a target now, whatever the request asks. */
+    fun suspension(): CommandProblem? =
+        when (val now = serving?.admission) {
+            is ConfigurationAdmission.Degraded -> CommandProblem(now.reason, stored = true)
+            is ConfigurationAdmission.Latched -> CommandProblem(now.reason, stored = true)
+            ConfigurationAdmission.Starting -> CommandProblem(ConfigurationReason.NOT_INITIALIZED, stored = true)
+            ConfigurationAdmission.Normal, null -> null
+        }
 
     /** What a thrown [failure] means to a caller. The exception itself may quote stored text, so it goes to the host only. */
     fun problem(
@@ -41,6 +51,10 @@ internal class CommandGate(
 
             is ConfigurationHistoryException -> {
                 CommandProblem(ConfigurationReason.VERSION_GAP, failure.key.takeIf { catalog.find(it) != null })
+            }
+
+            is ConfigurationStructureException -> {
+                CommandProblem(ConfigurationReason.INVALID_STATE)
             }
 
             else -> {

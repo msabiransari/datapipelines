@@ -1,6 +1,7 @@
 package co.datapipelines.web.configuration
 
 import co.datapipelines.application.configuration.ConfigurationAccess
+import co.datapipelines.application.configuration.ConfigurationAdmissionDecision
 import co.datapipelines.application.configuration.ConfigurationChangeNotifier
 import co.datapipelines.application.configuration.ConfigurationCommands
 import co.datapipelines.application.configuration.ConfigurationEngine
@@ -32,11 +33,23 @@ class ConfigurationCommandFactory(
     /** For one `dp-admin` process: the host's own operations, no consumer to publish to and nobody to notify. */
     fun host(): ConfigurationCommands = create(HostConfigurationAccess, ConfigurationSnapshotProvider(), ConfigurationChangeNotifier.NONE)
 
-    /** Over the [provider] and [notifier] a process already has. Without an [access] every call is denied. */
-    fun create(
+    /**
+     * Over the [provider] and [notifier] of a running server. Its coordinator is the only writer of the provider, so a commit
+     * here notifies and publishes nothing. While [admission] is not normal, every preview and write is refused. Without an
+     * [access] every call is denied.
+     */
+    fun server(
         access: ConfigurationAccess?,
         provider: ConfigurationSnapshotProvider,
         notifier: ConfigurationChangeNotifier,
+        admission: ConfigurationAdmissionDecision,
+    ): ConfigurationCommands = create(access, provider, notifier, admission)
+
+    private fun create(
+        access: ConfigurationAccess?,
+        provider: ConfigurationSnapshotProvider,
+        notifier: ConfigurationChangeNotifier,
+        admission: ConfigurationAdmissionDecision? = null,
     ): ConfigurationCommands {
         val engine =
             ConfigurationEngine(
@@ -48,7 +61,9 @@ class ConfigurationCommandFactory(
                 newGeneration = newGeneration,
                 now = now,
                 notifier = notifier,
+                publishes = admission == null,
             )
-        return ConfigurationCommands(engine, MetadataConfigurationCommandStore(dataSource, transactions), access, storageFailure)
+        val store = MetadataConfigurationCommandStore(dataSource, transactions)
+        return ConfigurationCommands(engine, store, access, admission, storageFailure)
     }
 }

@@ -123,6 +123,8 @@ class KeyedSystemTask internal constructor(
 class SchedulerStartGate(
     private val scheduler: Scheduler,
     private val properties: SchedulerProperties,
+    /** True when this process may never dispatch again ([SchedulerAdmission.isFenced]). */
+    private val fenced: () -> Boolean = { false },
 ) : DbSchedulerStarter,
     ApplicationListener<ApplicationReadyEvent> {
     override fun onApplicationEvent(event: ApplicationReadyEvent) {
@@ -135,7 +137,7 @@ class SchedulerStartGate(
             return
         }
         val state = scheduler.schedulerState
-        if (state.isStarted || state.isShuttingDown) return
+        if (state.isStarted || state.isShuttingDown || fenced()) return
         scheduler.start()
         LOG.info("event=scheduler.started threads={} tick_seconds={}", properties.threads, properties.tickIntervalSeconds)
     }

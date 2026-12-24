@@ -43,11 +43,11 @@ class ConfigurationBootstrapIntegrationTest {
                 val second = executor.submit<ConfigurationFirstRead> { database.boot(loser).use(::observed) }
                 val waiting = database.awaitLockOrSecondSupplier(loser)
                 release.countDown()
-                check(waiting) { "Expected a lock wait, but the second supplier ran ${loser.calls.get()} time(s)" }
+                check(waiting) { "Expected a lock wait, but the second supplier ran ${loser.supplies.get()} time(s)" }
                 val winningRead = first.get(90, TimeUnit.SECONDS)
                 val losingRead = second.get(90, TimeUnit.SECONDS)
-                loser.calls.get() shouldBe 0
-                winner.calls.get() shouldBe 1
+                loser.shouldBeRead(imports = 0, reports = 1)
+                winner.shouldBeRead(imports = 1, reports = 1)
                 losingRead shouldBe winningRead
                 winningRead.value shouldBe 21
                 database.head() shouldBe winningRead.head
@@ -61,7 +61,7 @@ class ConfigurationBootstrapIntegrationTest {
 
     @ParameterizedTest(name = "{displayName} with Business={0}")
     @ValueSource(booleans = [false, true])
-    fun `the first consumer reads the approved head and restarts never resolve deployment input`(
+    fun `the first consumer reads the approved head and restarts never import deployment input`(
         business: Boolean,
         output: CapturedOutput,
     ) {
@@ -69,10 +69,16 @@ class ConfigurationBootstrapIntegrationTest {
         val overrides = mapOf("datapipelines.business.enabled" to business.toString())
         val initialInput = ConfigurationBootInputs()
         database.boot(initialInput, overrides).use { observed(it).value shouldBe 14 }
-        initialInput.calls.get() shouldBe 1
+        initialInput.shouldBeRead(imports = 1, reports = 1)
         val saved = database.saveWindow(7)
         val original = database.configurationDocuments()
-        for (input in listOf("21", null, MALFORMED_INPUT)) {
+        val reported =
+            mapOf(
+                "21" to """{"state":"observed","input_kind":"environment","alias":"$CONFIGURATION_TEST_ALIAS","value":21}""",
+                null to """{"state":"absent","input_kind":"unknown","alias":null,"value":null}""",
+                MALFORMED_INPUT to """{"state":"invalid_ignored","input_kind":"unknown","alias":null,"value":null}""",
+            )
+        for ((input, startup) in reported) {
             val inputs = ConfigurationBootInputs(input)
             database.boot(inputs, overrides).use { context ->
                 val firstRead = observed(context)
@@ -86,14 +92,16 @@ class ConfigurationBootstrapIntegrationTest {
                     ?.intValue() shouldBe 14
                 context.getBean(ConfigurationStore::class.java).withLockedState { it.readState()?.head?.id } shouldBe saved
             }
-            inputs.calls.get() shouldBe 0
+            inputs.shouldBeRead(imports = 0, reports = 1)
+            database.lastStartupInput() shouldBe parsedJson(startup)
             database.head() shouldBe saved
             database.configurationDocuments() shouldBe original
             database.revisions() shouldBe 2
             database.imports() shouldBe 1
         }
         output.all shouldNotContain MALFORMED_INPUT
-        database.configurationDocuments().forEach { it shouldNotContain MALFORMED_INPUT }
+        (database.configurationDocuments() + database.reports()).forEach { it shouldNotContain MALFORMED_INPUT }
+        database.reports().size shouldBe reported.size + 1
     }
 
     @Test
@@ -140,7 +148,7 @@ class ConfigurationBootstrapIntegrationTest {
         ConfigurationBootDatabase("configuration_dash_free").boot(inputs).use {
             assertConfigurationImport(it, 23, ConfigurationInputKind.ENVIRONMENT)
         }
-        inputs.calls.get() shouldBe 1
+        inputs.shouldBeRead(imports = 1, reports = 1)
     }
 
     @Test
@@ -183,7 +191,7 @@ class ConfigurationBootstrapIntegrationTest {
         ConfigurationBootDatabase("configuration_unwired").boot(inputs).use {
             assertConfigurationImport(it, 14, ConfigurationInputKind.PACKAGED_DEFAULT)
         }
-        inputs.calls.get() shouldBe 1
+        inputs.shouldBeRead(imports = 1, reports = 1)
     }
 
     @Test
@@ -252,7 +260,7 @@ class ConfigurationBootstrapIntegrationTest {
         val database = ConfigurationBootDatabase("configuration_conversion")
         val badInput = ConfigurationBootInputs(MALFORMED_INPUT)
         refusal { database.boot(badInput) } shouldContain "(input_unavailable)"
-        badInput.calls.get() shouldBe 1
+        badInput.shouldBeRead(imports = 1, reports = 0)
         output.all shouldNotContain MALFORMED_INPUT
         database.head() shouldBe null
         database.revisions() shouldBe 0
@@ -262,9 +270,9 @@ class ConfigurationBootstrapIntegrationTest {
         database.boot(retry).use {
             assertConfigurationImport(it, 21, ConfigurationInputKind.ENVIRONMENT, CONFIGURATION_TEST_ALIAS)
         }
-        retry.calls.get() shouldBe 1
+        retry.shouldBeRead(imports = 1, reports = 1)
         database.imports() shouldBe 1
-        database.configurationDocuments().forEach { it shouldNotContain MALFORMED_INPUT }
+        (database.configurationDocuments() + database.reports()).forEach { it shouldNotContain MALFORMED_INPUT }
     }
 
     @ParameterizedTest(name = "{displayName} with Business={0}")
@@ -276,7 +284,7 @@ class ConfigurationBootstrapIntegrationTest {
         control.boot(controlInput, overrides).use {
             assertConfigurationImport(it, 21, ConfigurationInputKind.ENVIRONMENT, CONFIGURATION_TEST_ALIAS)
         }
-        controlInput.calls.get() shouldBe 1
+        controlInput.shouldBeRead(imports = 1, reports = 1)
         control.revisions() shouldBe 1
         control.imports() shouldBe 1
 
@@ -302,7 +310,7 @@ class ConfigurationBootstrapIntegrationTest {
         installed.size shouldBe before.size + 3
         database.revisions() shouldBe 3
         database.boot(pendingInput, overrides, nextVersion = true).use { observed(it) shouldBe ConfigurationFirstRead(upgraded, 7) }
-        pendingInput.calls.get() shouldBe 0
+        pendingInput.shouldBeRead(imports = 0, reports = 2)
         database.head() shouldBe upgraded
         database.configurationDocuments() shouldBe installed
 
@@ -314,7 +322,7 @@ class ConfigurationBootstrapIntegrationTest {
         val missing = database.configurationDocuments()
         val fallback = wiredFallback()
         refusal { database.boot(fallback, overrides, nextVersion = true) } shouldContain "(missing_managed_value)"
-        fallback.calls.get() shouldBe 0
+        fallback.shouldBeRead(imports = 0, reports = 0)
         database.configurationDocuments() shouldBe missing
         database.head() shouldBe upgraded
         database.imports() shouldBe 1
@@ -340,7 +348,7 @@ class ConfigurationBootstrapIntegrationTest {
         database.migrator.update("DELETE FROM public.system_config_state WHERE singleton_key = 1") shouldBe 1
         refusal { database.boot(input) } shouldContain "(missing_singleton)"
         database.configurationDocuments() shouldBe original
-        input.calls.get() shouldBe 0
+        input.shouldBeRead(imports = 0, reports = 0)
     }
 
     @ParameterizedTest
@@ -438,10 +446,16 @@ class ConfigurationBootstrapIntegrationTest {
             firstRead.value shouldBe if (committed) 21 else 9
             if (committed) firstRead.head shouldBe interruptedHead
         }
-        retryInput.calls.get() shouldBe if (committed) 0 else 1
+        retryInput.shouldBeRead(imports = if (committed) 0 else 1, reports = 1)
         database.revisions() shouldBe 1
         database.imports() shouldBe 1
     }
+
+    /** The import asks once, and each start that came to serve reads once more for its report. */
+    private fun ConfigurationBootInputs.shouldBeRead(
+        imports: Int,
+        reports: Int,
+    ) = (supplies.get() to calls.get()) shouldBe (imports to imports + reports)
 
     private fun assertWindowFileImport(
         resource: String,
@@ -456,7 +470,7 @@ class ConfigurationBootstrapIntegrationTest {
         ConfigurationBootDatabase("config_${name}_$expected").boot(input, overrides).use {
             assertConfigurationImport(it, expected, kind, alias)
         }
-        input.calls.get() shouldBe 1
+        input.shouldBeRead(imports = 1, reports = 1)
     }
 
     private fun importFile(resource: String): Map<String, String> = mapOf("spring.config.import" to "classpath:/configuration/$resource")

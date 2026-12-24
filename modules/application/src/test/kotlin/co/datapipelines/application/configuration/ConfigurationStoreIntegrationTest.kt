@@ -31,7 +31,7 @@ class ConfigurationStoreIntegrationTest {
 
     @Test
     fun `round trips every shipped release`() {
-        roundTrip(SettingsCatalogLoader().loadPackaged(), SettingsAdapterRegistry.PRODUCTION, 315)
+        roundTrip(SettingsCatalogLoader().loadPackaged(), SettingsAdapterRegistry.PRODUCTION, 319)
     }
 
     @Test
@@ -61,7 +61,7 @@ class ConfigurationStoreIntegrationTest {
             1
         val before = facts()
         val provider = ConfigurationSnapshotProvider()
-        engine(fixture.catalog, fixture.registry, provider).initialize().reason() shouldBe ConfigurationReason.STORE_UNAVAILABLE
+        engine(fixture.catalog, fixture.registry, provider).initialize().reason() shouldBe ConfigurationReason.INVALID_STATE
         provider.capture() shouldBe null
         facts() shouldBe before
     }

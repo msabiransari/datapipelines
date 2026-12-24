@@ -64,6 +64,9 @@ private fun historyProblems(
 
 private fun contiguous(steps: List<SettingRelease>): Boolean = steps.map { it.version } == (1..steps.size).toList()
 
+/** A stored row was read completely and does not hold a revision. Says nothing of the row, whose text may be anything. */
+class ConfigurationStructureException : RuntimeException("invalid_installed_state")
+
 /** The stored history of [key] cannot be read as one contiguous sequence. Carries no stored text beyond the key. */
 class ConfigurationHistoryException(
     val key: String,

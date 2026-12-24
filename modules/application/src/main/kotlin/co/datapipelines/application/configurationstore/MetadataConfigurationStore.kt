@@ -42,6 +42,16 @@ class MetadataConfigurationStore(
     )
 }
 
+/** The same locked view for a process that already serves. Each read of it, its lock included, ends within one work budget. */
+class BoundedConfigurationStore(
+    dataSource: DataSource,
+    transactionManager: PlatformTransactionManager,
+) : ConfigurationStore {
+    private val budget = ConfigurationWorkBudget(dataSource, transactionManager)
+
+    override fun <T> withLockedState(block: (LockedConfiguration) -> T): T = budget.run { block(LockedMetadataConfiguration(it)) }
+}
+
 /** Transaction-scoped time from the metadata primary. */
 fun metadataConfigurationTime(dataSource: DataSource): Instant =
     requireNotNull(JdbcTemplate(dataSource).queryForObject("SELECT CURRENT_TIMESTAMP", OffsetDateTime::class.java)).toInstant()

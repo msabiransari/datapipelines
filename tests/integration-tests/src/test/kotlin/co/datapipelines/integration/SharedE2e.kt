@@ -319,6 +319,13 @@ internal object E2eClean {
             """"retention": {"keep": [], "keep_time_zone": "UTC"}, """ +
             """"reporting": {"lateness_sample": 20, "lateness_overdue_factor": 2, "lateness_min_deliveries": 5}}"""
 
+    /**
+     * The tables of the installed configuration, which no reset touches (#1363). A context of this fork that is still cached
+     * reads them again every few seconds, and an installation that is new again would close its admission for good. They
+     * reference only each other, which [E2eCleanSeedRestorationTest] checks, so the CASCADE cannot reach them.
+     */
+    internal const val CONFIGURATION_TABLES = "system_config_"
+
     fun beforeSeeding() = clear(requireMigrated = true)
 
     /**
@@ -339,7 +346,8 @@ internal object E2eClean {
                 val tables =
                     statement
                         .executeQuery(
-                            "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'flyway_schema_history'",
+                            "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'flyway_schema_history' " +
+                                "AND left(tablename, ${CONFIGURATION_TABLES.length}) <> '$CONFIGURATION_TABLES'",
                         ).use { rows ->
                             generateSequence { if (rows.next()) rows.getString(1) else null }.toList()
                         }
@@ -358,9 +366,6 @@ internal object E2eClean {
                 if ("lake_control" in tables) statement.execute(LAKE_CONTROL)
                 if ("lake_profiles" in tables) statement.execute(LAKE_PROFILES)
                 if ("auth_registry_state" in tables) statement.execute(AUTH_REGISTRY_STATE)
-                if ("system_config_state" in tables) {
-                    statement.execute("INSERT INTO public.system_config_state (singleton_key, first_run) VALUES (1, TRUE)")
-                }
             }
         }
         synchronized(this) {

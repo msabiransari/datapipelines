@@ -224,8 +224,9 @@ internal class CatalogRules(
                 report(Code.UNRESOLVED_REFERENCE, setting.key, "`dependencies` names `$it`, which is not another setting of this catalog")
             }
         }
-        val editable = installed.filter { it.uiEditable && !it.secret }.mapTo(mutableSetOf()) { it.key }
-        problems += adapters?.problems(editable).orEmpty()
+        val permitted = installed.filter { (it.managed || it.uiEditable) && !it.secret }.mapTo(mutableSetOf()) { it.key }
+        val required = installed.filter { it.uiEditable && !it.secret }.mapTo(mutableSetOf()) { it.key }
+        problems += adapters?.problems(required, permitted).orEmpty()
     }
 
     companion object {

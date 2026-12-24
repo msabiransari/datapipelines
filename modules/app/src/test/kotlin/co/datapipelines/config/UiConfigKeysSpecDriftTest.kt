@@ -40,7 +40,7 @@ class UiConfigKeysSpecDriftTest {
     fun `the shipped defaults are the documented ones`() {
         shipped["$PREFIX.theme"] shouldBe "\${DATAPIPELINES_UI_THEME:dark}"
         shipped["$PREFIX.actively-developed-days"] shouldBe "\${DATAPIPELINES_UI_ACTIVELY_DEVELOPED_DAYS:14}"
-        defaultOf("$PREFIX.actively-developed-days") shouldBe "${co.datapipelines.web.ui.UiProperties.DEFAULT_ACTIVELY_DEVELOPED_DAYS}"
+        defaultOf("$PREFIX.actively-developed-days") shouldBe "${co.datapipelines.web.configuration.ActivitySetting.DEFAULT_DAYS}"
     }
 
     @Test
