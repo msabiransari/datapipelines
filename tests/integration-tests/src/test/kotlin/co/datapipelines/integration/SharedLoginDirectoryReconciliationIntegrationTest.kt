@@ -18,6 +18,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
@@ -977,6 +978,358 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         ) shouldBe 1
     }
 
+    /**
+     * #1337 r13 M2: a person's staged credential is what the checkpoint witnessed. A person whose own row names another one
+     * before they are settled is held with both observations readable and binds neither, on every start, with or without
+     * Business; an unchanged person beside them still gets their binding.
+     */
+    @ParameterizedTest
+    @CsvSource("true,corp,subject-current", "true,other,subject-witnessed", "false,corp,subject-current", "true,local,subject-witnessed")
+    fun `a person whose live credential differs from the staged one is held and neither credential binds`(
+        business: Boolean,
+        liveProvider: String,
+        liveSubject: String,
+    ) {
+        val (db, person) = stagedPerson("person_contradiction_${business}_${liveProvider}_$liveSubject", business)
+        val control = db.userId("control@example.test")
+        db.nameCredential(person, liveProvider, liveSubject)
+        val live = db.userRow(person)
+
+        repeat(RESTARTS + 1) { start ->
+            db.startDirectorySteps(business)
+            withClue("start $start") {
+                assertPersonHeld(db, person)
+                db.userRow(person) shouldBe live
+                db.disposition(control) shouldBe "RECONCILED"
+                db.bindings() shouldBe listOf("system:$control:$ISSUER:subject-control:ACTIVE")
+            }
+        }
+    }
+
+    @Test
+    fun `unchanged people bind their staged credentials and reach READY`() {
+        val (db, person) = stagedPerson("person_unchanged", business = true)
+        repeat(RESTARTS) {
+            db.startDirectorySteps(business = true) shouldBe null
+            db.readiness() shouldBe "READY:-"
+            db.bindingsOf(person) shouldBe listOf("system:$person:$ISSUER:subject-witnessed:ACTIVE")
+            db.stagedRecord(person) shouldBe "RECONCILED|$person|corp|subject-witnessed"
+        }
+    }
+
+    /** The held person still names the credential the checkpoint witnessed, so a Business link can not take it either. */
+    @Test
+    fun `a link that names a held person's staged credential is disputed and neither side binds`() {
+        val db = v77("reconcile_person_and_link_1337")
+        db.oidcProviderBeforeV78("corp", ISSUER)
+        db.migrateBusiness("1")
+        val person = db.legacyUser("ada.staged@example.test", "corp", "subject-witnessed")
+        val principal = db.businessHuman()
+        val link = db.legacyLink(principal, ISSUER, "subject-witnessed", "ACTIVE")
+        db.migratePublic("78")
+        db.oidcNamespace("corp", ISSUER)
+        db.nameCredential(person, "corp", "subject-current")
+
+        repeat(RESTARTS) {
+            db.startDirectorySteps(business = true)
+            assertPersonHeld(db, person)
+            db.disposition(link) shouldBe "CONFLICT_DUPLICATE_CREDENTIAL"
+            db.bindings() shouldBe emptyList()
+        }
+        // The person gives the witnessed credential up by an accepted decision: only then is the link's credential free.
+        db.runbook.decide {
+            acceptPersonCredential(person, "corp", "subject-current")
+            release("business_identity_link", link)
+        }
+        db.startDirectorySteps(business = true) shouldBe null
+        db.readiness() shouldBe "READY:-"
+        db.bindings().sorted() shouldBe
+            listOf("business:$principal:$ISSUER:subject-witnessed:QUARANTINED", "system:$person:$ISSUER:subject-current:ACTIVE").sorted()
+    }
+
+    @Test
+    fun `a held person binds the current credential only by a decision naming exactly that pair`() {
+        val (db, person) = stagedPerson("person_accept", business = true)
+        db.nameCredential(person, "corp", "subject-current")
+        db.startDirectorySteps(business = true)
+        assertPersonHeld(db, person)
+
+        // A plain release is not acceptance while the person names another external credential.
+        db.runbook.decide { release("system_user", person) }
+        db.startDirectorySteps(business = true)
+        assertPersonHeld(db, person)
+
+        // Neither is a decision naming a third subject, or the live subject at another registration.
+        listOf("corp" to "subject-third", "other" to "subject-current").forEach { (provider, subject) ->
+            db.runbook.decide { acceptPersonCredential(person, provider, subject) }
+            db.startDirectorySteps(business = true)
+            assertPersonHeld(db, person, decided = "$provider|$subject")
+        }
+
+        db.runbook.decide { acceptPersonCredential(person, "corp", "subject-current") }
+        repeat(RESTARTS) {
+            db.startDirectorySteps(business = true) shouldBe null
+            db.readiness() shouldBe "READY:-"
+            db.stagedRecord(person) shouldBe "RECONCILED|$person|corp|subject-witnessed"
+            db.bindingsOf(person) shouldBe listOf("system:$person:$ISSUER:subject-current:ACTIVE")
+        }
+        db.replica().use { replica ->
+            replica
+                .returning(ISSUER, "subject-current")
+                .shouldBeInstanceOf<DirectoryReservationOutcome.Owned<Unit>>()
+                .receipt.localAccountId shouldBe person
+        }
+    }
+
+    @Test
+    fun `a person put back on the witnessed credential binds it after a plain release`() {
+        val (db, person) = stagedPerson("person_put_back", business = false)
+        db.nameCredential(person, "corp", "subject-current")
+        db.reconcile()
+        assertPersonHeld(db, person)
+
+        db.nameCredential(person, "corp", "subject-witnessed")
+        db.reconcile()
+        withClue("the live row alone releases nothing") { assertPersonHeld(db, person) }
+        db.runbook.decide { release("system_user", person) }
+        db.reconcile()
+        db.readiness() shouldBe "READY:-"
+        db.bindingsOf(person) shouldBe listOf("system:$person:$ISSUER:subject-witnessed:ACTIVE")
+    }
+
+    /** Someone else may prove the witnessed credential later, so only the operator's decision says the person gives it up. */
+    @Test
+    fun `a person reset while the directory is held settles only after a release and without a binding`() {
+        val (db, person) = stagedPerson("person_reset_held", business = true)
+        val admin = db.userId("control@example.test")
+        db.replica().use { it.resetIdentity(person, admin) shouldBe true }
+        db.secondConnection().storedLogin(person) shouldBe "$STAGED_EMAIL|bootstrap|$STAGED_EMAIL"
+
+        repeat(RESTARTS) {
+            db.startDirectorySteps(business = true)
+            assertPersonHeld(db, person)
+        }
+        db.runbook.decide { release("system_user", person) }
+        repeat(RESTARTS) {
+            db.startDirectorySteps(business = true) shouldBe null
+            db.readiness() shouldBe "READY:-"
+            db.stagedRecord(person) shouldBe "RECONCILED|$person|corp|subject-witnessed"
+            db.bindingsOf(person) shouldBe emptyList()
+        }
+        db.secondConnection().storedLogin(person) shouldBe "$STAGED_EMAIL|bootstrap|$STAGED_EMAIL"
+    }
+
+    /** A credential claimed after READY is not the checkpoint's: a restored staged row settles on it only by a decision. */
+    @Test
+    fun `a person who claimed a login after READY settles a restored row onto the binding they already have`() {
+        val db = v77("reconcile_person_claimed_after_ready_1337")
+        db.oidcProviderBeforeV78("corp", ISSUER)
+        val person = db.legacyUser(STAGED_EMAIL, "bootstrap", STAGED_EMAIL)
+        db.migratePublic("78")
+        db.oidcNamespace("corp", ISSUER)
+        db.reconcile()
+        db.readiness() shouldBe "READY:-"
+        db.replica().use { it.federatedClaim(STAGED_EMAIL, db.provider("corp"), ISSUER, "subject-claimed") }
+        val claimed = listOf("system:$person:$ISSUER:subject-claimed:ACTIVE")
+        db.bindingsOf(person) shouldBe claimed
+        val binding = db.bindingId(person)
+        db.reconcile()
+        withClue("a settled row is not compared") { db.readiness() shouldBe "READY:-" }
+
+        db.jdbc.update("DELETE FROM public.auth_directory_inventory WHERE source_id = ?", person) shouldBe 1
+        db.reconcile()
+        db.readiness() shouldBe "HELD:legacy_inventory_missing"
+        db.runbook.decide {
+            restorePerson(person, STAGED_EMAIL, "bootstrap", STAGED_EMAIL)
+            release("system_user", person)
+        }
+        db.reconcile()
+        assertPersonHeld(db, person, staged = "bootstrap|$STAGED_EMAIL")
+        db.bindingsOf(person) shouldBe claimed
+
+        db.runbook.decide { acceptPersonCredential(person, "corp", "subject-claimed") }
+        repeat(RESTARTS) {
+            db.reconcile()
+            db.readiness() shouldBe "READY:-"
+            db.stagedRecord(person) shouldBe "RECONCILED|$person|bootstrap|$STAGED_EMAIL"
+            db.bindingsOf(person) shouldBe claimed
+            db.bindingId(person) shouldBe binding
+            db.settledBinding(person) shouldBe binding
+        }
+    }
+
+    /** The binding of the accepted credential stays for its owner, but the released placeholder no longer settles on it. */
+    @Test
+    fun `a placeholder row that still carries an old binding settles without it`() {
+        val (db, person) = stagedPerson("person_old_binding", business = false)
+        db.nameCredential(person, "corp", "subject-current")
+        db.reconcile()
+        db.runbook.decide { acceptPersonCredential(person, "corp", "subject-current") }
+        db.reconcile()
+        db.readiness() shouldBe "READY:-"
+        val binding = db.bindingId(person)
+        db.settledBinding(person) shouldBe binding
+
+        db.replica().use { it.resetIdentity(person, db.userId("control@example.test")) shouldBe true }
+        db.runbook.decide { release("system_user", person) }
+        repeat(RESTARTS) {
+            db.reconcile()
+            db.readiness() shouldBe "READY:-"
+            db.stagedRecord(person) shouldBe "RECONCILED|$person|corp|subject-witnessed"
+            db.settledBinding(person) shouldBe null
+            db.bindingsOf(person) shouldBe listOf("system:$person:$ISSUER:subject-current:REVOKED")
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource("false,false", "false,true", "true,false")
+    fun `an accepted pair on a person without its own decision on record holds everything`(
+        aboveRevisionOne: Boolean,
+        audited: Boolean,
+    ) {
+        val (db, person) = stagedPerson("person_pair_${aboveRevisionOne}_$audited", business = false)
+        db.nameCredential(person, "corp", "subject-current")
+        val revision = if (aboveRevisionOne) "revision + 1" else "revision"
+        db.jdbc.update(
+            "UPDATE public.auth_directory_inventory SET decision_accepted_issuer = 'corp', " +
+                "decision_accepted_subject = 'subject-current', decision_outcome = 'released', revision = $revision, " +
+                "decision_revision = $revision, decision_previous_disposition = disposition, " +
+                "decision_audit_id = gen_random_uuid() WHERE source_id = ? AND revision = 1 AND disposition = 'STAGED'",
+            person,
+        ) shouldBe 1
+        if (audited) plantMatchingAudit(db, person)
+        repeat(RESTARTS) {
+            db.reconcile()
+            db.readiness() shouldBe "HELD:repair_unaudited"
+            db.stagedRecord(person) shouldBe "STAGED|$person|corp|subject-witnessed"
+            db.bindings() shouldBe emptyList()
+        }
+    }
+
+    @Test
+    fun `an accepted pair on a person requires an explicit release outcome`() {
+        val (db, person) = stagedPerson("person_pair_check", business = false)
+        val pair = "decision_accepted_issuer = 'corp', decision_accepted_subject = 'subject-current'"
+        val decision =
+            "decision_audit_id = gen_random_uuid(), decision_previous_disposition = disposition, decision_revision = revision"
+        listOf(pair, "$pair, $decision, decision_outcome = 'source_removed'").forEach { columns ->
+            assertPairCheck(
+                shouldThrow<DataAccessException> {
+                    db.jdbc.update("UPDATE public.auth_directory_inventory SET $columns WHERE source_id = ?", person)
+                },
+            )
+        }
+        accepted(db, person) shouldBe "-|-"
+        // Control: the same columns with the release outcome are admitted by the constraint.
+        db.jdbc.update(
+            "UPDATE public.auth_directory_inventory SET $pair, $decision, decision_outcome = 'released' WHERE source_id = ?",
+            person,
+        ) shouldBe 1
+    }
+
+    /**
+     * The namespace an earlier pass stored belongs to the registration it judged. After a decision accepts a credential of an
+     * unmapped registration, that namespace is never read together with the accepted subject, so it disputes nobody's credential.
+     */
+    @Test
+    fun `an accepted credential of an unmapped registration does not dispute the same subject elsewhere`() {
+        val db = v77("reconcile_person_stale_namespace_1337")
+        db.oidcProviderBeforeV78("corp", ISSUER)
+        db.oidcProviderBeforeV78("other", OTHER_ISSUER)
+        val moved = db.legacyUser(STAGED_EMAIL, "corp", "subject-shared")
+        val rival = db.legacyUser("rival@example.test", "corp-oauth", "subject-shared")
+        val waiting = db.legacyUser("waiting@example.test", "late-oauth", "subject-current")
+        db.migratePublic("78")
+        db.oidcNamespace("corp", ISSUER)
+        db.oauthAlias("corp-oauth", ISSUER)
+        db.reconcile()
+        listOf(moved, rival).forEach { db.disposition(it) shouldBe "CONFLICT_DUPLICATE_CREDENTIAL" }
+        db.disposition(waiting) shouldBe "CONFLICT_UNMAPPED_NAMESPACE"
+
+        // Released while the person names another credential, the row is held; the decision then accepts that credential.
+        db.nameCredential(moved, "other", "subject-current")
+        db.runbook.decide { release("system_user", moved) }
+        db.reconcile()
+        db.disposition(moved) shouldBe "CONFLICT_AMBIGUOUS_OWNER"
+        db.oauthAlias("late-oauth", ISSUER)
+        db.runbook.decide {
+            acceptPersonCredential(moved, "other", "subject-current")
+            release("system_user", waiting)
+        }
+        db.reconcile()
+        db.stagedRecord(moved) shouldBe
+            "CONFLICT_UNMAPPED_NAMESPACE|provider namespace not verified|$moved|corp|subject-shared"
+        db.disposition(waiting) shouldBe "RECONCILED"
+        db.bindings() shouldBe listOf("system:$waiting:$ISSUER:subject-current:ACTIVE")
+    }
+
+    /** The staged row is what names the login of a person without a directory reference: with no subject on it, nothing does. */
+    @Test
+    fun `a repaired person whose staged row names no subject is held and their own row stays as it was`() {
+        val db = v77("reconcile_person_no_subject_1337")
+        db.oidcProviderBeforeV78("corp", ISSUER)
+        val person = db.legacyUser("no-at-sign", "corp", "subject-live")
+        db.migratePublic("78")
+        db.oidcNamespace("corp", ISSUER)
+        db.jdbc.update("UPDATE public.auth_directory_inventory SET raw_subject = NULL WHERE source_id = ?", person) shouldBe 1
+        db.repair(person, correctedEmail = "ada.staged@example.test")
+        repeat(RESTARTS) {
+            db.reconcile()
+            db.disposition(person) shouldBe "CONFLICT_UNREPRESENTABLE_CREDENTIAL"
+            db.secondConnection().storedLogin(person) shouldBe "no-at-sign|corp|subject-live"
+            db.bindings() shouldBe emptyList()
+        }
+    }
+
+    /** One federated person staged by V78 as `corp` and `subject-witnessed`, an unchanged one beside them, two registrations. */
+    private fun stagedPerson(
+        name: String,
+        business: Boolean,
+    ): Pair<UpgradedInstallation, UUID> {
+        val db = v77("reconcile_${name.replace('-', '_')}")
+        db.oidcProviderBeforeV78("corp", ISSUER)
+        db.oidcProviderBeforeV78("other", OTHER_ISSUER)
+        if (business) db.migrateBusiness("1")
+        val person = db.legacyUser(STAGED_EMAIL, "corp", "subject-witnessed")
+        db.legacyUser("control@example.test", "corp", "subject-control")
+        db.migratePublic("78")
+        db.oidcNamespace("corp", ISSUER)
+        db.oidcNamespace("other", OTHER_ISSUER)
+        return db to person
+    }
+
+    /** The person's own row names this credential now: what a restore of `users`, or a sign-in since, leaves behind. */
+    private fun UpgradedInstallation.nameCredential(
+        person: UUID,
+        provider: String,
+        subject: String,
+    ) = jdbc.update("UPDATE public.users SET provider = ?, provider_subject = ? WHERE id = ?", provider, subject, person) shouldBe 1
+
+    private fun assertPersonHeld(
+        db: UpgradedInstallation,
+        person: UUID,
+        staged: String = "corp|subject-witnessed",
+        decided: String = "-|-",
+    ) {
+        db.readiness() shouldBe "HELD:inventory_conflicts_outstanding"
+        db.stagedRecord(person) shouldBe "CONFLICT_AMBIGUOUS_OWNER|$PERSON_CONTRADICTION|$person|$staged"
+        accepted(db, person) shouldBe decided
+    }
+
+    private fun UpgradedInstallation.userId(email: String): UUID =
+        requireNotNull(jdbc.queryForObject("SELECT id FROM public.users WHERE email = ?", UUID::class.java, email))
+
+    private fun UpgradedInstallation.bindingsOf(person: UUID): List<String> = bindings().filter { it.startsWith("system:$person:") }
+
+    private fun UpgradedInstallation.bindingId(person: UUID): UUID =
+        requireNotNull(
+            jdbc.queryForObject("SELECT id FROM public.auth_identity_bindings WHERE local_account_id = ?", UUID::class.java, person),
+        )
+
+    /** The binding the staged row says it settled on. */
+    private fun UpgradedInstallation.settledBinding(person: UUID): UUID? =
+        jdbc.queryForObject("SELECT binding_id FROM public.auth_directory_inventory WHERE source_id = ?", UUID::class.java, person)
+
     private fun restoredLink(name: String): Pair<UpgradedInstallation, UUID> {
         val db = v77(name)
         db.oidcProviderBeforeV78("corp", ISSUER)
@@ -1013,5 +1366,8 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         const val ASCII_LIMIT = 0x80
         const val HEX = 16
         const val CONTRADICTION = "link credential differs from the staged credential"
+        const val PERSON_CONTRADICTION = "person credential differs from the staged credential"
+        const val OTHER_ISSUER = "https://other.example"
+        const val STAGED_EMAIL = "ada.staged@example.test"
     }
 }

@@ -93,6 +93,35 @@ internal class ProviderRegistryInventoryCompletenessStartupTest : SettledLossSta
         }
     }
 
+    /** #1337 r13 M2 through the real start-up guard: the contradiction outlives every start until a decision accepts the pair. */
+    @Test
+    fun `a person who names another credential than the staged one holds every start until a decision accepts it`() {
+        val url = prepared("provider_person_contradiction", listOf(issuerX))
+        val person = legacySystemUser(url, Z_EMAIL, PROVIDER_X, Z_SUBJECT)
+        flyway(url).target("78").load().migrate()
+        migrator(url).update("UPDATE public.users SET provider_subject = 'sub-restored' WHERE id = ?", person) shouldBe 1
+        val staged = LegacyDirectoryCheckpoint(owner(url), migrator(url)).stagedCredential(person)
+
+        listOf(false, true, true).forEach { business ->
+            withClue("Business=$business") {
+                // Only a disputed link stops Business V3; a disputed person stays unbound beside it.
+                boot(url, business = business)
+                held(url) shouldContain "HELD:inventory_conflicts_outstanding:"
+                dispositions(url, person) shouldBe listOf("CONFLICT_AMBIGUOUS_OWNER")
+                LegacyDirectoryCheckpoint(owner(url), migrator(url)).stagedCredential(person) shouldBe staged
+                bindings(url).filter { ":$person:" in it || ":system:" in it } shouldBe emptyList()
+            }
+        }
+
+        runbook(url).decide { acceptPersonCredential(person, PROVIDER_X, "sub-restored") }
+        repeat(2) {
+            boot(url, business = true)
+            phase(url) shouldBe "READY"
+            bindings(url).filter { ":$person:" in it }.map { it.substringAfter(':') } shouldBe listOf("system:$person:sub-restored:ACTIVE")
+            LegacyDirectoryCheckpoint(owner(url), migrator(url)).stagedCredential(person) shouldBe staged
+        }
+    }
+
     private fun assertRepeatedStarts(
         url: String,
         loss: Loss,

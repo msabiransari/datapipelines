@@ -287,8 +287,9 @@ CREATE TABLE public.auth_directory_inventory (
     decision_revision             BIGINT NULL,
     decision_previous_disposition TEXT   NULL,
     decision_outcome              TEXT   NULL,
-    -- The credential a repair accepted for a Business link whose current link names another one than was staged (#1337 r11
-    -- D4). The staged raw_issuer/raw_subject stay the checkpoint's observation; only this decision admits the link's pair.
+    -- The credential a repair accepted for a link or a person whose live row names another one than was staged (#1337 r11 D4,
+    -- r13 M2): a link's issuer and subject, or a person's users.provider (the registration) and provider_subject. The staged
+    -- raw_issuer/raw_subject stay the checkpoint's observation; only this decision admits the live pair.
     decision_accepted_issuer      TEXT   NULL,
     decision_accepted_subject     TEXT   NULL,
     created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -327,7 +328,6 @@ CREATE TABLE public.auth_directory_inventory (
         OR (
             num_nonnulls(decision_accepted_issuer, decision_accepted_subject) = 2
             AND decision_outcome IS NOT DISTINCT FROM 'released'
-            AND source_kind = 'business_identity_link'
         )
     ),
     CONSTRAINT chk_auth_directory_inventory_rev CHECK (revision >= 1)
@@ -843,7 +843,8 @@ BEGIN
                           AND a.details_json ->> 'released_revision' = staged.revision::text
                           AND a.details_json ->> 'previous_disposition' = staged.decision_previous_disposition
                           AND a.details_json ->> 'decision_outcome' = staged.decision_outcome
-                          -- An accepted link credential is its own decision (r11 D4): the plain release's record admits none.
+                          -- An accepted credential is its own decision, for a link (r11 D4) and a person (r13 M2): the plain
+                          -- release's record admits none.
                           AND COALESCE(a.details_json ->> 'accepted_link_credential' = 'true', FALSE) =
                               (staged.decision_accepted_subject IS NOT NULL)
                    )) AS accepted_decision

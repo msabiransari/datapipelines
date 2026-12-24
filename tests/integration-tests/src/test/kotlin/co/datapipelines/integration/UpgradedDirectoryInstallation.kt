@@ -529,6 +529,12 @@ internal class WriterReplica(
     /** One request with [session] through the production session filter of this replica (#1337 D5). */
     fun useSession(session: String): SessionFilterProbe.Use = SessionFilterProbe.use(sessionFilter, session)
 
+    /** The administrator's identity reset, as production wires it on this replica (#1337 r13 M2). */
+    fun resetIdentity(
+        person: UUID,
+        actor: UUID,
+    ): Boolean = UserService(users, AuthCache(properties), properties, audit, directory).resetIdentity(person, actor)
+
     fun passwordSignIn(email: String) = LocalAuthService(users, TestHasher, properties, audit).authenticate(email, "right", null, null)
 
     fun federatedClaim(

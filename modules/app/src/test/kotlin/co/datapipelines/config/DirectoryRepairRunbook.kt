@@ -76,14 +76,29 @@ internal class DirectoryRepairRunbook(
             "evidence" to "synthetic evidence",
         )
 
-        /** Block G: release a held Business link, accepting exactly the credential it names now (#1337 r11 D4). */
+        /** Block G, for a Business link: release it, accepting exactly the credential it names now (#1337 r11 D4). */
         fun acceptLinkCredential(
             link: UUID,
             issuer: String,
             subject: String,
+        ) = acceptCredential("business_identity_link", link, issuer, subject)
+
+        /** Block G, for a person: the pair is the registration and subject their own row names now (#1337 r13 M2). */
+        fun acceptPersonCredential(
+            person: UUID,
+            provider: String,
+            subject: String,
+        ) = acceptCredential("system_user", person, provider, subject)
+
+        private fun acceptCredential(
+            sourceKind: String,
+            sourceId: UUID,
+            issuer: String,
+            subject: String,
         ) = run(
             "accept-link-credential",
-            "source_id" to link,
+            "source_kind" to sourceKind,
+            "source_id" to sourceId,
             "issuer" to issuer,
             "subject" to subject,
             "ticket" to ticket,
