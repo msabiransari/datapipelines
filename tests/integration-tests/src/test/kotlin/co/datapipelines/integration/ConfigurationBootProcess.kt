@@ -37,6 +37,7 @@ internal class ConfigurationBootProcess(
     fun logs(): String = output.readText()
 
     val alive: Boolean get() = process.isAlive
+    val pid: Long get() = process.pid()
 
     /** Writes one line to the child's standard input. */
     fun send(line: String) =
@@ -192,6 +193,8 @@ internal class ConfigurationBootProcess(
                 "FleetConnectionsKt",
                 "FleetControls",
                 "FleetGate",
+                "FleetHelpControls",
+                "FleetHelpRelease",
                 "FleetServerProbe",
                 "FleetView",
             )

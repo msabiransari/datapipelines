@@ -110,3 +110,7 @@ Each area's tools reference is named `<area>-tools` (`pipelines-tools`, `datasou
 — generated from the shipped tools' own descriptions, so it cannot drift. When a tool answered
 `isError: true`, open **`core-error-codes`**: every catalogued code, its HTTP status and the
 server's message.
+
+For public setting definitions, examples and defaults, find `core-configuration` in
+`docs_list(area="core")`. Open its sections with `docs_get` and follow each `next` link.
+The complete reference is also served at `/skill/core-configuration.md`.

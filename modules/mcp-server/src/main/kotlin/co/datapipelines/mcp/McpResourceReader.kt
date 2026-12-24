@@ -9,6 +9,7 @@ import co.datapipelines.executor.ExecutionRepository
 import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.executor.ExecutorJson
 import co.datapipelines.mcp.docs.DocSet
+import co.datapipelines.mcp.docs.DocSetSource
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineService
 import co.datapipelines.pipeline.ReadLens
@@ -59,9 +60,21 @@ class McpResourceReader(
     /** 178 — the promoter lens: a hidden pipeline or template resource is RESOURCE_NOT_FOUND, exactly as an absent one. */
     private val lens: PromoterLens,
     /** 242a — the served manual: the docs resources read the same rendered set the tools serve. */
-    private val docSet: DocSet,
+    private val docSet: DocSetSource,
     private val results: ExecutionResults? = null,
 ) {
+    constructor(
+        pipelines: PipelineService,
+        templates: TemplateService,
+        datasources: DatasourceRegistry,
+        executions: ExecutionRepository,
+        events: ExecutionEventRepository,
+        auditSink: AuditEventSink,
+        lens: PromoterLens,
+        docSet: DocSet,
+        results: ExecutionResults? = null,
+    ) : this(pipelines, templates, datasources, executions, events, auditSink, lens, DocSetSource { docSet }, results)
+
     private val log = LoggerFactory.getLogger(McpResourceReader::class.java)
 
     /** Reads [uri] for [ctx], or raises `RESOURCE_NOT_FOUND`. */
@@ -138,14 +151,14 @@ class McpResourceReader(
                 }
 
                 is McpResourceUri.Skill -> {
-                    markdown(uri, docSet.core.markdown)
+                    markdown(uri, docSet.capture().core.markdown)
                 }
 
                 is McpResourceUri.SkillReference -> {
                     // The URI segment takes any document name of the set — an alias of the
                     // previous delivery resolves to its successor, `.md` tolerated — the same
                     // resolve docs_get and the HTTP twin answer through.
-                    markdown(uri, docSet.resolve(parsed.reference)?.markdown ?: throw notFound(uri))
+                    markdown(uri, docSet.capture().resolve(parsed.reference)?.markdown ?: throw notFound(uri))
                 }
             }
         return McpSchema.ReadResourceResult.builder(listOf(contents)).build()

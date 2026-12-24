@@ -949,7 +949,7 @@ Since slice (b) there is **one** axis, the ROLE ([§7.5](#75-key-roles), [§11A]
 | `semantic.record` | Record a learned fact (D-S8); a DATASOURCE-scope record also needs the datasource granted here. MCP: `semantics_record` | ✗ | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✓ | ✗ | ✓ | ✗ |
 | `semantic.retire` | Retire a learned fact; retiring a DATASOURCE fact another workspace established additionally needs `datasource.manage`, asked in the service. MCP: `semantics_retire` | ✗ | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✓ | ✗ | ✓ | ✗ |
 | `calculator.read` | The calculator catalog — a property of the build — and the org key names of the deployment. MCP: `calculators_list`, `calculators_get` | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✓ | ✗ |
-| `docs.read` | The shipped skill docs — a property of the build. MCP: `docs_list`, `docs_get` | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✓ | ✗ |
+| `docs.read` | The served skill manual and installed public setting help. MCP: `docs_list`, `docs_get` | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✓ | ✗ |
 | `promotion.read` | The promotion page (owner rule 13); the promote verb on it renders by `promotion.promote`; and the target marks inside a dependency tree (#888: without it every node's `target` is `null` and the read makes no call to the target). REST/UI: `GET /promotion` | ✗ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✓ | ✗ |
 | `promotion.promote` | Promote to the higher environment — the sending side (D5). REST/UI: `POST /promotion/promote` | ✗ | ✗ | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✓ | ✓ | ✗ |
 | `promotion.inventory.read` | The RECEIVING side's inventory, and its answer to the sender's lake question (#792, rest-api §18.3; read-only, a POST because it carries a body) — the promotion server-key route family only (§7.7). REST/UI: `GET /api/v1/promotion/inventory`, `POST /api/v1/promotion/lake-table-states` | fenced | fenced | fenced | fenced | fenced | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ |
@@ -1296,14 +1296,14 @@ Two things are deliberately **not** rows in this table:
 | `/pipeline-scheduling` | Site capability page: GET-only constant content, no datastore and no principal on the request. | 699 |
 | `/sql-dashboards` | Site capability page: GET-only constant content, no datastore and no principal on the request. | 699 |
 | `/reusable-parameter-sets` | Site capability page: GET-only constant content, no datastore and no principal on the request. | 699 |
-| `/docs` | The in-product spec index: packaged Markdown, no principal, no datastore, already public in the AGPL repo. | 073 |
-| `/docs/*` | One packaged spec per slug, rendered from the jar or raw at its .md twin (173); the same text is public on GitHub. | 073 |
+| `/docs` | The public documentation index lists fixed titles and summaries from the packaged manuals. | 073 |
+| `/docs/*` | Public HTML and Markdown serve packaged prose and the prepared installed settings reference. | 073 |
 | `/skill.md` | The agent manual's core, raw: it is the MANUAL, so requiring a key would gate learning how to use the key. | 095 |
-| `/skill/*` | The manual's guides and references, rendered at boot from resources packaged in this jar. | 095 |
+| `/skill/*` | The public manual serves packaged guides and the prepared installed configuration reference. | 095 |
 | `/robots.txt` | Crawler infrastructure: a document that is meaningless unless it is readable without a login. | 073 |
 | `/sitemap.xml` | Generated from the page registry and packaged doc slugs; a sitemap behind auth indexes nothing. | 073 |
 | `/llms.txt` | The llms.txt index, generated from the page registry and the docs catalog; an agent index behind auth indexes nothing. | 173 |
-| `/llms-full.txt` | The full llms.txt: every packaged doc's Markdown, already public at its own .md route and on GitHub. | 173 |
+| `/llms-full.txt` | The public Markdown aggregate includes packaged documentation and the prepared installed settings reference. | 173 |
 | `/health` | Liveness probe for orchestrators, which present no credential; flattened UP/DOWN plus version only. | P3d |
 | `/ready` | Readiness probe for orchestrators, which present no credential; flattened UP/DOWN plus version only. | P3d |
 | `/info` | Build info (version, build time, commit) — the deployment's own identity, no principal data. | P3d |
@@ -1467,14 +1467,14 @@ Handler methods are not listed here: §7.6 is their reviewed table (B3 — one t
 | `/pipeline-scheduling` | Site capability page: GET-only constant content, no datastore and no principal on the request. | `GET /pipeline-scheduling SiteCapabilitiesController#pipelineScheduling` | `/pipeline-scheduling` | 200 | no principal · no write · constant | refused |
 | `/sql-dashboards` | Site capability page: GET-only constant content, no datastore and no principal on the request. | `GET /sql-dashboards SiteCapabilitiesController#sqlDashboards` | `/sql-dashboards` | 200 | no principal · no write · constant | refused |
 | `/reusable-parameter-sets` | Site capability page: GET-only constant content, no datastore and no principal on the request. | `GET /reusable-parameter-sets SiteCapabilitiesController#reusableParameterSets` | `/reusable-parameter-sets` | 200 | no principal · no write · constant | refused |
-| `/docs` | The in-product spec index: packaged Markdown, no principal, no datastore, already public in the AGPL repo. | `GET /docs DocsController#index` | `/docs` | 200 | no principal · no write · packaged Markdown | refused |
-| `/docs/*` | One packaged spec per slug, rendered from the jar or raw at its .md twin (173); the same text is public on GitHub. | `GET /docs/{slug} DocsController#doc` `GET /docs/{slug} DocsController#markdown` `GET /docs/{slug}.md DocsController#markdown` | `/docs/auth` | 200 | no principal · no write · packaged Markdown | refused |
+| `/docs` | The public documentation index lists fixed titles and summaries from the packaged manuals. | `GET /docs DocsController#index` | `/docs` | 200 | no principal · no write · packaged Markdown | refused |
+| `/docs/*` | Public HTML and Markdown serve packaged prose and the prepared installed settings reference. | `GET /docs/{slug} DocsController#doc` `GET /docs/{slug} DocsController#markdown` `GET /docs/{slug}.md DocsController#markdown` | `/docs/auth` | 200 | no principal · no write · packaged prose and prepared installed public settings | refused |
 | `/skill.md` | The agent manual's core, raw: it is the MANUAL, so requiring a key would gate learning how to use the key. | `GET /skill.md SkillController#skill` | `/skill.md` | 200 | no principal · no write · the rendered manual | refused |
-| `/skill/*` | The manual's guides and references, rendered at boot from resources packaged in this jar. | `GET /skill/{name}.md SkillController#reference` | `/skill/endpoints.md` | 200 | no principal · no write · the rendered manual | refused |
+| `/skill/*` | The public manual serves packaged guides and the prepared installed configuration reference. | `GET /skill/{name}.md SkillController#reference` | `/skill/endpoints.md` | 200 | no principal · no write · the rendered manual | refused |
 | `/robots.txt` | Crawler infrastructure: a document that is meaningless unless it is readable without a login. | `resources` | `/robots.txt` | 200 | no principal · no write · static file | refused |
 | `/sitemap.xml` | Generated from the page registry and packaged doc slugs; a sitemap behind auth indexes nothing. | `GET /sitemap.xml SitemapController#sitemap` | `/sitemap.xml` | 200 | no principal · no write · generated from the registries | refused |
 | `/llms.txt` | The llms.txt index, generated from the page registry and the docs catalog; an agent index behind auth indexes nothing. | `GET /llms.txt LlmsTxtController#index` | `/llms.txt` | 200 | no principal · no write · generated from the registries | refused |
-| `/llms-full.txt` | The full llms.txt: every packaged doc's Markdown, already public at its own .md route and on GitHub. | `GET /llms-full.txt LlmsTxtController#full` | `/llms-full.txt` | 200 | no principal · no write · packaged Markdown | refused |
+| `/llms-full.txt` | The public Markdown aggregate includes packaged documentation and the prepared installed settings reference. | `GET /llms-full.txt LlmsTxtController#full` | `/llms-full.txt` | 200 | no principal · no write · packaged prose and prepared installed public settings | refused |
 | `/health` | Liveness probe for orchestrators, which present no credential; flattened UP/DOWN plus version only. | `GET /health HealthController#health` | `/health` | 200 | no principal · no write · probe state and version | refused |
 | `/ready` | Readiness probe for orchestrators, which present no credential; flattened UP/DOWN plus version only. | `GET /ready HealthController#ready` | `/ready` | 200 | no principal · no write · probe state and version | refused |
 | `/info` | Build info (version, build time, commit) — the deployment's own identity, no principal data. | `GET /info HealthController#info` | `/info` | 200 | no principal · no write · build info | refused |

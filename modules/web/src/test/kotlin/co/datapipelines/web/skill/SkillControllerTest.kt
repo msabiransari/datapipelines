@@ -1,5 +1,7 @@
 package co.datapipelines.web.skill
 
+import co.datapipelines.application.configuration.SettingsCatalogLoader
+import co.datapipelines.application.configuration.SettingsProjection
 import co.datapipelines.mcp.docs.DocContext
 import co.datapipelines.mcp.docs.DocErrorCatalog
 import co.datapipelines.mcp.docs.DocRenderer
@@ -30,7 +32,7 @@ class SkillControllerTest {
      * instances and the §13 error rows are shapes here — the routing and the bytes are the
      * subject, and `mcp-server`'s own guards hold the full set to its catalogs.
      */
-    private val docSet: DocSet =
+    private val renderer =
         DocRenderer(
             DocContext.DEFAULTS,
             object : DocErrorCatalog {
@@ -38,7 +40,9 @@ class SkillControllerTest {
                     DocErrorCatalog.ErrorDocRow(400, "13-error-code-catalog", "Refused ($code).")
             },
             emptyList(),
-        ).render()
+        )
+    private val docSet: DocSet =
+        renderer.withConfiguration(renderer.render(), SettingsProjection.of(SettingsCatalogLoader.loadPackagedReference()))
 
     private val mvc =
         MockMvcBuilders
@@ -65,6 +69,12 @@ class SkillControllerTest {
                 .andExpect(status().isOk)
                 .andExpect(content().contentType("text/markdown;charset=UTF-8"))
                 .andExpect(content().string(doc.markdown))
+                .andExpect(
+                    header().string(
+                        HttpHeaders.CACHE_CONTROL,
+                        if (doc.name == DocSet.CONFIGURATION_NAME) "no-store" else "max-age=900, public",
+                    ),
+                )
         }
     }
 
@@ -97,6 +107,7 @@ class SkillControllerTest {
         mvc
             .perform(get("/skill/nope.md"))
             .andExpect(status().isNotFound)
+            .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
             .andExpect(content().contentType("application/json"))
             .andExpect(jsonPath("$.error.code").value("pipeline.execution.not_found"))
             .andExpect(jsonPath("$.error.details.reason").value("skill_reference_not_found"))

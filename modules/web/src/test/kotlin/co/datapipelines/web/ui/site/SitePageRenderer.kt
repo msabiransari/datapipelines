@@ -1,5 +1,7 @@
 package co.datapipelines.web.ui.site
 
+import co.datapipelines.application.configuration.SettingsCatalogLoader
+import co.datapipelines.application.configuration.SettingsReferenceRenderer
 import co.datapipelines.web.bootstrap.BootstrapProperties
 import co.datapipelines.web.ui.DocsCatalog
 import co.datapipelines.web.ui.DocsController
@@ -46,8 +48,11 @@ object SitePageRenderer {
     // deployment (no env overrides) serves.
     private val pagesController = SitePagesController(SiteDemoData(javaClass.classLoader), BootstrapProperties())
 
-    /** The packaged docs, memoized once per JVM like the production bean. */
-    val docs: DocsCatalog by lazy { DocsCatalog(javaClass.classLoader) }
+    /** The offline docs render from the packaged release without an initialized installation. */
+    val docs: DocsCatalog by lazy {
+        val release = SettingsCatalogLoader.loadPackagedReference()
+        DocsCatalog(javaClass.classLoader).withConfiguration { SettingsReferenceRenderer.render(release, it) }
+    }
 
     private val docsController by lazy { DocsController(docs) }
 
