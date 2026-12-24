@@ -133,7 +133,10 @@ freemarker = "2.3.35"
 # vuln-scan gate counts lockfiles whichever classpath they sit on. No BOM ships, so the
 # three artifacts are held by constraints (the tomcat mechanism). Fixed versions verified
 # on Maven Central 2026-09-13. RETIRE when the transitive chain lands >= these on its own.
-httpcomponents-client5 = "5.6.3"
+# 2026-12-24 (#834 checkpoint 1): GHSA-72q8-9rgw-5g6j covers httpclient5 5.6.3; OSV names 5.6.4
+# as the fix (patch on the same line). The published httpclient5 5.6.4 parent POM keeps
+# httpcore5 at 5.4.3, so the core pin stays.
+httpcomponents-client5 = "5.6.4"
 httpcomponents-core5 = "5.4.3"
 
 # tomcat — GHSA-9xv2-5v5q-p794 (CVE-2026-65905), GHSA-gcx9-497g-6cp6 (CVE-2026-65182),
@@ -147,7 +150,10 @@ httpcomponents-core5 = "5.4.3"
 # Tomcat ships no BOM, so the three embed artifacts are held together by dependency
 # CONSTRAINTS in CommonConventionsPlugin (core / el / websocket must move as one).
 # RETIRE when the Spring Boot BOM reaches tomcat >= 10.1.58.
-tomcat = "10.1.59"
+# 2026-12-24 (#834 checkpoint 1): GHSA-hjgg-fgrg-v37h covers tomcat-embed-core 10.1.59; OSV names
+# 10.1.62 on the 10.1 line (11.0.29 on 11.0, 9.0.124 on 9.0). 10.1.62 is the smallest step on the
+# BOM's line. RETIRE with the Boot 4.1 move once its BOM-managed 11.0 Tomcat is >= 11.0.29.
+tomcat = "10.1.62"
 
 # --- Not managed by the Spring Boot BOM: exact pins required -----------------
 duckdb-jdbc = "2.0.1.0"
