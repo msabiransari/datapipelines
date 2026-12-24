@@ -8,6 +8,7 @@ import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.business.BusinessClientAudienceRow
 import co.datapipelines.auth.business.BusinessClientRedirectRow
 import co.datapipelines.auth.business.BusinessClientRow
+import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.auth.business.BusinessIdentityRepository
 import co.datapipelines.auth.business.BusinessProviderBindingRow
 import co.datapipelines.auth.business.BusinessProviderRegistryRepository
@@ -32,6 +33,7 @@ internal class BusinessClientPlans(
     private val identityRepo: BusinessIdentityRepository,
     private val registryRepo: BusinessProviderRegistryRepository,
     private val support: BusinessAuthRegistrySupport,
+    private val entries: BusinessEntryRepository?,
     private val clock: () -> Instant,
 ) {
     // ------------------------------------------------------------------ provider bindings
@@ -210,8 +212,25 @@ internal class BusinessClientPlans(
         return when {
             invalid != null -> RegistryPlan.Refuse(invalid)
             change.isEmpty() -> RegistryPlan.Unchanged(support.clientProfileOf(row))
+            movesLiveEntry(row, change) -> conflict(CLIENT_ENTRIES_MUST_BE_ENDED)
             else -> clientWrite(row, change)
         }
+    }
+
+    /**
+     * Whether [change] moves the origin of a client with a live entry, or drops a redirect a live entry returns to (#1338).
+     * An entry pins neither value, so a value moved away and back would revive its old pins; the administrator ends the
+     * entry first, and an ended entry never lives again. The locked plan reads this under the client row lock every entry
+     * bind and end also takes. An entry whose approval was withdrawn is still live until it ends.
+     */
+    private fun movesLiveEntry(
+        row: BusinessClientRow,
+        change: ClientChange,
+    ): Boolean {
+        val originMoves = change.browserOrigin != row.browserOrigin
+        if (entries == null || (!originMoves && change.droppedRedirects.isEmpty())) return false
+        val returns = entries.liveReturnsOfClient(row.id)
+        return if (originMoves) returns.isNotEmpty() else change.droppedRedirects.any { it.exactUri in returns }
     }
 
     /** At most one authority closes per command, and never one closes while another reopens (R2-D4). */
@@ -359,6 +378,7 @@ internal class BusinessClientPlans(
         const val CLIENT_NOT_FOUND = "client_not_found"
         const val ALREADY_REVOKED = "already_revoked"
         const val REVISION_MISMATCH = "revision_mismatch"
+        const val CLIENT_ENTRIES_MUST_BE_ENDED = "client_entries_must_be_ended"
         private const val CONFIDENTIAL = "confidential"
 
         fun trimDistinct(values: List<String>): List<String> = values.map(String::trim).filter { it.isNotEmpty() }.distinct()

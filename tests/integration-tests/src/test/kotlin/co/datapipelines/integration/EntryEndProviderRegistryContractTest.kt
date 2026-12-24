@@ -89,7 +89,7 @@ class EntryEndProviderRegistryContractTest {
                 "UPDATE business_auth.client_entries SET status = 'ENDED', entry_revision = 2, ended_at = now() WHERE entry_id = ?",
                 one.pins.entryId,
             ) shouldBe 1
-            inspect(one) shouldBe ClosureEvidence.Unavailable("closure_not_recorded")
+            inspect(one) shouldBe ClosureEvidence.Unavailable("closure_unproven")
 
             val gone = harness.openReplica()
             val unreachable = RegistryContractReplica(gone, harness.digests, RegistryContractReplica.newKeyBase64())

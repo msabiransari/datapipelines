@@ -63,5 +63,6 @@ data class SystemEntryMatchRow(
     val providerCurrentTrustRevision: Long,
     val providerActive: Boolean,
     val providerSystemEnabled: Boolean,
+    val providerMetadataExpired: Boolean,
     val evaluatedAt: Instant,
 )

@@ -130,6 +130,32 @@ class SystemEntryRegistryIntegrationTest {
     }
 
     @Test
+    fun `a System entry holds until its provider's metadata deadline and is refused after it`() {
+        val entry = entry()
+
+        fun deadline(offset: String) =
+            rig.bed.migrator.update(
+                "UPDATE public.auth_providers SET metadata_expires_at = clock_timestamp() + ?::interval WHERE id = ?",
+                offset,
+                PROVIDER,
+            ) shouldBe 1
+
+        deadline("1 hour")
+        registry.resolveEntry(entry.request()).shouldBeInstanceOf<EntryResolution.Resolved>()
+        registry.recheck(entry.pins()).shouldBeInstanceOf<EntryResolution.Resolved>()
+
+        deadline("-1 second")
+        reason(registry.resolveEntry(entry.request())) shouldBe JdbcEntryRegistry.PROVIDER_INELIGIBLE
+        reason(registry.recheck(entry.pins())) shouldBe JdbcEntryRegistry.PROVIDER_INELIGIBLE
+
+        // A refresh that moves the deadline on restores the same row; a provider with no deadline never expires.
+        deadline("1 hour")
+        registry.recheck(entry.pins()).shouldBeInstanceOf<EntryResolution.Resolved>()
+        rig.bed.migrator.update("UPDATE public.auth_providers SET metadata_expires_at = NULL WHERE id = ?", PROVIDER) shouldBe 1
+        registry.recheck(entry.pins()).shouldBeInstanceOf<EntryResolution.Resolved>()
+    }
+
+    @Test
     fun `a recheck answers an ended entry, an unknown entry and the first pin that drifted`() {
         val entry = entry()
         val pins = entry.pins()

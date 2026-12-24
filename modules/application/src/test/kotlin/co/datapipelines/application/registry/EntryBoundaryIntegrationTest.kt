@@ -251,6 +251,55 @@ class EntryBoundaryIntegrationTest {
         rig.clientRegistry.resolve(client.id, AUDIENCE, person, BusinessScope.BUSINESS).word() shouldBe "entry_selection_required"
     }
 
+    @Test
+    fun `an origin or a return the store cannot hold is refused before any row, and IPv4 and DNS hosts are stored`() {
+        val world = EntryWorld(rig)
+
+        fun approve(
+            origin: String?,
+            redirect: String,
+            kind: String = "browser",
+            side: String = "business",
+        ) = rig.system.approveEntry(
+            world.superAdmin,
+            world.provider.id,
+            EntryApproveCommand(
+                rig.entries.providerRevision(world.superAdmin, world.provider.id),
+                side,
+                kind,
+                origin,
+                redirect,
+                UUID.randomUUID().toString(),
+            ),
+        )
+
+        val dns = "https://dns.example.test"
+        val refusals =
+            listOf(
+                approve("https://[2001:db8::1]", "$dns/cb") to "entry_origin_invalid",
+                approve("https://[2001:db8::1]", "https://[2001:db8::1]/cb") to "entry_origin_invalid",
+                approve(dns, "https://[2001:db8::1]/cb") to "entry_redirect_invalid",
+                approve(null, "https://[2001:db8::1]:8443/cb", kind = "native") to "entry_redirect_invalid",
+                approve("https://dns.example.test.", "https://dns.example.test./cb") to "entry_origin_invalid",
+                approve("$dns:123456", "$dns:123456/cb") to "entry_origin_invalid",
+            )
+        refusals.forEachIndexed { index, (outcome, reason) ->
+            withClue(index) {
+                val refused = outcome.shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+                (refused.status to refused.reason) shouldBe (BAD_REQUEST to reason)
+            }
+        }
+        rig.count("public.auth_entry_approvals") shouldBe 0
+
+        listOf("https://203.0.113.5", dns, "$dns:8443").forEach { origin ->
+            withClue(origin) {
+                approve(origin, "$origin/cb").shouldBeInstanceOf<RegistryCommandOutcome.Applied<EntryApprovalView>>().value.origin shouldBe
+                    origin
+            }
+        }
+        rig.count("public.auth_entry_approvals", "state = 'ACTIVE'") shouldBe 3
+    }
+
     private data class Shared(
         val client: co.datapipelines.auth.business.BusinessClientRow,
         val redirect: String,
@@ -333,6 +382,7 @@ class EntryBoundaryIntegrationTest {
         const val SHARED_ORIGIN = "https://callback.example.test"
         const val NOT_APPROVED = "entry_not_approved"
         const val MEMBERSHIP_INACTIVE = "membership_inactive"
+        const val BAD_REQUEST = 400
         const val FORBIDDEN = 403
         const val NOT_FOUND = 404
         const val CONFLICT = 409

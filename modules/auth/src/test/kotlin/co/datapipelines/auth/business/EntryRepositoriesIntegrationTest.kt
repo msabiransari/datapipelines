@@ -13,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import java.util.UUID
+import kotlin.random.Random
 
 /**
  * The entry approval, System entry, application and client entry statements on PostgreSQL through the runtime login
@@ -29,7 +30,9 @@ class EntryRepositoriesIntegrationTest {
     fun emptyTables() {
         schema.migrator.execute(
             """
-            TRUNCATE business_auth.client_entries, business_auth.applications, public.auth_system_entries,
+            TRUNCATE business_auth.command_receipts, public.write_transition_fences, public.write_transition_decisions,
+                     public.write_transitions, public.write_fences, business_auth.client_entries,
+                     business_auth.applications, public.auth_system_entries,
                      public.auth_entry_approvals, business_auth.provider_bindings, business_auth.client_redirects,
                      business_auth.client_audiences, business_auth.clients CASCADE;
             UPDATE business_auth.installation SET service_state = 'ENABLED';
@@ -108,6 +111,7 @@ class EntryRepositoriesIntegrationTest {
         matched.providerCurrentTrustRevision shouldBe 1L
         matched.providerActive shouldBe true
         matched.providerSystemEnabled shouldBe false
+        matched.providerMetadataExpired shouldBe false
         approvals.findSystemEntry(entry).shouldNotBeNull().copy(evaluatedAt = matched.evaluatedAt) shouldBe matched
         approvals.findSystemEntry(UUID.randomUUID()).shouldBeNull()
         approvals.matchSystemEntries(client, PROVIDER, AUDIENCE, "browser", ORIGIN, "$OTHER/cb").shouldBeEmpty()
@@ -176,7 +180,155 @@ class EntryRepositoriesIntegrationTest {
         approvals.withdrawApproval(approval.approvalId, 1L).shouldNotBeNull()
         entries.pageEntries(client, null, 5).associate { it.first.entryId to it.second } shouldBe
             mapOf(live.entryId to "ENDED", fixed.entryId to "WITHDRAWN")
-        entries.findEndClosure("client_entry:${live.entryId}:ENDED:2").shouldBeNull()
+        entries.findEndClosure(endKey(live.entryId)).shouldBeNull()
+        entries.liveReturnsOfClient(client) shouldBe setOf("$ORIGIN/cb")
+        entries.endEntry(fixed.entryId, expectedRevision = 1L).shouldNotBeNull()
+        entries.liveReturnsOfClient(client).shouldBeEmpty()
+    }
+
+    @Test
+    fun `a client is unused until an entry, an admission or an application names it, and stays used afterwards`() {
+        val installation = entries.currentInstallationId().shouldNotBeNull()
+        val fresh = browserClient("unused", ORIGIN)
+        val approval = approvals.insertApproval(draft(ORIGIN, "$ORIGIN/cb"))
+        entries.isClientUnused(fresh) shouldBe true
+
+        val founder = browserClient("founder", ORIGIN)
+        entries.insertApplication(installation, founder)
+        entries.isClientUnused(founder) shouldBe false
+
+        val joined = browserClient("joined", ORIGIN)
+        val entry =
+            entries.insertEntry(
+                entryDraft(installation, joined, providerBinding(joined), approval, fixedTenant = null).copy(appKey = founder),
+            )
+        entries.isClientUnused(joined) shouldBe false
+        entries.endEntry(entry.entryId, expectedRevision = 1L).shouldNotBeNull()
+        entries.isClientUnused(joined) shouldBe false
+
+        val admitted = browserClient("admitted", ORIGIN)
+        admission(admitted)
+        entries.isClientUnused(admitted) shouldBe false
+        entries.isClientUnused(fresh) shouldBe true
+    }
+
+    @Test
+    fun `an end reads back with its receipt count, its own transition and fence, and each part that differs`() {
+        val key = endKey(UUID.randomUUID())
+        val transition = endTransition(key)
+        receipt(key, transition)
+
+        val whole = entries.findEndClosure(key).shouldNotBeNull()
+        whole.transitionId shouldBe transition
+        (whole.receiptState to whole.transitionState) shouldBe ("APPLIED" to "completed")
+        listOf(whole.receiptCount, whole.matchesEnd, whole.entryFenceClosed) shouldBe listOf(1L, true, true)
+        whole.closedFenceEpochs shouldBe mapOf(key.fenceKey.joinToString("") { "%02x".format(it) } to 2L)
+        whole.affectedDecisionIds.shouldBeEmpty()
+
+        // Another revision, authority or fence under the same stored result is not this end.
+        entries.findEndClosure(endKey(key, revision = 3L)).shouldNotBeNull().matchesEnd shouldBe false
+        entries.findEndClosure(endKey(key, authorityId = "other")).shouldNotBeNull().matchesEnd shouldBe false
+        entries.findEndClosure(endKey(key, fenceKey = ByteArray(DIGEST) { 9 })).shouldNotBeNull().entryFenceClosed shouldBe false
+
+        schema.migrator.update("UPDATE public.write_fences SET epoch = 3 WHERE fence_key = ?", key.fenceKey)
+        entries.findEndClosure(key).shouldNotBeNull().entryFenceClosed shouldBe false
+        receipt(key, transition)
+        entries.findEndClosure(key).shouldNotBeNull().receiptCount shouldBe 2L
+    }
+
+    private fun endKey(entryId: UUID) =
+        BusinessEntryEndKey(
+            commandKind = "client_entry.end",
+            resultRef = "client_entry:$entryId:ENDED:2",
+            resultRevision = 2L,
+            authorityNamespace = "business",
+            authorityKind = "binding",
+            authorityId = entryId.toString(),
+            fenceKey = digest(),
+        )
+
+    private fun endKey(
+        key: BusinessEntryEndKey,
+        revision: Long = key.resultRevision,
+        authorityId: String = key.authorityId,
+        fenceKey: ByteArray = key.fenceKey,
+    ) = BusinessEntryEndKey(key.commandKind, key.resultRef, revision, key.authorityNamespace, key.authorityKind, authorityId, fenceKey)
+
+    /** A completed end of [key] with its fence closed at epoch 2, written as the transition service leaves it. */
+    private fun endTransition(key: BusinessEntryEndKey): UUID {
+        val id = UUID.randomUUID()
+        schema.migrator.update(
+            """
+            INSERT INTO public.write_transitions (transition_id, command_id, command_digest, caller_kind, caller_id, client_id,
+                subject_id, action, namespace, scope, target_ref, target_pins_json, original_proof_digest, proof_kind, proof_digest,
+                proof_expires_at, expected_revision, pending_revision, active_revision, state, completed_at,
+                authority_namespace, authority_kind, authority_id)
+            VALUES (?, ?, ?, 'human', 'admin', 'console', 'admin', 'authority.invalidate', 'business', 'business', ?,
+                '{"v":"1","action":"authority.invalidate"}'::jsonb, ?, 'admin', ?, now() + interval '1 minute', 1, 2, 2, 'completed',
+                clock_timestamp() + interval '1 second', ?, ?, ?)
+            """,
+            id,
+            digest(),
+            digest(),
+            "registry:${key.commandKind}:$COMMAND",
+            digest(),
+            digest(),
+            key.authorityNamespace,
+            key.authorityKind,
+            key.authorityId,
+        )
+        schema.migrator.update(
+            "INSERT INTO public.write_fences (fence_key, epoch, closed, transition_id) VALUES (?, 2, TRUE, ?)",
+            key.fenceKey,
+            id,
+        )
+        schema.migrator.update(
+            "INSERT INTO public.write_transition_fences (transition_id, fence_key, advanced_epoch) VALUES (?, ?, 2)",
+            id,
+            key.fenceKey,
+        )
+        return id
+    }
+
+    /** One applied receipt of [key]; the first carries the command the transition names, a second one another command. */
+    private fun receipt(
+        key: BusinessEntryEndKey,
+        transition: UUID,
+    ) {
+        val taken = schema.migrator.queryForObject("SELECT count(*) FROM business_auth.command_receipts", Long::class.java) ?: 0L
+        schema.migrator.update(
+            """
+            INSERT INTO business_auth.command_receipts (id, command_identity_key, caller_principal_id, scope, command_kind,
+                request_digest, state, transition_id, result_ref, result_revision, correlation_id)
+            VALUES (?, ?, ?, 'business', ?, ?, 'APPLIED', ?, ?, ?, ?)
+            """,
+            UUID.randomUUID(),
+            if (taken == 0L) COMMAND else "b".repeat(COMMAND.length),
+            UUID.randomUUID(),
+            key.commandKind,
+            COMMAND,
+            transition,
+            key.resultRef,
+            key.resultRevision,
+            UUID.randomUUID(),
+        )
+    }
+
+    private fun digest(): ByteArray = Random.nextBytes(DIGEST)
+
+    private fun admission(client: UUID) {
+        val principal = UUID.randomUUID()
+        schema.migrator.update(
+            "INSERT INTO business_auth.principals (id, kind) VALUES (?, 'human')",
+            principal,
+        )
+        schema.migrator.update(
+            "INSERT INTO business_auth.client_admissions (id, client_id, principal_id, audience) VALUES (?, ?, ?, ?)",
+            UUID.randomUUID(),
+            client,
+            principal,
+            AUDIENCE,
+        )
     }
 
     private fun draft(
@@ -273,6 +425,8 @@ class EntryRepositoriesIntegrationTest {
 
     private companion object {
         val PROVIDER: UUID = BusinessAuthSchema.PROVIDER
+        const val DIGEST = 32
+        val COMMAND = "a".repeat(64)
         const val SIDE = AuthEntryApprovalRow.SIDE_BUSINESS
         const val ORIGIN = "https://one.example"
         const val OTHER = "https://two.example"

@@ -83,11 +83,29 @@ data class BusinessEntryMatchRow(
     val evaluatedAt: Instant,
 )
 
-/** The recorded closure of one entry end (#1338): its receipt state, transition, closed fence epochs and lineage. */
+/** What identifies the record of one entry end (#1338): its command, stored result, closed authority and own write fence. */
+class BusinessEntryEndKey(
+    val commandKind: String,
+    val resultRef: String,
+    val resultRevision: Long,
+    val authorityNamespace: String,
+    val authorityKind: String,
+    val authorityId: String,
+    val fenceKey: ByteArray,
+)
+
+/**
+ * The recorded parts of one entry end (#1338). [receiptCount] counts every receipt that stores the end's result,
+ * [matchesEnd] says the receipt and transition are that end's own, and [entryFenceClosed] that the transition holds the
+ * entry's own fence closed at the epoch it recorded. No single part proves the closure.
+ */
 data class BusinessEntryClosureRow(
     val receiptState: String,
+    val receiptCount: Long,
+    val matchesEnd: Boolean,
     val transitionId: UUID,
     val transitionState: String,
+    val entryFenceClosed: Boolean,
     val closedFenceEpochs: Map<String, Long>,
     val affectedDecisionIds: List<UUID>,
 )

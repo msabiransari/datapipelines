@@ -40,10 +40,11 @@ sealed interface VerifiedEntryIntent {
     ) : VerifiedEntryIntent
 
     /**
-     * R5 repair with proven zero usable administrative paths. With no [retainAppKey] it founds a fresh application, and it is
-     * refused (`repair_application_exists`) when the client already founded one: the key of an application is its founding
-     * client's UUID, so that client can never found a second. An explicitly reviewed replacement names the application it
-     * keeps in [retainAppKey], the client's own included; a named application that does not exist is `entry_parent_missing`.
+     * R5 repair with proven zero usable administrative paths. It binds only a newly registered client: one with any entry,
+     * live or ended, any principal admission, or an application under its key is refused (`repair_client_not_fresh`), so the
+     * host binds the entry before it writes that client's admission. With no [retainAppKey] it founds a fresh application;
+     * an explicitly reviewed replacement names the application it keeps there, and one that does not exist is
+     * `entry_parent_missing`.
      */
     data class Repair(
         override val values: EntryBindValues,
@@ -118,7 +119,10 @@ sealed interface ClosureEvidence {
         val reason: String,
     ) : ClosureEvidence
 
-    /** The end is recorded; [settled] once every admitted write it closed has a terminal outcome. */
+    /**
+     * The end's receipt, transition and own closed fence are all recorded and agree. [settled] once the receipt is applied
+     * and the transition completed, so every admitted write it closed has a terminal outcome; until then the end is pending.
+     */
     data class Recorded(
         val entryId: UUID,
         val endedRevision: Long,
@@ -128,6 +132,10 @@ sealed interface ClosureEvidence {
         val affectedDecisionIds: List<UUID>,
     ) : ClosureEvidence
 
+    /**
+     * Nothing is proven: a part of the record is missing, duplicate or contradicts another (`closure_unproven`), or the
+     * primary cannot be read (`primary_unavailable`).
+     */
     data class Unavailable(
         val reason: String,
     ) : ClosureEvidence

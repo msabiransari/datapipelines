@@ -1,9 +1,15 @@
 package co.datapipelines.application.registry
 
+import co.datapipelines.application.registry.BusinessAuthRegistrySupport.Companion.NS
 import co.datapipelines.auth.business.BusinessClientEntryRow
+import co.datapipelines.auth.business.BusinessEntryClosureRow
+import co.datapipelines.auth.business.BusinessEntryEndKey
 import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.auth.business.BusinessReductionPin
 import co.datapipelines.auth.business.BusinessReductionTarget
+import co.datapipelines.authorization.ClosureScope
+import co.datapipelines.authorization.FenceTarget
+import co.datapipelines.authorization.WriteFenceTargets
 import org.springframework.dao.DataAccessException
 import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.util.UUID
@@ -12,8 +18,8 @@ import java.util.UUID
  * The private Business entry writer for #1298's R5 host adapter (#1338). It accepts only an R5 intent its
  * [R5HostVerifier] accepts, runs only inside the caller's open transaction under the caller's installation lock, and
  * applies the same locked trust and local checks as a management bind. A first use binds only a pristine installation;
- * a repair only one with history, into a fresh application or the one the reviewed replacement names, never into an old
- * application by default.
+ * a repair only one with history, and only for a client nothing has used yet, into a fresh application or the one the
+ * reviewed replacement names, never into an old application by default.
  *
  * A management intent is refused here: management binds run through the registry command, which owns their receipt,
  * audit and replay.
@@ -50,31 +56,35 @@ internal class JdbcEntryWriter(
         val reason =
             when (intent) {
                 is VerifiedEntryIntent.FirstUse -> if (pristine) null else "installation_not_pristine"
-                is VerifiedEntryIntent.Repair -> if (pristine) "repair_requires_history" else parentRefusal(installationId, intent)
+                is VerifiedEntryIntent.Repair -> if (pristine) "repair_requires_history" else null
                 is VerifiedEntryIntent.Management -> MANAGEMENT_INTENT
             }
         if (reason != null) return EntryBindOutcome.Refused(HTTP_CONFLICT, reason)
-        val appKey = (intent as? VerifiedEntryIntent.Repair)?.retainAppKey ?: intent.values.clientId
-        return when (val bound = plans.bindDirect(installationId, intent.values.clientId, commandOf(intent.values), appKey)) {
+        val values = intent.values
+        val appKey = (intent as? VerifiedEntryIntent.Repair)?.retainAppKey ?: values.clientId
+        val bound =
+            plans.bindDirect(installationId, values.clientId, commandOf(values), appKey) {
+                (intent as? VerifiedEntryIntent.Repair)?.let { repairRefusal(installationId, it) }
+            }
+        return when (bound) {
             is BusinessEntryPlans.Checked.Refused -> bound.plan.rejection.let { EntryBindOutcome.Refused(it.status, it.reason) }
             is BusinessEntryPlans.Checked.Ok -> EntryBindOutcome.Bound(receiptOf(installationId, bound.value))
         }
     }
 
     /**
-     * A repair reuses an application only when the reviewed replacement names it, whichever client founded it. The key of
-     * an application is its founding client's UUID, so a client that already founded one can never found a fresh one: with
-     * no key named it is refused, and the host names the old application or registers a new client.
+     * A repair binds only a newly registered client, whichever application it goes into: a client with any entry,
+     * admission or application of its own would keep what those already grant. It reuses an application only when the
+     * reviewed replacement names one that exists. Runs under the client row lock, before the client's own checks.
      */
-    private fun parentRefusal(
+    private fun repairRefusal(
         installationId: UUID,
         intent: VerifiedEntryIntent.Repair,
     ): String? {
         val retained = intent.retainAppKey
-        val parent = entries.findApplicationForUpdate(installationId, retained ?: intent.values.clientId)
         return when {
-            retained == null && parent != null -> REPAIR_APPLICATION_EXISTS
-            retained != null && parent == null -> ENTRY_PARENT_MISSING
+            !entries.isClientUnused(intent.values.clientId) -> REPAIR_CLIENT_NOT_FRESH
+            retained != null && entries.findApplicationForUpdate(installationId, retained) == null -> ENTRY_PARENT_MISSING
             else -> null
         }
     }
@@ -116,7 +126,7 @@ internal class JdbcEntryWriter(
         const val TRANSACTION_REQUIRED = "transaction_required"
         const val R5_NOT_VERIFIED = "r5_not_verified"
         const val PRIMARY_UNAVAILABLE = "primary_unavailable"
-        const val REPAIR_APPLICATION_EXISTS = "repair_application_exists"
+        const val REPAIR_CLIENT_NOT_FRESH = "repair_client_not_fresh"
         const val ENTRY_PARENT_MISSING = "entry_parent_missing"
         private const val HTTP_FORBIDDEN = 403
         private const val HTTP_CONFLICT = 409
@@ -125,11 +135,14 @@ internal class JdbcEntryWriter(
 }
 
 /**
- * Reads the recorded closure of one ended Business entry (#1338 for #1298): the receipt that pinned exactly that end,
- * its transition, the fence epochs it closed and the admitted decisions it named. Settled only once the transition is.
+ * Reads the recorded closure of one ended Business entry (#1338 for #1298). An end is proven only by all of its parts
+ * together: exactly one receipt that stores this end, that receipt's own transition, and in it the entry's own write
+ * fence, still closed at the epoch the transition recorded. It is settled once the receipt is applied and the transition
+ * completed. A part that is missing, duplicate or contradicts another leaves the closure unproven, never unsettled.
  */
 internal class JdbcEntryClosure(
     private val entries: BusinessEntryRepository,
+    private val fenceKeyOf: (FenceTarget) -> ByteArray,
 ) : EntryClosure {
     override fun inspect(
         entryId: UUID,
@@ -147,21 +160,41 @@ internal class JdbcEntryClosure(
         }
 
     private fun recorded(entry: BusinessClientEntryRow): ClosureEvidence {
-        val pin = BusinessReductionPin(BusinessReductionTarget.CLIENT_ENTRY, entry.entryId, entry.status, entry.entryRevision)
-        val row = entries.findEndClosure(pin.resultRef) ?: return ClosureEvidence.Unavailable(CLOSURE_NOT_RECORDED)
+        val row = entries.findEndClosure(endKeyOf(entry))?.takeIf(::isProven) ?: return ClosureEvidence.Unavailable(CLOSURE_UNPROVEN)
         return ClosureEvidence.Recorded(
             entryId = entry.entryId,
             endedRevision = entry.entryRevision,
             transitionId = row.transitionId,
-            settled = row.transitionState in SETTLED_STATES,
+            settled = row.receiptState == RECEIPT_APPLIED && row.transitionState == TRANSITION_COMPLETED,
             closedFenceEpochs = row.closedFenceEpochs,
             affectedDecisionIds = row.affectedDecisionIds,
         )
     }
 
+    private fun isProven(row: BusinessEntryClosureRow): Boolean =
+        row.receiptCount == 1L && row.matchesEnd && row.entryFenceClosed &&
+            row.receiptState in LIVE_RECEIPTS && row.transitionState in LIVE_TRANSITIONS
+
+    private fun endKeyOf(entry: BusinessClientEntryRow): BusinessEntryEndKey {
+        val pin = BusinessReductionPin(BusinessReductionTarget.CLIENT_ENTRY, entry.entryId, entry.status, entry.entryRevision)
+        val authority = ClosureScope.Authority.entryBinding(NS, entry.entryId).closed()
+        return BusinessEntryEndKey(
+            commandKind = BusinessEntryPlans.KIND_ENTRY_END,
+            resultRef = pin.resultRef,
+            resultRevision = entry.entryRevision,
+            authorityNamespace = authority.namespace,
+            authorityKind = authority.kind.wire,
+            authorityId = authority.id,
+            fenceKey = fenceKeyOf(WriteFenceTargets.entryBinding(NS, entry.entryId.toString())),
+        )
+    }
+
     companion object {
         const val NOT_ENDED = "entry_not_ended"
-        const val CLOSURE_NOT_RECORDED = "closure_not_recorded"
-        private val SETTLED_STATES = setOf("completed")
+        const val CLOSURE_UNPROVEN = "closure_unproven"
+        private const val RECEIPT_APPLIED = "APPLIED"
+        private const val TRANSITION_COMPLETED = "completed"
+        private val LIVE_RECEIPTS = setOf(RECEIPT_APPLIED, "PENDING")
+        private val LIVE_TRANSITIONS = setOf(TRANSITION_COMPLETED, "pending")
     }
 }

@@ -7,7 +7,6 @@ import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.auth.business.BusinessProviderBindingRow
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeEach
@@ -99,25 +98,59 @@ class EntryWriterIntegrationTest {
     }
 
     @Test
-    fun `a repair of a client that already founded an application must name it, and writes nothing otherwise`() {
-        val one = world().pair("one")
+    fun `a repair never binds a client that has an entry, live or ended, and writes nothing`() {
+        val world = world()
+        val one = world.pair("one")
         val writer = accepting.entryWriter.shouldNotBeNull()
         val first = bound(inTx(writer, VerifiedEntryIntent.FirstUse(one.values(), ATTESTATION)))
-        rig.businessEntryRepo.endEntry(first.entryId, first.entryRevision).shouldNotBeNull()
+        val fresh = VerifiedEntryIntent.Repair(one.values(), ATTESTATION)
+        val retained = VerifiedEntryIntent.Repair(one.values(), ATTESTATION, retainAppKey = first.appKey)
 
-        // The application key is the founding client's UUID, so this client can never found a fresh one.
-        refusal(inTx(writer, VerifiedEntryIntent.Repair(one.values(), ATTESTATION))) shouldBe
-            (CONFLICT to "repair_application_exists")
+        listOf(fresh, retained).forEach { refusal(inTx(writer, it)) shouldBe (CONFLICT to NOT_FRESH) }
+        rig.businessEntryRepo.endEntry(first.entryId, first.entryRevision).shouldNotBeNull()
+        listOf(fresh, retained).forEach { refusal(inTx(writer, it)) shouldBe (CONFLICT to NOT_FRESH) }
         rig.count("business_auth.client_entries") shouldBe 1
+        rig.count("business_auth.client_entries", "status = 'ACTIVE'") shouldBe 0
         rig.count("business_auth.applications") shouldBe 1
 
-        // Control: the reviewed replacement names the same application, and the same client binds into it.
-        val retained = VerifiedEntryIntent.Repair(one.values(), ATTESTATION, retainAppKey = first.appKey)
-        val again = bound(inTx(writer, retained))
-        again.appKey shouldBe first.appKey
-        again.entryId shouldNotBe first.entryId
+        // Control: a newly registered client binds into the retained application.
+        val two = world.pair("two")
+        val replaced = bound(inTx(writer, VerifiedEntryIntent.Repair(two.values(), ATTESTATION, retainAppKey = first.appKey)))
+        (replaced.appKey to replaced.clientId) shouldBe (first.appKey to two.clientId)
         rig.count("business_auth.client_entries", "status = 'ACTIVE'") shouldBe 1
         rig.count("business_auth.applications") shouldBe 1
+    }
+
+    @Test
+    fun `a repair never binds a client that holds an admission of any status, or whose key an application carries`() {
+        val world = world()
+        val writer = accepting.entryWriter.shouldNotBeNull()
+        val first = bound(inTx(writer, VerifiedEntryIntent.FirstUse(world.pair("one").values(), ATTESTATION)))
+        val admitted = world.pair("admitted")
+        val admission =
+            rig.business
+                .createAdmission(world.operator, AdmissionCreateCmd(admitted.clientId, rig.biz.human(world.admin), AUDIENCE))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessClientAdmissionRow>>()
+                .value
+        val repairs =
+            listOf(first.appKey, null).map { VerifiedEntryIntent.Repair(admitted.values(), ATTESTATION, retainAppKey = it) }
+
+        repairs.forEach { refusal(inTx(writer, it)) shouldBe (CONFLICT to NOT_FRESH) }
+        rig.bed.migrator.update(
+            "UPDATE business_auth.client_admissions SET status = 'REVOKED', revoked_at = now() WHERE id = ?",
+            admission.id,
+        ) shouldBe 1
+        repairs.forEach { refusal(inTx(writer, it)) shouldBe (CONFLICT to NOT_FRESH) }
+
+        // An application the client's own key names, with no entry of the client left to show it.
+        val founder = world.pair("founder")
+        rig.businessEntryRepo.insertApplication(first.installationId, founder.clientId)
+        listOf(founder.clientId, first.appKey, null).forEach { key ->
+            refusal(inTx(writer, VerifiedEntryIntent.Repair(founder.values(), ATTESTATION, retainAppKey = key))) shouldBe
+                (CONFLICT to NOT_FRESH)
+        }
+        rig.count("business_auth.client_entries") shouldBe 1
+        rig.count("business_auth.applications") shouldBe 2
     }
 
     @Test
@@ -211,7 +244,8 @@ class EntryWriterIntegrationTest {
 
         val firstUse = VerifiedEntryIntent.FirstUse(one.values(), ATTESTATION)
         refusal(inTx(writer, firstUse)) shouldBe (UNAVAILABLE to JdbcEntryWriter.PRIMARY_UNAVAILABLE)
-        JdbcEntryClosure(broken).inspect(UUID.randomUUID(), 2L) shouldBe ClosureEvidence.Unavailable(JdbcEntryWriter.PRIMARY_UNAVAILABLE)
+        JdbcEntryClosure(broken) { ByteArray(0) }.inspect(UUID.randomUUID(), 2L) shouldBe
+            ClosureEvidence.Unavailable(JdbcEntryWriter.PRIMARY_UNAVAILABLE)
     }
 
     @Test
@@ -227,7 +261,7 @@ class EntryWriterIntegrationTest {
         // An end with no recorded transition receipt, written below the command path, is never read as closure evidence.
         rig.businessEntryRepo.endEntry(entry.entryId, entry.entryRevision).shouldNotBeNull()
         closure.inspect(entry.entryId, entry.entryRevision) shouldBe ClosureEvidence.NotEnded(JdbcEntryClosure.NOT_ENDED)
-        closure.inspect(entry.entryId, entry.entryRevision + 1) shouldBe ClosureEvidence.Unavailable(JdbcEntryClosure.CLOSURE_NOT_RECORDED)
+        closure.inspect(entry.entryId, entry.entryRevision + 1) shouldBe ClosureEvidence.Unavailable("closure_unproven")
     }
 
     private fun inTx(
@@ -312,6 +346,7 @@ class EntryWriterIntegrationTest {
         const val FORBIDDEN = 403
         const val CONFLICT = 409
         const val UNAVAILABLE = 503
+        const val NOT_FRESH = "repair_client_not_fresh"
         val ATTESTATION = R5HostAttestation(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "graph-digest", "writer-probe")
     }
 }

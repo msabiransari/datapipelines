@@ -201,6 +201,8 @@ class JdbcEntryRegistry(
 
                 row.providerCurrentTrustRevision != row.providerRevision -> TRUST_SUPERSEDED
 
+                row.providerMetadataExpired -> PROVIDER_INELIGIBLE
+
                 else -> registrationRefusal(row, reader)
             }
         return reason?.let(::denied)

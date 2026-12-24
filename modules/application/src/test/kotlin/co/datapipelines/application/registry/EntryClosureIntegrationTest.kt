@@ -9,6 +9,7 @@ import co.datapipelines.authorization.BusinessSeedPins
 import co.datapipelines.authorization.ClientResolution
 import co.datapipelines.authorization.WriteAdmissionOutcome
 import co.datapipelines.authorization.WriteFenceTargets
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.AfterAll
@@ -96,7 +97,7 @@ class EntryClosureIntegrationTest {
         world.resolve(world.one).reason() shouldBe "entry_not_approved"
         world.resolve(world.two).shouldBeInstanceOf<ClientResolution.Resolved>()
 
-        val closure = JdbcEntryClosure(rig.businessEntryRepo)
+        val closure = registry.entryClosure.shouldNotBeNull()
         val recorded = closure.inspect(ended.entryId, ended.entryRevision).shouldBeInstanceOf<ClosureEvidence.Recorded>()
         recorded.settled shouldBe true
         recorded.closedFenceEpochs.size shouldBe 1
