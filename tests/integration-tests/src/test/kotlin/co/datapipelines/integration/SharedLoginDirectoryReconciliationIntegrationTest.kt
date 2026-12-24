@@ -17,6 +17,8 @@ import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.sql.SQLException
@@ -882,6 +884,109 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         // A start after READY still accepts the decision and the binding it names.
         db.reconcile()
         db.readiness() shouldBe "READY:-"
+    }
+
+    @Test
+    fun `an accepted pair requires an explicit release outcome`() {
+        val (db, link) = restoredLink("pair_check_1337")
+        val pair = "decision_accepted_issuer = ?, decision_accepted_subject = ?"
+        val update = "UPDATE public.auth_directory_inventory SET $pair WHERE source_id = ?"
+        val missing = shouldThrow<DataAccessException> { db.jdbc.update(update, ISSUER, "subject-current", link) }
+        assertPairCheck(missing)
+        val removed =
+            shouldThrow<DataAccessException> {
+                db.jdbc.update(
+                    "UPDATE public.auth_directory_inventory SET $pair, decision_outcome = 'source_removed', " +
+                        "decision_audit_id = gen_random_uuid(), decision_previous_disposition = disposition, " +
+                        "decision_revision = revision WHERE source_id = ?",
+                    ISSUER,
+                    "subject-current",
+                    link,
+                )
+            }
+        assertPairCheck(removed)
+        accepted(db, link) shouldBe "-|-"
+        db.reconcile()
+        db.disposition(link) shouldBe "CONFLICT_AMBIGUOUS_OWNER"
+        db.runbook.decide { acceptLinkCredential(link, ISSUER, "subject-current") }
+        db.startDirectorySteps(business = true) shouldBe null
+        db.bindings().single().substringAfter(ISSUER) shouldBe ":subject-current:QUARANTINED"
+    }
+
+    private fun assertPairCheck(error: DataAccessException) {
+        val cause = error.mostSpecificCause as SQLException
+        cause.sqlState shouldBe "23514"
+        cause.message.orEmpty().contains("chk_auth_directory_inventory_accepted") shouldBe true
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `an accepted pair at revision one holds even with matching audit`(audited: Boolean) {
+        val (db, link) = restoredLink("pair_revision_one_$audited")
+        db.jdbc.update(
+            "UPDATE public.auth_directory_inventory SET decision_accepted_issuer = ?, decision_accepted_subject = ?, " +
+                "decision_outcome = 'released', decision_revision = revision, decision_previous_disposition = disposition, " +
+                "decision_audit_id = gen_random_uuid() WHERE source_id = ? AND revision = 1 AND disposition = 'STAGED'",
+            ISSUER,
+            "subject-current",
+            link,
+        ) shouldBe 1
+        if (audited) plantMatchingAudit(db, link)
+        val witnessed = requireNotNull(db.stagedRecord(link))
+
+        fun assertHeld() {
+            db.readiness() shouldBe "HELD:repair_unaudited"
+            db.stagedRecord(link) shouldBe witnessed
+            db.disposition(link) shouldBe "STAGED"
+            db.bindings() shouldBe emptyList()
+        }
+        db.reconcile()
+        val afterReconciliation = db.readiness() to db.stagedRecord(link)
+        db.bindings() shouldBe emptyList()
+        val failure = runCatching { db.migrateBusiness("3") }.exceptionOrNull()
+        db.bindings() shouldBe emptyList()
+        val stopped = "business_auth V3 backfill stopped: incomplete legacy inventory"
+        generateSequence(failure) { it.cause }.any { it.message.orEmpty().contains(stopped) } shouldBe true
+        afterReconciliation shouldBe ("HELD:repair_unaudited" to witnessed)
+        assertHeld()
+        repeat(RESTARTS) {
+            db.startDirectorySteps(business = true).orEmpty().contains(stopped) shouldBe true
+            assertHeld()
+        }
+    }
+
+    private fun plantMatchingAudit(
+        db: UpgradedInstallation,
+        link: UUID,
+    ) {
+        db.jdbc.update(
+            """
+            INSERT INTO public.auth_directory_audit (
+                id, correlation_id, actor_side, actor_id, action, target_side, target_account_id,
+                before_revision, after_revision, outcome, reason_code, details_json
+            )
+            SELECT decision_audit_id, gen_random_uuid(), 'migration', current_user, 'directory.repair', side, owner_id,
+                   revision - 1, revision, 'RELEASED', 'operator_repair',
+                   jsonb_build_object('source_kind', source_kind, 'source_id', source_id,
+                                      'inventory_generation', inventory_generation, 'released_revision', revision,
+                                      'previous_disposition', decision_previous_disposition,
+                                      'decision_outcome', decision_outcome, 'accepted_link_credential', true)
+              FROM public.auth_directory_inventory WHERE source_id = ?
+            """.trimIndent(),
+            link,
+        ) shouldBe 1
+    }
+
+    private fun restoredLink(name: String): Pair<UpgradedInstallation, UUID> {
+        val db = v77(name)
+        db.oidcProviderBeforeV78("corp", ISSUER)
+        db.migrateBusiness("1")
+        val link = db.legacyLink(db.businessHuman(), ISSUER, "subject-witnessed", "ACTIVE")
+        db.migratePublic("78")
+        db.oidcNamespace("corp", ISSUER)
+        db.migrateBusiness("2")
+        db.jdbc.update("UPDATE business_auth.identity_links SET subject = 'subject-current' WHERE id = ?", link) shouldBe 1
+        return db to link
     }
 
     private fun accepted(

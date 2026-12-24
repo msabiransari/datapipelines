@@ -326,7 +326,7 @@ CREATE TABLE public.auth_directory_inventory (
         num_nonnulls(decision_accepted_issuer, decision_accepted_subject) = 0
         OR (
             num_nonnulls(decision_accepted_issuer, decision_accepted_subject) = 2
-            AND decision_outcome = 'released'
+            AND decision_outcome IS NOT DISTINCT FROM 'released'
             AND source_kind = 'business_identity_link'
         )
     ),
@@ -854,7 +854,8 @@ BEGIN
            encode(sha256(convert_to(
                COALESCE(string_agg(source_kind || ':' || source_id::text, ',' ORDER BY source_kind COLLATE "C", source_id), ''),
                'UTF8')), 'hex'),
-           COUNT(*) FILTER (WHERE revision > 1 AND NOT accepted_decision),
+           COUNT(*) FILTER (WHERE (revision > 1 OR decision_accepted_issuer IS NOT NULL OR decision_accepted_subject IS NOT NULL)
+                 AND NOT accepted_decision),
            COUNT(*) FILTER (
                WHERE source_gone
                  AND NOT (accepted_decision AND decision_outcome = 'source_removed')

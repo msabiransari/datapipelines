@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
+import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.datasource.DriverManagerDataSource
@@ -49,6 +50,47 @@ internal class ProviderRegistryInventoryCompletenessStartupTest : SettledLossSta
             { assertRepeatedStarts(url, loss, business = false) },
             { assertRepeatedStarts(url, loss, business = true) },
         )
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `a restored revision one pair stops Business V3 on both starts`(audited: Boolean) {
+        val url = prepared("provider_pair_$audited", listOf(issuerX))
+        val link = firstLink(url)
+        flyway(url).target("78").load().migrate()
+        val jdbc = migrator(url)
+        jdbc.update("UPDATE business_auth.identity_links SET subject = 'sub-restored' WHERE id = ?", link) shouldBe 1
+        // Simulate a partial restore of block G over the initial checkpoint, with or without its matching record.
+        jdbc.update(
+            "UPDATE public.auth_directory_inventory SET disposition = 'CONFLICT_AMBIGUOUS_OWNER' WHERE source_id = ?",
+            link,
+        ) shouldBe 1
+        runbook(url).decide { acceptLinkCredential(link, issuerX, "sub-restored") }
+        jdbc.update(
+            "UPDATE public.auth_directory_inventory SET revision = 1, decision_revision = 1 WHERE source_id = ?",
+            link,
+        ) shouldBe 1
+        val audit = "WHERE id = (SELECT decision_audit_id FROM public.auth_directory_inventory WHERE source_id = ?)"
+        if (audited) {
+            jdbc.update(
+                "UPDATE public.auth_directory_audit SET before_revision = 0, after_revision = 1, " +
+                    "details_json = jsonb_set(details_json, '{released_revision}', '1') $audit",
+                link,
+            ) shouldBe 1
+        } else {
+            jdbc.update("DELETE FROM public.auth_directory_audit $audit", link) shouldBe 1
+        }
+
+        repeat(2) {
+            val failure = shouldThrow<Exception> { boot(url, business = true) }
+            messages(failure) shouldContain "business_auth V3 backfill stopped: incomplete legacy inventory"
+            businessVersions(url) shouldContainExactly listOf("1", "2")
+            held(url) shouldBe "HELD:repair_unaudited:expected=0/1:conflicts=1"
+            dispositions(url, link) shouldBe listOf("STAGED")
+            bindings(url) shouldBe emptyList()
+            val raw = "SELECT raw_issuer || '|' || raw_subject FROM public.auth_directory_inventory"
+            jdbc.queryForObject(raw, String::class.java) shouldBe "$issuerX|sub-x"
+        }
     }
 
     private fun assertRepeatedStarts(
