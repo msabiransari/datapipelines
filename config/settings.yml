@@ -1995,9 +1995,9 @@ settings:
     policy: DEFINITION_ONLY
     category: Server
     label: "Metadata connection pool"
-    description: "Metadata DB connection pool size"
+    description: "Metadata DB connection pool size: the limit of the primary metadata pool, which request handlers and scheduled jobs take their connections from. The configuration refresh keeps a second pool of its own over the same address and login, of at most 3 connections with a minimum idle of 1, so plan for this size plus 3 per instance under the runtime login: 13 with the default of 10, 23 with the example of 20. These are capacity figures, not a promise about the number of open sessions ([Deployment §6.2](deployment.md#62-multi-instance-horizontal-scaling-production))."
     example: 20
-    example_help: "An instance opens at most 20 connections to the metadata database."
+    example_help: "An instance's primary metadata pool holds at most 20 connections. Up to 3 more belong to its configuration pool, so plan for 23 per instance."
     default: {kind: literal, value: 10}
     minimum_reader_version: 1
     aliases: [SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE]
@@ -2014,9 +2014,9 @@ settings:
     policy: DEFINITION_ONLY
     category: Server
     label: "Metadata connection wait"
-    description: "How long, in **milliseconds**, a caller waits for a metadata DB connection before the pool refuses it (#837; HikariCP's own default is 30 000). The only bound on the acquire: HikariCP has no per-call timeout and a statement's `queryTimeout` starts after it. A request handler that cannot get a connection within it fails through the existing error path instead of hanging up to 30 s, and a `@Scheduled` job's tick fails at it with its failed-tick line (`CannotGetJdbcConnectionException`). HikariCP refuses a value below 250 ms at startup, and treats `0` as no bound at all (about 24 days): do not set it. The scheduled jobs' other wall-clock bound, a socket read bound on every bounded statement, is a code constant, not a key ([Observability §3.4H](observability.md#34h-the-scheduled-jobs-thread-316))"
+    description: "How long, in **milliseconds**, a caller waits for a connection from the primary metadata pool before the pool refuses it (#837; HikariCP's own default is 30 000). For a caller of that pool it is the only bound on the acquire: HikariCP has no per-call timeout and a statement's `queryTimeout` starts after it. A request handler that cannot get a connection within it fails through the existing error path instead of hanging up to 30 s, and the tick of a `@Scheduled` job that uses the metadata pool fails at it with its failed-tick line (`CannotGetJdbcConnectionException`). The configuration refresh has its own wait, on its own pool: at most 4 seconds, or this setting when that is shorter. With this example of 5000 ms the primary pool waits 5 s and the refresh at most 4 s; with 2000 ms the refresh waits at most 2 s. For the refresh that wait counts inside the 5 seconds of database work given to one read, report, cleanup or status answer ([Deployment §6.2](deployment.md#62-multi-instance-horizontal-scaling-production)). HikariCP refuses a value below 250 ms at startup, and treats `0` as no bound at all (about 24 days): do not set it. The scheduled jobs' other wall-clock bound, a socket read bound on every bounded statement, is a code constant, not a key ([Observability §3.4H](observability.md#34h-the-scheduled-jobs-thread-316))"
     example: 5000
-    example_help: "A request that gets no metadata connection within 5 seconds is refused."
+    example_help: "A request that gets no metadata connection within 5 seconds is refused. The configuration refresh, on its own pool, waits at most 4 seconds for a free connection."
     default: {kind: literal, value: 10000}
     minimum_reader_version: 1
     aliases: [SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT]
