@@ -382,7 +382,11 @@ class ConfigurationAdminApiIntegrationTest {
                 first.shouldMatch(example)
                 first.headers().firstValue("ETag").orElse(null) shouldBe tag(head)
                 site.heartbeat(server)
-                api.get(route).headers().firstValue("ETag").orElse(null) shouldBe tag(head)
+                api
+                    .get(route)
+                    .headers()
+                    .firstValue("ETag")
+                    .orElse(null) shouldBe tag(head)
             }
             api.preview(window(7), listOf(tag(head))).shouldMatch("commands/preview.json")
             val saved = api.save(window(7), listOf(tag(head)))

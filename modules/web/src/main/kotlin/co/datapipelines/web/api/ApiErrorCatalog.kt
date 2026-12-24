@@ -430,7 +430,8 @@ object ApiErrorCatalog {
             PipelineErrorCodes.Configuration.READ_ONLY to "That setting can't be changed here. Its help says how it is changed.",
             PipelineErrorCodes.Configuration.REVISION_MISSING to "That settings revision doesn't exist.",
             PipelineErrorCodes.Configuration.STALE to "The settings changed since you loaded them. Reload, compare and try again.",
-            PipelineErrorCodes.Configuration.COMMAND_CONFLICT to "That save was already used for a different change. Reload and save again.",
+            PipelineErrorCodes.Configuration.COMMAND_CONFLICT to
+                "That save was already used for a different change. Reload and save again.",
             PipelineErrorCodes.Configuration.INCOMPATIBLE to "This server can't change settings until it is upgraded.",
             PipelineErrorCodes.Configuration.UNAVAILABLE to "Settings are temporarily unavailable on this server. Try again in a moment.",
             PipelineErrorCodes.ExecutionCapture.ALREADY_ACTIVE to

@@ -76,14 +76,21 @@ class ConfigurationAdmissionFilterTest {
     fun `other paths get the page only when html is asked for with a positive quality`() {
         val html = listOf("text/html", "text/html;q=0.5, */*;q=0.1", "application/xhtml+xml, TEXT/HTML")
         val text = listOf(null, "*/*", "text/html;q=0", "text/*", "application/json", "text/html;q=bogus")
-        for (accept in html) run(latched = true, method = "GET", path = "/pipelines", accept = accept).first.contentType shouldStartWith "text/html"
-        for (accept in text) run(latched = true, method = "GET", path = "/pipelines", accept = accept).first.contentType shouldStartWith "text/plain"
+        for (accept in html) {
+            run(latched = true, method = "GET", path = "/pipelines", accept = accept).first.contentType shouldStartWith
+                "text/html"
+        }
+        for (accept in text) {
+            run(latched = true, method = "GET", path = "/pipelines", accept = accept).first.contentType shouldStartWith
+                "text/plain"
+        }
     }
 
     @Test
     fun `the latch runs after the correlation id and before cors and the body cap`() {
         ConfigurationAdmissionFilter.ORDER shouldBe CorrelationIdFilter.ORDER + 1
-        WebCorsConfiguration(AuthProperties()).corsFilterRegistration(UrlBasedCorsConfigurationSource()).order shouldBe CorrelationIdFilter.ORDER + 2
+        WebCorsConfiguration(AuthProperties()).corsFilterRegistration(UrlBasedCorsConfigurationSource()).order shouldBe
+            CorrelationIdFilter.ORDER + 2
         RequestBodyCapFilter.ORDER shouldBe CorrelationIdFilter.ORDER + 3
     }
 }

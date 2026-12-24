@@ -96,12 +96,19 @@ internal fun ConfigurationApiClient.call(
     cookie: String?,
 ): ConfigurationCall =
     when (method) {
-        "GET" -> ConfigurationCall("GET", "$BASE/$route", cookie = cookie, origin = null)
-        "POST" -> change("POST", route, window(FleetInstallation.REVISED_WINDOW + 1), listOf(tag(site.head())), cookie)
-        else ->
+        "GET" -> {
+            ConfigurationCall("GET", "$BASE/$route", cookie = cookie, origin = null)
+        }
+
+        "POST" -> {
+            change("POST", route, window(FleetInstallation.REVISED_WINDOW + 1), listOf(tag(site.head())), cookie)
+        }
+
+        else -> {
             change("PUT", route, window(FleetInstallation.REVISED_WINDOW + 1), listOf(tag(site.head())), cookie).let {
                 it.copy(headers = it.headers + ("Idempotency-Key" to UUID.randomUUID().toString()))
             }
+        }
     }
 
 internal fun ConfigurationApiClient.route(
@@ -248,38 +255,59 @@ private fun sameShape(
     subset: Boolean = false,
 ) {
     if (actual.isNull || example.isNull) return
-    val name = at.substringAfterLast('.')
     when {
-        example.isObject && name in KEYED -> {
-            val sample = example.elements().asSequence().firstOrNull { !it.isNull }
-            if (!actual.isObject) failures += "$at is not an object"
-            if (name == "constraints") {
-                val unknown = actual.fieldNames().asSequence().toSet() - example.fieldNames().asSequence().toSet()
-                if (unknown.isNotEmpty()) failures += "$at has $unknown beyond the example"
-            }
-            sample?.let { actual.elements().forEach { value -> sameShape(value, it, "$at.*", failures, subset) } }
-        }
-        example.isObject -> {
-            if (!actual.isObject) {
-                failures += "$at is not an object"
-                return
-            }
-            val have = actual.fieldNames().asSequence().toSet()
-            val want = example.fieldNames().asSequence().toSet()
-            if (if (subset) !want.containsAll(have) else have != want) failures += "$at has $have, the example $want"
-            (have intersect want).forEach { sameShape(actual[it], example[it], "$at.$it", failures, subset) }
-        }
-        example.isArray -> {
-            if (!actual.isArray) failures += "$at is not an array"
-            // An item's fields follow its type or action: compare it with the example of the same kind, else only within
-            // the fields the examples name.
-            for (item in actual) {
-                val same =
-                    DISCRIMINATORS.firstNotNullOfOrNull { field -> example.firstOrNull { it.has(field) && it[field] == item[field] } }
-                (same ?: example.firstOrNull())?.let { sameShape(item, it, "$at[]", failures, subset || same == null) }
-            }
-        }
+        example.isObject && at.substringAfterLast('.') in KEYED -> keyedShape(actual, example, at, failures, subset)
+        example.isObject -> objectShape(actual, example, at, failures, subset)
+        example.isArray -> arrayShape(actual, example, at, failures, subset)
         actual.nodeType != example.nodeType -> failures += "$at is ${actual.nodeType}, the example ${example.nodeType}"
+    }
+}
+
+private fun keyedShape(
+    actual: JsonNode,
+    example: JsonNode,
+    at: String,
+    failures: MutableList<String>,
+    subset: Boolean,
+) {
+    if (!actual.isObject) failures += "$at is not an object"
+    if (at.endsWith(".constraints")) {
+        val unknown = actual.fieldNames().asSequence().toSet() - example.fieldNames().asSequence().toSet()
+        if (unknown.isNotEmpty()) failures += "$at has $unknown beyond the example"
+    }
+    val sample = example.elements().asSequence().firstOrNull { !it.isNull } ?: return
+    actual.elements().forEach { value -> sameShape(value, sample, "$at.*", failures, subset) }
+}
+
+private fun objectShape(
+    actual: JsonNode,
+    example: JsonNode,
+    at: String,
+    failures: MutableList<String>,
+    subset: Boolean,
+) {
+    if (!actual.isObject) {
+        failures += "$at is not an object"
+        return
+    }
+    val have = actual.fieldNames().asSequence().toSet()
+    val want = example.fieldNames().asSequence().toSet()
+    if (if (subset) !want.containsAll(have) else have != want) failures += "$at has $have, the example $want"
+    (have intersect want).forEach { sameShape(actual[it], example[it], "$at.$it", failures, subset) }
+}
+
+/** An item's fields follow its type or action: compared with the example of the same kind, else only within its fields. */
+private fun arrayShape(
+    actual: JsonNode,
+    example: JsonNode,
+    at: String,
+    failures: MutableList<String>,
+    subset: Boolean,
+) {
+    if (!actual.isArray) failures += "$at is not an array"
+    for (item in actual) {
+        val same = DISCRIMINATORS.firstNotNullOfOrNull { field -> example.firstOrNull { it.has(field) && it[field] == item[field] } }
+        (same ?: example.firstOrNull())?.let { sameShape(item, it, "$at[]", failures, subset || same == null) }
     }
 }
 
