@@ -73,7 +73,7 @@ class ProbeVerificationTest {
 
         val output = runner().buildAndFail().output
         assertTrue("Dependency verification failed" in output, output)
-        assertTrue("One artifact failed verification: junit-jupiter-api-5.12.2.jar" in output, output)
+        assertTrue("One artifact failed verification: $JAR" in output, output)
     }
 
     @Test
