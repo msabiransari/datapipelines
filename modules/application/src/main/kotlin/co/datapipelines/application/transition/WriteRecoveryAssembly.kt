@@ -201,19 +201,30 @@ internal class BusinessHoldCompletions(
         return transactions.run { business.due(limit) }
     }
 
+    /** A failure anywhere in the attempt is still the sweep's to count, after the episode left the head of the queue. */
+    @Suppress("TooGenericExceptionCaught")
     fun complete(work: BusinessAssignmentHoldWork) {
         val business = source() ?: return
-        val observed =
-            try {
-                business.discover(work, transactions)
-            } catch (
-                @Suppress("TooGenericExceptionCaught") unavailable: RuntimeException,
-            ) {
-                transactions.run { business.deferAfterDiscoveryFailure(work, limits) }
-                throw unavailable
+        try {
+            business.discover(work, transactions)?.use { discovery ->
+                transactions.run { business.complete(work, discovery, it, limits) }
             }
-        observed.use { discovery ->
-            if (discovery != null) transactions.run { business.complete(work, discovery, it, limits) }
+        } catch (failure: RuntimeException) {
+            deferAfter(failure, business, work)
+            throw failure
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught") // The attempt's own failure is the one to report.
+    private fun deferAfter(
+        failure: RuntimeException,
+        business: BusinessAssignmentHoldRecovery,
+        work: BusinessAssignmentHoldWork,
+    ) {
+        try {
+            transactions.run { business.deferAfterFailure(work, limits) }
+        } catch (undeferred: RuntimeException) {
+            failure.addSuppressed(undeferred)
         }
     }
 }

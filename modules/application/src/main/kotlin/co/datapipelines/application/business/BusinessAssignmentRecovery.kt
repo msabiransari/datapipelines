@@ -45,7 +45,10 @@ sealed interface BusinessAssignmentScopeAdmission {
     ) : BusinessAssignmentScopeAdmission
 }
 
-/** An installed observer must return Unknown when it cannot establish the independent fence or the primary projection. */
+/**
+ * An installed observer must return Unknown when it cannot establish the independent fence or the primary projection.
+ * One that throws instead is taken as unavailable, and the command it was asked for is refused.
+ */
 interface BusinessAssignmentScopeObserver {
     /** Acquires the independent use fence before reading the primary. Called outside metadata locks. */
     fun observe(scope: BusinessAssignmentRecoveryScope): BusinessAssignmentScopeObservation
@@ -123,7 +126,10 @@ data class BusinessAssignmentContinuationEvidence(
     val historyReference: String,
 )
 
-/** Trusted Business adapter to the later independent verifier. The shipping default has no evidence adapter. */
+/**
+ * Trusted Business adapter to the later independent verifier. The shipping default has no evidence adapter. One that
+ * throws is taken as unavailable, and the command it was asked for is refused.
+ */
 interface BusinessAssignmentEvidenceProvider {
     /** Gather and pin the independently verified history and original writer receipts outside Business locks. */
     fun observe(

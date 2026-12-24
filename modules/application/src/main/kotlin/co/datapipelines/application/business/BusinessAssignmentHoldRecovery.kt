@@ -49,7 +49,7 @@ class BusinessAssignmentHoldRecovery internal constructor(
         }
     }
 
-    @Suppress("TooGenericExceptionCaught") // F02 can finish its protective close while Business release is deferred.
+    /** With an unavailable observer F02 still finishes its protective close, and the Business release is deferred. */
     internal fun observeFinalization(
         transition: TransitionView,
         reads: BusinessAssignmentRecoveryReads,
@@ -62,11 +62,7 @@ class BusinessAssignmentHoldRecovery internal constructor(
                 enabledInstallation() to repos.grants.findAssignment(assignmentId)?.let(::pairOf)
             }
         if (installation == null || pair == null) return null
-        return try {
-            consumer.observeHeldScope(installation, pair)
-        } catch (_: RuntimeException) {
-            null
-        }
+        return consumer.observeHeldScope(installation, pair)
     }
 
     internal fun <T> duringFinalization(
@@ -107,14 +103,15 @@ class BusinessAssignmentHoldRecovery internal constructor(
             ?.takeIf { it.installationId == work.installationId }
             ?.let { consumer.discoverHeld(it, work.pair, reads) }
 
-    /** An unavailable observer must not let this episode keep the head of the due queue. */
-    internal fun deferAfterDiscoveryFailure(
+    /**
+     * A failed attempt must not let this episode keep the head of the due queue. Runs in its own transaction and locks
+     * only the episode: whatever row or fence the attempt failed on may still be held by somebody else.
+     */
+    internal fun deferAfterFailure(
         candidate: BusinessAssignmentHoldWork,
         limits: WriteRecoveryLimits,
     ) {
-        val installation = repos.installation.lockInstallationForUpdate()
-        if (installation.serviceState != "ENABLED" || installation.installationId != candidate.installationId) return
-        repos.identity.lockPrincipalsForUpdate(listOf(candidate.pair.principalId))
+        if (enabledInstallation()?.installationId != candidate.installationId) return
         val locked = work.lock(candidate.episodeId) ?: return
         if (locked == candidate && locked.due) defer(locked, limits)
     }

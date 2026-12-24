@@ -8,7 +8,11 @@ import java.util.UUID
 class BusinessAssignmentRestoreRepository internal constructor(
     private val jdbc: JdbcTemplate,
 ) {
-    /** Returns the latest restore boundary. An unordered legacy boundary takes precedence over ordered ones. */
+    /**
+     * Returns the restore boundary that governs now. Any boundary written since the V6 upgrade is later than every
+     * boundary the upgrade found, so the latest of those governs. Until one exists, a legacy boundary whose order is
+     * unknown takes precedence over the ordered legacy ones.
+     */
     fun latest(installationId: UUID): BusinessAssignmentRestoreBoundary? =
         jdbc
             .query(
@@ -16,7 +20,7 @@ class BusinessAssignmentRestoreRepository internal constructor(
                 SELECT receipt_id, authorization_revision
                   FROM business_auth.assignment_restore_boundaries
                  WHERE installation_id = ?
-                 ORDER BY authorization_revision DESC NULLS FIRST, receipt_id
+                 ORDER BY backfilled, authorization_revision DESC NULLS FIRST, receipt_id
                  LIMIT 1
                 """,
                 { rs, _ ->

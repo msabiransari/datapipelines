@@ -618,6 +618,9 @@ After restore quarantine, overlapping reuse requires current independent admissi
 A Business administrator can use `RevokeAssignment` on the exact ended UUID to establish its F02 close after the
 verifier identifies the predecessor. A fresh grant still requires independent settlement evidence through the lost tail
 for each restored predecessor and normal, current grant authority. Unknown evidence returns `CONFLICT, settlement_pending`.
+A recovery provider that fails counts as unavailable: the command gets the same refusal and its audit row, and nothing
+changes. When a reconciled scope is observed, the close is accepted only if its evidence names the same allocation,
+recovery epoch, restore epoch and boundary as that observation.
 The active recovery worker can release disjoint held survivors on a peer once every required close and original writer
 outcome is verified. The stock configuration keeps restore-dependent use closed until the Recovery provider is installed.
 

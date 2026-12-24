@@ -249,6 +249,7 @@ internal class BusinessAdminCore(
                 ?: staleRevision(locked)
                 ?: BusinessAdminPolicy.builtInRefusal(command)
                 ?: approvals.check(locked, conferring)
+                ?: assignmentRecovery.providerRefusal(locked.attempt)
                 ?: operate(locked)
         return when (result) {
             is OpResult.Fail -> Prepared.Refused(result, locked.installation.authorizationRevision)

@@ -34,6 +34,10 @@ internal class BusinessAssignmentRecoveryAttempt(
     val evidence: BusinessAssignmentEvidenceObservation?,
     val discovered: Set<UUID>,
 ) : AutoCloseable {
+    /** An installed provider failed during discovery. Nothing may be decided from what the other one answered. */
+    val unavailable: Boolean =
+        BusinessAssignmentRecoveryProviders.isUnavailable(scopeObservation) || BusinessAssignmentRecoveryProviders.isUnavailable(evidence)
+
     override fun close() {
         try {
             evidence?.close()
@@ -47,15 +51,16 @@ internal class BusinessAssignmentRecoveryAttempt(
 internal class BusinessAssignmentRecoveryConsumer(
     private val repos: BusinessRepositories,
     private val fences: AuthorityFenceGate,
-    private val scopeObserver: BusinessAssignmentScopeObserver?,
-    private val evidenceProvider: BusinessAssignmentEvidenceProvider?,
+    scopeObserver: BusinessAssignmentScopeObserver?,
+    evidenceProvider: BusinessAssignmentEvidenceProvider?,
 ) {
+    private val providers = BusinessAssignmentRecoveryProviders(scopeObserver, evidenceProvider)
     private val history = repos.grants.assignmentRestore
     private val assignments = repos.grants.tenantAssignments
     private val settlements = BusinessAssignmentSettlements(repos, fences)
 
     fun needsOutsideEvidence(command: BusinessAdminCommand): Boolean =
-        (scopeObserver != null || evidenceProvider != null) &&
+        (providers.observesScope || providers.providesEvidence) &&
             (command is BusinessAdminCommand.GrantAssignment || command is BusinessAdminCommand.RevokeAssignment) &&
             command.scope.tenantId != null
 
@@ -96,7 +101,7 @@ internal class BusinessAssignmentRecoveryConsumer(
         findRows: () -> Set<UUID>,
     ): BusinessAssignmentRecoveryAttempt {
         val boundary = reads.read { history.latest(installation.installationId) }
-        val observation = scopeObserver?.observe(scope)
+        val observation = providers.observe(scope)
         var prepared = false
         try {
             val eligibility = observation?.admission
@@ -104,13 +109,10 @@ internal class BusinessAssignmentRecoveryConsumer(
             val discovered = if (usable || protectiveClose) reads.read(findRows) else emptySet()
             val missingIds = (eligibility as? BusinessAssignmentScopeAdmission.Reconciled)?.missingEndedAssignments.orEmpty()
             val restoredScope = boundary != null || eligibility is BusinessAssignmentScopeAdmission.Reconciled
-            val needsEvidence = protectiveClose || (usable && restoredScope)
+            val needsEvidence = providers.providesEvidence && (protectiveClose || (usable && restoredScope))
             val evidence =
-                if (needsEvidence) {
-                    evidenceProvider?.let {
-                        val deadline = reads.read { repos.installation.currentDbTime() }.plus(EVIDENCE_TIMEOUT)
-                        it.observe(scope, deadline)
-                    }
+                if (needsEvidence && !BusinessAssignmentRecoveryProviders.isUnavailable(observation)) {
+                    providers.observe(scope, reads.read { repos.installation.currentDbTime() }.plus(EVIDENCE_TIMEOUT))
                 } else {
                     null
                 }
@@ -143,13 +145,13 @@ internal class BusinessAssignmentRecoveryConsumer(
         }
     }
 
-    val observesScope: Boolean get() = scopeObserver != null
+    val observesScope: Boolean get() = providers.observesScope
 
     fun observeHeldScope(
         installation: BusinessInstallationRow,
         pair: BusinessAssignmentHeldPair,
     ): BusinessAssignmentScopeObservation? =
-        scopeObserver?.observe(
+        providers.observe(
             BusinessAssignmentRecoveryScope(installation.installationId, pair.principalId, pair.tenantId, interval = null),
         )
 
@@ -170,7 +172,7 @@ internal class BusinessAssignmentRecoveryConsumer(
         discovery: BusinessAssignmentRecoveryAttempt,
     ): Boolean {
         val boundary = history.latest(installation.installationId)
-        val observation = discovery.scopeObservation ?: return false
+        val observation = discovery.scopeObservation?.takeUnless { discovery.unavailable } ?: return false
         if (boundary != discovery.boundary || work.boundaryReceiptId != boundary?.receiptId) return false
         if (!scopeAllowed(observation.admission, discovery.scope, installation, boundary) || !observation.isCurrent()) return false
         val rows = repos.grants.heldTenantAssignments(work.pair)
@@ -189,6 +191,10 @@ internal class BusinessAssignmentRecoveryConsumer(
         return work.activation == activation.holdPin() &&
             survivors == recovered.eligibleHeldSurvivors
     }
+
+    /** Refuses a command whose recovery provider failed, whatever the command would have needed from it. */
+    fun providerRefusal(attempt: CommandAttempt): OpResult.Fail? =
+        if (attempt.assignmentRecovery?.unavailable == true) pendingSettlement() else null
 
     fun grantRefusal(
         command: BusinessAdminCommand.GrantAssignment,
@@ -337,10 +343,23 @@ internal class BusinessAssignmentRecoveryConsumer(
         predecessor: BusinessAssignmentPredecessor,
     ): BusinessAssignmentContinuationEvidence? {
         val evidence = discovery?.evidence?.takeIf { discovery.boundary == boundary && it.isCurrent() }
-        return evidence?.continuations?.singleOrNull {
-            it.boundaryReceiptId == boundary?.receiptId && it.restoreEpoch == restoreEpoch &&
-                it.predecessor == predecessor && it.historyReference.isNotBlank()
-        }
+        return evidence
+            ?.continuations
+            ?.singleOrNull {
+                it.boundaryReceiptId == boundary?.receiptId && it.restoreEpoch == restoreEpoch &&
+                    it.predecessor == predecessor && it.historyReference.isNotBlank()
+            }?.takeIf { agreesWithObservation(it, discovery.scopeObservation) }
+    }
+
+    /** The continuation's identifiers are stored, so a reconciled observation must still hold and name the same ones. */
+    private fun agreesWithObservation(
+        evidence: BusinessAssignmentContinuationEvidence,
+        observation: BusinessAssignmentScopeObservation?,
+    ): Boolean {
+        val activation = (observation?.admission as? BusinessAssignmentScopeAdmission.Reconciled)?.activation ?: return true
+        return evidence.allocationId == activation.allocationId && evidence.recoveryEpochId == activation.epochId &&
+            evidence.restoreEpoch == activation.restoreEpoch && evidence.boundaryReceiptId == activation.boundaryReceiptId &&
+            observation.isCurrent()
     }
 
     private fun requiresRestoreProof(
