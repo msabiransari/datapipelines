@@ -11,7 +11,7 @@ import java.io.File
  *
  * The smallest probe that resolves the convention plugin's test set — one test source under
  * `:modules:web`, `compileTestKotlin` — runs twice: with the repo's metadata whose
- * `junit-jupiter-api-5.12.2.jar` sha256 has one hex digit changed, it must fail NAMING that jar
+ * `junit-jupiter-api-6.0.3.jar` sha256 has one hex digit changed, it must fail NAMING that jar
  * (never a bare non-zero exit); with the unaltered file it must compile. The first case is the
  * guard: drop [installRepoVerification]'s copy and the probe resolves unverified, compiles,
  * and this test is red.
@@ -73,7 +73,7 @@ class ProbeVerificationTest {
 
         val output = runner().buildAndFail().output
         assertTrue("Dependency verification failed" in output, output)
-        assertTrue("One artifact failed verification: $JAR" in output, output)
+        assertTrue("One artifact failed verification: junit-jupiter-api-5.12.2.jar" in output, output)
     }
 
     @Test
@@ -87,7 +87,7 @@ class ProbeVerificationTest {
 
     private companion object {
         const val COMPILE = ":modules:web:compileTestKotlin"
-        const val JAR = "junit-jupiter-api-5.12.2.jar"
+        const val JAR = "junit-jupiter-api-6.0.3.jar"
 
         /** The jar's sha256 split as prefix, first hex digit, rest — so the edit changes exactly one digit. */
         val JAR_SHA256 = Regex("""(<artifact name="${Regex.escape(JAR)}">\s*<sha256 value=")([0-9a-f])([0-9a-f]{63}")""")
