@@ -24,11 +24,13 @@ object TestProviderContracts : ProviderNamespaceAdapter {
     fun contractFor(row: AuthProviderRow) =
         ProviderNamespaceAdapterEvidence.IndependentOAuth2Contract(
             contractVersion = "oauth2:test-stub:v1",
-            providerAdapterId = "test-stub",
+            // One stub server is one fake identity service: its registrations share a namespace (r11 D1), another stub's do not.
+            providerAdapterId = "test-stub:${java.net.URI(requireNotNull(row.userInfoUri)).authority}",
             authorizationUri = requireNotNull(row.authorizationUri),
             tokenUri = requireNotNull(row.tokenUri),
             userInfoUri = requireNotNull(row.userInfoUri),
             subjectAttribute = requireNotNull(row.userNameAttribute),
+            emailsUri = row.emailsUri,
         )
 
     private const val ENDPOINTS = 3

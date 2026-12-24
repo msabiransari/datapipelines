@@ -409,6 +409,7 @@ class AuthConfiguration {
                     providerRepository = providerRepository.getIfAvailable(),
                     businessAuthorizer = businessRequestAuthorizer.getIfAvailable() ?: BusinessRequestAuthorizer.NONE,
                     sharedLoginDirectory = sharedLoginDirectory.getIfAvailable(),
+                    auditLogger = auditLogger,
                 ),
             oidcSignedInBounce = OidcSignedInBounceFilter(jwtService, mfaRepository, authProperties),
             loginRateLimit =

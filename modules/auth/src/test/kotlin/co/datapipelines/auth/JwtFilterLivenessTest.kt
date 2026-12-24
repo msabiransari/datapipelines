@@ -6,6 +6,7 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import jakarta.servlet.http.Cookie
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
@@ -29,12 +30,14 @@ class JwtFilterLivenessTest {
     private val authProperties = AuthProperties()
     private val jwtService = JwtService(JwtProperties(secret), authProperties)
     private val mfaRepository = mockk<MfaRepository>()
+    private val auditLogger = mockk<AuditLogger>(relaxed = true)
     private val filter =
         JwtAuthenticationFilter(
             jwtService,
             mfaRepository,
             authProperties,
             ClientAddressResolver(emptyList()),
+            auditLogger = auditLogger,
         )
 
     private val userId = UUID.randomUUID()
@@ -51,6 +54,7 @@ class JwtFilterLivenessTest {
         isActive: Boolean = true,
         factorStatus: MfaFactorStatus? = MfaFactorStatus.ACTIVE,
         factorEpoch: Int? = 1,
+        holdsDirectoryLogin: Boolean = true,
     ) = LiveSessionAuthority(
         userId = userId,
         isActive = isActive,
@@ -58,6 +62,7 @@ class JwtFilterLivenessTest {
         kind = UserKind.HUMAN,
         factorStatus = factorStatus,
         factorEpoch = factorEpoch,
+        holdsDirectoryLogin = holdsDirectoryLogin,
     )
 
     @AfterEach
@@ -101,6 +106,39 @@ class JwtFilterLivenessTest {
     }
 
     @Test
+    fun `a password session whose directory login is no longer active is auth session_invalid and the cookie is cleared`() {
+        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority(holdsDirectoryLogin = false)
+
+        val (request, response) = run(token)
+
+        SecurityContextHolder.getContext().authentication.shouldBeNull()
+        response.getCookie(OidcSuccessHandler.SESSION_COOKIE)?.maxAge shouldBe 0
+        val stashed = request.getAttribute(AuthAttributes.AUTH_ERROR) as AuthException
+        stashed.code shouldBe AuthErrorCodes.SESSION_INVALID
+        // The answer is the ordinary session_invalid; only the audit row says why (#1337 r11 D5).
+        verify(exactly = 1) {
+            auditLogger.log(
+                JwtAuthenticationFilter.SESSION_LOGIN_IDENTITY_INACTIVE,
+                userId,
+                null,
+                any(),
+                any(),
+                mapOf("reason" to "login_identity_inactive"),
+            )
+        }
+    }
+
+    @Test
+    fun `a live session with its directory login writes no session audit row`() {
+        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority()
+
+        run(token)
+
+        SecurityContextHolder.getContext().authentication.shouldNotBeNull()
+        verify(exactly = 0) { auditLogger.log(any(), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
     fun `a session whose person no longer exists is auth principal_deactivated, as before MFA, and the cookie is cleared`() {
         every { mfaRepository.readLiveSessionAuthority(userId) } returns null
 
@@ -126,6 +164,19 @@ class JwtFilterLivenessTest {
         response.getCookie(OidcSuccessHandler.SESSION_COOKIE)?.maxAge shouldBe 0
         val stashed = request.getAttribute(AuthAttributes.AUTH_ERROR) as AuthException
         stashed.code shouldBe AuthErrorCodes.MFA_REQUIRED
+    }
+
+    @Test
+    fun `a session whose factor epoch moved on is auth mfa_required and writes no session audit row`() {
+        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority(factorEpoch = 2)
+
+        val (request, _) = run(token)
+
+        SecurityContextHolder.getContext().authentication.shouldBeNull()
+        val stashed = request.getAttribute(AuthAttributes.AUTH_ERROR) as AuthException
+        stashed.code shouldBe AuthErrorCodes.MFA_REQUIRED
+        // The #1337 r11 D5 audit row belongs to the directory refusal alone.
+        verify(exactly = 0) { auditLogger.log(any(), any(), any(), any(), any(), any()) }
     }
 
     @Test

@@ -1,6 +1,6 @@
 # Enumerations Reference
 
-**Status:** v1.89 (living document — updated as enums evolve)
+**Status:** v1.90 (living document — updated as enums evolve)
 **Owner:** datapipelines.co core
 **Purpose:** Single source of truth for every enum value used across the system. Prevents spelling drift across specs and across the codebase.
 
@@ -380,7 +380,8 @@ Pre-created and fixed: the three member roles are the ONLY roles an `mcp` key ca
 | `auth.login.user_inactive` | User account is deactivated (OIDC or local — same event) |
 | `auth.login.oidc_error` | OIDC provider returned an error |
 | `auth.login.email_verified_assumed` | No longer written since #1337; rows from earlier releases remain. An OIDC login was accepted WITHOUT an `email_verified` claim under the provider's `trust-email-without-verified-claim` knob (#187, [Auth §4.2](auth.md#42-user-provisioning)) |
-| `auth.login.identity_mismatch` | OIDC login refused: the email's stored identity belongs to a different sign-in — nothing was updated; `details` name the two PROVIDERS, never the subjects (#187, [Auth §4.2](auth.md#42-user-provisioning)) |
+| `auth.login.identity_mismatch` | Provider sign-in refused because someone else owns the address or the credential — nothing was updated. Every ownership class gives the one `identity_mismatch` answer; `details.reason` keeps the class: `local_only_account`, `linked_to_another_credential`, `cross_registration` (the subject is bound through another registration of the same `oauth2` service), or the directory reason `login_email_unavailable`, `credential_unavailable`, `identity_owner_mismatch`, `identity_side_mismatch`. `details` also carry `incoming_provider` and, for a System account, `stored_provider`; never a subject and nothing of another side (#187, #1337 r11, [Auth §4.2](auth.md#42-user-provisioning)) |
+| `auth.session.login_identity_inactive` | A System session was refused because the account's directory login no longer maps it: no `ACTIVE` System identity at `users.email` (a disputed upgraded address, a disabled identity, a moved address). The answer is the ordinary `auth.session.invalid` and the cookie is cleared; `details.reason` is `login_identity_inactive` (#1337 r11, [Auth §4.2](auth.md#42-user-provisioning)) |
 | `auth.login.bad_credentials` | Local login failed: unknown email, OIDC-only account, or wrong password — deliberately indistinguishable ([Auth §5A.5](auth.md#5a5-enumeration-resistance-and-the-password-policy)) |
 | `auth.login.locked` | Local account locked after `lockout.max-failures` consecutive failures ([Auth §5A.3](auth.md#5a3-lockout)) |
 | `auth.password.seeded` | Config seeded the bootstrap admin's one-time local credential ([Auth §5A.2](auth.md#5a2-seeding-the-first-admin)) |
@@ -1517,6 +1518,7 @@ The caller, proof actor, and principal receiving the login or session cannot app
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-24 | v1.90 | 1337 r11 (#1337, shared login directory) | `auth.login.identity_mismatch` now covers every ownership refusal at sign-in and records its class in `details.reason` (`local_only_account`, `linked_to_another_credential`, `cross_registration` and the four directory ownership reasons). New `auth.session.login_identity_inactive`: a session ended because its directory login no longer maps the account. |
 | 2026-12-23 | v1.89 | 1338 round 2 (#1338, browser entry approval) | Internal writer reasons: a repair never reuses an application it does not name (`repair_application_exists`); `entry_parent_missing` also covers a retained application that does not exist. |
 | 2026-12-23 | v1.88 | 1338 (#1338, browser entry approval) | Application entry states, kinds and sides, and the reason codes of entry resolution, management and the internal writer; the four entry actions. |
 | 2026-12-22 | v1.87 | 1337 (#1337, shared login directory) | Reason codes of the shared login directory, provider subject spaces and verified Business enrollment; two `dp-admin` codes. `auth.login.email_verified_assumed` is no longer written. Round 3: the two link-intent reasons, the upgrade dispositions and hold reasons. Round 4: the dispositions and hold reason of values the directory can not hold and of a vanished source, the decision outcomes, and `stale_source_revision` for an enrollment. |

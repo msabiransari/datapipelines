@@ -145,6 +145,14 @@ data class VerifiedCredentialInput(
     override fun toString(): String =
         "VerifiedCredentialInput(providerId=$providerId, providerRevision=$providerRevision, " +
             "namespaceKind=${namespaceKind.wire})"
+
+    /**
+     * Whether a subject bound through the registration [boundProviderId] may be used through this credential's registration
+     * (#1337 r11 D1). An OIDC issuer is shared only by a reviewed alias of that issuer, which is the same sign-in method. The
+     * registrations of one independent OAuth2 service share its namespace but stay separate methods, so another one needs an
+     * explicit same-account link.
+     */
+    fun mayUseBindingOf(boundProviderId: UUID): Boolean = boundProviderId == providerId || namespaceKind != NamespaceKind.OAUTH2_PROVIDER
 }
 
 /** Closed set of reservation intents accepted by [SharedLoginDirectoryPort] (#1337 §A.1–§A.2). */

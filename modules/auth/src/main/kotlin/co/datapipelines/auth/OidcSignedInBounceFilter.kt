@@ -63,8 +63,7 @@ class OidcSignedInBounceFilter(
             val nowEpoch = clock().epochSecond
             val maxAge = authProperties.jwt.ttlHours * SECONDS_PER_HOUR
             if (mfaEpoch < 1 || mfaAt > nowEpoch || (nowEpoch - mfaAt) > maxAge) return false
-            val authority = mfaRepository.readLiveSessionAuthority(UUID.fromString(claims.subject)) ?: return false
-            authority.isHuman && authority.isActive && authority.hasActiveFactor && authority.factorEpoch == mfaEpoch
+            mfaRepository.readLiveSessionAuthority(UUID.fromString(claims.subject))?.admits(mfaEpoch) ?: false
         } catch (e: SessionExpiredException) {
             log.debug("Authorization request carries an expired session cookie; letting the login proceed", e)
             false
@@ -78,6 +77,10 @@ class OidcSignedInBounceFilter(
             log.debug("Authorization request carries a session cookie with a non-UUID subject", e)
             false
         }
+
+    /** A live person whose directory login still maps the account (#1337 D5), holding the factor this session names. */
+    private fun LiveSessionAuthority.admits(mfaEpoch: Int): Boolean =
+        isHuman && isActive && holdsDirectoryLogin && hasActiveFactor && factorEpoch == mfaEpoch
 
     companion object {
         const val AUTHORIZATION_PREFIX = "/oauth2/authorization/"

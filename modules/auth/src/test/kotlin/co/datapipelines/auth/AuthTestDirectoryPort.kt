@@ -119,7 +119,8 @@ internal class AuthTestDirectoryPort(
             probe.identityId?.let { repository.findIdentityByIdForUpdate(it) }
                 ?: return DirectoryReservationOutcome.Denied("identity_owner_mismatch", command.correlationId)
         val binding = repository.findBindingByIdForUpdate(probe.id)
-        if (binding == null || binding.state != DirectoryReservationState.ACTIVE) {
+        // As the coordinator (r11 D1): only the registration that bound the subject may use it.
+        if (binding == null || binding.state != DirectoryReservationState.ACTIVE || !cred.mayUseBindingOf(binding.providerId)) {
             return DirectoryReservationOutcome.Conflict("credential_unavailable", command.correlationId)
         }
         val value =
@@ -168,16 +169,24 @@ internal class AuthTestDirectoryPort(
         val binding =
             insertedBind
                 ?: checkNotNull(repository.findBindingByCredentialForUpdate(cred.namespaceKind, cred.namespaceValue, cred.subject))
-        if (!createdBinding && (binding.side != LoginSide.SYSTEM || binding.localAccountId != identity.localAccountId)) {
-            return DirectoryReservationOutcome.Conflict("credential_unavailable", command.correlationId)
-        }
-        if (!createdBinding && binding.state != DirectoryReservationState.ACTIVE) {
+        if (!createdBinding && !joinable(binding, identity, cred)) {
             return DirectoryReservationOutcome.Conflict("credential_unavailable", command.correlationId)
         }
         val ctx = DirectoryWriteContext(identity, binding, createdIdentity, createdBinding, binding.generation, identity.normalizedEmail)
         val value = command.sideLocalWrite(ctx)
         return DirectoryReservationOutcome.Owned(receipt(identity, binding, command.correlationId), value, createdIdentity, createdBinding)
     }
+
+    /** As the coordinator's claim join: the same System owner, a registration that may use the binding (r11 D1), active. */
+    private fun joinable(
+        binding: AuthIdentityBindingRow,
+        identity: AuthIdentityRow,
+        cred: VerifiedCredentialInput,
+    ): Boolean =
+        binding.side == LoginSide.SYSTEM &&
+            binding.localAccountId == identity.localAccountId &&
+            cred.mayUseBindingOf(binding.providerId) &&
+            binding.state == DirectoryReservationState.ACTIVE
 
     private fun holdsAnotherCredential(
         account: UUID,

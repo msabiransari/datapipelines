@@ -1,8 +1,10 @@
 package co.datapipelines.integration
 
 import co.datapipelines.auth.ApiKeyRepository
+import co.datapipelines.auth.AuditLogger
 import co.datapipelines.auth.AuthCache
 import co.datapipelines.auth.AuthProperties
+import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.JwtService
 import co.datapipelines.auth.LoginBindingPin
 import co.datapipelines.auth.LoginInvitationConsumer
@@ -10,26 +12,62 @@ import co.datapipelines.auth.LoginMethod
 import co.datapipelines.auth.MfaChallenge
 import co.datapipelines.auth.MfaChallengePurpose
 import co.datapipelines.auth.MfaLoginCompletion
+import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.ProviderPin
 import co.datapipelines.auth.ProviderSignInGate
+import co.datapipelines.auth.SharedLoginDirectoryPort
 import co.datapipelines.auth.User
+import co.datapipelines.auth.UserRepository
 import co.datapipelines.auth.UserService
 import co.datapipelines.auth.WorkspaceInvitationRepository
 import co.datapipelines.auth.WorkspaceRepository
 import co.datapipelines.auth.WorkspaceService
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.transaction.PlatformTransactionManager
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
+import javax.sql.DataSource
+
+/** What one replica's System sign-in reads and writes with: its pool, repositories and the shared directory (#1337). */
+internal class SignInStore(
+    val dataSource: DataSource,
+    val userRepository: UserRepository,
+    val auditLogger: AuditLogger,
+    val mfaRepository: MfaRepository,
+    val transactionManager: PlatformTransactionManager,
+    val authProviders: AuthProviderRepository,
+    val sharedDirectory: SharedLoginDirectoryPort,
+)
 
 /** The verified end of a System sign-in on one replica: the workspace service and the completion that follows TOTP (#1337). */
 internal class SystemSignInScenario(
-    replica: BusinessContractReplica,
+    store: SignInStore,
     users: UserService,
     jwt: JwtService,
     props: AuthProperties,
 ) {
-    private val named = NamedParameterJdbcTemplate(replica.dataSource)
+    constructor(
+        replica: BusinessContractReplica,
+        users: UserService,
+        jwt: JwtService,
+        props: AuthProperties,
+    ) : this(
+        SignInStore(
+            replica.dataSource,
+            replica.userRepository,
+            replica.auditLogger,
+            replica.mfaRepository,
+            replica.transactionManager,
+            replica.authProviders,
+            replica.sharedDirectory,
+        ),
+        users,
+        jwt,
+        props,
+    )
+
+    private val named = NamedParameterJdbcTemplate(store.dataSource)
     private val cache = AuthCache(props)
     private val invitations = WorkspaceInvitationRepository(named)
 
@@ -37,10 +75,10 @@ internal class SystemSignInScenario(
         WorkspaceService(
             workspaceRepository = WorkspaceRepository(named),
             apiKeyRepository = ApiKeyRepository(named),
-            userRepository = replica.userRepository,
+            userRepository = store.userRepository,
             authCache = cache,
             lastUsedWorkspaceStore = null,
-            auditLogger = replica.auditLogger,
+            auditLogger = store.auditLogger,
             invitationRepository = invitations,
             authProperties = props,
             userService = users,
@@ -48,16 +86,16 @@ internal class SystemSignInScenario(
 
     private val completion =
         MfaLoginCompletion(
-            repository = replica.mfaRepository,
+            repository = store.mfaRepository,
             workspaceService = workspaces,
             userService = users,
             jwtService = jwt,
-            auditLogger = replica.auditLogger,
-            transactionManager = replica.transactionManager,
-            signInGate = ProviderSignInGate(replica.authProviders, replica.transactionManager),
-            sharedLoginDirectory = replica.sharedDirectory,
-            userRepository = replica.userRepository,
-            invitations = LoginInvitationConsumer(invitations, cache, replica.auditLogger),
+            auditLogger = store.auditLogger,
+            transactionManager = store.transactionManager,
+            signInGate = ProviderSignInGate(store.authProviders, store.transactionManager),
+            sharedLoginDirectory = store.sharedDirectory,
+            userRepository = store.userRepository,
+            invitations = LoginInvitationConsumer(invitations, cache, store.auditLogger),
         )
 
     /** Completes [user]'s sign-in after a verified TOTP: by password without [binding], through the provider with it. */

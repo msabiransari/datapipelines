@@ -1,9 +1,9 @@
 # UI Screens Inventory
 
-**Status:** v1.262
+**Status:** v1.263
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
-**Last updated:** 2026-12-23
+**Last updated:** 2026-12-24
 ---
 
 ## 1. Purpose
@@ -794,7 +794,7 @@ by `OidcSignedInBounceFilter`, installed ahead of Spring Security's `OAuth2Autho
 same `JwtService.validate` + `UserService.isActive` pair the JWT filter uses). Everything that is not a live
 session — no cookie, expired, invalid, deactivated owner — proceeds to the provider untouched.
 
-Failure states are inline banners in the `?error=` idiom: `expired`, `domain_not_allowed`, `oidc_error` (OIDC), `identity_mismatch` (#187 — the email is already linked to a different sign-in identity; nothing was changed, and the banner says to ask an administrator for a reset, [Auth §4.2](auth.md#42-user-provisioning)); `credentials` (unknown email or wrong password — deliberately identical, [Auth §5A.5](auth.md#5a5-enumeration-resistance-and-the-password-policy)), `locked` (per-account lockout), `inactive` (deactivated account, either method — and, since 180, where a live session lands when its account is deactivated mid-life: the JWT filter clears the cookie and the entry point sends the next page navigation here, [Auth §11A.3](auth.md#11a3-deactivation)).
+Failure states are inline banners in the `?error=` idiom: `expired`, `domain_not_allowed`, `oidc_error` (OIDC), `identity_mismatch` (#187, #1337 r11 — someone else owns the address or the credential: a password-only or differently linked account, another owner's or another side's reservation, or a subject bound through another registration of the same service; nothing was changed, and every class shows the one banner "This sign-in cannot be used for this email. Ask an administrator.", which names no side, owner or account state, [Auth §4.2](auth.md#42-user-provisioning)); `credentials` (unknown email or wrong password — deliberately identical, [Auth §5A.5](auth.md#5a5-enumeration-resistance-and-the-password-policy)), `locked` (per-account lockout), `inactive` (deactivated account, either method — and, since 180, where a live session lands when its account is deactivated mid-life: the JWT filter clears the cookie and the entry point sends the next page navigation here, [Auth §11A.3](auth.md#11a3-deactivation)).
 
 ### 4.2 Dashboard
 
@@ -3393,6 +3393,7 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-24 | v1.263 | 1337 r11 (#1337, shared login directory) | **Login page:** `?error=identity_mismatch` is the one answer to every ownership refusal at sign-in; its banner now reads "This sign-in cannot be used for this email. Ask an administrator." No new screen, route or control. |
 | 2026-12-23 | v1.262 | 1338 (#1338, browser entry approval) | **§ admin auth:** a stored next cursor of the two entry lists belongs to the item it came from; listing another item sends none. |
 | 2026-12-23 | v1.261 | 1338 (#1338, browser entry approval) | **§ admin auth:** the Application entries card on the provider page and the Client entries card on the Business page, their six controls and what each sends. No new screen or route. |
 | 2026-12-22 | v1.260 | 1337 (#1337, shared login directory) | **§4.12:** the `503` and `409` toasts when the shared login directory refuses an account action; what an identity reset ends. No new screen, route or control. |

@@ -117,6 +117,8 @@ data class LiveSessionAuthority(
     val kind: UserKind,
     val factorStatus: MfaFactorStatus?,
     val factorEpoch: Int?,
+    /** The account's System directory identity is ACTIVE at exactly its stored email, read with the row (#1337 D5). */
+    val holdsDirectoryLogin: Boolean,
 ) {
     val isHuman: Boolean get() = kind == UserKind.HUMAN
     val hasActiveFactor: Boolean get() = factorStatus == MfaFactorStatus.ACTIVE && factorEpoch != null

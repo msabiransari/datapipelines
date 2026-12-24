@@ -170,8 +170,8 @@ class SharedLoginDirectoryPermittedChangesIntegrationTest {
                 history = V78ProviderNamespaceHistory(db.jdbc, mapper),
             ).run() shouldBe 1
             db.startDirectorySteps(business = true) shouldBe null
-            db.migratePublic("79")
-            db.migrateBusiness("4")
+            db.migratePublic("latest")
+            db.migrateBusiness("latest")
             db.readiness() shouldBe "READY:-"
         }
 

@@ -270,6 +270,38 @@ class UserService(
         }
     }
 
+    /** Why [provisionBootstrapActor] is asked: the answer differs only in what it may resolve before the directory decides. */
+    enum class BootstrapPurpose {
+        /**
+         * `datasources.created_by` attribution (sample-data §6.1): writes no credential, so the System human holding the
+         * address is the actor.
+         */
+        DATASOURCE_ATTRIBUTION,
+
+        /** The local credential seed (auth.md §5A.2, #1337 D3): only the shared directory decides, inside the caller's transaction. */
+        CREDENTIAL_SEED,
+    }
+
+    /** What [provisionBootstrapActor] did with the configured address (#1337 D3). Only [Created] may receive the seed credential. */
+    sealed interface BootstrapProvision {
+        val user: User
+
+        /** This call's reservation created the bootstrap account. */
+        data class Created(
+            override val user: User,
+        ) : BootstrapProvision
+
+        /** Another run of the exact same bootstrap intent created it first; this call writes nothing on it. */
+        data class Joined(
+            override val user: User,
+        ) : BootstrapProvision
+
+        /** [BootstrapPurpose.DATASOURCE_ATTRIBUTION] only: a System human already held the address before the directory was asked. */
+        data class Existing(
+            override val user: User,
+        ) : BootstrapProvision
+    }
+
     /**
      * Pre-provisions the configured bootstrap admin (sample-data design §6.1, auth.md §4.4),
      * so `datasources.created_by` — `NOT NULL REFERENCES users(id)` — has a real, nameable
@@ -288,40 +320,71 @@ class UserService(
      * Multi-instance first boot: two replicas can race the find-then-insert; the loser catches
      * `DuplicateKeyException` and re-reads the winner's row (ARCH-AUDIT M5).
      */
-    fun provisionBootstrapActor(): User {
+    fun provisionBootstrapActor(): User = provisionBootstrapActor(BootstrapPurpose.DATASOURCE_ATTRIBUTION).user
+
+    /**
+     * [purpose] decides what may be resolved before the shared directory. For [BootstrapPurpose.CREDENTIAL_SEED] nothing is:
+     * the directory either creates the account ([BootstrapProvision.Created]), joins the exact same bootstrap intent
+     * ([BootstrapProvision.Joined]) or raises the generic [DirectoryReservationConflictException] for any other owner — an
+     * OIDC first claim, an admin-created user or a Business reservation that committed after the caller's own read (#1337 D3).
+     */
+    fun provisionBootstrapActor(purpose: BootstrapPurpose): BootstrapProvision {
         val configured = authProperties.bootstrapAdminEmail?.let(::normalize)
         check(!configured.isNullOrEmpty()) {
             "datapipelines.auth.bootstrap-admin-email is required to pre-provision the bootstrap actor"
         }
-        val dir = sharedLoginDirectory
-        if (dir != null) {
-            return provisionBootstrapActorGuarded(dir, configured)
+        if (purpose == BootstrapPurpose.DATASOURCE_ATTRIBUTION) {
+            userRepository.findByEmail(configured)?.takeIf { it.isHuman }?.let { return BootstrapProvision.Existing(it) }
         }
-        userRepository.findByEmail(configured)?.let { return it }
-        return try {
-            createUser(
-                normalizedEmail = configured,
-                displayName = configured.substringBefore('@'),
-                pictureUrl = null,
-                provider = BOOTSTRAP_PROVIDER,
-                providerSubject = configured,
-            )
-        } catch (_: DuplicateKeyException) {
-            checkNotNull(userRepository.findByEmail(configured)) {
-                "Bootstrap actor $configured lost the insert race but is absent on re-read"
-            }
-        }
+        val dir = sharedLoginDirectory ?: return provisionBootstrapActorUnguarded(configured, purpose)
+        return provisionBootstrapActorGuarded(dir, configured)
     }
 
     /**
+     * No directory is wired (auth-only slices). Attribution keeps the first-boot catch-and-reread (ARCH-AUDIT M5); a credential
+     * seed is [BootstrapProvision.Created] only when its own insert won, because nothing here can prove the same intent.
+     */
+    private fun provisionBootstrapActorUnguarded(
+        configured: String,
+        purpose: BootstrapPurpose,
+    ): BootstrapProvision {
+        val seeding = purpose == BootstrapPurpose.CREDENTIAL_SEED
+        val existing = userRepository.findByEmail(configured)
+        if (existing != null) {
+            if (seeding) throw seedConflict()
+            return BootstrapProvision.Existing(existing)
+        }
+        return try {
+            BootstrapProvision.Created(
+                createUser(
+                    normalizedEmail = configured,
+                    displayName = configured.substringBefore('@'),
+                    pictureUrl = null,
+                    provider = BOOTSTRAP_PROVIDER,
+                    providerSubject = configured,
+                ),
+            )
+        } catch (duplicate: DuplicateKeyException) {
+            if (seeding) throw seedConflict().apply { initCause(duplicate) }
+            BootstrapProvision.Existing(
+                checkNotNull(userRepository.findByEmail(configured)) {
+                    "Bootstrap actor $configured lost the insert race but is absent on re-read"
+                },
+            )
+        }
+    }
+
+    private fun seedConflict() = DirectoryReservationConflictException(LOGIN_EMAIL_UNAVAILABLE, UUID.randomUUID())
+
+    /**
      * Every replica derives the same intent from the configured address, so the loser of a first-boot race joins the
-     * winner's row. An address reserved by anything else is a typed conflict: this path never adopts a foreign row.
+     * winner's row. An address reserved by anything else is a typed conflict: this path never adopts a foreign row, and it
+     * reads no account before the directory has decided (#1337 D3).
      */
     private fun provisionBootstrapActorGuarded(
         dir: SharedLoginDirectoryPort,
         configured: String,
-    ): User {
-        userRepository.findByEmail(configured)?.takeIf { it.isHuman }?.let { return it }
+    ): BootstrapProvision {
         val command =
             DirectoryReservationCommand(
                 intentKind = ReservationIntentKind.SYSTEM_BOOTSTRAP_PROVISION,
@@ -347,7 +410,8 @@ class UserService(
                     }
                 }
             }
-        return dir.executeOwned(command).value
+        val owned = dir.executeOwned(command)
+        return if (owned.createdIdentity) BootstrapProvision.Created(owned.value) else BootstrapProvision.Joined(owned.value)
     }
 
     /**
@@ -789,6 +853,9 @@ class UserService(
          * login COMPLETES a placeholder identity rather than re-linking a real one.
          */
         const val BOOTSTRAP_PROVIDER = "bootstrap"
+
+        /** The directory's generic answer for an address another owner holds; carries no side or account state. */
+        private const val LOGIN_EMAIL_UNAVAILABLE = "login_email_unavailable"
 
         /**
          * `users.provider` of an admin-created local account (auth.md §5A): no OIDC

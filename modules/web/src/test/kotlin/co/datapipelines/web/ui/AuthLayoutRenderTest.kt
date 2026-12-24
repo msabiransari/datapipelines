@@ -232,7 +232,7 @@ class AuthLayoutRenderTest {
      * the form carries is not the one the filter expects.
      */
     @Test
-    fun `a refused identity link lands on a banner that says what to do (#187 review)`() {
+    fun `a refused identity link lands on one banner that says what to do and names no side or owner (#187, #1337 r11 D7)`() {
         val html =
             engine.process(
                 "login",
@@ -242,8 +242,11 @@ class AuthLayoutRenderTest {
                 },
             )
 
-        html shouldContain "already linked to a different sign-in identity"
-        html shouldContain "Ask an administrator to reset it"
+        // #1337 r11 D7: one banner for every ownership refusal, true for each and naming no side, owner or account state.
+        html shouldContain "This sign-in cannot be used for this email. Ask an administrator."
+        val banner = Regex("<div[^>]*app-alert[^>]*>([^<]*)</div>").findAll(html).map { it.groupValues[1].trim() }.toList()
+        banner shouldBe listOf("This sign-in cannot be used for this email. Ask an administrator.")
+        html shouldNotContain "already linked to a different sign-in identity"
         html shouldNotContain "Your account is inactive"
     }
 

@@ -55,7 +55,7 @@
           This account is temporarily locked. Try again later or contact an administrator.
         </div>
         <div th:if="${#strings.equals(error, 'identity_mismatch')}" class="app-alert app-alert-danger u-mb-md">
-          This email is already linked to a different sign-in identity. Ask an administrator to reset it.
+          This sign-in cannot be used for this email. Ask an administrator.
         </div>
         <div th:if="${#strings.equals(error, 'mfa_required')}" class="app-alert app-alert-warning u-mb-md">
           Authenticator verification is required to continue. Please sign in again.

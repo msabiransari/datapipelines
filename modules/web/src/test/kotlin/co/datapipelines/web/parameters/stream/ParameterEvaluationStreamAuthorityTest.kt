@@ -59,6 +59,7 @@ class ParameterEvaluationStreamAuthorityTest {
                 kind = UserKind.HUMAN,
                 factorStatus = factorStatus,
                 factorEpoch = factorEpoch,
+                holdsDirectoryLogin = true,
             )
         every { users.snapshot(userId) } returns
             User(

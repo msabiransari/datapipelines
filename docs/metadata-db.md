@@ -1,9 +1,9 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.95 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.97 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
-**Last updated:** 2026-12-23
+**Last updated:** 2026-12-24
 
 ---
 
@@ -3171,7 +3171,7 @@ Singleton (`singleton_key = 1`) migration and reconciliation gate (`phase IN ('H
 
 ### 4.94 `auth_directory_inventory` (#1337, V78)
 
-Migration-staged inventory of legacy human `public.users` and `business_auth.identity_links` rows keyed by `(inventory_generation, source_kind, source_id)` with explicit reconciliation dispositions (`STAGED`, `RECONCILED`, `QUARANTINED_NO_EMAIL`, `CONFLICT_*`). `decision_audit_id`, `decision_revision`, `decision_previous_disposition` and `decision_outcome` (`released`, `source_removed`) hold the row's latest repair decision, all four or none (`chk_auth_directory_inventory_decision`); [§7.17](#717-rolling-back-v78-publicauth_-shared-login-directory-and-business-v3-1337) says how they are accepted. Runtime holds `SELECT` only, so it can neither create nor change a decision.
+Migration-staged inventory of legacy human `public.users` and `business_auth.identity_links` rows keyed by `(inventory_generation, source_kind, source_id)` with explicit reconciliation dispositions (`STAGED`, `RECONCILED`, `QUARANTINED_NO_EMAIL`, `CONFLICT_*`). `decision_audit_id`, `decision_revision`, `decision_previous_disposition` and `decision_outcome` (`released`, `source_removed`) hold the row's latest repair decision, all four or none (`chk_auth_directory_inventory_decision`); [§7.17](#717-rolling-back-v78-publicauth_-shared-login-directory-and-business-v3-1337) says how they are accepted. `decision_accepted_issuer` and `decision_accepted_subject` hold the credential an accepted repair decision names (runbook block G), both or neither, and both only with an explicit `released` outcome, even at revision 1 (`chk_auth_directory_inventory_accepted`). For a Business link the pair is the link's issuer and subject; for a person it is `users.provider` (the registration ID) and `users.provider_subject`. A staged link, or a staged person with a directory reference, that now names another credential is held, and that credential is admitted only through them. The reconciliation never rewrites the staged `raw_issuer` and `raw_subject` of either side (#1337 r11 D4, r13 M2); only block B, an operator's repair, sets them. Runtime holds `SELECT` only, so it can neither create nor change a decision.
 
 ### 4.95 `auth_directory_audit` (#1337, V78)
 
@@ -4127,7 +4127,7 @@ V78 ships a repeatable downgrade barrier (`R__shared_login_directory_downgrade_b
 
 **Requirement: old writers are drained and excluded during the backfill.** Stop every application instance of an earlier version, and keep it stopped, before the first instance with V78 starts. V78 reads the existing people and Business links once; a row an old writer adds afterwards is not in that inventory. The barrier and the constraints on `public.users` refuse such a writer, but they do not replace the drain. This holds for every upgrade, whatever order the steps below run in.
 
-**Staging of disputed rows (r3).** V78 stages every existing person in `auth_directory_inventory` before it validates anything. A person whose address is reserved (`system@system.invalid`, `*@keys.invalid`) is staged `CONFLICT_RESERVED_EMAIL`; two people whose addresses are equal after trimming and lowercasing are both staged `CONFLICT_DUPLICATE_EMAIL`. The old schema had no format rule for an address or an external subject, so an address the directory cannot hold (`chk_auth_identities_email_format`: one `@` with text on both sides, at most 320 characters, no white space or control character) is staged `CONFLICT_UNREPRESENTABLE_EMAIL`, and an external person whose subject is blank or longer than 512 characters (`chk_auth_identity_bindings_subject`) is staged `CONFLICT_UNREPRESENTABLE_CREDENTIAL`. Such a row gets no `auth_identities` row and no binding, and its stored values are left byte for byte as they were; the migration never fails on them. No winner is chosen. The two `public.users` CHECKs (`chk_users_human_auth_identity`, `chk_users_human_reserved_email`) are added `NOT VALID`: PostgreSQL still enforces them on every later INSERT and UPDATE, so a direct person insert without a directory reference fails with SQLSTATE 23514 from the V78 commit on, and a disputed row cannot be updated at all (its sign-in is refused generically, before any write). The reconciliation that reaches `READY` validates both CHECKs. V78 records the expected counts and `baseline_identity_digest` for inventory generation 1. The digest includes every staged source kind and ID in deterministic order, including disputed rows. The baseline is written once. An empty inventory uses the SHA-256 digest of the empty string.
+**Staging of disputed rows (r3).** V78 stages every existing person in `auth_directory_inventory` before it validates anything. The staged key of an address is the one the application's normalizer gives, on any database collation (#1337 r11): for an ASCII address, the characters Kotlin's `trim()` removes (TAB, LF, VT, FF, CR, `0x1C` to `0x1F` and space) are trimmed and `A` to `Z` are lowercased by `translate` (`public.auth_legacy_login_email_key`), so neither PostgreSQL's `btrim`, which trims spaces only, nor its `lower`, which follows the collation, decides a key. A non-ASCII address gets no key and is staged `CONFLICT_UNREPRESENTABLE_EMAIL` with `non-ASCII address held for repair`; block A sets its proved key, already in the application's lower case. A person whose address is reserved (`system@system.invalid`, `*@keys.invalid`) is staged `CONFLICT_RESERVED_EMAIL`; two people whose addresses have one key are both staged `CONFLICT_DUPLICATE_EMAIL`. The old schema had no format rule for an address or an external subject, so an address the directory cannot hold (`chk_auth_identities_email_format`: one `@` with text on both sides, at most 320 characters, no white space or control character) is staged `CONFLICT_UNREPRESENTABLE_EMAIL`, and an external person whose subject is blank or longer than 512 characters (`chk_auth_identity_bindings_subject`) is staged `CONFLICT_UNREPRESENTABLE_CREDENTIAL`. Such a row gets no `auth_identities` row and no binding, and its stored values are left byte for byte as they were; the migration never fails on them. No winner is chosen. The two `public.users` CHECKs (`chk_users_human_auth_identity`, `chk_users_human_reserved_email`) are added `NOT VALID`: PostgreSQL still enforces them on every later INSERT and UPDATE, so a direct person insert without a directory reference fails with SQLSTATE 23514 from the V78 commit on, and a disputed row cannot be updated at all (its sign-in is refused generically, before any write). The reconciliation that reaches `READY` validates both CHECKs. V78 records the expected counts and `baseline_identity_digest` for inventory generation 1. The digest includes every staged source kind and ID in deterministic order, including disputed rows. The baseline is written once. An empty inventory uses the SHA-256 digest of the empty string.
 
 **Signs of an earlier Business installation.** If the schema `business_auth` holds any relation (its `flyway_schema_history` included) but `business_auth.identity_links` is absent, Business was installed here before and its links cannot be read: a partial restore. V78 records it (`business_schema_detected = TRUE`, `business_inventory_missing = TRUE`) and the directory is `HELD` with `missing_prior_business_inventory` from the first start. No System credential is bound while it stands. With no sign at all the installation is a fresh standalone one: an empty Business inventory, no Business table created, `READY`.
 
@@ -4149,7 +4149,7 @@ With Business disabled, steps 4 to 6 do not run. Step 7 still compares every Sys
 
 **Repair of a disputed row, a missing staged row or a removed source.** Only the migration login, from fresh ownership evidence (or the verified checkpoint), with writers excluded. One decision is one transaction: `BEGIN;`, the source changes the evidence decides (blocks A to E, as many as needed), block F once for **every** decided source row, `COMMIT;`. The blocks are `psql` statements: set each variable first (`\set source_id '<uuid>'`). Then restart the application (steps 1 to 7), or run the reconciliation script as above.
 
-**A. An address dispute** (`CONFLICT_DUPLICATE_EMAIL`, `CONFLICT_RESERVED_EMAIL`, `CONFLICT_UNREPRESENTABLE_EMAIL`): set the proved address on the staged row. The person's own row cannot be updated while it is disputed; the reconciliation writes the address and its directory reference together. A twin that keeps the shared address needs only block F.
+**A. An address dispute** (`CONFLICT_DUPLICATE_EMAIL`, `CONFLICT_RESERVED_EMAIL`, `CONFLICT_UNREPRESENTABLE_EMAIL`): set the proved address on the staged row. For a non-ASCII address set the key exactly as the application normalizes it (trimmed, lower case under `Locale.ROOT`); the reconciliation keys an ASCII value itself and refuses a non-ASCII one that is not already lower case. The person's own row cannot be updated while it is disputed; the reconciliation writes the address and its directory reference together. A twin that keeps the shared address needs only block F.
 
 <!-- v78-repair-address:start -->
 ```sql
@@ -4161,7 +4161,7 @@ UPDATE public.auth_directory_inventory
 ```
 <!-- v78-repair-address:end -->
 
-**B. The credential of a person with no directory reference** (`CONFLICT_UNREPRESENTABLE_CREDENTIAL`, or a person who also has an address dispute): set the proved registration and subject on the staged row. `provider` `bootstrap` with the address as `subject` removes the external credential. The reconciliation writes them to the person with the address.
+**B. The credential of a person with no directory reference** (`CONFLICT_UNREPRESENTABLE_CREDENTIAL`, or a person who also has an address dispute): set the proved registration and subject on the staged row. Never use it for a person who has a directory reference: their staged credential is what the checkpoint witnessed, and block G accepts another one. `provider` `bootstrap` with the address as `subject` removes the external credential. The reconciliation writes them to the person with the address.
 
 <!-- v78-repair-staged-credential:start -->
 ```sql
@@ -4173,7 +4173,7 @@ UPDATE public.auth_directory_inventory
 ```
 <!-- v78-repair-staged-credential:end -->
 
-**C. A credential dispute, awarded to the Business link** (`CONFLICT_DUPLICATE_CREDENTIAL`): the System person keeps the address and loses the external credential. Run block F for the person and for the link, both with the outcome `released`.
+**C. A credential dispute, awarded to the Business link** (`CONFLICT_DUPLICATE_CREDENTIAL`): the System person keeps the address and loses the external credential. Run block F for the person and for the link, both with the outcome `released`. Block F is what records that the person gives the credential up; without it the person is held as in block G.
 
 <!-- v78-repair-award-business:start -->
 ```sql
@@ -4194,7 +4194,7 @@ DELETE FROM business_auth.identity_links
 
 **E. A lost row** (`legacy_inventory_missing`, `legacy_source_missing`). There are two ways out and no third: put back exactly what was lost from the verified checkpoint, or record that the source is gone for good.
 
-*Put it back.* Write the lost rows with the checkpoint's own values and IDs, in this order: a person's directory row (`auth_identities`), the person, the person's binding (`auth_identity_bindings`); for a Business link its binding, then the link. A lost staged row is restored with the statement below and then released with block F and the outcome `released`. When only the source, its directory row or its binding was lost, the staged row is still there: leave it alone, no decision is needed. **Never release a settled row to get past a lost binding**: a released row is judged as if it had never been bound, and its credential is bound anew under another ID.
+*Put it back.* Write the lost rows with the checkpoint's own values and IDs, in this order: a person's directory row (`auth_identities`), the person, the person's binding (`auth_identity_bindings`); for a Business link its binding, then the link. A lost staged row is restored with the statement below and then released with block F and the outcome `released`. Give it the checkpoint's `raw_issuer` and `raw_subject`, never the ones the person or link names now: when they differ (a person may have signed in through another provider since), the released row is held `CONFLICT_AMBIGUOUS_OWNER`, and block G then accepts the current credential and settles on the binding it already has. When only the source, its directory row or its binding was lost, the staged row is still there: leave it alone, no decision is needed. **Never release a settled row to get past a lost binding**: a released row is judged as if it had never been bound, and its credential is bound anew under another ID.
 
 *A person staged with a dispute cannot be put back alone.* Such a person (`CONFLICT_DUPLICATE_EMAIL`, `CONFLICT_RESERVED_EMAIL`, `CONFLICT_UNREPRESENTABLE_EMAIL`, `CONFLICT_UNREPRESENTABLE_CREDENTIAL`) keeps no directory reference, so PostgreSQL refuses the insert with SQLSTATE 23514 (`chk_users_human_auth_identity` or `chk_users_human_reserved_email`), whichever login sends it. Do not drop, disable or work around either check, and do not create a directory row for the person by hand. The two ways out for that person are:
 
@@ -4239,6 +4239,8 @@ SELECT inventory_generation, :'source_kind', :'source_id'::uuid, :'side', :'owne
 
 **F. Release the row and record the decision** (it must answer `INSERT 0 1`). `outcome` is `released`, or `source_removed` when the source row (a person or a link) is deleted by this decision; `ticket` is a UUID that groups the rows of one decision; `evidence` is a reference, never an address or a subject.
 
+*A person on the `bootstrap` placeholder* (`provider` `bootstrap` with the person's own address as subject: block C, or an administrator who reset the identity while the directory was held). `released` records that the person gives up the credential the checkpoint witnessed. The row settles without a binding, its staged columns still show that credential, and nobody is refused it on the person's account any more. Run it only when the evidence says so. Until then the person is held like any other contradiction, and so is a person whose row now says `local`. While a person names another external credential, `released` alone releases nothing: the row is held again.
+
 <!-- v78-repair-release:start -->
 ```sql
 WITH decided AS (
@@ -4250,6 +4252,8 @@ WITH decided AS (
            decision_revision = inv.revision + 1,
            decision_previous_disposition = inv.disposition,
            decision_outcome = :'outcome',
+           decision_accepted_issuer = NULL,
+           decision_accepted_subject = NULL,
            updated_at = NOW()
      WHERE inv.inventory_generation = (SELECT inventory_generation FROM public.auth_directory_readiness WHERE singleton_key = 1)
        AND inv.source_kind = :'source_kind'
@@ -4275,16 +4279,60 @@ SELECT d.decision_audit_id, :'ticket'::uuid, 'migration', current_user, 'directo
 ```
 <!-- v78-repair-release:end -->
 
-The decision is accepted from the staged row's `decision_*` columns, which only the migration login can write; the audit row they name is the record. A row with `revision > 1` whose columns do not describe exactly its current revision, or whose audit row is missing or names another source, generation, revision, previous disposition or outcome, holds everything (`repair_unaudited`): an audit row alone, which the runtime login could insert, releases nothing. A staged row whose person or link no longer exists, settled before or not, becomes `RECONCILED` / `source_removed` only with the outcome `source_removed`; without it the directory holds (`legacy_source_missing`) on every start. The outcome `released` does not settle it, and a disputed person's row cannot be inserted again by itself (block E).
+**G. Accept the credential a Business link or a person names now** (`CONFLICT_AMBIGUOUS_OWNER`, `link credential differs from the staged credential` or `person credential differs from the staged credential`; it must answer `INSERT 0 1`). The staged row's `raw_issuer` and `raw_subject` are what the verified checkpoint witnessed, and the reconciliation never rewrites them from the link or the person: when the live row was restored or changed to name another credential, the staged row is held with both observations readable, the staged columns and the live row, and no binding is written for either. Every start compares a row that is not settled yet; a settled row is not compared, because its credential may change after `READY`. A person without a directory reference is not compared either: the staged row is what names their login (block B).
+
+Decide from fresh evidence which credential the owner proves. To keep the witnessed one, put the link or the person's `provider` and `provider_subject` back exactly and release the row with block F. To accept the current one, run this block with `source_kind` `business_identity_link` or `system_user` and exactly the pair the live row names: the link's `issuer` and `subject`, or the person's `provider` (the registration ID) as `issuer` and `provider_subject` as `subject`. Instead of block F, it releases the row and records the accepted pair in `decision_accepted_issuer` and `decision_accepted_subject` (`chk_auth_directory_inventory_accepted`: both or neither, only on a released row). Its audit row carries `accepted_link_credential: true`, for a person as well, and never the pair. The reconciliation then accepts the live row only while it names exactly that pair; a third pair holds the row again, and the staged columns still show what the checkpoint saw. A later block F on the row clears the accepted pair.
+
+<!-- v78-repair-accept-link-credential:start -->
+```sql
+WITH decided AS (
+    UPDATE public.auth_directory_inventory inv
+       SET disposition = 'STAGED',
+           conflict_detail = NULL,
+           revision = inv.revision + 1,
+           decision_audit_id = gen_random_uuid(),
+           decision_revision = inv.revision + 1,
+           decision_previous_disposition = inv.disposition,
+           decision_outcome = 'released',
+           decision_accepted_issuer = :'issuer',
+           decision_accepted_subject = :'subject',
+           updated_at = NOW()
+     WHERE inv.inventory_generation = (SELECT inventory_generation FROM public.auth_directory_readiness WHERE singleton_key = 1)
+       AND inv.source_kind = :'source_kind'
+       AND inv.source_id = :'source_id'::uuid
+       AND inv.disposition = 'CONFLICT_AMBIGUOUS_OWNER'
+    RETURNING inv.*
+)
+INSERT INTO public.auth_directory_audit (
+    id, correlation_id, actor_side, actor_id, action, target_side, target_account_id,
+    before_revision, after_revision, outcome, reason_code, details_json
+)
+SELECT d.decision_audit_id, :'ticket'::uuid, 'migration', current_user, 'directory.repair', d.side, d.owner_id,
+       d.revision - 1, d.revision, 'RELEASED', 'operator_repair',
+       jsonb_build_object(
+           'source_kind', d.source_kind,
+           'source_id', d.source_id,
+           'inventory_generation', d.inventory_generation,
+           'released_revision', d.revision,
+           'previous_disposition', d.decision_previous_disposition,
+           'decision_outcome', d.decision_outcome,
+           'accepted_link_credential', true,
+           'evidence', :'evidence'
+       )
+  FROM decided d;
+```
+<!-- v78-repair-accept-link-credential:end -->
+
+The decision is accepted from the staged row's `decision_*` columns, which only the migration login can write; the audit row they name is the record. An accepted pair, on a link or a person, requires a block G decision above revision 1 and its matching audit at the current revision. A pair without that proof holds the whole directory at any revision. A row with `revision > 1` whose columns do not describe exactly its current revision, or whose audit row is missing or names another source, generation, revision, previous disposition or outcome, or whose audit row and accepted pair disagree about block G (`accepted_link_credential` without a pair, or a pair under a block F record), holds everything (`repair_unaudited`): an audit row alone, which the runtime login could insert, releases nothing. A staged row whose person or link no longer exists, settled before or not, becomes `RECONCILED` / `source_removed` only with the outcome `source_removed`; without it the directory holds (`legacy_source_missing`) on every start. The outcome `released` does not settle it, and a disputed person's row cannot be inserted again by itself (block E).
 
 A released row whose dispute still stands (the address is still another person's, the credential still named twice, the value still cannot be held) is disputed again: the repair must remove the dispute, not only the mark. Repaired addresses are written in as many passes as they need, because one person may take an address another repaired person still stores; persons who would take each other's stored address are disputed again, so move one of them to a third address first.
 
 | `hold_reason` | What to do |
 |---|---|
 | `awaiting_directory_finalization`, `awaiting_business_reconciliation`, `business_enablement_reconciliation` | The start-up stopped before step 7. Fix what stopped it and start again. |
-| `inventory_conflicts_outstanding` | Read `auth_directory_inventory` where `disposition LIKE 'CONFLICT_%'`: `CONFLICT_DUPLICATE_EMAIL`, `CONFLICT_RESERVED_EMAIL` and `CONFLICT_UNREPRESENTABLE_EMAIL` (addresses), `CONFLICT_UNREPRESENTABLE_CREDENTIAL` (a subject the directory cannot hold), `CONFLICT_DUPLICATE_CREDENTIAL` (a credential two owners name, on either side; it goes to neither), `CONFLICT_UNMAPPED_NAMESPACE` (no provider, or no reviewed contract for it) and `CONFLICT_DISPUTED_NAMESPACE`. Decide from fresh evidence and run the repair above. |
+| `inventory_conflicts_outstanding` | Read `auth_directory_inventory` where `disposition LIKE 'CONFLICT_%'`: `CONFLICT_AMBIGUOUS_OWNER` (a Business link or a person that now names another credential than its staged row: block G, or put the witnessed credential back and run block F; for a person whose identity was reset, block F alone when they give the credential up), `CONFLICT_DUPLICATE_EMAIL`, `CONFLICT_RESERVED_EMAIL` and `CONFLICT_UNREPRESENTABLE_EMAIL` (addresses), `CONFLICT_UNREPRESENTABLE_CREDENTIAL` (a subject the directory cannot hold), `CONFLICT_DUPLICATE_CREDENTIAL` (a credential two owners name, on either side; it goes to neither), `CONFLICT_UNMAPPED_NAMESPACE` (no provider, or no reviewed contract for it) and `CONFLICT_DISPUTED_NAMESPACE`. Decide from fresh evidence and run the repair above. |
 | `legacy_inventory_missing` | The staged rows differ from the baseline counts or digest, a settled row's binding is gone or is no longer the one it records (`missing_bindings` in the `directory.reconciliation` audit row counts these), or a Business link has neither a staged row nor its enrollment attempt. Neither side binds a legacy credential and Business V3 stops. Restore the original staged row (blocks E and F) or the original binding (block E) from the verified checkpoint. Remove any unstaged link added by an old writer. |
-| `repair_unaudited` | A row was released without an accepted decision. Until then no credential is judged and Business V3 stops before it binds a link. Take the decision again with block F, which releases the row with its record. |
+| `repair_unaudited` | A release lacks its audited decision, or an accepted pair at any revision lacks a valid block G decision. Reconciliation and Business V3 stop before binding. Verify ownership again. Use block F to clear the pair or block G to accept the exact current credential of a link or person held `CONFLICT_AMBIGUOUS_OWNER`. |
 | `legacy_source_missing` | A staged row, settled or not, names a person or a Business link that no longer exists, and no decision removed it: a partial restore, or a writer that was not drained. Business V3 stops. Block E has the two ways out: restore the source with its directory row and binding from the verified checkpoint (the complete installation when the person was staged with a dispute: PostgreSQL refuses that row alone with 23514, or the V1 link statement once V2 has run), or, if the evidence says the source is gone for good, run block F for the row with the outcome `source_removed`. |
 | `disputed_provider_namespace` | A provider with bound credentials has no verified namespace at the bound revision. Restore its previous trust configuration, rerun. |
 | `system_inventory_count_mismatch`, `business_inventory_count_mismatch`, `business_bindings_unmatched` | Rows exist on one side only. A writer was not drained, or a restore was partial. Find the unmatched rows before anything else. |
@@ -4346,6 +4394,7 @@ ALTER TABLE public.users
 DROP TABLE IF EXISTS public.auth_directory_audit;
 DROP TABLE IF EXISTS public.auth_directory_inventory;
 DROP FUNCTION IF EXISTS public.auth_directory_inventory_facts(public.auth_directory_readiness, BOOLEAN);
+DROP FUNCTION IF EXISTS public.auth_legacy_login_email_key(TEXT);
 DROP TABLE IF EXISTS public.auth_directory_readiness;
 DROP TABLE IF EXISTS public.auth_identity_bindings;
 DROP TABLE IF EXISTS public.auth_identities;
@@ -4696,6 +4745,8 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-24 | v1.97 | V78 (#1337 r13, shared login directory) | **§4.94, §7.17:** a person's staged credential is the checkpoint's observation, as a Business link's already is, and the reconciliation never rewrites it. A person whose own row names another credential than the staged row is held `CONFLICT_AMBIGUOUS_OWNER`; block F settles the person without the credential once they are on the `bootstrap` placeholder, and block G, which now takes `source_kind`, accepts the credential they name now. `chk_auth_directory_inventory_accepted` admits a pair on a person too. |
+| 2026-12-24 | v1.96 | V78 (#1337 r11, shared login directory) | **§7.17 only:** a staged address is keyed as the application normalizes it on any collation, and a non-ASCII one is held for repair; a Business link that names another credential than its staged row is held `CONFLICT_AMBIGUOUS_OWNER` and released only by the new block G, which records the accepted pair in `decision_accepted_issuer` and `decision_accepted_subject`; block F clears that pair; the rollback drops `public.auth_legacy_login_email_key`. |
 | 2026-12-23 | v1.95 | #1338 | V79 adds and backfills `auth_providers.trust_revision`. Entry pins compare it and the replacement check reads completed withdrawal evidence. |
 | 2026-12-23 | v1.94 | V79 / Business V4 (#1338, restore) | **§7.18:** what a restored checkpoint keeps of withdrawn approvals and ended entries, and that a withdrawal or end made after the checkpoint is captured before the restore and applied again before the installation reopens. No schema change. |
 | 2026-12-23 | v1.93 | V79 / Business V4 (#1338, browser entry approval) | **§4.96–§4.97:** `public.auth_entry_approvals` (System-approved exact browser origin and return, or native return, per provider trust revision) and `auth_system_entries` with their grants. **§4.89:** `auth_registry_audit.approval_id`. **§4B:** Business V4 `business_auth.applications` and `client_entries`, the `UPDATE (app_key)` lock grant, the entry lock order and the upgrade (zero approvals and entries). `chk_write_transitions_authority` admits the shared `entry_approval` authority. **§5** ten index rows, **§5A/§5A.1** four environment-local rows (38 Business tables), **§7.18** rollback block and the repeatable `R__browser_entry_approval_downgrade_barrier.sql`; the block refuses while an entry closure is recorded. |

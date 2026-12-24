@@ -1,5 +1,6 @@
 package co.datapipelines.integration
 
+import co.datapipelines.auth.AuditLogger
 import co.datapipelines.auth.AuthAttributes
 import co.datapipelines.auth.AuthException
 import co.datapipelines.auth.AuthProperties
@@ -19,7 +20,7 @@ import java.time.Instant
  * and the security context are reached by name.
  */
 internal object SessionFilterProbe {
-    private const val FILTER_PARAMETERS = 8
+    private const val FILTER_PARAMETERS = 9
     private const val SESSION_COOKIE = OidcSuccessHandler.SESSION_COOKIE
 
     fun filter(
@@ -28,6 +29,7 @@ internal object SessionFilterProbe {
         props: AuthProperties,
         providers: AuthProviderRepository,
         directory: SharedLoginDirectoryPort?,
+        audit: AuditLogger? = null,
     ): Any {
         val type = Class.forName("co.datapipelines.auth.JwtAuthenticationFilter")
         val constructor = type.constructors.single { it.parameterCount == FILTER_PARAMETERS }
@@ -41,6 +43,7 @@ internal object SessionFilterProbe {
             providers,
             BusinessRequestAuthorizer.NONE,
             directory,
+            audit,
         )
     }
 
@@ -48,7 +51,19 @@ internal object SessionFilterProbe {
     fun present(
         filter: Any,
         session: String,
-    ): Pair<AuthenticatedPrincipal?, AuthException?> {
+    ): Pair<AuthenticatedPrincipal?, AuthException?> = use(filter, session).let { it.principal to it.error }
+
+    /** What one request carrying [session] got: [present]'s answer and whether the response cleared the cookie (#1337 D5). */
+    data class Use(
+        val principal: AuthenticatedPrincipal?,
+        val error: AuthException?,
+        val cookieCleared: Boolean,
+    )
+
+    fun use(
+        filter: Any,
+        session: String,
+    ): Use {
         val holder = Class.forName("org.springframework.security.core.context.SecurityContextHolder")
         holder.getMethod("clearContext").invoke(null)
         val cookieType = Class.forName("jakarta.servlet.http.Cookie")
@@ -60,15 +75,18 @@ internal object SessionFilterProbe {
             .set(cookies, 0, cookie)
         val request = mock("MockHttpServletRequest", "GET", "/api/v1/whoami")
         request.javaClass.getMethod("setCookies", cookies.javaClass).invoke(request, cookies)
+        val response = mock("MockHttpServletResponse")
         filter.javaClass
             .getMethod("doFilter", servletType("ServletRequest"), servletType("ServletResponse"), servletType("FilterChain"))
-            .invoke(filter, request, mock("MockHttpServletResponse"), mock("MockFilterChain"))
+            .invoke(filter, request, response, mock("MockFilterChain"))
         val context = holder.getMethod("getContext").invoke(null)
         val authentication = context.javaClass.getMethod("getAuthentication").invoke(context)
         val principal = authentication?.let { it.javaClass.getMethod("getPrincipal").invoke(it) } as? AuthenticatedPrincipal
         holder.getMethod("clearContext").invoke(null)
         val error = request.javaClass.getMethod("getAttribute", String::class.java).invoke(request, AuthAttributes.AUTH_ERROR)
-        return principal to error as? AuthException
+        val written = response.javaClass.getMethod("getCookie", String::class.java).invoke(response, SESSION_COOKIE)
+        val cleared = written != null && cookieType.getMethod("getMaxAge").invoke(written) == 0
+        return Use(principal, error as? AuthException, cleared)
     }
 
     private fun mock(

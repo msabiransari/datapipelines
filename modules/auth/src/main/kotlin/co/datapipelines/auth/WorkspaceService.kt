@@ -465,12 +465,13 @@ open class WorkspaceService(
      * VIEWER — the D-R11 default and the one the demo path uses.
      *
      * ## The invitation branch (113, auth.md §4.6)
-     * When no `users` row holds [email], the request does not fail: it creates an INVITATION
-     * keyed by the email — upsert on the same (workspace, email), so a second invite
-     * REPLACES the role and the latest admin decision wins, audited every time — and
-     * returns [AddMemberOutcome.Invited]. The login path materialises it into a real
-     * membership when the row comes into existence. An invitation for a user who ALREADY
-     * exists is never created: the existing-user branch makes them a member at once.
+     * When the shared login directory maps [email] to no active System human (#1337 D6: no person,
+     * a disabled one, a disputed legacy one, or a Business reservation), the request does not fail:
+     * it creates an INVITATION keyed by the email — upsert on the same (workspace, email), so a
+     * second invite REPLACES the role and the latest admin decision wins, audited every time — and
+     * returns [AddMemberOutcome.Invited]. Only sign-in completion of the proved System owner
+     * consumes it. An active System human the directory maps the address to never gets an
+     * invitation: that branch makes them a member at once.
      *
      * An email the §4.3 domain allowlist would refuse AT LOGIN is refused HERE
      * ([InvitationDomainNotAllowedException] — the login code, at a 400): an invitation
@@ -487,6 +488,7 @@ open class WorkspaceService(
      * their role to the request's — changing an existing member's role is [setMemberRole],
      * which the last-admin rule guards.
      */
+    @Transactional("metadataTransactionManager")
     @Suppress("ThrowsCount") // each refusal is its own catalogued answer: no permission, no person, a non-human row
     open fun addMember(
         principal: AuthenticatedPrincipal,
@@ -507,14 +509,17 @@ open class WorkspaceService(
         val reserved = normalized == UserService.SYSTEM_ACTOR_EMAIL || normalized.endsWith("@${UserService.KEY_IDENTITY_DOMAIN}")
         val user = userRepository.findByEmail(normalized)
         if (reserved || (user != null && !user.isHuman)) throw UnknownMemberEmailException(normalized)
-        // #1337 §A.2: ONLY an active System human gets 200 Added (preserving any existing membership role).
-        // Equally valid disabled-System, unreserved and Business-reserved addresses ALL follow the exact
-        // same 202 workspace-local pending invitation path with identical list/retry/revoke behavior.
-        if (user != null && user.isActive) {
+        // #1337 §A.2, D6: ONLY the active System human the shared directory maps this address to gets 200 Added (preserving
+        // any existing membership role), read in this transaction. Equally valid disputed, unmapped, disabled-System,
+        // unreserved and Business-reserved addresses ALL follow the exact same 202 workspace-local pending invitation path
+        // with identical list/retry/revoke behavior; a disputed person is never picked by stored spelling.
+        val member = userRepository.findDirectoryHumanForShare(normalized)
+        if (member != null) {
             val row =
-                workspaceRepository.addMember(workspace.id, user.id, role)
+                workspaceRepository.addMember(workspace.id, member.id, role)
                     ?: error("membership for $normalized in $name vanished after insert")
-            authCache.invalidateMemberships(user.id)
+            authCache.invalidateMemberships(member.id)
+            afterCommitOrNow { authCache.invalidateMemberships(member.id) }
             audit(
                 principal,
                 "workspace.member_added",

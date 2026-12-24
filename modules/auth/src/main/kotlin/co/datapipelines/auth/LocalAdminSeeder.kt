@@ -100,33 +100,48 @@ class LocalAdminSeeder(
             return
         }
 
-        // The ONE creation path (§4.4, #1337 §A.2): commit reservation, user row and password together.
-        // A losing System bootstrap raises a generic conflict, creates no super admin and never logs the address.
+        // The ONE creation path (§4.4, #1337 §A.2, D3): the read above is only a fast path. Inside the transaction the shared
+        // directory alone decides, so an owner that committed after that read is a generic conflict and never gets this seed.
         val encoded = hash ?: secretHasher.hash(checkNotNull(plaintext))
         val form = if (hash != null) "hash" else "plaintext"
-        val user = seedAdmin(encoded, form)
-        log.warn(
-            "event=auth.local.seeded user_id={} " +
-                "message=\"local admin credential seeded from config; it MUST be changed at first login (auth.md §5A.4)\"",
-            user.id,
-        )
+        when (val provision = seedAdmin(encoded, form)) {
+            is UserService.BootstrapProvision.Created -> {
+                log.warn(
+                    "event=auth.local.seeded user_id={} " +
+                        "message=\"local admin credential seeded from config; it MUST be changed at first login (auth.md §5A.4)\"",
+                    provision.user.id,
+                )
+            }
+
+            is UserService.BootstrapProvision.Joined,
+            is UserService.BootstrapProvision.Existing,
+            -> {
+                log.info("event=auth.local.seed_skipped user_id={} reason=seeded_by_same_intent", provision.user.id)
+            }
+        }
     }
 
-    /** Reservation, user row, password and audit row in one transaction; a lost reservation creates nothing. */
+    /**
+     * Reservation, user row, password and audit row in one transaction; a lost reservation creates nothing. Only an account
+     * this call's reservation created receives the password, the must-change flag and the `auth.password.seeded` audit: a
+     * join of the same bootstrap intent writes neither (another run already seeded it), and any other owner is a conflict.
+     */
     private fun seedAdmin(
         encoded: String,
         form: String,
-    ): User =
+    ): UserService.BootstrapProvision =
         try {
-            val seedTx: () -> User = {
-                val created = userService.provisionBootstrapActor()
-                userRepository.setPassword(created.id, encoded, mustChange = true)
-                auditLogger.log(
-                    "auth.password.seeded",
-                    userId = created.id,
-                    details = mapOf("actor" to "config", "form" to form),
-                )
-                created
+            val seedTx: () -> UserService.BootstrapProvision = {
+                val provision = userService.provisionBootstrapActor(UserService.BootstrapPurpose.CREDENTIAL_SEED)
+                if (provision is UserService.BootstrapProvision.Created) {
+                    userRepository.setPassword(provision.user.id, encoded, mustChange = true)
+                    auditLogger.log(
+                        "auth.password.seeded",
+                        userId = provision.user.id,
+                        details = mapOf("actor" to "config", "form" to form),
+                    )
+                }
+                provision
             }
             tx?.execute { seedTx() } ?: seedTx()
         } catch (conflict: DirectoryReservationConflictException) {

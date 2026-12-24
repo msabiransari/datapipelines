@@ -56,6 +56,10 @@ internal object SystemDirectoryWrites {
             repository.findIdentityByIdForUpdate(identityId) ?: session.denied(SharedLoginDirectoryReasons.IDENTITY_OWNER_MISMATCH)
         val binding =
             repository.findBindingByIdForUpdate(probe.id) ?: session.denied(SharedLoginDirectoryReasons.CREDENTIAL_UNAVAILABLE)
+        // #1337 r11 D1: every registration of one OAuth2 service shares its namespace, so the subject names the person
+        // whichever registration signed in. Only the registration that bound it may use it; another needs an explicit link.
+        // A reviewed OIDC alias is the same method as its issuer and keeps using the issuer's bindings.
+        if (!credential.mayUseBindingOf(binding.providerId)) session.denied(SharedLoginDirectoryReasons.CREDENTIAL_UNAVAILABLE)
         returningRefusal(identity, binding)?.let { session.denied(it) }
         val current =
             if (binding.providerRevision == credential.providerRevision) {

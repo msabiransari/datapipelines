@@ -3250,6 +3250,8 @@ class FlywayMigrationIntegrationTest {
                 "chk_auth_directory_audit_outcome",
                 "chk_auth_directory_audit_reason",
                 "chk_auth_directory_audit_target_side",
+                // r11 D4: a link credential an accepted repair decision names, both columns or neither.
+                "chk_auth_directory_inventory_accepted",
                 "chk_auth_directory_inventory_decision",
                 "chk_auth_directory_inventory_disp",
                 "chk_auth_directory_inventory_gen",

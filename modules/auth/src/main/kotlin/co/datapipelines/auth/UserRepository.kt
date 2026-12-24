@@ -46,6 +46,44 @@ class UserRepository(
             ).firstOrNull()
 
     /**
+     * The active System human that the shared login directory maps [normalizedEmail] to, or null (#1337 D6). The person is
+     * resolved through `public.auth_identities`, never by stored spelling alone: the identity must be ACTIVE on the System
+     * side with `normalized_email = users.email`, the predicate session use and sign-in completion check. A disputed legacy
+     * person has no identity and is never chosen. Inside a transaction the identity and then the account are held
+     * `FOR SHARE` (the order every directory writer locks them), so a disable in flight is waited for and read as committed.
+     */
+    fun findDirectoryHumanForShare(normalizedEmail: String): User? {
+        val owner =
+            jdbc
+                .queryForList(
+                    """
+                    SELECT local_account_id
+                      FROM public.auth_identities
+                     WHERE normalized_email = :email
+                       AND side = 'system'
+                       AND state = 'ACTIVE'
+                       FOR SHARE
+                    """.trimIndent(),
+                    MapSqlParameterSource("email", normalizedEmail),
+                    UUID::class.java,
+                ).singleOrNull() ?: return null
+        return jdbc
+            .query(
+                """
+                SELECT *
+                  FROM public.users
+                 WHERE id = :id
+                   AND email = :email
+                   AND kind = 'human'
+                   AND is_active
+                   FOR SHARE
+                """.trimIndent(),
+                MapSqlParameterSource(mapOf("id" to owner, "email" to normalizedEmail)),
+                ::map,
+            ).firstOrNull()
+    }
+
+    /**
      * The account a PREVIOUS boot seeded the first admin credential onto (075 §G, auth.md
      * §5A.2): the one row [UserService.provisionBootstrapActor] creates, found by its
      * `provider` placeholder. Ordered by creation so a database that somehow holds two

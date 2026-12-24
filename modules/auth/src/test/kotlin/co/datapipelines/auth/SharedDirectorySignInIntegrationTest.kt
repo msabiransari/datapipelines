@@ -5,6 +5,7 @@ import io.kotest.assertions.withClue
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
@@ -88,6 +89,88 @@ class SharedDirectorySignInIntegrationTest {
 
         fx.oidcErrors(p.registrationId, "identity_binding_inactive") shouldBe 1
     }
+
+    /**
+     * #1337 r11 D7: every ownership collision is one public answer. Each class below redirects to the same URL with the same
+     * response, writes no user, binding, identity or challenge, and leaves one `auth.login.identity_mismatch` row whose
+     * `reason` names the class and whose details carry no subject.
+     */
+    @Test
+    fun `every ownership refusal at the callback is the same answer and only the audit row names its class`() {
+        val p = fx.provider()
+        val bound = fx.member(p)
+        val local = fx.localMember()
+        val business = "business-${UUID.randomUUID()}@pin.example"
+        fx.owner.update(
+            "INSERT INTO public.auth_identities (id, normalized_email, side, local_account_id, state, ever_active, generation) " +
+                "VALUES (?, ?, 'business', ?, 'ACTIVE', TRUE, nextval('public.auth_directory_generation_seq'))",
+            UUID.randomUUID(),
+            business,
+            UUID.randomUUID(),
+        )
+        // Two registrations of one OAuth2 service share its namespace (D1): a subject bound through the first is refused
+        // through the second. (A reviewed OIDC alias is the same method as its issuer and is not this class.)
+        val first = fx.provider()
+        val twin = fx.provider()
+        val service = "pin-service-${UUID.randomUUID()}"
+        fx.owner.update(
+            "UPDATE public.auth_provider_namespaces SET namespace_kind = 'oauth2_provider', namespace_value = ? " +
+                "WHERE provider_id IN (?, ?)",
+            service,
+            first.id,
+            twin.id,
+        )
+        val serviceSubject = UUID.randomUUID().toString()
+        val serviceEmail = "$serviceSubject@pin.example"
+        fx.claim(first, serviceEmail, serviceSubject, "Service Member", NamespaceKind.OAUTH2_PROVIDER, service)
+        val attempts =
+            linkedMapOf(
+                OidcSuccessHandler.LOCAL_ONLY_ACCOUNT to { signIn(p, local.email, UUID.randomUUID().toString()) },
+                OidcSuccessHandler.LINKED_TO_ANOTHER_CREDENTIAL to { signIn(p, bound.email, UUID.randomUUID().toString()) },
+                "login_email_unavailable" to { signIn(p, business, UUID.randomUUID().toString()) },
+                OidcSuccessHandler.CROSS_REGISTRATION to { signIn(twin, serviceEmail, serviceSubject) },
+            )
+        val before = directoryState()
+        val answers =
+            attempts.map { (reason, attempt) ->
+                withClue(reason) {
+                    val audits = mismatchAudits()
+                    val response = attempt()
+                    response.redirectedUrl shouldBe "/login?error=identity_mismatch"
+                    response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldBeNull()
+                    mismatchAudits() shouldBe audits + reason
+                    directoryState() shouldBe before
+                    listOf(response.status, response.redirectedUrl, response.headerNames.sorted(), response.cookies.map { it.name })
+                }
+            }
+        answers.distinct().size shouldBe 1
+        fx.owner
+            .queryForList(
+                "SELECT details_json::text FROM public.audit_log WHERE event = 'auth.login.identity_mismatch'",
+                String::class.java,
+            ).forEach { details ->
+                details shouldNotContain bound.providerSubject
+                details shouldNotContain serviceSubject
+                details shouldNotContain business
+            }
+        fx.challengesOf(bound.email) shouldBe 0
+    }
+
+    private fun mismatchAudits(): List<String> =
+        fx.owner.queryForList(
+            "SELECT details_json->>'reason' FROM public.audit_log WHERE event = 'auth.login.identity_mismatch' ORDER BY id",
+            String::class.java,
+        )
+
+    /** Every row a sign-in could write: people, directory keys and credentials, and MFA challenges. */
+    private fun directoryState(): List<String> =
+        fx.owner.queryForList(
+            "SELECT 'u:' || id || ':' || coalesce(provider, '') || ':' || coalesce(provider_subject, '') FROM public.users " +
+                "UNION ALL SELECT 'i:' || to_jsonb(i)::text FROM public.auth_identities i " +
+                "UNION ALL SELECT 'b:' || to_jsonb(b)::text FROM public.auth_identity_bindings b " +
+                "UNION ALL SELECT 'c:' || id FROM public.member_mfa_challenges ORDER BY 1",
+            String::class.java,
+        )
 
     @Test
     fun `a deactivated account is told it is inactive and gets no challenge`() {

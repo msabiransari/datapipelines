@@ -183,13 +183,147 @@ class OidcSuccessHandlerTest {
                 any(),
                 any(),
                 match {
-                    it["stored_provider"] == "google" &&
+                    it["reason"] == OidcSuccessHandler.LINKED_TO_ANOTHER_CREDENTIAL &&
+                        it["stored_provider"] == "google" &&
                         it["incoming_provider"] == "keycloak" &&
                         it.keys.none { key -> key.contains("subject") }
                 },
             )
         }
         verify(exactly = 0) { mfaService.beginPrimaryLogin(any(), any(), any()) }
+    }
+
+    /**
+     * #1337 r11 D7: every ownership refusal is one public answer. The redirect and the response are the same for each class;
+     * only the audit row's `reason` tells them apart, and no class is answered with `oidc_error`.
+     */
+    @Test
+    fun `every ownership refusal redirects to the same identity_mismatch answer and audits its class`() {
+        val directory = mockk<SharedLoginDirectoryPort>(relaxed = true)
+        every { directory.findSystemBindingByCredential(any(), any(), any()) } returns null
+        val classes =
+            linkedMapOf<String, () -> Throwable>(
+                OidcSuccessHandler.LOCAL_ONLY_ACCOUNT to {
+                    IdentityMismatchException(userId, storedProvider = UserService.LOCAL_PROVIDER, incomingProvider = "keycloak")
+                },
+                OidcSuccessHandler.LINKED_TO_ANOTHER_CREDENTIAL to {
+                    IdentityMismatchException(userId, storedProvider = "keycloak", incomingProvider = "keycloak")
+                },
+                "login_email_unavailable" to { DirectoryReservationConflictException("login_email_unavailable", UUID.randomUUID()) },
+                "credential_unavailable" to { DirectoryReservationConflictException("credential_unavailable", UUID.randomUUID()) },
+                "identity_side_mismatch" to { DirectoryReservationConflictException("identity_side_mismatch", UUID.randomUUID()) },
+                "identity_owner_mismatch" to { DirectoryReservationConflictException("identity_owner_mismatch", UUID.randomUUID()) },
+            )
+        val answers =
+            classes.map { (reason, refusal) ->
+                every { userService.claimFederatedLogin(any(), any(), any(), any(), any(), any(), any()) } throws refusal()
+                val response = runWithDirectory(directory, baseClaims(extra = mapOf("email_verified" to true)))
+                response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldBeNull()
+                verify { auditLogger.log("auth.login.identity_mismatch", any(), any(), any(), any(), match { it["reason"] == reason }) }
+                listOf(response.status, response.redirectedUrl, response.headerNames.sorted(), response.cookies.map { it.name })
+            }
+        answers.distinct() shouldBe listOf(answers.first())
+        answers.first()[1] shouldBe "/login?error=identity_mismatch"
+        verify(exactly = 0) { auditLogger.log("auth.login.oidc_error", any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { mfaService.beginPrimaryLogin(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a subject bound through another registration of the same service is refused with the same answer (#1337 r11 D1)`() {
+        val directory = mockk<SharedLoginDirectoryPort>(relaxed = true)
+        val otherRegistration = mockk<AuthIdentityBindingRow>(relaxed = true)
+        every { otherRegistration.providerId } returns UUID.randomUUID()
+        every { otherRegistration.localAccountId } returns userId
+        every { directory.findSystemBindingByCredential(any(), any(), any()) } returns otherRegistration
+
+        val response =
+            runWithDirectory(directory, baseClaims(extra = mapOf("email_verified" to true)), NamespaceKind.OAUTH2_PROVIDER)
+
+        response.redirectedUrl shouldBe "/login?error=identity_mismatch"
+        verify {
+            auditLogger.log(
+                "auth.login.identity_mismatch",
+                userId,
+                any(),
+                any(),
+                any(),
+                match { it["reason"] == OidcSuccessHandler.CROSS_REGISTRATION && it.values.none { v -> v == "sub-1" } },
+            )
+        }
+        verify(exactly = 0) { userService.refreshReturningFederated(any(), any(), any(), any()) }
+        verify(exactly = 0) { userService.claimFederatedLogin(any(), any(), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a subject bound through the issuer a reviewed OIDC alias shares is that person's returning sign-in`() {
+        val directory = mockk<SharedLoginDirectoryPort>(relaxed = true)
+        val issuerRegistration = mockk<AuthIdentityBindingRow>(relaxed = true)
+        every { issuerRegistration.providerId } returns UUID.randomUUID()
+        every { issuerRegistration.localAccountId } returns userId
+        every { issuerRegistration.state } returns DirectoryReservationState.ACTIVE
+        every { directory.findSystemBindingByCredential(any(), any(), any()) } returns issuerRegistration
+        val identity = mockk<AuthIdentityRow>(relaxed = true)
+        every { identity.state } returns DirectoryReservationState.ACTIVE
+        every { identity.normalizedEmail } returns "alice@company.com"
+        every { directory.findSystemIdentityByAccount(userId) } returns identity
+        // The returning write is reached; its own answer is not what this case is about.
+        every { userService.refreshReturningFederated(any(), any(), any(), any()) } throws
+            DirectoryReservationConflictException("binding_inactive", UUID.randomUUID())
+
+        runWithDirectory(directory, baseClaims(extra = mapOf("email_verified" to true)), NamespaceKind.OIDC_ISSUER)
+
+        verify(exactly = 0) { auditLogger.log("auth.login.identity_mismatch", any(), any(), any(), any(), any()) }
+        verify(exactly = 1) { userService.refreshReturningFederated(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a directory refusal that is not about ownership stays an oidc_error`() {
+        val directory = mockk<SharedLoginDirectoryPort>(relaxed = true)
+        every { directory.findSystemBindingByCredential(any(), any(), any()) } returns null
+        every { userService.claimFederatedLogin(any(), any(), any(), any(), any(), any(), any()) } throws
+            DirectoryReservationConflictException("binding_inactive", UUID.randomUUID())
+
+        runWithDirectory(directory, baseClaims(extra = mapOf("email_verified" to true))).redirectedUrl shouldBe
+            "/login?error=oidc_error"
+        verify(exactly = 0) { auditLogger.log("auth.login.identity_mismatch", any(), any(), any(), any(), any()) }
+    }
+
+    /** The callback with a registry, the gate and a shared directory wired: the pinned provider has a verified namespace. */
+    private fun runWithDirectory(
+        directory: SharedLoginDirectoryPort,
+        claims: Map<String, Any>,
+        kind: NamespaceKind = NamespaceKind.OIDC_ISSUER,
+    ): MockHttpServletResponse {
+        val providerId = UUID.randomUUID()
+        val row = mockk<AuthProviderRow>(relaxed = true)
+        every { row.id } returns providerId
+        every { row.revision } returns 1L
+        val namespace = mockk<AuthProviderNamespaceRow>(relaxed = true)
+        every { namespace.isVerified } returns true
+        every { namespace.namespaceKind } returns kind
+        every { namespace.namespaceValue } returns "https://sso.test"
+        val providers = mockk<AuthProviderRepository>(relaxed = true)
+        every { providers.findProviderById(providerId) } returns row
+        every { providers.findProviderNamespace(providerId, 1L) } returns namespace
+        val gate = mockk<ProviderSignInGate>()
+        every { gate.underPin<Unit>(any(), any(), any()) } answers { ProviderSignInGate.Decision.Held(thirdArg<() -> Unit>()()) }
+        val handler =
+            OidcSuccessHandler(
+                userService,
+                auditLogger,
+                AuthProperties(),
+                ClientAddressResolver(emptyList()),
+                mfaService,
+                providers,
+                gate,
+                sharedLoginDirectory = directory,
+            )
+        val request = MockHttpServletRequest("GET", "/login/oauth2/code/keycloak")
+        request.setAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_ID, providerId.toString())
+        request.setAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_REVISION, "1")
+        val response = MockHttpServletResponse()
+        handler.onAuthenticationSuccess(request, response, authentication(claims))
+        return response
     }
 
     @Test

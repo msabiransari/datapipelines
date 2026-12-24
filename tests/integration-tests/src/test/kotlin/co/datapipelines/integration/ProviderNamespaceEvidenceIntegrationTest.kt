@@ -232,15 +232,137 @@ class ProviderNamespaceEvidenceIntegrationTest {
                 ) shouldBe 1
                 refusesClientChange(6L)
 
-                val throughGitHub = VerifiedCredentialInput(github, 1L, NamespaceKind.OAUTH2_PROVIDER, "$github", "4242")
+                val throughGitHub = VerifiedCredentialInput(github, 1L, NamespaceKind.OAUTH2_PROVIDER, "github", "4242")
                 claim(directory, "hub@example.test", throughGitHub).shouldBeInstanceOf<DirectoryReservationOutcome.Owned<Unit>>()
                 val reserved = bindings(harness.migrator)
                 commits(github, ProviderUpdateCommand(1L, clientId = "github-second"))
-                namespaceRow(harness.migrator, github, 2L) shouldStartWith "VERIFIED|oauth2_provider|$github|oauth2:github:"
+                namespaceRow(harness.migrator, github, 2L) shouldStartWith "VERIFIED|oauth2_provider|github|oauth2:github:"
                 bindings(harness.migrator) shouldBe reserved
             }
         }
     }
+
+    /**
+     * #1337 r11 D1, production contracts: two registrations of GitHub are one identity space. A subject bound through the
+     * first is neither a new credential through the second nor accepted by it, and nothing is written for the attempt.
+     */
+    @Test
+    fun `two GitHub registrations share one namespace and the second can neither claim nor use the first one's subject`() {
+        val harness = BusinessMetadataContractHarness(SharedE2e.scratchDatabase("namespace_two_github_1337"))
+        harness.provisionAndMigrate()
+        harness.openReplica().use { replica ->
+            RegistryContractReplica(replica, harness.digests, RegistryContractReplica.newKeyBase64()).use { registry ->
+                val operator = RegistryContractFixtures.seedSuperAdmin(harness)
+                val github = definitions().single { it.registration == GITHUB }
+                listOf(github, github.copy(registration = GITHUB_TEAM)).forEach {
+                    registry.systemService
+                        .createProvider(operator, created(it))
+                        .shouldBeInstanceOf<RegistryCommandOutcome.Applied<ProviderView>>()
+                }
+                val ids = providerIds(harness.migrator)
+                val first = namespaceRow(harness.migrator, ids.getValue(GITHUB), 1L).split("|").take(3)
+                namespaceRow(harness.migrator, ids.getValue(GITHUB_TEAM), 1L).split("|").take(3) shouldBe first
+                first shouldBe listOf("VERIFIED", "oauth2_provider", "github")
+
+                val directory =
+                    SharedLoginDirectoryCoordinator(
+                        SharedLoginDirectoryRepository(replica.jdbc, jacksonObjectMapper()),
+                        replica.transactionManager,
+                    )
+                val viaFirst = VerifiedCredentialInput(ids.getValue(GITHUB), 1L, NamespaceKind.OAUTH2_PROVIDER, "github", "4242")
+                claim(directory, "hub@example.test", viaFirst).shouldBeInstanceOf<DirectoryReservationOutcome.Owned<Unit>>()
+                val before = bindings(harness.migrator) + people(harness.migrator)
+
+                val viaSecond = viaFirst.copy(providerId = ids.getValue(GITHUB_TEAM))
+                // A first claim through the second registration under a fresh address is not a new credential.
+                claim(directory, "someone-else@example.test", viaSecond).reasonOf() shouldBe
+                    SharedLoginDirectoryReasons.CREDENTIAL_UNAVAILABLE
+                // A returning sign-in through the second registration is refused too, and re-pins nothing.
+                returning(directory, viaSecond).reasonOf() shouldBe SharedLoginDirectoryReasons.CREDENTIAL_UNAVAILABLE
+                bindings(harness.migrator) + people(harness.migrator) shouldBe before
+                // The registration that bound the subject still signs it in.
+                returning(directory, viaFirst).shouldBeInstanceOf<DirectoryReservationOutcome.Owned<Unit>>()
+            }
+        }
+    }
+
+    /**
+     * #1337 r11 D1: a revision write re-resolves the namespace, so a registration that moves into or out of a reviewed
+     * contract while it holds subjects is refused and leaves every row alone. A switchable test adapter stands in for the
+     * contract change (the update command cannot edit endpoints).
+     */
+    @Test
+    fun `a revision that moves a registration holding subjects into or out of the GitHub contract is refused`() {
+        val harness = BusinessMetadataContractHarness(SharedE2e.scratchDatabase("namespace_contract_move_1337"))
+        harness.provisionAndMigrate()
+        var answer: ProviderNamespaceAdapterEvidence = ReviewedProviderContracts.GITHUB
+        val switchable = ProviderNamespaceAdapter { _, _ -> answer }
+        val key = RegistryContractReplica.newKeyBase64()
+        harness.openReplica().use { replica ->
+            RegistryContractReplica(replica, harness.digests, key, namespaceAdapter = switchable).use { registry ->
+                val operator = RegistryContractFixtures.seedSuperAdmin(harness)
+                registry.systemService
+                    .createProvider(operator, created(definitions().single { it.registration == GITHUB }))
+                    .shouldBeInstanceOf<RegistryCommandOutcome.Applied<ProviderView>>()
+                val github = providerIds(harness.migrator).getValue(GITHUB)
+                val directory =
+                    SharedLoginDirectoryCoordinator(
+                        SharedLoginDirectoryRepository(replica.jdbc, jacksonObjectMapper()),
+                        replica.transactionManager,
+                    )
+                val bound = VerifiedCredentialInput(github, 1L, NamespaceKind.OAUTH2_PROVIDER, "github", "4242")
+                claim(directory, "hub@example.test", bound).shouldBeInstanceOf<DirectoryReservationOutcome.Owned<Unit>>()
+
+                // A client change is the trust edit an OAuth2 row admits (its endpoints are fixed at creation); a rename alone
+                // keeps the stored mapping by design and resolves nothing.
+                val refused = { evidence: ProviderNamespaceAdapterEvidence, reason: String ->
+                    answer = evidence
+                    val before = trustState(harness.migrator, github)
+                    registry.systemService
+                        .updateProvider(operator, github, ProviderUpdateCommand(1L, clientId = "client-github-2"))
+                        .shouldBeRefused(HTTP_CONFLICT, reason)
+                    trustState(harness.migrator, github) shouldBe before
+                }
+                // Out of the contract: the row no longer matches it.
+                refused(ProviderNamespaceAdapterEvidence.Unclassified, "unclassified_provider")
+                // Into another contract's space: the subjects would move to another identity service.
+                refused(ReviewedProviderContracts.GITHUB.copy(providerAdapterId = "another-service"), NAMESPACE_SPLIT)
+                // Back in the same contract the edit commits and keeps the space.
+                answer = ReviewedProviderContracts.GITHUB
+                registry.systemService
+                    .updateProvider(operator, github, ProviderUpdateCommand(1L, clientId = "client-github-2"))
+                    .shouldBeInstanceOf<RegistryCommandOutcome.Applied<ProviderView>>()
+                namespaceRow(harness.migrator, github, 2L) shouldStartWith "VERIFIED|oauth2_provider|github|"
+            }
+        }
+    }
+
+    private fun DirectoryReservationOutcome<Unit>.reasonOf(): String =
+        when (this) {
+            is DirectoryReservationOutcome.Denied -> reasonCode
+            is DirectoryReservationOutcome.Conflict -> reasonCode
+            else -> "owned"
+        }
+
+    private fun returning(
+        directory: SharedLoginDirectoryCoordinator,
+        credential: VerifiedCredentialInput,
+    ) = directory.execute(
+        DirectoryReservationCommand<Unit>(
+            intentKind = ReservationIntentKind.SYSTEM_FEDERATED_RETURNING,
+            actorSide = "system",
+            actorId = "test",
+            side = LoginSide.SYSTEM,
+            localAccountId = UUID.randomUUID(),
+            credential = credential,
+        ) {},
+    )
+
+    private fun people(jdbc: JdbcTemplate): List<String> =
+        jdbc.queryForList(
+            "SELECT to_jsonb(i)::text FROM public.auth_identities i UNION ALL SELECT id::text FROM public.users ORDER BY 1",
+            String::class.java,
+        )
 
     /** Everything a refused trust change must leave alone: the provider row, its versions, its mappings and every reservation. */
     private fun trustState(
@@ -282,7 +404,7 @@ class ProviderNamespaceEvidenceIntegrationTest {
                 ReviewedProviderContracts.GITHUB_TOKEN_URI,
                 ReviewedProviderContracts.GITHUB_USER_INFO_URI,
                 ReviewedProviderContracts.GITHUB_SUBJECT_ATTRIBUTE,
-                expected = "VERIFIED|oauth2_provider|<id>|oauth2:github:oauth2:github:v1:rev:",
+                expected = "VERIFIED|oauth2_provider|github|oauth2:github:oauth2:github:v1:rev:",
             ),
             Definition(
                 ALIAS,
@@ -534,6 +656,8 @@ class ProviderNamespaceEvidenceIntegrationTest {
     private companion object {
         const val STD = "std-oidc"
         const val GITHUB = "github"
+        const val GITHUB_TEAM = "github-team"
+        const val NAMESPACE_SPLIT = "namespace_split_forbidden"
         const val ALIAS = "corp-alias"
         const val GENERIC = "generic-oauth"
         const val LOOSE = "loose-alias"
