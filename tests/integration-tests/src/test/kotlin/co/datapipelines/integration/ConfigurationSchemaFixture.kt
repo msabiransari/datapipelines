@@ -8,7 +8,7 @@ import org.springframework.jdbc.core.JdbcTemplate
 import java.sql.SQLException
 import java.util.UUID
 
-/** Exercises the row-4 through row-6 schema contract using the actual schema owner. */
+/** Exercises the configuration schema with the supplied database login. */
 internal class ConfigurationSchemaFixture(
     private val jdbc: JdbcTemplate,
 ) {
@@ -71,6 +71,27 @@ internal class ConfigurationSchemaFixture(
         jdbc.queryForObject("SELECT count(*) FROM public.system_config_revisions", Int::class.java) shouldBe 5
         jdbc.queryForObject("SELECT count(*) FROM public.system_config_audit", Int::class.java) shouldBe 5
         jdbc.queryForObject("SELECT count(*) FROM public.system_config_commands", Int::class.java) shouldBe 1
+    }
+
+    /** The same linked target and empty changes must permit a refusal and reject a success. */
+    fun checkPreviewAudit() {
+        val correlation = UUID.randomUUID()
+        val insert =
+            """
+            INSERT INTO public.system_config_audit
+                (actor, action, generation, revision, changes_json, outcome, reason_code, correlation_id)
+            SELECT 'operator', 'preview', generation, head_revision, '[]', ?, ?, ?
+            FROM public.system_config_state WHERE singleton_key = 1
+            """.trimIndent()
+        jdbc.update(insert, "failure", "unavailable", correlation) shouldBe 1
+        jdbc.queryForObject(
+            "SELECT reason_code FROM public.system_config_audit WHERE correlation_id = ? AND action = 'preview' AND outcome = 'failure'",
+            String::class.java,
+            correlation,
+        ) shouldBe "unavailable"
+        reject("23514", "chk_system_config_audit_action") {
+            jdbc.update(insert, "success", null, UUID.randomUUID())
+        }
     }
 
     private fun revision(

@@ -10,7 +10,8 @@ import java.util.UUID
 
 /** A server that may not serve its settings neither prepares nor writes one, and still shows what is stored. */
 class ConfigurationCommandAdmissionTest {
-    private val fixture = CommandFixture(CommandMemory())
+    private val memory = CommandMemory()
+    private val fixture = CommandFixture(memory)
     private val build = fixture.build().start()
     private var now: ConfigurationAdmission = ConfigurationAdmission.Normal
     private val serving =
@@ -22,6 +23,74 @@ class ConfigurationCommandAdmissionTest {
             override fun reference() = error("a command shows nothing")
         }
     private val server = build.service(InteractiveConfigurationAccess { true }, serving)
+
+    @Test
+    fun `a degraded preview and save each record one failure`() {
+        val tag = fixture.head().tag()
+        server.preview(fixture.request(), tag, edit(9)).payload()
+        server.preview(fixture.request(), tag, byteArrayOf()).shouldRefuse(
+            ConfigurationRefusalCode.INVALID,
+            ConfigurationReason.MALFORMED_PROPOSAL,
+        )
+        fixture.failures().size shouldBe 0
+        now = ConfigurationAdmission.Degraded(STORE_UNAVAILABLE)
+        fixture.unchanged {
+            server.preview(fixture.request(), tag, edit(9)).shouldRefuse(ConfigurationRefusalCode.UNAVAILABLE, STORE_UNAVAILABLE)
+            fixture.failures().map { it.first() } shouldBe listOf("preview")
+            server
+                .save(fixture.request(), tag, UUID.randomUUID().toString(), edit(9))
+                .shouldRefuse(ConfigurationRefusalCode.UNAVAILABLE, STORE_UNAVAILABLE)
+            fixture.failures().map { it.first() } shouldBe listOf("preview", "save")
+        }
+    }
+
+    @Test
+    fun `preview audits the deciding admission even if recovery or degradation intervenes`() {
+        val degraded = ConfigurationAdmission.Degraded(STORE_UNAVAILABLE)
+        val changing =
+            object : ConfigurationAdmissionDecision by serving {
+                override val admission: ConfigurationAdmission
+                    get() {
+                        val decision = now
+                        now = if (decision == degraded) ConfigurationAdmission.Normal else degraded
+                        return decision
+                    }
+            }
+        val service = build.service(InteractiveConfigurationAccess { true }, changing)
+        val tag = fixture.head().tag()
+        service.preview(fixture.request(), tag, edit(9)).payload()
+        now shouldBe degraded
+        fixture.failures().size shouldBe 0
+        service.preview(fixture.request(), tag, edit(9)).shouldRefuse(ConfigurationRefusalCode.UNAVAILABLE, STORE_UNAVAILABLE)
+        now shouldBe ConfigurationAdmission.Normal
+        fixture.failures().single() shouldBe listOf("preview", ADMIN.actor, "unavailable", null, "[]", CORRELATION.toString())
+    }
+
+    @Test
+    fun `a failing sink gets one attempt per degraded refusal and preserves the outcome`() {
+        val attempts = mutableListOf<String>()
+        val broken =
+            object : ConfigurationCommandStore by memory {
+                override fun recordFailure(failure: CommandFailure) {
+                    attempts += failure.kind.wire
+                    error("insert refused")
+                }
+            }
+        val service =
+            ConfigurationCommands(build.engine, broken, InteractiveConfigurationAccess { true }, serving) {
+                build.storageFailures += it
+            }
+        val tag = fixture.head().tag()
+        now = ConfigurationAdmission.Degraded(STORE_UNAVAILABLE)
+        service.preview(fixture.request(), tag, edit(9)).shouldRefuse(ConfigurationRefusalCode.UNAVAILABLE, STORE_UNAVAILABLE)
+        attempts shouldBe listOf("preview")
+        service
+            .save(fixture.request(), tag, UUID.randomUUID().toString(), edit(9))
+            .shouldRefuse(ConfigurationRefusalCode.UNAVAILABLE, STORE_UNAVAILABLE)
+        attempts shouldBe listOf("preview", "save")
+        build.storageFailures.size shouldBe 2
+        fixture.failures().size shouldBe 0
+    }
 
     @Test
     fun `no preview, save or replay is answered until the target is served again`() {

@@ -3195,13 +3195,16 @@ Both base and result refer to durable revisions.
 
 ### 4.94 `system_config_audit` (#1360, V78)
 
-Append-only events for import, upgrade, save, repair and rotate. Each event includes a safe actor, outcome, optional
+Append-only events for import, upgrade, save, repair, rotate and degraded preview. Each event includes a safe actor, outcome, optional
 closed reason, affected revision when known, correlation ID and database time. Changes are an ordered JSON array with
 actions set, reset, restore, define or both. Each element of an upgrade also holds the step's `policy` and the
 `release_identity` of the installed release history.
 
 - **Success rows (#1362).** One for each committed revision, in the transaction that commits it. If this row cannot be
   written the command fails (`audit_failed`) and nothing is stored. A rotation changes no value, so its list is empty.
+- **Degraded preview (#1365).** After the read transaction ends, a degraded server attempts one failure row for an
+  authorized, well-formed preview. The action is `preview`, the reason is `unavailable` and the changes are empty.
+  The database permits this action only on failures. A failed insert preserves the original refusal.
 - **Failure rows.** A refused save, repair or rotation attempts one row, in its own transaction after the command has
   rolled back, wherever storage permits. Its reason is one of `denied`, `stale`, `conflict`, `invalid`, `incompatible`,
   `audit_failed` and `unavailable`. It holds no submitted value. If the row cannot be written the caller still gets the
@@ -4344,6 +4347,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-24 | v1.97 | Configuration API (#1365) | §4.94 permits preview failures in the unreleased V78 audit table. |
 | 2026-12-23 | v1.96 | configuration refresh (#1363) | **§4.95** states what each time of an instance row means and which write moves it. `chk_system_config_instance_times` compares `expires_at` with `sampled_at` instead of `observed_at`, so an instance can record a failed attempt after its last sample expired. A reading that disagrees with its target is such an attempt: `observations_json` keeps it under `attempt`, apart from the last successful sample. V78 is edited in place: it has not been released. |
 | 2026-12-23 | v1.95 | configuration commands (#1362, round 3) | **§4.93** says a replay compares each `set` value within its JSON number kind and reads the kind from the receipt's result revision, because JSONB respells `command_json`. **§4.94** states that a refused mutation attempts one failure row where storage permits: none on a database that never started and holds no history, one with NULL target columns on an initialized copy whose completion marker is missing or reset, and none for a read or a usage error. No DDL change. |
 | 2026-12-22 | v1.94 | configuration commands (#1362) | **§4.93** states the transaction, replay and conflict rules of a receipt and what `command_json` and a host `actor` hold. **§4.94** states when a success and a failure row is written, and that an installation that never started gets none. No DDL change. |

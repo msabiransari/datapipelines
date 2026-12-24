@@ -212,8 +212,19 @@ class ConfigurationCommands(
                 Reading.Refused(gate.problem(failure, STORE_UNAVAILABLE))
             }
         return when (result) {
-            is Reading.Given -> ConfigurationAnswer.Given(result.payload, result.head)
-            is Reading.Refused -> result.problem.answer(request, seen)
+            is Reading.Given -> {
+                ConfigurationAnswer.Given(result.payload, result.head)
+            }
+
+            is Reading.Refused -> {
+                val answer = result.problem.answer(request, seen)
+                if (operation == ConfigurationOperation.PREVIEW && result.problem.degraded) {
+                    val failure =
+                        CommandFailure(request.caller.actor, FailureAction.Preview, seen, "unavailable", request.correlationId)
+                    store.auditFailure(failure, gate)
+                }
+                answer
+            }
         }
     }
 

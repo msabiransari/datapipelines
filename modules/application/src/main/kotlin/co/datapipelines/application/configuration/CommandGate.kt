@@ -5,6 +5,7 @@ internal data class CommandProblem(
     val reason: ConfigurationReason,
     val key: String? = null,
     val stored: Boolean = false,
+    val degraded: Boolean = false,
 ) {
     constructor(refused: ConfigurationOutcome.Refused, stored: Boolean = false) : this(refused.reason, refused.key, stored)
 
@@ -32,7 +33,7 @@ internal class CommandGate(
     /** Why this process may not prepare or write a target now, whatever the request asks. */
     fun suspension(): CommandProblem? =
         when (val now = serving?.admission) {
-            is ConfigurationAdmission.Degraded -> CommandProblem(now.reason, stored = true)
+            is ConfigurationAdmission.Degraded -> CommandProblem(now.reason, stored = true, degraded = true)
             is ConfigurationAdmission.Latched -> CommandProblem(now.reason, stored = true)
             ConfigurationAdmission.Starting -> CommandProblem(ConfigurationReason.NOT_INITIALIZED, stored = true)
             ConfigurationAdmission.Normal, null -> null

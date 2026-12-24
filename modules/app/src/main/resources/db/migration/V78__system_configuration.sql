@@ -107,7 +107,9 @@ CREATE TABLE public.system_config_audit (
     CONSTRAINT fk_system_config_audit_target FOREIGN KEY (generation, revision)
         REFERENCES public.system_config_revisions (generation, revision) MATCH FULL,
     CONSTRAINT chk_system_config_audit_actor CHECK (btrim(actor) <> ''),
-    CONSTRAINT chk_system_config_audit_action CHECK (action IN ('import', 'upgrade', 'save', 'repair', 'rotate')),
+    CONSTRAINT chk_system_config_audit_action CHECK (
+        action IN ('import', 'upgrade', 'save', 'repair', 'rotate') OR (action = 'preview' AND outcome = 'failure')
+    ),
     CONSTRAINT chk_system_config_audit_outcome CHECK (
         (outcome = 'success' AND generation IS NOT NULL AND revision IS NOT NULL AND reason_code IS NULL)
         OR (outcome = 'failure' AND reason_code IS NOT NULL AND reason_code IN (
