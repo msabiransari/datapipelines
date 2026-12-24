@@ -16,13 +16,13 @@ dependencies {
     // SecretHasher can tell a native fault from a wrong password. The jna version argon2-jvm already
     // puts on the runtime classpath; declared here only to compile against it.
     implementation(libs.jna)
-    implementation(libs.jjwt.api)
-    runtimeOnly(libs.jjwt.impl)
-    runtimeOnly(libs.jjwt.jackson)
+    // #834 — the internal session JWT (JwtService): HS256 sign/verify with Nimbus JOSE + JWT, the library the
+    // OIDC decoder already uses through Spring Security's OAuth2 JOSE module (one copy on the classpath).
+    implementation(libs.nimbus.jose.jwt)
     // Spring Security web/config + OAuth2 client + Jose (auth.md §12.2).
     implementation(libs.spring.boot.starter.oauth2.client)
     // No BouncyCastle (removed 2026-08-07, security review MEDIUM-6 — see §5.7).
-    // Argon2id comes from argon2-jvm; JWT signing from jjwt over the JDK providers.
+    // Argon2id comes from argon2-jvm; session JWT signing from Nimbus over the JDK providers.
     implementation(libs.spring.boot.starter.jdbc) // user / key / audit repositories
     // 096 §F (review F8): the login limiter's saturation counter. Micrometer-core only —
     // no registry implementation, no actuator; :modules:app supplies the exporting registry

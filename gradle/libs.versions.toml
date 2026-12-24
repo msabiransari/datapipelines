@@ -197,7 +197,11 @@ argon2-jvm = "2.12"
 # runtimeClasspath already resolves; already in verification-metadata.xml. Not BOM-managed.
 # Nothing new enters the build.
 jna = "5.16.0"
-jjwt = "0.13.0"
+# nimbus-jose-jwt — the internal session JWT's JOSE library (#834). It replaces the earlier session JWT
+# library, whose latest release carries GHSA-j78m-9g88-c867 with no fixed version. Spring Security's OAuth2 JOSE module already
+# brings it for the OIDC ID-token decoder; the explicit pin is the version that module requests (Spring
+# Security 6.5.11 -> 9.37.4 on this Boot 3.5 graph), so the session issuer and the OIDC decoder share one copy.
+nimbus-jose-jwt = "9.37.4"
 mockk = "1.14.11"
 kotest = "6.2.3"
 # Konsist: latest stable on Maven Central (verified 2026-08-15; the project's
@@ -337,9 +341,7 @@ duckdb-jdbc = { module = "org.duckdb:duckdb_jdbc", version.ref = "duckdb-jdbc" }
 # --- Auth / crypto (NOT BOM-managed) -----------------------------------------
 argon2-jvm = { module = "de.mkammerer:argon2-jvm", version.ref = "argon2-jvm" }
 jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
-jjwt-api = { module = "io.jsonwebtoken:jjwt-api", version.ref = "jjwt" }
-jjwt-impl = { module = "io.jsonwebtoken:jjwt-impl", version.ref = "jjwt" }
-jjwt-jackson = { module = "io.jsonwebtoken:jjwt-jackson", version.ref = "jjwt" }
+nimbus-jose-jwt = { module = "com.nimbusds:nimbus-jose-jwt", version.ref = "nimbus-jose-jwt" }
 # NOTE: no BouncyCastle entry. Removed 2026-08-07 (security review MEDIUM-6,
 # module-structure.md §5.4). AES-256-GCM for the credential store is served by the
 # JDK's own SunJCE (`AES/GCM/NoPadding`); no spec names a primitive needing an

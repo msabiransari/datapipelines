@@ -1930,7 +1930,7 @@ The "nothing references" predicate is DERIVED from the live schema (`pg_constrai
 - Spring Security (OAuth2 client, CSRF, filter chain).
 - Spring Security OAuth2Jose (JWT validation for OIDC ID tokens).
 - `de.mkammerer:argon2-jvm` — API key hashing.
-- `io.jsonwebtoken:jjwt` — internal JWT issue/validate.
+- `com.nimbusds:nimbus-jose-jwt` — internal session JWT issue/validate (HS256).
 
 ### 12.3 Persistence (JDBC)
 

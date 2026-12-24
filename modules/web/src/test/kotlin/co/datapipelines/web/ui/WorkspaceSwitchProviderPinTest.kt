@@ -61,8 +61,8 @@ class WorkspaceSwitchProviderPinTest {
     }
 
     /**
-     * The token's claims, read as JSON from its payload: `modules/web`'s test classpath has no JJWT types, and what this
-     * row asserts is the claims the switch wrote, not the signature (which `JwtAuthenticationFilter` checks).
+     * The token's claims, read from its JSON payload: this row checks the claims the switch wrote. The signature is a
+     * separate check, made by `JwtAuthenticationFilter`.
      */
     private fun claimsOf(token: String): Map<String, Any?> {
         val parts = token.split('.')

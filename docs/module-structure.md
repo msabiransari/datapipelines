@@ -485,7 +485,7 @@ No repository: tempdb lives and dies with one execution and is never persisted (
 
 **Dependencies (external):**
 - `de.mkammerer:argon2-jvm`
-- `io.jsonwebtoken:jjwt-api`, `jjwt-impl`, `jjwt-jackson`
+- `com.nimbusds:nimbus-jose-jwt` — the internal session JWT (HS256 issue/validate)
 - `org.springframework.boot:spring-boot-starter-oauth2-client` (Spring Security web/config + OAuth2 client + Jose, per [Auth §12.2](auth.md#122-dependencies) — which correctly lists no BouncyCastle; see the §5.4 removal note)
 - `org.springframework.boot:spring-boot-starter-jdbc` — for the user / key / audit repositories
 

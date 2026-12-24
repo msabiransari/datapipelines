@@ -3,7 +3,6 @@ package co.datapipelines.auth
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
-import io.jsonwebtoken.Claims
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.spyk
@@ -235,7 +234,7 @@ internal class ProviderPinFixture(
         principal: AuthenticatedPrincipal? = null,
     ): MfaService.VerifyResult = mfa.verifyChallenge(rawTx, nextCode(userId), principal, "127.0.0.1", "127.0.0.1", "test")
 
-    fun claims(session: String): Claims = jwt.validate(session)
+    fun claims(session: String): SessionClaims = jwt.validate(session)
 
     /** What the filter did with a presented session: the principal it set (null when refused), the response and the error. */
     data class Presented(
