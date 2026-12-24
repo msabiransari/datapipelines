@@ -8,7 +8,9 @@ import java.util.Locale
 /**
  * The exact-origin and exact-return rules of an entry approval (#1338): one HTTPS origin with no path, query, fragment,
  * userinfo or wildcard, and one exact HTTPS return with no fragment or wildcard. A browser return lives at its origin; a
- * native return has no browser origin at all. Nothing here fetches or resolves a host.
+ * native return has no browser origin at all. A host is a DNS name or an IPv4 address: the approval's origin
+ * CHECK stores no other, so a bracketed IPv6 literal is refused here rather than by a database constraint. Nothing here
+ * fetches or resolves a host.
  */
 internal object EntryInputRules {
     const val MAX_ORIGIN = 512
@@ -16,7 +18,11 @@ internal object EntryInputRules {
     const val MAX_REASON = 256
     private const val HTTPS = "https"
     private const val DEFAULT_HTTPS_PORT = 443
+    private const val MAX_PORT = 65535
     private val FORBIDDEN = Regex("""[\s*#]""")
+
+    /** The host form the origin CHECK of `auth_entry_approvals` admits; no client or entry table constrains one. */
+    private val STORABLE_HOST = Regex("[a-z0-9]([a-z0-9.-]*[a-z0-9])?")
 
     /** The canonical origin (lowercase host, no default port), or null when [raw] is not one exact HTTPS origin. */
     fun canonicalOrigin(raw: String?): String? {
@@ -64,11 +70,13 @@ internal object EntryInputRules {
             } catch (_: URISyntaxException) {
                 return null
             }
-        val host = uri.host
         return uri.takeIf {
-            it.isAbsolute && it.scheme.equals(HTTPS, ignoreCase = false) && it.rawUserInfo == null && !host.isNullOrEmpty()
+            it.isAbsolute && it.scheme.equals(HTTPS, ignoreCase = false) && it.rawUserInfo == null && it.port <= MAX_PORT &&
+                isStorableHost(it.host)
         }
     }
+
+    private fun isStorableHost(host: String?): Boolean = host != null && STORABLE_HOST.matches(host.lowercase(Locale.ROOT))
 
     private fun originOf(uri: URI): String {
         val host = uri.host.lowercase(Locale.ROOT)

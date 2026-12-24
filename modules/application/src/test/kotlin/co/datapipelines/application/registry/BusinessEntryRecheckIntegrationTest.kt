@@ -259,12 +259,11 @@ class BusinessEntryRecheckIntegrationTest {
     fun `each reduction of the client or its binding refuses the recheck by its own reason`() {
         val world = EntryWorld(rig)
         val reductions =
-            listOf<Pair<String, (EntryPair) -> Long>>(
+            listOf<Pair<String, (EntryPair) -> Any>>(
                 "client_disabled" to { pair -> world.updateClient(pair.client.id) { ClientUpdateCmd(it, state = DISABLED) } },
-                "entry_origin_changed" to { pair -> world.moveOrigin(pair, MOVED, "$MOVED/cb") },
-                "entry_redirect_inactive" to { pair ->
-                    world.updateClient(pair.client.id) { ClientUpdateCmd(it, redirects = listOf("${pair.origin}/other")) }
-                },
+                // No command leaves these two states under a live entry; the reader still refuses a row found in one.
+                "entry_origin_changed" to { pair -> moveStoredOrigin(pair) },
+                "entry_redirect_inactive" to { pair -> disableStoredReturn(pair) },
                 "audience_not_approved" to { pair ->
                     world.updateClient(pair.client.id) { ClientUpdateCmd(it, audiences = listOf(OTHER_AUDIENCE)) }
                 },
@@ -299,21 +298,101 @@ class BusinessEntryRecheckIntegrationTest {
     }
 
     @Test
-    fun `an origin changed and changed back refuses in between and resolves the same entry after`() {
+    fun `an origin or a return a live entry uses is changed only after the entry ends, and its old pins never resolve again`() {
         val world = EntryWorld(rig)
         val one = world.pair("one")
         val pins = world.resolved(one).pins
 
-        // A browser client's returns lie on its origin, so the command moves both, and the old return's row is disabled.
-        world.moveOrigin(one, MOVED, "$MOVED/cb")
-        world.recheck(pins) shouldBe "entry_origin_changed"
-        world.moveOrigin(one, one.origin, "${one.origin}/second")
-        world.recheck(pins) shouldBe "entry_redirect_inactive"
-
-        // The recorded residue (#1239 can pin the client revision on a pending login): once the origin and the return are
-        // both registered again, the same still-approved entry resolves again under the same pins.
-        world.updateClient(one.client.id) { ClientUpdateCmd(it, redirects = listOf("${one.origin}/second", one.redirect)) }
+        world.refusedUnchanged(one) { ClientUpdateCmd(it, browserOrigin = MOVED, redirects = listOf("$MOVED/cb")) }
+        world.refusedUnchanged(one) { ClientUpdateCmd(it, redirects = listOf("${one.origin}/second")) }
+        // Another change in the same command, a reduction of the whole client included, does not carry the edit through.
+        world.refusedUnchanged(one) { ClientUpdateCmd(it, state = DISABLED, browserOrigin = MOVED, redirects = listOf("$MOVED/cb")) }
+        world.refusedUnchanged(one) { ClientUpdateCmd(it, state = DISABLED, redirects = listOf("${one.origin}/second")) }
         world.recheckedPins(pins) shouldBe pins
+
+        rig.entries.end(world.operator, one.entry).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+        world.moveOrigin(one, MOVED, "$MOVED/cb")
+        world.recheck(pins) shouldBe ENTRY_ENDED
+        world.moveOrigin(one, one.origin, "${one.origin}/second")
+        world.recheck(pins) shouldBe ENTRY_ENDED
+        world.updateClient(one.client.id) { ClientUpdateCmd(it, redirects = listOf("${one.origin}/second", one.redirect)) }
+        // The origin and the return are both registered again, and the ended entry still answers nothing but its end.
+        world.recheck(pins) shouldBe ENTRY_ENDED
+        world.registry
+            .resolveEntry(world.request(one))
+            .shouldBeInstanceOf<EntryResolution.Denied>()
+            .reason shouldBe "entry_not_approved"
+    }
+
+    @Test
+    fun `an entry whose approval was withdrawn still holds its origin and return until it ends`() {
+        val world = EntryWorld(rig)
+        val one = world.pair("one")
+        val pins = world.resolved(one).pins
+        rig.entries.withdraw(world.superAdmin, world.provider.id, one.approval).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+
+        world.refusedUnchanged(one) { ClientUpdateCmd(it, browserOrigin = MOVED, redirects = listOf("$MOVED/cb")) }
+        world.refusedUnchanged(one) { ClientUpdateCmd(it, redirects = listOf("${one.origin}/second")) }
+
+        rig.entries.end(world.operator, one.entry).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+        world.moveOrigin(one, MOVED, "$MOVED/cb")
+        world.recheck(pins) shouldBe ENTRY_ENDED
+    }
+
+    @Test
+    fun `a return no live entry uses is dropped freely and one client's entry holds no other client`() {
+        val world = EntryWorld(rig)
+        val one = world.pair("one")
+        val two = world.pair("two")
+        val pins = world.resolved(one).pins
+        val spare = "${one.origin}/spare"
+        world.updateClient(one.client.id) { ClientUpdateCmd(it, redirects = listOf(one.redirect, spare)) }
+
+        world.updateClient(one.client.id) { ClientUpdateCmd(it, redirects = listOf(one.redirect)) }
+        world.recheckedPins(pins) shouldBe pins
+
+        // Client two's entry ends; client one's live entry keeps client one alone where it is.
+        rig.entries.end(world.operator, two.entry).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+        world.moveOrigin(two, MOVED, "$MOVED/cb")
+        world.refusedUnchanged(one) { ClientUpdateCmd(it, redirects = listOf("${one.origin}/new")) }
+        world.recheckedPins(pins) shouldBe pins
+    }
+
+    @Test
+    fun `a native client keeps the return its live entry uses and may drop another`() {
+        val world = EntryWorld(rig)
+        val listed = rig.businessOver(rig.bed.authority, BusinessTrustedOrigins(nativeRedirect = setOf(NATIVE)))
+        val client =
+            listed
+                .createClient(
+                    world.operator,
+                    ClientCreateCmd(
+                        "native-held",
+                        "Native held",
+                        "native",
+                        redirects = listOf("$NATIVE/cb", "$NATIVE/other"),
+                        audiences = listOf(EntryWorld.AUDIENCE),
+                    ),
+                ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>()
+                .value.client
+        val entries = EntryFixture(rig.system, listed)
+        val approval = entries.approve(world.superAdmin, world.provider.id, origin = null, redirect = "$NATIVE/cb", kind = "native")
+        val entry = entries.bind(world.operator, client.id, approval, world.binding(client.id, "native").id, EntryWorld.AUDIENCE)
+
+        listed
+            .updateClient(world.operator, client.id, ClientUpdateCmd(client.revision, redirects = listOf("$NATIVE/other")))
+            .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+            .let { it.status to it.reason } shouldBe (CONFLICT to MUST_END)
+        rig.entries.clientRevision(world.operator, client.id) shouldBe client.revision
+
+        listed
+            .updateClient(world.operator, client.id, ClientUpdateCmd(client.revision, redirects = listOf("$NATIVE/cb")))
+            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+        rig.entries.end(world.operator, entry).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+        val revision = rig.entries.clientRevision(world.operator, client.id)
+        listed
+            .updateClient(world.operator, client.id, ClientUpdateCmd(revision, redirects = listOf("$NATIVE/third")))
+            .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
     }
 
     @Test
@@ -353,8 +432,48 @@ class BusinessEntryRecheckIntegrationTest {
         redirect: String,
     ) = updateClient(pair.client.id) { ClientUpdateCmd(it, browserOrigin = origin, redirects = listOf(redirect)) }
 
+    /** The command is refused because a live entry must end first, and no row, transition or receipt moved. */
+    private fun EntryWorld.refusedUnchanged(
+        pair: EntryPair,
+        change: (Long) -> ClientUpdateCmd,
+    ) {
+        val before = stateOf(pair)
+        rig.business
+            .updateClient(operator, pair.client.id, change(rig.entries.clientRevision(operator, pair.client.id)))
+            .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+            .let { it.status to it.reason } shouldBe (CONFLICT to MUST_END)
+        stateOf(pair) shouldBe before
+    }
+
+    private fun EntryWorld.stateOf(pair: EntryPair): List<Any?> =
+        listOf(
+            rig.business.getClient(operator, pair.client.id),
+            rig.businessEntryRepo.findEntry(pair.entry.entryId),
+            rig.bed.migrator.queryForList(
+                "SELECT t::text FROM business_auth.client_redirects t WHERE client_id = ? ORDER BY 1",
+                String::class.java,
+                pair.client.id,
+            ),
+            rig.count("public.write_transitions"),
+            rig.count("business_auth.command_receipts"),
+        )
+
+    private fun moveStoredOrigin(pair: EntryPair) =
+        rig.bed.migrator.update("UPDATE business_auth.clients SET browser_origin = ? WHERE id = ?", MOVED, pair.client.id)
+
+    private fun disableStoredReturn(pair: EntryPair) =
+        rig.bed.migrator.update(
+            "UPDATE business_auth.client_redirects SET state = 'DISABLED', disabled_at = now() WHERE client_id = ? AND exact_uri = ?",
+            pair.client.id,
+            pair.redirect,
+        )
+
     private companion object {
         const val MOVED = "https://moved.example.test"
+        const val NATIVE = "https://native.example.test"
+        const val MUST_END = "client_entries_must_be_ended"
+        const val ENTRY_ENDED = "entry_ended"
+        const val CONFLICT = 409
         const val OTHER_AUDIENCE = "https://api.example.test/other"
         const val DISABLED = "DISABLED"
         const val REVISION_MISMATCH = "revision_mismatch"

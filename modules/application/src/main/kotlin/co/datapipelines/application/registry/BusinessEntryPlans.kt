@@ -306,13 +306,15 @@ internal class BusinessEntryPlans(
     /**
      * The R5 host writer's bind (#1298 through [EntryWriter]): the same locked trust and local checks as a management
      * bind, into exactly [appKey], with no sibling and no fixed tenant. The caller holds the installation lock and owns the
-     * transaction; nothing here commits.
+     * transaction; nothing here commits. [hostRefusal] is the writer's own check of the client and application; it runs
+     * once the client row is locked, in the lock order of a management bind, before the client is compared with [cmd].
      */
     fun bindDirect(
         installationId: UUID,
         clientId: UUID,
         cmd: ClientEntryBindCommand,
         appKey: UUID,
+        hostRefusal: () -> String?,
     ): Checked<ClientEntryView> {
         val trust =
             when (val checked = lockTrust(cmd)) {
@@ -320,13 +322,24 @@ internal class BusinessEntryPlans(
                 is Checked.Ok -> checked.value
             }
         val local =
-            when (val parts = lockLocal(clientId, cmd, trust.first, context = null)) {
+            when (val parts = hostLocal(clientId, cmd, trust.first, hostRefusal)) {
                 is Checked.Refused -> return parts
                 is Checked.Ok -> parts.value
             }
         if (local.live.any { it.appKey != appKey }) return Checked.Refused(conflict(GROUP_CONFLICT))
         val write = bindWrite(installationId, appKey, local, trust.first, trust.second, cmd)
         return Checked.Ok(write.apply().value)
+    }
+
+    private fun hostLocal(
+        clientId: UUID,
+        cmd: ClientEntryBindCommand,
+        approval: AuthEntryApprovalRow,
+        hostRefusal: () -> String?,
+    ): Checked<LocalParts> {
+        registryRepo.findClientForUpdate(clientId) ?: return Checked.Refused(notFound(BusinessClientPlans.CLIENT_NOT_FOUND))
+        hostRefusal()?.let { return Checked.Refused(conflict(it)) }
+        return lockLocal(clientId, cmd, approval, context = null)
     }
 
     // ------------------------------------------------------------------ end
@@ -397,6 +410,8 @@ internal class BusinessEntryPlans(
     }
 
     companion object {
+        /** The registry command that ends an entry: its receipt, transition target and closure reader all name it. */
+        const val KIND_ENTRY_END = "client_entry.end"
         const val ENTRY_NOT_FOUND = "entry_not_found"
         const val APPROVAL_NOT_FOUND = "entry_approval_not_found"
         const val APPROVAL_WITHDRAWN = "entry_approval_withdrawn"

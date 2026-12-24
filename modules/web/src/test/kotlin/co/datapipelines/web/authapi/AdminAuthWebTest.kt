@@ -143,9 +143,9 @@ class AdminAuthWebTest {
         created.headers.cacheControl shouldContain "no-store"
 
         // R2-D5: 202, Retry-After, the five keys; the proof only in the first answer's header, never in a body.
-        val disableBody = mapper.readTree("""{"expected_revision":1,"state":"DISABLED"}""")
-        assertPendingUpdate(controller.update(id, disableBody, "k2", req), proof)
-        val replay = controller.update(id, disableBody, "k2", req)
+        val disable = RegistryItemBody(mapper.readTree("""{"expected_revision":1,"state":"DISABLED"}"""), repeatsField = false)
+        assertPendingUpdate(controller.update(id, disable, "k2", req), proof)
+        val replay = controller.update(id, disable, "k2", req)
         replay.statusCode shouldBe HttpStatus.ACCEPTED
         replay.headers.getFirst(RegistryHttpAnswers.TRANSITION_PROOF_HEADER) shouldBe null
         mapper.writeValueAsString(replay.body) shouldContain "\"replayed\":true"
@@ -234,7 +234,7 @@ class AdminAuthWebTest {
                 null,
                 req,
             ).statusCode shouldBe HttpStatus.CREATED
-        controller.updateClient(id, disableBody, null, req).statusCode shouldBe HttpStatus.OK
+        controller.updateClient(id, RegistryItemBody(disableBody, repeatsField = false), null, req).statusCode shouldBe HttpStatus.OK
         controller.revokeClient(id, revokeBody, null, req).statusCode shouldBe HttpStatus.OK
 
         controller.listServices(50, 0, req).statusCode shouldBe HttpStatus.OK

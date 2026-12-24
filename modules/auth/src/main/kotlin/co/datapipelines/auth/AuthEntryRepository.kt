@@ -208,6 +208,7 @@ class AuthEntryRepository(
                    a.kind, a.origin, a.redirect,
                    e.provider_id, e.provider_revision, p.trust_revision AS provider_current_trust_revision,
                    (p.state = 'ACTIVE' AND p.revoked_at IS NULL) AS provider_active, p.system_enabled,
+                   (p.metadata_expires_at IS NOT NULL AND p.metadata_expires_at <= clock_timestamp()) AS provider_expired,
                    clock_timestamp() AS evaluated_at
               FROM public.auth_system_entries e
               JOIN public.auth_entry_approvals a ON a.approval_id = e.approval_id
@@ -253,6 +254,7 @@ class AuthEntryRepository(
                     providerCurrentTrustRevision = rs.getLong("provider_current_trust_revision"),
                     providerActive = rs.getBoolean("provider_active"),
                     providerSystemEnabled = rs.getBoolean("system_enabled"),
+                    providerMetadataExpired = rs.getBoolean("provider_expired"),
                     evaluatedAt = rs.getTimestamp("evaluated_at").toInstant(),
                 )
             }

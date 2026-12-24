@@ -11,7 +11,12 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import java.util.UUID
 
-/** #1338: what a restored checkpoint, with the existing quarantine step, brings back of withdrawn and ended entries. */
+/**
+ * #1338: what a restored checkpoint, with the existing quarantine step, brings back of withdrawn and ended entries, and that
+ * replaying a withdrawal or an end closes the entry it names. This proves the replay mechanics only. The test knows every
+ * change made after its checkpoint; an operator does not, so a complete replay here is no ground for reopening an
+ * installation (Metadata DB §7.18, #1327).
+ */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class EntryRestoreProviderRegistryContractTest {
     private val database by lazy { SharedE2e.scratchDatabase("provider_registry_entry_restore_1338") }
@@ -35,7 +40,8 @@ class EntryRestoreProviderRegistryContractTest {
             listOf(r1, r2).forEach { taken.one.recheckOn(it) shouldBe "entry_approval_withdrawn" }
             assertOldSessionRefused(taken.session, fresh)
 
-            // The checkpoint knows neither the later withdrawal nor the later end: both are to be applied again (§7.18).
+            // The checkpoint knows neither the later withdrawal nor the later end. Replaying each closes it again, which is
+            // necessary and not enough to reopen (§7.18).
             listOf(taken.two, taken.three).forEach {
                 stateOf(it) shouldBe "ACTIVE:1/ACTIVE:1"
                 it.recheckOn(r2) shouldBe RESOLVED

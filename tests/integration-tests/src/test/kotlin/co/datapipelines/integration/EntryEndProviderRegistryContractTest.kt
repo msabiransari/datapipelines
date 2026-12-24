@@ -1,5 +1,6 @@
 package co.datapipelines.integration
 
+import co.datapipelines.application.registry.ClientUpdateCmd
 import co.datapipelines.application.registry.ClosureEvidence
 import co.datapipelines.application.registry.RegistryCommandOutcome
 import co.datapipelines.auth.BusinessBrowserPrincipal
@@ -9,6 +10,7 @@ import co.datapipelines.authorization.WriteAdmissionOutcome
 import co.datapipelines.authorization.WriteFenceTargets
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldStartWith
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
@@ -89,7 +91,7 @@ class EntryEndProviderRegistryContractTest {
                 "UPDATE business_auth.client_entries SET status = 'ENDED', entry_revision = 2, ended_at = now() WHERE entry_id = ?",
                 one.pins.entryId,
             ) shouldBe 1
-            inspect(one) shouldBe ClosureEvidence.Unavailable("closure_not_recorded")
+            inspect(one) shouldBe ClosureEvidence.Unavailable("closure_unproven")
 
             val gone = harness.openReplica()
             val unreachable = RegistryContractReplica(gone, harness.digests, RegistryContractReplica.newKeyBase64())
@@ -126,6 +128,48 @@ class EntryEndProviderRegistryContractTest {
                 .shouldReplay(stopped.transition)
             assertOnlyTheChooserEnded(chooser, stopped.tenant)
         }
+    }
+
+    /**
+     * The bind holds the installation when the edit arrives, so the edit planned against a client with no entry. Only its
+     * second look, under the client row it then locks, can see the entry that returns to this origin.
+     */
+    @Test
+    fun `an origin edit that waited for a bind is refused by the entry the bind left`() {
+        RegistryDeployment.withDeployment(harness) {
+            val provider = createProvider("ee-race").id
+            val client = createBrowserClient("ee-race").client.id
+            createBinding(provider, client, "aud-ee-race", "ee-race")
+            val before = clientOrigin(client)
+
+            val (request, edit) =
+                race(
+                    RegistryDeployment.LOCK_INSTALLATION,
+                    first = { enter(client, provider, "aud-ee-race") },
+                    second = { moveOrigin(client) },
+                )
+
+            edit.shouldBeRefused(HTTP_CONFLICT, "client_entries_must_be_ended")
+            clientOrigin(client) shouldBe before
+            val bound = EntryLineage(this, provider, client, request)
+            bound.recheckOn(r2) shouldBe RESOLVED
+
+            r1.businessService
+                .endClientEntry(caller, client, bound.endCommand())
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+            moveOrigin(client).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+            clientOrigin(client).shouldNotBeNull() shouldStartWith "$MOVED_ORIGIN:"
+        }
+    }
+
+    private fun RegistryDeployment.clientOrigin(client: UUID): String? =
+        biz.text("SELECT browser_origin || ':' || revision FROM business_auth.clients WHERE id = ?", client)
+
+    /** The origin edit an administrator sends from the revision they last read. */
+    private fun RegistryDeployment.moveOrigin(client: UUID): RegistryCommandOutcome<*> {
+        val revision = biz.text("SELECT revision::text FROM business_auth.clients WHERE id = ?", client).shouldNotBeNull().toLong()
+        val edit = ClientUpdateCmd(revision, browserOrigin = MOVED_ORIGIN, redirects = listOf("$MOVED_ORIGIN/cb"))
+        return r2.businessService.updateClient(caller, client, edit)
     }
 
     /** One client with an entry that chooses its tenant and one fixed to a tenant, and a person admitted through each. */
@@ -196,5 +240,7 @@ class EntryEndProviderRegistryContractTest {
     private companion object {
         const val FENCE_CLOSED = "fence_closed"
         const val ENDED_REVISION = 2L
+        const val HTTP_CONFLICT = 409
+        const val MOVED_ORIGIN = "https://ee-race-moved.example"
     }
 }

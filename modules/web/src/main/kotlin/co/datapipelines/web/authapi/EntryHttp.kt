@@ -24,14 +24,36 @@ internal object EntryHttp {
     val MEDIA_TYPE: MediaType = MediaType.parseMediaType(MEDIA_TYPE_VALUE)
     const val CURSOR_MAX = 256
 
-    /** Whether the request selects the entry view: its `Accept` names [MEDIA_TYPE] exactly. */
-    fun accepts(request: HttpServletRequest): Boolean = request.getHeaders(HttpHeaders.ACCEPT).toList().any(::namesEntryType)
+    /** Whether the request selects the entry view: its `Accept` names [MEDIA_TYPE] exactly, and not with quality 0, a refusal. */
+    fun accepts(request: HttpServletRequest): Boolean = acceptedEntryRanges(request).any { it.qualityValue > 0.0 }
+
+    /**
+     * The item route's JSON [answer] to a request that does not select the entry view. Spring labels a body with the only type
+     * an `Accept` names even at quality 0, so a request that refused the entry type is answered as plain JSON here.
+     */
+    fun legacyView(
+        request: HttpServletRequest,
+        answer: ResponseEntity<Any>,
+    ): ResponseEntity<Any> {
+        if (acceptedEntryRanges(request).isEmpty()) return answer
+        val headers = HttpHeaders().apply { putAll(answer.headers) }
+        headers.contentType = MediaType.APPLICATION_JSON
+        return ResponseEntity.status(answer.statusCode).headers(headers).body(answer.body)
+    }
+
+    private fun acceptedEntryRanges(request: HttpServletRequest): List<MediaType> =
+        request.getHeaders(HttpHeaders.ACCEPT).toList().flatMap(::entryRanges)
 
     /** Whether the request body is an entry command: its `Content-Type` is [MEDIA_TYPE]. */
-    fun sends(request: HttpServletRequest): Boolean = request.contentType?.let(::namesEntryType) == true
+    fun sends(request: HttpServletRequest): Boolean =
+        request.contentType
+            ?.let(::entryRanges)
+            .orEmpty()
+            .isNotEmpty()
 
-    private fun namesEntryType(header: String): Boolean =
-        runCatching { MediaType.parseMediaTypes(header) }.getOrDefault(emptyList()).any {
+    /** The media types of [header] that name the entry type, each with its own parameters; none when it cannot be parsed. */
+    private fun entryRanges(header: String): List<MediaType> =
+        runCatching { MediaType.parseMediaTypes(header) }.getOrDefault(emptyList()).filter {
             it.type == MEDIA_TYPE.type && it.subtype == MEDIA_TYPE.subtype
         }
 
@@ -55,15 +77,19 @@ internal object EntryHttp {
             }
         }
 
-    /** The command's action when the body is an object carrying exactly [fieldsOf] that action's fields; null otherwise. */
+    /** The command's action when the body is an object carrying exactly [fieldsOf] that action's fields, each once; null otherwise. */
     fun actionOf(
-        body: JsonNode,
+        body: RegistryItemBody,
         fieldsOf: Map<String, Set<String>>,
     ): String? {
-        if (!body.isObject) return null
-        val action = body.get("action")?.takeIf { it.isTextual }?.asText() ?: return null
+        if (body.repeatsField || !body.tree.isObject) return null
+        val action = text(body.tree, "action") ?: return null
         val expected = fieldsOf[action] ?: return null
-        val names = body.fieldNames().asSequence().toSet()
+        val names =
+            body.tree
+                .fieldNames()
+                .asSequence()
+                .toSet()
         return action.takeIf { names == expected + "action" }
     }
 

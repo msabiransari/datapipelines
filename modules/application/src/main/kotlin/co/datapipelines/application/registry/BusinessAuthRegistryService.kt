@@ -56,7 +56,7 @@ class BusinessAuthRegistryService(
     private val tx = TransactionTemplate(transactionManager)
     private val engine = RegistryCommandEngine(transactionManager, authority)
     private val support = BusinessAuthRegistrySupport(registryRepo, metadataHttpClient, objectMapper, trustedOrigins)
-    private val clients = BusinessClientPlans(authProviderRepo, identityRepo, registryRepo, support, clock)
+    private val clients = BusinessClientPlans(authProviderRepo, identityRepo, registryRepo, support, entryRepository, clock)
     private val services = BusinessServicePlans(identityRepo, registryRepo)
     private val admissions = BusinessAdmissionPlans(installationRepo, identityRepo, registryRepo, access)
     private val targetAccess = BusinessRegistryTargetAccess(identityRepo, registryRepo)
@@ -71,7 +71,7 @@ class BusinessAuthRegistryService(
     val entryWriter: EntryWriter? = entryPlans?.let { plans -> entryRepository?.let { JdbcEntryWriter(it, plans, r5Verifier) } }
 
     /** The recorded-closure reader #1298 uses at repair; null without the entry store (#1338). */
-    val entryClosure: EntryClosure? = entryRepository?.let(::JdbcEntryClosure)
+    val entryClosure: EntryClosure? = entryRepository?.let { entries -> JdbcEntryClosure(entries) { authority.fenceKey(it).bytes() } }
 
     // ------------------------------------------------------------------ 1. provider-bindings
 
@@ -297,7 +297,7 @@ class BusinessAuthRegistryService(
             caller,
             CLIENTS,
             BusinessScope.BUSINESS,
-            KIND_ENTRY_END,
+            BusinessEntryPlans.KIND_ENTRY_END,
             clientId,
             cmd.idempotencyKey,
             cmd,
@@ -667,6 +667,5 @@ class BusinessAuthRegistryService(
         const val ENTRY_STORE_UNAVAILABLE = "entry_store_unavailable"
         const val INVALID_CURSOR = "invalid_cursor"
         const val KIND_ENTRY_BIND = "client_entry.bind"
-        const val KIND_ENTRY_END = "client_entry.end"
     }
 }

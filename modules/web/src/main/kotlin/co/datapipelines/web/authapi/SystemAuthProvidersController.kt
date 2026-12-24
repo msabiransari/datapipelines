@@ -79,7 +79,7 @@ class SystemAuthProvidersController(
         if (EntryHttp.accepts(request)) {
             entryList(id, request)
         } else {
-            respond(service.getProvider(requirePrincipal(), id))
+            EntryHttp.legacyView(request, respond(service.getProvider(requirePrincipal(), id)))
         }
 
     /** The entry view of this provider (#1338): its approvals, one keyset page at a time; `cursor` is the only parameter. */
@@ -132,13 +132,14 @@ class SystemAuthProvidersController(
     @RequiredScope(Permission.AUTH_PROVIDERS_MANAGE)
     fun update(
         @PathVariable id: UUID,
-        @RequestBody body: JsonNode,
+        @RequestBody body: RegistryItemBody,
         @RequestHeader(value = "Idempotency-Key", required = false) idempotencyKey: String?,
         request: HttpServletRequest,
     ): ResponseEntity<Any> {
         sameOriginGuard.requireSameOrigin(request)
         if (EntryHttp.sends(request)) return entryCommand(id, body, idempotencyKey, request)
-        val dto = parseStrict<UpdateProviderBody>(body) ?: return badRequest("invalid_json", "Invalid or unknown fields in request body")
+        val dto =
+            parseStrict<UpdateProviderBody>(body.tree) ?: return badRequest("invalid_json", "Invalid or unknown fields in request body")
         val rev = dto.expectedRevision ?: return badRequest("missing_expected_revision", "expected_revision is required")
         val cmd =
             ProviderUpdateCommand(
@@ -183,15 +184,16 @@ class SystemAuthProvidersController(
      */
     private fun entryCommand(
         id: UUID,
-        body: JsonNode,
+        body: RegistryItemBody,
         idempotencyKey: String?,
         request: HttpServletRequest,
     ): ResponseEntity<Any> {
         EntryHttp.commandHeaderRefusal(request, idempotencyKey, CODE)?.let { return it }
         val actor = requirePrincipal()
+        val tree = body.tree
         return when (EntryHttp.actionOf(body, ENTRY_FIELDS)) {
-            APPROVE -> approveOf(body, idempotencyKey)?.let { EntryHttp.respond(service.approveEntry(actor, id, it), ::serializeEntry) }
-            WITHDRAW -> withdrawOf(body, idempotencyKey)?.let { EntryHttp.respond(service.withdrawEntry(actor, id, it), ::serializeEntry) }
+            APPROVE -> approveOf(tree, idempotencyKey)?.let { EntryHttp.respond(service.approveEntry(actor, id, it), ::serializeEntry) }
+            WITHDRAW -> withdrawOf(tree, idempotencyKey)?.let { EntryHttp.respond(service.withdrawEntry(actor, id, it), ::serializeEntry) }
             else -> null
         } ?: EntryHttp.invalid(CODE, "invalid_entry_command", "Invalid, missing or unknown fields for this entry action")
     }
