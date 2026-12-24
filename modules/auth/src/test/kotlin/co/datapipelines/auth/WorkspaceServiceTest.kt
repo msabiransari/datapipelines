@@ -587,6 +587,7 @@ class WorkspaceServiceTest {
             )
         every { repository.findByName("alpha") } returns wsA
         every { userRepository.findByEmail("intruder@elsewhere.org") } returns null
+        every { userRepository.findDirectoryHumanForShare("intruder@elsewhere.org") } returns null
 
         val thrown =
             shouldThrow<InvitationDomainNotAllowedException> {
