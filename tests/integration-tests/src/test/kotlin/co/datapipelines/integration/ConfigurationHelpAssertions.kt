@@ -152,6 +152,7 @@ internal fun assertOnlyPublicSettings(
     val privateValue = FleetHelpRelease.PRIVATE_VALUE
     val placement = SettingsCatalogLoader.loadPackagedReference().reference.single { key in it.keys }
     site.heldValue(FleetHelpRelease.PRIVATE_KEY).first.asText() shouldBe privateValue
+    server.ownSetting(FleetHelpRelease.PRIVATE_KEY).path("actual").asText() shouldBe privateValue
     for (authenticated in listOf(false, true)) {
         val html = ConfigurationHelpRoute("/docs/configuration", authenticated = authenticated).verify(server.origin)
         html shouldNotContain privateValue
@@ -169,27 +170,41 @@ internal fun assertOnlyPublicSettings(
         markdown shouldNotContain privateValue
     }
     val mcp = ConfigurationHelpMcp(server.origin, ConfigurationHelpMcp.mint(server))
-    val docs = entries(mcp.parts())
+    val parts = mcp.parts()
+    parts.forEach { it.toString() shouldNotContain privateValue }
+    val docs = entries(parts)
     docs.getValue(key) shouldContain "- example: `$literal`"
     docs.getValue(key) shouldContain "`left|right` and [the deployment guide](https://datapipelines.co/docs/deployment)"
     docs.getValue(FleetHelpRelease.ENUM_KEY) shouldContain "`` literal`choice ``"
     mcp.resource() shouldNotContain privateValue
     mcp.discovery().toString() shouldNotContain privateValue
-    val fullExport =
-        Path
-            .of(requireNotNull(System.getProperty("dp.configuration.websiteReference")))
-            .parent.parent
-            .resolve("llms-full.txt")
-    for (export in listOf(fullExport, Path.of(requireNotNull(System.getProperty("dp.configuration.skillReference"))))) {
-        check(!Files.readString(export).contains(privateValue)) { "The offline output contained an installation value." }
-    }
-    server.logs() shouldNotContain privateValue
+    assertNoLiveInputInArtifacts(server, privateValue)
     ConfigurationHelpMcp.confinedKey(server).shouldRefuseConfinedKey()
     val denied = ConfigurationHelpMcp(server.origin, null)
     denied
         .invoke("tools/call", mapOf("name" to "docs_get", "arguments" to mapOf("name" to ConfigurationHelpMcp.NAME)))
         .statusCode() shouldBe 401
     denied.invoke("resources/read", mapOf("uri" to ConfigurationHelpMcp.RESOURCE)).statusCode() shouldBe 401
+}
+
+private fun assertNoLiveInputInArtifacts(
+    server: FleetServer,
+    privateValue: String,
+) {
+    val routes = ConfigurationHelpRoute.fixed + ConfigurationHelpRoute.installed + ConfigurationHelpRoute.rejects
+    routes.forEach { it.verify(server.origin) shouldNotContain privateValue }
+    for (path in listOf("/health", "/ready")) {
+        val response = server.get(path, null)
+        response.statusCode() shouldBe 200
+        response.body() shouldNotContain privateValue
+    }
+    val website = Path.of(requireNotNull(System.getProperty("dp.configuration.websiteReference")))
+    val skill = Path.of(requireNotNull(System.getProperty("dp.configuration.skillReference")))
+    val outputs = listOf(website, website.parent.resolve("configuration/index.html"), website.parent.parent.resolve("llms-full.txt"), skill)
+    for (export in outputs) {
+        check(!Files.readString(export).contains(privateValue)) { "The offline output contained an installation value." }
+    }
+    server.logs() shouldNotContain privateValue
 }
 
 private data class HelpProbe(

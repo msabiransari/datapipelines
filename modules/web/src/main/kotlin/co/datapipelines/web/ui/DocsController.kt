@@ -40,7 +40,7 @@ import java.util.concurrent.TimeUnit
  * could disagree.
  *
  * **Raw Markdown since 173** (§C.2): `GET /docs/{slug}.md` — and `GET /docs/{slug}` with
- * `Accept: text/markdown` — serve the packaged Markdown itself, with the same relative-link
+ * `Accept: text/markdown` — serve the prepared Markdown, with the same relative-link
  * rewrite the HTML gets ([DocsCatalog.markdown]). One handler, two patterns: Spring's
  * `produces` negotiation picks it over the HTML handler only when the caller asks for
  * Markdown, so a browser on `/docs/auth` still gets the page. It is the surface an agent

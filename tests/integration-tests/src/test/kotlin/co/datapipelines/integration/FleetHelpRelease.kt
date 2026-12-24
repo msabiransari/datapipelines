@@ -50,9 +50,7 @@ internal enum class FleetHelpRelease(
         (baseline.path("default") as ObjectNode).put("value", OLD_DEFAULT)
         authored.add(baseline)
         when (this) {
-            FIRST -> {
-                Unit
-            }
+            FIRST -> {}
 
             HELP -> {
                 changeHelp(authored, activity, 2, 8, HELP_TEXT)

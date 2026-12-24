@@ -2894,7 +2894,7 @@ Returns the rendered operating core as `text/markdown`, with the same bytes as `
 `datapipelines://docs/skill/{reference}` resolves a document name with an optional `.md` suffix.
 The generated resource `datapipelines://docs/skill/core-configuration` contains the installed public
 configuration reference and uses `docs.read`. It matches `GET /skill/core-configuration.md`.
-An unknown resource name returns `RESOURCE_NOT_FOUND`.
+The server resolves names against the prepared document set. An unknown name returns `RESOURCE_NOT_FOUND`.
 
 ### 7.3 Resource discovery
 
