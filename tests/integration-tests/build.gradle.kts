@@ -112,7 +112,13 @@ balanceIntegrationTestForks(effectiveE2eForks, forkEvery = 64, selectedClasses =
 // current whenever the suite runs; the test itself fails with build instructions if the
 // file is missing (never silently skips — a guard that can skip is not a guard).
 tasks.named<Test>("test") {
-    dependsOn(":modules:app:bootJar")
+    dependsOn(":modules:app:bootJar", ":modules:web:websiteExport", ":modules:mcp-server:docsExport")
+    val website = rootProject.layout.projectDirectory.dir("modules/web/build/website-export")
+    val websiteReference = website.file("docs/configuration.md")
+    val skillReference = rootProject.layout.buildDirectory.file("skill-docs/core-configuration.md")
+    inputs.files(websiteReference, website.file("docs/configuration/index.html"), website.file("llms-full.txt"), skillReference)
+    systemProperty("dp.configuration.websiteReference", websiteReference.asFile.absolutePath)
+    systemProperty("dp.configuration.skillReference", skillReference.get().asFile.absolutePath)
     // CI runs one forked JVM at a time. After #934, Spring's TestContext cache
     // retains at most one entry per test JVM; eviction closes cached contexts and
     // their resources. Manually booted contexts remain their callers' responsibility.

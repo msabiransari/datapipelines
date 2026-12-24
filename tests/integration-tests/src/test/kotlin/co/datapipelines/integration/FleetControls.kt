@@ -63,7 +63,8 @@ internal class FleetControls(
 
     /** The work of a latch, before its first step. */
     private val fence = FleetGate("fence")
-    private val gates = listOf(participant, reads, overview, launch, fence).associateBy { it.name }
+    private val help = FleetHelpControls(start)
+    private val gates = (listOf(participant, reads, overview, launch, fence) + help.gates).associateBy { it.name }
     private val connections = FleetConnections { if (Thread.currentThread().name == READ_THREAD) reads.pass() }
 
     private val captured = ConcurrentHashMap<String, ConfigurationSnapshot>()
@@ -91,7 +92,12 @@ internal class FleetControls(
 
     fun install(context: GenericApplicationContext) {
         this.context = context
-        FleetCatalog.entries.firstOrNull { it.option in start }?.let { installCatalog(it) }
+        val window = { context.getBeanProvider(ActivityWindow::class.java).ifAvailable }
+        FleetCatalog.entries.firstOrNull { it.option in start }?.let { catalog ->
+            val registry = catalog.registry(window)
+            installCatalog(registry, catalog.load(registry))
+        }
+        help.catalog(context, window)?.let { (registry, catalog) -> installCatalog(registry, catalog) }
         context.registerBean("fleetParticipant", ConfigurationParticipant::class.java, Supplier { FleetParticipant() })
         context.registerBean(
             "fleetHints",
@@ -112,15 +118,16 @@ internal class FleetControls(
                     when (bean) {
                         is ConfigurationConnections -> connections.gate(bean)
                         is ConfigurationFence -> heldFence(bean) { fence.pass() }
-                        else -> bean
+                        else -> help.decorate(bean, beanName)
                     }
             },
         )
     }
 
-    private fun installCatalog(catalog: FleetCatalog) {
-        val registry = catalog.registry { context.getBeanProvider(ActivityWindow::class.java).ifAvailable }
-        val loaded = catalog.load(registry)
+    private fun installCatalog(
+        registry: SettingsAdapterRegistry,
+        loaded: SettingsCatalog,
+    ) {
         context.registerBean("fleetCatalog", SettingsCatalog::class.java, Supplier { loaded }, { it.isPrimary = true })
         context.registerBean("fleetAdapters", SettingsAdapterRegistry::class.java, Supplier { registry }, { it.isPrimary = true })
         context.registerBean("fleetWindow", ActivityWindow::class.java, Supplier { FleetWindow() }, { it.isPrimary = true })
@@ -136,7 +143,7 @@ internal class FleetControls(
         )
     }
 
-    fun run(command: List<String>): JsonNode = arranged(command) ?: answered(command)
+    fun run(command: List<String>): JsonNode = arranged(command) ?: help.command(command, context) ?: answered(command)
 
     /** The commands that only arrange this server, or null for one that asks it something. */
     private fun arranged(command: List<String>): JsonNode? =

@@ -1,10 +1,13 @@
 package co.datapipelines.web.skill
 
 import co.datapipelines.mcp.docs.DocSet
+import co.datapipelines.mcp.docs.DocSetSource
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.api.ApiErrors
+import co.datapipelines.web.ui.captureDocumentation
 import jakarta.servlet.http.HttpServletResponse
+import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.http.CacheControl
 import org.springframework.http.HttpHeaders
 import org.springframework.stereotype.Controller
@@ -19,7 +22,7 @@ import java.util.concurrent.TimeUnit
  *
  * This is the delivery for every client that is not Claude Code and speaks no MCP: a Cursor,
  * Codex or Copilot user runs one `curl` and their agent has the manual for THIS deployment —
- * the version it actually runs, rendered at boot from the same [DocSet] the MCP tools and the
+ * the version it actually runs, served from the same [DocSet] the MCP tools and the
  * `datapipelines://docs/skill` resources answer from, so the three surfaces cannot answer
  * differently. `/skill.md` serves the core; `/skill/<name>.md` serves a document by its flat
  * name, one-release aliases (authoring-playbook, connecting, …) resolving to their successors.
@@ -27,7 +30,7 @@ import java.util.concurrent.TimeUnit
  * ## Why it is public
  *
  * It is the manual. It contains no secrets, reads no principal, resolves no workspace and
- * touches no datastore — it returns a constant rendered at boot, and the identical text is
+ * touches no datastore during a read. The identical text is
  * what the MCP surface serves. Requiring a key would only mean an agent cannot learn how to
  * use its key correctly until after it has one, which is the wrong order. The `permitAll`
  * entries carry the same reasoning in `SecurityConfig`.
@@ -57,48 +60,54 @@ import java.util.concurrent.TimeUnit
  * gains a docs-side not-found code, this is the one throw site to change.
  */
 @Controller
-class SkillController(
-    private val docSet: DocSet,
-) {
-    @GetMapping("/skill.md", produces = [MARKDOWN])
-    @ResponseBody
-    fun skill(response: HttpServletResponse): String {
-        cache(response)
-        return docSet.core.markdown
-    }
+class SkillController
+    @Autowired
+    constructor(
+        private val docSet: DocSetSource,
+    ) {
+        constructor(docSet: DocSet) : this(DocSetSource { docSet })
 
-    @GetMapping("/skill/{name}.md", produces = [MARKDOWN])
-    @ResponseBody
-    fun reference(
-        @PathVariable name: String,
-        response: HttpServletResponse,
-    ): String {
-        val body =
-            docSet.resolve(name)?.markdown
-                ?: throw DatapipelinesException(
-                    code = PipelineErrorCodes.Execution.NOT_FOUND,
-                    message = "No manual document '$name'. Read /skill.md — its index lists them all.",
-                    details = mapOf(ApiErrors.REASON to "skill_reference_not_found"),
-                )
-        cache(response)
-        return body
-    }
+        @GetMapping("/skill.md", produces = [MARKDOWN])
+        @ResponseBody
+        fun skill(response: HttpServletResponse): String {
+            val docs = captureDocumentation(response, docSet::capture)
+            cache(response)
+            return docs.core.markdown
+        }
 
-    /**
-     * The same shared-cache window every public route carries: the content is immutable for
-     * the lifetime of a deployed boot, so a re-fetch is only interesting after a deploy.
-     */
-    private fun cache(response: HttpServletResponse) {
-        response.setHeader(
-            HttpHeaders.CACHE_CONTROL,
-            CacheControl.maxAge(MAX_AGE_MINUTES, TimeUnit.MINUTES).cachePublic().headerValue,
-        )
-    }
+        @GetMapping("/skill/{name}.md", produces = [MARKDOWN])
+        @ResponseBody
+        fun reference(
+            @PathVariable name: String,
+            response: HttpServletResponse,
+        ): String {
+            val docs = captureDocumentation(response, docSet::capture)
+            val document =
+                docs.resolve(name)
+                    ?: throw DatapipelinesException(
+                        code = PipelineErrorCodes.Execution.NOT_FOUND,
+                        message = "No manual document '$name'. Read /skill.md — its index lists them all.",
+                        details = mapOf(ApiErrors.REASON to "skill_reference_not_found"),
+                    )
+            if (document.name != DocSet.CONFIGURATION_NAME) cache(response)
+            return document.markdown
+        }
 
-    private companion object {
-        /** Markdown, explicitly charset-qualified: the manual is full of em dashes and `→`. */
-        const val MARKDOWN = "text/markdown;charset=UTF-8"
+        /**
+         * The same shared-cache window every public route carries: the content is immutable for
+         * the lifetime of a deployed boot, so a re-fetch is only interesting after a deploy.
+         */
+        private fun cache(response: HttpServletResponse) {
+            response.setHeader(
+                HttpHeaders.CACHE_CONTROL,
+                CacheControl.maxAge(MAX_AGE_MINUTES, TimeUnit.MINUTES).cachePublic().headerValue,
+            )
+        }
 
-        const val MAX_AGE_MINUTES = 15L
+        private companion object {
+            /** Markdown, explicitly charset-qualified: the manual is full of em dashes and `→`. */
+            const val MARKDOWN = "text/markdown;charset=UTF-8"
+
+            const val MAX_AGE_MINUTES = 15L
+        }
     }
-}

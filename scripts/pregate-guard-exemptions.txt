@@ -240,6 +240,7 @@ waived-for-cost co.datapipelines.integration.JarSmokeE2eTest  starts a container
 waived-for-cost co.datapipelines.integration.ConfigurationBootstrapIntegrationTest  starts a container or context: PostgreSQLContainer and SpringApplicationBuilder
 waived-for-cost co.datapipelines.integration.ConfigurationCommandsIntegrationTest  starts a container or context: PostgreSQLContainer and SpringApplicationBuilder
 waived-for-cost co.datapipelines.integration.ConfigurationFleetIntegrationTest  starts a container or context: GenericContainer, PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.ConfigurationHelpIntegrationTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ConfigurationUpgradeIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ManagedLakeDeliveryE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.TaxiVsRideshareFourEngineE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer

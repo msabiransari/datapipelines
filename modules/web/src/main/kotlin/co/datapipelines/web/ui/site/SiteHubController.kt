@@ -1,8 +1,11 @@
 package co.datapipelines.web.ui.site
 
 import co.datapipelines.web.ui.DocsCatalog
+import co.datapipelines.web.ui.DocsCatalogSource
 import co.datapipelines.web.ui.ShellPage
+import co.datapipelines.web.ui.captureDocumentation
 import jakarta.servlet.http.HttpServletResponse
+import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.stereotype.Controller
 import org.springframework.ui.Model
 import org.springframework.web.bind.annotation.GetMapping
@@ -20,21 +23,26 @@ import org.springframework.web.bind.annotation.GetMapping
  * as the tool count.
  */
 @Controller
-class SiteHubController(
-    private val docs: DocsCatalog,
-) : ShellPage {
-    @GetMapping("/use-cases")
-    fun useCases(
-        model: Model,
-        response: HttpServletResponse,
-    ): String = PublicPage.render(model, response, SitePages.USE_CASES, faq = SiteFaqsHub.USE_CASES)
+class SiteHubController
+    @Autowired
+    constructor(
+        private val docs: DocsCatalogSource,
+    ) : ShellPage {
+        constructor(docs: DocsCatalog) : this(DocsCatalogSource { docs })
 
-    @GetMapping("/explore")
-    fun explore(
-        model: Model,
-        response: HttpServletResponse,
-    ): String {
-        model.addAttribute("exploreGroups", SiteExplore.groups(docs))
-        return PublicPage.render(model, response, SitePages.EXPLORE)
+        @GetMapping("/use-cases")
+        fun useCases(
+            model: Model,
+            response: HttpServletResponse,
+        ): String = PublicPage.render(model, response, SitePages.USE_CASES, faq = SiteFaqsHub.USE_CASES)
+
+        @GetMapping("/explore")
+        fun explore(
+            model: Model,
+            response: HttpServletResponse,
+        ): String {
+            val catalog = captureDocumentation(response, docs::capture)
+            model.addAttribute("exploreGroups", SiteExplore.groups(catalog))
+            return PublicPage.render(model, response, SitePages.EXPLORE)
+        }
     }
-}

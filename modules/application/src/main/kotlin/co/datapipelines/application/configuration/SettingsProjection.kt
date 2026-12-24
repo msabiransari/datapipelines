@@ -1,11 +1,68 @@
 package co.datapipelines.application.configuration
 
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.node.ArrayNode
+import com.fasterxml.jackson.databind.node.ObjectNode
+
 /**
  * The public view of the catalog: every descriptor by category and then key, with the documented fields and no others. It
  * holds release definitions only, so no installation's value, status or credential can appear in it.
  */
 object SettingsProjection {
     fun of(catalog: SettingsCatalog): List<Map<String, Any>> = catalog.settings.map(::descriptor)
+
+    /**
+     * PostgreSQL JSONB preserves values and array order, but sorts object members. Use the packaged public definitions
+     * for member order where they know the exact setting and field. Every displayed value still comes from [installed].
+     */
+    fun forInstalledHelp(
+        installed: SettingsCatalog,
+        release: SettingsCatalog,
+    ): List<Map<String, Any>> {
+        val ordered = of(release).associateBy { it.getValue("key") }
+        return of(installed).map { descriptor ->
+            val order = ordered[descriptor.getValue("key")].orEmpty()
+            descriptor.mapValues { (field, value) -> alignOrder(value, order[field]) ?: value }
+        }
+    }
+
+    private fun alignOrder(
+        value: Any?,
+        order: Any?,
+    ): Any? =
+        when {
+            value is ObjectNode && order is ObjectNode -> {
+                orderObject(value, order)
+            }
+
+            value is ArrayNode && order is ArrayNode -> {
+                value.arrayNode().apply { value.forEachIndexed { index, item -> add(alignOrder(item, order.get(index)) as JsonNode) } }
+            }
+
+            value is Map<*, *> && order is Map<*, *> -> {
+                keysInOrder(value.keys, order.keys).associateWith { alignOrder(value[it], order[it]) }
+            }
+
+            else -> {
+                value
+            }
+        }
+
+    private fun orderObject(
+        value: ObjectNode,
+        order: ObjectNode,
+    ): ObjectNode {
+        val keys = value.properties().mapTo(linkedSetOf()) { it.key }
+        val positions = order.properties().mapTo(linkedSetOf()) { it.key }
+        val result = value.objectNode()
+        keysInOrder(keys, positions).forEach { key -> result.set<JsonNode>(key, alignOrder(value.get(key), order.get(key)) as JsonNode) }
+        return result
+    }
+
+    private fun <T> keysInOrder(
+        keys: Set<T>,
+        positions: Set<T>,
+    ): List<T> = positions.filter { it in keys } + keys.filterNot { it in positions }
 
     private fun descriptor(setting: InstalledSetting): Map<String, Any> =
         buildMap {

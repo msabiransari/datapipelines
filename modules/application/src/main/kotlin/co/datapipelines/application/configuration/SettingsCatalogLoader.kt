@@ -8,16 +8,23 @@ class SettingsCatalogLoader(
     private val adapters: SettingsAdapterRegistry = SettingsAdapterRegistry.PRODUCTION,
 ) {
     /** The catalog packaged with this build. */
-    fun loadPackaged(): SettingsCatalog {
-        val stream = SettingsCatalogLoader::class.java.getResourceAsStream(RESOURCE)
-        return load(checkNotNull(stream) { "The build does not package $RESOURCE" }.use { it.readBytes() })
-    }
+    fun loadPackaged(): SettingsCatalog = load(packagedBytes())
 
     fun load(bytes: ByteArray): SettingsCatalog = load(bytes, adapters, allowEmpty = false)
 
     companion object {
         /** Where the module packages the repository's `config/settings.yml`. */
         const val RESOURCE = "/config/settings.yml"
+
+        /** Loads packaged public definitions and authored placement without binding any setting consumers. */
+        fun loadPackagedReference(): SettingsCatalog = loadReference(packagedBytes())
+
+        internal fun loadReference(bytes: ByteArray): SettingsCatalog = load(bytes, adapters = null, allowEmpty = false)
+
+        private fun packagedBytes(): ByteArray =
+            checkNotNull(SettingsCatalogLoader::class.java.getResourceAsStream(RESOURCE)) {
+                "The build does not package $RESOURCE"
+            }.use { it.readBytes() }
 
         /**
          * Reads a catalog that an earlier build published, to compare histories. Every rule of the file itself still holds. Its

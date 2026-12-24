@@ -1,6 +1,9 @@
 package co.datapipelines.mcp
 
+import co.datapipelines.application.configuration.SettingsCatalogLoader
+import co.datapipelines.application.configuration.SettingsProjection
 import co.datapipelines.calculators.CalculatorRegistry
+import co.datapipelines.mcp.docs.ConfigurationReferenceGenerator
 import co.datapipelines.mcp.docs.DocArea
 import co.datapipelines.mcp.docs.DocSet
 import co.datapipelines.pipeline.NodeType
@@ -74,6 +77,53 @@ class DocSetStructureTest {
             withClue("$tool's section does not carry its catalogued permission `$permission`") {
                 doc.markdown shouldContain "`$permission`"
             }
+        }
+    }
+
+    @Test
+    fun `configuration continuations pack whole entries with all of their public fields`() {
+        val category = "Budget check"
+        val source = SettingsProjection.of(SettingsCatalogLoader.loadPackagedReference()).take(2)
+        val fields =
+            source.mapIndexed { index, entry ->
+                entry +
+                    mapOf(
+                        "category" to category,
+                        "description" to "Configuration description $index. " + "d".repeat(if (index == 0) 6_600 else 7_800),
+                        "example_help" to "Configuration example $index. " + "x".repeat(if (index == 0) 3_300 else 7_800),
+                    )
+            }
+        val configuration = ConfigurationReferenceGenerator.render(fields)
+        configuration.sections.single().id shouldBe "budget-check"
+        val docs = DocSet(docSet.docs + configuration)
+        val get = DocsGetTool { docs }
+        val entries = mutableListOf<Pair<String, String>>()
+        var section: String? = "budget-check"
+        val seen = mutableSetOf<String>()
+        while (section != null) {
+            check(seen.add(section))
+            val part = get.call(McpArguments(mapOf("name" to configuration.name, "section" to section)), McpFixtures.ctx()) as Map<*, *>
+            val markdown = part["markdown"] as String
+            (markdown.length <= DocSet.BUDGET_CHARS) shouldBe true
+            val chunks = markdown.split("\n### ").drop(1)
+            chunks.size shouldBe 1
+            entries += chunks.map { it.substringBefore('\n').trim('`') to it.substringAfter('\n') }
+            section = part["next"] as String?
+        }
+        seen.toList() shouldBe listOf("budget-check", "budget-check-2")
+        entries.map { it.first } shouldBe source.map { it.getValue("key") }
+        fields.zip(entries).forEach { (descriptor, entry) ->
+            val values =
+                entry.second
+                    .lineSequence()
+                    .filter { it.startsWith("- ") }
+                    .map { it.removePrefix("- ") }
+                    .associate { it.substringBefore(": ") to it.substringAfter(": ") }
+            values.keys shouldBe descriptor.keys - "key"
+            values.getValue("description") shouldBe descriptor.getValue("description")
+            values.getValue("example_help") shouldBe descriptor.getValue("example_help")
+            values.getValue("example").isNotBlank() shouldBe true
+            values.getValue("default").isNotBlank() shouldBe true
         }
     }
 

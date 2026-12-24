@@ -1494,7 +1494,7 @@
         "mcp:ws_admin": "✓",
         "dashboard_viewer": "✗"
       },
-      "restriction": "The shipped skill docs — a property of the build. MCP: docs_list, docs_get"
+      "restriction": "The served skill manual and installed public setting help. MCP: docs_list, docs_get"
     },
     "promotion.read": {
       "member_roles": {
@@ -16060,7 +16060,7 @@
       ],
       "denial": "refused",
       "replacement": "current_protocol_or_public_content",
-      "inapplicable": "no principal · no write · packaged Markdown"
+      "inapplicable": "no principal · no write · packaged prose and prepared installed public settings"
     },
     {
       "id": "handler|public GET /docs/{slug} DocsController#markdown",
@@ -16091,7 +16091,7 @@
       ],
       "denial": "refused",
       "replacement": "current_protocol_or_public_content",
-      "inapplicable": "no principal · no write · packaged Markdown"
+      "inapplicable": "no principal · no write · packaged prose and prepared installed public settings"
     },
     {
       "id": "handler|public GET /docs/{slug}.md DocsController#markdown",
@@ -16122,7 +16122,7 @@
       ],
       "denial": "refused",
       "replacement": "current_protocol_or_public_content",
-      "inapplicable": "no principal · no write · packaged Markdown"
+      "inapplicable": "no principal · no write · packaged prose and prepared installed public settings"
     },
     {
       "id": "handler|public GET /dp-lake SitePagesController#dpLake",
@@ -16525,7 +16525,7 @@
       ],
       "denial": "refused",
       "replacement": "current_protocol_or_public_content",
-      "inapplicable": "no principal · no write · packaged Markdown"
+      "inapplicable": "no principal · no write · packaged prose and prepared installed public settings"
     },
     {
       "id": "handler|public GET /llms.txt LlmsTxtController#index",
@@ -19003,7 +19003,7 @@
       ],
       "denial": "Only the documented effect is permitted.",
       "replacement": "current_protocol_or_public_content",
-      "inapplicable": "The in-product spec index: packaged Markdown, no principal, no datastore, already public in the AGPL repo.",
+      "inapplicable": "The public documentation index lists fixed titles and summaries from the packaged manuals.",
       "marker": "073"
     },
     {
@@ -19035,7 +19035,7 @@
       ],
       "denial": "Only the documented effect is permitted.",
       "replacement": "current_protocol_or_public_content",
-      "inapplicable": "One packaged spec per slug, rendered from the jar or raw at its .md twin (173); the same text is public on GitHub.",
+      "inapplicable": "Public HTML and Markdown serve packaged prose and the prepared installed settings reference.",
       "marker": "073"
     },
     {
@@ -19419,7 +19419,7 @@
       ],
       "denial": "Only the documented effect is permitted.",
       "replacement": "current_protocol_or_public_content",
-      "inapplicable": "The full llms.txt: every packaged doc's Markdown, already public at its own .md route and on GitHub.",
+      "inapplicable": "The public Markdown aggregate includes packaged documentation and the prepared installed settings reference.",
       "marker": "173"
     },
     {
@@ -20123,7 +20123,7 @@
       ],
       "denial": "Only the documented effect is permitted.",
       "replacement": "current_protocol_or_public_content",
-      "inapplicable": "The manual's guides and references, rendered at boot from resources packaged in this jar.",
+      "inapplicable": "The public manual serves packaged guides and the prepared installed configuration reference.",
       "marker": "095"
     },
     {

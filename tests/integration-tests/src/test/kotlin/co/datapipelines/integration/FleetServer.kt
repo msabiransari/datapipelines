@@ -37,6 +37,7 @@ internal class FleetServer(
     private val commands = AtomicInteger()
     private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(HTTP_SECONDS)).build()
     val alive: Boolean get() = process.alive
+    val pid: Long get() = process.pid
 
     /** True once the web server has opened its port. */
     val listening: Boolean get() = ConfigurationBootProcess.PORT.containsMatchIn(process.logs())
@@ -45,6 +46,8 @@ internal class FleetServer(
             requireNotNull(ConfigurationBootProcess.PORT.find(process.logs())) { "the server does not listen" }
                 .groupValues[1]
                 .toInt()
+
+    val origin: URI get() = URI.create("http://127.0.0.1:$port")
 
     fun logs(): String = process.logs()
 

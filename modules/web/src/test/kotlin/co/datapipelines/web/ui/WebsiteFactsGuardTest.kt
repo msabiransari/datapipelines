@@ -9,6 +9,8 @@ import co.datapipelines.executor.ResultUrlFactory
 import co.datapipelines.mcp.McpExecutionRunner
 import co.datapipelines.mcp.McpServerAutoConfiguration
 import co.datapipelines.mcp.McpToolCatalog
+import co.datapipelines.mcp.docs.DocSet
+import co.datapipelines.mcp.docs.DocSetSource
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.templates.TemplateValidator
@@ -230,12 +232,7 @@ class WebsiteFactsGuardTest {
                 templateService = mockk<co.datapipelines.templates.TemplateService>(),
                 templateEvaluateService = mockk<co.datapipelines.application.templates.TemplateEvaluateService>(),
                 templateDrafts = mockk<co.datapipelines.templates.TemplateDraftService>(),
-                docSet =
-                    mockk<org.springframework.beans.factory.ObjectProvider<co.datapipelines.mcp.docs.DocSet>>().also {
-                        every { it.getObject() } returns
-                            co.datapipelines.mcp.docs
-                                .DocSet(emptyList())
-                    },
+                docSet = mockk<ObjectProvider<DocSetSource>> { every { getObject() } returns DocSetSource { DocSet(emptyList()) } },
                 // #10 L1b — the visualization/dashboard tools' collaborators; never queried here.
                 visualizationService = mockk<co.datapipelines.visualization.VisualizationService>(),
                 dashboardService = mockk<co.datapipelines.visualization.DashboardService>(),

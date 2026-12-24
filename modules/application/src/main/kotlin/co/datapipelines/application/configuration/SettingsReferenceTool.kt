@@ -28,7 +28,7 @@ object SettingsReferenceTool {
         val (settings, manual, output) = args.drop(1).map(Path::of)
         return try {
             val committed = Files.readString(manual)
-            val rendered = SettingsReferenceRenderer.render(SettingsCatalogLoader().load(Files.readAllBytes(settings)), committed)
+            val rendered = SettingsReferenceRenderer.render(SettingsCatalogLoader.loadReference(Files.readAllBytes(settings)), committed)
             output.toAbsolutePath().parent?.let(Files::createDirectories)
             Files.writeString(output, rendered)
             if (args[0] == "check") difference(committed, rendered) else null
