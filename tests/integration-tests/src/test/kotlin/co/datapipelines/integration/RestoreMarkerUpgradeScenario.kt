@@ -126,8 +126,8 @@ internal class RestoreMarkerUpgradeScenario(
 
         biz.applied(legacy.held.revokeFirst(), legacy.admin)
         biz.sweep()
-        biz.membersOf(legacy.held.pair.principalId) shouldBe 3L
-        biz.releasesOf(legacy.held.pair.principalId) shouldBe 0L
+        biz.holdMembersOf(legacy.held.pair.principalId) shouldBe 3L
+        biz.holdReleasesOf(legacy.held.pair.principalId) shouldBe 0L
     }
 
     /** Both readers accept the ordinary F02 settlement of a grant made after the post-upgrade quarantine. */
@@ -147,11 +147,11 @@ internal class RestoreMarkerUpgradeScenario(
 
         val held = biz.heldPair(harness, legacy.admin, legacy.scope, legacy.roles)
         biz.applied(held.revokeFirst(), legacy.admin)
-        biz.membersOf(held.pair.principalId) shouldBe 3L
+        biz.holdMembersOf(held.pair.principalId) shouldBe 3L
         first.stageActivation(checkNotNull(scopes.activation), held.pair)
         biz.sweep()
-        biz.membersOf(held.pair.principalId) shouldBe 0L
-        biz.releasesOf(held.pair.principalId) shouldBe 1L
+        biz.holdMembersOf(held.pair.principalId) shouldBe 0L
+        biz.holdReleasesOf(held.pair.principalId) shouldBe 1L
     }
 
     private companion object {

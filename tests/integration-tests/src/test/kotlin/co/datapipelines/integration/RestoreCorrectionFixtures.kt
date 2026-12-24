@@ -187,14 +187,14 @@ internal fun BusinessContractScenario.heldPair(
     applied(first, admin)
     applied(second, admin)
     harness.stageLegacyOverlap(first.assignmentId, second.assignmentId)
-    membersOf(person) shouldBe 4L
+    holdMembersOf(person) shouldBe 4L
     return HeldFixture(BusinessAssignmentHeldPair(person, tenant), first.assignmentId, scope)
 }
 
-internal fun BusinessContractScenario.membersOf(person: UUID): Long =
+internal fun BusinessContractScenario.holdMembersOf(person: UUID): Long =
     checkNotNull(text("SELECT count(*)::text FROM business_auth.assignment_hold_members WHERE principal_id = ?", person)).toLong()
 
-internal fun BusinessContractScenario.releasesOf(person: UUID): Long =
+internal fun BusinessContractScenario.holdReleasesOf(person: UUID): Long =
     checkNotNull(
         text(
             """

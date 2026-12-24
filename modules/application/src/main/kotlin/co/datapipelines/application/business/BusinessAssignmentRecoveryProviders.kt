@@ -86,8 +86,8 @@ internal class BusinessAssignmentRecoveryProviders(
     }
 
     companion object {
-        private const val SCOPE_OBSERVER = "scope_observer"
-        private const val EVIDENCE_PROVIDER = "evidence_provider"
+        private const val SCOPE_OBSERVER = "scope-observer"
+        private const val EVIDENCE_PROVIDER = "evidence-provider"
         private val log = LoggerFactory.getLogger(BusinessAssignmentRecoveryProviders::class.java)
 
         /** True for the answer of a provider that threw, and for no answer a provider gave itself. */
@@ -117,7 +117,7 @@ internal class BusinessAssignmentRecoveryProviders(
             } catch (ex: DataAccessException) {
                 throw ex
             } catch (ex: Exception) {
-                logFailure(provider, "is_current", ex)
+                logFailure(provider, "is-current", ex)
                 false
             }
 

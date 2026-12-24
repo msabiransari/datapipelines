@@ -25,7 +25,7 @@ internal class HeldCompletionFailureScenario(
             var failed = 0
             whileCompletionFails(failure, older, listOf(worker, other)) { arm ->
                 for (tick in 0 until TICKS) {
-                    if (biz.releasesOf(younger) != 0L) break
+                    if (biz.holdReleasesOf(younger) != 0L) break
                     arm()
                     failed +=
                         (if (tick % 2 == 0) worker else other)
@@ -33,10 +33,10 @@ internal class HeldCompletionFailureScenario(
                             .tick()
                             .failed
                 }
-                biz.releasesOf(younger) shouldBe 1L
-                biz.membersOf(younger) shouldBe 0L
-                biz.releasesOf(older) shouldBe 0L
-                biz.membersOf(older) shouldBe 3L
+                biz.holdReleasesOf(younger) shouldBe 1L
+                biz.holdMembersOf(younger) shouldBe 0L
+                biz.holdReleasesOf(older) shouldBe 0L
+                biz.holdMembersOf(older) shouldBe 3L
                 biz.dueAt(older) shouldBeGreaterThan dueBefore
                 biz.attemptsOf(older) shouldBe failed.toLong()
                 failed.toLong() shouldBeGreaterThan 0L
@@ -47,8 +47,8 @@ internal class HeldCompletionFailureScenario(
                 )
                 other.recovery.runtime.tick()
             }
-            biz.releasesOf(older) shouldBe 1L
-            biz.releasesOf(younger) shouldBe 1L
+            biz.holdReleasesOf(older) shouldBe 1L
+            biz.holdReleasesOf(younger) shouldBe 1L
         }
     }
 
@@ -68,7 +68,7 @@ internal class HeldCompletionFailureScenario(
             List(2) {
                 val held = biz.heldPair(harness, admin, scope, roles)
                 biz.applied(held.revokeFirst(), admin)
-                biz.membersOf(held.pair.principalId) shouldBe 3L
+                biz.holdMembersOf(held.pair.principalId) shouldBe 3L
                 held.pair
             }
         worker.stageActivation(activation, *pairs.toTypedArray())
