@@ -271,6 +271,7 @@ These framework key paths appear in `application.yml` as internal wiring. They a
 | Path | Why it exists |
 |---|---|
 | `spring.application.name` | Log/metric attribution (`datapipelines`) |
+| `spring.http.converters.preferred-json-mapper` | `jackson2` keeps MVC on the configured Jackson 2 mapper so it enforces the request depth limit. |
 | `spring.flyway.enabled` | `true`: enables startup metadata migrations through Boot's Flyway auto-configuration. |
 | `spring.flyway.locations` | `classpath:db/migration,classpath:db/downgrade-barrier`: migration scripts packaged by the app module — the versioned scripts, and the repeatable downgrade barrier (#1037; [Metadata DB §7.4](metadata-db.md#74-rolling-back-v65-published-method-identities-1037)) kept in its own location so tooling that applies the versioned scripts by name never meets it. |
 | `spring.flyway.baseline-on-migrate` | `false`: do not automatically baseline a pre-existing nonempty schema; follow [Deployment §8.2](deployment.md#82-database-migrations). |
@@ -286,6 +287,7 @@ These framework key paths appear in `application.yml` as internal wiring. They a
 | `db-scheduler.shutdown-max-wait` | Delegates to the scheduler shutdown budget in §3.29, adding `s`. |
 | `db-scheduler.table-name` | `scheduled_tasks`: metadata table used by the scheduler library. |
 | `db-scheduler.immediate-execution-enabled` | `true`: wake the local scheduler when an execution is scheduled. |
+| `management.endpoint.health.probes.enabled` | `false` disables Boot's liveness and readiness groups to keep management health status-only. Use the application's `/health` and `/ready` probes. |
 | `management.endpoints.web.exposure.include` | `"health,prometheus"` — served on the **management port** only, both anonymously there: the port, not a credential, is the boundary ([Observability §4.2](observability.md#42-exposure), [§6.4](observability.md#64-actuator-security)). Widening it does not widen the anonymous surface — the permit names the two paths (auth.md §8.6.1), so any further endpoint needs a session. **Must not be set to `""` or `exclude: "*"`:** Spring's `@ConditionalOnAvailableEndpoint` keys bean creation off exposure, so an empty include falls back to Boot's default set (re-exposing health on whatever port serves actuator), and excluding everything deletes the `HealthEndpoint` bean the root `/health` controller injects — context startup fails outright. |
 | `management.health.diskspace.enabled` | `false` — the health contract has no disk component ([REST API §11.1](rest-api.md#111-health-check)) |
 
@@ -886,6 +888,9 @@ Complete — a deployment assembled from this block gets the framework wiring (�
 spring:
   application:
     name: datapipelines
+  http:
+    converters:
+      preferred-json-mapper: jackson2
   datasource:
     url: ${SPRING_DATASOURCE_URL}
     username: ${SPRING_DATASOURCE_USERNAME}
@@ -924,6 +929,10 @@ management:
     web:
       exposure:
         include: "health,prometheus"   # both anonymous on this port; never "" and never exclude:"*" — see §3.14
+  endpoint:
+    health:
+      probes:
+        enabled: false
   health:
     diskspace:
       enabled: false

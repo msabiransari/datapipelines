@@ -42,14 +42,16 @@ class PublishedRequestBodyCodecTest {
     private fun refused(outcome: PublishedRequestBodyCodec.Outcome) =
         outcome.shouldBeInstanceOf<PublishedRequestBodyCodec.Outcome.Refused>()
 
-    private fun entryReason(outcome: PublishedRequestBodyCodec.Outcome): Any? {
+    private fun entryReason(outcome: PublishedRequestBodyCodec.Outcome): Any? = errorEntry(outcome)["reason"]
+
+    private fun errorEntry(outcome: PublishedRequestBodyCodec.Outcome): Map<*, *> {
         val refusal = refused(outcome)
         refusal.status shouldBe HttpStatus.BAD_REQUEST
         refusal.code shouldBe PipelineErrorCodes.EndpointRequest.INVALID
         val entry = (refusal.details["errors"] as List<*>).single() as Map<*, *>
         entry["code"] shouldBe PipelineErrorCodes.EndpointRequest.BODY_INVALID
         entry["parameter"] shouldBe null
-        return entry["reason"]
+        return entry
     }
 
     @Test
@@ -101,6 +103,13 @@ class PublishedRequestBodyCodecTest {
 
     @Test
     fun `syntax, duplicates, roots, a missing required body and a body on a bodyless route are one 400 entry`() {
+        val badName = read("""{"\ud800\u0041":1}""")
+        val entry = errorEntry(badName)
+        entry["reason"] shouldBe "invalid_encoding"
+        entry["offset"] shouldBe 18L
+        refused(badName).details.toString() shouldNotContain "Broken surrogate pair"
+        refused(badName).details.toString() shouldNotContain "0x0041"
+        refused(badName).details.toString() shouldNotContain """\ud800"""
         entryReason(read("""{"a":1""")) shouldBe "malformed_json"
         entryReason(read("""{"sku":"secret","sku":"secret"}""")) shouldBe "duplicate_member"
         entryReason(read("\"secret\"")) shouldBe "invalid_root"

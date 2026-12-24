@@ -5,6 +5,7 @@ import org.springframework.http.HttpOutputMessage
 import org.springframework.http.MediaType
 import org.springframework.http.converter.AbstractHttpMessageConverter
 import org.springframework.http.converter.HttpMessageNotReadableException
+import org.springframework.http.server.ServletServerHttpResponse
 import java.io.IOException
 import java.io.OutputStream
 
@@ -44,7 +45,10 @@ class CsvDownloadConverter : AbstractHttpMessageConverter<CsvDownload>(TEXT_CSV)
         outputMessage: HttpOutputMessage,
     ) {
         try {
-            download.writeTo(outputMessage.body)
+            // Opening the body applies the headers. Framework 7 suppresses page flushes on that stream.
+            val body = outputMessage.body
+            val stream = (outputMessage as? ServletServerHttpResponse)?.servletResponse?.outputStream ?: body
+            download.writeTo(stream)
         } catch (e: IOException) {
             throw e // the client went away: the advice's #562 recognition needs the original
         } catch (
