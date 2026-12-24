@@ -1,9 +1,9 @@
 # Datasources Specification
 
-**Status:** v2.98 (frozen contract — additive-only changes after this point)
+**Status:** v2.99 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md) · [Enums](enums.md) · [Configuration](configuration.md) · [Metadata DB](metadata-db.md) · [Pipeline Contract](pipeline-contract.md)
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-24
 
 ---
 
@@ -1995,6 +1995,7 @@ fixture) get their Testcontainers twin.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-24 | v2.99 | 834 (#834) | §5.3, *Discard*: the Hikari reference names HikariCP 7.0.2, the line Spring Boot 4.1 manages; `HikariDataSource.evictConnection` is unchanged from 6.3.3, so the discard contract is unchanged. |
 | 2026-12-22 | v2.98 | #1329 — renumbered at merge after #1022's v2.97 | §8C.10, the egress-proxy bullet: a managed generation's build order as `LakeInstanceInitializer` runs it since #1321 — the adapter's and the plan's extension, catalog and schema setup before `SET http_proxy`, the proxy before the first view, the CA warm-up's strict proxy clear and restore, then the lockdown — and that an engine without the bundled extension directory fetches a missing extension directly, not through the store-only proxy. Text only; no behaviour change. |
 | 2026-12-21 | v2.97 | 1022 (#1022) | §5.2 logs `lake.generation_retired` with its closed initiating `trigger` on every actual `LAKE` generation retirement; §5.7 adds optional `cause` to `dp:datasource-invalidated`, bounded comparison for foreign `projection_repair` envelopes, unconditional `peer_invalidation` retirement otherwise, and identity/version-disciplined reconciliation; §8C.10 *Freshness* documents duplicate projection-repair suppression and mandatory fallback even at K. |
 | 2026-12-12 | v2.96 | #1264 — renumbered at merge after #1237's v2.95 | §4.2A: the LAKE adapter renders a temporary S3 output secret for the trusted compaction scratch initializer. |

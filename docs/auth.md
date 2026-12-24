@@ -1,9 +1,9 @@
 # Auth & Security Specification
 
-**Status:** v3.113 (revised — see Change Log)
+**Status:** v3.114 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
-**Last updated:** 2026-12-18
+**Last updated:** 2026-12-24
 
 ---
 
@@ -1983,6 +1983,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-24 | v3.114 | 834 (#834) | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** §12.2: the session dependency is replaced. Internal session JWTs now use `com.nimbusds:nimbus-jose-jwt` (HS256), the JOSE library Spring Security's OIDC decoder already uses; the wire format, claims, key bytes and the expired/invalid split are unchanged, so a session issued before the move stays valid after it. |
 | 2026-12-18 | v3.113 | 1293 (#1293 round 6) | **§5.5, §5A.8 and §10.1A:** the provider callback uses one metadata connection. MFA completion resolves the workspace between two provider checks and commits its protected writes under the second check. |
 | 2026-12-18 | v3.112 | 1293 (#1293 round 5) | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** §5.5: the provider pin of a sign-in, compared under a share lock on the provider row and carried through MFA on the challenge row. §6.1: provider sessions carry `provider_id` and `provider_rev`; reissues copy them. §6.3: an `oidc` session without a complete pin, or whose provider is no longer usable at that revision, is refused. Service key pins and native return origins are checked against operator configuration. |
 | 2026-12-16 | v3.111 | 1289 (#1289, R02b result recovery) | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** §7.7 gains the paragraph on executions that wait for a shared result. |

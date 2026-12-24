@@ -1,11 +1,15 @@
 package co.datapipelines.auth
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.nimbusds.jwt.SignedJWT
+import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import org.junit.jupiter.api.Test
 import java.time.Clock
 import java.time.Instant
@@ -307,6 +311,68 @@ class JwtServiceTest {
         }.message shouldBe "Unexpected JWT algorithm: HS512"
     }
 
+    /**
+     * #834 r4: exactly HS512 keeps its named refusal (the 64-byte key case above). Every other algorithm, the matrix's
+     * HS384 row and RS256 included, is refused with the fixed reason, never with the header's own text.
+     */
+    @Test
+    fun `an algorithm other than HS256 and HS512 is refused with the fixed reason`() {
+        val live = UntrustedSessionHeaders.liveMembers()
+        assertSoftly {
+            shouldThrow<SessionInvalidException> {
+                service.validate(SessionTokenCrafter.signed(secretBytes, """{"alg":"HS384"}""", *live, mac = "HmacSHA384"))
+            }.message shouldBe UntrustedSessionHeaders.SESSION_INVALID
+            shouldThrow<SessionInvalidException> {
+                service.validate(SessionTokenCrafter.signed(secretBytes, """{"alg":"RS256"}""", *live))
+            }.message shouldBe UntrustedSessionHeaders.SESSION_INVALID
+        }
+    }
+
+    /**
+     * #834 r4 (834-r3.2): a header value the caller wrote never reaches the refusal reason, which `AuthErrorWriter` returns
+     * as `error.message` on the 401. Each input is its own case, so one leak cannot hide another; the parser control
+     * proves Nimbus hands the supplied value to the header check, so a parse failure cannot pass for the fix.
+     */
+    @Test
+    fun `a token-supplied algorithm in markup never reaches the refusal reason`() {
+        refusedWithoutEcho(UntrustedSessionHeaders.algHeader(UntrustedSessionHeaders.ALG_MARKUP), UntrustedSessionHeaders.ALG_MARKUP)
+    }
+
+    @Test
+    fun `a token-supplied algorithm sentinel never reaches the refusal reason`() {
+        refusedWithoutEcho(UntrustedSessionHeaders.algHeader(UntrustedSessionHeaders.ALG_SENTINEL), UntrustedSessionHeaders.ALG_SENTINEL)
+    }
+
+    @Test
+    fun `a token-supplied type in text never reaches the refusal reason`() {
+        refusedWithoutEcho(UntrustedSessionHeaders.typHeader(UntrustedSessionHeaders.TYP_TEXT), UntrustedSessionHeaders.TYP_TEXT)
+    }
+
+    @Test
+    fun `a token-supplied type sentinel never reaches the refusal reason`() {
+        refusedWithoutEcho(UntrustedSessionHeaders.typHeader(UntrustedSessionHeaders.TYP_SENTINEL), UntrustedSessionHeaders.TYP_SENTINEL)
+    }
+
+    private fun refusedWithoutEcho(
+        header: String,
+        marker: String,
+    ) {
+        val members = UntrustedSessionHeaders.liveMembers()
+        withClue("positive control: the same claims under the plain HS256 header validate") {
+            service.validate(SessionTokenCrafter.hs256(secretBytes, *members)).subject shouldBe PreUpgradeSessions.USER_ID
+        }
+        val token = SessionTokenCrafter.signed(secretBytes, header, *members)
+        val parsed = SignedJWT.parse(token).header
+        withClue("parser control: Nimbus passes the supplied value to the header check") {
+            listOfNotNull(parsed.algorithm.name, parsed.type?.type) shouldContain marker
+        }
+        val message = shouldThrow<SessionInvalidException> { service.validate(token) }.message
+        assertSoftly {
+            message shouldBe UntrustedSessionHeaders.SESSION_INVALID
+            message.orEmpty() shouldNotContain marker
+        }
+    }
+
     private data class Verdict(
         val name: String,
         val token: String,
@@ -358,6 +424,57 @@ class JwtServiceTest {
         const val VALID = "valid"
         const val EXPIRED = "expired"
         const val INVALID = "invalid"
+    }
+}
+
+/**
+ * #834 r4 (834-r3.2): session headers carrying caller-written text, each paired with the marker that must never reach a
+ * refusal message. Two are the reviewer's own examples; two are plain alphanumeric sentinels, so a message that only
+ * escaped the markup could not pass. `JwtServiceTest` and `AuthHttpBoundaryTest` send these identical headers, signed
+ * under their own live key with HS256, so only the header differs from a valid session.
+ */
+internal object UntrustedSessionHeaders {
+    const val ALG_MARKUP = "<img src=x>"
+    const val ALG_SENTINEL = "zq834algSentinel7"
+    const val TYP_TEXT = "attacker text"
+    const val TYP_SENTINEL = "zq834typSentinel7"
+
+    /** The fixed reason every refusal of these headers carries. */
+    const val SESSION_INVALID = "Session JWT malformed or signature invalid"
+
+    private val mapper = ObjectMapper()
+
+    fun algHeader(alg: String): String = """{"alg":${mapper.writeValueAsString(alg)}}"""
+
+    fun typHeader(typ: String): String = """{"alg":"HS256","typ":${mapper.writeValueAsString(typ)}}"""
+
+    /** Each header with its marker, in the order the four `JwtServiceTest` cases send them. */
+    val cases: List<Pair<String, String>> =
+        listOf(
+            algHeader(ALG_MARKUP) to ALG_MARKUP,
+            algHeader(ALG_SENTINEL) to ALG_SENTINEL,
+            typHeader(TYP_TEXT) to TYP_TEXT,
+            typHeader(TYP_SENTINEL) to TYP_SENTINEL,
+        )
+
+    /** A live session's claims, valid for the next ten minutes, followed by [extra] (the MFA claims a wire test needs). */
+    fun liveMembers(
+        subject: String = PreUpgradeSessions.USER_ID,
+        email: String = "a@b.example",
+        name: String = "A",
+        vararg extra: Pair<String, Any>,
+    ): Array<Pair<String, Any>> {
+        val now = Instant.now().epochSecond
+        return arrayOf(
+            "sub" to subject,
+            "email" to email,
+            "name" to name,
+            *extra,
+            "amr" to "pwd",
+            "iss" to "datapipelines",
+            "iat" to now - 60,
+            "exp" to now + 600,
+        )
     }
 }
 

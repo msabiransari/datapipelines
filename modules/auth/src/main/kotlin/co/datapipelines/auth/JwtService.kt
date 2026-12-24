@@ -180,10 +180,17 @@ class JwtService(
         }
     }
 
+    /**
+     * Judges the header before the signature, so every reason here is server-owned text: the caller wrote `alg`
+     * and `typ`, and the reason becomes the 401's `error.message` (834-r3.2). Exactly `HS512` keeps its documented
+     * refusal (the dashboard error reference names it), written here as a literal; every other algorithm and every
+     * refused type gets the default reason.
+     */
     private fun headerProblem(header: JWSHeader): String? =
         when {
-            header.algorithm != JWSAlgorithm.HS256 -> "Unexpected JWT algorithm: ${header.algorithm}"
-            header.type != null && header.type != JOSEObjectType.JWT -> "Unsupported session token type: ${header.type}"
+            header.algorithm == JWSAlgorithm.HS512 -> HS512_REFUSED
+            header.algorithm != JWSAlgorithm.HS256 -> DEFAULT_INVALID
+            header.type != null && header.type != JOSEObjectType.JWT -> DEFAULT_INVALID
             header.getCustomParam(COMPRESSION_HEADER) != null -> "Compressed session tokens are not accepted"
             !header.criticalParams.isNullOrEmpty() || !header.isBase64URLEncodePayload -> "Unsupported critical session token header"
             else -> null
@@ -236,6 +243,7 @@ class JwtService(
         private const val SUBJECT_CLAIM = "sub"
         private const val COMPRESSION_HEADER = "zip"
         private const val DEFAULT_INVALID = "Session JWT malformed or signature invalid"
+        private const val HS512_REFUSED = "Unexpected JWT algorithm: HS512"
 
         /** The `active_workspace` claim (design §5.1, auth.md §6.1) — a workspace *name*. */
         private const val ACTIVE_WORKSPACE_CLAIM = "active_workspace"

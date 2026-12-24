@@ -1,6 +1,7 @@
 package co.datapipelines.auth
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.nulls.shouldBeNull
@@ -638,6 +639,38 @@ class AuthHttpBoundaryTest {
                 response.statusCode.value() shouldBe 401
                 code(response) shouldBe "auth.session.invalid"
                 clearsSession(response) shouldBe true
+            }
+        }
+    }
+
+    /**
+     * #834 r4 (834-r3.2): an unauthenticated 401 never echoes caller-written header text. The headers are the ones
+     * `JwtServiceTest` sends ([UntrustedSessionHeaders.cases]); the same claims under the plain HS256 header first pass the
+     * chain, so only the header decides each refusal. Every input's assertions are collected, so one leak cannot hide
+     * another; the message is read after JSON decoding and the marker is searched in the raw body too.
+     */
+    @Test
+    fun `a session token whose alg or typ is caller text is refused with the fixed reason on the wire`() {
+        val key = Base64.getDecoder().decode(JWT_SECRET)
+        val now = Instant.now().epochSecond
+        val epoch = checkNotNull(mfaRepository.findAuthenticator(user.id)).epoch
+        val mfa = arrayOf<Pair<String, Any>>("mfa_at" to now, "mfa_epoch" to epoch, "primary_at" to now)
+        val members = UntrustedSessionHeaders.liveMembers(user.id.toString(), user.email, user.displayName, *mfa)
+        val controlToken = SessionTokenCrafter.hs256(key, *members)
+        val control = call(HttpMethod.GET, "/api/v1/probe", headers(cookies = listOf("dp_session=$controlToken")))
+        withClue("positive control: the same claims under the plain HS256 header") { control.statusCode.value() shouldBe 200 }
+        assertSoftly {
+            UntrustedSessionHeaders.cases.forEach { (header, marker) ->
+                withClue(marker) {
+                    val token = SessionTokenCrafter.signed(key, header, *members)
+                    val response = call(HttpMethod.GET, "/api/v1/probe", headers(cookies = listOf("dp_session=$token")))
+                    response.statusCode.value() shouldBe 401
+                    code(response) shouldBe "auth.session.invalid"
+                    clearsSession(response) shouldBe true
+                    error(response)["message"] shouldBe UntrustedSessionHeaders.SESSION_INVALID
+                    response.body.orEmpty() shouldNotContain marker
+                    response.headers.toString() shouldNotContain marker
+                }
             }
         }
     }

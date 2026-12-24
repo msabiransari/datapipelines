@@ -1,8 +1,8 @@
 # Configuration Reference
 
-**Status:** v1.135 (operator reference; source-traced configuration authority)
+**Status:** v1.136 (operator reference; source-traced configuration authority)
 **Owner:** datapipelines.co core
-**Last updated:** 2026-12-21
+**Last updated:** 2026-12-24
 
 ---
 
@@ -1633,6 +1633,7 @@ The Helm input reference already lives in the commented `deploy/helm/datapipelin
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-24 | v1.136 | 834 (#834) | **§3.14** adds two framework wiring keys for Spring Boot 4.1: `spring.http.converters.preferred-json-mapper` (`jackson2`, keeps MVC on the configured Jackson 2 mapper so it enforces the request depth limit) and `management.endpoint.health.probes.enabled` (`false`, keeps management health status-only; the application's `/health` and `/ready` stay the probes). **§5** template: the matching `spring.http.converters` and `management.endpoint.health.probes` subtrees. No other key, default or Lake text changes. |
 | 2026-12-21 | v1.135 | 1021 (#1021) — renumbered at merge after #1019's v1.134 | **§3.36** `datapipelines.lake.admission.lease-wait-seconds` and **§8** `LakeWritebackRunner` consumer clause: `admission.lease-wait-seconds` continues to bound ingestion slot/scratch admission (`DeliveryAdmission`) and definition apply lease waits (`LakeApplyLeases`), but no longer caps staged append TABLE-lease waits in `LakeWritebackRunner`, which poll within the original admitted `admission.job-timeout` deadline, remaining node/execution wall clocks, or explicit caller cancellation while holding the slot and scratch with no FIFO guarantee. |
 | 2026-12-21 | v1.134 | 1019 (#1019) — renumbered at merge after #1013's v1.133 | **§3.36** `admission.max-delivery-bytes` and `maintenance.compaction-scratch-factor`: a zero declaration ceiling (`max-delivery-bytes × staging-expansion-factor` equal to `scratch-bytes`) stops compaction — the planner reports otherwise-due compaction `capacity` and queues no task for it alone, the part declares nothing, and startup logs one WARN `lake.maintenance.compaction_unavailable`; how to leave positive headroom and how a temporary refusal at a positive ceiling differs. **§7** managed-lake rule: the delivery/scratch equality is valid and is compaction's zero. No key, default or template change. |
 | 2026-12-21 | v1.133 | 1013 (#1013) — renumbered at merge after #1009's v1.132 | **§3.2** documents the four clocks of an ordered delivery execution and the fresh two-CPU trials with measured workload activity. The 1 GiB Wide series passed and the 1 GiB Mixed append reached the node timeout at 305.05 s. The observed adjacent Mixed bracket was 720/721 MiB. Both shapes passed three runs at 672 MiB. The overridden 2 GiB Mixed comparison published in 768.08 s node. **§3.36** traces the admitted-job clock through leases, internal statements, cursor draining and writer staging. #997 owns calibration and A2 / A11 at the adopted bound. |
