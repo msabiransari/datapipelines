@@ -80,8 +80,8 @@ class ConfigurationAdminApiIntegrationTest {
                             site.unchangedBy {
                                 val answer = api.send(call)
                                 answer.statusCode() shouldBe 403
-                                answer.code shouldBe "auth.csrf.invalid"
-                                answer.cacheControl shouldContain "no-store"
+                                answer.answerCode shouldBe "auth.csrf.invalid"
+                                answer.answerCacheControl shouldContain "no-store"
                             }
                         }
                     }
@@ -91,7 +91,7 @@ class ConfigurationAdminApiIntegrationTest {
             val before = site.head()
             api.save(window(7), listOf(tag(before))).statusCode() shouldBe 200
             site.head().revision shouldBe before.revision + 1
-            api.get("values").json["data"]["values"][ActivitySetting.KEY].intValue() shouldBe 7
+            api.get("values").answerJson["data"]["values"][ActivitySetting.KEY].intValue() shouldBe 7
         }
     }
 
@@ -117,7 +117,7 @@ class ConfigurationAdminApiIntegrationTest {
                             val tags = listOf(tag(head))
                             val answer = if (action == "preview") api.preview(proposal, tags) else api.save(proposal, tags)
                             answer.statusCode() shouldBe 400
-                            answer.code shouldBe "configuration.invalid"
+                            answer.answerCode shouldBe "configuration.invalid"
                             answer.body() shouldNotContain FLEET_CANARY
                         }
                     }
@@ -133,7 +133,7 @@ class ConfigurationAdminApiIntegrationTest {
             site.unchangedBy {
                 val answer = api.save(window(7), listOf(tag(site.head())))
                 answer.statusCode() shouldBe 403
-                answer.code shouldBe "configuration.read_only"
+                answer.answerCode shouldBe "configuration.read_only"
             }
         }
     }
@@ -158,15 +158,15 @@ class ConfigurationAdminApiIntegrationTest {
                     withClue("$action with a $case tag") {
                         site.unchangedBy {
                             val answer = if (action == "preview") api.preview(window(7), sent) else api.save(window(7), sent)
-                            answer.code shouldBe EXPECTED_TAG.getValue(case)
-                            answer.cacheControl shouldContain "no-store"
+                            answer.answerCode shouldBe EXPECTED_TAG.getValue(case)
+                            answer.answerCacheControl shouldContain "no-store"
                         }
                     }
                 }
             }
             for (operation in listOf(null, "not-a-uuid", "${UUID.randomUUID()},${UUID.randomUUID()}")) {
                 withClue("save with operation $operation") {
-                    site.unchangedBy { api.save(window(7), listOf(current), operation).code shouldBe "configuration.invalid" }
+                    site.unchangedBy { api.save(window(7), listOf(current), operation).answerCode shouldBe "configuration.invalid" }
                 }
             }
             val padded = window(7).padEnd(MAX_BYTES).encodeToByteArray()
@@ -186,7 +186,7 @@ class ConfigurationAdminApiIntegrationTest {
                             val call = api.change("POST", "preview", "", listOf(current)).copy(body = body, streamed = streamed)
                             val answer = api.send(call)
                             answer.statusCode() shouldBe 400
-                            answer.code shouldBe "configuration.invalid"
+                            answer.answerCode shouldBe "configuration.invalid"
                         }
                     }
                 }
@@ -201,26 +201,26 @@ class ConfigurationAdminApiIntegrationTest {
     @Test
     fun authorityWhileWaiting() {
         onServer("api_waiting") { _, site, api ->
-            for (change in listOf<(UUID) -> Unit>({ site.demote(it) }, { site.resetFactor(it) })) {
-                val (person, cookie) = site.person("waiter-${UUID.randomUUID()}", null, admin = true, workspace = null)
+            for (change in listOf<(UUID) -> Unit>({ site.demoteFromSuperAdmin(it) }, { site.resetFactor(it) })) {
+                val (person, cookie) = site.seatPerson("waiter-${UUID.randomUUID()}", null, admin = true, workspace = null)
                 site.refusedWhileWaiting(api, cookie) { change(person) }
             }
-            val (person, cookie) = site.person("replayer", null, admin = true, workspace = null)
+            val (person, cookie) = site.seatPerson("replayer", null, admin = true, workspace = null)
             val operation = UUID.randomUUID().toString()
             val proposal = window(5)
             val head = site.head()
             api.save(proposal, listOf(tag(head)), operation, cookie).statusCode() shouldBe 200
-            site.refusedWhileWaiting(api, cookie, operation, proposal, tag(head)) { site.demote(person) }
+            site.refusedWhileWaiting(api, cookie, operation, proposal, tag(head)) { site.demoteFromSuperAdmin(person) }
 
-            val (_, kept) = site.person("kept", null, admin = true, workspace = null)
-            val before = site.ledger()
+            val (_, kept) = site.seatPerson("kept", null, admin = true, workspace = null)
+            val before = site.configurationLedger()
             site.holdingTheSingleton { release ->
                 val save = CompletableFuture.supplyAsync { api.save(window(6), listOf(tag(site.head())), cookie = kept) }
                 FleetServer.awaitTrue("the save waits for the singleton") { site.someoneWaitsForTheSingleton() }
                 release()
                 save.join().statusCode() shouldBe 200
             }
-            site.ledger().revisions shouldBe before.revisions + 1
+            site.configurationLedger().revisions shouldBe before.revisions + 1
         }
     }
 
@@ -229,34 +229,34 @@ class ConfigurationAdminApiIntegrationTest {
         onServer("api_lost") { _, site, api ->
             val operation = UUID.randomUUID().toString()
             val base = tag(site.head())
-            val first = api.save(window(5), listOf(base), operation).json["data"]
+            val first = api.save(window(5), listOf(base), operation).answerJson["data"]
             api.save(window(6), listOf(tag(site.head()))).statusCode() shouldBe 200
-            val before = site.ledger()
+            val before = site.configurationLedger()
             val retry = api.save(window(5), listOf(base), operation)
             retry.statusCode() shouldBe 200
-            val replay = retry.json["data"]
+            val replay = retry.answerJson["data"]
             listOf("operation_id", "generation", "revision", "changed_keys", "saved_at").forEach { replay[it] shouldBe first[it] }
             replay["replayed"].booleanValue() shouldBe true
-            site.ledger() shouldBe before
+            site.configurationLedger() shouldBe before
 
             site.unchangedBy {
                 val other = api.save(window(4), listOf(base), operation)
                 other.statusCode() shouldBe 409
-                other.code shouldBe "configuration.command_conflict"
-                val (_, cookie) = site.person("another-admin", null, admin = true, workspace = null)
+                other.answerCode shouldBe "configuration.command_conflict"
+                val (_, cookie) = site.seatPerson("another-admin", null, admin = true, workspace = null)
                 val foreign = api.save(window(5), listOf(base), operation, cookie)
                 foreign.statusCode() shouldBe 409
                 foreign.body() shouldNotContain first["saved_at"].textValue()
             }
-            val (person, cookie) = site.person("demoted-before-retry", "workspace_admin", admin = true)
+            val (person, cookie) = site.seatPerson("demoted-before-retry", "workspace_admin", admin = true)
             val own = UUID.randomUUID().toString()
             val head = tag(site.head())
             api.preview(window(3), listOf(head), cookie).statusCode() shouldBe 200
-            site.demote(person)
+            site.demoteFromSuperAdmin(person)
             site.unchangedBy {
                 val denied = api.save(window(3), listOf(head), own, cookie)
                 denied.statusCode() shouldBe 403
-                denied.code shouldBe "auth.role_required"
+                denied.answerCode shouldBe "auth.role_required"
             }
         }
     }
@@ -265,14 +265,14 @@ class ConfigurationAdminApiIntegrationTest {
     fun historyAcrossPages() {
         onServer("api_history") { _, site, api ->
             repeat(3) { api.save(window(it + 3), listOf(tag(site.head()))).statusCode() shouldBe 200 }
-            val page = api.get("history?limit=2").json["data"]
+            val page = api.get("history?limit=2").answerJson["data"]
             val cursor = page["next_cursor"].textValue()
             val firstPage = page["items"].map { it["revision"].longValue() }
             api.save(window(11), listOf(tag(site.head()))).statusCode() shouldBe 200
             val rest = mutableListOf<Long>()
             var next: String? = cursor
             while (next != null) {
-                val more = api.get("history?limit=2&cursor=$next").json["data"]
+                val more = api.get("history?limit=2&cursor=$next").answerJson["data"]
                 rest += more["items"].map { it["revision"].longValue() }
                 next = more["next_cursor"].takeUnless { it.isNull }?.textValue()
             }
@@ -280,16 +280,16 @@ class ConfigurationAdminApiIntegrationTest {
             walked shouldBe (site.head().revision - 1 downTo 1L).toList()
             withClue("no duplicates") { walked.toSet().size shouldBe walked.size }
             for (bad in listOf("limit=0", "limit=x", "limit=1&limit=2", "cursor=%21", "cursor=a&cursor=b")) {
-                withClue(bad) { api.get("history?$bad").code shouldBe "configuration.invalid" }
+                withClue(bad) { api.get("history?$bad").answerCode shouldBe "configuration.invalid" }
             }
             val detail = api.get("history/2")
             detail.statusCode() shouldBe 200
-            detail.json["data"]["revision"].longValue() shouldBe 2
+            detail.answerJson["data"]["revision"].longValue() shouldBe 2
             for (missing in listOf("999", "0", "nobody-owns-this")) {
                 withClue(missing) {
                     val answer = api.get("history/$missing")
                     answer.statusCode() shouldBe 404
-                    answer.code shouldBe "configuration.revision_missing"
+                    answer.answerCode shouldBe "configuration.revision_missing"
                 }
             }
             val reset = """{"changes":[{"key":"${ActivitySetting.KEY}","action":"reset"}]}"""
@@ -306,7 +306,7 @@ class ConfigurationAdminApiIntegrationTest {
             fleet.start(site, listOf(FleetCatalog.ADDITIVE.option)).close()
             val older = fleet.start(site, listOf(FleetCatalog.EDITABLE.option))
             val api = ConfigurationApiClient(older)
-            val values = api.get("values").json["data"]
+            val values = api.get("values").answerJson["data"]
             values["values"][ActivitySetting.KEY].intValue() shouldBe FleetInstallation.REVISED_WINDOW
             val added = older.ownSetting(FleetCatalog.ADDED_KEY)
             added["actual"].isNull shouldBe true
@@ -314,7 +314,7 @@ class ConfigurationAdminApiIntegrationTest {
             site.unchangedBy {
                 for (answer in listOf(api.preview(window(7), listOf(tag(site.head()))), api.save(window(7), listOf(tag(site.head()))))) {
                     answer.statusCode() shouldBe 409
-                    answer.code shouldBe "configuration.incompatible"
+                    answer.answerCode shouldBe "configuration.incompatible"
                 }
             }
         }
@@ -340,28 +340,28 @@ class ConfigurationAdminApiIntegrationTest {
 
             for (action in listOf("preview", "save")) {
                 val correlation = UUID.randomUUID()
-                val before = site.ledger()
+                val before = site.configurationLedger()
                 val response = server.change(api, site, action, correlation)
                 response.statusCode() shouldBe 503
-                response.code shouldBe "configuration.unavailable"
-                response.cacheControl shouldContain "no-store"
+                response.answerCode shouldBe "configuration.unavailable"
+                response.answerCacheControl shouldContain "no-store"
                 val rows = site.failuresOf(correlation)
                 withClue(rows) {
                     rows.map { it["action"] to it["reason_code"] } shouldBe listOf(action to "unavailable")
                     rows.single()["actor"] shouldBe "${FleetControls.ADMIN}"
                     rows.single()["changes"] shouldBe "[]"
                 }
-                site.ledger() shouldBe before.copy(failures = before.failures + 1)
+                site.configurationLedger() shouldBe before.copy(failures = before.failures + 1)
             }
             site.failingAuditInserts {
                 for (action in listOf("preview", "save")) {
                     val correlation = UUID.randomUUID()
-                    val before = site.ledger()
-                    val faults = server.storageFailures()
-                    server.change(api, site, action, correlation).code shouldBe "configuration.unavailable"
+                    val before = site.configurationLedger()
+                    val faults = server.commandStorageFailures()
+                    server.change(api, site, action, correlation).answerCode shouldBe "configuration.unavailable"
                     site.failuresOf(correlation).shouldBeEmpty()
-                    site.ledger() shouldBe before
-                    withClue("the fault reached the insert") { (server.storageFailures() > faults) shouldBe true }
+                    site.configurationLedger() shouldBe before
+                    withClue("the fault reached the insert") { (server.commandStorageFailures() > faults) shouldBe true }
                 }
             }
             server.ask("tick")
@@ -379,31 +379,31 @@ class ConfigurationAdminApiIntegrationTest {
             val reads = listOf("catalog" to "commands/catalog.json", "values" to "commands/values.json")
             for ((route, example) in reads) {
                 val first = api.get(route)
-                first.shouldMatch(example)
+                first.shouldMatchResource(example)
                 first.headers().firstValue("ETag").orElse(null) shouldBe tag(head)
-                site.heartbeat(server)
+                site.reportHeartbeat(server)
                 api
                     .get(route)
                     .headers()
                     .firstValue("ETag")
                     .orElse(null) shouldBe tag(head)
             }
-            api.preview(window(7), listOf(tag(head))).shouldMatch("commands/preview.json")
+            api.preview(window(7), listOf(tag(head))).shouldMatchResource("commands/preview.json")
             val saved = api.save(window(7), listOf(tag(head)))
-            saved.shouldMatch("commands/receipt.json")
+            saved.shouldMatchResource("commands/receipt.json")
             saved.headers().firstValue("ETag").orElse(null) shouldBe tag(site.head())
-            api.get("history").shouldMatch("commands/history.json")
-            api.get("history/${site.head().revision}").shouldMatch("commands/history-detail.json")
+            api.get("history").shouldMatchResource("commands/history.json")
+            api.get("history/${site.head().revision}").shouldMatchResource("commands/history-detail.json")
             val status = api.get("status")
-            status.shouldMatch("status/instances.json")
+            status.shouldMatchResource("status/instances.json")
             withClue("the route wraps the provider's projection once") {
-                status.json["data"]["instances"].map { it["boot_id"] } shouldBe server.status()["instances"].map { it["boot_id"] }
+                status.answerJson["data"]["instances"].map { it["boot_id"] } shouldBe server.status()["instances"].map { it["boot_id"] }
             }
             val invalid = api.preview(window("\"7\""), listOf(tag(site.head())))
-            invalid.json["error"]["details"].shouldMatchExample("commands/validation-error.json")
+            invalid.answerJson["error"]["details"].shouldMatchExample("commands/validation-error.json")
             for ((answer, code) in listOf(invalid to "configuration.invalid", api.get("history/999") to "configuration.revision_missing")) {
-                answer.json["error"]["doc_url"].textValue() shouldEndWith "/docs/pipeline-contract#$ANCHOR"
-                answer.code shouldBe code
+                answer.answerJson["error"]["doc_url"].textValue() shouldEndWith "/docs/pipeline-contract#$ANCHOR"
+                answer.answerCode shouldBe code
             }
         }
         File(PackagedDpAdmin.repoRoot(), "docs/pipeline-contract.md").readText() shouldContain "\n### 13.28 Configuration administration\n"

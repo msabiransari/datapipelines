@@ -21,11 +21,11 @@ import java.util.concurrent.CompletableFuture
  */
 internal fun <T> FleetInstallation.unchangedBy(work: () -> T): T {
     val head = head()
-    val before = ledger()
+    val before = configurationLedger()
     val result = work()
     withClue("nothing may be written") {
         head() shouldBe head
-        ledger().copy(failures = before.failures) shouldBe before
+        configurationLedger().copy(failures = before.failures) shouldBe before
     }
     return result
 }
@@ -45,30 +45,30 @@ internal fun FleetInstallation.shouldHoldNo(text: String) {
  */
 internal fun FleetServer.walksEverySession(site: FleetInstallation) {
     val api = ConfigurationApiClient(this)
-    val (_, bare) = site.person("bare-admin", null, admin = true, workspace = null)
+    val (_, bare) = site.seatPerson("bare-admin", null, admin = true, workspace = null)
     for (cookie in listOf(FleetServer.session, bare)) {
         for ((method, route) in ROUTES) {
-            withClue("super admin $method $route") { api.route(site, method, route, cookie).statusCode() shouldBe 200 }
+            withClue("super admin $method $route") { api.answerRoute(site, method, route, cookie).statusCode() shouldBe 200 }
         }
     }
-    val (demoted, demotedCookie) = site.person("demoted-admin", "workspace_admin", admin = true)
-    site.demote(demoted)
-    val (reset, resetCookie) = site.person("reset-admin", "workspace_admin", admin = true)
+    val (demoted, demotedCookie) = site.seatPerson("demoted-admin", "workspace_admin", admin = true)
+    site.demoteFromSuperAdmin(demoted)
+    val (reset, resetCookie) = site.seatPerson("reset-admin", "workspace_admin", admin = true)
     site.resetFactor(reset)
     val refused =
         listOf("viewer", "author", "promoter", "workspace_admin").map { role ->
-            role to site.person("member-$role", role, admin = false).second
+            role to site.seatPerson("member-$role", role, admin = false).second
         } +
             listOf("demoted super admin" to demotedCookie, "factor-reset super admin" to resetCookie, "anonymous" to null)
     for ((who, cookie) in refused) {
         for ((method, route) in ROUTES) {
             withClue("$who $method $route") {
                 site.unchangedBy {
-                    val answer = api.route(site, method, route, cookie)
+                    val answer = api.answerRoute(site, method, route, cookie)
                     (answer.statusCode() in setOf(401, 403)) shouldBe true
-                    answer.code!! shouldStartWith "auth."
-                    answer.json.has("data") shouldBe false
-                    answer.cacheControl shouldContain "no-store"
+                    answer.answerCode!! shouldStartWith "auth."
+                    answer.answerJson.has("data") shouldBe false
+                    answer.answerCacheControl shouldContain "no-store"
                 }
             }
         }
@@ -78,10 +78,10 @@ internal fun FleetServer.walksEverySession(site: FleetInstallation) {
         for ((method, route) in ROUTES) {
             withClue("key $kind $method $route") {
                 site.unchangedBy {
-                    val call = api.call(site, method, route, null).let { it.copy(headers = it.headers + ("DP-API-Key" to key)) }
+                    val call = api.routeCall(site, method, route, null).let { it.copy(headers = it.headers + ("DP-API-Key" to key)) }
                     val answer = api.send(call)
                     (answer.statusCode() in setOf(401, 403)) shouldBe true
-                    answer.json.has("data") shouldBe false
+                    answer.answerJson.has("data") shouldBe false
                 }
             }
         }
@@ -89,7 +89,7 @@ internal fun FleetServer.walksEverySession(site: FleetInstallation) {
 }
 
 /** The call of one route, as the walk sends it: the save is a no-change replay-free edit at the current tag. */
-internal fun ConfigurationApiClient.call(
+internal fun ConfigurationApiClient.routeCall(
     site: FleetInstallation,
     method: String,
     route: String,
@@ -111,13 +111,13 @@ internal fun ConfigurationApiClient.call(
         }
     }
 
-internal fun ConfigurationApiClient.route(
+internal fun ConfigurationApiClient.answerRoute(
     site: FleetInstallation,
     method: String,
     route: String,
     cookie: String?,
 ): HttpResponse<String> {
-    val answer = send(call(site, method, route, cookie))
+    val answer = send(routeCall(site, method, route, cookie))
     // A successful save moves the head; put the window back so the next caller edits the same value again.
     if (method == "PUT" && answer.statusCode() == 200) {
         val back = change("PUT", route, window(FleetInstallation.REVISED_WINDOW), listOf(tag(site.head())), cookie)
@@ -139,7 +139,7 @@ internal fun FleetInstallation.refusedWhileWaiting(
     change: () -> Unit,
 ) {
     val correlation = UUID.randomUUID()
-    val before = ledger()
+    val before = configurationLedger()
     val head = head()
     holdingTheSingleton { release ->
         val save = CompletableFuture.supplyAsync { api.save(proposal, listOf(ifMatch ?: tag(head)), operation, cookie, correlation) }
@@ -149,13 +149,13 @@ internal fun FleetInstallation.refusedWhileWaiting(
         val answer = save.join()
         withClue(answer.body()) {
             (answer.statusCode() in setOf(401, 403)) shouldBe true
-            answer.code!! shouldStartWith "auth."
-            answer.json.has("data") shouldBe false
+            answer.answerCode!! shouldStartWith "auth."
+            answer.answerJson.has("data") shouldBe false
             answer.body().contains("operation_id") shouldBe false
         }
     }
     head() shouldBe head
-    ledger().let { after ->
+    configurationLedger().let { after ->
         after.copy(failures = before.failures) shouldBe before
         after.failures shouldBe before.failures + 1
     }
@@ -175,8 +175,8 @@ internal fun FleetServer.diagnosticsAnswer(
             withClue("failed read $route") {
                 val answer = api.get(route)
                 answer.statusCode() shouldBe 503
-                answer.code shouldBe "configuration.unavailable"
-                answer.cacheControl shouldContain "no-store"
+                answer.answerCode shouldBe "configuration.unavailable"
+                answer.answerCacheControl shouldContain "no-store"
             }
         }
     } finally {
@@ -198,7 +198,7 @@ internal fun FleetServer.overviewIsRefused() {
 }
 
 /** How often this server has logged a failed write of the command service. */
-internal fun FleetServer.storageFailures(): Int = Regex("event=configuration.storage_failed work=command\\b").findAll(logs()).count()
+internal fun FleetServer.commandStorageFailures(): Int = Regex("event=configuration.storage_failed work=command\\b").findAll(logs()).count()
 
 /** Makes every audit insert of this database fail, for [work] only. */
 internal fun FleetInstallation.failingAuditInserts(work: () -> Unit) {
@@ -219,7 +219,7 @@ internal fun FleetInstallation.failingAuditInserts(work: () -> Unit) {
 }
 
 /** A change of the instance report that the tags must not see. */
-internal fun FleetInstallation.heartbeat(server: FleetServer) {
+internal fun FleetInstallation.reportHeartbeat(server: FleetServer) {
     val boot = server.status()["serving_boot_id"].textValue()
     val sequence = report(boot)?.get("report_sequence")?.longValue()
     server.ask("tick")
@@ -227,11 +227,11 @@ internal fun FleetInstallation.heartbeat(server: FleetServer) {
 }
 
 /** The data of [this] has the fields and types of the example resource, and no other field. */
-internal fun HttpResponse<String>.shouldMatch(example: String) {
+internal fun ConfigurationAnswer.shouldMatchResource(example: String) {
     withClue(body()) {
         statusCode() shouldBe 200
-        cacheControl!! shouldContain "no-store"
-        json["data"].shouldMatchExample(example)
+        answerCacheControl!! shouldContain "no-store"
+        answerJson["data"].shouldMatchExample(example)
     }
 }
 
@@ -323,7 +323,7 @@ internal fun Fleet.failedAttemptReadsThroughTheRoute() {
     val site = FleetInstallation.revised.copy("api_attempt")
     val server = start(site, listOf(FleetCatalog.ADDITIVE.option), properties = Fleet.QUIET_TIMERS + EXPIRING)
     val api = ConfigurationApiClient(server)
-    val own = { api.get("status").json["data"].let { all -> all["instances"].single { it["boot_id"] == all["serving_boot_id"] } } }
+    val own = { api.get("status").answerJson["data"].let { all -> all["instances"].single { it["boot_id"] == all["serving_boot_id"] } } }
     val good = own()
     val t = good["observed_at"].textValue()
     val applied = good["applied_revision"].longValue()
@@ -412,7 +412,7 @@ internal fun FleetServer.walksTheLatch(established: ConfigurationHelpMcp) {
     }
     for (probe in listOf("/health", "/ready")) {
         val answer = api.send(ConfigurationCall("GET", probe, cookie = null, origin = null))
-        withClue(probe) { answer.code shouldBe null }
+        withClue(probe) { answer.answerCode shouldBe null }
     }
     health()["status"].textValue() shouldBe "UP"
 }
@@ -425,16 +425,17 @@ private val PROBES = setOf("/health", "/ready")
 /** The role walk's floor of walked routes (RoleWalkE2eTest.MINIMUM_ROUTES). */
 private const val MINIMUM_WALKED = 368
 
-internal fun HttpResponse<String>.shouldBeTheLatch(path: String) {
+internal fun ConfigurationAnswer.shouldBeTheLatch(path: String) {
     withClue("${statusCode()} ${body().take(200)}") {
         statusCode() shouldBe 503
-        cacheControl shouldBe "no-store"
+        answerCacheControl shouldBe "no-store"
         headers().firstValue("DP-Correlation-Id").isPresent shouldBe true
         headers().firstValue("Access-Control-Allow-Origin").isPresent shouldBe false
         if (path.startsWith("/api/") || path.startsWith("/mcp")) {
-            code shouldBe "configuration.unavailable"
-            json["error"]["message"].textValue() shouldBe "Managed configuration is unavailable on this server"
-            json["error"]["user_message"].textValue() shouldBe "Settings are temporarily unavailable on this server. Try again in a moment."
+            answerCode shouldBe "configuration.unavailable"
+            answerJson["error"]["message"].textValue() shouldBe "Managed configuration is unavailable on this server"
+            answerJson["error"]["user_message"].textValue() shouldBe
+                "Settings are temporarily unavailable on this server. Try again in a moment."
         }
     }
 }
@@ -454,9 +455,9 @@ internal fun ConfigurationCachingProxy.reachesTheOrigin(
         val answers = List(2) { through.get(route) }
         withClue("$phase $route") {
             originRequests(path) shouldBe before + 2
-            answers.forEach { it.cacheControl!! shouldContain "no-store" }
+            answers.forEach { it.answerCacheControl!! shouldContain "no-store" }
             answers.first().statusCode() shouldBe direct.get(route).statusCode()
-            answers.first().code shouldBe direct.get(route).code
+            answers.first().answerCode shouldBe direct.get(route).answerCode
         }
     }
 }

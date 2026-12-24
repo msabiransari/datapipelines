@@ -115,13 +115,19 @@ internal class ConfigurationApiClient(
     }
 }
 
+/**
+ * One answer of the configuration routes. The alias keeps the receiver a plain name: the lane check's guard inventory reads
+ * a declaration's name after a receiver without type arguments, so `HttpResponse<String>.x` would be indexed as `HttpResponse`.
+ */
+internal typealias ConfigurationAnswer = HttpResponse<String>
+
 /** The parsed envelope of an answer. */
-internal val HttpResponse<String>.json: JsonNode get() = parsedJson(body())
+internal val ConfigurationAnswer.answerJson: JsonNode get() = parsedJson(body())
 
 /** The error code of a refusal, or null for a success. */
-internal val HttpResponse<String>.code: String? get() = json["error"]?.get("code")?.textValue()
+internal val ConfigurationAnswer.answerCode: String? get() = answerJson["error"]?.get("code")?.textValue()
 
-internal val HttpResponse<String>.cacheControl: String? get() = headers().firstValue("Cache-Control").orElse(null)
+internal val ConfigurationAnswer.answerCacheControl: String? get() = headers().firstValue("Cache-Control").orElse(null)
 
 /** What the configuration tables hold, read on a connection of its own: equal before and after means nothing was written. */
 internal data class ConfigurationLedger(
@@ -132,7 +138,7 @@ internal data class ConfigurationLedger(
     val stored: List<Map<String, Any?>>,
 )
 
-internal fun FleetInstallation.ledger(): ConfigurationLedger {
+internal fun FleetInstallation.configurationLedger(): ConfigurationLedger {
     fun rows(table: String): Int = count("SELECT count(*) FROM public.$table")
     return ConfigurationLedger(
         revisions = rows("system_config_revisions"),
@@ -154,7 +160,7 @@ internal fun FleetInstallation.failuresOf(correlation: UUID): List<Map<String, A
     )
 
 /** A person of the fleet's workspace: a member [role], or none, and the super admin flag; their session cookie. */
-internal fun FleetInstallation.person(
+internal fun FleetInstallation.seatPerson(
     name: String,
     role: String?,
     admin: Boolean,
@@ -186,7 +192,8 @@ internal fun FleetInstallation.person(
     return id to E2eSession.cookieHeader(jwt)
 }
 
-internal fun FleetInstallation.demote(person: UUID) = migrator.update("UPDATE public.users SET is_admin = FALSE WHERE id = ?", person)
+internal fun FleetInstallation.demoteFromSuperAdmin(person: UUID) =
+    migrator.update("UPDATE public.users SET is_admin = FALSE WHERE id = ?", person)
 
 internal fun FleetInstallation.resetFactor(person: UUID) =
     migrator.update("UPDATE public.member_authenticators SET epoch = epoch + 1 WHERE member_id = ?", person)
