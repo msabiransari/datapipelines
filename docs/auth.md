@@ -1,6 +1,6 @@
 # Auth & Security Specification
 
-**Status:** v3.117 (revised — see Change Log)
+**Status:** v3.118 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
 **Last updated:** 2026-12-24
@@ -590,6 +590,8 @@ A provider's `approved_origins` and approved callback keep their meaning: the ho
 `ClientRegistry.resolve` without a verified entry answers an interactive client `entry_selection_required`; with one it adds one joined entry lookup to the existing admission budget and links three fences: the provider's shared trust, the approval and the entry's own binding. A crossed pair (one origin with another's return, one client through another's origin), an ended entry and an unknown entry all answer `entry_not_approved`: no live approval and binding match the exact request. A matched entry whose approval was withdrawn answers `entry_approval_withdrawn`, and one whose provider trust revision moved answers `entry_trust_superseded`. These are the registry's answers to its caller; the flows that consume them (#1239) give the public one uniform refusal. A confidential service client resolves without an entry, as before.
 
 A consumer that waited (a pending login, a session) rechecks the pins of its resolution on primary before it relies on them. The pins carry the revisions the entry was bound under, so an edit that only manages the client or its provider binding (a display name, a default audience, another redirect, a label) moves their current revision and leaves the entry valid. The live rows decide everything else, each by its own reason: an ended entry, a withdrawn approval, a moved or inactive provider trust, and a client, origin, return, resource, provider binding or fixed tenant that is no longer registered or active all refuse the recheck. Commands still compare the current revision they were given.
+
+An edit that moves what a live entry was approved for is refused instead: changing the client's browser origin, or dropping a redirect a live entry uses, answers `409` `client_entries_must_be_ended` and changes nothing. The check runs under the client row lock a bind also takes. End the entry first; an ended entry is terminal, so putting the old origin or redirect back does not revive it, and a new approval and bind are needed. An entry whose approval was withdrawn still counts until it is ended.
 
 The provider's management revision guards commands and remains the pin for management sign-in, MFA and the login directory. Entry approvals and entry bindings store the provider's separate trust revision as `provider_revision`. For a new approval or withdrawal, take `expected_provider_revision` from the provider detail's current `revision`. Retry an accepted command with its original body and key.
 
@@ -2033,6 +2035,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-24 | v3.118 | #1338 | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** **§5.7:** a client's origin or a redirect in use is changed only after the live entries that use it have ended (`client_entries_must_be_ended`). |
 | 2026-12-24 | v3.117 | 1337 r11 (#1337, shared login directory) | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** **§4.2:** every registration of a reviewed identity service shares one namespace, and a credential bound through one registration of an `oauth2` service does not sign in through another (a reviewed OIDC alias keeps its issuer's credentials); an `oauth2` entry's email evidence comes only from the emails endpoint its contract pins; every ownership refusal is one `identity_mismatch` answer with one reworded banner, the class kept in the audit `reason`; every human System session use requires the account's ACTIVE directory identity at its own address, and a session ended that way writes `auth.session.login_identity_inactive`. |
 | 2026-12-23 | v3.116 | #1338 | Separate provider entry trust from management revision in §5.7 and require completed withdrawals before replacement. |
 | 2026-12-23 | v3.115 | 1338 (#1338, browser entry approval) | **§5.7 (new):** an interactive client enters only through a System-approved exact pair and a bound entry; a withdrawal and an end each close one fence; a recheck compares the revisions the entry was bound under, so management-only edits leave it valid. **§7.6:** the four entry actions on the existing provider and client item routes. |

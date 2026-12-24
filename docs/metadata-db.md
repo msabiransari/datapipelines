@@ -1,6 +1,6 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.97 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.98 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
 **Last updated:** 2026-12-24
@@ -4419,7 +4419,13 @@ V79 ships a repeatable downgrade barrier (`R__browser_entry_approval_downgrade_b
 
 **Rollback refuses recorded entry closures.** A withdrawal or an entry end is an F02 transition whose authority (`entry_approval`, or the `entry_binding` operation binding) an earlier binary cannot decode, and the restored `chk_write_transitions_authority` would refuse the row. While any such transition is recorded the block below stops with no change; the way back is the verified checkpoint taken before V79.
 
-**Restoring a checkpoint.** A restored checkpoint, with the Business restore quarantine applied, keeps every approval withdrawn before it withdrawn and its fence closed at the same epoch, and refuses its pins and every session issued before it. A withdrawal or an entry end made after the checkpoint is not in it: that approval or entry comes back active, as every other revocation made after the checkpoint does. Follow [§7.16](#716-rolling-back-v77-publicauth_-and-business-v2-business_auth-registry-1293): capture the `entry.withdraw` rows of `public.auth_registry_audit` and the `client_entry.end` rows of `business_auth.audit_events` before the restore, and apply those withdrawals and ends again before the installation reopens.
+**Restoring a checkpoint does not reopen the installation.** This holds for every checkpoint, the one taken before V79 included. A restored checkpoint, with the Business restore quarantine applied, keeps every approval withdrawn before it withdrawn and its fence closed at the same epoch, and refuses its pins and every session issued before it. A withdrawal or an entry end made after the checkpoint is not in it: that approval or entry comes back active, as every other revocation made after the checkpoint does.
+
+1. **Fence before traffic.** Stop every former application instance and writer and keep client and browser traffic away from the restored database before anything starts on it. Do this before a planned restore replaces the database, and after an unplanned loss before any restart, even if the surviving database looks current.
+2. **Replay what was captured.** Where the old primary can still be read, capture the `entry.withdraw` rows of `public.auth_registry_audit` and the `client_entry.end` rows of `business_auth.audit_events` with the other revocations of [§7.16](#716-rolling-back-v77-publicauth_-and-business-v2-business_auth-registry-1293), and apply those withdrawals and ends again to the restored database.
+3. **Keep it closed.** The replay is necessary and never sufficient. It closes only the entries the export names; an export can miss the last committed change and looks the same as a complete one. It also says nothing about a write the old installation had admitted and not yet settled. Neither the steps above nor the last step of §7.16 is permission to reopen.
+
+Reopening needs all three of these: the fence of step 1 held since before the first traffic; a witness independent of the restored database that shows where the committed history ended, with every change up to that point accounted for; and the outcome of each admitted write settled by its original writer. If any one is missing, the installation stays quarantined, and the only other way out is the authorized retirement of the affected scope. **If the old primary is unavailable, or the export cannot be shown to be complete, the installation stays closed.** This release ships neither the independent witness nor the retirement procedure; both belong to [#1327](https://github.com/msabiransari/datapipelines/issues/1327), and until it ships no step in this document reopens a restored installation that had application entries.
 
 **Rolling back V79 (and optional Business V4) to V78** (when no migration later than V79 has been applied and all application instances are stopped):
 
@@ -4745,6 +4751,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-24 | v1.98 | V79 / Business V4 (#1338, restore) | **§7.18 only, no DDL change:** replaying captured withdrawals and entry ends after a restore is necessary and never sufficient to reopen. Reopening needs fencing before traffic, an independent end witness and settlement by the original writers; otherwise the installation stays closed. Replaces the v1.94 guidance. |
 | 2026-12-24 | v1.97 | V78 (#1337 r13, shared login directory) | **§4.94, §7.17:** a person's staged credential is the checkpoint's observation, as a Business link's already is, and the reconciliation never rewrites it. A person whose own row names another credential than the staged row is held `CONFLICT_AMBIGUOUS_OWNER`; block F settles the person without the credential once they are on the `bootstrap` placeholder, and block G, which now takes `source_kind`, accepts the credential they name now. `chk_auth_directory_inventory_accepted` admits a pair on a person too. |
 | 2026-12-24 | v1.96 | V78 (#1337 r11, shared login directory) | **§7.17 only:** a staged address is keyed as the application normalizes it on any collation, and a non-ASCII one is held for repair; a Business link that names another credential than its staged row is held `CONFLICT_AMBIGUOUS_OWNER` and released only by the new block G, which records the accepted pair in `decision_accepted_issuer` and `decision_accepted_subject`; block F clears that pair; the rollback drops `public.auth_legacy_login_email_key`. |
 | 2026-12-23 | v1.95 | #1338 | V79 adds and backfills `auth_providers.trust_revision`. Entry pins compare it and the replacement check reads completed withdrawal evidence. |
