@@ -71,7 +71,7 @@ internal fun assertPublicDefault(
     row shouldBe "| default | `$value` |"
     val html = ConfigurationHelpRoute("/docs/configuration").verify(server.origin)
     check(html.substringAfter(key).contains("<code>$value</code>"))
-    val setting = entries(mcp.parts()).getValue(key)
+    val setting = entries(mcp.parts().map { it.path("markdown").asText() }).getValue(key)
     setting.lineSequence().single { it.startsWith("- default: ") } shouldBe "- default: `$value`"
 }
 
@@ -88,23 +88,27 @@ internal fun assertConfigurationExportParity(
     val html = ConfigurationHelpRoute("/docs/configuration").verify(server.origin)
     val exportedHtml = Files.readString(offlineWeb.parent.resolve("configuration/index.html"))
     equalDocumentation("website HTML article", documentArticle(exportedHtml), documentArticle(html))
-    equalDocumentation("MCP resource", Files.readString(offlineSkill), servedReference)
+    val exportedReference = Files.readString(offlineSkill)
+    equalDocumentation("MCP resource", exportedReference, servedReference)
     val parts = mcp.parts()
-    val entries = entries(parts)
-    entries.keys.toList() shouldBe fields.map { it.getValue("key") }
+    val servedEntries = entries(parts.map { it.path("markdown").asText() })
+    val exportedEntries = entries(listOf(exportedReference))
+    servedEntries.keys.toList() shouldBe fields.map { it.getValue("key") }
     parts.forEach { part -> check(part.path("markdown").asText().length <= 24_000) }
     check(parts.size > mcp.discovery().path("sections").size()) { "The release never exercised a budget continuation." }
     fields.forEach { descriptor ->
         val key = descriptor.getValue("key").toString()
-        val entry = entries.getValue(key)
+        val entry = servedEntries.getValue(key)
         withClue(key) {
-            val names =
-                entry
+            val displayed = entry.lineSequence().filter { it.startsWith("- ") }.toList()
+            val names = displayed.map { it.removePrefix("- ").substringBefore(": ") }
+            names shouldBe descriptor.keys.filterNot { it == "key" }
+            displayed shouldBe
+                exportedEntries
+                    .getValue(key)
                     .lineSequence()
                     .filter { it.startsWith("- ") }
-                    .map { it.removePrefix("- ").substringBefore(": ") }
                     .toList()
-            names shouldBe descriptor.keys.filterNot { it == "key" }
             entry shouldContain "- example_help: "
             entry shouldContain "- default: "
         }
@@ -132,10 +136,10 @@ private fun equalDocumentation(
     error("$surface parity failed at ${pair?.index?.plus(1)}. Offline: ${pair?.value?.first}\nServed: ${pair?.value?.second}")
 }
 
-private fun entries(parts: List<JsonNode>): Map<String, String> {
+private fun entries(parts: List<String>): Map<String, String> {
     val result = linkedMapOf<String, String>()
     parts.forEach { part ->
-        part.path("markdown").asText().split("\n### ").drop(1).forEach { chunk ->
+        part.split("\n### ").drop(1).forEach { chunk ->
             val key = chunk.substringBefore('\n').trim('`')
             check(result.put(key, chunk) == null) { "Repeated configuration entry for $key." }
         }
@@ -152,7 +156,7 @@ internal fun assertOnlyPublicSettings(
     val privateValue = FleetHelpRelease.PRIVATE_VALUE
     val placement = SettingsCatalogLoader.loadPackagedReference().reference.single { key in it.keys }
     site.heldValue(FleetHelpRelease.PRIVATE_KEY).first.asText() shouldBe privateValue
-    server.ownSetting(FleetHelpRelease.PRIVATE_KEY).path("actual").asText() shouldBe privateValue
+    server.ask("private-help-value-bound").path("matches").asBoolean() shouldBe true
     for (authenticated in listOf(false, true)) {
         val html = ConfigurationHelpRoute("/docs/configuration", authenticated = authenticated).verify(server.origin)
         html shouldNotContain privateValue
@@ -172,7 +176,7 @@ internal fun assertOnlyPublicSettings(
     val mcp = ConfigurationHelpMcp(server.origin, ConfigurationHelpMcp.mint(server))
     val parts = mcp.parts()
     parts.forEach { it.toString() shouldNotContain privateValue }
-    val docs = entries(parts)
+    val docs = entries(parts.map { it.path("markdown").asText() })
     docs.getValue(key) shouldContain "- example: `$literal`"
     docs.getValue(key) shouldContain "`left|right` and [the deployment guide](https://datapipelines.co/docs/deployment)"
     docs.getValue(FleetHelpRelease.ENUM_KEY) shouldContain "`` literal`choice ``"

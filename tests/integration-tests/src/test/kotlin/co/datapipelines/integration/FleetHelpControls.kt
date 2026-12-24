@@ -1,5 +1,6 @@
 package co.datapipelines.integration
 
+import co.datapipelines.application.configuration.SettingAdapter
 import co.datapipelines.application.configuration.SettingsAdapterRegistry
 import co.datapipelines.application.configuration.SettingsCatalog
 import co.datapipelines.web.configuration.ActivityWindow
@@ -65,6 +66,11 @@ internal class FleetHelpControls(
                 val subscription = context.getBean("configurationHintListenerContainer") as Lifecycle
                 subscription.stop()
                 JSON.createObjectNode().put("running", subscription.isRunning)
+            }
+
+            "private-help-value-bound" -> {
+                val adapter = context.getBean(FleetHelpRelease.PRIVATE_KEY, SettingAdapter::class.java)
+                JSON.createObjectNode().put("matches", adapter.readBack() == FleetHelpRelease.PRIVATE_VALUE)
             }
 
             else -> {
