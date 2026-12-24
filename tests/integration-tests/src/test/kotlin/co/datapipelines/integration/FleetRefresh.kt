@@ -29,10 +29,10 @@ internal fun FleetServer.refusesBeforeItsFence(
         val executions = work.executions()
         withClue("the process is latched and nothing has been quiesced yet") {
             state()["admission"].textValue() shouldBe "latched"
-            work.execution(running) shouldBe "RUNNING"
+            work.storedExecution(running) shouldBe "RUNNING"
         }
-        val refused = work.request(FleetWork.FAST)
-        FleetServer.awaitTrue("a decision about the run") { work.putBack(refused) || work.state(refused) != "queued" }
+        val refused = work.recordThroughConsole(FleetWork.FAST)
+        FleetServer.awaitTrue("a decision about the run") { work.putBack(refused) || work.storedState(refused) != "queued" }
         withClue("a delivery that reaches a latched process starts nothing, takes no attempt and leaves the run queued") {
             work.admissionOf(refused) shouldBe mapOf("state" to "queued", "attempts" to 0, "execution_id" to null, "claimed_at" to null)
             work.executions() shouldBe executions

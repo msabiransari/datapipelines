@@ -346,16 +346,16 @@ class ConfigurationFleetIntegrationTest : SharedOneProviderOidcE2eBase() {
             server.logs() shouldContain "event=scheduler.admission_wait_expired"
         }
         server.shouldBeLatched("reader_floor_incompatible")
-        work.execution(running) shouldBe "ABORTED"
+        work.storedExecution(running) shouldBe "ABORTED"
         server.ask("release launch")
         launching.join()["admitted"].booleanValue() shouldBe true
-        val left = work.request(FleetWork.LATE)
+        val left = work.recordThroughConsole(FleetWork.LATE)
         site.reports() shouldBe reports
 
         FleetDamage.HIGHER_READER_FLOOR.repair(site)
         server.ask("tick")
         server.shouldBeLatched("reader_floor_incompatible")
-        listOf(left, refused).forEach { work.state(it) shouldBe "queued" }
+        listOf(left, refused).forEach { work.storedState(it) shouldBe "queued" }
         work.executions() shouldBe executions
         site.reports().keys.shouldBeEmpty()
     }
