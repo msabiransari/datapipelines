@@ -194,6 +194,7 @@ class DashboardErrorReferenceCoverageTest {
     private val onPath: Map<String, String> =
         mapOf(
             "CorrelationIdFilter" to "every request — assigns the correlation id; refuses nothing",
+            "ConfigurationAdmissionFilter" to "every request — the configuration latch, before CORS; refuses only once this instance latched",
             "RequestBodyCapFilter" to "mapped to the REST prefix — the body cap before any parser",
             "ApiKeyFilter" to "every API-key request — validates the key (ApiKeyService, PrincipalLiveness, SecretHasher)",
             "JwtAuthenticationFilter" to "every session request — the browser mode's cookie",

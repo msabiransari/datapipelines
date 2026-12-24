@@ -1,9 +1,9 @@
 # Pipeline Contract Specification
 
-**Status:** v1.132 (revised — see Change Log)
+**Status:** v1.133 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md)
-**Last updated:** 2026-12-17
+**Last updated:** 2026-12-24
 
 ---
 
@@ -2026,6 +2026,21 @@ A workspace administrator's temporary capture of a published mutation's declared
 | `execution.capture.expired` | 410 | The execution was captured, but its private details passed `expires_at` (admission + `datapipelines.endpoints.capture-detail-retention-hours`). Refused on every read from that instant, whether or not the retention tick has deleted the rows yet; `details.expired_at` carries the instant |
 | `execution.capture.invalid` | 400 | The start is refused before anything is written: the route is a `GET` (`details.reason` = `method_not_capturable`), the correlation filter is not one UUID (`correlation_id_invalid`), or the body cannot be read: not JSON, or past the [§13.21](#1321-request-limits) bounds (`malformed_json`) |
 
+### 13.28 Configuration administration
+
+The refusals of the managed settings' administration routes under `/api/system/v1/admin/configuration` (#1365; [REST API §27](rest-api.md#27-system-configuration-administration), dp-configuration design record §4, §7). Every route answers a live System super admin's interactive session only (`configuration.manage`, [Auth §7.6](auth.md#76-operation-matrix--the-permission-catalog-authoritative)). A missing session, a lapsed MFA check, a demotion, a key or a Business principal keeps its existing authentication or authorization answer and none of these codes, with no configuration data and no receipt. Every answer, refusals included, carries `Cache-Control: no-store`. No rejected input, stored value or database text is ever echoed: `details` is `{reason, fields:[{key, reason}]}` with the closed reasons of the configuration service, and a key only when the catalog holds it.
+
+| Code | HTTP | Description |
+|---|---|---|
+| `configuration.invalid` | 400 | The request cannot be judged: a malformed, weak, wildcard or repeated `If-Match` tag (`malformed_tag`), a missing or malformed save `Idempotency-Key` (`malformed_operation_id`), a proposal that is not one bounded strict JSON object of the documented shape (`malformed_proposal`, also for a body over 64 KiB or not UTF-8), an empty batch, a duplicate or unknown key, a value the setting refuses, an invalid history `cursor` (`malformed_cursor`) or `limit` (`limit_out_of_range`), an unchanged batch (`no_change`) or a restore naming a revision that lacks the key (`key_absent_at_revision`). Nothing is written |
+| `configuration.precondition_required` | 428 | A preview or a save carried no `If-Match`. Read the values and send their `ETag` |
+| `configuration.read_only` | 403 | An authorized caller asked to change a setting this installation does not let an administrator edit. `details.fields` names the key. Nothing is written |
+| `configuration.revision_missing` | 404 | The current generation's history holds no such revision. Earlier generations are audit history only |
+| `configuration.stale` | 412 | The tag or the history cursor names another generation, or the tag an earlier revision than the head. Reload, compare and send again; nothing is merged |
+| `configuration.command_conflict` | 409 | The `Idempotency-Key` was already used for another command, or by another administrator. No receipt is given |
+| `configuration.incompatible` | 409 | The installed catalog is newer than this server can write: a preview or a save waits until the server is upgraded. Reads stay available |
+| `configuration.unavailable` | 503 | The store could not be read or written, or this server may not serve its managed settings now: starting, degraded until a refresh, readback and report succeed, or closed to all traffic until a compatible restart. A degraded server records one failure event for an authorized, well-formed preview or save when its store permits; the answer is the same when it does not |
+
 ---
 ## 14. Pipeline Lifecycle Operations
 
@@ -2269,6 +2284,7 @@ Out of scope for v1.1, tracked for future:
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-24 | v1.133 | 1365 (#1365 round 3) | **§13.28 (new):** the `configuration.*` family of server configuration administration — `invalid` 400, `precondition_required` 428, `read_only` 403, `revision_missing` 404, `stale` 412, `command_conflict` 409, `incompatible` 409, `unavailable` 503 — answered by the seven [REST API §27](rest-api.md#27-system-configuration-administration) routes and, for `unavailable`, by the configuration latch before authentication. |
 | 2026-12-17 | v1.132 | 1291 (#1291, P01b promotion transport) | **§13.13:** `step_malformed` names the reasons of the envelope v1 push — `operation_id_invalid`, `step_id_invalid`, `digest_invalid`, `payload_sha256_mismatch` and `entry_invalid` join; `run_id_invalid`, `two_arms`, `payload_hash_mismatch` and `pins_missing` are retired with the wire that had them. `plan_limit_exceeded` gains the five bounds of one step, `target_changed` the stopped and out-of-order steps, `steps_unsupported` the envelope and the family. No code added or removed. |
 | 2026-12-16 | v1.131 | 1289 (#1289, R02b result recovery) | **§13.10:** no new code. `result.storage_unavailable` lists the reasons of a shared computation and of a restore; `result.expired` also covers a removed result. |
 | 2026-12-15 | v1.130 | 1288 (#1288, R02a result references) | **§12.8:** `ineligible_graph` covers the whole pinned graph — children, templates with imports, and volatile inputs — with `details.cause`. **§13.10:** two more reasons of `result.storage_unavailable`. |

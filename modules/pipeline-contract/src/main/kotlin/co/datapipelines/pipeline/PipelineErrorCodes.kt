@@ -2670,6 +2670,45 @@ object PipelineErrorCodes {
         /** No lake profile by that name. */
         const val PROFILE_NOT_FOUND = "lake.profile.not_found"
     }
+
+    /**
+     * §13.28 (#1365, dp-configuration §7) — the administration of the installation's managed settings under
+     * `/api/system/v1/admin/configuration`. Every code answers a live System super admin's interactive session only; a
+     * refused authority keeps the existing auth answer and none of these. No rejected input, stored value or database
+     * text is ever echoed.
+     */
+    object Configuration {
+        /**
+         * 400: the request is not one the service can judge — a malformed, weak, wildcard or repeated tag, a missing or
+         * malformed save UUID, an invalid proposal, cursor or limit, an unchanged batch (`no_change`) or a restore of a
+         * key the named revision lacks (`key_absent_at_revision`). `details.reason` names the rule.
+         */
+        const val INVALID = "configuration.invalid"
+
+        /** 428: a preview or a save carried no `If-Match`. */
+        const val PRECONDITION_REQUIRED = "configuration.precondition_required"
+
+        /** 403: an authorized edit names a setting this installation does not let an administrator change. */
+        const val READ_ONLY = "configuration.read_only"
+
+        /** 404: the history of the current generation holds no such revision. */
+        const val REVISION_MISSING = "configuration.revision_missing"
+
+        /** 412: the tag names an earlier generation or revision than the current head. */
+        const val STALE = "configuration.stale"
+
+        /** 409: the operation ID was used for another command, or by another administrator. No receipt is given. */
+        const val COMMAND_CONFLICT = "configuration.command_conflict"
+
+        /** 409: the installed catalog is newer than this server can write; a preview or a save waits for its upgrade. */
+        const val INCOMPATIBLE = "configuration.incompatible"
+
+        /**
+         * 503: the store could not be read or written, or this server may not serve its managed settings now (degraded,
+         * starting, or closed until a compatible restart).
+         */
+        const val UNAVAILABLE = "configuration.unavailable"
+    }
 }
 
 /** One availability refusal shared by save, evaluate and node runs (D-T16); not an error code. */

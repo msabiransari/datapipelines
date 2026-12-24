@@ -237,6 +237,7 @@ class RoleMatrixTest {
                 Permission.AUTH_FACTOR_OWN,
                 Permission.AUTH_FACTOR_RECOVER,
                 Permission.AUTH_PROVIDERS_MANAGE,
+                Permission.CONFIGURATION_MANAGE,
             )
         capture.forEach { permission ->
             withClue(permission.wire) {

@@ -141,8 +141,9 @@ class ScopeMatrixSpecDriftTest {
          * `execution.capture.manage` and `execution.capture.read` (session-only, workspace admin).
          * 107 -> 109 with #1237: `auth.factor.own` and `auth.factor.recover` (session-only member MFA).
          * 109 -> 116 with #1293: `auth.providers.manage` (System session-only instance) and six `business.*` markers.
+         * 116 -> 117 with #1365: `configuration.manage` (System session-only instance, the managed settings).
          */
-        const val PERMISSION_COUNT = 116
+        const val PERMISSION_COUNT = 117
 
         /** Documented rows with no code behind them yet — each one a decision the record made ahead of a surface. */
         val RESERVED_ROWS = listOf("Read the audit log — **reserved** (D12)")
