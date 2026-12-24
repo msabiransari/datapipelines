@@ -208,6 +208,8 @@ internal class BusinessTestBed private constructor(
     private fun spec(
         fences: AuthorityFenceGate,
         transitions: ((BusinessTransitionAdapters) -> TransitionService)?,
+        scopeObserver: BusinessAssignmentScopeObserver? = null,
+        evidenceProvider: BusinessAssignmentEvidenceProvider? = null,
     ) = BusinessMetadataSpec(
         repositories = repositories,
         metadataTransactionManager = transactionManager,
@@ -220,6 +222,8 @@ internal class BusinessTestBed private constructor(
         providerRepository = authProviders,
         attemptVerifier = attemptVerifier,
         receiptVerifier = domainReceiptVerifier,
+        assignmentScopeObserver = scopeObserver,
+        assignmentEvidenceProvider = evidenceProvider,
     )
 
     private fun transitionsOver(adapters: AuthorityTransitionAdapters): AssembledAuthority {
@@ -227,6 +231,30 @@ internal class BusinessTestBed private constructor(
         admissionStore = store
         recovery = assembled
         return AssembledAuthority(assembled.transitions, store)
+    }
+
+    /** Another active assembly over the same primary, with separately pinned Business recovery observations. */
+    fun withAssignmentRecovery(
+        scopeObserver: BusinessAssignmentScopeObserver,
+        evidenceProvider: BusinessAssignmentEvidenceProvider,
+        block: (BusinessMetadataRuntime, WriteRecoveryAssembly) -> Unit,
+    ) {
+        lateinit var assembly: WriteRecoveryAssembly
+        val separate =
+            AuthorityTransitionRuntime.active(
+                AuthorityTransitionSpec(
+                    authProviders,
+                    BusinessRegistryRepositories(repositories.installation, repositories.identity),
+                    named,
+                    digests,
+                ) { adapters ->
+                    val (built, store) = recoveryOver(adapters, adapters.eligibility)
+                    assembly = built
+                    AssembledAuthority(built.transitions, store)
+                },
+            )
+        val runtime = BusinessMetadataRuntime.create(spec(separate.fences, separate::businessTransitions, scopeObserver, evidenceProvider))
+        assembly.use { block(runtime, it) }
     }
 
     /** A separate System-only assembly for exercising the transition service's terminal answers. */
@@ -266,6 +294,7 @@ internal class BusinessTestBed private constructor(
                     targetResolver = adapters.targetResolver,
                     applier = adapters.applier,
                     issuance = CredentialIssuance { error("No Business reduction issues a credential") },
+                    businessHoldRecovery = adapters::businessHoldRecovery,
                 ),
             )
         return assembly to store
@@ -384,6 +413,8 @@ internal class BusinessTestBed private constructor(
                 "db/business-auth/V4__business_client_entries.sql",
                 "db/business-auth/V5__tenant_role_cardinality.sql",
                 "db/business-auth/R__tenant_role_cardinality_downgrade_barrier.sql",
+                "db/business-auth/V6__assignment_restore_obligations.sql",
+                "db/business-auth/R__assignment_restore_downgrade_barrier.sql",
             ).forEach { path ->
                 transactions.executeWithoutResult {
                     owner.execute(MetadataLogins.migration(TestRepoFiles.read("modules/app/src/main/resources/$path")))

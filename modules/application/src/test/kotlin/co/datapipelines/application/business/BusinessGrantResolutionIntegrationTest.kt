@@ -20,6 +20,8 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.sql.Connection
 import java.sql.Timestamp
 import java.time.Duration
@@ -313,6 +315,12 @@ internal class BusinessGrantResolutionIntegrationTest : BusinessPortSuite() {
             id,
         ) shouldBe listOf("ended")
         biz.resolve(holder.request(id)) shouldBe rejected("tenant_assignment_conflict")
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `current recovery proof can finish a replacement or a held pair`(held: Boolean) {
+        BusinessAssignmentRecoveryScenario(bed, biz).proveReplacementAndRelease(held, administrator())
     }
 
     private fun tenantGrant(

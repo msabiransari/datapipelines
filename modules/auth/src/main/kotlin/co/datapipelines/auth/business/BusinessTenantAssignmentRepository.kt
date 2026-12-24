@@ -63,6 +63,37 @@ class BusinessTenantAssignmentRepository internal constructor(
         ) { "The reduced assignment cannot record its held settlement pin" }
     }
 
+    /** The interval and hold guard, independent of how an ended assignment's closure is established. */
+    fun conflictsWithActiveOrHeld(
+        principalId: UUID,
+        tenantId: UUID,
+        from: Instant,
+        until: Instant?,
+    ): Boolean =
+        jdbc.queryForObject(
+            """
+            WITH req AS (SELECT ?::uuid AS principal_id, ?::uuid AS tenant_id, tstzrange(?, ?, '[)') AS proposed)
+            SELECT ${held("req.principal_id", "req.tenant_id")} OR EXISTS (
+                SELECT 1 FROM business_auth.assignments a
+                 WHERE ${pair("a", "req.principal_id", "req.tenant_id")} AND a.status = 'ACTIVE'
+                   AND a.hold_assignment_id IS NULL AND ${interval("a")} && req.proposed
+            ) FROM req
+            """,
+            Boolean::class.javaObjectType,
+            principalId,
+            tenantId,
+            Timestamp.from(from),
+            until?.let(Timestamp::from),
+        ) == true
+
+    /** Existing F02 settlement rule for this ended row. The caller already holds its canonical grant fence. */
+    fun settledAssignment(assignmentId: UUID): Boolean =
+        jdbc.queryForObject(
+            "SELECT ${settled("NULL::uuid")} FROM business_auth.assignments a WHERE a.id = ?",
+            Boolean::class.javaObjectType,
+            assignmentId,
+        ) == true
+
     /** Release only a complete pair with no outstanding or unverified close and no remaining active overlap. */
     fun releaseIfSettled(
         principalId: UUID,
@@ -70,6 +101,19 @@ class BusinessTenantAssignmentRepository internal constructor(
         settling: UUID,
     ): List<UUID>? {
         if (!releasable(principalId, tenantId, settling)) return null
+        return releasePair(principalId, tenantId)
+    }
+
+    /** Restore settlement is checked by the Business consumer under the full fence set before this inventory check. */
+    fun releaseVerified(pair: BusinessAssignmentHeldPair): List<UUID>? {
+        if (!releasable(pair.principalId, pair.tenantId, settling = null)) return null
+        return releasePair(pair.principalId, pair.tenantId)
+    }
+
+    private fun releasePair(
+        principalId: UUID,
+        tenantId: UUID,
+    ): List<UUID> {
         jdbc.execute("SET CONSTRAINTS business_auth.ex_business_assignments_tenant_hold DEFERRED")
         val surviving =
             jdbc
@@ -113,7 +157,7 @@ class BusinessTenantAssignmentRepository internal constructor(
     private fun releasable(
         principalId: UUID,
         tenantId: UUID,
-        settling: UUID,
+        settling: UUID?,
     ): Boolean =
         jdbc.queryForObject(
             """
@@ -135,7 +179,8 @@ class BusinessTenantAssignmentRepository internal constructor(
                    AND ((SELECT count(*) FROM business_auth.assignment_hold_members h
                           WHERE h.assignment_id = a.id AND h.principal_id = a.principal_id AND h.tenant_id = a.tenant_id)
                         <> CASE WHEN a.status = 'ACTIVE' THEN 2 ELSE 1 END
-                     OR (a.status <> 'ACTIVE' AND (a.hold_reduction_request_id IS NULL OR NOT ${settled("req.settling")})))
+                     OR (req.settling IS NOT NULL AND a.status <> 'ACTIVE'
+                         AND (a.hold_reduction_request_id IS NULL OR NOT ${settled("req.settling")})))
             ) FROM req
             """,
             Boolean::class.javaObjectType,

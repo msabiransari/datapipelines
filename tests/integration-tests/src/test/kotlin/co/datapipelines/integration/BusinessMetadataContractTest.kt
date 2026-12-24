@@ -38,6 +38,8 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.dao.DataIntegrityViolationException
 import java.sql.SQLException
 import java.sql.Timestamp
@@ -90,6 +92,28 @@ class BusinessMetadataContractTest {
     ) = BusinessAdminCommand.RevokeAssignment(assignmentId, scope, sourceRevision, "left")
 
     private fun conflict(reason: String) = ContractRefusal(BusinessError.CONFLICT, reason)
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `a peer discharges a failed close without its original requester`(held: Boolean) {
+        AssignmentRecoveryContractScenario(harness).dischargeWithoutOriginalRequester(held)
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `authorized replay and peer discharge serialize in either order`(replayFirst: Boolean) {
+        AssignmentRecoveryContractScenario(harness).raceOriginalReplay(replayFirst)
+    }
+
+    @Test
+    fun `a failed protective continuation leaves the incumbent slot available to a distinct attempt`() {
+        AssignmentRecoveryContractScenario(harness).replaceFailedContinuation()
+    }
+
+    @Test
+    fun `a one completion budget serves F02 and a ready pair while another pair stays held`() {
+        AssignmentRecoveryContractScenario(harness).completeBothQueues()
+    }
 
     @Test
     fun `a warm peer refuses the reduced role and its replacement until the old tenant grant fence settles`() {

@@ -18,6 +18,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
 import java.sql.SQLException
+import java.util.UUID
 import io.kotest.matchers.string.shouldNotContain as shouldNotContainText
 
 /**
@@ -39,6 +40,7 @@ class BrowserEntryApprovalDowngradeBarrierIntegrationTest {
     private lateinit var shipped: File
     private lateinit var shippedBarriers: File
     private lateinit var shippedBusiness: File
+    private lateinit var businessV5: File
 
     @BeforeAll
     fun stageMigrations(
@@ -50,6 +52,9 @@ class BrowserEntryApprovalDowngradeBarrierIntegrationTest {
         shipped = stage(work, "shipped", repoFile("$resources/migration")) { it <= SHIPPED_PUBLIC }
         previousBusiness = stage(work, "previous-business", repoFile("$resources/business-auth")) { it <= PREVIOUS_BUSINESS }
         shippedBusiness = stage(work, "shipped-business", repoFile("$resources/business-auth")) { it <= SHIPPED_BUSINESS }
+        businessV5 = stage(work, "business-v5", repoFile("$resources/business-auth")) { it <= 5 }
+        val holdMarker = "R__tenant_role_cardinality_downgrade_barrier.sql"
+        Files.copy(repoFile("$resources/business-auth/$holdMarker").toPath(), businessV5.resolve(holdMarker).toPath())
         previousBarriers = work.resolve("previous-barriers").toFile().also(File::mkdirs)
         shippedBarriers = work.resolve("shipped-barriers").toFile().also(File::mkdirs)
         repoFile("$resources/downgrade-barrier").listFiles { f -> f.isFile && f.name.endsWith(".sql") }.orEmpty().forEach { file ->
@@ -159,8 +164,7 @@ class BrowserEntryApprovalDowngradeBarrierIntegrationTest {
         val priorBusinessHistory = businessHistory()
         val checkpoint = harness.checkpoint()
         try {
-            val v5 = repoFile("modules/app/src/main/resources/db/business-auth")
-            migrateBusiness(v5)
+            migrateBusiness(businessV5)
             businessHistory() shouldContain "5"
             query("SELECT script FROM business_auth.flyway_schema_history WHERE version IS NULL") shouldContain
                 "R__tenant_role_cardinality_downgrade_barrier.sql"
@@ -175,6 +179,79 @@ class BrowserEntryApprovalDowngradeBarrierIntegrationTest {
         history() shouldBe publicHistory
         businessHistory() shouldBe priorBusinessHistory
         invoke(flyway(listOf(shippedBusiness), business = true), "validate")
+    }
+
+    @Test
+    @Order(8)
+    fun `Business V6 restores a legacy empty quarantine marker and the V5 checkpoint still validates`() {
+        migrateBusiness(businessV5)
+        val knownBirth = stageLegacyBirthReceipts()
+        execute(
+            """
+            WITH changed AS (
+                UPDATE business_auth.installation SET restore_epoch = restore_epoch + 1,
+                    authorization_revision = authorization_revision + 1 RETURNING restore_epoch, authorization_revision
+            )
+            INSERT INTO business_auth.command_receipts (
+                id, command_identity_key, caller_principal_id, scope, command_kind, request_digest, state,
+                result_ref, result_revision, correlation_id
+            ) SELECT gen_random_uuid(), repeat('a', 64), gen_random_uuid(), 'business', 'installation.restore_quarantine',
+                repeat('b', 64), 'APPLIED', 'restore_quarantine:epoch=' || restore_epoch, authorization_revision, gen_random_uuid()
+                FROM changed
+            """,
+        )
+        val harness = BusinessMetadataContractHarness(db)
+        val checkpoint = harness.checkpoint()
+        val originalHistory = businessHistory()
+        val legacy = flyway(listOf(businessV5), business = true)
+        try {
+            migrateBusiness(repoFile("modules/app/src/main/resources/db/business-auth"))
+            businessHistory() shouldContain "6"
+            query("SELECT script FROM business_auth.flyway_schema_history WHERE version IS NULL") shouldContain
+                "R__assignment_restore_downgrade_barrier.sql"
+            query("SELECT count(*) FROM business_auth.assignment_restore_boundaries WHERE restore_epoch IS NOT NULL") shouldBe listOf("1")
+            query("SELECT count(*) FROM business_auth.assignment_restore_observations") shouldBe listOf("0")
+            query("SELECT assignment_id::text FROM business_auth.assignment_births") shouldBe listOf(knownBirth.toString())
+            query("SELECT authorization_revision FROM business_auth.assignment_births") shouldBe listOf("2")
+            shouldThrow<IllegalStateException> { invoke(legacy, "validate") }.message shouldContain "assignment restore downgrade barrier"
+        } finally {
+            harness.restore(checkpoint)
+        }
+        businessHistory() shouldBe originalHistory
+        invoke(legacy, "validate")
+    }
+
+    /** Creates one attributable birth and one with two plausible creation receipts on the V5 schema. */
+    private fun stageLegacyBirthReceipts(): UUID {
+        val known = UUID.randomUUID()
+        val ambiguous = UUID.randomUUID()
+        execute(
+            """
+            INSERT INTO business_auth.principals (id, kind)
+            VALUES ('$known', 'human'), ('$ambiguous', 'human');
+            INSERT INTO business_auth.assignments (
+                id, principal_id, principal_kind, role_namespace, role_id, standard_role_id,
+                scope, tenant_id, provenance, valid_from
+            )
+            SELECT p.id, p.id, 'human', 'standard', selected_role.id, selected_role.id,
+                   'tenant', tenant.id, 'legacy-birth-fixture', clock_timestamp()
+              FROM business_auth.principals p
+             CROSS JOIN (SELECT id FROM business_auth.standard_roles ORDER BY id LIMIT 1) selected_role
+             CROSS JOIN (SELECT id FROM business_auth.tenants WHERE is_default) tenant
+             WHERE p.id IN ('$known', '$ambiguous');
+            INSERT INTO business_auth.command_receipts (
+                id, command_identity_key, caller_principal_id, scope, tenant_id, command_kind,
+                request_digest, state, result_ref, result_revision, correlation_id
+            )
+            SELECT gen_random_uuid(), repeat(input.token, 64), a.principal_id, 'tenant', a.tenant_id, 'assignment.grant',
+                   repeat('f', 64), 'APPLIED', 'assignment:' || a.id, input.revision, gen_random_uuid()
+              FROM (VALUES ('$known'::uuid, 'c', 2), ('$ambiguous'::uuid, 'd', 3), ('$ambiguous'::uuid, 'e', 4))
+                input (assignment_id, token, revision)
+              JOIN business_auth.assignments a ON a.id = input.assignment_id;
+            UPDATE business_auth.installation SET authorization_revision = 4;
+            """.trimIndent(),
+        )
+        return known
     }
 
     private fun stage(

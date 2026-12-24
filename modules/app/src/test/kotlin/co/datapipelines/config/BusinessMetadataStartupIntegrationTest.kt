@@ -55,7 +55,7 @@ class BusinessMetadataStartupIntegrationTest {
         admin.queryForObject(
             "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'business_auth' AND table_type = 'BASE TABLE'",
             Int::class.java,
-        ) shouldBe 40 // 39 product tables (#1339 V5 adds assignment_hold_members) + flyway_schema_history
+        ) shouldBe 48 // 47 product tables through Business V6 + flyway_schema_history
         admin.queryForObject(
             "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'customer_auth'",
             Int::class.java,
@@ -171,6 +171,7 @@ class BusinessMetadataStartupIntegrationTest {
             String::class.java,
             linkId,
         ) shouldBe "QUARANTINED"
+        runtime.queryForObject("SELECT count(*) FROM business_auth.assignment_restore_boundaries", Long::class.java) shouldBe 0L
         val auditTypes = runtime.queryForList("SELECT action FROM business_auth.audit_events", String::class.java)
         auditTypes shouldContain "business.disabled"
         auditTypes shouldContain "business.reenabled"

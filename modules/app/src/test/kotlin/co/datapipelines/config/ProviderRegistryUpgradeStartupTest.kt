@@ -624,7 +624,7 @@ internal class ProviderRegistryUpgradeStartupTest : ProviderUpgradeStartupBed() 
         const val RESTARTS = 2
 
         /** The Business migration head a full start-up reaches: V3 (#1337), then V4 (#1338) with no step of its own. */
-        val BUSINESS_HEAD = listOf("1", "2", "3", "4", "5")
+        val BUSINESS_HEAD = listOf("1", "2", "3", "4", "5", "6")
         val BUSINESS_TABLES =
             listOf(
                 "provider_bindings",

@@ -89,13 +89,17 @@ internal class BusinessMetadataContractHarness(
     fun openReplica(
         poolSize: Int = 4,
         controlled: ContractControlledAuthority = ContractControlledAuthority(),
-    ): BusinessContractReplica = BusinessContractReplica(contractDb, digests, poolSize, controlled)
+        restore: ContractBusinessRecovery = ContractBusinessRecovery(),
+    ): BusinessContractReplica = BusinessContractReplica(contractDb, digests, poolSize, controlled, restore)
 
     /** Runs [block] with two independent replicas of one deployment. */
-    fun <T> onTwoReplicas(block: (BusinessContractReplica, BusinessContractReplica) -> T): T {
+    fun <T> onTwoReplicas(
+        restore: ContractBusinessRecovery = ContractBusinessRecovery(),
+        block: (BusinessContractReplica, BusinessContractReplica) -> T,
+    ): T {
         val controlled = ContractControlledAuthority()
-        return openReplica(controlled = controlled).use { first ->
-            openReplica(controlled = controlled).use { second -> block(first, second) }
+        return openReplica(controlled = controlled, restore = restore).use { first ->
+            openReplica(controlled = controlled, restore = restore).use { second -> block(first, second) }
         }
     }
 
@@ -127,6 +131,44 @@ internal class BusinessMetadataContractHarness(
             observation.getOrThrow()
             result
         }
+
+    /** Starts the contender once a leader has written the pinned receipt and is about to commit it. */
+    fun <A, B> raceBeforeCommit(
+        statements: StatementCountingDataSource,
+        receiptId: UUID,
+        leader: () -> A,
+        follower: () -> B,
+    ): Pair<A, B> {
+        val ready = CompletableFuture<Int>()
+        val release = CompletableFuture<Unit>()
+        statements.interruptCommitWhen { connection ->
+            if (!ready.isDone) {
+                val pid = rejectedReceiptBackend(connection, receiptId)
+                if (pid != null && ready.complete(pid)) release.get(RACE_SECONDS, TimeUnit.SECONDS)
+            }
+            false
+        }
+        val first = CompletableFuture.supplyAsync(leader)
+        val second =
+            try {
+                val blocker = ready.get(RACE_SECONDS, TimeUnit.SECONDS)
+                CompletableFuture.supplyAsync(follower).also { awaitBlockedBy(blocker, it) }
+            } finally {
+                release.complete(Unit)
+            }
+        return first.get(RACE_SECONDS, TimeUnit.SECONDS) to second.get(RACE_SECONDS, TimeUnit.SECONDS)
+    }
+
+    private fun rejectedReceiptBackend(
+        connection: Connection,
+        receiptId: UUID,
+    ): Int? =
+        connection
+            .prepareStatement("SELECT pg_backend_pid() FROM business_auth.command_receipts WHERE id = ? AND state = 'REJECTED'")
+            .use { statement ->
+                statement.setObject(1, receiptId)
+                statement.executeQuery().use { rows -> if (rows.next()) rows.getInt(1) else null }
+            }
 
     /**
      * Ends the connection of [command] while it waits, inside its transaction, for a row a connection of the test locks with

@@ -586,6 +586,7 @@ class BusinessSetupAndRepositoriesIntegrationTest {
         val transition = UUID.randomUUID()
         val receipt = seedSettledGrantTransition(disabled, tenant, transition)
         val holds = grantRepo.tenantAssignments
+        verifyReductionPin(ended, transition, receipt, disabled.sourceRevision)
         holds.recordHeldReduction(ended, receipt.id, transition)
         grantRepo.lookupTenantAssignment(holder, tenant)?.conflict shouldBe true
         holds.releaseIfSettled(holder, tenant, transition).shouldBeNull()
@@ -593,6 +594,7 @@ class BusinessSetupAndRepositoriesIntegrationTest {
         val transactions = TransactionTemplate(DataSourceTransactionManager(requireNotNull(runtimeJdbc.dataSource)))
         transactions.executeWithoutResult {
             installationRepo.settleCommandReceipt(receipt.id, "APPLIED", receipt.resultRef, 2L) shouldBe 1
+            holds.settledAssignment(ended).shouldBeTrue()
             holds.releaseIfSettled(holder, tenant, transition) shouldBe listOf(survivor)
             val audit =
                 installationRepo.appendAuditEvent(
@@ -618,6 +620,194 @@ class BusinessSetupAndRepositoriesIntegrationTest {
         grantRepo.findAssignment(ended)?.status shouldBe "DISABLED"
         runtimeJdbc.queryForList("SELECT phase FROM business_auth.assignment_hold_members", String::class.java).shouldBeEmpty()
     }
+
+    private fun verifyReductionPin(
+        ended: UUID,
+        transition: UUID,
+        receipt: BusinessCommandReceiptRow,
+        sourceRevision: Long,
+    ) {
+        val stored = grantRepo.assignmentCloses.closesOf(ended).single()
+        stored.transitionId shouldBe transition
+        stored.receiptId shouldBe receipt.id
+        grantRepo.assignmentCloses.fence(checkNotNull(stored.key))?.owner shouldBe transition
+        grantRepo.assignmentCloses.fence(checkNotNull(stored.key))?.epoch shouldBe 2L
+        grantRepo.assignmentCloses.decisionsOf(transition).shouldBeEmpty()
+        grantRepo.assignmentCloses.preserveReductionPin(
+            receipt.id,
+            transition,
+            ended,
+            checkNotNull(receipt.resultRef),
+            sourceRevision,
+        )
+        grantRepo.assignmentCloses.preservePendingPin(receipt)
+        grantRepo.assignmentCloses
+            .closesOf(ended)
+            .single()
+            .originalPin shouldBe receipt.resultRef
+    }
+
+    @Test
+    fun `restore work retains its generation across retries and stays completed after release`() {
+        val tenant = UUID.randomUUID()
+        installationRepo.insertTenant(tenant, "restore-work", "Restore work")
+        val holder = UUID.randomUUID()
+        identityRepo.insertPrincipal(holder, "human")
+        val ended = assign(holder, "tenant", tenant)
+        markHeld(ended)
+        val pair = BusinessAssignmentHeldPair(holder, tenant)
+        val work = grantRepo.holdRecovery
+        val transactions = TransactionTemplate(DataSourceTransactionManager(requireNotNull(runtimeJdbc.dataSource)))
+        transactions.executeWithoutResult {
+            val installation = installationRepo.lockInstallationForUpdate()
+            work.requirePrimaryTransaction()
+            identityRepo.lockPrincipalsForUpdate(listOf(holder))
+            val row = checkNotNull(grantRepo.findAssignmentForUpdate(ended))
+            val born = fixtureReceipt(installation, holder, "assignment.grant", "assignment:$ended", tenant)
+            grantRepo.assignmentRestore.recordBirth(installationRepo.advanceRevision(), ended, born.id)
+            val beforeRestore = installationRepo.lockInstallationForUpdate()
+            val receipt = recordRestoreReceipt(beforeRestore, holder)
+            val updated = installationRepo.advanceRevision(rotateRestoreEpoch = true)
+            grantRepo.updateAssignmentStatus(ended, "REVOKED", row.sourceRevision + 1, "restored")
+            val restore = grantRepo.assignmentRestore
+            restore.recordBoundary(updated, receipt.id)
+            restore.recordObservation(updated.installationId, receipt.id, row)
+            val latest = checkNotNull(restore.latest(updated.installationId))
+            latest.receiptId shouldBe receipt.id
+            restore.bornAfter(updated.installationId, ended, latest).shouldBeFalse()
+            restore
+                .observationMatches(
+                    updated.installationId,
+                    receipt.id,
+                    row.copy(
+                        sourceRevision = row.sourceRevision + 1,
+                        grantRevision = row.grantRevision + 1,
+                    ),
+                ).shouldBeTrue()
+            restore.observationMatches(updated.installationId, receipt.id, row).shouldBeFalse()
+            grantRepo.overlappingEndedTenantAssignments(holder, tenant, row.validFrom, null).map { it.id } shouldBe listOf(ended)
+            grantRepo.heldTenantAssignments(pair).map { it.id } shouldBe listOf(ended)
+            grantRepo.tenantAssignments.conflictsWithActiveOrHeld(holder, tenant, row.validFrom, null).shouldBeTrue()
+
+            val episode = checkNotNull(work.stage(updated, pair, receipt.id))
+            work.hasPending(updated.installationId, pair).shouldBeTrue()
+            work.due(1).single().episodeId shouldBe episode
+            work.lock(episode)?.attempts shouldBe 0
+            work.defer(episode, attempts = 1, delaySeconds = 30)
+            work.due(1).shouldBeEmpty()
+
+            val activation = BusinessAssignmentHoldActivation(1, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "history-end")
+            work.stage(updated, pair, receipt.id, activation) shouldBe episode
+            work.lock(episode)?.activation shouldBe activation
+            work.recordLink(episode, receipt.id)
+            work.recordLink(episode, receipt.id)
+            verifyRestoreEvidenceStorage(checkNotNull(grantRepo.findAssignment(ended)), updated, receipt.id, activation)
+            grantRepo.tenantAssignments.releaseVerified(pair) shouldBe emptyList()
+            work.finish(episode, recordReleaseAudit(holder, tenant))
+            work.stage(updated, pair, receipt.id, activation).shouldBeNull()
+            work.hasPending(updated.installationId, pair).shouldBeFalse()
+            work.due(1).shouldBeEmpty()
+        }
+    }
+
+    private fun verifyRestoreEvidenceStorage(
+        row: BusinessAssignmentRow,
+        installation: BusinessInstallationRow,
+        boundary: UUID,
+        activation: BusinessAssignmentHoldActivation,
+    ) {
+        val tenant = checkNotNull(row.tenantId)
+        val prior = seedSettledGrantTransition(row, tenant, UUID.randomUUID())
+        val later = seedSettledGrantTransition(row, tenant, UUID.randomUUID())
+        val closes = grantRepo.assignmentCloses
+        closes.recordContinuation(
+            later,
+            installation.installationId,
+            BusinessAssignmentContinuationRow(
+                row.id,
+                boundary,
+                activation.allocationId,
+                activation.epochId,
+                row.sourceRevision,
+                row.grantRevision,
+                activation.historyEnd,
+            ),
+        )
+        val priorId = checkNotNull(prior.transitionId)
+        val laterId = checkNotNull(later.transitionId)
+        val key = checkNotNull(closes.closesOf(row.id).single { it.transitionId == priorId }.key)
+        val evidence =
+            BusinessAssignmentDischargeRow(
+                releaseReceiptId = activation.receiptId,
+                assignmentId = row.id,
+                failedTransitionId = priorId,
+                completedTransitionId = laterId,
+                failedReceiptId = prior.id,
+                completedReceiptId = later.id,
+                fenceKey = key,
+                failedEpoch = 2,
+                completedEpoch = 3,
+                allocationId = activation.allocationId,
+                recoveryEpochId = activation.epochId,
+                restoreEpoch = installation.restoreEpoch,
+                boundaryReceiptId = boundary,
+                releaseRevision = activation.revision,
+                historyEnd = activation.historyEnd,
+                originalPin = checkNotNull(prior.resultRef),
+                originalSourceRevision = row.sourceRevision,
+                terminalWrites = "[]",
+            )
+        closes.recordDischarge(evidence).shouldBeTrue()
+        closes.recordDischarge(evidence).shouldBeTrue()
+        closes.recordDischarge(evidence.copy(historyEnd = "different-history")).shouldBeFalse()
+    }
+
+    private fun recordRestoreReceipt(
+        installation: BusinessInstallationRow,
+        caller: UUID,
+    ): BusinessCommandReceiptRow =
+        fixtureReceipt(installation, caller, "installation.restore_quarantine", "restore_quarantine:epoch=${installation.restoreEpoch + 1}")
+
+    private fun fixtureReceipt(
+        installation: BusinessInstallationRow,
+        caller: UUID,
+        kind: String,
+        result: String,
+        tenant: UUID? = null,
+    ): BusinessCommandReceiptRow {
+        val id = UUID.randomUUID()
+        val digest = BusinessDigestSupport.sha256Hex(id.toString())
+        return installationRepo.insertCommandReceipt(
+            id = id,
+            commandIdentityKey = digest,
+            callerPrincipalId = caller,
+            clientId = null,
+            actorPrincipalId = null,
+            scope = if (tenant == null) "business" else "tenant",
+            tenantId = tenant,
+            commandKind = kind,
+            requestDigest = digest,
+            state = "APPLIED",
+            transitionId = null,
+            resultRef = result,
+            resultRevision = installation.authorizationRevision + 1,
+            correlationId = UUID.randomUUID(),
+        )
+    }
+
+    private fun recordReleaseAudit(
+        holder: UUID,
+        tenant: UUID,
+    ): UUID =
+        installationRepo.appendAuditEvent(
+            correlationId = UUID.randomUUID(),
+            action = "business.assignment_hold.released",
+            scope = "tenant",
+            tenantId = tenant,
+            subjectPrincipalId = holder,
+            outcome = "ALLOWED",
+            reasonCode = "assignment_intervals_reconciled",
+        )
 
     private fun markHeld(
         first: UUID,

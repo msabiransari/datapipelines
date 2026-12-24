@@ -30,6 +30,7 @@ internal class BusinessAdminExecutor(
     private val audit: BusinessAuditTrail,
     private val transactions: BusinessTransactions,
     private val fences: AuthorityFenceGate,
+    private val assignmentRecovery: BusinessAssignmentRecoveryConsumer,
 ) : BusinessAdministration {
     override fun apply(
         command: BusinessAdminCommand,
@@ -48,10 +49,12 @@ internal class BusinessAdminExecutor(
 
     private fun answerOf(attempt: CommandAttempt): Answer =
         try {
-            if (BusinessAdminPolicy.isAuthorityReducing(attempt.command)) {
-                reductions.apply(attempt)
+            val first = execute(attempt)
+            val refusal = first.outcome as? BusinessAdminOutcome.Rejected
+            if (attempt.command is BusinessAdminCommand.GrantAssignment && refusal?.reason == BusinessAdminCore.LOCK_SET_DRIFT) {
+                execute(attempt)
             } else {
-                transactions.run { status -> applyDirect(attempt, status) }
+                first
             }
         } catch (ex: BusinessDirectoryRefusal) {
             failed(attempt, ex.failure, ex)
@@ -63,11 +66,27 @@ internal class BusinessAdminExecutor(
             failed(attempt, OpResult.Fail(BusinessError.IMPAIRED, METADATA_UNAVAILABLE), ex)
         }
 
+    private fun execute(attempt: CommandAttempt): Answer {
+        if (assignmentRecovery.needsOutsideEvidence(attempt.command)) {
+            val preflight = core.inspect(attempt) as? Inspected.Refused
+            if (preflight != null) return refused(attempt, preflight.prepared.failure, preflight.prepared.revision)
+        }
+        return assignmentRecovery.discover(attempt.command).use { discovered ->
+            val prepared = if (discovered == null) attempt else attempt.copy(assignmentRecovery = discovered)
+            if (BusinessAdminPolicy.isAuthorityReducing(attempt.command)) {
+                reductions.apply(prepared)
+            } else {
+                transactions.run { status -> applyDirect(prepared, status) }
+            }
+        }
+    }
+
     private fun applyDirect(
         attempt: CommandAttempt,
         status: TransactionStatus,
     ): Answer {
         lockPotentialReactivationFences(attempt.command)
+        if (attempt.command is BusinessAdminCommand.GrantAssignment) assignmentRecovery.lockDiscovered(attempt.assignmentRecovery)
         return when (val prepared = core.prepare(attempt)) {
             is Prepared.Ready -> {
                 val reactivationFailure = reactivateSettledFences(prepared.change.reactivateFences)

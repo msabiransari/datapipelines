@@ -107,12 +107,25 @@ class MetadataPrivilegeSplitIntegrationTest {
                 MetadataLogins.RUNTIME,
             )
         grants shouldBe listOf("DELETE", "SELECT")
+        val restoreGrants =
+            administrator(url).queryForList(
+                """
+                SELECT privilege_type FROM information_schema.role_table_grants
+                 WHERE table_schema = 'business_auth' AND table_name = 'assignment_restore_observations' AND grantee = ?
+                 ORDER BY privilege_type
+                """,
+                String::class.java,
+                MetadataLogins.RUNTIME,
+            )
+        restoreGrants shouldBe listOf("INSERT", "SELECT")
         val runtime = runtime(url)
         runtime.queryForObject("SELECT count(*) FROM business_auth.assignment_hold_members", Long::class.java) shouldBe 0L
         runtime.update("DELETE FROM business_auth.assignment_hold_members WHERE FALSE") shouldBe 0
         listOf(
             "INSERT INTO business_auth.assignment_hold_members VALUES (gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'active')",
             "UPDATE business_auth.assignment_hold_members SET phase = 'ended' WHERE FALSE",
+            "DELETE FROM business_auth.assignment_restore_boundaries WHERE FALSE",
+            "UPDATE business_auth.assignment_hold_recovery SET tenant_id = gen_random_uuid() WHERE FALSE",
         ).forEach { sql ->
             val failure = shouldThrow<DataAccessException> { runtime.execute(sql) }
             (failure.mostSpecificCause as SQLException).sqlState shouldBe INSUFFICIENT_PRIVILEGE

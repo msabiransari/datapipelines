@@ -26,7 +26,21 @@ class RegistryTablesEnvironmentLocalTest {
     @Test
     fun `Business tenant assignment holds stay on the installation that detected them`() {
         val snapshot = PromotionCompletenessScanner(RepositorySources.load(repoRoot())).scan()
-        snapshot.docRows[SqlSchemaText.keyOf("business_auth.assignment_hold_members")]?.classification shouldBe "environment-local"
+        listOf(
+            "assignment_hold_members",
+            "assignment_restore_boundaries",
+            "assignment_births",
+            "assignment_restore_observations",
+            "assignment_reduction_pins",
+            "assignment_restore_continuations",
+            "assignment_restore_discharges",
+            "assignment_hold_recovery",
+            "assignment_hold_recovery_links",
+        ).forEach { table ->
+            withClue(table) {
+                snapshot.docRows[SqlSchemaText.keyOf("business_auth.$table")]?.classification shouldBe "environment-local"
+            }
+        }
     }
 
     private fun repoRoot(): File =

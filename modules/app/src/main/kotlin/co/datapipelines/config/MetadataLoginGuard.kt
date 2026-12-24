@@ -80,6 +80,9 @@ internal class MetadataLoginGuard(
                 // an upgraded schema a pre-V5 Business reader can open.
                 businessFlyway(migrationDataSource, BEFORE_TENANT_ASSIGNMENT_VERSION).migrate()
             }
+            if (pending.any { it.version?.version == ASSIGNMENT_RESTORE_BUSINESS_VERSION }) {
+                businessFlyway(migrationDataSource, TENANT_ASSIGNMENT_BUSINESS_VERSION).migrate()
+            }
             businessFlyway.migrate()
             refuseIfAny(problemsSeenBy(owner))
             verifyBusinessPostMigration(owner)
@@ -234,6 +237,9 @@ internal class MetadataLoginGuard(
         check(owner.rows(VERIFY_TENANT_ASSIGNMENT_CARDINALITY).single() == "true") {
             "Business metadata tenant assignment verification refused startup"
         }
+        check(owner.rows(VERIFY_ASSIGNMENT_RESTORE_INVENTORY).single() == "true") {
+            "Business metadata assignment restore verification refused startup"
+        }
         applicationPool.connection.use { runtime ->
             check(runtime.rows(BUSINESS_SERVICE_STATE).size == 1) {
                 "Runtime login cannot read business_auth.installation after Business migration"
@@ -378,6 +384,27 @@ internal class MetadataLoginGuard(
         private const val BEFORE_SHARED_DIRECTORY_VERSION = "2"
         private const val TENANT_ASSIGNMENT_BUSINESS_VERSION = "5"
         private const val BEFORE_TENANT_ASSIGNMENT_VERSION = "4"
+        private const val ASSIGNMENT_RESTORE_BUSINESS_VERSION = "6"
+        private const val VERIFY_ASSIGNMENT_RESTORE_INVENTORY = """
+            SELECT (NOT EXISTS (
+                SELECT 1 FROM business_auth.command_receipts r CROSS JOIN business_auth.installation i
+                LEFT JOIN business_auth.assignment_restore_boundaries b ON b.installation_id = i.installation_id AND b.receipt_id = r.id
+                WHERE r.state = 'APPLIED' AND r.command_kind = 'installation.restore_quarantine' AND b.receipt_id IS NULL
+            ) AND NOT EXISTS (
+                SELECT 1 FROM business_auth.assignment_births b JOIN business_auth.assignments a ON a.id = b.assignment_id
+                JOIN business_auth.command_receipts r ON r.id = b.receipt_id CROSS JOIN business_auth.installation i
+                WHERE b.installation_id <> i.installation_id OR b.authorization_revision > i.authorization_revision
+                    OR r.state <> 'APPLIED' OR r.command_kind <> 'assignment.grant' OR r.result_revision <> b.authorization_revision
+                    OR r.result_ref IS DISTINCT FROM 'assignment:' || a.id::text
+                    OR a.principal_kind <> 'human' OR a.scope <> 'tenant' OR r.tenant_id IS DISTINCT FROM a.tenant_id
+            ) AND NOT EXISTS (
+                SELECT 1 FROM business_auth.assignment_hold_recovery w CROSS JOIN business_auth.installation i
+                WHERE w.installation_id <> i.installation_id OR (w.audit_id IS NULL AND NOT EXISTS (
+                    SELECT 1 FROM business_auth.assignment_hold_members h
+                    WHERE h.principal_id = w.principal_id AND h.tenant_id = w.tenant_id
+                ))
+            ))::text
+        """
         private const val FLYWAY_HISTORY_TABLE = "flyway_schema_history"
         private const val INSUFFICIENT_PRIVILEGE = "42501"
         private const val BUSINESS_LOCK_KEY = 7094709172264980595L

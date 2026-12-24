@@ -307,6 +307,49 @@ class BusinessGrantRepository(
     /** Interval guards and settlement evidence share the same primary connection as the assignment writer. */
     val tenantAssignments = BusinessTenantAssignmentRepository(jdbc)
 
+    /** Restore history local to the Business writer. */
+    val assignmentRestore = BusinessAssignmentRestoreRepository(jdbc)
+
+    /** The Business receipt and F02 close bindings read only under the canonical fence. */
+    val assignmentCloses = BusinessAssignmentCloseRepository(jdbc)
+
+    /** Restore-dependent held inventory completion work. */
+    val holdRecovery = BusinessAssignmentHoldRecoveryRepository(jdbc)
+
+    /** All ended human tenant predecessors whose stored intervals intersect the requested interval. */
+    fun overlappingEndedTenantAssignments(
+        principalId: UUID,
+        tenantId: UUID,
+        from: Instant,
+        until: Instant?,
+    ): List<BusinessAssignmentRow> =
+        jdbc.query(
+            """
+            SELECT $COLUMNS FROM business_auth.assignments a
+             WHERE a.principal_id = ? AND a.tenant_id = ? AND a.principal_kind = 'human' AND a.scope = 'tenant'
+               AND a.status <> 'ACTIVE' AND tstzrange(a.valid_from, a.valid_until, '[)') && tstzrange(?, ?, '[)')
+             ORDER BY a.id
+            """,
+            ASSIGNMENT_MAPPER,
+            principalId,
+            tenantId,
+            Timestamp.from(from),
+            until?.let(Timestamp::from),
+        )
+
+    /** Complete held inventory, including ended assignments whose active inventory key was removed. */
+    fun heldTenantAssignments(pair: BusinessAssignmentHeldPair): List<BusinessAssignmentRow> =
+        jdbc.query(
+            """
+            SELECT $COLUMNS FROM business_auth.assignments a
+             WHERE a.principal_id = ? AND a.tenant_id = ? AND a.hold_assignment_id IS NOT NULL
+             ORDER BY a.id
+            """,
+            ASSIGNMENT_MAPPER,
+            pair.principalId,
+            pair.tenantId,
+        )
+
     /**
      * Everything one grant resolution needs, read by one statement on the calling connection, with time from the
      * primary. The assignment is bound to [principalId] and the actor's assignment to [actorPrincipalId], so somebody

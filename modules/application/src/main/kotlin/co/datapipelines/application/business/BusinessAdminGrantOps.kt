@@ -17,6 +17,7 @@ internal class BusinessAdminGrantOps(
     private val repos: BusinessRepositories,
     private val rolePins: BusinessRolePins,
     private val identityOps: BusinessAdminIdentityOps,
+    private val assignmentRecovery: BusinessAssignmentRecoveryConsumer,
 ) {
     private val installationRepo = repos.installation
     private val identityRepo = repos.identity
@@ -71,7 +72,7 @@ internal class BusinessAdminGrantOps(
                 rolePins.ofGrant(cmd) == null -> OpResult.Fail(BusinessError.CONFLICT, "role_version_not_assignable")
                 endedAt != null && cmd.sourceRevision <= endedAt -> staleSource()
                 grantRepo.findAssignment(cmd.assignmentId) != null -> OpResult.Fail(BusinessError.CONFLICT, "assignment_id_taken")
-                else -> grantConflict(cmd, principal.kind)?.let { OpResult.Fail(BusinessError.CONFLICT, it) }
+                else -> grantConflict(cmd, principal.kind, facts)?.let { OpResult.Fail(BusinessError.CONFLICT, it) }
             }
         return failure ?: OpResult.Ok("assignment:${cmd.assignmentId}", subjectPrincipalId = cmd.principalId) { insert(cmd) }
     }
@@ -79,10 +80,11 @@ internal class BusinessAdminGrantOps(
     private fun grantConflict(
         cmd: BusinessAdminCommand.GrantAssignment,
         principalKind: String,
+        facts: CommandFacts,
     ): String? {
         val tenantId = cmd.targetScope.tenantId
         return if (principalKind == "human" && tenantId != null) {
-            grantRepo.tenantAssignments.grantRefusal(cmd.principalId, tenantId, cmd.validity.validFrom, cmd.validity.validUntil)
+            assignmentRecovery.grantRefusal(cmd, facts, tenantId)
         } else {
             "overlapping_active_assignment".takeIf { activeAssignments(cmd).any { it.interval().overlaps(cmd.validity) } }
         }
@@ -140,8 +142,13 @@ internal class BusinessAdminGrantOps(
                 staleSource()
             }
 
+            assignment.status == "DISABLED" && isHumanTenantRevoke(assignment, facts) &&
+                assignmentRecovery.needsProtectiveClose(assignment, facts) -> {
+                assignmentRecovery.repeatReduction(assignment, facts, end.sourceRevision)
+            }
+
             assignment.status == end.status -> {
-                OpResult.Fail(BusinessError.CONFLICT, BusinessAdminIdentityOps.ALREADY_APPLIED)
+                repeatReduction(assignment, facts, end.sourceRevision)
             }
 
             assignment.status == "REVOKED" -> {
@@ -164,6 +171,22 @@ internal class BusinessAdminGrantOps(
             }
         }
     }
+
+    private fun repeatReduction(
+        assignment: BusinessAssignmentRow,
+        facts: CommandFacts,
+        sourceRevision: Long,
+    ): OpResult {
+        if (!isHumanTenantRevoke(assignment, facts)) return OpResult.Fail(BusinessError.CONFLICT, BusinessAdminIdentityOps.ALREADY_APPLIED)
+        return assignmentRecovery.repeatReduction(assignment, facts, sourceRevision)
+    }
+
+    private fun isHumanTenantRevoke(
+        assignment: BusinessAssignmentRow,
+        facts: CommandFacts,
+    ): Boolean =
+        facts.attempt.command is BusinessAdminCommand.RevokeAssignment && assignment.tenantId != null &&
+            facts.principals[assignment.principalId]?.kind == "human"
 
     private fun breaksLastAdmin(
         assignment: BusinessAssignmentRow,

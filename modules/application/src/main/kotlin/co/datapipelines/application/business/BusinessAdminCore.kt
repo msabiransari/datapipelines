@@ -3,6 +3,7 @@ package co.datapipelines.application.business
 import co.datapipelines.application.business.BusinessAdminPolicy.storedScope
 import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.SharedLoginDirectoryPort
+import co.datapipelines.auth.business.BusinessAssignmentContinuationRow
 import co.datapipelines.auth.business.BusinessAssignmentRow
 import co.datapipelines.auth.business.BusinessCommandReceiptRow
 import co.datapipelines.auth.business.BusinessDomainReceiptVerifier
@@ -28,6 +29,8 @@ internal class BusinessAdminCore(
     sharedLoginDirectory: SharedLoginDirectoryPort?,
     providerRepository: AuthProviderRepository?,
     receiptVerifier: BusinessDomainReceiptVerifier,
+    private val assignmentRecovery: BusinessAssignmentRecoveryConsumer,
+    private val holdRecovery: BusinessAssignmentHoldRecovery,
 ) {
     private val facts = BusinessCommandFactsReader(repos)
     private val directoryKeys = BusinessDirectoryKeys(repos, sharedLoginDirectory)
@@ -42,10 +45,10 @@ internal class BusinessAdminCore(
             providerRepository,
             receiptVerifier,
         )
-    private val grantOps = BusinessAdminGrantOps(repos, rolePins, identityOps)
+    private val grantOps = BusinessAdminGrantOps(repos, rolePins, identityOps, assignmentRecovery)
     private val definitionOps = BusinessAdminDefinitionOps(repos, rolePins)
 
-    /** Checks [attempt] under its locks, in the calling transaction. Nothing is written. */
+    /** Checks [attempt] under its locks. Any tentative restore discharge shares the grant transaction. */
     fun prepare(
         attempt: CommandAttempt,
         expectReceipt: Boolean = false,
@@ -110,10 +113,61 @@ internal class BusinessAdminCore(
                 resultRevision = updated.authorizationRevision,
                 correlationId = attempt.proof.correlationId,
             )
-        if (transitionId != null && ready.facts.assignment?.holdAssignmentId != null) {
-            repos.grants.tenantAssignments.recordHeldReduction(ready.facts.assignment.id, receipt.id, transitionId)
-        }
+        if (transitionId != null) recordAssignmentReduction(ready, receipt, resultRef, transitionId)
+        recordAssignmentHistory(ready, updated, receipt.id)
         return receipt
+    }
+
+    private fun recordAssignmentReduction(
+        ready: Prepared.Ready,
+        receipt: BusinessCommandReceiptRow,
+        resultRef: String,
+        transitionId: UUID,
+    ) {
+        val assignment = ready.facts.assignment ?: return
+        val closes = repos.grants.assignmentCloses
+        val reduced = checkNotNull(repos.grants.findAssignment(assignment.id)) { "The reduced assignment disappeared" }
+        closes.preserveReductionPin(receipt.id, transitionId, reduced.id, resultRef, reduced.sourceRevision)
+        ready.change.continuation?.let { evidence ->
+            closes.recordContinuation(
+                receipt,
+                ready.facts.installation.installationId,
+                BusinessAssignmentContinuationRow(
+                    assignmentId = reduced.id,
+                    boundaryReceiptId = evidence.boundaryReceiptId,
+                    allocationId = evidence.allocationId,
+                    epochId = evidence.recoveryEpochId,
+                    sourceRevision = reduced.sourceRevision,
+                    grantRevision = reduced.grantRevision,
+                    historyRef = evidence.historyReference,
+                ),
+            )
+        }
+        if (reduced.holdAssignmentId != null) repos.grants.tenantAssignments.recordHeldReduction(reduced.id, receipt.id, transitionId)
+    }
+
+    private fun recordAssignmentHistory(
+        ready: Prepared.Ready,
+        installation: BusinessInstallationRow,
+        receiptId: UUID,
+    ) {
+        val restore = repos.grants.assignmentRestore
+        when (val command = ready.facts.attempt.command) {
+            is BusinessAdminCommand.GrantAssignment -> {
+                if (command.targetScope.tenantId != null) restore.recordBirth(installation, command.assignmentId, receiptId)
+            }
+
+            is BusinessAdminCommand.RestoreQuarantine -> {
+                restore.recordBoundary(installation, receiptId)
+                ready.facts.restored.assignments
+                    .forEach { restore.recordObservation(installation.installationId, receiptId, it) }
+                holdRecovery.recordQuarantine(installation, receiptId, ready.facts.restored.assignments)
+            }
+
+            else -> {
+                return
+            }
+        }
     }
 
     private fun verified(
@@ -152,6 +206,7 @@ internal class BusinessAdminCore(
         conferring: List<BusinessAssignmentRow>,
     ): Prepared? {
         val receipt = repos.installation.findCommandReceipt(facts.attempt.identityKey) ?: return null
+        val grant = facts.attempt.command as? BusinessAdminCommand.GrantAssignment
         return when {
             !holdsAtReceiptScope(facts.attempt.command, conferring) -> {
                 refused(BusinessError.DENIED, BusinessCallerAuthority.CALLER_NOT_AUTHORIZED, facts.installation)
@@ -162,7 +217,18 @@ internal class BusinessAdminCore(
             }
 
             else -> {
-                Prepared.Repeated(receipt, facts.installation.authorizationRevision)
+                val tenant = grant?.targetScope?.tenantId
+                val scopeRefusal =
+                    if (grant != null && tenant != null && facts.principals[grant.principalId]?.kind == "human") {
+                        assignmentRecovery.grantScopeRefusal(grant, facts, tenant)
+                    } else {
+                        null
+                    }
+                if (scopeRefusal == null) {
+                    Prepared.Repeated(receipt, facts.installation.authorizationRevision)
+                } else {
+                    refused(BusinessError.CONFLICT, scopeRefusal, facts.installation)
+                }
             }
         }
     }

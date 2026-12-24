@@ -34,6 +34,7 @@ class BusinessTransitionAdapters internal constructor(
     val targetResolver: TransitionTargetResolver,
     val eligibility: TransitionEligibility,
     val applier: TransitionTargetApplier,
+    internal val holdRecovery: BusinessAssignmentHoldRecovery,
 )
 
 /**
@@ -233,6 +234,7 @@ internal class BusinessTransitionEligibility(
 /** Settles the receipt and any now-reconciled tenant hold in the transition's final transaction. */
 internal class BusinessTransitionApplier(
     private val repos: BusinessRepositories,
+    private val holdRecovery: BusinessAssignmentHoldRecovery,
 ) : TransitionTargetApplier {
     override fun apply(
         transition: TransitionView,
@@ -243,7 +245,7 @@ internal class BusinessTransitionApplier(
         val receipt = repos.installation.findCommandReceiptByTransitionForUpdate(transition.transitionId)
         if (receipt != null) {
             repos.installation.settleCommandReceipt(receipt.id, BusinessReceipts.APPLIED, receipt.resultRef, receipt.resultRevision)
-            if (held != null) releaseTenantHold(transition, receipt, held)
+            if (held != null && holdRecovery.releaseInFinalizer(held, receipt)) releaseTenantHold(transition, receipt, held)
         }
         return TargetApplyOutcome.Applied()
     }

@@ -3620,7 +3620,7 @@ table and the test's expected-table list in the same commit.
 
 ### 5A.1 Business schema (`business_auth`, #1292)
 
-All 38 optional `business_auth` product tables (plus Flyway's own `business_auth.flyway_schema_history`, which is unreadable by the runtime login and never promoted, mirroring `public.flyway_schema_history`). Three portable authored definition families are staged locally for **P02** cross-environment transport (`DEFERRED_PORTABLE` in `PromotionFamilyCompletenessTest`, released by `BusinessDefinitionService`); `business_auth.custom_role_versions` is explicitly `LOCAL_ONLY` and never leaves its deployment.
+All 47 optional `business_auth` product tables (plus Flyway's own `business_auth.flyway_schema_history`, which is unreadable by the runtime login and never promoted, mirroring `public.flyway_schema_history`). Three portable authored definition families are staged locally for **P02** cross-environment transport (`DEFERRED_PORTABLE` in `PromotionFamilyCompletenessTest`, released by `BusinessDefinitionService`); `business_auth.custom_role_versions` is explicitly `LOCAL_ONLY` and never leaves its deployment.
 
 | Table | Classification | Resource | Version series | Identity | Notes |
 |---|---|---|---|---|---|
@@ -3649,6 +3649,14 @@ All 38 optional `business_auth` product tables (plus Flyway's own `business_auth
 | `business_auth.service_mappings` | environment-local | BusinessServiceMapping | — | — | Local confidential-client to service-principal bindings (#1292); never promoted |
 | `business_auth.assignments` | environment-local | BusinessAssignment | — | — | Local role assignments, validity intervals, and revocations (#1292); never promoted |
 | `business_auth.assignment_hold_members` | environment-local | BusinessAssignmentHold | — | — | Migration inventory for disputed human tenant intervals (#1339); never promoted |
+| `business_auth.assignment_restore_boundaries` | environment-local | BusinessAssignmentRestoreBoundary | — | — | Receipt-ordered quarantine boundaries, including empty commands (#1339) |
+| `business_auth.assignment_births` | environment-local | BusinessAssignmentBirth | — | — | Original tenant assignment creation receipts and revisions (#1339) |
+| `business_auth.assignment_restore_observations` | environment-local | BusinessAssignmentRestoreObservation | — | — | Quarantined predecessors and their original interval, provenance, hold and revision pins (#1339) |
+| `business_auth.assignment_reduction_pins` | environment-local | BusinessAssignmentReductionPin | — | — | Original F02 assignment result pins retained through rejection (#1339) |
+| `business_auth.assignment_restore_continuations` | environment-local | BusinessAssignmentRestoreContinuation | — | — | Verified predecessor and protective close request bindings (#1339) |
+| `business_auth.assignment_restore_discharges` | environment-local | BusinessAssignmentRestoreDischarge | — | — | Separate failed-close discharges and original writer terminal references (#1339) |
+| `business_auth.assignment_hold_recovery` | environment-local | BusinessAssignmentHoldRecovery | — | — | Outstanding held-pair episodes and their unique release audit (#1339) |
+| `business_auth.assignment_hold_recovery_links` | environment-local | BusinessAssignmentHoldRecoveryLink | — | — | Release episode links to contributing quarantine and settlement receipts (#1339) |
 | `business_auth.sessions` | environment-local | BusinessSession | — | — | Local Business session rows and epoch pins (#1292); never promoted |
 | `business_auth.approvals` | environment-local | BusinessApproval | — | — | Local single-use dual-control approvals (#1292); never promoted |
 | `business_auth.setup_proofs` | environment-local | BusinessSetupProof | — | — | Local SHA-256 digests of one-time bootstrap and recovery proofs (#1292); never promoted |
@@ -4480,6 +4488,24 @@ The applied repeatable `R__tenant_role_cardinality_downgrade_barrier.sql` makes 
 validation. To return to a compatible earlier binary, keep Business stopped and restore the verified pre-V5 checkpoint
 on an isolated database first. Reconcile reductions made after the checkpoint before reopening. Preserve the migration
 history and hold evidence for any database that stays on V5.
+
+### 7.20 Business V6 assignment restore obligations and downgrade
+
+Drain and exclude earlier Business readers and writers, then take and verify a compatible pre-V6 checkpoint. With
+Business enabled, startup retains the public migration, provider import and directory reconciliation order. It applies
+the Business repeatable downgrade marker through the V5 target before V6 runs as the database owner. V6 retains the
+original assignments, receipts, transition pins and inventory. It reconstructs quarantine boundaries from applied
+receipts and binds exact creation receipts where available. Ambiguous provenance requires independent reconciliation.
+Startup validates the inventory, receipt bindings and exclusions before opening the Business runtime.
+
+The normal runtime can select and append the restore records. Only the due time, recovery pins and release audit of
+pending episode rows can be updated. The episode and its per-receipt links record the removal of the held inventory.
+The worker validates the deferred exclusion in the release transaction before any future Recovery sequence allocation.
+
+The applied `R__assignment_restore_downgrade_barrier.sql` makes a pre-V6 Business binary refuse Flyway validation.
+Restore the verified pre-V6 checkpoint in a fenced environment to rehearse rollback. Keep Business traffic off until
+the independent authority has reconciled all removed and committed effects through the checkpoint's lost tail.
+Retain the original V5 barrier and preserve the V6 history for databases that continue to use it.
 
 ## 8. Operational Jobs
 

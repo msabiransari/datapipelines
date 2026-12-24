@@ -611,6 +611,13 @@ authorized Business caller with `assignments.manage` can disable or revoke the o
 requires settled closure of the old grant and a fresh assignment ID. A held tenant contributes no permission to grant,
 reduce or use assignments. See [Metadata DB §7.19](metadata-db.md#719-business-v5-tenant-assignment-holds-and-downgrade).
 
+After restore quarantine, overlapping reuse requires current independent admission for the pair and its shared parents.
+A Business administrator can use `RevokeAssignment` on the exact ended UUID to establish its F02 close after the
+verifier identifies the predecessor. A fresh grant still requires independent settlement evidence through the lost tail
+for each restored predecessor and normal, current grant authority. Unknown evidence returns `CONFLICT, settlement_pending`.
+The active recovery worker can release disjoint held survivors on a peer once every required close and original writer
+outcome is verified. The stock configuration keeps restore-dependent use closed until the Recovery provider is installed.
+
 ## 5A. Local password accounts (optional)
 
 Local username/password authentication is the **optional second sign-in method** for deployments without an IdP (§2 Principle 1). It is disabled by default (`datapipelines.auth.local.enabled`, [Configuration §3.4](configuration.md#34-auth)); a deployment with only OIDC configured behaves exactly as before this section existed. With no OIDC providers and local accounts enabled, the deployment starts and serves the whole product with zero external setup — the zero-setup path.

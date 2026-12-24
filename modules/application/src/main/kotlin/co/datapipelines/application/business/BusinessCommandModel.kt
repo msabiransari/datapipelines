@@ -32,10 +32,11 @@ class BusinessRepositories(
 )
 
 /** One call of the administration port with the two digests that identify it. */
-internal class CommandAttempt(
+internal data class CommandAttempt(
     val command: BusinessAdminCommand,
     val expectedRevision: Long,
     val proof: BusinessAdminProof,
+    val assignmentRecovery: BusinessAssignmentRecoveryAttempt? = null,
 ) {
     /** Who retries what: the same caller, client, actor, scope and retry id name the same command. */
     val identityKey: String =
@@ -106,6 +107,7 @@ internal sealed interface OpResult {
         val serviceState: String? = null,
         val reductionRow: Pair<BusinessReductionTarget, UUID>? = null,
         val reactivateFences: Set<FenceTarget> = emptySet(),
+        val continuation: BusinessAssignmentContinuationEvidence? = null,
         val write: () -> Unit = {},
     ) : OpResult
 

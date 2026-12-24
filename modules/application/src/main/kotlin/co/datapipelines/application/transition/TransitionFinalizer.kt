@@ -1,6 +1,7 @@
 package co.datapipelines.application.transition
 
 import co.datapipelines.application.admission.WriteAdmissionRepository
+import co.datapipelines.application.business.BusinessAssignmentHoldRecovery
 import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.EligibilityEvidence
 import co.datapipelines.authorization.TransitionEligibility
@@ -45,6 +46,7 @@ internal class TransitionFinalizer(
     private val revalidator: TransitionRevalidator,
     private val eligibility: TransitionEligibility,
     private val clock: Clock = Clock.systemUTC(),
+    private val businessRecovery: () -> BusinessAssignmentHoldRecovery? = { null },
 ) : TransitionCompletions {
     override fun readyAfter(
         cursor: PendingCursor?,
@@ -57,7 +59,11 @@ internal class TransitionFinalizer(
         val snapshot = transactions.run { repository.findById(transitionId) } ?: return FinalizeResult.Missing
         if (snapshot.state != TransitionLifecycle.PENDING) return FinalizeResult.Finished(snapshot)
         val evidence = gatherEvidence(snapshot)
-        return transactions.run { status -> finalizeLocked(status, snapshot, evidence) }
+        val business = businessRecovery()
+        return business?.observeFinalization(snapshot.view, transactions).use { scope ->
+            fun settle(): FinalizeResult = transactions.run { status -> finalizeLocked(status, snapshot, evidence) }
+            if (business == null) settle() else business.duringFinalization(scope, ::settle)
+        }
     }
 
     @Suppress("TooGenericExceptionCaught") // An adapter failure is uncertainty, never eligibility.

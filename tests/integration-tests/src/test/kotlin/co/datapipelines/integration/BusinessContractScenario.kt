@@ -380,7 +380,7 @@ internal class BusinessContractScenario(
         tenantId = holder.scope.tenantId?.toString(),
         workspaceId = null,
         resourceWorkspaceId = BusinessSeedPins.BUILT_IN_OWNER_WORKSPACE_ID.toString(),
-        datasourceId = "ds-1",
+        datasourceId = WRITE_DATASOURCE_ID,
         operationId = operationId,
         version = 1,
         resourceId = "item-1",
@@ -413,6 +413,7 @@ internal class BusinessContractScenario(
     }
 
     companion object {
+        const val WRITE_DATASOURCE_ID = "ds-1"
         const val AUDIENCE = "aud"
         private const val WRITE_DEADLINE_SECONDS = 30L
         val OPERATOR_CLIENT: UUID = UUID.fromString("00000000-0000-4000-8000-00000000c001")
