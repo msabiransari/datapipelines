@@ -183,7 +183,22 @@ internal class FleetControls(
             "admit" -> admit()
             "timed" -> timed(command[1])
             "connection" -> connection(command[1])
+            "mappings" -> mappings()
             else -> error("unknown_fleet_command")
+        }
+
+    /** Every registered MVC (verb, pattern) of this process, as the role walk discovers them, with a concrete path for each. */
+    private fun mappings(): JsonNode =
+        JSON.createArrayNode().apply {
+            EntryDiscovery.handlerMethods(context).forEach { entry ->
+                entry.verbs.forEach { verb ->
+                    addObject()
+                        .put("method", verb)
+                        .put("pattern", entry.pattern)
+                        .put("path", EntryDiscovery.concretePath(entry.pattern))
+                        .put("public", entry.public)
+                }
+            }
         }
 
     /** One work of the refresh through its real bean, on the monotonic clock of this process. */
