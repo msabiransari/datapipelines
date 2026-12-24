@@ -32,6 +32,11 @@ class MfaRepository(
     /**
      * Uncached primary-PostgreSQL session authority check used by [JwtAuthenticationFilter] and
      * [OidcSignedInBounceFilter] on every management decision.
+     *
+     * `directory_login` is the use-time half of record §2.2 (#1337 D5): the account's System directory identity is ACTIVE at
+     * exactly `users.email`, the same predicate sign-in completion checks at issuance. A disputed legacy human (no identity),
+     * a disabled identity or an address the directory no longer maps to ends every session — password or provider — on the
+     * next request on every replica.
      */
     fun readLiveSessionAuthority(userId: UUID): LiveSessionAuthority? =
         jdbc
@@ -42,7 +47,15 @@ class MfaRepository(
                        u.is_admin,
                        u.kind,
                        a.status AS factor_status,
-                       a.epoch  AS factor_epoch
+                       a.epoch  AS factor_epoch,
+                       EXISTS (
+                           SELECT 1
+                             FROM public.auth_identities i
+                            WHERE i.side = 'system'
+                              AND i.local_account_id = u.id
+                              AND i.state = 'ACTIVE'
+                              AND i.normalized_email = u.email
+                       ) AS directory_login
                   FROM public.users u
                   LEFT JOIN public.member_authenticators a ON a.member_id = u.id
                  WHERE u.id = :userId
@@ -52,11 +65,17 @@ class MfaRepository(
             ).firstOrNull()
 
     /**
-     * [readLiveSessionAuthority] inside a writing transaction (#1293 round 2, R2-D7): the user row and then the factor row
-     * are held `FOR SHARE` first, so a demotion or a factor change still in flight is waited for and then read as committed.
+     * [readLiveSessionAuthority] inside a writing transaction (#1293 round 2, R2-D7): the directory identity, the user row and
+     * then the factor row are held `FOR SHARE` first, so a disable, a demotion or a factor change still in flight is waited for
+     * and then read as committed. The identity comes first because every directory writer locks it before the account (#1337).
      */
     fun readLiveSessionAuthorityForShare(userId: UUID): LiveSessionAuthority? {
         val params = MapSqlParameterSource("userId", userId)
+        jdbc.queryForList(
+            "SELECT id FROM public.auth_identities WHERE side = 'system' AND local_account_id = :userId ORDER BY id FOR SHARE",
+            params,
+            UUID::class.java,
+        )
         jdbc.queryForList("SELECT id FROM public.users WHERE id = :userId FOR SHARE", params, UUID::class.java)
         jdbc.queryForList(
             "SELECT member_id FROM public.member_authenticators WHERE member_id = :userId FOR SHARE",
@@ -808,6 +827,7 @@ class MfaRepository(
                     kind = UserKind.fromWire(rs.getString("kind")),
                     factorStatus = rs.getString("factor_status")?.let(MfaFactorStatus::fromWire),
                     factorEpoch = rs.getObject("factor_epoch")?.let { (it as Number).toInt() },
+                    holdsDirectoryLogin = rs.getBoolean("directory_login"),
                 )
             }
 

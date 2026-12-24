@@ -215,6 +215,8 @@ internal class ProviderPinFixture(
         email: String,
         subject: String,
         displayName: String,
+        namespaceKind: NamespaceKind = NamespaceKind.OIDC_ISSUER,
+        namespaceValue: String = checkNotNull(provider.issuerUri),
     ): UserService.Provisioned =
         userService.claimFederatedLogin(
             email = email,
@@ -226,8 +228,8 @@ internal class ProviderPinFixture(
                 VerifiedCredentialInput(
                     providerId = provider.id,
                     providerRevision = provider.revision,
-                    namespaceKind = NamespaceKind.OIDC_ISSUER,
-                    namespaceValue = checkNotNull(provider.issuerUri),
+                    namespaceKind = namespaceKind,
+                    namespaceValue = namespaceValue,
                     subject = subject,
                 ),
         )

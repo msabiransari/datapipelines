@@ -165,6 +165,63 @@ class AuthProviderNamespaceResolverTest {
     }
 
     @Test
+    fun `every registration of the reviewed GitHub contract shares one namespace that names no registration (#1337 r11 D1)`() {
+        val adapter = ProviderNamespaceAdapter.DEFAULT
+        val first = github.copy(id = UUID.randomUUID(), registrationId = "github")
+        val second = github.copy(id = UUID.randomUUID(), registrationId = "github-team", clientId = "client-2", revision = 1L)
+        val spaces =
+            listOf(first, second).map {
+                val space = verified(it, adapter.evidenceFor(it, null))
+                ReservedNamespace(space.namespaceKind, space.namespaceValue)
+            }
+        spaces.distinct() shouldBe listOf(ReservedNamespace(NamespaceKind.OAUTH2_PROVIDER, "github"))
+        spaces.forEach {
+            it.value shouldNotContain first.id.toString()
+            it.value shouldNotContain second.id.toString()
+            it.value shouldNotContain ReviewedProviderContracts.GITHUB_CONTRACT
+        }
+        // An OIDC provider keeps its issuer, and an unrelated OAuth 2.0 provider still has no contract.
+        verified(oidc, ProviderNamespaceAdapterEvidence.OidcContract()).namespaceValue shouldBe "https://idp.example"
+        adapter.evidenceFor(oauth2, null) shouldBe ProviderNamespaceAdapterEvidence.Unclassified
+    }
+
+    @Test
+    fun `a GitHub row matches the contract with no emails endpoint or with GitHub's own and no other (#1337 r11 D2)`() {
+        val adapter = ProviderNamespaceAdapter.DEFAULT
+        adapter.evidenceFor(github, null) shouldBe ReviewedProviderContracts.GITHUB
+        adapter.evidenceFor(github.copy(emailsUri = ReviewedProviderContracts.GITHUB_EMAILS_URI), null) shouldBe
+            ReviewedProviderContracts.GITHUB
+        listOf("https://api.github.com/user/emails/", "https://evil.example/user/emails", "https://api.github.com/emails").forEach {
+            adapter.evidenceFor(github.copy(emailsUri = it), null) shouldBe ProviderNamespaceAdapterEvidence.Unclassified
+        }
+        // The resolver holds the same pin when it is handed the contract for a row that names another endpoint.
+        disputed(github.copy(emailsUri = "https://evil.example/emails"), ReviewedProviderContracts.GITHUB).reasonCode shouldBe
+            "oauth2_endpoint_pin_mismatch"
+    }
+
+    @Test
+    fun `a trust edit that moves a registration holding subjects into or out of the GitHub contract is refused`() {
+        val adapter = ProviderNamespaceAdapter.DEFAULT
+        val inContract = verified(github, adapter.evidenceFor(github, null))
+        val current = AuthProviderNamespaceResolver.toNamespaceRow(github, inContract, now)
+        val reserved = setOf(ReservedNamespace(NamespaceKind.OAUTH2_PROVIDER, inContract.namespaceValue))
+        // Out: the edited row no longer matches the contract (another emails endpoint, another subject attribute).
+        listOf(github.copy(emailsUri = "https://evil.example/emails"), github.copy(userNameAttribute = "login")).forEach {
+            val out = resolve(it, adapter.evidenceFor(it, null), github)
+            AuthProviderNamespaceResolver.checkRevisionCompatibility(current, out, reserved) shouldBe "unclassified_provider"
+        }
+        // In: an OIDC registration holding issuer subjects that is edited into the GitHub contract would move them.
+        val issuerSpace = setOf(ReservedNamespace(NamespaceKind.OIDC_ISSUER, "https://idp.example"))
+        val oidcCurrent =
+            AuthProviderNamespaceResolver.toNamespaceRow(oidc, verified(oidc, ProviderNamespaceAdapterEvidence.OidcContract()), now)
+        AuthProviderNamespaceResolver.checkRevisionCompatibility(oidcCurrent, inContract, issuerSpace) shouldBe
+            AuthProviderNamespaceResolver.NAMESPACE_SPLIT_FORBIDDEN
+        // Staying in the contract keeps the space and may commit.
+        val renamed = verified(github.copy(clientId = "client-2"), ReviewedProviderContracts.GITHUB, current = github)
+        AuthProviderNamespaceResolver.checkRevisionCompatibility(current, renamed, reserved).shouldBeNull()
+    }
+
+    @Test
     fun `stored words are read back exactly and an unknown one is refused`() {
         LoginSide.entries.forEach { LoginSide.fromWire(it.wire) shouldBe it }
         NamespaceKind.entries.forEach { NamespaceKind.fromWire(it.wire) shouldBe it }

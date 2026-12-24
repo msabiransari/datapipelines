@@ -100,6 +100,7 @@ class ExecutionStreamAuthorityTest {
                 kind = UserKind.HUMAN,
                 factorStatus = factorStatus,
                 factorEpoch = factorEpoch,
+                holdsDirectoryLogin = true,
             )
     }
 

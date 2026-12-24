@@ -4,14 +4,20 @@ import co.datapipelines.application.directory.SharedLoginDirectoryCoordinator
 import co.datapipelines.auth.AuditLogger
 import co.datapipelines.auth.AuthCache
 import co.datapipelines.auth.AuthProperties
+import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.DirectoryReservationCommand
 import co.datapipelines.auth.DirectoryReservationOutcome
+import co.datapipelines.auth.JwtProperties
+import co.datapipelines.auth.JwtService
 import co.datapipelines.auth.LocalAuthService
+import co.datapipelines.auth.LoginMethod
 import co.datapipelines.auth.LoginSide
+import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.NamespaceKind
 import co.datapipelines.auth.ReservationIntentKind
 import co.datapipelines.auth.SecretHasher
 import co.datapipelines.auth.SharedLoginDirectoryRepository
+import co.datapipelines.auth.User
 import co.datapipelines.auth.UserRepository
 import co.datapipelines.auth.UserService
 import co.datapipelines.auth.VerifiedCredentialInput
@@ -24,6 +30,8 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DriverManagerDataSource
 import java.io.File
 import java.sql.SQLException
+import java.time.Instant
+import java.util.Base64
 import java.util.UUID
 
 /** One installation's database, reached with the migration login that owns it. */
@@ -136,6 +144,14 @@ internal class UpgradedInstallation(
         )
         return id
     }
+
+    /** An ACTIVE management factor at epoch 1, as the V77 schema stores one; written before the upgrade. */
+    fun legacyFactor(user: UUID) =
+        jdbc.update(
+            "INSERT INTO public.member_authenticators (member_id, status, epoch, secret_sealed, encryption_key_version, " +
+                "last_accepted_step, enrolled_at) VALUES (?, 'ACTIVE', 1, '\\x01'::bytea, 1, 0, NOW())",
+            user,
+        )
 
     fun oidcProvider(
         registration: String,
@@ -471,17 +487,47 @@ internal class DirectoryObserver(
 
 /** One more replica of the writer, under the runtime login, as a restarted application would run it. */
 internal class WriterReplica(
-    dataSource: DriverManagerDataSource,
+    private val dataSource: DriverManagerDataSource,
 ) : AutoCloseable {
+    private val transactionManager = DataSourceTransactionManager(dataSource)
     private val directory =
         SharedLoginDirectoryCoordinator(
             SharedLoginDirectoryRepository(JdbcTemplate(dataSource), jacksonObjectMapper()),
-            DataSourceTransactionManager(dataSource),
+            transactionManager,
         )
 
     private val users = UserRepository(NamedParameterJdbcTemplate(dataSource))
     private val audit = AuditLogger(NamedParameterJdbcTemplate(dataSource), jacksonObjectMapper())
     private val properties = AuthProperties()
+    private val sessionFilter =
+        SessionFilterProbe.filter(
+            LegacySessions.jwt,
+            MfaRepository(NamedParameterJdbcTemplate(dataSource)),
+            properties,
+            AuthProviderRepository(JdbcTemplate(dataSource), jacksonObjectMapper()),
+            directory,
+            audit,
+        )
+
+    /** This replica's workspace service and sign-in completion, wired as production wires them (#1337 D6). */
+    fun signIn(): SystemSignInScenario =
+        SystemSignInScenario(
+            SignInStore(
+                dataSource,
+                users,
+                audit,
+                MfaRepository(NamedParameterJdbcTemplate(dataSource)),
+                transactionManager,
+                AuthProviderRepository(JdbcTemplate(dataSource), jacksonObjectMapper()),
+                directory,
+            ),
+            UserService(users, AuthCache(properties), properties, audit, directory),
+            LegacySessions.jwt,
+            properties,
+        )
+
+    /** One request with [session] through the production session filter of this replica (#1337 D5). */
+    fun useSession(session: String): SessionFilterProbe.Use = SessionFilterProbe.use(sessionFilter, session)
 
     fun passwordSignIn(email: String) = LocalAuthService(users, TestHasher, properties, audit).authenticate(email, "right", null, null)
 
@@ -578,6 +624,27 @@ internal class WriterReplica(
     }
 
     override fun close() = Unit
+}
+
+/** Password sessions as any earlier binary issued them: one signing secret shared by every replica of the installation. */
+internal object LegacySessions {
+    private val properties = AuthProperties()
+    val jwt = JwtService(JwtProperties(Base64.getEncoder().encodeToString(ByteArray(32) { (it + 3).toByte() })), properties)
+
+    /** A password session with valid MFA assurance at factor epoch 1, minted now for [user] stored at [email]. */
+    fun password(
+        user: UUID,
+        email: String,
+    ): String {
+        val now = Instant.now()
+        return jwt.issue(
+            User(user, email, "Legacy", null, "local", email, true, false, now, now, null),
+            loginMethod = LoginMethod.PWD,
+            mfaAtEpochSeconds = now.epochSecond,
+            mfaEpoch = 1,
+            primaryAtEpochSeconds = now.epochSecond,
+        )
+    }
 }
 
 /** Accepts one password against one stored value, so a refusal can only come from the account. */

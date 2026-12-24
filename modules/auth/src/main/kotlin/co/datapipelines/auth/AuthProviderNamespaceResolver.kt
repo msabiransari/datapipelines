@@ -79,8 +79,13 @@ sealed interface ProviderNamespaceAdapterEvidence {
     ) : ProviderNamespaceAdapterEvidence
 
     /**
-     * A reviewed provider-specific OAuth 2.0 contract (#1337 r3 D2): the provider's subjects form their own space, keyed by
-     * its immutable provider UUID, but only for exactly these endpoints and this subject attribute.
+     * A reviewed provider-specific OAuth 2.0 contract (#1337 r3 D2): the service's subjects form their own space, but only
+     * for exactly these endpoints and this subject attribute. The space is the identity service's, not one registration's:
+     * every registration that matches the contract shares the namespace value [providerAdapterId] (#1337 r11 D1), so a second
+     * registration of the same service can never mint the same person a second credential.
+     *
+     * [emailsUri] is the one endpoint whose answer is email evidence for this contract (#1337 r11 D2): a row that names no
+     * emails endpoint gets no email evidence, and a row that names any other does not match the contract.
      */
     data class IndependentOAuth2Contract(
         val contractVersion: String,
@@ -89,6 +94,7 @@ sealed interface ProviderNamespaceAdapterEvidence {
         val tokenUri: String,
         val userInfoUri: String,
         val subjectAttribute: String,
+        val emailsUri: String? = null,
         val subjectScope: String = "provider_local",
         val pairwiseByClientId: Boolean = false,
     ) : ProviderNamespaceAdapterEvidence
@@ -150,8 +156,8 @@ fun interface ProviderNamespaceAdapter {
  *   `sub` as the subject. A provider without that pin, or whose pin names another issuer, has no contract. The pin holds no
  *   evidence that subjects are independent of the client, so the client ID can not change while a credential is reserved.
  * - OAuth 2.0: GitHub, the one OAuth 2.0 provider the product documents (`docs/auth.md` §5.1), for its exact three
- *   endpoints and the subject attribute `id`, which does not depend on the client. Every other OAuth 2.0 entry, and every
- *   alias, is [Unclassified] here.
+ *   endpoints, the subject attribute `id`, which does not depend on the client, and either no emails endpoint or exactly
+ *   GitHub's. Every other OAuth 2.0 entry, and every alias, is [Unclassified] here.
  */
 object ReviewedProviderContracts : ProviderNamespaceAdapter {
     const val GITHUB_CONTRACT = "oauth2:github:v1"
@@ -159,6 +165,7 @@ object ReviewedProviderContracts : ProviderNamespaceAdapter {
     const val GITHUB_TOKEN_URI = "https://github.com/login/oauth/access_token"
     const val GITHUB_USER_INFO_URI = "https://api.github.com/user"
     const val GITHUB_SUBJECT_ATTRIBUTE = "id"
+    const val GITHUB_EMAILS_URI = "https://api.github.com/user/emails"
 
     val GITHUB: ProviderNamespaceAdapterEvidence.IndependentOAuth2Contract =
         ProviderNamespaceAdapterEvidence.IndependentOAuth2Contract(
@@ -168,6 +175,7 @@ object ReviewedProviderContracts : ProviderNamespaceAdapter {
             tokenUri = GITHUB_TOKEN_URI,
             userInfoUri = GITHUB_USER_INFO_URI,
             subjectAttribute = GITHUB_SUBJECT_ATTRIBUTE,
+            emailsUri = GITHUB_EMAILS_URI,
         )
 
     override fun evidenceFor(
@@ -203,7 +211,8 @@ object ReviewedProviderContracts : ProviderNamespaceAdapter {
             row.authorizationUri == GITHUB_AUTHORIZATION_URI &&
             row.tokenUri == GITHUB_TOKEN_URI &&
             row.userInfoUri == GITHUB_USER_INFO_URI &&
-            row.userNameAttribute == GITHUB_SUBJECT_ATTRIBUTE
+            row.userNameAttribute == GITHUB_SUBJECT_ATTRIBUTE &&
+            (row.emailsUri == null || row.emailsUri == GITHUB_EMAILS_URI)
 }
 
 /** Result of resolving a provider's canonical identity namespace under trust pins (#1337 §A.1). */
@@ -366,7 +375,8 @@ object AuthProviderNamespaceResolver {
             proposed.authorizationUri == contract.authorizationUri &&
                 proposed.tokenUri == contract.tokenUri &&
                 proposed.userInfoUri == contract.userInfoUri &&
-                proposed.userNameAttribute == contract.subjectAttribute
+                proposed.userNameAttribute == contract.subjectAttribute &&
+                (proposed.emailsUri == null || proposed.emailsUri == contract.emailsUri)
         return when {
             proposed.protocol != AuthProviderRow.PROTOCOL_OAUTH2 || proposed.issuerUri != null -> {
                 disputed("oauth2_protocol_mismatch", contract.contractVersion, proposed.revision)
@@ -383,7 +393,7 @@ object AuthProviderNamespaceResolver {
             else -> {
                 NamespaceResolution.VerifiedNamespace(
                     namespaceKind = NamespaceKind.OAUTH2_PROVIDER,
-                    namespaceValue = proposed.id.toString(),
+                    namespaceValue = contract.providerAdapterId,
                     subjectRuleId = contract.contractVersion,
                     evidenceRevision = "oauth2:${contract.providerAdapterId}:${contract.contractVersion}:rev:${proposed.revision}",
                     subjectScope = contract.subjectScope,

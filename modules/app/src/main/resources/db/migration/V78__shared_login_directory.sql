@@ -287,6 +287,10 @@ CREATE TABLE public.auth_directory_inventory (
     decision_revision             BIGINT NULL,
     decision_previous_disposition TEXT   NULL,
     decision_outcome              TEXT   NULL,
+    -- The credential a repair accepted for a Business link whose current link names another one than was staged (#1337 r11
+    -- D4). The staged raw_issuer/raw_subject stay the checkpoint's observation; only this decision admits the link's pair.
+    decision_accepted_issuer      TEXT   NULL,
+    decision_accepted_subject     TEXT   NULL,
     created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
@@ -316,6 +320,14 @@ CREATE TABLE public.auth_directory_inventory (
         OR (
             num_nonnulls(decision_audit_id, decision_revision, decision_previous_disposition, decision_outcome) = 4
             AND decision_outcome IN ('released', 'source_removed')
+        )
+    ),
+    CONSTRAINT chk_auth_directory_inventory_accepted CHECK (
+        num_nonnulls(decision_accepted_issuer, decision_accepted_subject) = 0
+        OR (
+            num_nonnulls(decision_accepted_issuer, decision_accepted_subject) = 2
+            AND decision_outcome = 'released'
+            AND source_kind = 'business_identity_link'
         )
     ),
     CONSTRAINT chk_auth_directory_inventory_rev CHECK (revision >= 1)
@@ -385,6 +397,31 @@ ALTER TABLE public.member_mfa_challenges
     );
 
 -- ---------------------------------------------------------------------------
+-- 6a. The login key of a legacy address (#1337 r11 D8)
+--
+-- The key must equal the application's LoginEmailNormalizer (Kotlin trim(), then lowercase under Locale.ROOT) whatever the
+-- database collation is, so PostgreSQL's btrim (spaces only) and lower (the collation's rules) decide nothing. An ASCII
+-- address is trimmed of exactly the characters Kotlin trim() removes in ASCII (TAB, LF, VT, FF, CR, the four separators
+-- 0x1C to 0x1F, space) and A to Z are lowercased by translate. Any other address has no key here (NULL): it is held for
+-- the audited repair, which sets the proved key, and is never keyed with another spelling.
+-- ---------------------------------------------------------------------------
+
+CREATE FUNCTION public.auth_legacy_login_email_key(raw TEXT) RETURNS TEXT
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+AS $key$
+    SELECT CASE
+               WHEN raw ~ '^[\x01-\x7f]*$'
+                   THEN translate(
+                       btrim(raw, E'\t\n\x0b\f\r\x1c\x1d\x1e\x1f '),
+                       'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+                       'abcdefghijklmnopqrstuvwxyz'
+                   )
+           END
+$key$;
+
+REVOKE ALL ON FUNCTION public.auth_legacy_login_email_key(TEXT) FROM PUBLIC, "${runtimeRole}";
+
+-- ---------------------------------------------------------------------------
 -- 7. Stage legacy inventory, classify disputed addresses, backfill the rest, commit HELD
 --
 -- Every legacy human is staged before anything is validated (#1337 A.1, r3 D1, r4 E1). A reserved address, an address
@@ -402,7 +439,7 @@ DECLARE
     business_evidence BOOLEAN := FALSE;
     business_total    BIGINT := 0;
 BEGIN
-    -- Stage every legacy human, with the address it normalizes to.
+    -- Stage every legacy human, with the key its address normalizes to (NULL: a non-ASCII address, held below).
     INSERT INTO public.auth_directory_inventory (
         inventory_generation, source_kind, source_id, side, owner_id,
         normalized_email, raw_issuer, raw_subject, disposition
@@ -412,7 +449,7 @@ BEGIN
            u.id,
            'system',
            u.id,
-           lower(btrim(u.email)),
+           public.auth_legacy_login_email_key(u.email),
            u.provider,
            u.provider_subject,
            'STAGED'
@@ -429,6 +466,16 @@ BEGIN
      WHERE inventory_generation = 1
        AND source_kind = 'system_user'
        AND (normalized_email = 'system@system.invalid' OR right(normalized_email, 13) = '@keys.invalid');
+
+    -- A non-ASCII address has no key the database can compute without its collation (r11 D8): held for the repair.
+    UPDATE public.auth_directory_inventory
+       SET disposition = 'CONFLICT_UNREPRESENTABLE_EMAIL',
+           conflict_detail = 'non-ASCII address held for repair',
+           updated_at = NOW()
+     WHERE inventory_generation = 1
+       AND source_kind = 'system_user'
+       AND disposition = 'STAGED'
+       AND normalized_email IS NULL;
 
     -- An address outside chk_auth_identities_email_format (the old schema had no format rule) can not become a directory row.
     UPDATE public.auth_directory_inventory
@@ -480,16 +527,16 @@ BEGIN
        AND raw_issuer NOT IN ('bootstrap', 'local')
        AND NOT (btrim(raw_subject) <> '' AND char_length(raw_subject) <= 512);
 
-    -- Undisputed humans only: normalize the stored address so the composite FK to normalized_email matches.
+    -- Undisputed humans only: store the staged key so the composite FK to normalized_email matches.
     UPDATE public.users u
-       SET email = lower(btrim(u.email)),
+       SET email = inv.normalized_email,
            updated_at = NOW()
       FROM public.auth_directory_inventory inv
      WHERE inv.inventory_generation = 1
        AND inv.source_kind = 'system_user'
        AND inv.source_id = u.id
        AND inv.disposition = 'STAGED'
-       AND u.email <> lower(btrim(u.email));
+       AND u.email <> inv.normalized_email;
 
     -- Backfill public.auth_identities for every undisputed human.
     INSERT INTO public.auth_identities (
@@ -776,7 +823,7 @@ BEGIN
                       AND b.local_account_id = inv.owner_id
                       AND b.namespace_kind = inv.namespace_kind
                       AND b.namespace_value = inv.namespace_value
-                      AND b.subject = inv.raw_subject
+                      AND b.subject = COALESCE(inv.decision_accepted_subject, inv.raw_subject)
                ) AS binding_gone
           FROM public.auth_directory_inventory inv
          WHERE inv.inventory_generation = readiness.inventory_generation
@@ -796,6 +843,9 @@ BEGIN
                           AND a.details_json ->> 'released_revision' = staged.revision::text
                           AND a.details_json ->> 'previous_disposition' = staged.decision_previous_disposition
                           AND a.details_json ->> 'decision_outcome' = staged.decision_outcome
+                          -- An accepted link credential is its own decision (r11 D4): the plain release's record admits none.
+                          AND COALESCE(a.details_json ->> 'accepted_link_credential' = 'true', FALSE) =
+                              (staged.decision_accepted_subject IS NOT NULL)
                    )) AS accepted_decision
           FROM staged
     )

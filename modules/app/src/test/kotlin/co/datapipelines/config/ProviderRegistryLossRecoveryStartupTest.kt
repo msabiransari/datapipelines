@@ -33,6 +33,7 @@ internal class ProviderRegistryLossRecoveryStartupTest : SettledLossStartupBed()
 
         if (loss == SettledLoss.S6) renameSecondLink(url, Z_SUBJECT, "sub-1")
         checkpoint(url).restore(lost.rows)
+        if (loss == SettledLoss.S6) acceptRestoredLink(url, "sub-1")
         boot(url, business = business)
 
         if (loss.afterBusinessReady || loss == SettledLoss.S9) {
@@ -43,6 +44,27 @@ internal class ProviderRegistryLossRecoveryStartupTest : SettledLossStartupBed()
             held(url) shouldBe "READY:-:expected=$people/2:conflicts=0"
             heldRows(url) shouldContainAll lost.before
         }
+    }
+
+    /**
+     * S6 renamed the second link while a boot watched, so that boot held the link's row: the link no longer named the
+     * credential the inventory staged (#1337 r11 D4). Putting the link back does not release it; only the audited decision
+     * of runbook block G naming the restored pair does.
+     */
+    private fun acceptRestoredLink(
+        url: String,
+        subject: String,
+    ) {
+        val link = linkNaming(url, subject)
+        val disposition =
+            owner(url).queryForObject(
+                "SELECT disposition FROM public.auth_directory_inventory WHERE source_kind = 'business_identity_link' AND source_id = ?",
+                String::class.java,
+                link,
+            )
+        disposition shouldBe "CONFLICT_AMBIGUOUS_OWNER"
+        val issuer = owner(url).queryForObject("SELECT issuer FROM business_auth.identity_links WHERE id = ?", String::class.java, link)
+        runbook(url).decide { acceptLinkCredential(link, requireNotNull(issuer), subject) }
     }
 
     @ParameterizedTest(name = "removal {0}")

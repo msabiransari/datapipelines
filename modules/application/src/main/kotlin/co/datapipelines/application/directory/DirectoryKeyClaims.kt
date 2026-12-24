@@ -45,7 +45,11 @@ internal object DirectoryKeyClaims {
         return existing?.found() ?: session.conflict(SharedLoginDirectoryReasons.LOGIN_EMAIL_UNAVAILABLE)
     }
 
-    /** Joins an existing binding of the same owner when it is active, or when this exact intent wrote it. */
+    /**
+     * Joins an existing binding of the same owner, when it is active or when this exact intent wrote it. A subject bound
+     * through another registration of the same OAuth2 service is not joined; a reviewed OIDC alias is (r11 D1,
+     * [VerifiedCredentialInput.mayUseBindingOf]).
+     */
     fun claimBinding(
         session: DirectoryWriteSession<*>,
         identity: AuthIdentityRow,
@@ -74,6 +78,7 @@ internal object DirectoryKeyClaims {
                 .findBindingByCredentialForUpdate(credential.namespaceKind, credential.namespaceValue, credential.subject)
                 ?.takeIf { row ->
                     row.side == identity.side &&
+                        credential.mayUseBindingOf(row.providerId) &&
                         row.localAccountId == identity.localAccountId &&
                         row.identityId == identity.id &&
                         (row.intentId == command.intentId || row.state == DirectoryReservationState.ACTIVE)

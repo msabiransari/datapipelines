@@ -33,6 +33,9 @@
 --      below, or Business V3, gives a binding to either side.
 --   3. Business STAGED rows (Business V2 present): the link's V2 provider and
 --      its namespace must be a VERIFIED OIDC issuer equal to the link's issuer.
+--      Before any step, a link that names another issuer or subject than its
+--      staged row (or than the row's accepted repair decision) is held
+--      CONFLICT_AMBIGUOUS_OWNER; the staged pair is never rewritten (r11 D4).
 --   4. Remaining System STAGED rows are bound and reconciled only with complete
 --      legacy inventory, using the same rule as Business V3. A released Business
 --      row whose link already has its binding (V3 ran) settles onto that binding;
@@ -122,16 +125,20 @@ BEGIN
            AND (inv.source_kind = 'system_user' OR inv.source_id = ANY (inventory.gone_links));
 
         IF inventory.business_exists THEN
-            -- What a link names now is what is compared and classified.
+            -- The staged issuer and subject are the checkpoint's observation and are never rewritten from the link (r11 D4).
+            -- A link that now names another credential than was staged, or than an accepted repair decision names, is held;
+            -- both observations stay readable, the staged columns and the link row. An exact restore keeps its path.
             EXECUTE $links$
                 UPDATE public.auth_directory_inventory inv
-                   SET raw_issuer = l.issuer, raw_subject = l.subject, updated_at = NOW()
+                   SET disposition = 'CONFLICT_AMBIGUOUS_OWNER',
+                       conflict_detail = 'link credential differs from the staged credential', updated_at = NOW()
                   FROM business_auth.identity_links l
                  WHERE inv.inventory_generation = $1
                    AND inv.source_kind = 'business_identity_link'
                    AND inv.disposition = 'STAGED'
                    AND l.id = inv.source_id
-                   AND (inv.raw_issuer, inv.raw_subject) IS DISTINCT FROM (l.issuer, l.subject)
+                   AND (COALESCE(inv.decision_accepted_issuer, inv.raw_issuer),
+                        COALESCE(inv.decision_accepted_subject, inv.raw_subject)) IS DISTINCT FROM (l.issuer, l.subject)
             $links$ USING readiness.inventory_generation;
         END IF;
 
@@ -173,7 +180,22 @@ BEGIN
                 END IF;
 
                 IF person_identity_id IS NULL THEN
-                    staged_email := lower(btrim(COALESCE(rec.staged_email, rec.email)));
+                    -- The key LoginEmailNormalizer gives, whatever the collation (r11 D8): an ASCII value is keyed by
+                    -- auth_legacy_login_email_key; a repaired non-ASCII key is the operator's, as proved, and the format check
+                    -- below refuses it unless it is already lower case; a person with no key at all stays held.
+                    staged_email := CASE
+                        WHEN rec.staged_email IS NOT NULL
+                            THEN COALESCE(public.auth_legacy_login_email_key(rec.staged_email), rec.staged_email)
+                        ELSE public.auth_legacy_login_email_key(rec.email)
+                    END;
+                    IF staged_email IS NULL THEN
+                        UPDATE public.auth_directory_inventory
+                           SET disposition = 'CONFLICT_UNREPRESENTABLE_EMAIL', conflict_detail = 'non-ASCII address held for repair',
+                               updated_at = NOW()
+                         WHERE inventory_generation = readiness.inventory_generation
+                           AND source_kind = 'system_user' AND source_id = rec.source_id;
+                        CONTINUE;
+                    END IF;
                     IF staged_email = 'system@system.invalid' OR right(staged_email, 13) = '@keys.invalid' THEN
                         UPDATE public.auth_directory_inventory
                            SET disposition = 'CONFLICT_RESERVED_EMAIL', conflict_detail = 'reserved address on a person',
@@ -222,7 +244,8 @@ BEGIN
                             WHERE o.kind = 'human'
                               AND o.id <> rec.user_id
                               AND CASE
-                                      WHEN o.auth_identity_id IS NULL THEN COALESCE(oi.normalized_email, lower(btrim(o.email)))
+                                      WHEN o.auth_identity_id IS NULL
+                                          THEN COALESCE(oi.normalized_email, public.auth_legacy_login_email_key(o.email))
                                       ELSE o.email
                                   END = staged_email
                        )
@@ -326,11 +349,15 @@ BEGIN
         -- -------------------------------------------------------------------
         EXECUTE $compare$
             WITH staged AS (
-                -- A Business link can only be bound under the OIDC namespace equal to its issuer, so its own columns are its key.
+                -- A Business link can only be bound under the OIDC namespace equal to its issuer, so its own columns are its key:
+                -- the staged pair, or the pair an accepted repair decision admitted instead (r11 D4).
                 SELECT inv.source_kind, inv.source_id, inv.side, inv.owner_id, inv.disposition, inv.raw_issuer,
                        CASE inv.side WHEN 'business' THEN 'oidc_issuer' ELSE inv.namespace_kind END AS namespace_kind,
-                       CASE inv.side WHEN 'business' THEN inv.raw_issuer ELSE inv.namespace_value END AS namespace_value,
-                       inv.raw_subject AS subject
+                       CASE inv.side
+                           WHEN 'business' THEN COALESCE(inv.decision_accepted_issuer, inv.raw_issuer)
+                           ELSE inv.namespace_value
+                       END AS namespace_value,
+                       COALESCE(inv.decision_accepted_subject, inv.raw_subject) AS subject
                   FROM public.auth_directory_inventory inv
                  WHERE inv.inventory_generation = $1
                    AND inv.disposition <> 'RECONCILED'
@@ -402,7 +429,6 @@ BEGIN
                    OR ns_rec.namespace_value <> rec.issuer THEN
                     UPDATE public.auth_directory_inventory
                        SET provider_id = rec.provider_id, provider_revision = rec.provider_revision,
-                           raw_issuer = rec.issuer, raw_subject = rec.subject,
                            disposition = CASE
                                WHEN FOUND AND ns_rec.state = 'DISPUTED' THEN 'CONFLICT_DISPUTED_NAMESPACE'
                                ELSE 'CONFLICT_UNMAPPED_NAMESPACE'
@@ -416,7 +442,6 @@ BEGIN
                 UPDATE public.auth_directory_inventory
                    SET provider_id = rec.provider_id, provider_revision = ns_rec.provider_revision,
                        namespace_kind = ns_rec.namespace_kind, namespace_value = ns_rec.namespace_value,
-                       raw_issuer = rec.issuer, raw_subject = rec.subject,
                        updated_at = NOW()
                  WHERE inventory_generation = readiness.inventory_generation
                    AND source_kind = 'business_identity_link' AND source_id = rec.source_id;

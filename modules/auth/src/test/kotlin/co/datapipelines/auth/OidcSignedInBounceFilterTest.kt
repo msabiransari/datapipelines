@@ -55,7 +55,8 @@ class OidcSignedInBounceFilterTest {
         active: Boolean = true,
         factorStatus: MfaFactorStatus? = MfaFactorStatus.ACTIVE,
         epoch: Int? = 1,
-    ) = LiveSessionAuthority(userId, active, false, UserKind.HUMAN, factorStatus, epoch)
+        holdsDirectoryLogin: Boolean = true,
+    ) = LiveSessionAuthority(userId, active, false, UserKind.HUMAN, factorStatus, epoch, holdsDirectoryLogin)
 
     @Test
     fun `a valid MFA-assured session on the authorization endpoint is bounced to the dashboard`() {
@@ -149,6 +150,18 @@ class OidcSignedInBounceFilterTest {
     fun `a deactivated owner proceeds to the provider rather than bouncing`() {
         every { jwtService.validate("live") } returns claimsFor(userId.toString())
         every { mfaRepository.readLiveSessionAuthority(userId) } returns authority(active = false)
+        val response = MockHttpServletResponse()
+
+        filter.doFilter(request(cookie = "live"), response, chain)
+
+        response.status shouldBe 200
+        verify(exactly = 1) { chain.doFilter(any(), any()) }
+    }
+
+    @Test
+    fun `an owner whose directory login is no longer active proceeds to the provider rather than bouncing`() {
+        every { jwtService.validate("live") } returns claimsFor(userId.toString())
+        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority(holdsDirectoryLogin = false)
         val response = MockHttpServletResponse()
 
         filter.doFilter(request(cookie = "live"), response, chain)

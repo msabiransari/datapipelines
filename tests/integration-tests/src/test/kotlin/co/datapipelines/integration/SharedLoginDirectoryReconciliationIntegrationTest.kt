@@ -1,9 +1,16 @@
 package co.datapipelines.integration
 
+import co.datapipelines.auth.AuthMethod
+import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.DirectoryReservationConflictException
 import co.datapipelines.auth.DirectoryReservationOutcome
 import co.datapipelines.auth.DirectoryUnavailableException
 import co.datapipelines.auth.LocalAuthService
+import co.datapipelines.auth.LoginEmailNormalizer
+import co.datapipelines.auth.SessionInvalidException
+import co.datapipelines.auth.UserRepository
+import co.datapipelines.auth.WorkspaceRole
+import co.datapipelines.auth.WorkspaceService
 import co.datapipelines.authorization.SharedLoginDirectoryReasons
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
@@ -11,6 +18,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.Test
 import org.springframework.dao.DataAccessException
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.sql.SQLException
 import java.util.UUID
 
@@ -19,6 +27,7 @@ import java.util.UUID
  * row holds new claims for the whole installation, running the script again (what a restart does) never clears the hold,
  * and only the repair of the row releases it. Every database is migrated by the shipped scripts from real V77 rows.
  */
+@Suppress("LargeClass") // the V78 cutover's one upgraded-installation suite; #1337 r11 added its session, key and link cases
 class SharedLoginDirectoryReconciliationIntegrationTest {
     @Test
     fun `disputed legacy addresses are staged and held through restarts and replicas`() {
@@ -588,6 +597,304 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         holds()
     }
 
+    /**
+     * #1337 D5: session use checks directory ownership the way issuance does. A password session minted before the upgrade
+     * for a disputed person stops on its next request; the same kind of session of an undisputed person on the same held
+     * installation keeps working; a directory identity disabled through another replica ends it there too.
+     */
+    @Test
+    fun `a password session issued before the upgrade ends for a disputed person and survives for an undisputed one`() {
+        val db = v77("reconcile_session_use_1337")
+        val twin = db.legacyUser("twin@example.test", "local", "twin-lower")
+        val upperTwin = db.legacyUser("Twin@Example.test", "local", "twin-upper")
+        val settled = db.legacyUser("settled@example.test", "local", "settled@example.test")
+        listOf(twin, upperTwin, settled).forEach(db::legacyFactor)
+        val sessions =
+            mapOf(
+                twin to LegacySessions.password(twin, "twin@example.test"),
+                upperTwin to LegacySessions.password(upperTwin, "Twin@Example.test"),
+                settled to LegacySessions.password(settled, "settled@example.test"),
+            )
+        db.migratePublic("78")
+        db.reconcile()
+        db.disposition(twin) shouldBe "CONFLICT_DUPLICATE_EMAIL"
+        db.readiness() shouldBe "HELD:inventory_conflicts_outstanding"
+
+        db.replica().use { first ->
+            db.replica().use { second ->
+                listOf(twin, upperTwin).forEach { person ->
+                    withClue("disputed $person") {
+                        val refused = first.useSession(sessions.getValue(person))
+                        refused.principal shouldBe null
+                        refused.error?.code shouldBe "auth.session.invalid"
+                        refused.cookieCleared shouldBe true
+                        db.sessionEndedAudits(person) shouldBe 1
+                    }
+                }
+                // Control: the undisputed person's pre-upgrade session works on both replicas of the held installation.
+                listOf(first, second).forEach { replica ->
+                    val kept = replica.useSession(sessions.getValue(settled))
+                    kept.principal?.userId shouldBe settled
+                    kept.error shouldBe null
+                    kept.cookieCleared shouldBe false
+                }
+                db.sessionEndedAudits(settled) shouldBe 0
+
+                // The directory identity alone is disabled, committed by another connection; the person row stays active.
+                db.jdbc.update(
+                    "UPDATE public.auth_identities SET state = 'DISABLED', revision = revision + 1 WHERE local_account_id = ?",
+                    settled,
+                ) shouldBe 1
+                db.jdbc.queryForObject("SELECT is_active::text FROM public.users WHERE id = ?", String::class.java, settled) shouldBe
+                    "true"
+                val ended = second.useSession(sessions.getValue(settled))
+                ended.principal shouldBe null
+                ended.error?.code shouldBe "auth.session.invalid"
+                ended.cookieCleared shouldBe true
+                db.sessionEndedAudits(settled) shouldBe 1
+            }
+        }
+    }
+
+    /** The audit rows of sessions [person] lost because the directory no longer maps them (#1337 r11 D5). */
+    private fun UpgradedInstallation.sessionEndedAudits(person: UUID): Int =
+        checkNotNull(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM public.audit_log WHERE event = 'auth.session.login_identity_inactive' AND user_id = ?",
+                Int::class.java,
+                person,
+            ),
+        )
+
+    /**
+     * #1337 D6: a workspace add resolves the person through the directory. The disputed twin whose stored spelling already
+     * equals the normalized input is not picked: it gets the ordinary pending invitation, and neither twin can consume it.
+     */
+    @Test
+    fun `a workspace add never picks a disputed person by stored spelling and only a mapped person is added`() {
+        val db = v77("reconcile_workspace_add_1337")
+        val twins =
+            listOf(db.legacyUser("twin@example.test", "local", "twin-lower"), db.legacyUser("Twin@Example.test", "local", "twin-upper"))
+        val mapped = db.legacyUser("mapped@example.test", "local", "mapped@example.test")
+        val admin = db.legacyUser("ws-admin@example.test", "local", "ws-admin@example.test")
+        db.migratePublic("78")
+        db.reconcile()
+        twins.forEach { db.disposition(it) shouldBe "CONFLICT_DUPLICATE_EMAIL" }
+        db.jdbc.update("INSERT INTO public.workspaces (id, name, display_name) VALUES (gen_random_uuid(), 'disputed-add', 'Add')")
+        val principal = AuthenticatedPrincipal(admin, "ws-admin@example.test", "Admin", AuthMethod.OIDC, superAdmin = true)
+        val members = { person: UUID -> count(db, "SELECT count(*) FROM public.workspace_members WHERE user_id = '$person'") }
+        val invited = { count(db, "SELECT count(*) FROM public.workspace_invitations WHERE email = 'twin@example.test'") }
+
+        db.replica().use { replica ->
+            val signIn = replica.signIn()
+            signIn.workspaces.addMember(principal, "disputed-add", "twin@example.test", WorkspaceRole.AUTHOR) shouldBe
+                WorkspaceService.AddMemberOutcome.Invited("twin@example.test", WorkspaceRole.AUTHOR)
+            twins.forEach { members(it) shouldBe 0L }
+            invited() shouldBe 1L
+
+            // Control: the mapped person is added at once, with no invitation.
+            signIn.workspaces
+                .addMember(principal, "disputed-add", "Mapped@Example.test", WorkspaceRole.AUTHOR)
+                .shouldBeInstanceOf<WorkspaceService.AddMemberOutcome.Added>()
+                .row.userId shouldBe mapped
+            members(mapped) shouldBe 1L
+
+            // Neither twin's completing sign-in consumes the pending invitation.
+            val stored = UserRepository(NamedParameterJdbcTemplate(db.jdbc))
+            twins.forEach { twin ->
+                shouldThrow<SessionInvalidException> { signIn.complete(requireNotNull(stored.findById(twin))) }
+                members(twin) shouldBe 0L
+            }
+            invited() shouldBe 1L
+        }
+    }
+
+    private fun count(
+        db: UpgradedInstallation,
+        sql: String,
+    ): Long = db.jdbc.queryForObject(sql, Long::class.java) ?: 0L
+
+    /**
+     * #1337 r11 D8: the key V78 stages and the reconciliation writes is the live normalizer's for every legacy address, or the
+     * row is held; never another spelling. Run on the default collation and, when the image has it, with the address column
+     * under `tr-x-icu`, whose `lower()` turns `I` into a dotless `ı`.
+     */
+    @Test
+    fun `every legacy address is keyed exactly as the live normalizer keys it or held, on the default and a Turkish collation`() {
+        val turkish = keyEveryVector(collation = null)
+        println("D8 vectors: default collation checked; $TURKISH available=$turkish")
+        if (turkish) keyEveryVector(collation = TURKISH)
+    }
+
+    /** Stages every vector under [collation] (the database default when null); answers whether `tr-x-icu` exists here. */
+    private fun keyEveryVector(collation: String?): Boolean =
+        withClue(collation ?: "default") {
+            val db = v77("reconcile_email_key_${collation?.filter(Char::isLetter) ?: "default"}_1337")
+            collation?.let { db.jdbc.execute("ALTER TABLE public.users ALTER COLUMN email TYPE TEXT COLLATE \"$it\"") }
+            val people = emailVectors().mapIndexed { index, raw -> db.legacyUser(raw, "local", "vector-$index") to raw }
+            db.migratePublic("78")
+            db.reconcile()
+            val second = db.secondConnection()
+            val mismatches =
+                people.mapNotNull { (person, raw) ->
+                    mismatchOf(raw, db.disposition(person), second.identityOf(person), second.storedEmail(person))
+                        ?.let { "${escape(raw)}: $it" }
+                }
+            mismatches shouldBe emptyList()
+            // An address with a character outside ASCII is held, never keyed by the database.
+            people.filter { (_, raw) -> raw.any { it.code >= ASCII_LIMIT } }.forEach { (person, raw) ->
+                withClue(escape(raw)) { db.disposition(person) shouldBe "CONFLICT_UNREPRESENTABLE_EMAIL" }
+            }
+            db.jdbc.queryForObject("SELECT count(*) FROM pg_collation WHERE collname = ?", Long::class.java, TURKISH) == 1L
+        }
+
+    /**
+     * What is wrong with one staged vector, or null: the row must be held exactly when the live writer refuses the address
+     * (or it is not ASCII), and a row that is not held carries the live key on both the identity and the account.
+     */
+    private fun mismatchOf(
+        raw: String,
+        disposition: String?,
+        key: String?,
+        stored: String?,
+    ): String? {
+        val live = LoginEmailNormalizer.normalizeOrNull(raw)
+        val held = disposition?.startsWith("CONFLICT_") == true
+        return when {
+            live == null && !held -> "refused by the live writer but $disposition"
+            live != null && raw.all { it.code < ASCII_LIMIT } && held -> "accepted by the live writer but $disposition"
+            held && key != null -> "held with a directory row"
+            !held && (key != live || stored != live) -> "keyed '$key', live '$live'"
+            else -> null
+        }
+    }
+
+    @Test
+    fun `a single tab-trailing address with no rival reaches READY under the live normalizer's key`() {
+        val db = v77("reconcile_tab_trailing_1337")
+        val raw = "Solo.Person@Example.test\t"
+        val person = db.legacyUser(raw, "local", "solo")
+        db.migratePublic("78")
+        db.reconcile()
+        db.readiness() shouldBe "READY:-"
+        db.disposition(person) shouldBe "RECONCILED"
+        val second = db.secondConnection()
+        second.storedEmail(person) shouldBe LoginEmailNormalizer.normalizeOrNull(raw)
+        second.identityOf(person) shouldBe "solo.person@example.test"
+    }
+
+    /** Every ASCII control or separator around an address, plus case, Unicode letters and the Turkish I in four forms. */
+    private fun emailVectors(): List<String> {
+        val around =
+            ((1..0x1F) + 0x7F).map { code ->
+                val c = code.toChar()
+                "${c}ctl-${code.toString(HEX)}@example.test$c"
+            }
+        val shapes =
+            listOf(
+                "plain@example.test",
+                "  spaced@example.test  ",
+                "tabbed@example.test\t",
+                "\r\ncrlf@example.test\r\n",
+                "MiXeD.Case@Example.TEST",
+                "KATE.IVY@EXAMPLE.TEST",
+                "inside\tTab@example.test",
+                "JOSÉ@EXAMPLE.COM",
+                "İLKER@EXAMPLE.COM",
+                "ılker@example.com",
+                "\u00A0nbsp@example.test\u00A0",
+                "\u212Aelvin@example.test",
+            )
+        return around + shapes
+    }
+
+    private fun escape(raw: String): String =
+        raw.map { if (it.code < ' '.code || it.code > '~'.code) "\\u%04X".format(it.code) else "$it" }.joinToString("")
+
+    /**
+     * #1337 r11 D4: the staged issuer and subject of a Business link are what the checkpoint witnessed. A link that comes back
+     * with the same ID and principal but another subject is held with both observations readable and binds neither subject;
+     * only a decision naming exactly the link's current pair releases it, and an exact restore keeps its path.
+     */
+    @Test
+    fun `a link restored with another subject is held and only a decision naming the link's own pair releases it`() {
+        val db = v77("reconcile_link_contradiction_1337")
+        db.oidcProviderBeforeV78("corp", "https://corp.example")
+        db.migrateBusiness("1")
+        val principal = db.businessHuman()
+        val link = db.legacyLink(principal, ISSUER, "subject-witnessed", "ACTIVE")
+        val controlPrincipal = db.businessHuman()
+        val control = db.legacyLink(controlPrincipal, ISSUER, "subject-control", "ACTIVE")
+        db.migratePublic("78")
+        db.oidcNamespace("corp", ISSUER)
+        db.migrateBusiness("2")
+        // Another restore brings the link back under its ID and principal with another valid subject; the control exactly.
+        db.jdbc.update("UPDATE business_auth.identity_links SET subject = 'subject-current' WHERE id = ?", link) shouldBe 1
+        db.jdbc.update("UPDATE business_auth.identity_links SET subject = subject WHERE id = ?", control) shouldBe 1
+        val linkSubject = {
+            db.jdbc.queryForObject("SELECT subject FROM business_auth.identity_links WHERE id = ?", String::class.java, link)
+        }
+        val held = { decided: String ->
+            db.reconcile()
+            db.readiness() shouldBe "HELD:inventory_conflicts_outstanding"
+            db.stagedRecord(link) shouldBe "CONFLICT_AMBIGUOUS_OWNER|$CONTRADICTION|$principal|$ISSUER|subject-witnessed"
+            accepted(db, link) shouldBe decided
+            linkSubject() shouldBe "subject-current"
+            db.disposition(control) shouldBe "STAGED"
+            db.bindings() shouldBe emptyList()
+        }
+        repeat(RESTARTS) { held("-|-") }
+
+        // A decision naming a third pair releases nothing: the link does not name it.
+        db.runbook.decide { acceptLinkCredential(link, ISSUER, "subject-third") }
+        held("$ISSUER|subject-third")
+
+        // A plain release with the staged pair is not acceptance either: the link still names another subject.
+        db.runbook.decide { release("business_identity_link", link) }
+        held("-|-")
+
+        // The accepted pair written beside a plain release's record is no decision: everything holds as unaudited.
+        db.runbook.decide { release("business_identity_link", link) }
+        val plantPair =
+            "UPDATE public.auth_directory_inventory SET decision_accepted_issuer = ?, decision_accepted_subject = ? " +
+                "WHERE source_id = ?"
+        db.jdbc.update(plantPair, ISSUER, "subject-current", link) shouldBe 1
+        db.reconcile()
+        db.readiness() shouldBe "HELD:repair_unaudited"
+        db.bindings() shouldBe emptyList()
+        db.jdbc.update(plantPair, null, null, link) shouldBe 1
+        held("-|-")
+
+        // The decision naming exactly the link's current pair releases it; the witnessed pair stays on the staged row.
+        db.runbook.decide { acceptLinkCredential(link, ISSUER, "subject-current") }
+        db.reconcile()
+        db.disposition(link) shouldBe "STAGED"
+        db.migrateBusiness("3")
+        db.reconcile()
+        db.readiness() shouldBe "READY:-"
+        db.bindings().sorted() shouldBe
+            listOf(
+                "business:$controlPrincipal:$ISSUER:subject-control:QUARANTINED",
+                "business:$principal:$ISSUER:subject-current:QUARANTINED",
+            ).sorted()
+        db.stagedRecord(link) shouldBe "QUARANTINED_NO_EMAIL|$principal|$ISSUER|subject-witnessed"
+        db.stagedRecord(control) shouldBe "QUARANTINED_NO_EMAIL|$controlPrincipal|$ISSUER|subject-control"
+        // A start after READY still accepts the decision and the binding it names.
+        db.reconcile()
+        db.readiness() shouldBe "READY:-"
+    }
+
+    private fun accepted(
+        db: UpgradedInstallation,
+        link: UUID,
+    ): String? =
+        db.jdbc.queryForObject(
+            "SELECT COALESCE(decision_accepted_issuer, '-') || '|' || COALESCE(decision_accepted_subject, '-') " +
+                "FROM public.auth_directory_inventory WHERE source_id = ?",
+            String::class.java,
+            link,
+        )
+
     private fun v77(name: String): UpgradedInstallation {
         val ref = SharedE2e.scratchDatabase(name)
         MetadataLogins.provision(ref.jdbcUrl, ref.username, ref.password)
@@ -596,5 +903,10 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
 
     private companion object {
         const val RESTARTS = 2
+        const val ISSUER = "https://corp.example"
+        const val TURKISH = "tr-x-icu"
+        const val ASCII_LIMIT = 0x80
+        const val HEX = 16
+        const val CONTRADICTION = "link credential differs from the staged credential"
     }
 }

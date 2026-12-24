@@ -2,7 +2,10 @@ package co.datapipelines.integration
 
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.DirectoryReservationConflictException
+import co.datapipelines.auth.LocalAdminSeeder
 import co.datapipelines.auth.NamespaceKind
+import co.datapipelines.auth.SecretHasher
+import co.datapipelines.auth.UserRepository
 import co.datapipelines.auth.VerifiedCredentialInput
 import co.datapipelines.auth.business.BusinessSetupConfirmRequest
 import co.datapipelines.auth.business.BusinessSetupException
@@ -23,6 +26,9 @@ import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.springframework.jdbc.core.RowMapper
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.core.namedparam.SqlParameterSource
 import java.sql.Connection
 import java.sql.SQLException
 import java.sql.Timestamp
@@ -439,6 +445,118 @@ class RaceBusinessMetadataContractTest {
         }
     }
 
+    /**
+     * #1337 D3: the seeder's read before its transaction is only a fast path. A System owner that commits after that read —
+     * an OIDC first claim or an admin-created user — keeps its credential and the seed raises the generic conflict.
+     */
+    @Test
+    fun `a credential seed that loses the address after its own read writes nothing on the winner`() {
+        val winners =
+            mapOf<String, (BusinessContractReplica) -> Unit>(
+                "oidc first claim" to { replica ->
+                    replica
+                        .systemUserService()
+                        .claimFederatedLogin(SEED_EMAIL, "Winner", null, "idp-example", "seed-winner", seedWinnerCredential)
+                },
+                "admin-created user" to { replica ->
+                    val user = replica.systemUserService().createLocalAccount(SEED_EMAIL, "Winner")
+                    replica.userRepository.setPassword(user.id, WINNER_HASH, mustChange = false)
+                },
+            )
+        winners.forEach { (kind, win) ->
+            harness.reset()
+            harness.onTwoReplicas { first, second ->
+                val biz = BusinessContractScenario(harness, first)
+                val seededBefore = seededAudits(biz)
+                val seeder = credentialSeeder(first, SEED_HASH) { win(second) }
+
+                withClue(kind) {
+                    runCatching { seeder.seedIfConfigured() }
+                        .exceptionOrNull()
+                        .shouldBeInstanceOf<DirectoryReservationConflictException>()
+                    val expectedHash = if (kind == "admin-created user") WINNER_HASH else null
+                    biz.text("SELECT coalesce(password_hash, 'none') FROM public.users WHERE email = ?", SEED_EMAIL) shouldBe
+                        (expectedHash ?: "none")
+                    biz.text("SELECT must_change_password::text FROM public.users WHERE email = ?", SEED_EMAIL) shouldBe "false"
+                    biz.number("SELECT count(*) FROM public.users WHERE email = '$SEED_EMAIL'") shouldBe 1L
+                    seededAudits(biz) shouldBe seededBefore
+                }
+            }
+        }
+    }
+
+    /** #1337 D3: two seeders of the one bootstrap intent write the credential and its audit exactly once, the first one's. */
+    @Test
+    fun `two credential seeds of the same bootstrap intent write one password and one seed audit`() {
+        harness.reset()
+        harness.onTwoReplicas { first, second ->
+            val biz = BusinessContractScenario(harness, first)
+            val seededBefore = seededAudits(biz)
+            val winner = credentialSeeder(second, WINNER_HASH)
+            val joiner = credentialSeeder(first, SEED_HASH) { winner.seedIfConfigured() }
+
+            joiner.seedIfConfigured()
+
+            biz.text("SELECT password_hash FROM public.users WHERE email = ?", SEED_EMAIL) shouldBe WINNER_HASH
+            biz.text("SELECT must_change_password::text FROM public.users WHERE email = ?", SEED_EMAIL) shouldBe "true"
+            biz.number("SELECT count(*) FROM public.auth_identities WHERE normalized_email = '$SEED_EMAIL'") shouldBe 1L
+            seededAudits(biz) shouldBe seededBefore + 1
+        }
+    }
+
+    private fun seededAudits(biz: BusinessContractScenario) =
+        biz.number("SELECT count(*) FROM public.audit_log WHERE event = 'auth.password.seeded'")
+
+    /**
+     * A real [LocalAdminSeeder] on [replica] whose own reads, before its transaction, see the address free; [afterOwnRead]
+     * then commits on its own connection, so it lands between the seeder's read and the seeder's transaction.
+     */
+    private fun credentialSeeder(
+        replica: BusinessContractReplica,
+        seedHash: String,
+        afterOwnRead: () -> Unit = {},
+    ): LocalAdminSeeder {
+        var fired = false
+        val reads =
+            object : NamedParameterJdbcTemplate(replica.dataSource) {
+                override fun <T : Any?> query(
+                    sql: String,
+                    paramSource: SqlParameterSource,
+                    rowMapper: RowMapper<T>,
+                ): MutableList<T> =
+                    super.query(sql, paramSource, rowMapper).also {
+                        // The seeder's last read before its transaction is the previously-seeded lookup.
+                        if (!fired && "ORDER BY created_at" in sql) {
+                            fired = true
+                            afterOwnRead()
+                        }
+                    }
+            }
+        val properties =
+            AuthProperties(
+                bootstrapAdminEmail = SEED_EMAIL,
+                local = AuthProperties.Local(enabled = true, bootstrapPasswordHash = seedHash),
+            )
+        return LocalAdminSeeder(
+            userRepository = UserRepository(reads),
+            userService = replica.systemUserService(properties),
+            secretHasher = RefusingHasher,
+            authProperties = properties,
+            auditLogger = replica.auditLogger,
+            transactionManager = replica.transactionManager,
+        )
+    }
+
+    /** The seeds above are pre-computed hashes, so the seeder never hashes anything. */
+    private object RefusingHasher : SecretHasher {
+        override fun hash(raw: String): String = error("a pre-computed seed is never hashed")
+
+        override fun verify(
+            encodedHash: String,
+            raw: String,
+        ): Boolean = error("the seeder never verifies")
+    }
+
     @Test
     fun `overlapping grants of one role to one person have one winner with and without a tenant`() {
         val expected = conflict("overlapping_active_assignment")
@@ -517,5 +635,19 @@ class RaceBusinessMetadataContractTest {
             refusal shouldBe conflict("approval_digest_mismatch")
             biz.text("SELECT status FROM business_auth.approvals WHERE id = ?", approvalId) shouldBe "APPROVED"
         }
+    }
+
+    private companion object {
+        const val SEED_EMAIL = "seed.admin@example.test"
+        const val SEED_HASH = "{seed}loser-hash"
+        const val WINNER_HASH = "{seed}winner-hash"
+        val seedWinnerCredential =
+            VerifiedCredentialInput(
+                UUID.fromString("00000000-0000-4000-8000-00000000a001"),
+                1L,
+                NamespaceKind.OIDC_ISSUER,
+                "https://idp.example",
+                "seed-winner",
+            )
     }
 }

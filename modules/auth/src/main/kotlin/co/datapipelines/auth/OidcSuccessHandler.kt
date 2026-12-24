@@ -34,7 +34,7 @@ import java.util.UUID
  * | `email_verified: false` | `auth.login.oidc_error` | `/login?error=oidc_error` |
  * | `email_verified` missing or not a boolean `true` (#1337) | `auth.login.oidc_error` | `/login?error=oidc_error` |
  * | `emails-uri` entry: primary row missing or unverified | `auth.login.oidc_error` | `/login?error=oidc_error` |
- * | stored identity differs from the incoming one (#187) | `auth.login.identity_mismatch` | `/login?error=identity_mismatch` |
+ * | someone else owns the address or credential (#187, #1337) | `auth.login.identity_mismatch` | `/login?error=identity_mismatch` |
  * | domain not allowlisted | `auth.login.domain_not_allowed` | `/login?error=domain_not_allowed` |
  * | `is_active = false` | `auth.login.user_inactive` | `/login?error=inactive` |
  *
@@ -46,6 +46,10 @@ import java.util.UUID
  * sign-in. The link-once rule (#187) lives in
  * [UserService]: a login whose identity does not match the stored row refuses — an
  * identity is re-linked only by the super admin's explicit reset, never by a login.
+ *
+ * Ownership (#1337 r11) covers a local-only or differently linked System account, another owner's or side's reservation
+ * of the address or credential, and a subject bound through another registration of the same OAuth2 service: one
+ * public answer for all, the class only in the audit row.
  *
  * An `oauth2` entry (#655) reaches the same rows through [OAuth2IdentityUserService]: with
  * `emails-uri` the endpoint's primary row decides (`missing_email` / `email_not_verified`)
@@ -132,6 +136,12 @@ class OidcSuccessHandler(
         // R6.1/A13: look up trusted namespace and exact subject FIRST.
         val existingBinding =
             dir.findSystemBindingByCredential(credential.namespaceKind, credential.namespaceValue, credential.subject)
+        if (existingBinding != null && !credential.mayUseBindingOf(existingBinding.providerId)) {
+            // #1337 r11 D1: the person's subject is bound through another registration of the same OAuth2 service. A second
+            // sign-in method needs an explicit same-account link, so the credential is neither re-bound nor accepted here.
+            refuseIdentityMismatch(request, response, registrationId, CROSS_REGISTRATION, existingBinding.localAccountId)
+            return
+        }
         if (existingBinding != null) {
             handleReturningBoundCredential(existingBinding, claims, registrationId, pin, credential, request, response)
             return
@@ -175,7 +185,7 @@ class OidcSuccessHandler(
             try {
                 userService.refreshReturningFederated(credential, displayName, pictureUrl)
             } catch (e: DirectoryReservationConflictException) {
-                rejectOidc(request, response, registrationId, reason = e.reasonCode)
+                rejectDirectoryRefusal(request, response, registrationId, e, binding.localAccountId)
                 return
             }
         completePrimaryLogin(provisioned, registrationId, pin, request, response)
@@ -309,22 +319,58 @@ class OidcSuccessHandler(
                 )
             }
         } catch (e: IdentityMismatchException) {
-            auditLogger.log(
-                event = "auth.login.identity_mismatch",
-                userId = e.userId,
-                sourceIp = clientAddressResolver.clientAddressOf(request),
-                details =
-                    mapOf(
-                        "stored_provider" to e.storedProvider,
-                        "incoming_provider" to e.incomingProvider,
-                    ),
-            )
-            redirectStrategy.sendRedirect(request, response, "/login?error=identity_mismatch")
+            val reason = if (e.storedProvider == UserService.LOCAL_PROVIDER) LOCAL_ONLY_ACCOUNT else LINKED_TO_ANOTHER_CREDENTIAL
+            refuseIdentityMismatch(request, response, provider, reason, e.userId, storedProvider = e.storedProvider)
             null
         } catch (e: DirectoryReservationConflictException) {
-            rejectOidc(request, response, provider, reason = e.reasonCode)
+            rejectDirectoryRefusal(request, response, provider, e, userId = null)
             null
         }
+
+    /** A directory refusal: an ownership collision gets the one public answer (D7); anything else stays an `oidc_error`. */
+    private fun rejectDirectoryRefusal(
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+        registrationId: String,
+        refusal: DirectoryReservationConflictException,
+        userId: UUID?,
+    ) {
+        if (refusal.reasonCode in OWNERSHIP_REFUSALS) {
+            refuseIdentityMismatch(request, response, registrationId, refusal.reasonCode, userId)
+        } else {
+            rejectOidc(request, response, registrationId, reason = refusal.reasonCode)
+        }
+    }
+
+    /**
+     * The one public answer to every ownership collision at sign-in (#1337 r11 D7): a System account that is local-only or
+     * linked to another credential, an address or credential another owner or side reserved, and a subject bound through
+     * another registration all redirect to the same `identity_mismatch` banner, which names no side, owner or account state.
+     * The audit row keeps the class as `reason`, the registration the person used and, for a System account, its id and
+     * stored provider; never the subject and never anything of another side.
+     */
+    @Suppress("LongParameterList")
+    private fun refuseIdentityMismatch(
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+        registrationId: String,
+        reason: String,
+        userId: UUID?,
+        storedProvider: String? = null,
+    ) {
+        auditLogger.log(
+            event = "auth.login.identity_mismatch",
+            userId = userId,
+            sourceIp = clientAddressResolver.clientAddressOf(request),
+            details =
+                mapOf(
+                    "reason" to reason,
+                    "stored_provider" to storedProvider,
+                    "incoming_provider" to registrationId,
+                ),
+        )
+        redirectStrategy.sendRedirect(request, response, "/login?error=identity_mismatch")
+    }
 
     /**
      * Hands off a verified primary OIDC/OAuth2 login into the bound MFA pre-session (#1237, #1337).
@@ -381,6 +427,22 @@ class OidcSuccessHandler(
 
     companion object {
         const val SESSION_COOKIE = "dp_session"
+
+        /** Audit `reason` of a subject bound through another registration of the same OAuth2 service (D1). */
+        const val CROSS_REGISTRATION = "cross_registration"
+
+        /** Audit `reason` of an address whose System account signs in with a password only. */
+        const val LOCAL_ONLY_ACCOUNT = "local_only_account"
+
+        /** Audit `reason` of an address whose System account is linked to another provider credential. */
+        const val LINKED_TO_ANOTHER_CREDENTIAL = "linked_to_another_credential"
+
+        /**
+         * Directory reason codes that mean another owner holds the address or the credential (`SharedLoginDirectoryReasons`
+         * in modules/authorization, which this module does not depend on): each gets the one ownership answer.
+         */
+        private val OWNERSHIP_REFUSALS =
+            setOf("login_email_unavailable", "credential_unavailable", "identity_owner_mismatch", "identity_side_mismatch")
     }
 }
 

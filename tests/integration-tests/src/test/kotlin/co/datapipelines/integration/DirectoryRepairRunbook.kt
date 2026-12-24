@@ -76,6 +76,20 @@ internal class DirectoryRepairRunbook(
             "evidence" to "synthetic evidence",
         )
 
+        /** Block G: release a held Business link, accepting exactly the credential it names now (#1337 r11 D4). */
+        fun acceptLinkCredential(
+            link: UUID,
+            issuer: String,
+            subject: String,
+        ) = run(
+            "accept-link-credential",
+            "source_id" to link,
+            "issuer" to issuer,
+            "subject" to subject,
+            "ticket" to ticket,
+            "evidence" to "synthetic evidence",
+        )
+
         private fun restore(
             sourceKind: String,
             side: String,
