@@ -250,7 +250,7 @@ class DashboardBrowseModelSearchTest {
             ).withRoles().apply {
                 setVariable("_csrf", mapOf("token" to "t", "parameterName" to "_csrf"))
                 setVariable("reportProblemUrl", REPORT_PROBLEM_URL)
-                attributes.forEach { (key, value) -> setVariable(key, value) }
+                setVariables(attributes)
             }
         return engine.process(view, context)
     }
