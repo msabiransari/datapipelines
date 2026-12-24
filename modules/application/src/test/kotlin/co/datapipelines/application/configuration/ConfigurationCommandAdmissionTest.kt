@@ -98,17 +98,22 @@ class ConfigurationCommandAdmissionTest {
         val operation = UUID.randomUUID().toString()
         server.save(fixture.request(), base.tag(), operation, edit(7)).payload()
         val head = fixture.head()
+        // The audit attempts of one authorized, well-formed preview in each state: only a degraded one is recorded (1365-r3 ruling).
         val refused =
-            mapOf(
-                ConfigurationAdmission.Starting to NOT_INITIALIZED,
-                ConfigurationAdmission.Degraded(STORE_UNAVAILABLE) to STORE_UNAVAILABLE,
-                ConfigurationAdmission.Latched(GENERATION_CHANGED) to GENERATION_CHANGED,
+            listOf(
+                Triple(ConfigurationAdmission.Starting, NOT_INITIALIZED, 0),
+                Triple(ConfigurationAdmission.Degraded(STORE_UNAVAILABLE), STORE_UNAVAILABLE, 1),
+                Triple(ConfigurationAdmission.Latched(GENERATION_CHANGED), GENERATION_CHANGED, 0),
             )
-        refused.forEach { (state, reason) ->
+        refused.forEach { (state, reason, attempts) ->
             withClue(state) {
                 now = state
                 fixture.unchanged {
+                    val before = fixture.failures()
                     server.preview(fixture.request(), head.tag(), edit(9)).shouldRefuse(ConfigurationRefusalCode.UNAVAILABLE, reason)
+                    val added = fixture.failures().drop(before.size)
+                    added.size shouldBe attempts
+                    added.forEach { it.first() shouldBe "preview" }
                     server
                         .save(fixture.request(), head.tag(), UUID.randomUUID().toString(), edit(9))
                         .shouldRefuse(ConfigurationRefusalCode.UNAVAILABLE, reason)
