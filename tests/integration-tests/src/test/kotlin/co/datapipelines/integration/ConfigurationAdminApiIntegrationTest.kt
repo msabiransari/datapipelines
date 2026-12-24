@@ -81,7 +81,7 @@ class ConfigurationAdminApiIntegrationTest {
                                 val answer = api.send(call)
                                 answer.statusCode() shouldBe 403
                                 answer.answerCode shouldBe "auth.csrf.invalid"
-                                answer.answerCacheControl shouldContain "no-store"
+                                answer.answerCacheControl!! shouldContain "no-store"
                             }
                         }
                     }
@@ -117,7 +117,7 @@ class ConfigurationAdminApiIntegrationTest {
                             val tags = listOf(tag(head))
                             val answer = if (action == "preview") api.preview(proposal, tags) else api.save(proposal, tags)
                             answer.statusCode() shouldBe 400
-                            answer.answerCode shouldBe "configuration.invalid"
+                            answer.shouldRejectConfiguration(400, "configuration.invalid")
                             answer.body() shouldNotContain FLEET_CANARY
                         }
                     }
@@ -133,7 +133,7 @@ class ConfigurationAdminApiIntegrationTest {
             site.unchangedBy {
                 val answer = api.save(window(7), listOf(tag(site.head())))
                 answer.statusCode() shouldBe 403
-                answer.answerCode shouldBe "configuration.read_only"
+                answer.shouldRejectConfiguration(403, "configuration.read_only")
             }
         }
     }
@@ -142,7 +142,7 @@ class ConfigurationAdminApiIntegrationTest {
     fun headersAndBody() {
         onServer("api_headers") { _, site, api ->
             val current = tag(site.head())
-            val stale = "\"${site.head().generation}:1\""
+            val stale = tag(site.head().copy(revision = 1))
             val tags =
                 listOf(
                     "absent" to emptyList<String>(),
@@ -150,15 +150,21 @@ class ConfigurationAdminApiIntegrationTest {
                     "weak" to listOf("W/$current"),
                     "wildcard" to listOf("*"),
                     "stale" to listOf(stale),
-                    "two lines" to listOf(current, current),
-                    "a comma list" to listOf("$current, $current"),
+                    "two lines" to listOf(current, stale),
+                    "a comma list" to listOf("$current, $stale"),
                 )
             for ((case, sent) in tags) {
                 for (action in listOf("preview", "save")) {
                     withClue("$action with a $case tag") {
                         site.unchangedBy {
                             val answer = if (action == "preview") api.preview(window(7), sent) else api.save(window(7), sent)
-                            answer.answerCode shouldBe EXPECTED_TAG.getValue(case)
+                            val expected =
+                                when (case) {
+                                    "absent" -> 428
+                                    "stale" -> 412
+                                    else -> 400
+                                }
+                            answer.shouldRejectConfiguration(expected, EXPECTED_TAG.getValue(case))
                             answer.answerCacheControl shouldContain "no-store"
                         }
                     }
@@ -166,7 +172,9 @@ class ConfigurationAdminApiIntegrationTest {
             }
             for (operation in listOf(null, "not-a-uuid", "${UUID.randomUUID()},${UUID.randomUUID()}")) {
                 withClue("save with operation $operation") {
-                    site.unchangedBy { api.save(window(7), listOf(current), operation).answerCode shouldBe "configuration.invalid" }
+                    site.unchangedBy {
+                        api.save(window(7), listOf(current), operation).shouldRejectConfiguration(400, "configuration.invalid")
+                    }
                 }
             }
             val padded = window(7).padEnd(MAX_BYTES).encodeToByteArray()
@@ -179,38 +187,25 @@ class ConfigurationAdminApiIntegrationTest {
                     "a bad encoding" to (window(7).dropLast(2).encodeToByteArray() + byteArrayOf(-61, 40) + "}]}".encodeToByteArray()),
                     "one byte over" to (padded + ' '.code.toByte()),
                 )
-            for ((case, body) in bodies) {
-                for (streamed in listOf(false, true)) {
-                    withClue("$case, streamed $streamed") {
-                        site.unchangedBy {
-                            val call = api.change("POST", "preview", "", listOf(current)).copy(body = body, streamed = streamed)
-                            val answer = api.send(call)
-                            answer.statusCode() shouldBe 400
-                            answer.answerCode shouldBe "configuration.invalid"
-                        }
-                    }
-                }
-            }
-            site.unchangedBy {
-                api.send(api.change("POST", "preview", "", listOf(current)).copy(body = padded, streamed = true)).statusCode() shouldBe 200
-            }
-            api.save(window(7), listOf(current)).statusCode() shouldBe 200
+            api.checkProposalBodies(site, bodies, MAX_BYTES)
         }
     }
 
     @Test
     fun authorityWhileWaiting() {
         onServer("api_waiting") { _, site, api ->
-            for (change in listOf<(UUID) -> Unit>({ site.demoteFromSuperAdmin(it) }, { site.resetFactor(it) })) {
+            for (reset in listOf(false, true)) {
                 val (person, cookie) = site.seatPerson("waiter-${UUID.randomUUID()}", null, admin = true, workspace = null)
-                site.refusedWhileWaiting(api, cookie) { change(person) }
+                site.refusedWhileWaiting(api, cookie, person, reset = reset) {
+                    if (reset) site.resetFactor(person) else site.demoteFromSuperAdmin(person)
+                }
             }
             val (person, cookie) = site.seatPerson("replayer", null, admin = true, workspace = null)
             val operation = UUID.randomUUID().toString()
             val proposal = window(5)
             val head = site.head()
             api.save(proposal, listOf(tag(head)), operation, cookie).statusCode() shouldBe 200
-            site.refusedWhileWaiting(api, cookie, operation, proposal, tag(head)) { site.demoteFromSuperAdmin(person) }
+            site.refusedWhileWaiting(api, cookie, person, false, operation, proposal, tag(head)) { site.demoteFromSuperAdmin(person) }
 
             val (_, kept) = site.seatPerson("kept", null, admin = true, workspace = null)
             val before = site.configurationLedger()
@@ -229,7 +224,22 @@ class ConfigurationAdminApiIntegrationTest {
         onServer("api_lost") { _, site, api ->
             val operation = UUID.randomUUID().toString()
             val base = tag(site.head())
-            val first = api.save(window(5), listOf(base), operation).answerJson["data"]
+            val initial = site.configurationLedger()
+            val committed = api.save(window(5), listOf(base), operation)
+            committed.statusCode() shouldBe 200
+            site.configurationLedger().let {
+                it.receipts shouldBe initial.receipts + 1
+                it.successes shouldBe initial.successes + 1
+                it.revisions shouldBe initial.revisions + 1
+            }
+            val first = committed.answerJson["data"]
+            first["replayed"].booleanValue() shouldBe false
+            first["operation_id"].textValue() shouldBe operation
+            first["changed_keys"].map { it.textValue() } shouldBe listOf(ActivitySetting.KEY)
+            val stored = site.readApiRevision(site.head().revision)
+            first["generation"] shouldBe stored["generation"]
+            first["revision"] shouldBe stored["revision"]
+            first.time("saved_at").toInstant() shouldBe stored.time("saved_at").toInstant()
             api.save(window(6), listOf(tag(site.head()))).statusCode() shouldBe 200
             val before = site.configurationLedger()
             val retry = api.save(window(5), listOf(base), operation)
@@ -242,10 +252,12 @@ class ConfigurationAdminApiIntegrationTest {
             site.unchangedBy {
                 val other = api.save(window(4), listOf(base), operation)
                 other.statusCode() shouldBe 409
-                other.answerCode shouldBe "configuration.command_conflict"
+                other.shouldRejectConfiguration(409, "configuration.command_conflict")
                 val (_, cookie) = site.seatPerson("another-admin", null, admin = true, workspace = null)
                 val foreign = api.save(window(5), listOf(base), operation, cookie)
                 foreign.statusCode() shouldBe 409
+                foreign.shouldRejectConfiguration(409, "configuration.command_conflict")
+                listOf(other, foreign).forEach { it.shouldHideReceipt() }
                 foreign.body() shouldNotContain first["saved_at"].textValue()
             }
             val (person, cookie) = site.seatPerson("demoted-before-retry", "workspace_admin", admin = true)
@@ -257,13 +269,15 @@ class ConfigurationAdminApiIntegrationTest {
                 val denied = api.save(window(3), listOf(head), own, cookie)
                 denied.statusCode() shouldBe 403
                 denied.answerCode shouldBe "auth.role_required"
+                denied.shouldHideReceipt()
+                denied.answerCacheControl!! shouldContain "no-store"
             }
         }
     }
 
     @Test
     fun historyAcrossPages() {
-        onServer("api_history") { _, site, api ->
+        onServer("api_history") { server, site, api ->
             repeat(3) { api.save(window(it + 3), listOf(tag(site.head()))).statusCode() shouldBe 200 }
             val page = api.get("history?limit=2").answerJson["data"]
             val cursor = page["next_cursor"].textValue()
@@ -280,7 +294,7 @@ class ConfigurationAdminApiIntegrationTest {
             walked shouldBe (site.head().revision - 1 downTo 1L).toList()
             withClue("no duplicates") { walked.toSet().size shouldBe walked.size }
             for (bad in listOf("limit=0", "limit=x", "limit=1&limit=2", "cursor=%21", "cursor=a&cursor=b")) {
-                withClue(bad) { api.get("history?$bad").answerCode shouldBe "configuration.invalid" }
+                withClue(bad) { api.get("history?$bad").shouldRejectConfiguration(400, "configuration.invalid") }
             }
             val detail = api.get("history/2")
             detail.statusCode() shouldBe 200
@@ -289,13 +303,15 @@ class ConfigurationAdminApiIntegrationTest {
                 withClue(missing) {
                     val answer = api.get("history/$missing")
                     answer.statusCode() shouldBe 404
-                    answer.answerCode shouldBe "configuration.revision_missing"
+                    answer.shouldRejectConfiguration(404, "configuration.revision_missing")
                 }
             }
-            val reset = """{"changes":[{"key":"${ActivitySetting.KEY}","action":"reset"}]}"""
-            val before = site.head()
-            api.save(reset, listOf(tag(before))).statusCode() shouldBe 200
-            site.head().revision shouldBe before.revision + 1
+            api.checkHistoryEdits(site)
+            api.get("history?limit=1").statusCode() shouldBe 200
+            api.get("history?limit=100").statusCode() shouldBe 200
+            api.get("history?limit=101").shouldRejectConfiguration(400, "configuration.invalid")
+            server.close()
+            site.checkGenerationCursor(cursor, directory)
         }
     }
 
@@ -303,18 +319,25 @@ class ConfigurationAdminApiIntegrationTest {
     fun olderWriter() {
         Fleet(directory).use { fleet ->
             val site = FleetInstallation.revised.copy("api_older")
-            fleet.start(site, listOf(FleetCatalog.ADDITIVE.option)).close()
+            val newer = fleet.start(site, listOf(FleetCatalog.ADDITIVE.option))
+            ConfigurationApiClient(newer).checkAbsentRestore(site)
+            newer.close()
             val older = fleet.start(site, listOf(FleetCatalog.EDITABLE.option))
             val api = ConfigurationApiClient(older)
             val values = api.get("values").answerJson["data"]
             values["values"][ActivitySetting.KEY].intValue() shouldBe FleetInstallation.REVISED_WINDOW
-            val added = older.ownSetting(FleetCatalog.ADDED_KEY)
+            val status = api.get("status")
+            status.statusCode() shouldBe 200
+            val boot = older.status()["serving_boot_id"].textValue()
+            val row = status.answerJson["data"]["instances"].single { it["boot_id"].textValue() == boot }
+            row["settings"][ActivitySetting.KEY]["actual"].intValue() shouldBe FleetInstallation.REVISED_WINDOW
+            val added = row["settings"][FleetCatalog.ADDED_KEY]
             added["actual"].isNull shouldBe true
             listOf("status", "reason_code").map { added[it].textValue() } shouldBe listOf("unknown", "unsupported_key")
             site.unchangedBy {
                 for (answer in listOf(api.preview(window(7), listOf(tag(site.head()))), api.save(window(7), listOf(tag(site.head()))))) {
                     answer.statusCode() shouldBe 409
-                    answer.answerCode shouldBe "configuration.incompatible"
+                    answer.shouldRejectConfiguration(409, "configuration.incompatible")
                 }
             }
         }
@@ -331,34 +354,38 @@ class ConfigurationAdminApiIntegrationTest {
             api.save(window(7), listOf(tag(original))).statusCode() shouldBe 200
             val saved = site.head()
             saved.revision shouldBe original.revision + 1
+            site.checkStaleAudit(api)
+            val help = ConfigurationHelpRoute("/docs/configuration")
+            val manual = help.verify(server.origin)
+            val mcp = ConfigurationHelpMcp(server.origin, ConfigurationHelpMcp.mint(server))
+            mcp.discovery()
+            server.awaitState("normal", saved.revision)
+            val prior = server.page(FleetFamily.PIPELINES)
+            prior.active shouldBe FleetInstallation.AGES.count { it <= 7 }
+            server.ask("hold overview")
+            val held = server.beginPage(FleetFamily.PIPELINES)
+            server.awaitHeld("overview")
             site.whileSingletonIsLocked { server.ask("tick") }
             server.state()["admission"].textValue() shouldBe "degraded"
             server.ready() shouldBe 503
             server.health()["status"].textValue() shouldBe "UP"
             server.diagnosticsAnswer(site, api)
             server.overviewIsRefused()
+            server.ask("release overview")
+            held.join().active shouldBe prior.active
+            held.join().unrelated shouldBe prior.unrelated
+            help.verify(server.origin) shouldBe manual
+            mcp.discovery()
 
-            for (action in listOf("preview", "save")) {
-                val correlation = UUID.randomUUID()
-                val before = site.configurationLedger()
-                val response = server.change(api, site, action, correlation)
-                response.statusCode() shouldBe 503
-                response.answerCode shouldBe "configuration.unavailable"
-                response.answerCacheControl shouldContain "no-store"
-                val rows = site.failuresOf(correlation)
-                withClue(rows) {
-                    rows.map { it["action"] to it["reason_code"] } shouldBe listOf(action to "unavailable")
-                    rows.single()["actor"] shouldBe "${FleetControls.ADMIN}"
-                    rows.single()["changes"] shouldBe "[]"
-                }
-                site.configurationLedger() shouldBe before.copy(failures = before.failures + 1)
-            }
+            site.checkUnavailableActions(server, api)
             site.failingAuditInserts {
                 for (action in listOf("preview", "save")) {
                     val correlation = UUID.randomUUID()
                     val before = site.configurationLedger()
                     val faults = server.commandStorageFailures()
-                    server.change(api, site, action, correlation).answerCode shouldBe "configuration.unavailable"
+                    val refusal = server.change(api, site, action, correlation)
+                    refusal.statusCode() shouldBe 503
+                    refusal.shouldRejectConfiguration(503, "configuration.unavailable")
                     site.failuresOf(correlation).shouldBeEmpty()
                     site.configurationLedger() shouldBe before
                     withClue("the fault reached the insert") { (server.commandStorageFailures() > faults) shouldBe true }
@@ -374,55 +401,28 @@ class ConfigurationAdminApiIntegrationTest {
 
     @Test
     fun wireExamples() {
+        Fleet(directory).use { fleet -> fleet.failedAttemptReadsThroughTheRoute() }
         onServer("api_wire") { server, site, api ->
-            val head = site.head()
-            val reads = listOf("catalog" to "commands/catalog.json", "values" to "commands/values.json")
-            for ((route, example) in reads) {
-                val first = api.get(route)
-                first.shouldMatchResource(example)
-                first.headers().firstValue("ETag").orElse(null) shouldBe tag(head)
-                site.reportHeartbeat(server)
-                api
-                    .get(route)
-                    .headers()
-                    .firstValue("ETag")
-                    .orElse(null) shouldBe tag(head)
-            }
-            api.preview(window(7), listOf(tag(head))).shouldMatchResource("commands/preview.json")
-            val saved = api.save(window(7), listOf(tag(head)))
-            saved.shouldMatchResource("commands/receipt.json")
-            saved.headers().firstValue("ETag").orElse(null) shouldBe tag(site.head())
-            api.get("history").shouldMatchResource("commands/history.json")
-            api.get("history/${site.head().revision}").shouldMatchResource("commands/history-detail.json")
-            val status = api.get("status")
-            status.shouldMatchResource("status/instances.json")
-            withClue("the route wraps the provider's projection once") {
-                status.answerJson["data"]["instances"].map { it["boot_id"] } shouldBe server.status()["instances"].map { it["boot_id"] }
-            }
+            val fixture = requireNotNull(FleetCatalog::class.java.getResource(FleetCatalog.RESOURCE)).readText()
+            ConfigurationApiWire(site, fixture).exercise(api, server)
             val invalid = api.preview(window("\"7\""), listOf(tag(site.head())))
             invalid.answerJson["error"]["details"].shouldMatchExample("commands/validation-error.json")
             for ((answer, code) in listOf(invalid to "configuration.invalid", api.get("history/999") to "configuration.revision_missing")) {
-                answer.answerJson["error"]["doc_url"].textValue() shouldEndWith "/docs/pipeline-contract#$ANCHOR"
+                answer.shouldRejectConfiguration(if (code == "configuration.invalid") 400 else 404, code)
                 answer.answerCode shouldBe code
             }
         }
-        File(PackagedDpAdmin.repoRoot(), "docs/pipeline-contract.md").readText() shouldContain "\n### 13.28 Configuration administration\n"
-        Fleet(directory).use { fleet -> fleet.failedAttemptReadsThroughTheRoute() }
+        ANCHOR shouldBe "1328-configuration-administration"
     }
 
     @Test
     fun latchedRoutes() {
         Fleet(directory).use { fleet ->
-            val site = FleetInstallation.revised.copy("api_latched")
-            val peer = fleet.start(site)
-            val mcp = ConfigurationHelpMcp(peer.origin, ConfigurationHelpMcp.mint(peer))
-            mcp.discovery()
-            FleetDamage.OTHER_GENERATION_AT_EQUAL_REVISION.inflict(site)
-            peer.ask("tick")
-            peer.shouldBeLatched("generation_changed")
-            peer.walksTheLatch(mcp)
-            peer.ask("tick")
-            peer.walksTheLatch(mcp)
+            val skill = File(PackagedDpAdmin.repoRoot(), "modules/mcp-server/src/main/resources/skill/dashboards-errors.md")
+            val refusal = skill.readLines().single { it.startsWith("| 503 | `configuration.unavailable`") }
+            for (business in listOf(false, true)) {
+                fleet.checkAdmissionRestart(business, refusal)
+            }
         }
     }
 
@@ -434,17 +434,50 @@ class ConfigurationAdminApiIntegrationTest {
             ConfigurationCachingProxy(server.origin).use { proxy ->
                 val through = ConfigurationApiClient(server, proxy.uri)
                 val direct = ConfigurationApiClient(server)
-                proxy.reachesTheOrigin(through, direct, "normal")
+                val key = ConfigurationHelpMcp.mint(server)
+                val client = ConfigurationHelpMcp(proxy.uri, key)
+                val live = ConfigurationHelpMcp(server.origin, key)
+                client.shouldInitializeHelp()
+                live.shouldInitializeHelp()
+                proxy.reachesTheOrigin(through, direct, "normal", client, live)
                 site.whileSingletonIsLocked { server.ask("tick") }
-                proxy.reachesTheOrigin(through, direct, "degraded")
+                proxy.reachesTheOrigin(through, direct, "degraded", client, live)
                 server.ask("tick")
                 server.awaitState("normal", site.head().revision)
-                proxy.reachesTheOrigin(through, direct, "recovered")
+                proxy.reachesTheOrigin(through, direct, "recovered", client, live)
                 FleetDamage.OTHER_GENERATION_AT_EQUAL_REVISION.inflict(site)
                 server.ask("tick")
                 server.shouldBeLatched("generation_changed")
-                proxy.reachesTheOrigin(through, direct, "latched")
+                proxy.reachesTheOrigin(through, direct, "latched", client, live)
             }
+        }
+    }
+
+    private fun FleetInstallation.checkGenerationCursor(
+        cursor: String,
+        directory: Path,
+    ) {
+        val old = head()
+        FleetDamage.OTHER_GENERATION_AT_EQUAL_REVISION.inflict(this)
+        head().generation shouldNotBe old.generation
+        head().revision shouldBe old.revision
+        // FleetDamage duplicates revisions only. History also requires the success row for each copied revision.
+        migrator.update(
+            """
+            INSERT INTO public.system_config_audit
+                (actor, action, generation, revision, changes_json, outcome, correlation_id, recorded_at)
+            SELECT actor, action, ?, revision, changes_json, outcome, correlation_id, recorded_at
+            FROM public.system_config_audit WHERE generation = ? AND outcome = 'success'
+            """.trimIndent(),
+            head().generation,
+            old.generation,
+        )
+        Fleet(directory).use { fresh ->
+            val api = ConfigurationApiClient(fresh.start(this))
+            unchangedBy { api.get("history?cursor=$cursor").shouldRejectConfiguration(412, "configuration.stale") }
+            val page = api.get("history")
+            page.statusCode() shouldBe 200
+            page.answerJson["data"]["generation"].textValue() shouldBe head().generation.toString()
         }
     }
 
@@ -459,6 +492,38 @@ class ConfigurationAdminApiIntegrationTest {
         }
     }
 
+    private fun FleetInstallation.checkUnavailableActions(
+        server: FleetServer,
+        api: ConfigurationApiClient,
+    ) {
+        for (action in listOf("preview", "save")) {
+            val correlation = UUID.randomUUID()
+            val before = configurationLedger()
+            val start = now()
+            val response = server.change(api, this, action, correlation)
+            val end = now()
+            response.statusCode() shouldBe 503
+            response.shouldRejectConfiguration(503, "configuration.unavailable")
+            response.answerCacheControl shouldContain "no-store"
+            assertFailureRow(correlation, start, end, action, "unavailable")
+            configurationLedger() shouldBe before.copy(failures = before.failures + 1)
+        }
+    }
+
+    private fun FleetInstallation.checkStaleAudit(api: ConfigurationApiClient) {
+        val target = head()
+        (target.revision > 1) shouldBe true
+        val correlation = UUID.randomUUID()
+        val before = configurationLedger()
+        val start = now()
+        val answer = api.save(window(8), listOf(tag(target.copy(revision = 1))), correlation = correlation)
+        val end = now()
+        answer.statusCode() shouldBe 412
+        answer.shouldRejectConfiguration(412, "configuration.stale")
+        assertFailureRow(correlation, start, end, "save", "stale", target = target)
+        configurationLedger() shouldBe before.copy(failures = before.failures + 1)
+    }
+
     private fun FleetServer.change(
         api: ConfigurationApiClient,
         site: FleetInstallation,
@@ -471,11 +536,18 @@ class ConfigurationAdminApiIntegrationTest {
             api.save(window(8), listOf(tag(site.head())), correlation = correlation)
         }
 
-    private companion object {
+    companion object {
         const val MAX_BYTES = 64 * 1024
 
         /** The section-13 anchor of every configuration code; the heading it names exists in the contract. */
-        const val ANCHOR = "1328-configuration-administration"
+        val ANCHOR =
+            File(PackagedDpAdmin.repoRoot(), "docs/pipeline-contract.md")
+                .readLines()
+                .single { it.startsWith("### 13.28 ") }
+                .removePrefix("### ")
+                .lowercase()
+                .replace(Regex("[^a-z0-9 -]"), "")
+                .replace(' ', '-')
 
         val EXPECTED_TAG =
             mapOf(

@@ -4,6 +4,9 @@ import co.datapipelines.application.configuration.ConfigurationHead
 import co.datapipelines.application.configuration.ConfigurationTag
 import co.datapipelines.web.configuration.ActivitySetting
 import com.fasterxml.jackson.databind.JsonNode
+import io.kotest.assertions.withClue
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import java.io.ByteArrayInputStream
 import java.net.URI
 import java.net.http.HttpClient
@@ -218,5 +221,163 @@ internal fun FleetInstallation.holdingTheSingleton(work: (release: () -> Unit) -
             open = false
         }
         if (open) session.rollback()
+    }
+}
+
+/** Pin both the transport and the envelope. A refusal cannot disclose an earlier result. */
+internal fun ConfigurationAnswer.shouldRejectConfiguration(
+    status: Int,
+    code: String,
+) {
+    withClue("$status $code on ${request().uri()}") {
+        statusCode() shouldBe status
+        answerCode shouldBe code
+        answerCacheControl!! shouldContain "no-store"
+        answerJson.has("data") shouldBe false
+        answerJson["error"]["doc_url"].textValue() shouldBe
+            "https://datapipelines.co/docs/pipeline-contract#${ConfigurationAdminApiIntegrationTest.ANCHOR}"
+    }
+}
+
+internal fun ConfigurationAnswer.shouldHideReceipt() {
+    listOf("operation_id", "generation", "revision", "changed_keys", "saved_at", "replayed").forEach {
+        withClue(it) { answerJson.findValues(it).isEmpty() shouldBe true }
+    }
+}
+
+internal fun FleetInstallation.readApiRevision(number: Long): JsonNode {
+    val sql = "SELECT row_to_json(r)::text FROM public.system_config_revisions r WHERE generation = ? AND revision = ?"
+    return parsedJson(requireNotNull(migrator.queryForObject(sql, String::class.java, head().generation, number)))
+}
+
+internal fun ConfigurationApiClient.checkHistoryEdits(site: FleetInstallation) {
+    val key = ActivitySetting.KEY
+    val restore = """{"changes":[{"key":"$key","action":"restore","from_revision":2}]}"""
+    val reset = """{"changes":[{"key":"$key","action":"reset"}]}"""
+    val original = site.head()
+    val previous = site.readApiRevision(2)["values_json"][key].intValue()
+    val baseline = site.readApiRevision(original.revision)["origins_json"][key]["value"].intValue()
+    for ((proposal, expected) in listOf(restore to previous, reset to baseline)) {
+        val action = parsedJson(proposal)["changes"].single()["action"].textValue()
+        val before = site.configurationLedger()
+        val base = site.head()
+        val prior = site.readApiRevision(base.revision)["values_json"][key].intValue()
+        (expected != prior) shouldBe true
+        site.unchangedBy { preview(proposal, listOf(ConfigurationApiClient.tag(base))).statusCode() shouldBe 200 }
+        val operation = UUID.randomUUID()
+        val answer = save(proposal, listOf(ConfigurationApiClient.tag(base)), operation.toString())
+        answer.statusCode() shouldBe 200
+        site.head() shouldBe base.copy(revision = base.revision + 1)
+        val after = site.configurationLedger()
+        after.receipts shouldBe before.receipts + 1
+        after.revisions shouldBe before.revisions + 1
+        after.successes shouldBe before.successes + 1
+        site.readApiRevision(site.head().revision)["values_json"][key].intValue() shouldBe expected
+        val history = get("history?limit=1")
+        history.statusCode() shouldBe 200
+        val item = history.answerJson["data"]["items"].single()
+        val number = base.revision + 1
+        answer.answerJson["data"]["operation_id"].textValue() shouldBe operation.toString()
+        val command =
+            site.migrator.queryForMap(
+                "SELECT result_generation, result_revision FROM public.system_config_commands " +
+                    "WHERE request_generation = ? AND operation_id = ?",
+                base.generation,
+                operation,
+            )
+        command["result_generation"] shouldBe base.generation
+        command["result_revision"] shouldBe number
+        item["action"].textValue() shouldBe "save"
+        item["actor"].textValue() shouldBe FleetControls.ADMIN.toString()
+        val audit =
+            site.migrator.queryForMap(
+                "SELECT actor, action, changes_json::text AS changes FROM public.system_config_audit " +
+                    "WHERE generation = ? AND revision = ? AND outcome = 'success'",
+                base.generation,
+                number,
+            )
+        audit["action"] shouldBe "save"
+        audit["actor"] shouldBe FleetControls.ADMIN.toString()
+        parsedJson(audit.getValue("changes").toString()) shouldBe item["changes"]
+        item["revision"].longValue() shouldBe base.revision + 1
+        val change = item["changes"].single()
+        change["key"].textValue() shouldBe key
+        change["action"].textValue() shouldBe action
+        change["before"]["value"].intValue() shouldBe prior
+        change["after"]["value"].intValue() shouldBe expected
+        site.unchangedBy { save(proposal, listOf(ConfigurationApiClient.tag(base))).shouldRejectConfiguration(412, "configuration.stale") }
+    }
+}
+
+internal fun ConfigurationApiClient.checkAbsentRestore(site: FleetInstallation) {
+    val key = FleetCatalog.ADDED_KEY
+    site.readApiRevision(1)["values_json"].has(key) shouldBe false
+    val proposal = """{"changes":[{"key":"$key","action":"restore","from_revision":1}]}"""
+    site.unchangedBy {
+        val answer = save(proposal, listOf(ConfigurationApiClient.tag(site.head())))
+        answer.shouldRejectConfiguration(400, "configuration.invalid")
+        answer.answerJson["error"]["details"]["reason"].textValue() shouldBe "key_absent_at_revision"
+        val missing = save(proposal.replace(":1}", ":999}"), listOf(ConfigurationApiClient.tag(site.head())))
+        missing.shouldRejectConfiguration(404, "configuration.revision_missing")
+    }
+}
+
+internal fun ConfigurationApiClient.checkProposalBodies(
+    site: FleetInstallation,
+    bodies: List<Pair<String, ByteArray>>,
+    maximum: Int,
+) {
+    for ((method, route) in listOf("POST" to "preview", "PUT" to "values")) {
+        for (streamed in listOf(false, true)) {
+            val head = site.head()
+            val tag = ConfigurationTag.format(head)
+            val call = change(method, route, "", listOf(tag))
+            val keyed =
+                if (method == "PUT") {
+                    call.copy(headers = call.headers + ("Idempotency-Key" to UUID.randomUUID().toString()))
+                } else {
+                    call
+                }
+            checkMalformedBodies(site, bodies, keyed.copy(streamed = streamed))
+            val change = if (streamed) 8 else 7
+            val bytes = ConfigurationApiClient.window(change).padEnd(maximum).encodeToByteArray()
+            bytes.size shouldBe maximum
+            val valid = keyed.copy(body = bytes, streamed = streamed)
+            if (method == "POST") {
+                site.unchangedBy { send(valid).statusCode() shouldBe 200 }
+            } else {
+                val before = site.configurationLedger()
+                send(valid).statusCode() shouldBe 200
+                site.head() shouldBe head.copy(revision = head.revision + 1)
+                site.readApiRevision(head.revision + 1)["values_json"][ActivitySetting.KEY].intValue() shouldBe change
+                val after = site.configurationLedger()
+                after.revisions shouldBe before.revisions + 1
+                after.receipts shouldBe before.receipts + 1
+                after.successes shouldBe before.successes + 1
+            }
+        }
+    }
+    site.unchangedBy {
+        val current = site.head()
+        val same = ConfigurationApiClient.window(8)
+        val tags = listOf(ConfigurationTag.format(current))
+        for (answer in listOf(preview(same, tags), save(same, tags))) {
+            answer.shouldRejectConfiguration(400, "configuration.invalid")
+            answer.answerJson["error"]["details"]["reason"].textValue() shouldBe "no_change"
+        }
+    }
+}
+
+private fun ConfigurationApiClient.checkMalformedBodies(
+    site: FleetInstallation,
+    bodies: List<Pair<String, ByteArray>>,
+    call: ConfigurationCall,
+) {
+    for ((case, body) in bodies) {
+        withClue("$case ${call.method} streamed=${call.streamed}") {
+            site.unchangedBy {
+                send(call.copy(body = body)).shouldRejectConfiguration(400, "configuration.invalid")
+            }
+        }
     }
 }
