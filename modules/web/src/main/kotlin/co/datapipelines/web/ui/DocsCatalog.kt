@@ -42,8 +42,11 @@ import java.nio.file.Paths
 class DocsCatalog private constructor(
     private val sources: Sources,
     prepared: Map<String, RenderedDoc>?,
-) {
+) : DocsCatalogSource {
     constructor(classLoader: ClassLoader) : this(loadSources(classLoader), null)
+
+    /** A prepared catalog can supply its own fixed view to database-free callers. */
+    override fun capture(): DocsCatalog = this
 
     private data class Sources(
         val markdown: Map<String, String>,

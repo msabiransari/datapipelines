@@ -1,11 +1,9 @@
 package co.datapipelines.web.ui.site
 
-import co.datapipelines.web.ui.DocsCatalog
 import co.datapipelines.web.ui.DocsCatalogSource
 import co.datapipelines.web.ui.ShellPage
 import co.datapipelines.web.ui.captureDocumentation
 import jakarta.servlet.http.HttpServletResponse
-import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.stereotype.Controller
 import org.springframework.ui.Model
 import org.springframework.web.bind.annotation.GetMapping
@@ -18,31 +16,26 @@ import org.springframework.web.bind.annotation.GetMapping
  * the pair is a unit: both exist to route a reader from the redesigned front door to the
  * specialist pages the site already had.
  *
- * `/explore` is the only page here with an input beyond the registry: the packaged docs
- * catalog, the same bean `/sitemap.xml` reads — fixed at startup, so the page is as constant
- * as the tool count.
+ * `/explore` uses the fixed titles and summaries from the same prepared documentation
+ * view as `/sitemap.xml`.
  */
 @Controller
-class SiteHubController
-    @Autowired
-    constructor(
-        private val docs: DocsCatalogSource,
-    ) : ShellPage {
-        constructor(docs: DocsCatalog) : this(DocsCatalogSource { docs })
+class SiteHubController(
+    private val docs: DocsCatalogSource,
+) : ShellPage {
+    @GetMapping("/use-cases")
+    fun useCases(
+        model: Model,
+        response: HttpServletResponse,
+    ): String = PublicPage.render(model, response, SitePages.USE_CASES, faq = SiteFaqsHub.USE_CASES)
 
-        @GetMapping("/use-cases")
-        fun useCases(
-            model: Model,
-            response: HttpServletResponse,
-        ): String = PublicPage.render(model, response, SitePages.USE_CASES, faq = SiteFaqsHub.USE_CASES)
-
-        @GetMapping("/explore")
-        fun explore(
-            model: Model,
-            response: HttpServletResponse,
-        ): String {
-            val catalog = captureDocumentation(response, docs::capture)
-            model.addAttribute("exploreGroups", SiteExplore.groups(catalog))
-            return PublicPage.render(model, response, SitePages.EXPLORE)
-        }
+    @GetMapping("/explore")
+    fun explore(
+        model: Model,
+        response: HttpServletResponse,
+    ): String {
+        val catalog = captureDocumentation(response, docs::capture)
+        model.addAttribute("exploreGroups", SiteExplore.groups(catalog))
+        return PublicPage.render(model, response, SitePages.EXPLORE)
     }
+}
