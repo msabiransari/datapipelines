@@ -167,6 +167,19 @@ class JwtFilterLivenessTest {
     }
 
     @Test
+    fun `a session whose factor epoch moved on is auth mfa_required and writes no session audit row`() {
+        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority(factorEpoch = 2)
+
+        val (request, _) = run(token)
+
+        SecurityContextHolder.getContext().authentication.shouldBeNull()
+        val stashed = request.getAttribute(AuthAttributes.AUTH_ERROR) as AuthException
+        stashed.code shouldBe AuthErrorCodes.MFA_REQUIRED
+        // The #1337 r11 D5 audit row belongs to the directory refusal alone.
+        verify(exactly = 0) { auditLogger.log(any(), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
     fun `primary database unavailability fails closed with 503 without clearing dp_session`() {
         every { mfaRepository.readLiveSessionAuthority(userId) } throws DataAccessResourceFailureException("db down")
 

@@ -1,5 +1,6 @@
 package co.datapipelines.auth
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.just
@@ -46,12 +47,55 @@ class UserServiceRaceTest {
     @Test
     fun `provisionBootstrapActor - the first-boot race returns the winner's row instead of crashing startup`() {
         val winner = user(email = ADMIN_EMAIL, provider = UserService.BOOTSTRAP_PROVIDER)
-        every { users.findByEmail(ADMIN_EMAIL) } returnsMany listOf(null, winner)
+        // #1337 r11 D3: attribution reads once on its fast path and once on the no-directory path before the insert, so the
+        // winner first appears on the re-read after the lost insert.
+        every { users.findByEmail(ADMIN_EMAIL) } returnsMany listOf(null, null, winner)
         every { users.insert(any(), any(), any(), any(), any(), any(), any(), any()) } throws DuplicateKeyException("users_email_key")
 
         val result = service.provisionBootstrapActor()
 
         result shouldBe winner
+        verify(exactly = 1) { users.insert(any(), any(), any(), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a credential seed with no directory wired is Created only when its own insert wins`() {
+        val created = user(email = ADMIN_EMAIL, provider = UserService.BOOTSTRAP_PROVIDER)
+        every { users.findByEmail(ADMIN_EMAIL) } returns null
+        every { users.insert(any(), any(), any(), any(), any(), any(), any(), any()) } returns created
+
+        val result = service.provisionBootstrapActor(UserService.BootstrapPurpose.CREDENTIAL_SEED)
+
+        result shouldBe UserService.BootstrapProvision.Created(created)
+    }
+
+    @Test
+    fun `a credential seed with no directory wired never adopts an account that already holds the address`() {
+        every { users.findByEmail(ADMIN_EMAIL) } returns user(email = ADMIN_EMAIL)
+
+        val refused =
+            shouldThrow<DirectoryReservationConflictException> {
+                service.provisionBootstrapActor(UserService.BootstrapPurpose.CREDENTIAL_SEED)
+            }
+
+        refused.reasonCode shouldBe "login_email_unavailable"
+        verify(exactly = 0) { users.insert(any(), any(), any(), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a credential seed with no directory wired that loses the insert race gets the generic conflict, not the winner`() {
+        val duplicate = DuplicateKeyException("users_email_key")
+        every { users.findByEmail(ADMIN_EMAIL) } returnsMany listOf(null, user(email = ADMIN_EMAIL))
+        every { users.insert(any(), any(), any(), any(), any(), any(), any(), any()) } throws duplicate
+
+        val refused =
+            shouldThrow<DirectoryReservationConflictException> {
+                service.provisionBootstrapActor(UserService.BootstrapPurpose.CREDENTIAL_SEED)
+            }
+
+        refused.reasonCode shouldBe "login_email_unavailable"
+        refused.cause shouldBe duplicate
+        verify(exactly = 1) { users.findByEmail(ADMIN_EMAIL) }
     }
 
     private fun user(
