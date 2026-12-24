@@ -53,6 +53,7 @@ internal data class ContractSender(
     val retryId: String = "retry-${UUID.randomUUID()}",
     val approvalId: UUID? = null,
     val correlationId: UUID? = null,
+    val clientId: UUID = BusinessContractScenario.OPERATOR_CLIENT,
 )
 
 /** A person with one grant, one client admission and one session that selects the grant. */
@@ -89,7 +90,7 @@ internal class BusinessContractScenario(
         val proof =
             BusinessAdminProof(
                 callerPrincipalId = sender.caller,
-                clientId = OPERATOR_CLIENT,
+                clientId = sender.clientId,
                 retryId = sender.retryId,
                 correlationId = sender.correlationId ?: UUID.randomUUID(),
                 approvalId = sender.approvalId,
@@ -379,7 +380,7 @@ internal class BusinessContractScenario(
         tenantId = holder.scope.tenantId?.toString(),
         workspaceId = null,
         resourceWorkspaceId = BusinessSeedPins.BUILT_IN_OWNER_WORKSPACE_ID.toString(),
-        datasourceId = "ds-1",
+        datasourceId = WRITE_DATASOURCE_ID,
         operationId = operationId,
         version = 1,
         resourceId = "item-1",
@@ -412,6 +413,7 @@ internal class BusinessContractScenario(
     }
 
     companion object {
+        const val WRITE_DATASOURCE_ID = "ds-1"
         const val AUDIENCE = "aud"
         private const val WRITE_DEADLINE_SECONDS = 30L
         val OPERATOR_CLIENT: UUID = UUID.fromString("00000000-0000-4000-8000-00000000c001")

@@ -1,5 +1,6 @@
 package co.datapipelines.integration
 
+import co.datapipelines.application.admission.SettledWriteTestFixture
 import co.datapipelines.application.admission.WriteAdmissionDigests
 import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
@@ -10,6 +11,8 @@ import co.datapipelines.application.authority.AuthorityTransitionAdapters
 import co.datapipelines.application.authority.AuthorityTransitionRuntime
 import co.datapipelines.application.authority.AuthorityTransitionSpec
 import co.datapipelines.application.authority.BusinessRegistryRepositories
+import co.datapipelines.application.business.BusinessAssignmentEvidenceProvider
+import co.datapipelines.application.business.BusinessAssignmentScopeObserver
 import co.datapipelines.application.business.BusinessIdentityEnrollmentService
 import co.datapipelines.application.business.BusinessMetadataRuntime
 import co.datapipelines.application.business.BusinessMetadataSpec
@@ -18,6 +21,7 @@ import co.datapipelines.application.business.BusinessRepositories
 import co.datapipelines.application.business.BusinessWriteAssignments
 import co.datapipelines.application.directory.SharedLoginDirectoryCoordinator
 import co.datapipelines.application.transition.WriteRecoveryAssembly
+import co.datapipelines.application.transition.WriteRecoveryLimits
 import co.datapipelines.application.transition.WriteRecoverySpec
 import co.datapipelines.auth.AuditLogger
 import co.datapipelines.auth.AuthCache
@@ -119,6 +123,22 @@ private object UntouchedWriter : WriterSettlement {
     ): WriterLookupOutcome = WriterLookupOutcome.NotFound
 }
 
+internal fun interface ContractBusinessWriter {
+    fun create(
+        factory: WriteAdmissionRuntimeFactory,
+        store: WriteAdmissionStore,
+        authority: LiveWriteAuthority,
+    ): SettledWriteTestFixture
+}
+
+/** Inputs supplied by the independent verifier and the physical writer in restore fixtures. */
+internal data class ContractBusinessRecovery(
+    val scopeObserver: BusinessAssignmentScopeObserver? = null,
+    val evidenceProvider: BusinessAssignmentEvidenceProvider? = null,
+    val writer: ContractBusinessWriter? = null,
+    val limits: WriteRecoveryLimits = WriteRecoveryLimits(),
+)
+
 /**
  * One replica: its own pool under the runtime login, its own façade, and the real admission store and transition service
  * behind Spring's transaction proxy, all on one transaction manager (#1292).
@@ -128,6 +148,7 @@ internal class BusinessContractReplica(
     private val digests: WriteAdmissionDigests,
     poolSize: Int,
     val controlled: ContractControlledAuthority,
+    private val restore: ContractBusinessRecovery = ContractBusinessRecovery(),
 ) : AutoCloseable {
     private val pool =
         HikariDataSource(
@@ -141,6 +162,12 @@ internal class BusinessContractReplica(
             },
         )
     val statements = StatementCountingDataSource(pool)
+
+    /** Drop only this scratch pool's idle connections so its live runtime reconnects after the checkpoint restore. */
+    fun reconnectAfterRestore() {
+        pool.hikariPoolMXBean.softEvictConnections()
+    }
+
     internal val dataSource: DataSource = statements
     internal val transactionManager = DataSourceTransactionManager(dataSource)
     internal val jdbc = JdbcTemplate(dataSource)
@@ -167,6 +194,8 @@ internal class BusinessContractReplica(
     lateinit var admissionStore: WriteAdmissionStore
         private set
     lateinit var recovery: WriteRecoveryAssembly
+        private set
+    var originalWriter: SettledWriteTestFixture? = null
         private set
 
     /** The composed resolver the transition service asks (#1338). */
@@ -223,6 +252,8 @@ internal class BusinessContractReplica(
                 providerRepository = authProviders,
                 attemptVerifier = attemptVerifier,
                 receiptVerifier = domainReceiptVerifier,
+                assignmentScopeObserver = restore.scopeObserver,
+                assignmentEvidenceProvider = restore.evidenceProvider,
             ),
         )
 
@@ -261,17 +292,20 @@ internal class BusinessContractReplica(
             }
         targetResolver = observedResolver(adapters.targetResolver)
         admissionStore = proxied(WriteAdmissionStore(repository, digests, liveAuthority, Clock.systemUTC(), hook))
+        originalWriter = restore.writer?.create(factory, admissionStore, liveAuthority)
         recovery =
             WriteRecoveryAssembly.create(
                 WriteRecoverySpec(
                     runtimeFactory = factory,
                     admissionStore = admissionStore,
                     metadataTransactionManager = transactionManager,
-                    settlement = UntouchedWriter,
+                    settlement = originalWriter?.settlement ?: UntouchedWriter,
                     eligibility = adapters.eligibility,
                     targetResolver = targetResolver,
                     applier = adapters.applier,
                     issuance = CredentialIssuance { error("No Business reduction issues a credential") },
+                    limits = restore.limits,
+                    businessHoldRecovery = adapters::businessHoldRecovery,
                 ),
             )
         val observed =
@@ -314,7 +348,11 @@ internal class BusinessContractReplica(
         return factory.proxy as WriteAdmissionStore
     }
 
-    override fun close() = pool.close()
+    override fun close() {
+        recovery.close()
+        originalWriter?.close()
+        pool.close()
+    }
 
     private companion object {
         const val CONNECTION_TIMEOUT_MS = 10_000L

@@ -16,6 +16,7 @@ import co.datapipelines.application.admission.WriterFixtureControls
 import co.datapipelines.application.admission.WriterHandoffBarrier
 import co.datapipelines.application.admission.WriterSettlementPackage
 import co.datapipelines.application.admission.WriterSettlementVerifier
+import co.datapipelines.authorization.BusinessSeedPins
 import co.datapipelines.authorization.CanonicalValue
 import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.FenceDimension
@@ -308,6 +309,27 @@ internal class WriteAdmissionContractHarness : AutoCloseable {
                     barrier = barrier,
                 ),
         )
+
+    /** Reuse the independent PostgreSQL writer and settlement package with Business's real admission store. */
+    fun businessWriter(loseCommitAck: Boolean = false): ContractBusinessWriter =
+        ContractBusinessWriter { factory, store, authority ->
+            WriteAdmissionFixtureFactory.createPostgresFixture(
+                runtimeFactory = factory,
+                store = store,
+                liveAuthority = authority,
+                spec =
+                    PostgresWriterFixtureSpec(
+                        datasourceId = BusinessContractScenario.WRITE_DATASOURCE_ID,
+                        workspaceId = BusinessSeedPins.BUILT_IN_OWNER_WORKSPACE_ID,
+                        registrationName = WRITER_REG_NAME,
+                        jdbcUrl = writerContainer.jdbcUrl,
+                        username = WRITER_RUNTIME_USER,
+                        password = WRITER_RUNTIME_PASSWORD,
+                        loseCommitAck = loseCommitAck,
+                        sharedLeaseCounter = leaseCounter,
+                    ),
+            )
+        }
 
     /** Executes one synthetic settings change + domain audit inside the writer transaction span. */
     fun applySettingsChange(

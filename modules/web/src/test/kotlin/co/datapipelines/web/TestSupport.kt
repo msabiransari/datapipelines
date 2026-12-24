@@ -74,14 +74,14 @@ object TestRepoFiles {
      * datasources' `ShippedMigrations` guards against). Lexicographic order would apply V10
      * between V1 and V2.
      */
-    fun migrationPaths(): List<String> =
-        File(root, MIGRATION_DIR)
+    fun migrationPaths(directory: String = MIGRATION_DIR): List<String> =
+        File(root, directory)
             .listFiles { f: File -> f.isFile }
             .orEmpty()
             .mapNotNull { f -> VERSION_PREFIX.matchEntire(f.name)?.let { it.groupValues[1].toInt() to f.name } }
             .sortedBy { it.first }
-            .map { "$MIGRATION_DIR/${it.second}" }
-            .also { require(it.isNotEmpty()) { "No migrations found under $MIGRATION_DIR (root=$root)" } }
+            .map { "$directory/${it.second}" }
+            .also { require(it.isNotEmpty()) { "No migrations found under $directory (root=$root)" } }
 
     private const val MIGRATION_DIR = "modules/app/src/main/resources/db/migration"
     private val VERSION_PREFIX = Regex("""^V(\d+)__.*\.sql$""")

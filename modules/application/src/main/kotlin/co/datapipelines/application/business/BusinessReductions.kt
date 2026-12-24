@@ -153,7 +153,7 @@ internal class BusinessReductions(
         val target = receiptTarget(attempt)
         val began = requireNotNull(transitions).begin(commandOf(PendingReduction(attempt, target)), contextOf(attempt))
         val rejection = began as? TransitionOutcome.Rejected
-        if (rejection?.reason == TRANSITION_FAILED) settleRejected(receipt, failureOf(rejection))
+        if (rejection?.reason == TRANSITION_FAILED) settleRejected(attempt, receipt, failureOf(rejection))
         val replayFailure = rejection?.takeUnless { it.reason == TRANSITION_FAILED }?.let(::failureOf)
         return lockedAnswer(attempt, lockedCheck(attempt), replayFailure)
     }
@@ -212,15 +212,23 @@ internal class BusinessReductions(
     }
 
     private fun settleRejected(
+        attempt: CommandAttempt,
         receipt: BusinessCommandReceiptRow,
         failure: OpResult.Fail,
     ) {
-        transactions.run {
+        transactions.run { status ->
+            val stillAuthorized = core.prepare(attempt, expectReceipt = true) as? Prepared.Repeated
+            val locked = stillAuthorized?.receipt?.let { repos.installation.findCommandReceiptForUpdate(it.commandIdentityKey) }
+            if (locked == null || locked.id != receipt.id || locked.state != BusinessReceipts.PENDING) {
+                status.setRollbackOnly()
+                return@run 0
+            }
+            repos.grants.assignmentCloses.preservePendingPin(locked)
             repos.installation.settleCommandReceipt(
-                receipt.id,
+                locked.id,
                 BusinessReceipts.REJECTED,
                 BusinessReceipts.rejectionRef(failure),
-                receipt.resultRevision,
+                locked.resultRevision,
             )
         }
     }

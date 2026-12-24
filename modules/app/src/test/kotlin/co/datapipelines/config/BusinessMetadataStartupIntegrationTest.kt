@@ -55,7 +55,7 @@ class BusinessMetadataStartupIntegrationTest {
         admin.queryForObject(
             "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'business_auth' AND table_type = 'BASE TABLE'",
             Int::class.java,
-        ) shouldBe 39 // 38 product tables (#1338 V4 adds applications and client_entries) + flyway_schema_history
+        ) shouldBe 48 // 47 product tables through Business V6 + flyway_schema_history
         admin.queryForObject(
             "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'customer_auth'",
             Int::class.java,
@@ -68,6 +68,7 @@ class BusinessMetadataStartupIntegrationTest {
         runtime.queryForObject("SELECT count(*) FROM business_auth.permissions", Int::class.java) shouldBe 6
         runtime.queryForObject("SELECT count(*) FROM business_auth.principals", Int::class.java) shouldBe 0
         runtime.queryForObject("SELECT count(*) FROM business_auth.assignments", Int::class.java) shouldBe 0
+        runtime.queryForObject("SELECT count(*) FROM business_auth.assignment_hold_members", Int::class.java) shouldBe 0
 
         assertSqlState42501 { runtime.queryForObject("SELECT count(*) FROM business_auth.flyway_schema_history", Int::class.java) }
         assertSqlState42501 { runtime.execute("CREATE TABLE business_auth.unwanted (id int)") }
@@ -79,6 +80,22 @@ class BusinessMetadataStartupIntegrationTest {
             "SELECT phase FROM public.auth_directory_readiness WHERE singleton_key = 1",
             String::class.java,
         ) shouldBe "READY"
+    }
+
+    @Test
+    fun `btree_gist in another schema refuses Business enablement but standalone still starts`() {
+        val url = provisionFresh("business_gist_wrong_schema")
+        start(url, businessEnabled = false)
+        val admin = adminJdbc(url)
+        admin.execute("CREATE EXTENSION btree_gist WITH SCHEMA public")
+        start(url, businessEnabled = false)
+        val refusal = shouldThrow<RuntimeException> { start(url, businessEnabled = true) }
+        refusal.message shouldContain "Business V5 requires btree_gist in business_auth"
+        admin.queryForObject("SELECT to_regclass('business_auth.assignment_hold_members')::text", String::class.java) shouldBe null
+        admin.queryForObject(
+            "SELECT count(*) FROM business_auth.flyway_schema_history WHERE script = 'R__tenant_role_cardinality_downgrade_barrier.sql'",
+            Long::class.java,
+        ) shouldBe 1L
     }
 
     @Test
@@ -154,6 +171,7 @@ class BusinessMetadataStartupIntegrationTest {
             String::class.java,
             linkId,
         ) shouldBe "QUARANTINED"
+        runtime.queryForObject("SELECT count(*) FROM business_auth.assignment_restore_boundaries", Long::class.java) shouldBe 0L
         val auditTypes = runtime.queryForList("SELECT action FROM business_auth.audit_events", String::class.java)
         auditTypes shouldContain "business.disabled"
         auditTypes shouldContain "business.reenabled"

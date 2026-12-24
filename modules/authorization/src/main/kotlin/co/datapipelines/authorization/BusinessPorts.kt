@@ -144,6 +144,28 @@ interface BusinessGrantStore {
     fun resolve(request: BusinessGrantResolveRequest): BusinessGrantResolution
 }
 
+/** Internal authority discovery for a verified account and tenant. The caller separately checks entry and acting authority. */
+fun interface BusinessTenantAssignmentReader {
+    fun current(
+        principalId: UUID,
+        tenantId: UUID,
+    ): TenantAssignmentResult
+}
+
+sealed interface TenantAssignmentResult {
+    data class Resolved(
+        val assignment: BusinessAssignmentRecord,
+        val roleVersion: Int,
+        val authorizationRevision: Long,
+        val evaluatedAt: Instant,
+    ) : TenantAssignmentResult
+
+    data class Rejected(
+        val error: BusinessError,
+        val reason: String,
+    ) : TenantAssignmentResult
+}
+
 // ---------------------------------------------------------------------------
 // 3. BusinessDefinitions (#1297, #1298)
 // ---------------------------------------------------------------------------

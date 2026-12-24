@@ -12,6 +12,7 @@ import co.datapipelines.authorization.BusinessDefinitions
 import co.datapipelines.authorization.BusinessDirectory
 import co.datapipelines.authorization.BusinessDomainOccupancy
 import co.datapipelines.authorization.BusinessGrantStore
+import co.datapipelines.authorization.BusinessTenantAssignmentReader
 import co.datapipelines.authorization.TransitionService
 import org.springframework.transaction.PlatformTransactionManager
 
@@ -34,6 +35,8 @@ class BusinessMetadataSpec(
     val providerRepository: AuthProviderRepository? = null,
     val attemptVerifier: BusinessIdentityAttemptVerifier = BusinessIdentityAttemptVerifier.FAIL_CLOSED,
     val receiptVerifier: BusinessDomainReceiptVerifier = BusinessDomainReceiptVerifier.FAIL_CLOSED,
+    val assignmentScopeObserver: BusinessAssignmentScopeObserver? = null,
+    val assignmentEvidenceProvider: BusinessAssignmentEvidenceProvider? = null,
 ) {
     companion object {
         /**
@@ -68,11 +71,13 @@ class BusinessMetadataRuntime private constructor(
     private class Ports(
         val directory: BusinessDirectory,
         val grants: BusinessGrantStore,
+        val tenantAssignments: BusinessTenantAssignmentReader,
         val definitions: BusinessDefinitions,
         val administration: BusinessAdministration,
         val transitionAdapters: BusinessTransitionAdapters,
         val registryAccess: BusinessRegistryAccess,
         val enrollment: BusinessIdentityEnrollmentService?,
+        val holdRecovery: BusinessAssignmentHoldRecovery,
     )
 
     val isActive: Boolean get() = ports != null
@@ -81,12 +86,17 @@ class BusinessMetadataRuntime private constructor(
 
     val grants: BusinessGrantStore get() = active().grants
 
+    val tenantAssignments: BusinessTenantAssignmentReader get() = active().tenantAssignments
+
     val definitions: BusinessDefinitions get() = active().definitions
 
     val administration: BusinessAdministration get() = active().administration
 
     /** For the assembly of a write admission store over these same rows. */
     val transitionAdapters: BusinessTransitionAdapters get() = active().transitionAdapters
+
+    /** The primary-activation hook for the independent Business recovery provider. */
+    val assignmentHoldRecovery: BusinessAssignmentHoldRecovery get() = active().holdRecovery
 
     /** The live caller, scope and approval checks the Business registry shares with these ports (#1293 R2-D7, R2-D8). */
     val registryAccess: BusinessRegistryAccess get() = active().registryAccess
@@ -114,6 +124,9 @@ class BusinessMetadataRuntime private constructor(
             val repos = spec.repositories
             val transactions = BusinessTransactions(spec.metadataTransactionManager)
             val audit = BusinessAuditTrail(repos.installation, transactions)
+            val assignmentRecovery =
+                BusinessAssignmentRecoveryConsumer(repos, spec.fences, spec.assignmentScopeObserver, spec.assignmentEvidenceProvider)
+            val holdRecovery = BusinessAssignmentHoldRecovery(repos, assignmentRecovery)
             val core =
                 BusinessAdminCore(
                     repos = repos,
@@ -122,6 +135,8 @@ class BusinessMetadataRuntime private constructor(
                     sharedLoginDirectory = spec.sharedLoginDirectory,
                     providerRepository = spec.providerRepository,
                     receiptVerifier = spec.receiptVerifier,
+                    assignmentRecovery = assignmentRecovery,
+                    holdRecovery = holdRecovery,
                 )
             val join = BusinessReductionJoin(core, audit, repos.installation)
             val grants = JdbcBusinessGrantStore(repos.grants, spec.controlledAuthority)
@@ -130,25 +145,15 @@ class BusinessMetadataRuntime private constructor(
                     liveAuthority = BusinessLiveWriteAuthority(repos, grants, spec.assignments, join),
                     targetResolver = BusinessTransitionTargetResolver(repos, join),
                     eligibility = BusinessTransitionEligibility(repos),
-                    applier = BusinessTransitionApplier(repos),
+                    applier = BusinessTransitionApplier(repos, holdRecovery),
+                    holdRecovery = holdRecovery,
                 )
             val reductions = BusinessReductions(repos, core, join, transactions, spec.transitions?.invoke(adapters))
-            val enrollment =
-                if (spec.sharedLoginDirectory != null && spec.providerRepository != null) {
-                    BusinessIdentityEnrollmentService(
-                        repos = repos,
-                        providerRepository = spec.providerRepository,
-                        sharedLoginDirectory = spec.sharedLoginDirectory,
-                        attemptVerifier = spec.attemptVerifier,
-                        receiptVerifier = spec.receiptVerifier,
-                    )
-                } else {
-                    null
-                }
             return BusinessMetadataRuntime(
                 Ports(
                     directory = JdbcBusinessDirectory(repos.identity),
                     grants = grants,
+                    tenantAssignments = JdbcBusinessTenantAssignmentReader(repos.grants),
                     definitions = JdbcBusinessDefinitions(repos, transactions),
                     administration =
                         BusinessAdminExecutor(
@@ -157,12 +162,27 @@ class BusinessMetadataRuntime private constructor(
                             audit = audit,
                             transactions = transactions,
                             fences = spec.fences,
+                            assignmentRecovery = assignmentRecovery,
                         ),
                     transitionAdapters = adapters,
                     registryAccess = BusinessRegistryAccess(repos, BusinessCallerAuthority(repos.grants, spec.controlledAuthority)),
-                    enrollment = enrollment,
+                    enrollment = enrollment(spec),
+                    holdRecovery = holdRecovery,
                 ),
             )
         }
+
+        private fun enrollment(spec: BusinessMetadataSpec): BusinessIdentityEnrollmentService? =
+            if (spec.sharedLoginDirectory != null && spec.providerRepository != null) {
+                BusinessIdentityEnrollmentService(
+                    repos = spec.repositories,
+                    providerRepository = spec.providerRepository,
+                    sharedLoginDirectory = spec.sharedLoginDirectory,
+                    attemptVerifier = spec.attemptVerifier,
+                    receiptVerifier = spec.receiptVerifier,
+                )
+            } else {
+                null
+            }
     }
 }

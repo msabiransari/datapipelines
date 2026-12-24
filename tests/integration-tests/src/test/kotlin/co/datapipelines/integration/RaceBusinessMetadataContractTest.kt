@@ -13,6 +13,7 @@ import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessAdminOutcome
 import co.datapipelines.authorization.BusinessError
 import co.datapipelines.authorization.BusinessPrincipalKind
+import co.datapipelines.authorization.BusinessRoleNamespace
 import co.datapipelines.authorization.BusinessScope
 import co.datapipelines.authorization.BusinessSeedPins
 import co.datapipelines.authorization.ValidityInterval
@@ -22,6 +23,9 @@ import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import java.sql.Connection
+import java.sql.SQLException
+import java.sql.Timestamp
 import java.util.UUID
 
 /**
@@ -49,13 +53,21 @@ class RaceBusinessMetadataContractTest {
         follower: Pair<BusinessAdminCommand, ContractSender>,
     ): ContractRefusal {
         val revision = biz.revision()
+        val principal = (leader.first as? BusinessAdminCommand.GrantAssignment)?.principalId ?: leader.second.caller
         val (won, lost) =
             harness.race(
-                holdSql = "SELECT id FROM business_auth.principals WHERE id = '${leader.second.caller}' FOR UPDATE",
+                holdSql = "SELECT id FROM business_auth.principals WHERE id = '$principal' FOR UPDATE",
                 first = { biz.send(leader.first, leader.second.copy(revision = revision)) },
                 second = { biz.send(follower.first, follower.second.copy(revision = revision + 1), through = second) },
             )
         withClue(leader.first) { won.shouldBeInstanceOf<BusinessAdminOutcome.Applied>() }
+        val firstGrant = leader.first as? BusinessAdminCommand.GrantAssignment
+        val secondGrant = follower.first as? BusinessAdminCommand.GrantAssignment
+        if (firstGrant != null && secondGrant != null && firstGrant.principalId == secondGrant.principalId) {
+            biz.assignmentState(firstGrant.assignmentId) shouldBe "ACTIVE"
+            biz.number("SELECT count(*) FROM business_auth.assignments WHERE id = '${secondGrant.assignmentId}'") shouldBe 0L
+            biz.revision() shouldBe revision + 1
+        }
         return withClue(follower.first) { biz.refusal(lost) }
     }
 
@@ -78,6 +90,71 @@ class RaceBusinessMetadataContractTest {
     }
 
     private fun revokeGrant(assignmentId: UUID) = BusinessAdminCommand.RevokeAssignment(assignmentId, BusinessScope.BUSINESS, 2L, "left")
+
+    @Test
+    fun `two clients racing different standard or custom roles for one tenant commit exactly one grant`() {
+        val expected = conflict("overlapping_active_assignment")
+        listOf(BusinessRoleNamespace.STANDARD, BusinessRoleNamespace.CUSTOM).forEach { namespace ->
+            bothOrders(expected, expected) { admin ->
+                applied(BusinessAdminCommand.SetMultiTenantMode(enabled = true), admin)
+                val tenant = tenant(admin)
+                val person = human(admin)
+                applied(membership(tenant, person), admin)
+                val scope = BusinessScope.tenant(tenant)
+                val first = grant(person, ordinaryRole(admin), scope)
+                val otherRole = if (namespace == BusinessRoleNamespace.CUSTOM) customRole(admin) else ordinaryRole(admin)
+                val second = grant(person, otherRole, scope, namespace)
+                (first to ContractSender(admin, clientId = client(admin))) to (second to ContractSender(admin, clientId = client(admin)))
+            }
+        }
+    }
+
+    @Test
+    fun `raw concurrent inserts wait and then reject the second interval with SQLSTATE 23P01`() {
+        harness.reset()
+        harness.openReplica().use { first ->
+            val biz = BusinessContractScenario(harness, first)
+            val admin = biz.administrator()
+            biz.applied(BusinessAdminCommand.SetMultiTenantMode(true), admin)
+            val person = biz.human(admin)
+            val scope = BusinessScope.tenant(biz.tenant(admin))
+            val one = biz.grant(person, biz.ordinaryRole(admin), scope)
+            val other = biz.grant(person, biz.ordinaryRole(admin), scope)
+            val revision = biz.revision()
+            val failure =
+                harness
+                    .raceAgainstInsert({ rawInsert(it, one) }) {
+                        harness.runtimeConnection().use { peer -> runCatching { rawInsert(peer, other) }.exceptionOrNull() }
+                    }.shouldBeInstanceOf<SQLException>()
+            failure.sqlState shouldBe "23P01"
+            failure.message?.contains("ex_business_assignments_tenant_interval") shouldBe true
+            biz.assignmentState(one.assignmentId) shouldBe "ACTIVE"
+            biz.number("SELECT count(*) FROM business_auth.assignments WHERE principal_id = '$person'") shouldBe 1L
+            biz.revision() shouldBe revision
+        }
+    }
+
+    private fun rawInsert(
+        connection: Connection,
+        command: BusinessAdminCommand.GrantAssignment,
+    ) {
+        connection
+            .prepareStatement(
+                """
+            INSERT INTO business_auth.assignments
+                (id, principal_id, principal_kind, role_namespace, role_id, standard_role_id, scope, tenant_id, provenance, valid_from)
+            VALUES (?, ?, 'human', 'standard', ?, ?, 'tenant', ?, 'race', ?)
+            """,
+            ).use {
+                it.setObject(1, command.assignmentId)
+                it.setObject(2, command.principalId)
+                it.setObject(3, command.roleId)
+                it.setObject(4, command.roleId)
+                it.setObject(5, command.targetScope.tenantId)
+                it.setTimestamp(6, Timestamp.from(command.validity.validFrom))
+                it.executeUpdate() shouldBe 1
+            }
+    }
 
     @Test
     fun `a setup proof confirms once whichever replica comes first`() {

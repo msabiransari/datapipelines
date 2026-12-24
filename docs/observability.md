@@ -903,6 +903,11 @@ The audit log captures **who did what when** for compliance / forensic purposes.
 
 A row carries `correlation_id`, `before_revision`, `after_revision`, `reason_code` ([Enums §64.1](enums.md#641-why-a-business-command-resolution-or-setup-attempt-was-refused)) and, for setup, the operator and reviewer. It never carries a setup proof, its digest, or a credential. When the row of a refusal can not be written, the caller gets `IMPAIRED`, `audit_unavailable`, and one ERROR line, `Business audit row not stored`, carries the action, the correlation id and the exception class; a refusal never turns into a success. With no `business_auth` schema there is nowhere to write, and `dp-admin` reports on stderr only.
 
+Business tenant hold reconciliation appends "business.assignment_hold.released" when the last required reduction has
+settled and the remaining intervals are disjoint. The event records the tenant and principal, surviving assignment IDs,
+the settlement receipt and the authorization revision change. The command audit and release event share the original
+correlation ID. The release event and its receipt link commit with the hold removal.
+
 ---
 
 ## 8. Error Reporting

@@ -1,8 +1,11 @@
 package co.datapipelines.application.business
 
 import co.datapipelines.application.business.BusinessAdminPolicy.storedScope
+import co.datapipelines.auth.business.BusinessAssignmentRow
+import co.datapipelines.auth.business.BusinessCommandReceiptRow
 import co.datapipelines.auth.business.BusinessInstallationRow
 import co.datapipelines.auth.business.BusinessReductionPin
+import co.datapipelines.auth.business.BusinessReductionTarget
 import co.datapipelines.authorization.AuthorityKind
 import co.datapipelines.authorization.AuthorityScopeResolution
 import co.datapipelines.authorization.BusinessAdminCommand
@@ -16,6 +19,7 @@ import co.datapipelines.authorization.LiveWriteAuthority
 import co.datapipelines.authorization.ReductionScopeResolution
 import co.datapipelines.authorization.ResolvedTargetScope
 import co.datapipelines.authorization.TargetApplyOutcome
+import co.datapipelines.authorization.TransitionAction
 import co.datapipelines.authorization.TransitionEligibility
 import co.datapipelines.authorization.TransitionTargetApplier
 import co.datapipelines.authorization.TransitionTargetResolver
@@ -30,6 +34,7 @@ class BusinessTransitionAdapters internal constructor(
     val targetResolver: TransitionTargetResolver,
     val eligibility: TransitionEligibility,
     val applier: TransitionTargetApplier,
+    internal val holdRecovery: BusinessAssignmentHoldRecovery,
 )
 
 /**
@@ -198,7 +203,12 @@ internal class BusinessTransitionEligibility(
         lockedEpochs: Map<Digest32, Long>,
         now: Instant,
     ): EligibilityVerdict {
-        val installation = repos.installation.lockInstallationForShare()
+        val installation =
+            if (transition.action == TransitionAction.GRANT_REMOVAL) {
+                repos.installation.lockInstallationForUpdate()
+            } else {
+                repos.installation.lockInstallationForShare()
+            }
         return when {
             installation == null -> EligibilityVerdict.Unavailable("business_not_installed")
             installation.serviceState != "ENABLED" -> EligibilityVerdict.Unavailable(BusinessAdminCore.BUSINESS_DISABLED)
@@ -221,18 +231,60 @@ internal class BusinessTransitionEligibility(
     }
 }
 
-/** Settles the receipt of a completed reduction in the transition's final transaction. It changes nothing else. */
+/** Settles the receipt and any now-reconciled tenant hold in the transition's final transaction. */
 internal class BusinessTransitionApplier(
     private val repos: BusinessRepositories,
+    private val holdRecovery: BusinessAssignmentHoldRecovery,
 ) : TransitionTargetApplier {
     override fun apply(
         transition: TransitionView,
         lockedEpochs: Map<Digest32, Long>,
     ): TargetApplyOutcome {
+        val held = heldAssignment(transition)
+        held?.let { repos.identity.lockPrincipalsForUpdate(listOf(it.principalId)) }
         val receipt = repos.installation.findCommandReceiptByTransitionForUpdate(transition.transitionId)
         if (receipt != null) {
             repos.installation.settleCommandReceipt(receipt.id, BusinessReceipts.APPLIED, receipt.resultRef, receipt.resultRevision)
+            if (held != null && holdRecovery.releaseInFinalizer(held, receipt)) releaseTenantHold(transition, receipt, held)
         }
         return TargetApplyOutcome.Applied()
+    }
+
+    private fun heldAssignment(transition: TransitionView): BusinessAssignmentRow? =
+        transition.closedAuthority
+            ?.takeIf { transition.action == TransitionAction.GRANT_REMOVAL && it.kind == AuthorityKind.GRANT }
+            ?.id
+            ?.let(::uuidOrNull)
+            ?.let(repos.grants::findAssignment)
+            ?.takeIf { it.holdAssignmentId != null }
+
+    private fun releaseTenantHold(
+        transition: TransitionView,
+        receipt: BusinessCommandReceiptRow,
+        grant: BusinessAssignmentRow,
+    ) {
+        val pin = BusinessReductionPin.parse(receipt.resultRef) ?: return
+        if (pin.target != BusinessReductionTarget.ASSIGNMENT || pin.id != grant.id) return
+        val tenantId = checkNotNull(grant.tenantId)
+        val tenantAssignments = repos.grants.tenantAssignments
+        val surviving = tenantAssignments.releaseIfSettled(grant.principalId, tenantId, transition.transitionId) ?: return
+        val updated = repos.installation.advanceRevision()
+        val auditId =
+            repos.installation.appendAuditEvent(
+                correlationId = receipt.correlationId,
+                action = "business.assignment_hold.released",
+                scope = "tenant",
+                outcome = AuditOutcome.ALLOWED.name,
+                reasonCode = "assignment_intervals_reconciled",
+                callerId = receipt.callerPrincipalId.toString(),
+                subjectPrincipalId = grant.principalId,
+                actorPrincipalId = receipt.actorPrincipalId,
+                tenantId = tenantId,
+                beforeRevision = updated.authorizationRevision - 1,
+                afterRevision = updated.authorizationRevision,
+                evidenceRef = receipt.id.toString(),
+                detailsJson = surviving.joinToString(",", "{\"surviving_assignment_ids\":[", "]}") { "\"$it\"" },
+            )
+        tenantAssignments.recordRelease(receipt.id, auditId)
     }
 }

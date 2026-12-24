@@ -2,13 +2,16 @@ package co.datapipelines.integration
 
 import co.datapipelines.application.admission.WriteAdmissionDigests
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DriverManagerDataSource
+import org.springframework.transaction.support.TransactionTemplate
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.sql.Connection
 import java.sql.DriverManager
 import java.time.Duration
+import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
@@ -86,13 +89,17 @@ internal class BusinessMetadataContractHarness(
     fun openReplica(
         poolSize: Int = 4,
         controlled: ContractControlledAuthority = ContractControlledAuthority(),
-    ): BusinessContractReplica = BusinessContractReplica(contractDb, digests, poolSize, controlled)
+        restore: ContractBusinessRecovery = ContractBusinessRecovery(),
+    ): BusinessContractReplica = BusinessContractReplica(contractDb, digests, poolSize, controlled, restore)
 
     /** Runs [block] with two independent replicas of one deployment. */
-    fun <T> onTwoReplicas(block: (BusinessContractReplica, BusinessContractReplica) -> T): T {
+    fun <T> onTwoReplicas(
+        restore: ContractBusinessRecovery = ContractBusinessRecovery(),
+        block: (BusinessContractReplica, BusinessContractReplica) -> T,
+    ): T {
         val controlled = ContractControlledAuthority()
-        return openReplica(controlled = controlled).use { first ->
-            openReplica(controlled = controlled).use { second -> block(first, second) }
+        return openReplica(controlled = controlled, restore = restore).use { first ->
+            openReplica(controlled = controlled, restore = restore).use { second -> block(first, second) }
         }
     }
 
@@ -124,6 +131,44 @@ internal class BusinessMetadataContractHarness(
             observation.getOrThrow()
             result
         }
+
+    /** Starts the contender once a leader has written the pinned receipt and is about to commit it. */
+    fun <A, B> raceBeforeCommit(
+        statements: StatementCountingDataSource,
+        receiptId: UUID,
+        leader: () -> A,
+        follower: () -> B,
+    ): Pair<A, B> {
+        val ready = CompletableFuture<Int>()
+        val release = CompletableFuture<Unit>()
+        statements.interruptCommitWhen { connection ->
+            if (!ready.isDone) {
+                val pid = rejectedReceiptBackend(connection, receiptId)
+                if (pid != null && ready.complete(pid)) release.get(RACE_SECONDS, TimeUnit.SECONDS)
+            }
+            false
+        }
+        val first = CompletableFuture.supplyAsync(leader)
+        val second =
+            try {
+                val blocker = ready.get(RACE_SECONDS, TimeUnit.SECONDS)
+                CompletableFuture.supplyAsync(follower).also { awaitBlockedBy(blocker, it) }
+            } finally {
+                release.complete(Unit)
+            }
+        return first.get(RACE_SECONDS, TimeUnit.SECONDS) to second.get(RACE_SECONDS, TimeUnit.SECONDS)
+    }
+
+    private fun rejectedReceiptBackend(
+        connection: Connection,
+        receiptId: UUID,
+    ): Int? =
+        connection
+            .prepareStatement("SELECT pg_backend_pid() FROM business_auth.command_receipts WHERE id = ? AND state = 'REJECTED'")
+            .use { statement ->
+                statement.setObject(1, receiptId)
+                statement.executeQuery().use { rows -> if (rows.next()) rows.getInt(1) else null }
+            }
 
     /**
      * Ends the connection of [command] while it waits, inside its transaction, for a row a connection of the test locks with
@@ -216,6 +261,55 @@ internal class BusinessMetadataContractHarness(
             if (task.isDone) error("Backend completed before waiting for $blockerPid with outcome ${task.join()}")
             check(System.nanoTime() < deadline) { "No backend waits for $blockerPid" }
             Thread.sleep(OBSERVER_PAUSE_MS)
+        }
+    }
+
+    /** Runs the contender while a raw insert from the first transaction remains uncommitted. */
+    fun <T> raceAgainstInsert(
+        insert: (Connection) -> Unit,
+        contender: () -> T,
+    ): T =
+        DriverManager.getConnection(contractDb.jdbcUrl, MetadataLogins.RUNTIME, contractDb.password).use { connection ->
+            connection.autoCommit = false
+            insert(connection)
+            val backend = requireNotNull(firstText(connection, "SELECT pg_backend_pid()")).toInt()
+            val running = CompletableFuture.supplyAsync(contender)
+            try {
+                awaitBlockedBy(backend, running)
+                connection.commit()
+            } finally {
+                connection.rollback()
+            }
+            running.get(RACE_SECONDS, TimeUnit.SECONDS)
+        }
+
+    fun runtimeConnection(): Connection = DriverManager.getConnection(contractDb.jdbcUrl, MetadataLogins.RUNTIME, contractDb.password)
+
+    /** Stages two adjacent fixtures as the overlapping inventory the upgrade would have held. */
+    fun stageLegacyOverlap(
+        first: UUID,
+        second: UUID,
+    ) {
+        val transactions = TransactionTemplate(DataSourceTransactionManager(requireNotNull(migrator.dataSource)))
+        transactions.executeWithoutResult {
+            migrator.execute("SET CONSTRAINTS business_auth.ex_business_assignments_tenant_hold DEFERRED")
+            migrator.update(
+                """
+                INSERT INTO business_auth.assignment_hold_members (assignment_id, principal_id, tenant_id, phase)
+                SELECT id, principal_id, tenant_id, phase
+                  FROM business_auth.assignments CROSS JOIN (VALUES ('active'), ('ended')) phases (phase)
+                 WHERE id IN (?, ?)
+                """,
+                first,
+                second,
+            )
+            migrator.update("UPDATE business_auth.assignments SET hold_assignment_id = id WHERE id IN (?, ?)", first, second)
+            migrator.update(
+                "UPDATE business_auth.assignments SET valid_from = (SELECT valid_from FROM business_auth.assignments WHERE id = ?) " +
+                    "WHERE id = ?",
+                first,
+                second,
+            )
         }
     }
 
@@ -390,7 +484,7 @@ private const val BUSINESS_RESET_SQL =
              public.auth_registry_audit, public.auth_registry_commands, public.auth_provider_versions,
              public.auth_providers, public.users,
              business_auth.audit_events, business_auth.command_receipts, business_auth.setup_proofs,
-             business_auth.approvals, business_auth.sessions, business_auth.assignments,
+             business_auth.approvals, business_auth.sessions, business_auth.assignments, business_auth.assignment_hold_members,
              business_auth.service_mappings, business_auth.service_keys, business_auth.admission_scopes,
              business_auth.client_admissions, business_auth.client_audiences, business_auth.client_redirects,
              business_auth.clients, business_auth.provider_bindings,

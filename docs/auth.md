@@ -598,6 +598,26 @@ Before replacing trust, withdraw every approval of the provider and wait for eac
 
 A withdrawal closes only that approval's shared fence (`entry_approval`, namespace `shared`) through the F02 transition, and an entry end closes only that entry's binding fence; the sibling approval, the provider's trust and the client's other entries stay open. Until a deployment registers the transition runtime (#1327), both answer `503` `transition_runtime_unavailable` and change nothing, as every change that ends authority does. Both routes take the entry variant of their existing item routes (§7.6): `Accept` and, for a command, `Content-Type` `application/vnd.datapipelines.entry.v1+json`, a UUID `Idempotency-Key`, and exactly one action's fields. [REST API](rest-api.md) has the bodies. Legacy clients, redirects and provider bindings survive the upgrade with zero approvals and zero entries ([Metadata DB §7.18](metadata-db.md#718-rolling-back-v79-publicauth_entry_approvals-auth_system_entries-and-business-v4-1338)).
 
+### 5.8 Business tenant role intervals (#1339)
+
+A human Business account has at most one active role interval at any instant for a given tenant. All approved apps
+and sign-in methods use that account's same tenant intervals. Intervals may meet at an endpoint. Other tenants and
+explicit Business-wide duties have their own authority. The tenant assignment reader checks membership and role
+eligibility for the verified account, including loginless targets. Client admission and acting authority are separate
+checks. A selected grant lookup checks the represented account and the actor independently.
+
+An overlapping legacy pair stays held before any time, role or permission filter can select a winner. An independently
+authorized Business caller with `assignments.manage` can disable or revoke the original assignment IDs. Replacement
+requires settled closure of the old grant and a fresh assignment ID. A held tenant contributes no permission to grant,
+reduce or use assignments. See [Metadata DB §7.19](metadata-db.md#719-business-v5-tenant-assignment-holds-and-downgrade).
+
+After restore quarantine, overlapping reuse requires current independent admission for the pair and its shared parents.
+A Business administrator can use `RevokeAssignment` on the exact ended UUID to establish its F02 close after the
+verifier identifies the predecessor. A fresh grant still requires independent settlement evidence through the lost tail
+for each restored predecessor and normal, current grant authority. Unknown evidence returns `CONFLICT, settlement_pending`.
+The active recovery worker can release disjoint held survivors on a peer once every required close and original writer
+outcome is verified. The stock configuration keeps restore-dependent use closed until the Recovery provider is installed.
+
 ## 5A. Local password accounts (optional)
 
 Local username/password authentication is the **optional second sign-in method** for deployments without an IdP (§2 Principle 1). It is disabled by default (`datapipelines.auth.local.enabled`, [Configuration §3.4](configuration.md#34-auth)); a deployment with only OIDC configured behaves exactly as before this section existed. With no OIDC providers and local accounts enabled, the deployment starts and serves the whole product with zero external setup — the zero-setup path.

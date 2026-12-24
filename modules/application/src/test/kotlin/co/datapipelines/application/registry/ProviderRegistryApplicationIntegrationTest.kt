@@ -31,6 +31,8 @@ import co.datapipelines.authorization.BusinessClientAdmissionStatus
 import co.datapipelines.authorization.BusinessClientKind
 import co.datapipelines.authorization.BusinessControlledAuthorityKind
 import co.datapipelines.authorization.BusinessError
+import co.datapipelines.authorization.BusinessGrantResolution
+import co.datapipelines.authorization.BusinessGrantResolveRequest
 import co.datapipelines.authorization.BusinessMembershipStatus
 import co.datapipelines.authorization.BusinessPrincipalKind
 import co.datapipelines.authorization.BusinessPrincipalStatus
@@ -42,6 +44,7 @@ import co.datapipelines.authorization.ProviderResolution
 import co.datapipelines.authorization.RegistrySide
 import co.datapipelines.authorization.ValidityInterval
 import co.datapipelines.authorization.VerifiedBusinessBrowserCaller
+import co.datapipelines.authorization.VerifiedEntryRequest
 import co.datapipelines.authorization.WriteAdmissionOutcome
 import co.datapipelines.authorization.WriteFenceTargets
 import co.datapipelines.authorization.WriterSettlementOutcome
@@ -333,6 +336,57 @@ class ProviderRegistryApplicationIntegrationTest {
             .shouldBeInstanceOf<ClientResolution.Resolved>()
         effectCounts() shouldBe bound
     }
+
+    @Test
+    fun `two separately approved apps resolve one tenant role and its reduction leaves both entry graphs intact`() {
+        val admin = biz.bootstrapAdmin()
+        biz.definer(admin)
+        val caller = callers.live(admin)
+        val systemAdmin = seedSuperAdmin()
+        val provider = UUID.fromString("00000000-0000-4000-8000-00000000a001")
+        val requests =
+            listOf("one" to ONE_ORIGIN, "two" to TWO_ORIGIN).map { (code, origin) ->
+                val (client, binding) = entryClient(caller, provider, code, origin)
+                val approval = entries.approve(systemAdmin, provider, origin, "$origin/cb")
+                entries.bind(caller, client, approval, binding, ENTRY_AUDIENCE)
+                EntryFixture.request(client, provider, ENTRY_AUDIENCE, origin, "$origin/cb")
+            }
+        val user = admittedUser(admin, caller, *requests.map { it.clientId }.toTypedArray())
+        val scope = BusinessScope.tenant(BusinessSeedPins.DEFAULT_TENANT_ID)
+        val role = biz.standardRole(admin, biz.ordinaryPermission(admin))
+        val grant = biz.granted(admin, biz.grant(user, role, scope), approved = false)
+        val before = requests.map { entryFor(it, user, scope) }
+        before.map { it.appKey }.distinct().size shouldBe 2
+        requests.forEach { request ->
+            biz
+                .resolve(BusinessGrantResolveRequest(user, request.clientId, ENTRY_AUDIENCE, grant))
+                .shouldBeInstanceOf<BusinessGrantResolution.Resolved>()
+                .assignment.id shouldBe grant
+        }
+        val membership =
+            bed.repositories.identity
+                .findMembership(BusinessSeedPins.DEFAULT_TENANT_ID, user)
+                .shouldNotBeNull()
+
+        biz.applied(BusinessAdminCommand.DisableAssignment(grant, scope, 2L, "role changed"), admin)
+
+        bed.repositories.identity.findMembership(BusinessSeedPins.DEFAULT_TENANT_ID, user) shouldBe membership
+        requests.map { entryFor(it, user, scope).pins } shouldBe before.map { it.pins }
+        requests.forEach { request ->
+            biz.resolve(BusinessGrantResolveRequest(user, request.clientId, ENTRY_AUDIENCE, grant)) shouldBe
+                BusinessGrantResolution.Rejected(BusinessError.DENIED, "assignment_inactive")
+        }
+    }
+
+    private fun entryFor(
+        request: VerifiedEntryRequest,
+        user: UUID,
+        scope: BusinessScope,
+    ) = clientRegistry
+        .resolve(request.clientId, request.audience, user, scope, request)
+        .shouldBeInstanceOf<ClientResolution.Resolved>()
+        .admission.entry
+        .shouldNotBeNull()
 
     /** One browser client at [origin] with valid legacy redirect and audience lists and one provider binding. */
     private fun entryClient(

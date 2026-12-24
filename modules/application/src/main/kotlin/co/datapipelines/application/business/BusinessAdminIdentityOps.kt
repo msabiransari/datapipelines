@@ -616,6 +616,7 @@ internal class BusinessAdminIdentityOps(
         val own =
             grantRepo.findAssignmentUsability(assignmentId)?.takeIf { it.assignment.principalId == subjectId }
                 ?: return concealed(BusinessCallerAuthority.ASSIGNMENT_NOT_FOUND)
+        if (own.tenantAssignmentConflict) return OpResult.Fail(BusinessError.DENIED, TENANT_ASSIGNMENT_CONFLICT)
         return unusableReason(own)?.let(::conflict)
     }
 

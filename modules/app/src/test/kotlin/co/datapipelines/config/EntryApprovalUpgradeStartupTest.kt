@@ -6,6 +6,7 @@ import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
 import org.springframework.dao.DataIntegrityViolationException
 import java.sql.SQLException
@@ -26,7 +27,7 @@ internal class EntryApprovalUpgradeStartupTest : ProviderUpgradeStartupBed() {
         boot(url, business = true)
 
         publicVersions(url).last() shouldBe "79"
-        businessVersions(url) shouldContainExactly listOf("1", "2", "3", "4")
+        businessVersions(url) shouldContainExactly listOf("1", "2", "3", "4", "5", "6")
         ids(url, SEEDED_TABLES) shouldBe before
         assertDirectory(url)
         assertNothingApproved(url)
@@ -53,7 +54,7 @@ internal class EntryApprovalUpgradeStartupTest : ProviderUpgradeStartupBed() {
             boot(url, business = true)
 
             publicVersions(url).last() shouldBe "79"
-            businessVersions(url) shouldContainExactly listOf("1", "2", "3", "4")
+            businessVersions(url) shouldContainExactly listOf("1", "2", "3", "4", "5", "6")
             rows(url) shouldBe before
             providerRevisions(url, "revision") shouldBe revisions
             providerRevisions(url, "trust_revision") shouldBe revisions
@@ -61,6 +62,117 @@ internal class EntryApprovalUpgradeStartupTest : ProviderUpgradeStartupBed() {
             assertNothingApproved(url)
         }
         assertTrustRevisionConstraint(url, revisions.keys.first())
+    }
+
+    @Test
+    fun `Business V5 inventories every active member of a disputed V4 pair and keeps the hold across restart`() {
+        val url = seeded("entry_upgrade_v5_hold")
+        upgradedToV78(url)
+        flyway(url).target("79").load().migrate()
+        businessFlyway(url).target("4").load().migrate()
+        seedLegacyTenantIntervals(url)
+        val before = assignmentFacts(url)
+        before.size shouldBe 4
+
+        boot(url, business = true)
+        val held = heldAssignments(url)
+        held.size shouldBe 3
+        count(owner(url), "business_auth.assignment_hold_members") shouldBe 6L
+        assignmentFacts(url) shouldBe before
+        assertDirectory(url, listOf("1:VERIFIED", "$LEGACY_REVISION:VERIFIED"))
+
+        boot(url, business = true)
+        heldAssignments(url) shouldBe held
+        assignmentFacts(url) shouldBe before
+        assertNothingApproved(url)
+        assertHeldStorageBoundary(url, held.first())
+        assertMissingHoldMemberRefusesRestart(url, held.first())
+    }
+
+    private fun assertHeldStorageBoundary(
+        url: String,
+        held: UUID,
+    ) {
+        val id = UUID.randomUUID()
+        val sql =
+            """
+            INSERT INTO business_auth.assignments
+                (id, principal_id, principal_kind, role_namespace, role_id, standard_role_id,
+                 scope, tenant_id, provenance, valid_from, hold_assignment_id)
+            SELECT ?, principal_id, principal_kind, role_namespace, role_id, standard_role_id,
+                   scope, tenant_id, 'fixture', '2070-01-01 00:00:00Z'::timestamptz, ?
+              FROM business_auth.assignments WHERE id = ?
+            """
+        val runtime = runtime(url)
+        val ordinary = shouldThrow<DataIntegrityViolationException> { runtime.update(sql, id, null, held) }
+        (ordinary.mostSpecificCause as SQLException).sqlState shouldBe "23P01"
+        ordinary.mostSpecificCause.message shouldContain "ex_business_assignments_tenant_hold"
+        val forged = shouldThrow<DataIntegrityViolationException> { runtime.update(sql, id, id, held) }
+        (forged.mostSpecificCause as SQLException).sqlState shouldBe "23503"
+        forged.mostSpecificCause.message shouldContain "fk_business_assignments_hold_member"
+    }
+
+    private fun assertMissingHoldMemberRefusesRestart(
+        url: String,
+        held: UUID,
+    ) {
+        val jdbc = owner(url)
+        jdbc.update("DELETE FROM business_auth.assignment_hold_members WHERE assignment_id = ? AND phase = 'ended'", held) shouldBe 1
+        try {
+            val refusal = shouldThrow<Exception> { boot(url, business = true) }
+            generateSequence<Throwable>(refusal) { it.cause }.joinToString(" | ") { it.message.orEmpty() } shouldContain
+                "Business metadata tenant assignment verification refused startup"
+        } finally {
+            jdbc.update(
+                """
+                INSERT INTO business_auth.assignment_hold_members (assignment_id, principal_id, tenant_id, phase)
+                SELECT id, principal_id, tenant_id, 'ended' FROM business_auth.assignments WHERE id = ?
+                """,
+                held,
+            ) shouldBe 1
+        }
+        boot(url, business = true)
+    }
+
+    private fun assignmentFacts(url: String): List<String> =
+        owner(url).queryForList(
+            """
+            SELECT concat_ws('|', id, principal_id, role_id, tenant_id, status, source_revision, grant_revision, valid_from, valid_until)
+              FROM business_auth.assignments ORDER BY id
+            """,
+            String::class.java,
+        )
+
+    private fun heldAssignments(url: String): List<UUID> =
+        owner(url).queryForList(
+            "SELECT id FROM business_auth.assignments WHERE hold_assignment_id = id ORDER BY id",
+            UUID::class.java,
+        )
+
+    private fun seedLegacyTenantIntervals(url: String) {
+        owner(url).execute(
+            """
+            INSERT INTO business_auth.tenants (id, code, display_name)
+            VALUES ('00000000-0000-4000-8000-000000001339', 'other', 'Other tenant');
+            INSERT INTO business_auth.role_codes (code, namespace, role_id)
+            VALUES ('other', 'standard', '00000000-0000-4000-8000-000000009339');
+            INSERT INTO business_auth.standard_roles (id, code, owner_workspace_id)
+            SELECT '00000000-0000-4000-8000-000000009339', 'other', owner_workspace_id
+            FROM business_auth.standard_roles WHERE reserved;
+            INSERT INTO business_auth.assignments
+                (id, principal_id, role_namespace, role_id, standard_role_id, scope, tenant_id, provenance, valid_from, valid_until)
+            SELECT gen_random_uuid(), p.id, 'standard', s.id, s.id, 'tenant', t.id, 'legacy', starts, ends
+              FROM business_auth.principals p
+              JOIN (VALUES
+                  ('default', 'business.admin', '2020-01-01 00:00:00Z'::timestamptz, '2030-01-01 00:00:00Z'::timestamptz),
+                  ('default', 'other', '2021-01-01 00:00:00Z'::timestamptz, '2031-01-01 00:00:00Z'::timestamptz),
+                  ('default', 'other', '2031-01-01 00:00:00Z'::timestamptz, NULL),
+                  ('other', 'other', '2021-01-01 00:00:00Z'::timestamptz, NULL)
+              ) seeds(tenant_code, role_code, starts, ends) ON p.kind = 'human'
+              JOIN business_auth.tenants t ON t.code = tenant_code
+              JOIN business_auth.standard_roles s ON s.code = role_code
+            """,
+        )
     }
 
     private fun assertTrustRevisionConstraint(

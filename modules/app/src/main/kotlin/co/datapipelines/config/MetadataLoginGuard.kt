@@ -51,8 +51,8 @@ internal class MetadataLoginGuard(
         beforeBusinessMigration()
         // 3. the namespace backfill of providers that predate V78, on the migration login;
         backfillNamespaces(migrationDataSource)
-        // 4-7. Business V1/V2, a first reconciliation pass, Business V3 and the final reconciliation (Business on), or
-        //      the final reconciliation alone (Business off).
+        // 4-7. Business V1/V2, a first reconciliation pass, Business V3–V5 and the final reconciliation (Business on),
+        //      or the final reconciliation alone (Business off).
         if (businessEnabled) {
             migrateBusinessMetadata(migrationDataSource)
         } else {
@@ -74,6 +74,14 @@ internal class MetadataLoginGuard(
                 // before V3 gives any legacy link a binding. Its dispositions survive a V3 that stops.
                 businessFlyway(migrationDataSource, BEFORE_SHARED_DIRECTORY_VERSION).migrate()
                 runDirectoryReconciliation(owner)
+            }
+            if (pending.any { it.version?.version == TENANT_ASSIGNMENT_BUSINESS_VERSION }) {
+                // Apply the repeatable barrier on a compatible schema first. A failed or interrupted V5 must not leave
+                // an upgraded schema a pre-V5 Business reader can open.
+                businessFlyway(migrationDataSource, BEFORE_TENANT_ASSIGNMENT_VERSION).migrate()
+            }
+            if (pending.any { it.version?.version == ASSIGNMENT_RESTORE_BUSINESS_VERSION }) {
+                businessFlyway(migrationDataSource, TENANT_ASSIGNMENT_BUSINESS_VERSION).migrate()
             }
             businessFlyway.migrate()
             refuseIfAny(problemsSeenBy(owner))
@@ -226,6 +234,12 @@ internal class MetadataLoginGuard(
                 if (owner.rows(VERIFY_ADMIN_ROLE_SEED).single() != "1") add("missing built-in business.admin v1 role")
             }
         check(seedIssues.isEmpty()) { "Business metadata seed verification failed: ${seedIssues.joinToString("; ")}" }
+        check(owner.rows(VERIFY_TENANT_ASSIGNMENT_CARDINALITY).single() == "true") {
+            "Business metadata tenant assignment verification refused startup"
+        }
+        check(owner.rows(VERIFY_ASSIGNMENT_RESTORE_INVENTORY).single() == "true") {
+            "Business metadata assignment restore verification refused startup"
+        }
         applicationPool.connection.use { runtime ->
             check(runtime.rows(BUSINESS_SERVICE_STATE).size == 1) {
                 "Runtime login cannot read business_auth.installation after Business migration"
@@ -338,9 +352,59 @@ internal class MetadataLoginGuard(
         private const val MAX_NAMED = 5
         private const val BUSINESS_SCHEMA = "business_auth"
         private const val BUSINESS_MIGRATION_LOCATION = "classpath:db/business-auth"
+        private const val VERIFY_TENANT_ASSIGNMENT_CARDINALITY = """
+            SELECT (NOT EXISTS (
+                SELECT 1 FROM business_auth.assignment_hold_members h
+                LEFT JOIN business_auth.assignments a
+                  ON a.hold_assignment_id = h.assignment_id AND a.principal_id = h.principal_id AND a.tenant_id = h.tenant_id
+                WHERE a.id IS NULL OR (a.status <> 'ACTIVE' AND h.phase = 'active')
+            ) AND NOT EXISTS (
+                SELECT 1 FROM business_auth.assignments a
+                WHERE a.hold_assignment_id IS NOT NULL
+                  AND (SELECT count(*) FROM business_auth.assignment_hold_members h
+                        WHERE h.assignment_id = a.id AND h.principal_id = a.principal_id AND h.tenant_id = a.tenant_id)
+                    <> CASE WHEN a.status = 'ACTIVE' THEN 2 ELSE 1 END
+            ) AND NOT EXISTS (
+                SELECT 1 FROM business_auth.assignments a
+                JOIN business_auth.assignments b
+                  ON a.principal_id = b.principal_id AND a.tenant_id = b.tenant_id AND a.id < b.id
+                WHERE a.principal_kind = 'human' AND a.scope = 'tenant' AND a.status = 'ACTIVE' AND a.hold_assignment_id IS NULL
+                  AND b.principal_kind = 'human' AND b.scope = 'tenant' AND b.status = 'ACTIVE' AND b.hold_assignment_id IS NULL
+                  AND tstzrange(a.valid_from, a.valid_until, '[)') && tstzrange(b.valid_from, b.valid_until, '[)')
+            ) AND 2 = (
+                SELECT count(*) FROM pg_catalog.pg_constraint c
+                JOIN pg_catalog.pg_index ix ON ix.indexrelid = c.conindid
+                WHERE c.conrelid = 'business_auth.assignments'::regclass AND c.contype = 'x'
+                  AND c.convalidated AND ix.indisvalid
+                  AND c.conname IN ('ex_business_assignments_tenant_hold', 'ex_business_assignments_tenant_interval')
+            ))::text
+        """
         private const val DIRECTORY_RECONCILE_SQL = "db/reconciliation/V78__shared_login_directory_reconcile.sql"
         private const val SHARED_DIRECTORY_BUSINESS_VERSION = "3"
         private const val BEFORE_SHARED_DIRECTORY_VERSION = "2"
+        private const val TENANT_ASSIGNMENT_BUSINESS_VERSION = "5"
+        private const val BEFORE_TENANT_ASSIGNMENT_VERSION = "4"
+        private const val ASSIGNMENT_RESTORE_BUSINESS_VERSION = "6"
+        private const val VERIFY_ASSIGNMENT_RESTORE_INVENTORY = """
+            SELECT (NOT EXISTS (
+                SELECT 1 FROM business_auth.command_receipts r CROSS JOIN business_auth.installation i
+                LEFT JOIN business_auth.assignment_restore_boundaries b ON b.installation_id = i.installation_id AND b.receipt_id = r.id
+                WHERE r.state = 'APPLIED' AND r.command_kind = 'installation.restore_quarantine' AND b.receipt_id IS NULL
+            ) AND NOT EXISTS (
+                SELECT 1 FROM business_auth.assignment_births b JOIN business_auth.assignments a ON a.id = b.assignment_id
+                JOIN business_auth.command_receipts r ON r.id = b.receipt_id CROSS JOIN business_auth.installation i
+                WHERE b.installation_id <> i.installation_id OR b.authorization_revision > i.authorization_revision
+                    OR r.state <> 'APPLIED' OR r.command_kind <> 'assignment.grant' OR r.result_revision <> b.authorization_revision
+                    OR r.result_ref IS DISTINCT FROM 'assignment:' || a.id::text
+                    OR a.principal_kind <> 'human' OR a.scope <> 'tenant' OR r.tenant_id IS DISTINCT FROM a.tenant_id
+            ) AND NOT EXISTS (
+                SELECT 1 FROM business_auth.assignment_hold_recovery w CROSS JOIN business_auth.installation i
+                WHERE w.installation_id <> i.installation_id OR (w.audit_id IS NULL AND NOT EXISTS (
+                    SELECT 1 FROM business_auth.assignment_hold_members h
+                    WHERE h.principal_id = w.principal_id AND h.tenant_id = w.tenant_id
+                ))
+            ))::text
+        """
         private const val FLYWAY_HISTORY_TABLE = "flyway_schema_history"
         private const val INSUFFICIENT_PRIVILEGE = "42501"
         private const val BUSINESS_LOCK_KEY = 7094709172264980595L

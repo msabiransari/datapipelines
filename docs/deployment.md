@@ -224,6 +224,18 @@ Registering a datasource whose dialect has no driver on the classpath fails at s
 
 Connection keys (URL, credentials, Hikari pool size) are defined in [Configuration §2 / §3.13](configuration.md#2-required-configuration).
 
+Business V5 is the first Datapipelines migration to install a PostgreSQL extension. The server must make `btree_gist`
+available to the database-owning migration login. V5 installs it in `business_auth` if absent and verifies its namespace
+and GiST operator classes. A missing extension or an installation in another schema stops the Business upgrade.
+Drain and exclude all earlier Business writers before starting the migration. Standalone installations skip Business V5.
+[PostgreSQL 16 documentation for btree_gist](https://www.postgresql.org/docs/16/btree-gist.html)
+
+Before upgrading Business to V6, drain and exclude earlier Business processes and verify a compatible checkpoint.
+Fence replacement primaries before traffic whenever continuity is unknown. An announced restore keeps applicable
+assignment scopes closed until an independent verifier attests the lost history and the current projection. That verifier
+and the pre-traffic admission fence are deployment prerequisites for using restored scopes. Continue to use the checkpoint
+and downgrade procedure for a fenced rollback. [Metadata DB §7.20](metadata-db.md#720-business-v6-assignment-restore-obligations-and-downgrade)
+
 #### 4.1.1 The metadata database's logins
 
 The database is used through **three logins, and the application is given two of them** (#1236):

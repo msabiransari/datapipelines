@@ -6,6 +6,8 @@ import co.datapipelines.application.admission.WriteAdmissionHook
 import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
 import co.datapipelines.application.admission.WriteAdmissionStore
+import co.datapipelines.application.business.BusinessAssignmentHoldRecovery
+import co.datapipelines.auth.business.BusinessAssignmentHoldWork
 import co.datapipelines.authorization.CredentialIssuance
 import co.datapipelines.authorization.TransitionEligibility
 import co.datapipelines.authorization.TransitionService
@@ -69,6 +71,8 @@ class WriteRecoverySpec(
      * [eligibility] and [applier] keep using the metadata DataSource: inside a finalization it is the worker's connection.
      */
     val workerDataSource: DataSource? = null,
+    /** Active Business registration, resolved after the shared authority runtime binds its Business adapters. */
+    val businessHoldRecovery: () -> BusinessAssignmentHoldRecovery? = { null },
 )
 
 /**
@@ -98,7 +102,7 @@ class WriteRecoveryAssembly private constructor(
             val revalidator = TransitionRevalidator(spec.eligibility, spec.applier, factory.digests)
             val metadata = Pieces(factory.jdbc, spec.metadataTransactionManager, factory.repository, spec.clock)
             val worker = workerPieces(spec)
-            val finalizer = metadata.finalizer(digests, revalidator, spec.eligibility)
+            val finalizer = metadata.finalizer(digests, revalidator, spec)
             val coordinator =
                 TransitionCoordinator(
                     TransitionParts(
@@ -130,11 +134,12 @@ class WriteRecoveryAssembly private constructor(
                 WriteRecoverySweep(
                     store = WriteRecoveryStore(worker.transactions, worker.work, worker.admissions),
                     settlement = spec.settlement,
-                    completions = worker.finalizer(digests, revalidator, spec.eligibility),
+                    completions = worker.finalizer(digests, revalidator, spec),
                     holds = holds,
                     lateAuditor = spec.lateAuditor,
                     limits = spec.limits,
                     clock = spec.clock,
+                    heldCompletions = BusinessHoldCompletions(worker.transactions, spec.businessHoldRecovery, spec.limits),
                 )
             return WriteRecoveryAssembly(coordinator, WriteRecoveryRuntime.active(sweep), holds)
         }
@@ -170,7 +175,45 @@ class WriteRecoveryAssembly private constructor(
         fun finalizer(
             digests: TransitionDigests,
             revalidator: TransitionRevalidator,
-            eligibility: TransitionEligibility,
-        ): TransitionFinalizer = TransitionFinalizer(transactions, transitions, admissions, digests, revalidator, eligibility, clock)
+            spec: WriteRecoverySpec,
+        ): TransitionFinalizer =
+            TransitionFinalizer(
+                transactions,
+                transitions,
+                admissions,
+                digests,
+                revalidator,
+                spec.eligibility,
+                clock,
+                spec.businessHoldRecovery,
+            )
+    }
+}
+
+/** Pending Business completion uses the worker connection binding and transaction budget. */
+internal class BusinessHoldCompletions(
+    private val transactions: MetadataTransactions,
+    private val source: () -> BusinessAssignmentHoldRecovery?,
+    private val limits: WriteRecoveryLimits,
+) {
+    fun due(limit: Int): List<BusinessAssignmentHoldWork> {
+        val business = source() ?: return emptyList()
+        return transactions.run { business.due(limit) }
+    }
+
+    fun complete(work: BusinessAssignmentHoldWork) {
+        val business = source() ?: return
+        val observed =
+            try {
+                business.discover(work, transactions)
+            } catch (
+                @Suppress("TooGenericExceptionCaught") unavailable: RuntimeException,
+            ) {
+                transactions.run { business.deferAfterDiscoveryFailure(work, limits) }
+                throw unavailable
+            }
+        observed.use { discovery ->
+            if (discovery != null) transactions.run { business.complete(work, discovery, it, limits) }
+        }
     }
 }

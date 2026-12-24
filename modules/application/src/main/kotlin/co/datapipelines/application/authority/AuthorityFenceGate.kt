@@ -4,6 +4,7 @@ import co.datapipelines.application.admission.FenceReactivationOutcome
 import co.datapipelines.application.admission.WriteAdmissionDigests
 import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.admission.WriteAdmissionStore
+import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.FenceTarget
 
 /**
@@ -11,6 +12,9 @@ import co.datapipelines.authorization.FenceTarget
  * caller's metadata transaction, and the fences are locked before any registry or Business row.
  */
 interface AuthorityFenceGate {
+    /** The canonical key used by admission and the transition service for this target. */
+    fun keyOf(target: FenceTarget): Digest32
+
     /** Locks the fence rows that exist, `FOR UPDATE` in key order. */
     fun lock(targets: Collection<FenceTarget>)
 
@@ -31,6 +35,8 @@ internal class ReadOnlyFenceGate(
     private val repository: WriteAdmissionRepository,
     private val digests: WriteAdmissionDigests,
 ) : AuthorityFenceGate {
+    override fun keyOf(target: FenceTarget): Digest32 = digests.fenceKey(target)
+
     override fun lock(targets: Collection<FenceTarget>) {
         val keys = targets.map(digests::fenceKey).distinct().sorted()
         if (keys.isNotEmpty()) repository.lockFencesForUpdate(keys)
@@ -52,6 +58,8 @@ internal class StoreFenceGate(
     private val store: WriteAdmissionStore,
     private val digests: WriteAdmissionDigests,
 ) : AuthorityFenceGate {
+    override fun keyOf(target: FenceTarget): Digest32 = digests.fenceKey(target)
+
     override fun lock(targets: Collection<FenceTarget>) {
         store.lockFencesForUpdateInCurrentTransaction(targets.map(digests::fenceKey))
     }

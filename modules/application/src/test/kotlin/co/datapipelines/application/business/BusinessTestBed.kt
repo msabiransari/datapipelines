@@ -58,6 +58,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource
 import org.springframework.transaction.TransactionManager
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource
 import org.springframework.transaction.interceptor.TransactionInterceptor
+import org.springframework.transaction.support.TransactionTemplate
 import java.sql.Connection
 import java.sql.DriverManager
 import java.time.Clock
@@ -207,6 +208,8 @@ internal class BusinessTestBed private constructor(
     private fun spec(
         fences: AuthorityFenceGate,
         transitions: ((BusinessTransitionAdapters) -> TransitionService)?,
+        scopeObserver: BusinessAssignmentScopeObserver? = null,
+        evidenceProvider: BusinessAssignmentEvidenceProvider? = null,
     ) = BusinessMetadataSpec(
         repositories = repositories,
         metadataTransactionManager = transactionManager,
@@ -219,6 +222,8 @@ internal class BusinessTestBed private constructor(
         providerRepository = authProviders,
         attemptVerifier = attemptVerifier,
         receiptVerifier = domainReceiptVerifier,
+        assignmentScopeObserver = scopeObserver,
+        assignmentEvidenceProvider = evidenceProvider,
     )
 
     private fun transitionsOver(adapters: AuthorityTransitionAdapters): AssembledAuthority {
@@ -226,6 +231,30 @@ internal class BusinessTestBed private constructor(
         admissionStore = store
         recovery = assembled
         return AssembledAuthority(assembled.transitions, store)
+    }
+
+    /** Another active assembly over the same primary, with separately pinned Business recovery observations. */
+    fun withAssignmentRecovery(
+        scopeObserver: BusinessAssignmentScopeObserver,
+        evidenceProvider: BusinessAssignmentEvidenceProvider,
+        block: (BusinessMetadataRuntime, WriteRecoveryAssembly) -> Unit,
+    ) {
+        lateinit var assembly: WriteRecoveryAssembly
+        val separate =
+            AuthorityTransitionRuntime.active(
+                AuthorityTransitionSpec(
+                    authProviders,
+                    BusinessRegistryRepositories(repositories.installation, repositories.identity),
+                    named,
+                    digests,
+                ) { adapters ->
+                    val (built, store) = recoveryOver(adapters, adapters.eligibility)
+                    assembly = built
+                    AssembledAuthority(built.transitions, store)
+                },
+            )
+        val runtime = BusinessMetadataRuntime.create(spec(separate.fences, separate::businessTransitions, scopeObserver, evidenceProvider))
+        assembly.use { block(runtime, it) }
     }
 
     /** A separate System-only assembly for exercising the transition service's terminal answers. */
@@ -265,6 +294,7 @@ internal class BusinessTestBed private constructor(
                     targetResolver = adapters.targetResolver,
                     applier = adapters.applier,
                     issuance = CredentialIssuance { error("No Business reduction issues a credential") },
+                    businessHoldRecovery = adapters::businessHoldRecovery,
                 ),
             )
         return assembly to store
@@ -293,6 +323,26 @@ internal class BusinessTestBed private constructor(
 
     /** A connection of its own, for holding a lock that a command then waits for. */
     fun migratorConnection(): Connection = DriverManager.getConnection(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password)
+
+    /** Reconstructs the migration's inventory in tests of the enabled runtime. */
+    fun markLegacyAssignments(vararg assignmentIds: UUID) {
+        val ownerTransactions = TransactionTemplate(DataSourceTransactionManager(requireNotNull(migrator.dataSource)))
+        ownerTransactions.executeWithoutResult {
+            migrator.execute("SET CONSTRAINTS business_auth.ex_business_assignments_tenant_hold DEFERRED")
+            assignmentIds.forEach { id ->
+                migrator.update(
+                    """
+                    INSERT INTO business_auth.assignment_hold_members (assignment_id, principal_id, tenant_id, phase)
+                    SELECT id, principal_id, tenant_id, phase
+                      FROM business_auth.assignments CROSS JOIN (VALUES ('active'), ('ended')) phases (phase)
+                     WHERE id = ?
+                    """,
+                    id,
+                )
+                migrator.update("UPDATE business_auth.assignments SET hold_assignment_id = id WHERE id = ?", id)
+            }
+        }
+    }
 
     fun backendPid(connection: Connection): Int =
         connection.createStatement().use { statement ->
@@ -353,6 +403,7 @@ internal class BusinessTestBed private constructor(
         private fun open(scratch: SharedPostgres.ScratchRef): BusinessTestBed {
             MetadataLogins.provision(scratch.jdbcUrl, scratch.username, scratch.password)
             val owner = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password))
+            val transactions = TransactionTemplate(DataSourceTransactionManager(requireNotNull(owner.dataSource)))
             owner.execute("CREATE SCHEMA IF NOT EXISTS business_auth")
             ShippedMigrations.paths().forEach { owner.execute(MetadataLogins.migration(TestRepoFiles.read(it))) }
             listOf(
@@ -360,7 +411,15 @@ internal class BusinessTestBed private constructor(
                 "db/business-auth/V2__business_provider_registry.sql",
                 "db/business-auth/V3__business_shared_login_directory.sql",
                 "db/business-auth/V4__business_client_entries.sql",
-            ).forEach { owner.execute(MetadataLogins.migration(TestRepoFiles.read("modules/app/src/main/resources/$it"))) }
+                "db/business-auth/V5__tenant_role_cardinality.sql",
+                "db/business-auth/R__tenant_role_cardinality_downgrade_barrier.sql",
+                "db/business-auth/V6__assignment_restore_obligations.sql",
+                "db/business-auth/R__assignment_restore_downgrade_barrier.sql",
+            ).forEach { path ->
+                transactions.executeWithoutResult {
+                    owner.execute(MetadataLogins.migration(TestRepoFiles.read("modules/app/src/main/resources/$path")))
+                }
+            }
             owner.execute(TestRepoFiles.read("modules/app/src/main/resources/db/reconciliation/V78__shared_login_directory_reconcile.sql"))
             return BusinessTestBed(scratch)
         }
@@ -379,7 +438,7 @@ internal class BusinessTestBed private constructor(
                      business_auth.provider_bindings, business_auth.client_redirects, business_auth.client_audiences,
                      business_auth.admission_scopes, business_auth.service_keys,
                      business_auth.audit_events, business_auth.command_receipts, business_auth.setup_proofs,
-                     business_auth.approvals, business_auth.sessions, business_auth.assignments,
+                     business_auth.approvals, business_auth.sessions, business_auth.assignments, business_auth.assignment_hold_members,
                      business_auth.service_mappings, business_auth.client_admissions, business_auth.clients,
                      business_auth.memberships, business_auth.identity_link_attempts, business_auth.identity_link_intents,
                      business_auth.identity_links, business_auth.principals,
