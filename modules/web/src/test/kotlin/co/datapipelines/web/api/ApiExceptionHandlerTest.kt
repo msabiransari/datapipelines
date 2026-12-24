@@ -22,8 +22,9 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
 import org.slf4j.LoggerFactory
 import org.slf4j.MDC
+import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter
+import org.springframework.http.converter.HttpMessageConverter
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
@@ -39,6 +40,7 @@ import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.context.request.async.AsyncRequestNotUsableException
+import org.springframework.web.server.ResponseStatusException
 import java.net.URI
 import java.time.Duration
 import java.util.UUID
@@ -125,7 +127,7 @@ class ApiExceptionHandlerTest {
         val strictMvc =
             MockMvcBuilders
                 .standaloneSetup(ProbeController())
-                .setMessageConverters(MappingJackson2HttpMessageConverter(co.datapipelines.templates.ScriptBlocks.mapper))
+                .setMessageConverters(jackson2Converter(co.datapipelines.templates.ScriptBlocks.mapper))
                 .setControllerAdvice(ApiExceptionHandler())
                 .build()
         val cases =
@@ -353,9 +355,38 @@ class ApiExceptionHandlerTest {
     private val bodyMvc: MockMvc =
         MockMvcBuilders
             .standaloneSetup(ProbeController())
-            .setMessageConverters(MappingJackson2HttpMessageConverter(jacksonObjectMapper()))
+            .setMessageConverters(jackson2Converter(jacksonObjectMapper()))
             .setControllerAdvice(ApiExceptionHandler())
             .build()
+
+    /**
+     * #834: Framework 7 renamed the 413 and 422 reason phrases. A deliberate refusal that carries no reason of its own
+     * keeps the wording the REST envelope answered with before the Boot 4 move; any other status keeps its phrase,
+     * and a reason of its own still wins.
+     */
+    @Test
+    fun `a no-reason refusal keeps the 413 and 422 wording it answered with before Framework 7`() {
+        val request = MockHttpServletRequest("POST", "/api/v1/pipelines")
+        val expected =
+            listOf(
+                HttpStatus.CONTENT_TOO_LARGE to "Payload Too Large",
+                HttpStatus.UNPROCESSABLE_CONTENT to "Unprocessable Entity",
+                HttpStatus.CONFLICT to "Conflict",
+            )
+        for ((status, wording) in expected) {
+            val response = ApiExceptionHandler().onResponseStatus(ResponseStatusException(status), request)
+            withClue(status) {
+                response.statusCode.value() shouldBe status.value()
+                response.body?.error?.message shouldBe wording
+            }
+        }
+        val own = ResponseStatusException(HttpStatus.CONTENT_TOO_LARGE, "Body over the cap")
+        ApiExceptionHandler()
+            .onResponseStatus(own, request)
+            .body
+            ?.error
+            ?.message shouldBe "Body over the cap"
+    }
 
     @Test
     fun `a catalogued failure renders the full error envelope with its mapped status`() {
@@ -749,3 +780,18 @@ class ApiExceptionHandlerTest {
         const val PLAIN_SECRET = "dpk_PROBESECRET.never-in-a-refusal"
     }
 }
+
+/**
+ * The stand-alone MockMvc converter over a supplied Jackson 2 mapper. Framework 7 deprecates
+ * `MappingJackson2HttpMessageConverter`; it is named in full inside this one suppressed fixture until
+ * the Jackson 3 migration (#834).
+ *
+ * Shared by this module's other stand-alone MVC suites (#834): when Jackson 3 is on the classpath,
+ * Framework 7's stand-alone default converter is the Jackson 3 one, which neither reads a Jackson 2
+ * `JsonNode` body nor honours Jackson 2 databind annotations such as `@JsonNaming`. Production's MVC
+ * converter is Jackson 2 (`spring.http.converters.preferred-json-mapper=jackson2`).
+ */
+@Suppress("DEPRECATION") // Boot 4 / Framework 7 deprecate the Jackson 2 types; kept until the Jackson 3 migration (#1378)
+internal fun jackson2Converter(mapper: com.fasterxml.jackson.databind.ObjectMapper): HttpMessageConverter<*> =
+    org.springframework.http.converter.json
+        .MappingJackson2HttpMessageConverter(mapper)

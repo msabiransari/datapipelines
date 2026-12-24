@@ -8,7 +8,6 @@ import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.data.redis.core.script.RedisScript
 import java.time.Duration
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 
 /** One replayable event (rest-api.md §10.3), as stored in the Redis log. */
 data class LoggedSseEvent(
@@ -81,7 +80,7 @@ class SseEventLog(
         val key = key(executionId)
         try {
             redis.opsForList().rightPush(key, mapper.writeValueAsString(event))
-            redis.expire(key, RETENTION.seconds, TimeUnit.SECONDS)
+            redis.expire(key, Duration.ofSeconds(RETENTION.seconds))
         } catch (
             // Generic ON PURPOSE (class KDoc: the debugging log NEVER fails an execution).
             // The narrower DataAccessException catch let a JsonProcessingException from an

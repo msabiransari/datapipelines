@@ -106,6 +106,6 @@ internal fun ConfigSnapshot.withMetadataDatabase(environment: Environment): Conf
             Binder
                 .get(environment)
                 .bind("spring.flyway.placeholders", Bindable.mapOf(String::class.java, String::class.java))
-                .orElse(emptyMap()),
+                .orElseGet { emptyMap() },
         metadataHostAliases = environment.getProperty("datapipelines.datasources.metadata-host-aliases"),
     )

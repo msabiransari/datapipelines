@@ -16,9 +16,10 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Qualifier
+import org.springframework.boot.resttestclient.TestRestTemplate
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.context.TestConfiguration
-import org.springframework.boot.test.web.client.TestRestTemplate
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Primary
@@ -39,6 +40,8 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Instant
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -55,6 +58,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * gate, not the endpoints, so the gate is what gets exercised.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@AutoConfigureTestRestTemplate // Boot 4 registers TestRestTemplate only on request (#834)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class AuthHttpBoundaryTest {
     @Autowired private lateinit var restTemplate: TestRestTemplate
@@ -598,7 +602,7 @@ class AuthHttpBoundaryTest {
         code(revoked) shouldBe AuthErrorCodes.PRINCIPAL_DEACTIVATED
         revoked.headers[HttpHeaders.SET_COOKIE]
             .orEmpty()
-            .count { it.startsWith("${OidcSuccessHandler.SESSION_COOKIE}=") && it.contains("Max-Age=0") } shouldBe 1
+            .count { it.startsWith("${OidcSuccessHandler.SESSION_COOKIE}=") && deletesCookie(it) } shouldBe 1
     }
 
     /**
@@ -835,11 +839,26 @@ class AuthHttpBoundaryTest {
             fetchSite?.let { set("Sec-Fetch-Site", it) }
         }
 
-    /** True only when the response explicitly EXPIRES dp_session (Max-Age=0), never for a mint. */
+    /** True only when the response explicitly EXPIRES dp_session, never for a mint. */
     private fun clearsSession(response: ResponseEntity<String>): Boolean =
         response.headers[HttpHeaders.SET_COOKIE].orEmpty().any {
-            it.startsWith("dp_session=") && it.contains("Max-Age=0")
+            it.startsWith("dp_session=") && deletesCookie(it)
         }
+
+    /**
+     * Whether a `Set-Cookie` line deletes its cookie, read as RFC 6265 §5.3 does: a `Max-Age` of zero or less, or, with
+     * no `Max-Age`, an `Expires` already past. Tomcat 11 writes only `Expires` (its fixed 1970 date) for a cookie whose
+     * max age is 0; Tomcat 10 also wrote `Max-Age=0` (#834). A minted cookie is never a deletion.
+     */
+    private fun deletesCookie(setCookie: String): Boolean {
+        val attributes =
+            setCookie.split(';').drop(1).associate { part ->
+                part.substringBefore('=').trim().lowercase() to part.substringAfter('=', "").trim()
+            }
+        return attributes["max-age"]?.toLongOrNull()?.let { it <= 0 }
+            ?: attributes["expires"]?.let { ZonedDateTime.parse(it, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant() < Instant.now() }
+            ?: false
+    }
 
     @Test
     fun `a browser-shaped csrf refusal of an app route answers html - not the envelope`() {

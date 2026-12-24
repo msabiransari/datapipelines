@@ -66,7 +66,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DriverManagerDataSource
 import org.testcontainers.DockerClientFactory
 import org.testcontainers.containers.GenericContainer
-import org.testcontainers.containers.PostgreSQLContainer
+import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
 import java.sql.DriverManager
 import java.time.Instant
@@ -696,7 +696,7 @@ class PersistenceBatchingIntegrationTest {
 
     /** A private, migrated Postgres — for the case that PAUSES it. */
     private class PrivatePostgres : AutoCloseable {
-        val container: PostgreSQLContainer<*> =
+        val container: PostgreSQLContainer =
             PostgreSQLContainer("postgres:16-alpine")
                 .withDatabaseName("p266")
                 .withUsername("dp")

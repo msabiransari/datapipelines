@@ -305,11 +305,12 @@ class EndpointPromotionImportIntegrationTest {
     }
 
     private fun storedNumbers(id: UUID): List<Int> =
-        jdbc.queryForList(
-            "SELECT version FROM published_endpoint_versions WHERE endpoint_id = :id ORDER BY version",
-            mapOf("id" to id),
-            Int::class.java,
-        )
+        jdbc
+            .queryForList(
+                "SELECT version FROM published_endpoint_versions WHERE endpoint_id = :id ORDER BY version",
+                mapOf("id" to id),
+                Int::class.java,
+            ).map { checkNotNull(it) { "published_endpoint_versions.version is NOT NULL" } }
 
     // ------------------------------------------------------------------------- helpers
 

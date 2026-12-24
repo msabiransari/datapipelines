@@ -516,7 +516,7 @@ class DependencyTreeServiceTest {
         var open = false
         var executions = 0
 
-        override fun <T : Any?> execute(action: TransactionCallback<T>): T? {
+        override fun <T : Any?> execute(action: TransactionCallback<T>): T {
             executions++
             open = true
             try {

@@ -58,7 +58,10 @@ class UserAdminIntegrationTest {
         return users.insert(email, local.replaceFirstChar(Char::titlecase), null, "keycloak", "sub-$local", isAdmin = admin)
     }
 
-    private fun events(): List<String> = jdbc.jdbcTemplate.queryForList("SELECT event FROM audit_log", String::class.java)
+    private fun events(): List<String> =
+        jdbc.jdbcTemplate.queryForList("SELECT event FROM audit_log", String::class.java).map {
+            checkNotNull(it) { "audit_log.event is NOT NULL" }
+        }
 
     private fun auditedTarget(event: String): UUID? =
         jdbc.jdbcTemplate

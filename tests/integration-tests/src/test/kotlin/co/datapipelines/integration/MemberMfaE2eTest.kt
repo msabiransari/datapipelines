@@ -1034,7 +1034,7 @@ class MemberMfaE2eTest : SharedLocalAuthE2eBase() {
         cancelled.statusCode shouldBe 302
         cancelled.header("Location") shouldBe "/settings"
         val clearedCookie = SetCookie.find(cancelled, "dp_mfa_tx").shouldNotBeNull()
-        clearedCookie.attributes["max-age"] shouldBe "0"
+        clearedCookie.deletes shouldBe true
         sqlBool(
             "SELECT consumed_at IS NOT NULL AND pending_secret_sealed IS NULL " +
                 "FROM public.member_mfa_challenges WHERE member_id = '$userId' ORDER BY created_at DESC LIMIT 1",
@@ -1211,7 +1211,7 @@ class MemberMfaE2eTest : SharedLocalAuthE2eBase() {
             first.header("Location") shouldBe "/login?error=mfa_required"
             E2eMfa.assertRedactedAbsent(first.cookie("dp_session"), "$prefix dp_session")
             val cleared = SetCookie.find(first, "dp_mfa_tx").shouldNotBeNull()
-            cleared.attributes["max-age"] shouldBe "0"
+            cleared.deletes shouldBe true
             sqlInt("SELECT COUNT(*) FROM public.member_mfa_challenges WHERE member_id = '$userId' AND consumed_at IS NULL") shouldBe 0
         }
         // Follow Location: must land directly on 200 (exactly one redirect hop).

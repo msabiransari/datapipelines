@@ -513,7 +513,7 @@ Acquisition timeout (`properties.hikari.connectionTimeout`, 30 000 ms default) e
 
 `ConnectionPool.discard(connection)` says "this connection, leased from this pool, must never
 return to it". `HikariConnectionPool` — every production pool kind, the in-process H2 pool and
-each LAKE generation included — implements it with HikariCP 6.3.3's
+each LAKE generation included — implements it with HikariCP's (7.0.2, unchanged from 6.3.3)
 `HikariDataSource.evictConnection`: on a connection its borrower has not closed the eviction is
 immediate — the entry leaves the pool, its physical connection is closed on the pool's close
 executor, the pool refills towards `minimumIdle`, and the borrower's later `close()` returns

@@ -59,7 +59,8 @@ class McpToolLearnings(
                 """.trimIndent(),
                 mapOf("event" to McpCallAudit.CALL_EVENT, "keyId" to keyId, "tool" to TOOL_COLUMNS, "datasource" to datasource),
                 String::class.java,
-            ).toSet()
+            ).map { requireNotNull(it) { "the query selects only non-null table names" } }
+            .toSet()
     }
 
     /**

@@ -182,13 +182,14 @@ class ProviderRegistryUpgradeStartupTest {
         owner: JdbcTemplate,
         table: String,
     ): List<String> =
-        owner.queryForList(
-            "SELECT privilege_type FROM information_schema.role_table_grants " +
-                "WHERE grantee = ? AND table_schema || '.' || table_name = ? ORDER BY 1",
-            String::class.java,
-            MetadataLogins.RUNTIME,
-            table,
-        )
+        owner
+            .queryForList(
+                "SELECT privilege_type FROM information_schema.role_table_grants " +
+                    "WHERE grantee = ? AND table_schema || '.' || table_name = ? ORDER BY 1",
+                String::class.java,
+                MetadataLogins.RUNTIME,
+                table,
+            ).map { checkNotNull(it) { "role_table_grants.privilege_type is NOT NULL" } }
 
     private fun boot(
         url: String,
@@ -247,16 +248,18 @@ class ProviderRegistryUpgradeStartupTest {
     ): Long = jdbc.queryForObject("SELECT count(*) FROM $from", Long::class.java) ?: -1L
 
     private fun publicVersions(url: String): List<String> =
-        owner(url).queryForList(
-            "SELECT version FROM public.flyway_schema_history WHERE success AND version IS NOT NULL",
-            String::class.java,
-        )
+        owner(url)
+            .queryForList(
+                "SELECT version FROM public.flyway_schema_history WHERE success AND version IS NOT NULL",
+                String::class.java,
+            ).map { checkNotNull(it) { "the query selects only non-null versions" } }
 
     private fun businessVersions(url: String): List<String> =
-        owner(url).queryForList(
-            "SELECT version FROM business_auth.flyway_schema_history WHERE success AND version IS NOT NULL ORDER BY installed_rank",
-            String::class.java,
-        )
+        owner(url)
+            .queryForList(
+                "SELECT version FROM business_auth.flyway_schema_history WHERE success AND version IS NOT NULL ORDER BY installed_rank",
+                String::class.java,
+            ).map { checkNotNull(it) { "the query selects only non-null versions" } }
 
     private companion object {
         const val PROVIDER_X = "corp-x"

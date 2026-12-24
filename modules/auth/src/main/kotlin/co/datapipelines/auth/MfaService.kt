@@ -236,7 +236,7 @@ class MfaService(
                 if (newPassword != confirmPassword) return@execute PasswordStepResult.Error("The new passwords do not match.")
                 memberIdToInvalidate = user.id
                 executePasswordChangeTx(challenge, user, currentPassword, newPassword, now, status)
-            } ?: PasswordStepResult.MissingOrExpired
+            }
         val invalidateId = memberIdToInvalidate
         if (invalidateId != null && (outcome is PasswordStepResult.Rotated || outcome is PasswordStepResult.Error)) {
             authCache.invalidateUser(invalidateId)
@@ -316,7 +316,7 @@ class MfaService(
         val now = clock()
         return tx.execute {
             startEnrollmentTx(txDigest, authDigest, now)
-        } ?: EnrollStartResult.MissingOrExpired
+        }
     }
 
     /**
@@ -339,7 +339,7 @@ class MfaService(
         val activation =
             tx.execute {
                 verifyEnrollmentTx(txDigest, submittedCode, now)
-            } ?: return VerifyResult.MissingOrExpired
+            }
         return finishActivation(activation, now, sourceIp, userAgent)
     }
 
@@ -364,7 +364,7 @@ class MfaService(
         val outcome =
             tx.execute {
                 verifyChallengeTx(txDigest, submittedCode, authenticatedPrincipal?.userId, now)
-            } ?: return VerifyResult.MissingOrExpired
+            }
         return finishChallenge(outcome, authenticatedPrincipal, now, sourceIp, userAgent)
     }
 
@@ -427,7 +427,7 @@ class MfaService(
         val outcome =
             tx.execute {
                 verifyReplacementTx(principal.userId, txDigest, submittedCode, now)
-            } ?: return VerifyResult.MissingOrExpired
+            }
         return when (outcome) {
             is ReplaceVerifyTxOutcome.Replaced -> {
                 val primaryAt = principal.primaryAtEpochSeconds?.let(Instant::ofEpochSecond) ?: now

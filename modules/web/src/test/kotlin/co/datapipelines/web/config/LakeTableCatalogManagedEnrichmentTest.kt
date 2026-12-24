@@ -199,7 +199,7 @@ class LakeTableCatalogManagedEnrichmentTest {
         assertAll(
             { recording.statementCount() shouldBe 2 },
             { outside.unavailableReason shouldBe ManagedLakeTable.REASON_LAKE_DISABLED },
-            { inside?.unavailableReason shouldBe ManagedLakeTable.REASON_LAKE_DISABLED },
+            { inside.unavailableReason shouldBe ManagedLakeTable.REASON_LAKE_DISABLED },
         )
     }
 

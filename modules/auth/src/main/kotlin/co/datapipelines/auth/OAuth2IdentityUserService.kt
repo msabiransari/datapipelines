@@ -56,7 +56,7 @@ class OAuth2IdentityUserService(
     override fun loadUser(userRequest: OAuth2UserRequest): OAuth2User {
         val registration = userRequest.clientRegistration
         val nameAttribute = registration.providerDetails.userInfoEndpoint.userNameAttributeName
-        val user =
+        val loaded =
             try {
                 delegate.loadUser(userRequest)
             } catch (e: IllegalArgumentException) {
@@ -65,6 +65,8 @@ class OAuth2IdentityUserService(
                 // it would surface as a 500. It is a malformed user-info answer.
                 throw failure(INVALID_USER_INFO_RESPONSE, "user-info has no '$nameAttribute' attribute", e)
             }
+        // Security 7 types the delegate's answer as nullable; DefaultOAuth2UserService returns a user or throws.
+        val user = checkNotNull(loaded) { "the user-info delegate returned no user" }
         val attributes = LinkedHashMap<String, Any?>(user.attributes)
         attributes["sub"] = attributes[nameAttribute]?.toString()
             ?: throw failure(INVALID_USER_INFO_RESPONSE, "user-info '$nameAttribute' is null", null)
@@ -86,7 +88,9 @@ class OAuth2IdentityUserService(
             }
         }
         val present = attributes.entries.mapNotNull { (key, value) -> value?.let { key to it } }.toMap()
-        return DefaultOAuth2User(user.authorities, present, nameAttribute)
+        // The delegate refuses a registration without a user-name attribute before it loads a user.
+        val subjectAttribute = checkNotNull(nameAttribute) { "the registration names no user-name attribute" }
+        return DefaultOAuth2User(user.authorities, present, subjectAttribute)
     }
 
     /** The primary row of the emails endpoint as (address, verified), or null when there is none. */

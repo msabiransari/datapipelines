@@ -28,7 +28,7 @@ import org.junit.jupiter.api.extension.ExtendWith
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.boot.test.system.CapturedOutput
 import org.springframework.boot.test.system.OutputCaptureExtension
-import org.springframework.boot.web.context.WebServerApplicationContext
+import org.springframework.boot.web.server.context.WebServerApplicationContext
 import org.springframework.context.ConfigurableApplicationContext
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -40,7 +40,7 @@ import org.springframework.scheduling.config.TaskSchedulerRouter
 import org.springframework.scheduling.support.ScheduledTaskObservationContext
 import org.springframework.test.util.ReflectionTestUtils
 import org.testcontainers.containers.GenericContainer
-import org.testcontainers.containers.PostgreSQLContainer
+import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
 import java.net.URI
 import java.net.http.HttpClient
@@ -95,7 +95,7 @@ import java.util.function.Supplier
 @ExtendWith(OutputCaptureExtension::class)
 @Timeout(value = 5, unit = TimeUnit.MINUTES)
 class ScheduledJobsSchedulerE2eTest {
-    private val postgres: PostgreSQLContainer<*> =
+    private val postgres: PostgreSQLContainer =
         PostgreSQLContainer("postgres:16-alpine").withDatabaseName("datapipelines_316").withUsername("dp").withPassword("dp")
     private val redis: GenericContainer<*> =
         GenericContainer(DockerImageName.parse("redis:7-alpine"))
@@ -449,7 +449,8 @@ class ScheduledJobsSchedulerE2eTest {
             .run(*properties.map { (k, v) -> "--$k=$v" }.toTypedArray())
     }
 
-    private fun portOf(context: ConfigurableApplicationContext): Int = (context as WebServerApplicationContext).webServer.port
+    private fun portOf(context: ConfigurableApplicationContext): Int =
+        checkNotNull((context as WebServerApplicationContext).webServer) { "a started servlet context has a web server" }.port
 
     private fun connection(): Connection = DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password)
 

@@ -1154,7 +1154,7 @@ class ParameterSetService(
         /** No transaction manager: the action runs directly — a directly constructed test's default (PipelineReleaseService's). */
         private val DIRECT: TransactionOperations =
             object : TransactionOperations {
-                override fun <T : Any?> execute(action: TransactionCallback<T>): T? = action.doInTransaction(SimpleTransactionStatus())
+                override fun <T : Any?> execute(action: TransactionCallback<T>): T = action.doInTransaction(SimpleTransactionStatus())
             }
 
         private fun scope(prefix: String?): String = if (prefix.isNullOrEmpty()) "" else "$prefix/"

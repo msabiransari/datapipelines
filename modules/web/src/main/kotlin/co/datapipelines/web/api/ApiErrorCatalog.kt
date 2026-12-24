@@ -165,7 +165,7 @@ object ApiErrorCatalog {
             // #279 §13.21 — the request-body cap: one code, and it IS the 413 (the family has no
             // other status to default away from), wired explicitly so the code owns a row rather
             // than being absorbed by the catalog's unknown-code 500.
-            "request." to HttpStatus.PAYLOAD_TOO_LARGE,
+            "request." to HttpStatus.CONTENT_TOO_LARGE,
             // #464 §13.24 — the navigation trees: the family's one caller refusal is the invalid
             // request or continuation (400); the two 503s are explicit rows below.
             "navigation." to HttpStatus.BAD_REQUEST,
@@ -672,7 +672,7 @@ private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
         PipelineErrorCodes.Lake.APPEND_RECIPE_EXISTS to HttpStatus.INTERNAL_SERVER_ERROR,
         PipelineErrorCodes.Lake.APPEND_RECIPE_WRITE_FAILED to HttpStatus.SERVICE_UNAVAILABLE,
         PipelineErrorCodes.Lake.DELIVERY_INCOMPLETE to HttpStatus.CONFLICT,
-        PipelineErrorCodes.Lake.DELIVERY_TOO_LARGE to HttpStatus.PAYLOAD_TOO_LARGE,
+        PipelineErrorCodes.Lake.DELIVERY_TOO_LARGE to HttpStatus.CONTENT_TOO_LARGE,
         PipelineErrorCodes.Lake.DELIVERY_UNSUPPORTED_FORMAT to HttpStatus.BAD_REQUEST,
         PipelineErrorCodes.Lake.DELIVERY_INVALID_MANIFEST to HttpStatus.BAD_REQUEST,
         PipelineErrorCodes.Lake.DELIVERY_LISTING_FAILED to HttpStatus.SERVICE_UNAVAILABLE,
@@ -881,7 +881,7 @@ private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
         // #1135 D4 — a set whose pickers read the end user, evaluated where no end user exists: the set's state
         // refuses the surface (409, against the evaluate family's 400), not the caller's input.
         PipelineErrorCodes.Parameters.EVALUATE_END_USER_REQUIRED to HttpStatus.CONFLICT,
-        PipelineErrorCodes.Parameters.EVALUATE_RESPONSE_TOO_LARGE to HttpStatus.PAYLOAD_TOO_LARGE,
+        PipelineErrorCodes.Parameters.EVALUATE_RESPONSE_TOO_LARGE to HttpStatus.CONTENT_TOO_LARGE,
         PipelineErrorCodes.Parameters.EVALUATE_TIMEOUT to HttpStatus.GATEWAY_TIMEOUT,
         PipelineErrorCodes.Parameters.DUPLICATE_NAME to HttpStatus.CONFLICT,
         PipelineErrorCodes.Parameters.VERSION_CONFIRM_MISMATCH to HttpStatus.BAD_REQUEST,
@@ -892,7 +892,7 @@ private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
         PipelineErrorCodes.Visualization.IMPORT_ID_TAKEN to HttpStatus.CONFLICT,
         PipelineErrorCodes.Visualization.TEST_SESSION_NOT_FOUND to HttpStatus.NOT_FOUND,
         PipelineErrorCodes.Visualization.TEST_SESSION_EXPIRED to HttpStatus.GONE,
-        PipelineErrorCodes.Visualization.TEST_SCREENSHOT_TOO_LARGE to HttpStatus.PAYLOAD_TOO_LARGE,
+        PipelineErrorCodes.Visualization.TEST_SCREENSHOT_TOO_LARGE to HttpStatus.CONTENT_TOO_LARGE,
         PipelineErrorCodes.Visualization.TEST_SCREENSHOT_INVALID to HttpStatus.BAD_REQUEST,
         // §13.23 (#10 L1a) — the dashboard codes likewise; the runtime/refresh/key rows are L2's and L5's.
         PipelineErrorCodes.Dashboard.NOT_FOUND to HttpStatus.NOT_FOUND,
@@ -901,7 +901,7 @@ private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
         PipelineErrorCodes.Dashboard.RUNTIME_CONFIGURATION_STALE to HttpStatus.CONFLICT,
         PipelineErrorCodes.Dashboard.RUNTIME_DEPENDENCY_MISSING to HttpStatus.CONFLICT,
         PipelineErrorCodes.Dashboard.REFRESH_SATURATED to HttpStatus.TOO_MANY_REQUESTS,
-        PipelineErrorCodes.Dashboard.REFRESH_RESULT_TOO_LARGE to HttpStatus.UNPROCESSABLE_ENTITY,
+        PipelineErrorCodes.Dashboard.REFRESH_RESULT_TOO_LARGE to HttpStatus.UNPROCESSABLE_CONTENT,
         PipelineErrorCodes.Dashboard.REFRESH_NOT_FOUND to HttpStatus.NOT_FOUND,
         PipelineErrorCodes.Dashboard.KEY_KIND_REFUSED to HttpStatus.FORBIDDEN,
         // §13.9 (7b, the script types) — 400s, wired explicitly so each code owns a row
@@ -921,22 +921,22 @@ private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
         // first), a malformed plan is the caller's 400, and a closure over a configured bound is 422.
         PipelineErrorCodes.Versioning.RELEASE_PLAN_REQUIRED to HttpStatus.PRECONDITION_REQUIRED,
         PipelineErrorCodes.Versioning.RELEASE_PLAN_INVALID to HttpStatus.BAD_REQUEST,
-        PipelineErrorCodes.Versioning.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_ENTITY,
+        PipelineErrorCodes.Versioning.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_CONTENT,
         PipelineErrorCodes.Template.RELEASE_PLAN_REQUIRED to HttpStatus.PRECONDITION_REQUIRED,
         PipelineErrorCodes.Template.RELEASE_PLAN_INVALID to HttpStatus.BAD_REQUEST,
-        PipelineErrorCodes.Template.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_ENTITY,
+        PipelineErrorCodes.Template.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_CONTENT,
         PipelineErrorCodes.Parameters.RELEASE_PLAN_REQUIRED to HttpStatus.PRECONDITION_REQUIRED,
         PipelineErrorCodes.Parameters.RELEASE_PLAN_INVALID to HttpStatus.BAD_REQUEST,
-        PipelineErrorCodes.Parameters.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_ENTITY,
+        PipelineErrorCodes.Parameters.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_CONTENT,
         PipelineErrorCodes.Visualization.RELEASE_PLAN_REQUIRED to HttpStatus.PRECONDITION_REQUIRED,
         PipelineErrorCodes.Visualization.RELEASE_PLAN_INVALID to HttpStatus.BAD_REQUEST,
-        PipelineErrorCodes.Visualization.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_ENTITY,
+        PipelineErrorCodes.Visualization.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_CONTENT,
         PipelineErrorCodes.Dashboard.RELEASE_PLAN_REQUIRED to HttpStatus.PRECONDITION_REQUIRED,
         PipelineErrorCodes.Dashboard.RELEASE_PLAN_INVALID to HttpStatus.BAD_REQUEST,
-        PipelineErrorCodes.Dashboard.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_ENTITY,
+        PipelineErrorCodes.Dashboard.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_CONTENT,
         PipelineErrorCodes.Endpoint.RELEASE_PLAN_REQUIRED to HttpStatus.PRECONDITION_REQUIRED,
         PipelineErrorCodes.Endpoint.RELEASE_PLAN_INVALID to HttpStatus.BAD_REQUEST,
-        PipelineErrorCodes.Endpoint.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_ENTITY,
+        PipelineErrorCodes.Endpoint.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_CONTENT,
         // #786 E.3 (record §25.4, erratum (6)) — the release-planning deadline expired: the metadata database did not
         // answer in time, so no plan was built. Retryable: 503 + the catalog's constant Retry-After, WARN without a
         // stack ([EXPECTED_UNAVAILABLE]); one row per family because the ROOT's family prefixes the code.
@@ -1032,7 +1032,7 @@ private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
         // like its read-only sibling (409); the transport refusals carry their own HTTP meanings (413, 415); the
         // per-defect body code takes the request family's 400.
         PipelineErrorCodes.Endpoint.REQUEST_BODY_INCOMPATIBLE to HttpStatus.CONFLICT,
-        PipelineErrorCodes.EndpointRequest.TOO_LARGE to HttpStatus.PAYLOAD_TOO_LARGE,
+        PipelineErrorCodes.EndpointRequest.TOO_LARGE to HttpStatus.CONTENT_TOO_LARGE,
         PipelineErrorCodes.EndpointRequest.UNSUPPORTED_MEDIA_TYPE to HttpStatus.UNSUPPORTED_MEDIA_TYPE,
         // #1039 §13.14 — a dependency a published mutation needs before admission was down: a withhold, not the
         // caller's fault (503). The Idempotency-Key entry takes the request family's 400.
@@ -1080,6 +1080,6 @@ private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
         PipelineErrorCodes.Parameters.DUPLICATE_NAME to HttpStatus.CONFLICT,
         PipelineErrorCodes.Parameters.NOT_FOUND to HttpStatus.NOT_FOUND,
         PipelineErrorCodes.Parameters.VERSION_CONFIRM_MISMATCH to HttpStatus.BAD_REQUEST,
-        PipelineErrorCodes.Parameters.EVALUATE_RESPONSE_TOO_LARGE to HttpStatus.PAYLOAD_TOO_LARGE,
+        PipelineErrorCodes.Parameters.EVALUATE_RESPONSE_TOO_LARGE to HttpStatus.CONTENT_TOO_LARGE,
         PipelineErrorCodes.Parameters.EVALUATE_TIMEOUT to HttpStatus.GATEWAY_TIMEOUT,
     )

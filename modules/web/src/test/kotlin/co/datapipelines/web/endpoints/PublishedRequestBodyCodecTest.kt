@@ -134,7 +134,7 @@ class PublishedRequestBodyCodecTest {
     fun `a chunked body crossing the byte cap is 413 and is not read past the cap`() {
         val trickle = Trickle(("""{"note":"""" + "x".repeat(10_000) + "\"}").toByteArray())
         val refusal = refused(codec.read("application/json", null, trickle, mutation))
-        refusal.status shouldBe HttpStatus.PAYLOAD_TOO_LARGE
+        refusal.status shouldBe HttpStatus.CONTENT_TOO_LARGE
         refusal.code shouldBe PipelineErrorCodes.EndpointRequest.TOO_LARGE
         refusal.details shouldBe mapOf("reason" to "too_many_bytes", "limit" to 64L)
         trickle.served shouldBeLessThan 200

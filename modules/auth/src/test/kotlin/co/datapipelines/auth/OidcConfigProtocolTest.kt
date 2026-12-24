@@ -3,6 +3,7 @@ package co.datapipelines.auth
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.ints.shouldBeGreaterThan
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.AfterAll
@@ -66,7 +67,7 @@ class OidcConfigProtocolTest {
 
     @Test
     fun `F1 tip - an oauth2 entry is built from its configured endpoints with no HTTP at startup`() {
-        val registration = repository(oauth2Entry()).findByRegistrationId("github")
+        val registration = repository(oauth2Entry()).findByRegistrationId("github").shouldNotBeNull()
 
         provider.recorded.size shouldBe 0
         registration.clientName shouldBe "Sign in with GitHub"

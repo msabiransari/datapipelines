@@ -273,7 +273,8 @@ internal class CleanupHarness(
                 String::class.java,
                 table.namespace,
                 table.name,
-            ).map { it to TableMetadataParser.read(m.defs.catalogs.metadataFileIo(), it).currentSnapshot()?.snapshotId() }
+            ).map { checkNotNull(it) { "lake_table_revisions.metadata_location is NOT NULL" } }
+            .map { it to TableMetadataParser.read(m.defs.catalogs.metadataFileIo(), it).currentSnapshot()?.snapshotId() }
 
     /**
      * Appends one data file entry whose object exists in the store (PUT first: a file the commit references), as an

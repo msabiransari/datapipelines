@@ -385,7 +385,7 @@ class JdbcReleaseMutationGuardDeadlineTest {
             return mutableListOf(mutableMapOf("id" to (args[0] ?: "")))
         }
 
-        override fun <T : Any?> queryForObject(
+        override fun <T : Any> queryForObject(
             sql: String,
             requiredType: Class<T>,
         ): T? {
@@ -394,7 +394,7 @@ class JdbcReleaseMutationGuardDeadlineTest {
             return requiredType.cast(SERVER_LOCK_TIMEOUT)
         }
 
-        override fun <T : Any?> queryForObject(
+        override fun <T : Any> queryForObject(
             sql: String,
             requiredType: Class<T>,
             vararg args: Any?,

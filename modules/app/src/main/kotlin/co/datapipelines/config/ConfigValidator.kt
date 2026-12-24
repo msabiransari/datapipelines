@@ -811,7 +811,7 @@ class ConfigValidator(
                     Binder
                         .get(environment)
                         .bind("datapipelines.db.encryption-keys", Bindable.mapOf(String::class.java, String::class.java))
-                        .orElse(emptyMap()),
+                        .orElseGet { emptyMap() },
                 dbEncryptionKeyCurrent = environment.getProperty("datapipelines.db.encryption-key-current"),
                 uiTheme = environment.getProperty("datapipelines.ui.theme"),
                 uiActivelyDevelopedDays = environment.getProperty("datapipelines.ui.actively-developed-days"),
@@ -962,7 +962,7 @@ class ConfigValidator(
         /** §3.37 (#1293 round 5) — the two origin lists, bound as the wiring binds them (comma lists and indexed keys). */
         private fun businessTrustedOriginsOf(environment: Environment): Map<String, List<String>> =
             listOf(BusinessRules.MANAGED_JWKS_ORIGINS_KEY, BusinessRules.NATIVE_REDIRECT_ORIGINS_KEY).associateWith { key ->
-                Binder.get(environment).bind(key, Bindable.listOf(String::class.java)).orElse(emptyList())
+                Binder.get(environment).bind(key, Bindable.listOf(String::class.java)).orElseGet { emptyList() }
             }
 
         /**
@@ -975,7 +975,7 @@ class ConfigValidator(
                 .bind(
                     "datapipelines.executor.node-query-timeout-seconds-by-dialect",
                     Bindable.mapOf(String::class.java, String::class.java),
-                ).orElse(emptyMap())
+                ).orElseGet { emptyMap() }
 
         /**
          * The configured providers, through the SAME Binder `AuthProperties` is bound with (#655).
@@ -989,7 +989,7 @@ class ConfigValidator(
             Binder
                 .get(environment)
                 .bind("datapipelines.auth.oidc.providers", Bindable.listOf(OidcProviderSnapshot::class.java))
-                .orElse(emptyList())
+                .orElseGet { emptyList() }
 
         /**
          * The vendored theme names, or **null** when the design-system assets are not on the

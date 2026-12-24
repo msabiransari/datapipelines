@@ -1,7 +1,7 @@
 package co.datapipelines.logging
 
+import org.springframework.boot.EnvironmentPostProcessor
 import org.springframework.boot.SpringApplication
-import org.springframework.boot.env.EnvironmentPostProcessor
 import org.springframework.core.env.ConfigurableEnvironment
 import org.springframework.core.env.MapPropertySource
 
@@ -35,7 +35,7 @@ import org.springframework.core.env.MapPropertySource
 class ObservabilityLoggingFormatPostProcessor : EnvironmentPostProcessor {
     override fun postProcessEnvironment(
         environment: ConfigurableEnvironment,
-        application: SpringApplication?,
+        application: SpringApplication,
     ) {
         if (environment.propertySources.contains(PROPERTY_SOURCE_NAME)) return
         val format = environment.getProperty(SWITCH_KEY)?.trim()?.lowercase() ?: DEFAULT_FORMAT

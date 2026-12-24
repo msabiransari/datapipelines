@@ -268,7 +268,7 @@ internal class ProviderPinFixture(
             provider.revision,
         )
 
-    fun completionFields(id: UUID): Map<String, Any> =
+    fun completionFields(id: UUID): Map<String, Any?> =
         owner.queryForMap("SELECT last_login_at, new_user_notice_pending FROM public.users WHERE id = ?", id)
 
     fun oidcErrors(

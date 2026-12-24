@@ -56,7 +56,7 @@ class JdbcResultRestoreGuard(
     private fun recover(): ResultRestoreState {
         transaction.execute { quarantineUnlessAgreed() }?.let { return it }
         val reopened = transaction.execute { rotate() }
-        return reopened?.takeIf { it.mode == RestoreMode.READY } ?: throw unavailable()
+        return reopened.takeIf { it.mode == RestoreMode.READY } ?: throw unavailable()
     }
 
     /** The state when another caller already settled it; null after committing the quarantine. */

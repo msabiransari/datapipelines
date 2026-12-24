@@ -108,7 +108,7 @@ class MaintenanceRunRepository(
                     rs.getTimestamp("deadline_at")?.toInstant(),
                     rs.getTimestamp("live_deadline")?.toInstant() to (rs.getArray("abandoned")?.array as? Array<*>).orEmpty(),
                 )
-            }!!
+            }
         val (inserted, deadline, rest) = answer
         val (liveDeadline, abandoned) = rest
         val abandonedIds = abandoned.map { it as UUID }

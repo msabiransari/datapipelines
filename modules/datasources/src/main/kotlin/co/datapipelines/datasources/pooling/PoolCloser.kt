@@ -26,7 +26,8 @@ fun interface PoolCloser {
         val SYNCHRONOUS: PoolCloser = PoolCloser { it.close() }
 
         /**
-         * HikariCP 6.3.3's fixed shutdown waits, each 10 s: `HikariPool.shutdown()` loops `abortActiveConnections`
+         * HikariCP's fixed shutdown waits (6.3.3; `HikariPool` is byte-identical in the pinned 7.0.2, #834), each
+         * 10 s: `HikariPool.shutdown()` loops `abortActiveConnections`
          * while connections remain and less than 10 s have elapsed, then awaits the assassin executor 10 s, then the
          * close-connection executor 10 s (`javap -c -p com.zaxxer.hikari.pool.HikariPool` on the pinned jar:
          * `ldc2_w 10L` at offsets 188, 203 and 277; offset 236 is the finally twin of 203). There is no public

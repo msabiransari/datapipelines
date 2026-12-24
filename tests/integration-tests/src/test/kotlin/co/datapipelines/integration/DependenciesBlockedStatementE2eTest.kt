@@ -27,6 +27,7 @@ import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import java.sql.Connection
 import java.sql.DriverManager
+import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
@@ -99,8 +100,8 @@ class DependenciesBlockedStatementE2eTest {
                 RestAssuredConfig.config().httpClient(
                     HttpClientConfig
                         .httpClientConfig()
-                        .setParam("http.connection.timeout", HTTP_TIMEOUT_MS)
-                        .setParam("http.socket.timeout", HTTP_TIMEOUT_MS),
+                        .connectTimeout(Duration.ofMillis(HTTP_TIMEOUT_MS.toLong()))
+                        .readTimeout(Duration.ofMillis(HTTP_TIMEOUT_MS.toLong())),
                 ),
             ).asSession(E2eSession.jwt(JWT_SECRET, AUTHOR, "author@blocked875.test", WORKSPACE))
             .accept("application/json")

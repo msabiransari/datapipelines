@@ -7,10 +7,10 @@ import org.junit.jupiter.api.Test
 import java.io.File
 
 /**
- * Keeps the applicability evidence for the three Spring advisory exemptions of `osv-scanner.toml` true until #834 removes
- * them (#461). WebFlux: every product lock file refuses any WebFlux row; the Kotlin example relay's own lock file alone
- * may lock spring-webflux at 7.0.9 or later, where all three advisories are fixed (owner ruling 2026-12-02, #1125), and
- * must hold such a row.
+ * Keeps true the source conditions the three Spring advisory exemptions of `osv-scanner.toml` stood on (#461). #834
+ * retired the exemptions with Spring Framework 7; the guards stay as standing source policy. WebFlux: every product lock
+ * file refuses any WebFlux row; the Kotlin example relay's own lock file alone may lock spring-webflux at 7.0.9 or later,
+ * where all three advisories are fixed (owner ruling 2026-12-02, #1125), and must hold such a row.
  */
 class SpringAdvisoryExemptionsTest {
     private val mainSources by lazy { trackedFiles().filter { "/src/main/" in it.path } }

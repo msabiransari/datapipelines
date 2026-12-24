@@ -76,13 +76,12 @@ internal class BoundedOidcIdTokenDecoderFactory(
         val jwsAlgorithm = jwsAlgorithmResolver(registration)
         return when (jwsAlgorithm) {
             is SignatureAlgorithm -> {
-                val jwkSetUri = registration.providerDetails.jwkSetUri
-                if (!StringUtils.hasText(jwkSetUri)) {
-                    missingSignatureVerifier(
-                        "Failed to find a Signature Verifier for Client Registration: " +
-                            "'${registration.registrationId}'. Check to ensure you have configured the JwkSet URI.",
-                    )
-                }
+                val jwkSetUri =
+                    registration.providerDetails.jwkSetUri?.takeIf(StringUtils::hasText)
+                        ?: missingSignatureVerifier(
+                            "Failed to find a Signature Verifier for Client Registration: " +
+                                "'${registration.registrationId}'. Check to ensure you have configured the JwkSet URI.",
+                        )
                 NimbusJwtDecoder
                     .withJwkSetUri(jwkSetUri)
                     .jwsAlgorithm(jwsAlgorithm)

@@ -48,7 +48,7 @@ class AuthProviderConfigImporter(
             } else {
                 handleInitialImport(enabledProviders, digest)
             }
-        }!!
+        }
 
     private fun handleSubsequentBoot(
         state: AuthRegistryStateRow,

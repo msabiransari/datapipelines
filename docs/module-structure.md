@@ -486,8 +486,9 @@ No repository: tempdb lives and dies with one execution and is never persisted (
 **Dependencies (external):**
 - `de.mkammerer:argon2-jvm`
 - `com.nimbusds:nimbus-jose-jwt` — the internal session JWT (HS256 issue/validate)
-- `org.springframework.boot:spring-boot-starter-oauth2-client` (Spring Security web/config + OAuth2 client + Jose, per [Auth §12.2](auth.md#122-dependencies) — which correctly lists no BouncyCastle; see the §5.4 removal note)
+- `org.springframework.boot:spring-boot-starter-security-oauth2-client` (Spring Security web/config + OAuth2 client + Jose, per [Auth §12.2](auth.md#122-dependencies) — which correctly lists no BouncyCastle; see the §5.4 removal note)
 - `org.springframework.boot:spring-boot-starter-jdbc` — for the user / key / audit repositories
+- `org.springframework.boot:spring-boot-starter-mail` plus `org.eclipse.angus:jakarta.mail` (BOM-managed) — the outbound notices ([Auth §5A.8](auth.md)); Boot 4's starter keeps the Angus implementation runtime-only, and `MailSender` classifies the relay's SMTP replies by its exception types
 
 **Public API:**
 - `User`, `ApiKey`, `AuthenticatedPrincipal`, `Workspace`, `WorkspaceMembership`, `WorkspaceMemberRow`, `WorkspaceContext` data classes; `WorkspaceRole`, `WorkspaceProvisioningMode` enums; `WorkspacesProperties` (configuration §3.17)
@@ -531,7 +532,8 @@ The per-request `is_active` / revocation re-check (D13) reads through the same 6
 **Dependencies (internal):** `typesystem`, `pipeline-contract`, `templates`, `datasources`, `staging`, `dag`, `auth`, `mcp-server` — the aggregation layer, declared explicitly per §4.2.
 
 **Dependencies (external):**
-- `org.springframework.boot:spring-boot-starter-web`
+- `org.springframework.boot:spring-boot-starter-webmvc`
+- `org.springframework.boot:spring-boot-jackson2` — keeps Boot's Jackson 2 `ObjectMapper` (the REST surface, the admin CLI and the MCP transport) while Boot 4 defaults to Jackson 3
 - `org.springframework.boot:spring-boot-starter-thymeleaf`
 - `org.springframework.boot:spring-boot-starter-validation`
 - `org.springframework.boot:spring-boot-starter-data-redis` — post-completion SSE event log (1h), per-user rate-limit counters, and the `dp:datasource-invalidated` pub/sub channel (050 §5.7). The durable 7-day event record is `dag`'s `ExecutionEventRepository`; these are two different stores for two different retention windows (D9).
@@ -562,10 +564,10 @@ was vendored like the rest (`VendoredHtmxAuditTest` pins the bytes and the licen
 
 **Dependencies (external):**
 - `org.springframework.boot:spring-boot-starter`
-- `org.springframework.boot:spring-boot-starter-web` — serves the root-level `/health` and `/ready` probes (rest-api.md §11), which lived here from P0 (added 2026-08-07; if the probe controller moves to `web`, this dependency reverts with it — the §4.2 internal table is unaffected either way).
+- `org.springframework.boot:spring-boot-starter-webmvc` — serves the root-level `/health` and `/ready` probes (rest-api.md §11), which lived here from P0 (added 2026-08-07; if the probe controller moves to `web`, this dependency reverts with it — the §4.2 internal table is unaffected either way).
 - `org.springframework.boot:spring-boot-starter-actuator`
 - `io.micrometer:micrometer-registry-prometheus` (`runtimeOnly`, BOM-managed; #708) — the Prometheus registry behind `/actuator/prometheus` on the management port ([Observability §4.2](observability.md#42-exposure)). It lives in `app` because which registry exports the meters is a deployment concern: the library modules register meters against `micrometer-core`'s `MeterRegistry` only and never name a backend.
-- `org.flywaydb:flyway-core` + `org.flywaydb:flyway-database-postgresql` — schema migration. **This module is the only one that depends on Flyway** (§3.1 rule 2). `flyway-core` is on its compile classpath (#1236): `MetadataLoginGuard` is the strategy Boot runs the migrations through. The Postgres module is a separate artifact since Flyway 10 and is required for a Postgres target.
+- `org.springframework.boot:spring-boot-starter-flyway` + `org.flywaydb:flyway-core` + `org.flywaydb:flyway-database-postgresql` — schema migration (Boot 4 keeps Flyway's auto-configuration in its own starter). **This module is the only one that depends on Flyway** (§3.1 rule 2). `flyway-core` is on its compile classpath (#1236): `MetadataLoginGuard` is the strategy Boot runs the migrations through. The Postgres module is a separate artifact since Flyway 10 and is required for a Postgres target.
 - `org.postgresql:postgresql` — the metadata-DB driver at runtime (also bundled by `datasources` for user datasources; the version catalog pins it once).
 
 **Public API:**
@@ -587,7 +589,7 @@ is a `testImplementation`. A suite that drives the application uses its HTTP and
 
 **Dependencies (external):**
 - `org.springframework.boot:spring-boot-starter-test`
-- `org.testcontainers:postgresql`, `mysql`, `mssql`, `oracle-xe` — one container module per **supported dialect** that needs a real server. DuckDB, SQLite, H2 and LAKE are embedded (no container; LAKE's suite uses a MinIO object-storage container instead). There is **no DB2 container — DB2 is not a supported dialect** ([Type System §5](type-system.md#5-source-to-canonical-mapping-tables) / [Datasources §4.1](datasources.md#41-dialect-catalog) list the eight).
+- `org.testcontainers:testcontainers-postgresql`, `testcontainers-mysql`, `testcontainers-mssqlserver`, `testcontainers-oracle-xe` — one container module per **supported dialect** that needs a real server. DuckDB, SQLite, H2 and LAKE are embedded (no container; LAKE's suite uses a MinIO object-storage container instead). There is **no DB2 container — DB2 is not a supported dialect** ([Type System §5](type-system.md#5-source-to-canonical-mapping-tables) / [Datasources §4.1](datasources.md#41-dialect-catalog) list the eight).
 - A Redis container (`org.testcontainers:testcontainers` generic container, or the Redis module) — required for result delivery, idempotency, and cancellation tests (D9/D7).
 - `io.rest-assured:rest-assured` or `spring-boot-starter-webflux` (for reactive test client)
 
@@ -1005,7 +1007,7 @@ kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib", version.ref = "
 jackson-module-kotlin = { module = "com.fasterxml.jackson.module:jackson-module-kotlin", version.ref = "jackson" }
 # ... (every dependency declared here, used by ref from build.gradle.kts files)
 
-spring-boot-starter-web = { module = "org.springframework.boot:spring-boot-starter-web", version.ref = "spring-boot" }
+spring-boot-starter-webmvc = { module = "org.springframework.boot:spring-boot-starter-webmvc" }  # BOM-managed
 
 # Flyway — `app` module only (§3.1 rule 2). Since Flyway 10 the Postgres support is a
 # separate artifact; flyway-core alone cannot migrate a Postgres target.
@@ -1018,7 +1020,7 @@ flyway-database-postgresql = { module = "org.flywaydb:flyway-database-postgresql
 > **Gate G2 — RESOLVED 2026-08-07** (lockfile sub-item closed 2026-08-15, §7.6). Every entry was resolved against `repo1.maven.org` `maven-metadata.xml`, pre-releases rejected, and BOM-managed artifacts (verified by parsing `spring-boot-dependencies:3.5.16` + its 43 imported BOMs) declared version-less. **`gradle/libs.versions.toml` is now the ratified source of truth for versions; the excerpt above is shape-only (#827).** Anchor decisions: Spring Boot 3.5.16 (4.x exists but §11.1 freezes 3.x for v1), Kotlin 2.4.10 (with an empirically-verified conflict-resolution win over the BOM's kotlin-bom 1.9.25 — see the toml comment). `gradle.lockfile` (transitive pinning) landed 2026-08-15 per §7.6. The original G2 procedure is retained below for future catalog changes:
 > 1. Resolve the current stable release: `curl -s 'https://search.maven.org/solrsearch/select?q=g:"org.flywaydb"+AND+a:"flyway-core"&core=gav&rows=5&wt=json' | jq -r '.response.docs[].v'` (repeat per artifact; or run `./gradlew dependencyUpdates` once the build exists).
 > 2. Reject anything that is not a released stable version — **no ranges, no `+`, no `latest.release`, no SNAPSHOT, no RC/M/beta** (§6.1, and the project-wide version-pinning rule).
-> 3. Check BOM-managed artifacts are **not** pinned here at all: anything the `spring-boot` BOM manages (Jackson, Micrometer, Lettuce, HikariCP, the Spring modules) takes its version from the BOM. A local pin that disagrees with the BOM is a silent runtime-incompatibility source.
+> 3. Check BOM-managed artifacts are **not** pinned here at all: anything the `spring-boot` BOM manages (Jackson, Micrometer, Lettuce, HikariCP, the Spring modules) takes its version from the BOM. A local pin that disagrees with the BOM is a silent runtime-incompatibility source. The one exception is the qualified JDBC drivers (#834): H2, SQLite, MySQL, SQL Server, Oracle and PostgreSQL are held at their qualified versions with `strictly` constraints in the catalog and the common conventions until they are requalified (#1036, #1085); every other BOM-managed artifact stays version-less.
 > 4. Verify JDK 21 compatibility for each pinned artifact, then commit `gradle.lockfile` (§6.1) in the same commit as the catalog.
 > 5. Record the date the catalog was verified in the change log below.
 >
@@ -1434,7 +1436,7 @@ Each `modules/{name}/README.md` is one page:
 - Persistence ownership (§3.1): repositories in their owning module, Flyway only in `app`, Redis only in `dag` and `web`.
 - The version catalog as the single source of dependency versions.
 - Kotlin + JDK 21 as the language/runtime baseline.
-- Spring Boot 3.x as the application framework.
+- Spring Boot 4.x as the application framework.
 
 ### 11.2 Not frozen
 

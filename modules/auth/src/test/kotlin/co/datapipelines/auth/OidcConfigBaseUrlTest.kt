@@ -1,6 +1,7 @@
 package co.datapipelines.auth
 
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.AfterAll
@@ -53,11 +54,11 @@ class OidcConfigBaseUrlTest {
                 oidc = AuthProperties.Oidc(providers = listOf(provider())),
             )
 
-        val registration = config.clientRegistrationRepository(props).findByRegistrationId("keycloak")
+        val registration = config.clientRegistrationRepository(props).findByRegistrationId("keycloak").shouldNotBeNull()
 
         registration.redirectUri shouldBe "https://dp.example.com/login/oauth2/code/keycloak"
         // Never the request-derived template.
-        registration.redirectUri.contains("{baseUrl}") shouldBe false
+        registration.redirectUri.shouldNotBeNull().contains("{baseUrl}") shouldBe false
         registration.clientName shouldBe "Company SSO"
         registration.providerDetails.authorizationUri shouldBe "${discovery.issuer}/protocol/openid-connect/auth"
     }
@@ -73,6 +74,7 @@ class OidcConfigBaseUrlTest {
         config
             .clientRegistrationRepository(props)
             .findByRegistrationId("keycloak")
+            .shouldNotBeNull()
             .redirectUri shouldBe "https://dp.example.com/login/oauth2/code/keycloak"
     }
 

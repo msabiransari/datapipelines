@@ -19,7 +19,7 @@ class GuardedTransactionTest {
 
     private val transactions =
         object : TransactionOperations {
-            override fun <T : Any?> execute(action: TransactionCallback<T>): T? {
+            override fun <T : Any?> execute(action: TransactionCallback<T>): T {
                 events += "begin"
                 val result = action.doInTransaction(SimpleTransactionStatus())
                 events += "commit"

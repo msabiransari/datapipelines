@@ -4,7 +4,7 @@ import co.datapipelines.auth.AuthAttributes
 import co.datapipelines.auth.CsrfInvalidException
 import co.datapipelines.web.api.CorrelationId
 import jakarta.servlet.http.HttpServletRequest
-import org.springframework.boot.autoconfigure.web.servlet.error.ErrorViewResolver
+import org.springframework.boot.webmvc.autoconfigure.error.ErrorViewResolver
 import org.springframework.http.HttpStatus
 import org.springframework.web.servlet.ModelAndView
 
@@ -35,7 +35,7 @@ class CsrfErrorPageResolver(
     override fun resolveErrorView(
         request: HttpServletRequest,
         @Suppress("UNUSED_PARAMETER") status: HttpStatus,
-        @Suppress("UNUSED_PARAMETER") model: Map<String, Any?>,
+        @Suppress("UNUSED_PARAMETER") model: Map<String, Any>,
     ): ModelAndView? {
         val refusal = request.getAttribute(AuthAttributes.CSRF_REFUSAL) as? CsrfInvalidException ?: return null
         val page = ModelAndView("error/403", HttpStatus.FORBIDDEN)

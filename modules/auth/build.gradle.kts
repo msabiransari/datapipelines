@@ -20,7 +20,7 @@ dependencies {
     // OIDC decoder already uses through Spring Security's OAuth2 JOSE module (one copy on the classpath).
     implementation(libs.nimbus.jose.jwt)
     // Spring Security web/config + OAuth2 client + Jose (auth.md §12.2).
-    implementation(libs.spring.boot.starter.oauth2.client)
+    implementation(libs.spring.boot.starter.security.oauth2.client)
     // No BouncyCastle (removed 2026-08-07, security review MEDIUM-6 — see §5.7).
     // Argon2id comes from argon2-jvm; session JWT signing from Nimbus over the JDK providers.
     implementation(libs.spring.boot.starter.jdbc) // user / key / audit repositories
@@ -36,6 +36,9 @@ dependencies {
     // SpringEL, not the MVC starter — this is a domain module) renders the text and html
     // parts from resources/templates/mail. Both BOM-managed; no OGNL (see the catalog note).
     implementation(libs.spring.boot.starter.mail)
+    // #834: Boot 4's starter keeps the Angus implementation runtime-only; MailSender reads its SMTP
+    // exception types, so the same BOM-managed artifact is on the compile classpath too.
+    implementation(libs.angus.jakarta.mail)
     implementation(libs.thymeleaf.spring6)
 
     // DEVIATION from §5.7's external-dep list (reported to orchestrator): the §8.1
@@ -44,13 +47,19 @@ dependencies {
     // oauth2-client starter does not bring. Declared `compileOnly` so this library
     // compiles against those types WITHOUT bundling an embedded server — the running
     // application supplies Spring MVC + Tomcat at runtime via :modules:web (§5.9/§5.10).
-    compileOnly(libs.spring.boot.starter.web)
+    compileOnly(libs.spring.boot.starter.webmvc)
 
     // --- Tests -------------------------------------------------------------------
     // #756 — the shared snapshot log capture (module-structure §5.23); test-only, testImplementation alone.
     testImplementation(project(":modules:log-capture"))
-    testImplementation(libs.spring.boot.starter.web)
+    testImplementation(libs.spring.boot.starter.webmvc)
     testImplementation(libs.spring.boot.starter.test)
+    // #834: Boot 4 moves TestRestTemplate to spring-boot-resttestclient (the webmvc test starter), which
+    // builds on spring-boot-restclient's RestTemplateBuilder. The test application boots without modules/web,
+    // so spring-boot-jackson2 supplies the Jackson 2 ObjectMapper AuditLogger takes, as web does in production.
+    testImplementation(libs.spring.boot.starter.webmvc.test)
+    testImplementation(libs.spring.boot.restclient)
+    testImplementation(libs.spring.boot.jackson2)
     testImplementation(libs.zxing.core)
     testImplementation(libs.testcontainers)
     testImplementation(libs.testcontainers.junit.jupiter)
