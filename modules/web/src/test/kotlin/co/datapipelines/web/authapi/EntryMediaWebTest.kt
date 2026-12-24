@@ -5,10 +5,12 @@ import co.datapipelines.application.registry.BusinessAuthRegistryService
 import co.datapipelines.application.registry.ClientEntryBindCommand
 import co.datapipelines.application.registry.ClientEntryEndCommand
 import co.datapipelines.application.registry.ClientEntryView
+import co.datapipelines.application.registry.ClientUpdateCmd
 import co.datapipelines.application.registry.EntryApprovalView
 import co.datapipelines.application.registry.EntryApproveCommand
 import co.datapipelines.application.registry.EntryPage
 import co.datapipelines.application.registry.EntryWithdrawCommand
+import co.datapipelines.application.registry.ProviderUpdateCommand
 import co.datapipelines.application.registry.RegistryCommandOutcome
 import co.datapipelines.application.registry.SystemAuthProviderService
 import co.datapipelines.auth.AuthMethod
@@ -191,6 +193,126 @@ class EntryMediaWebTest {
         refused(business, entry(put("$CLIENTS/$CLIENT"), bindBody(tenant = "\"not-a-uuid\"")), "invalid_entry_command")
     }
 
+    /** The bodies are literal text: a tree or a client library would already have dropped the repeated field. */
+    @Test
+    fun `an entry PUT that repeats a field is refused, however the name is written, and the same body without it is accepted`() {
+        every { systemService.withdrawEntry(ADMIN, PROVIDER, any()) } returns RegistryCommandOutcome.Applied(APPROVAL)
+        every { businessService.endClientEntry(CALLER, CLIENT, any()) } returns RegistryCommandOutcome.Applied(ENTRY)
+        val withdraw = withdrawBody(APPROVAL.approvalId)
+        listOf(
+            Triple(system, "$PROVIDERS/$PROVIDER", withdraw to "\"reason\":\"retired\""),
+            Triple(business, "$CLIENTS/$CLIENT", endBody() to "\"reason\":\"moved\""),
+        ).forEach { (mvc, path, body) ->
+            val (single, reason) = body
+            listOf(
+                single.replace(reason, "\"reason\":\"first\",$reason"),
+                single.replace(reason, "$reason,$reason"),
+                single.replace(reason, "\"re\\u0061son\":\"first\",$reason"),
+                single.replace("{\"action\"", "{\"action\":\"delete\",\"action\""),
+                // The repeated name sits inside the value of the last one, which on its own is only a mistyped field.
+                single.replace(reason, "\"reason\":{\"a\":1,\"a\":2},$reason"),
+            ).forEach { repeated -> withClue(repeated) { refused(mvc, entry(put(path), repeated), "invalid_entry_command") } }
+        }
+        confirmVerified(systemService, businessService)
+
+        entryPut(system, "$PROVIDERS/$PROVIDER", withdraw).andExpect(status().isOk)
+        entryPut(business, "$CLIENTS/$CLIENT", endBody()).andExpect(status().isOk)
+        verify(exactly = 1) { systemService.withdrawEntry(ADMIN, PROVIDER, any()) }
+        verify(exactly = 1) { businessService.endClientEntry(CALLER, CLIENT, any()) }
+        confirmVerified(systemService, businessService)
+    }
+
+    @Test
+    fun `a registry PUT without the entry type keeps its contract for a repeated field`() {
+        val update = slot<ProviderUpdateCommand>()
+        every { systemService.updateProvider(ADMIN, PROVIDER, capture(update)) } returns
+            RegistryCommandOutcome.Rejected(404, CODE_SYSTEM, "provider_not_found", "x")
+        val change = slot<ClientUpdateCmd>()
+        every { businessService.updateClient(CALLER, CLIENT, capture(change)) } returns
+            RegistryCommandOutcome.Rejected(404, CODE_SYSTEM, "client_not_found", "x")
+        val body = """{"expected_revision":3,"display_name":"first","display_name":"last"}"""
+
+        legacyPut(system, "$PROVIDERS/$PROVIDER", body).andExpect(status().isNotFound)
+        legacyPut(business, "$CLIENTS/$CLIENT", body).andExpect(status().isNotFound)
+        (update.captured.expectedRevision to update.captured.displayName) shouldBe (3L to "last")
+        (change.captured.expectedRevision to change.captured.displayName) shouldBe (3L to "last")
+    }
+
+    @Test
+    fun `an entry PUT keeps the request limits - a body past the depth cap is malformed, one at the cap is only not a command`() {
+        fun deep(depth: Int) = """{"action":"end","reason":${"[".repeat(depth - 1)}0${"]".repeat(depth - 1)}}"""
+        listOf(system to "$PROVIDERS/$PROVIDER", business to "$CLIENTS/$CLIENT").forEach { (mvc, path) ->
+            withClue(path) {
+                refused(mvc, entry(put(path), deep(RequestLimits.MAX_NESTING_DEPTH + 1)), "malformed_json")
+                refused(mvc, entry(put(path), deep(RequestLimits.MAX_NESTING_DEPTH)), "invalid_entry_command")
+                refused(mvc, entry(put(path), "null"), "invalid_entry_command")
+                refused(mvc, entry(put(path), """{"action":"end","action":"""), "malformed_json")
+            }
+        }
+    }
+
+    @Test
+    fun `an Accept that gives the entry type quality 0 selects the legacy view, and any other quality the entry view`() {
+        every { systemService.getProvider(ADMIN, PROVIDER) } returns
+            RegistryCommandOutcome.Rejected(404, CODE_SYSTEM, "provider_not_found", "x")
+        every { businessService.getClient(CALLER, CLIENT) } returns
+            RegistryCommandOutcome.Rejected(404, CODE_SYSTEM, "client_not_found", "x")
+        every { systemService.listEntryApprovals(ADMIN, PROVIDER, null) } returns
+            RegistryCommandOutcome.Applied(EntryPage(listOf(APPROVAL), null))
+        every { businessService.listClientEntries(CALLER, CLIENT, null) } returns
+            RegistryCommandOutcome.Applied(EntryPage(listOf(ENTRY), null))
+        val type = EntryHttp.MEDIA_TYPE_VALUE
+        val routes = listOf(system to "$PROVIDERS/$PROVIDER", business to "$CLIENTS/$CLIENT")
+
+        routes.forEach { (mvc, path) ->
+            fun answered(vararg accept: String) =
+                mvc.perform(get(path).header(HttpHeaders.ACCEPT, *accept).requestAttr(BUSINESS_ATTR, CALLER))
+            listOf("application/json, $type;q=0", "$type;q=0.0, application/json", "$type; q=0.000").forEach { accept ->
+                withClue("$path $accept") {
+                    answered(accept)
+                        .andExpect(status().isNotFound)
+                        .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                }
+            }
+            withClue("$path as two headers") { answered("application/json", "$type;q=0").andExpect(status().isNotFound) }
+            listOf("application/json, $type", "application/json, $type;q=0.001").forEach { accept ->
+                withClue("$path $accept") {
+                    answered(accept).andExpect(status().isOk).andExpect(content().contentTypeCompatibleWith(EntryHttp.MEDIA_TYPE))
+                }
+            }
+        }
+        verify(exactly = LEGACY_READS) { systemService.getProvider(ADMIN, PROVIDER) }
+        verify(exactly = LEGACY_READS) { businessService.getClient(CALLER, CLIENT) }
+        verify(exactly = 2) { systemService.listEntryApprovals(ADMIN, PROVIDER, null) }
+        verify(exactly = 2) { businessService.listClientEntries(CALLER, CLIENT, null) }
+        clearMocks(systemService, businessService)
+
+        listOf(system to "$PROVIDERS/$PROVIDER" to APPROVE_BODY, business to "$CLIENTS/$CLIENT" to endBody()).forEach { (route, body) ->
+            val (mvc, path) = route
+            val request =
+                put(path)
+                    .header(HttpHeaders.ORIGIN, ORIGIN)
+                    .header(HttpHeaders.ACCEPT, "$type;q=0")
+                    .contentType(EntryHttp.MEDIA_TYPE)
+                    .content(body)
+            withClue(path) { refused(mvc, request, "entry_media_required") }
+        }
+    }
+
+    private fun legacyPut(
+        mvc: MockMvc,
+        path: String,
+        body: String,
+    ): ResultActions =
+        mvc.perform(
+            put(path)
+                .header(HttpHeaders.ORIGIN, ORIGIN)
+                .accept(MediaType.APPLICATION_JSON)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body)
+                .requestAttr(BUSINESS_ATTR, CALLER),
+        )
+
     @Test
     fun `a cross-site entry PUT is refused before the body is read`() {
         listOf(system to "$PROVIDERS/$PROVIDER" to APPROVE_BODY, business to "$CLIENTS/$CLIENT" to endBody()).forEach { (route, body) ->
@@ -328,6 +450,9 @@ class EntryMediaWebTest {
         const val SPOOFED_HOST = "evil.example"
         const val SPOOFED_ORIGIN = "https://$SPOOFED_HOST"
         const val HTTP_OK = 200
+
+        /** Each item GET is read four times with an Accept that refuses the entry type. */
+        const val LEGACY_READS = 4
 
         /** Each command is sent three times: plainly, with false forwarded headers, and with a false Host. */
         const val SENT = 3

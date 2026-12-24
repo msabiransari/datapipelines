@@ -34,14 +34,14 @@ internal class BusinessEntryHttp(
     fun command(
         caller: BusinessBrowserPrincipal,
         clientId: UUID,
-        body: JsonNode,
+        body: RegistryItemBody,
         idempotencyKey: String?,
         request: HttpServletRequest,
     ): ResponseEntity<Any> {
         EntryHttp.commandHeaderRefusal(request, idempotencyKey, CODE)?.let { return it }
         return when (EntryHttp.actionOf(body, FIELDS)) {
-            BIND -> bindOf(body, idempotencyKey)?.let { EntryHttp.respond(service.bindClientEntry(caller, clientId, it), ::serialize) }
-            END -> endOf(body, idempotencyKey)?.let { EntryHttp.respond(service.endClientEntry(caller, clientId, it), ::serialize) }
+            BIND -> bindOf(body.tree, idempotencyKey)?.let { EntryHttp.respond(service.bindClientEntry(caller, clientId, it), ::serialize) }
+            END -> endOf(body.tree, idempotencyKey)?.let { EntryHttp.respond(service.endClientEntry(caller, clientId, it), ::serialize) }
             else -> null
         } ?: EntryHttp.invalid(CODE, "invalid_entry_command", "Invalid, missing or unknown fields for this entry action")
     }
