@@ -107,6 +107,31 @@ internal class DirectoryRepairRunbook(
             subject: String,
         ) = acceptCredential("system_user", person, provider, subject)
 
+        /** Block H: record a legacy registration ID against a verified provider UUID (#1337 r16 W1). */
+        fun recordLegacyRegistration(
+            registrationId: String,
+            providerId: UUID,
+        ) = run(
+            "legacy-registration",
+            "registration_id" to registrationId,
+            "provider_id" to providerId,
+            "ticket" to ticket,
+            "evidence" to "synthetic evidence",
+        )
+
+        /** Block H, returning the inserted row count (0 when refused, 1 when recorded) (#1337 r16 H10). */
+        fun tryRecordLegacyRegistration(
+            registrationId: String,
+            providerId: UUID,
+        ): Int =
+            updateRepairBlock(
+                "legacy-registration",
+                "registration_id" to registrationId,
+                "provider_id" to providerId,
+                "ticket" to ticket,
+                "evidence" to "synthetic evidence",
+            )
+
         private fun acceptCredential(
             sourceKind: String,
             sourceId: UUID,

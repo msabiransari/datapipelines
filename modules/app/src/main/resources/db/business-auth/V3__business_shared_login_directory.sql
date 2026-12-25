@@ -156,7 +156,9 @@ BEGIN
     FOR link_rec IN
         SELECT l.id, l.principal_id, l.provider_id, l.issuer, l.subject, l.status, l.revoked_at,
                p.revision AS provider_revision,
-               inv.disposition
+               inv.disposition,
+               inv.witnessed_issuer,
+               inv.witnessed_subject
           FROM business_auth.identity_links l
           LEFT JOIN public.auth_providers p ON p.id = l.provider_id
           LEFT JOIN public.auth_directory_inventory inv
@@ -183,6 +185,14 @@ BEGIN
         IF NOT FOUND OR ns_rec.state <> 'VERIFIED' OR ns_rec.namespace_kind <> 'oidc_issuer'
            OR ns_rec.namespace_value <> link_rec.issuer THEN
             unmapped_count := unmapped_count + 1;
+            CONTINUE;
+        END IF;
+
+        -- #1337 r16 W3 (C2T-1): a link whose effective pair is not its own witnessed pair cannot bind a subject
+        -- reserved by an unknown witness.
+        IF (link_rec.issuer, link_rec.subject) IS DISTINCT FROM (link_rec.witnessed_issuer, link_rec.witnessed_subject)
+           AND public.auth_directory_subject_reserved_by_unknown_witness(link_rec.subject) THEN
+            conflict_count := conflict_count + 1;
             CONTINUE;
         END IF;
 

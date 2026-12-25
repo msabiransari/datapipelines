@@ -9,8 +9,9 @@ import java.util.UUID
 
 /**
  * Primary-PostgreSQL JDBC repository for the shared human login directory tables created by V78 (#1337).
- * Bypasses [AuthCache] on every read and write. Runtime only reads `auth_directory_readiness` and
- * `auth_directory_inventory`, and only appends to and reads `auth_directory_audit`.
+ * Bypasses [AuthCache] on every read and write. Runtime only reads `auth_directory_readiness`,
+ * `auth_directory_inventory` and `auth_directory_legacy_registrations`, and only appends to and reads
+ * `auth_directory_audit`.
  */
 @Suppress("TooManyFunctions")
 class SharedLoginDirectoryRepository(
@@ -292,47 +293,41 @@ class SharedLoginDirectoryRepository(
 
     /**
      * Whether no binding holds this credential although the V78 upgrade witnessed it on a person or a Business link that is
-     * not recorded as gone for good (#1337 r14 N1, r15 U1). The reconciliation writes a tombstone for every witness it can
-     * resolve; this covers a witness whose tombstone has not been written yet or whose registration has never had a verified
-     * namespace.
+     * not recorded as gone for good (#1337 r14 N1, r15 U1, r16 W2/W3). The reconciliation writes a tombstone for every
+     * keyed witness; this covers a keyed witness whose tombstone has not been written yet and any unknown person witness.
      *
-     * A person's external witness (not `bootstrap` or `local`) is in one of two states at claim time:
-     * - **Resolved**: at least one provider with the witnessed registration ID has a `VERIFIED` namespace row at any revision
-     *   — refuses a claim of the same subject under any of those verified namespaces while no binding holds that key.
-     * - **Unresolved**: no provider with that registration ID has a `VERIFIED` namespace row at any revision — refuses a claim
-     *   of the same subject under any namespace, of any kind, while no binding holds the claim's own key.
+     * A person's external witness (not `bootstrap` or `local`) is in one of two states, decided solely through
+     * `public.auth_directory_legacy_registrations`:
+     * - **Keyed by the record**: a row exists for the witnessed registration ID — refuses a claim of the same subject
+     *   under the recorded `(namespace_kind, namespace_value)` while no binding holds that key.
+     * - **Unknown**: no row exists for the witnessed registration ID (shared definition
+     *   `public.auth_directory_subject_reserved_by_unknown_witness`) — refuses a claim of the same subject under any
+     *   namespace, of any kind, while no binding holds the claim's own key.
      *
      * A Business link's witness names its issuer itself and refuses under `oidc_issuer` matching that issuer.
      */
     fun isWitnessedCredentialUnbound(credential: VerifiedCredentialInput): Boolean =
         jdbc.queryForObject(
             """
-            SELECT EXISTS (
-                       SELECT 1
-                         FROM public.auth_directory_inventory inv
-                        WHERE inv.witnessed_subject = ?
-                          AND inv.decision_outcome IS DISTINCT FROM 'source_removed'
-                          AND CASE inv.side
-                                  WHEN 'business' THEN ? = 'oidc_issuer' AND inv.witnessed_issuer = ?
-                                  ELSE inv.witnessed_issuer NOT IN ('bootstrap', 'local') AND (
-                                      EXISTS (
-                                          SELECT 1
-                                            FROM public.auth_providers p
-                                            JOIN public.auth_provider_namespaces ns ON ns.provider_id = p.id
-                                           WHERE p.registration_id = inv.witnessed_issuer
-                                             AND ns.state = 'VERIFIED'
-                                             AND ns.namespace_kind = ?
-                                             AND ns.namespace_value = ?
-                                      )
-                                      OR NOT EXISTS (
-                                          SELECT 1
-                                            FROM public.auth_providers p
-                                            JOIN public.auth_provider_namespaces ns ON ns.provider_id = p.id
-                                           WHERE p.registration_id = inv.witnessed_issuer
-                                             AND ns.state = 'VERIFIED'
-                                      )
-                                  )
-                              END
+            SELECT (
+                       public.auth_directory_subject_reserved_by_unknown_witness(?)
+                       OR EXISTS (
+                           SELECT 1
+                             FROM public.auth_directory_inventory inv
+                            WHERE inv.witnessed_subject = ?
+                              AND inv.decision_outcome IS DISTINCT FROM 'source_removed'
+                              AND CASE inv.side
+                                      WHEN 'business' THEN ? = 'oidc_issuer' AND inv.witnessed_issuer = ?
+                                      ELSE inv.witnessed_issuer NOT IN ('bootstrap', 'local')
+                                          AND EXISTS (
+                                              SELECT 1
+                                                FROM public.auth_directory_legacy_registrations lr
+                                               WHERE lr.registration_id = inv.witnessed_issuer
+                                                 AND lr.namespace_kind = ?
+                                                 AND lr.namespace_value = ?
+                                          )
+                                  END
+                       )
                    )
                    AND NOT EXISTS (
                        SELECT 1
@@ -341,6 +336,7 @@ class SharedLoginDirectoryRepository(
                    )
             """,
             Boolean::class.java,
+            credential.subject,
             credential.subject,
             credential.namespaceKind.wire,
             credential.namespaceValue,

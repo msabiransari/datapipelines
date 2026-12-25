@@ -288,6 +288,7 @@ class MetadataPrivilegeSplitIntegrationTest {
             "DELETE FROM flyway_schema_history",
             "UPDATE public.auth_directory_readiness SET phase = 'READY'",
             "DELETE FROM public.auth_directory_inventory",
+            "DELETE FROM public.auth_directory_legacy_registrations",
             "SET ROLE dp_migrator",
             "SET SESSION AUTHORIZATION dp_migrator",
             "SET session_replication_role = replica",
@@ -327,6 +328,7 @@ class MetadataPrivilegeSplitIntegrationTest {
             "CREATE TABLE customer_auth.planted (id INT)",
             "CREATE TEMPORARY TABLE planted (id INT)",
             "SELECT nextval('public.audit_log_id_seq')",
+            "SELECT public.auth_directory_subject_reserved_by_unknown_witness('probe')",
         ],
     )
     @ParameterizedTest
@@ -334,6 +336,19 @@ class MetadataPrivilegeSplitIntegrationTest {
     fun `a third login, with only what PUBLIC has, is refused`(statement: String) {
         allInstallations.forEach { installation ->
             refusedTo(installation, OUTSIDER, statement)
+        }
+    }
+
+    @Test
+    @Order(2)
+    fun `the runtime login can execute the shared unknown-witness predicate and cannot write the legacy registration record`() {
+        allInstallations.forEach { installation ->
+            withClue(installation.label) {
+                runtime(installation.url).queryForObject(
+                    "SELECT public.auth_directory_subject_reserved_by_unknown_witness('probe')",
+                    Boolean::class.java,
+                ) shouldBe false
+            }
         }
     }
 
@@ -503,7 +518,12 @@ class MetadataPrivilegeSplitIntegrationTest {
         const val DML_ID = "5b117000-0000-0000-0000-000000000002"
 
         /** V77/V78/V79 (#1293, #1337, #1338): least-privilege runtime grants on registry and shared login directory tables. */
-        val READ_ONLY = setOf("public.auth_directory_readiness", "public.auth_directory_inventory")
+        val READ_ONLY =
+            setOf(
+                "public.auth_directory_readiness",
+                "public.auth_directory_inventory",
+                "public.auth_directory_legacy_registrations",
+            )
         val APPEND_ONLY = setOf("public.auth_provider_versions", "public.auth_registry_audit", "public.auth_directory_audit")
         val NO_DELETE =
             setOf(

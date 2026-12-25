@@ -4,12 +4,20 @@
 -- Executed ONLY by the database-owning migration login (`dp_migrator`) with
 -- writers drained/excluded (at startup by `MetadataLoginGuard`, or offline by
 -- an operator during repair / restart recovery per `docs/metadata-db.md`).
--- The runtime login holds SELECT only on `public.auth_directory_readiness` and
--- `public.auth_directory_inventory`, so it can never run this script or release
--- a HELD readiness row.
+-- The runtime login holds SELECT only on `public.auth_directory_readiness`,
+-- `public.auth_directory_inventory` and `public.auth_directory_legacy_registrations`,
+-- so it can never run this script, write the legacy registration record, or
+-- release a HELD readiness row.
 --
--- One locked transaction (#1337 A.1, r3 D1, r4 E1 to E6):
---   0. Lock `public.auth_directory_readiness` FOR UPDATE. Read the Business
+-- One locked transaction (#1337 A.1, r3 D1, r4 E1 to E6, r16 W1 to W3):
+--   0. Lock `public.auth_directory_readiness` FOR UPDATE. On the first
+--      reconciliation pass (`checkpoint = 'v78_staged'`, or
+--      `checkpoint = 'business_enablement_in_progress'` with no prior
+--      `directory.reconciliation` audit row), snapshot every provider whose
+--      namespace at its current revision is `VERIFIED` into
+--      `public.auth_directory_legacy_registrations` (`source = 'cutover'`).
+--      Later passes add nothing, whatever the live registry holds; only
+--      operator block H appends to it. Read the Business
 --      side: relations of an earlier installation without its link relation hold
 --      everything (`missing_prior_business_inventory`) and nobody is bound.
 --      A row released more than once at its source (`revision > 1`) needs an
@@ -31,16 +39,28 @@
 --      and the credential the staged row names (an operator repair may have set
 --      them), unless the directory can not hold them, the address is reserved or
 --      another row holds one of them; local/bootstrap rows reconcile without a
---      binding; an external credential is resolved against the provider's namespace
---      at its current revision (unmapped and disputed rows hold).
+--      binding; an external credential is resolved ONLY through
+--      `public.auth_directory_legacy_registrations` (r16 W2). When the
+--      registration ID has no record row, the row is held (the live registry may
+--      be read only to choose between CONFLICT_DISPUTED_NAMESPACE and
+--      CONFLICT_UNMAPPED_NAMESPACE and their detail text; it never yields a
+--      namespace).
 --   2. Every STAGED credential named by another owner (another staged row of
---      either side, a row already disputed for it, any binding, or a live person
---      or Business link) is marked CONFLICT_DUPLICATE_CREDENTIAL, on both rows. A
---      Business link is compared by its issuer and subject whatever its status,
---      on a V1 schema and with Business off too: it can only ever be bound under
---      the OIDC namespace equal to its own issuer. A person not settled names the
---      staged (or accepted) credential, held or not. This runs before any statement
---      below, or Business V3, gives a binding to either side.
+--      either side, a row already disputed for it, any binding, or an unsettled
+--      live person or Business link) is marked CONFLICT_DUPLICATE_CREDENTIAL, on
+--      both rows, resolving legacy registration IDs through the legacy
+--      registration record only (r16 W2). A Business link is compared by its
+--      issuer and subject whatever its status, on a V1 schema and with Business
+--      off too: it can only ever be bound under the OIDC namespace equal to its
+--      own issuer. A person not settled names the staged (or accepted) credential,
+--      held or not; settled and post-upgrade people are named by their bindings.
+--      Any remaining STAGED row of either side whose effective pair (accepted,
+--      else staged) is not its own witnessed pair and whose subject an unknown
+--      witness reserves (`public.auth_directory_subject_reserved_by_unknown_witness`)
+--      is marked CONFLICT_DUPLICATE_CREDENTIAL with detail
+--      `subject reserved by a witness whose provider is not known` (r16 W3).
+--      This runs before any statement below, or Business V3, gives a binding to
+--      either side.
 --   3. Business STAGED rows (Business V2 present): the link's V2 provider and
 --      its namespace must be a VERIFIED OIDC issuer equal to the link's issuer.
 --   4. Remaining System STAGED rows are bound and reconciled only with complete
@@ -49,18 +69,21 @@
 --      row whose link already has its binding (V3 ran) settles onto that binding;
 --      no usable Business binding is ever inserted here. Last, still only with
 --      complete inventory, every witnessed external credential of a settled row that
---      no binding holds gets a REVOKED tombstone in its owner's name (r14 N1), unless
---      another owner who is not settled yet names it: then it waits for that decision.
+--      is keyed (by the legacy registration record for System, by verified OIDC
+--      issuer for Business) and that no binding holds gets a REVOKED tombstone in
+--      its owner's name (r14 N1, r16 W2), unless another owner who is not settled
+--      yet names it (using the legacy registration record for System registrations):
+--      then it waits for that decision.
 --   5. Counts: V78's baseline counts and identity digest are never overwritten.
 --      A missing or substituted staged row, a settled row whose binding is gone
 --      or names another owner or credential, or a Business link with neither an
 --      inventory row nor its enrollment attempt, holds (`legacy_inventory_missing`).
---      A witnessed credential that still has no row holds as the last reason
---      (`witnessed_credential_unreserved`). Settled external person witnesses
---      whose registration has no VERIFIED namespace at any revision are counted
---      into `unresolved_witnesses` in the audit details on every pass with
---      complete inventory (r15 U1); they never hold and add nothing to
---      `outstanding_conflicts`.
+--      A witnessed credential that is keyed and still has no row holds as the last
+--      reason (`witnessed_credential_unreserved`). Settled external person witnesses
+--      whose registration ID has no row in `public.auth_directory_legacy_registrations`
+--      are counted into `unresolved_witnesses` in the audit details on every pass
+--      with complete inventory (r15 U1, r16 W2); they never hold and add nothing
+--      to `outstanding_conflicts`.
 --      Rows written after cutover are checked by both directions of mapping, not
 --      counted.
 --   6. CONFLICT_* rows are never moved by this script: only the audited repair
@@ -74,6 +97,7 @@ DECLARE
     readiness             public.auth_directory_readiness%ROWTYPE;
     inventory             RECORD;
     rec                   RECORD;
+    legacy_reg            RECORD;
     provider_rec          RECORD;
     ns_rec                RECORD;
     existing_binding      RECORD;
@@ -112,6 +136,31 @@ BEGIN
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'auth_directory_readiness singleton row is missing';
+    END IF;
+
+    -- Record the verified provider namespaces standing at the cutover, once, before anything is classified (#1337 r16 W1).
+    -- V78 writes checkpoint = 'v78_staged'; MetadataLoginGuard may move it to 'business_enablement_in_progress' before the
+    -- first reconciliation pass on a Business-enabled upgrade, still with zero prior directory.reconciliation audit rows.
+    -- Every reconciliation pass finishes on another checkpoint and appends a directory.reconciliation audit row, so later
+    -- passes add nothing, whatever the live registry holds.
+    IF readiness.checkpoint = 'v78_staged'
+       OR (
+           readiness.checkpoint = 'business_enablement_in_progress'
+           AND NOT EXISTS (
+               SELECT 1 FROM public.auth_directory_audit a WHERE a.action = 'directory.reconciliation'
+           )
+       ) THEN
+        INSERT INTO public.auth_directory_legacy_registrations (
+            registration_id, provider_id, provider_revision, namespace_kind, namespace_value, source, decision_audit_id
+        )
+        SELECT p.registration_id, p.id, ns.provider_revision, ns.namespace_kind, ns.namespace_value, 'cutover', NULL
+          FROM public.auth_providers p
+          JOIN public.auth_provider_namespaces ns
+            ON ns.provider_id = p.id
+           AND ns.provider_revision = p.revision
+           AND ns.state = 'VERIFIED'
+         WHERE p.registration_id NOT IN ('bootstrap', 'local')
+        ON CONFLICT (registration_id) DO NOTHING;
     END IF;
 
     expected_sys := readiness.expected_system_count;
@@ -373,40 +422,50 @@ BEGIN
                     CONTINUE;
                 END IF;
 
-                SELECT p.id, p.revision INTO provider_rec FROM public.auth_providers p WHERE p.registration_id = login_provider;
+                SELECT lr.provider_id, lr.provider_revision, lr.namespace_kind, lr.namespace_value
+                  INTO legacy_reg
+                  FROM public.auth_directory_legacy_registrations lr
+                 WHERE lr.registration_id = login_provider;
                 IF NOT FOUND THEN
-                    UPDATE public.auth_directory_inventory
-                       SET identity_id = person_identity_id,
-                           disposition = 'CONFLICT_UNMAPPED_NAMESPACE', conflict_detail = 'no provider for registration_id',
-                           updated_at = NOW()
-                     WHERE inventory_generation = readiness.inventory_generation
-                       AND source_kind = 'system_user' AND source_id = rec.source_id;
-                    CONTINUE;
-                END IF;
-
-                SELECT ns.namespace_kind, ns.namespace_value, ns.state, ns.provider_revision
-                  INTO ns_rec
-                  FROM public.auth_provider_namespaces ns
-                 WHERE ns.provider_id = provider_rec.id AND ns.provider_revision = provider_rec.revision;
-                IF NOT FOUND OR ns_rec.state <> 'VERIFIED' THEN
-                    UPDATE public.auth_directory_inventory
-                       SET identity_id = person_identity_id,
-                           provider_id = provider_rec.id, provider_revision = provider_rec.revision,
-                           disposition = CASE
-                               WHEN FOUND AND ns_rec.state = 'DISPUTED' THEN 'CONFLICT_DISPUTED_NAMESPACE'
-                               ELSE 'CONFLICT_UNMAPPED_NAMESPACE'
-                           END,
-                           conflict_detail = 'provider namespace not verified',
-                           updated_at = NOW()
-                     WHERE inventory_generation = readiness.inventory_generation
-                       AND source_kind = 'system_user' AND source_id = rec.source_id;
+                    -- Label-only read of the live registry: never yields a namespace, only chooses between
+                    -- CONFLICT_DISPUTED_NAMESPACE and CONFLICT_UNMAPPED_NAMESPACE and sets conflict_detail (r16 W2 R2).
+                    SELECT p.id, p.revision INTO provider_rec
+                      FROM public.auth_providers p
+                     WHERE p.registration_id = login_provider;
+                    IF NOT FOUND THEN
+                        UPDATE public.auth_directory_inventory
+                           SET identity_id = person_identity_id,
+                               disposition = 'CONFLICT_UNMAPPED_NAMESPACE', conflict_detail = 'no provider for registration_id',
+                               updated_at = NOW()
+                         WHERE inventory_generation = readiness.inventory_generation
+                           AND source_kind = 'system_user' AND source_id = rec.source_id;
+                    ELSE
+                        SELECT ns.state
+                          INTO ns_rec
+                          FROM public.auth_provider_namespaces ns
+                         WHERE ns.provider_id = provider_rec.id AND ns.provider_revision = provider_rec.revision;
+                        UPDATE public.auth_directory_inventory
+                           SET identity_id = person_identity_id,
+                               provider_id = provider_rec.id, provider_revision = provider_rec.revision,
+                               disposition = CASE
+                                   WHEN FOUND AND ns_rec.state = 'DISPUTED' THEN 'CONFLICT_DISPUTED_NAMESPACE'
+                                   ELSE 'CONFLICT_UNMAPPED_NAMESPACE'
+                               END,
+                               conflict_detail = CASE
+                                   WHEN FOUND AND ns_rec.state = 'VERIFIED' THEN 'registration not in legacy registration record'
+                                   ELSE 'provider namespace not verified'
+                               END,
+                               updated_at = NOW()
+                         WHERE inventory_generation = readiness.inventory_generation
+                           AND source_kind = 'system_user' AND source_id = rec.source_id;
+                    END IF;
                     CONTINUE;
                 END IF;
 
                 UPDATE public.auth_directory_inventory
                    SET identity_id = person_identity_id,
-                       provider_id = provider_rec.id, provider_revision = ns_rec.provider_revision,
-                       namespace_kind = ns_rec.namespace_kind, namespace_value = ns_rec.namespace_value,
+                       provider_id = legacy_reg.provider_id, provider_revision = legacy_reg.provider_revision,
+                       namespace_kind = legacy_reg.namespace_kind, namespace_value = legacy_reg.namespace_value,
                        updated_at = NOW()
                  WHERE inventory_generation = readiness.inventory_generation
                    AND source_kind = 'system_user' AND source_id = rec.source_id;
@@ -424,17 +483,16 @@ BEGIN
                 -- Both sides name the staged pair, or the pair an accepted repair decision admitted instead (r11 D4, r13 M2).
                 -- A Business link can only be bound under the OIDC namespace equal to its issuer, so its own columns are its key.
                 -- A person's stored namespace may come from an earlier pass that judged another registration: it is a key only
-                -- when the registration that goes with the subject has carried it, so it is never paired with another subject.
+                -- when the legacy registration record maps the registration that goes with the subject to that namespace (r16 W2 R3).
                 SELECT inv.source_kind, inv.source_id, inv.side, inv.owner_id, inv.disposition, pair.issuer,
                        CASE
                            WHEN inv.side = 'business' THEN 'oidc_issuer'
                            WHEN EXISTS (
                                SELECT 1
-                                 FROM public.auth_providers p
-                                 JOIN public.auth_provider_namespaces ns ON ns.provider_id = p.id
-                                WHERE p.registration_id = pair.issuer
-                                  AND ns.namespace_kind = inv.namespace_kind
-                                  AND ns.namespace_value = inv.namespace_value
+                                 FROM public.auth_directory_legacy_registrations lr
+                                WHERE lr.registration_id = pair.issuer
+                                  AND lr.namespace_kind = inv.namespace_kind
+                                  AND lr.namespace_value = inv.namespace_value
                            ) THEN inv.namespace_kind
                        END AS namespace_kind,
                        CASE inv.side WHEN 'business' THEN pair.issuer ELSE inv.namespace_value END AS namespace_value,
@@ -452,24 +510,37 @@ BEGIN
                   FROM staged st
                  WHERE st.namespace_kind IS NOT NULL
                 UNION ALL
-                -- A person not settled names the credential through its registration too, whatever an earlier pass stored: held
-                -- for a contradiction (r13 M2), disputed for the address, or gone.
-                SELECT ns.namespace_kind, ns.namespace_value, st.subject, st.side, st.owner_id
+                -- A person not settled names the credential through the legacy registration record too, whatever an earlier pass
+                -- stored: held for a contradiction (r13 M2), disputed for the address, or gone (r16 W2 R3).
+                SELECT lr.namespace_kind, lr.namespace_value, st.subject, st.side, st.owner_id
                   FROM staged st
-                  JOIN public.auth_providers p ON p.registration_id = st.issuer
-                  JOIN public.auth_provider_namespaces ns
-                    ON ns.provider_id = p.id AND ns.provider_revision = p.revision AND ns.state = 'VERIFIED'
+                  JOIN public.auth_directory_legacy_registrations lr ON lr.registration_id = st.issuer
                  WHERE st.side = 'system'
                 UNION ALL
                 SELECT b.namespace_kind, b.namespace_value, b.subject, b.side, b.local_account_id
                   FROM public.auth_identity_bindings b
                 UNION ALL
-                SELECT ns.namespace_kind, ns.namespace_value, u.provider_subject, 'system', u.id
+                -- Live public.users rows only for people who are neither settled nor post-upgrade bound: a settled person
+                -- and a person created after the upgrade are named by their bindings (and local/bootstrap never match lr),
+                -- while an unsettled person or one whose staged row went missing still disputes the credential.
+                SELECT lr.namespace_kind, lr.namespace_value, u.provider_subject, 'system', u.id
                   FROM public.users u
-                  JOIN public.auth_providers p ON p.registration_id = u.provider
-                  JOIN public.auth_provider_namespaces ns
-                    ON ns.provider_id = p.id AND ns.provider_revision = p.revision AND ns.state = 'VERIFIED'
+                  JOIN public.auth_directory_legacy_registrations lr ON lr.registration_id = u.provider
                  WHERE u.kind = 'human'
+                   AND NOT EXISTS (
+                       SELECT 1
+                         FROM public.auth_directory_inventory uinv
+                        WHERE uinv.inventory_generation = $1
+                          AND uinv.source_kind = 'system_user'
+                          AND uinv.source_id = u.id
+                          AND uinv.disposition IN ('RECONCILED', 'QUARANTINED_NO_EMAIL')
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1
+                         FROM public.auth_identity_bindings ub
+                        WHERE ub.side = 'system'
+                          AND ub.local_account_id = u.id
+                   )
         $compare$ || live_links || $compare$
             )
             UPDATE public.auth_directory_inventory inv
@@ -490,6 +561,22 @@ BEGIN
                       AND (k.side <> st.side OR k.owner_id <> st.owner_id)
                )
         $compare$ USING readiness.inventory_generation;
+
+        -- A STAGED row of either side whose effective pair (accepted, else staged) is not its own witnessed pair cannot bind
+        -- a subject reserved by an unknown witness (#1337 r16 W3 / C2T-1). A row binding its own witnessed pair is spared.
+        UPDATE public.auth_directory_inventory inv
+           SET disposition = 'CONFLICT_DUPLICATE_CREDENTIAL',
+               conflict_detail = 'subject reserved by a witness whose provider is not known',
+               updated_at = NOW()
+         WHERE inv.inventory_generation = readiness.inventory_generation
+           AND inv.disposition = 'STAGED'
+           AND (inv.side = 'business' OR COALESCE(inv.decision_accepted_issuer, inv.raw_issuer) NOT IN ('bootstrap', 'local'))
+           AND (COALESCE(inv.decision_accepted_issuer, inv.raw_issuer),
+                COALESCE(inv.decision_accepted_subject, inv.raw_subject))
+               IS DISTINCT FROM (inv.witnessed_issuer, inv.witnessed_subject)
+           AND public.auth_directory_subject_reserved_by_unknown_witness(
+               COALESCE(inv.decision_accepted_subject, inv.raw_subject)
+           );
 
         -- -------------------------------------------------------------------
         -- 3. Business STAGED rows: the link's V2 provider and its namespace
@@ -651,12 +738,9 @@ BEGIN
                                       WHEN 'business' THEN w.namespace_kind = 'oidc_issuer' AND o.issuer = w.namespace_value
                                       ELSE NOT EXISTS (
                                           SELECT 1
-                                            FROM public.auth_providers p
-                                            JOIN public.auth_provider_namespaces ns
-                                              ON ns.provider_id = p.id AND ns.provider_revision = p.revision
-                                             AND ns.state = 'VERIFIED'
-                                           WHERE p.registration_id = o.issuer
-                                             AND (ns.namespace_kind, ns.namespace_value)
+                                            FROM public.auth_directory_legacy_registrations lr
+                                           WHERE lr.registration_id = o.issuer
+                                             AND (lr.namespace_kind, lr.namespace_value)
                                                  IS DISTINCT FROM (w.namespace_kind, w.namespace_value)
                                       )
                                   END
@@ -688,10 +772,8 @@ BEGIN
                AND char_length(inv.witnessed_subject) <= 512
                AND NOT EXISTS (
                    SELECT 1
-                     FROM public.auth_providers p
-                     JOIN public.auth_provider_namespaces ns ON ns.provider_id = p.id
-                    WHERE p.registration_id = inv.witnessed_issuer
-                      AND ns.state = 'VERIFIED'
+                     FROM public.auth_directory_legacy_registrations lr
+                    WHERE lr.registration_id = inv.witnessed_issuer
                );
         END IF;
     END IF;
