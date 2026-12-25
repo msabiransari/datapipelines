@@ -46,7 +46,7 @@ class RoleVisibilityRenderTest {
         }
     }
 
-    /** One element with the attribute keeps the whole page out of htmx's history cache, so it sits on the root and is there in every state. */
+    /** One element with the attribute keeps the whole page out of htmx's history cache. On the root it is there in every state. */
     @Test
     fun `the configuration page is never kept in the browser's history store`() {
         val root = Regex("<[^>]*\\bid=\"configuration-editor\"[^>]*>")
