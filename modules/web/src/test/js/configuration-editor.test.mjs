@@ -20,7 +20,7 @@ function harness(reply) {
     addEventListener(name, callback) { this[name] = callback; },
     removeEventListener(name) { delete this[name]; },
   };
-  const window = {DpCsrf: {token: () => "csrf"}};
+  const window = {DpCsrf: {token: () => "csrf"}, DpSession: {leaveIfSignedOut: () => false}};
   runInNewContext(script, {
     window, document, crypto: {randomUUID},
     setTimeout(callback, delay) { timers.set(callback, delay); return callback; },
@@ -174,13 +174,17 @@ async function editor(answer = () => undefined) {
   values.origins[flag.key] = {value: true, input_kind: 'environment', alias: 'TEST_FLAG'};
   const data = {catalog, values, history: sample('history'), detail: sample('history-detail')};
   data.head = {generation: values.generation, revision: values.revision};
+  const limits = {...catalog.descriptors.find(d => d.key === 'test.window-note'), key: 'test.limits'};
+  catalog.descriptors.push({...limits, default: {kind: 'literal', value: {small: 2}}});
   const reading = {status: 'applied', actual: 14, source: 'database', startup_input: {state: 'absent'}};
   data.status = {poll_seconds: 5, serving_boot_id: 'me',
     instances: [{boot_id: 'me', instance_id: 'one', settings: {[window_.key]: reading}}]};
   const requested = [];
   const document = {hidden: false, createElement: tag => new El(tag), getElementById: id => ids[id],
     get activeElement() { return El.focused; }, addEventListener() {}, removeEventListener() {}};
-  const window = {DpCsrf: {token: () => 'csrf'}, addEventListener() {}};
+  const left = [];
+  const DpSession = {leaveIfSignedOut(response) { if (response.status === 401) left.push(response.status); }};
+  const window = {DpCsrf: {token: () => 'csrf'}, DpSession, addEventListener() {}};
   const box = {window, document, clearTimeout() {}, setTimeout() {}, crypto: {randomUUID},
     async fetch(url, options) {
       const path = url.split('/configuration/')[1];
@@ -208,7 +212,7 @@ async function editor(answer = () => undefined) {
   };
   const off = button => button.attributes['aria-disabled'] === 'true';
   const sent = method => requested.filter(([line]) => line.startsWith(method + ' ')).map(([, options]) => options);
-  return {ids, data, card, off, sent, requested, days: card(window_.key), flag: card(flag.key)};
+  return {ids, data, card, off, sent, requested, left, days: card(window_.key), flag: card(flag.key)};
 }
 
 test("every approved control comes from its descriptor and prints it as text", async () => {
@@ -223,6 +227,7 @@ test("every approved control comes from its descriptor and prints it as text", a
   assert.match(note.textContent, /Saved target Absent/);
   assert.match(note.textContent, /Set it and restart\./);
   assert.match(days.article.textContent, /Applied on 1 of 1 reporting servers/);
+  assert.match(card('test.limits').article.textContent, /\{"small":2\}/);
 });
 
 test("a save needs its own preview, and a later edit survives the receipt", async () => {
@@ -326,10 +331,31 @@ test("an uncertain save offers only its own repeat", async () => {
 });
 
 test("a lost session removes every value", async () => {
-  const {ids, days} = await editor(line => line === 'POST preview' ? {status: 401, error: {code: 'auth.required'}} : undefined);
+  const {ids, days, left} = await editor(line => line === 'POST preview' ? {status: 401, error: {code: 'auth.required'}} : undefined);
   ids['configuration-editor'].querySelector = selector =>
     ids['configuration-editor'].children.length ? null : ids[selector.slice(1)];
   days.type('7');
   await days.preview.onclick();
   assert.equal(ids['configuration-editor'].textContent, 'Access expired. Sign in again.');
+  assert.deepEqual(left, [401]);
+});
+
+test("an unavailable answer to a save is confirmed with the same request", async () => {
+  let refused = false;
+  const {ids, days, sent} = await editor(line => {
+    if (line !== 'PUT values' || refused) return undefined;
+    refused = true;
+    return {status: 503, error: {code: 'configuration.unavailable'}};
+  });
+  days.type('7');
+  await days.preview.onclick();
+  await days.save.onclick();
+  assert.equal(ids.retry.hidden, false);
+  await ids.retry.onclick();
+  const [first, again] = sent('PUT');
+  assert.equal(sent('PUT').length, 2);
+  assert.equal(again.headers['Idempotency-Key'], first.headers['Idempotency-Key']);
+  assert.equal(again.headers['If-Match'], first.headers['If-Match']);
+  assert.equal(again.body, first.body);
+  assert.equal(ids.retry.hidden, true);
 });

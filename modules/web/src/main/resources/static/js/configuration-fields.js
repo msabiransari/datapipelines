@@ -12,7 +12,8 @@
 
   /** The states that look alike when they are printed bare: not reported, absent and an empty text. */
   const show = value => value === undefined ? 'Not reported' : value === null ? 'Absent' :
-    value === '' ? 'Empty text' : typeof value === 'string' ? '"' + value + '"' : String(value);
+    value === '' ? 'Empty text' : typeof value === 'string' ? '"' + value + '"' :
+      typeof value === 'object' ? JSON.stringify(value) : String(value);
 
   function defaultText(d) {
     const value = d.default;

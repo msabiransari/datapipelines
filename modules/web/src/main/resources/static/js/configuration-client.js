@@ -15,7 +15,7 @@
       credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store',
       method: options.method || 'GET', headers, body: options.body
     });
-    window.DpSession?.leaveIfSignedOut(response);
+    window.DpSession.leaveIfSignedOut(response);
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
       throw Object.assign(new Error('Configuration request failed'), {

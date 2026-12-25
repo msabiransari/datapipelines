@@ -19,7 +19,6 @@ internal object ConfigurationEditorFixture {
 
     /** The entries that this catalog marks editable beside the activity window, one of each type and one of no known ID. */
     val EDITABLE = CONTROLS.map { "datapipelines.fixture.$it" } + EXTRA
-    const val LITERAL = "<img src=x onerror=alert(1)>"
 
     private fun type(name: String): Class<*> = Class.forName(PACKAGE + name)
 
@@ -84,7 +83,6 @@ internal object ConfigurationEditorFixture {
                 .replace(Regex("    apply_mode: .*"), "    apply_mode: next_request")
                 .replace(Regex("    instructions: .*"), "")
                 .replace(Regex("    dependencies: .*"), "")
-                .replace("example_help: Shows a greeting.", "example_help: '$LITERAL'")
         return block
             .replace(
                 Regex("(?s)    default:\n.*?    minimum_reader_version:"),

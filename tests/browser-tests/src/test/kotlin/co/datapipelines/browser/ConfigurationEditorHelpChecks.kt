@@ -9,19 +9,28 @@ internal object ConfigurationEditorHelpChecks {
         (editor.page.evaluate(DIFFERENCES) as List<*>).shouldBeEmpty()
     }
 
-    /** The manual prints a setting in a table with an example item below it, or in a section of its own. */
+    /**
+     * The installed manual prints one `- field: value` line for each public field below the heading of a setting. It writes
+     * links for readers outside the application, so the prose is compared without link targets and code marks.
+     */
     private const val DIFFERENCES =
         """async () => {
             const read = path => fetch(path, {cache: 'no-store'});
             const entries = (await (await read('${ConfigurationEditorPage.API}/catalog')).json()).data.descriptors;
             const manual = await (await read('/skill/core-configuration.md')).text();
-            const html = await (await read('/docs/configuration')).text();
-            const lines = manual.split('\n');
-            const cell = text => text.replaceAll('|', '\\|');
-            const plain = value => value === '' ? '(empty)' : String(value);
-            const manualDefault = d => d.kind === 'literal' ? plain(d.value) : d.kind === 'derived' ? d.rule :
-                d.kind === 'absent' ? '(none)' : d.kind === 'required' ? '(required)' : '';
-            const formValue = v => v === '' ? 'Empty text' : typeof v === 'string' ? '"' + v + '"' : String(v);
+            const docs = new DOMParser().parseFromString(await (await read('/docs/configuration')).text(), 'text/html').body.textContent;
+            const sections = new Map(manual.split('\n### ').slice(1).map(text => {
+                const lines = text.split('\n');
+                return [lines[0].replaceAll('`', ''), lines.filter(line => line.startsWith('- '))];
+            }));
+            const prose = text => text.replace(/\]\([^)]*\)/g, ']').replaceAll('`', '').trim();
+            const plain = v => Array.isArray(v) ? '[' + v.map(plain).join(', ') + ']' : v !== null && typeof v === 'object' ?
+                '{' + Object.entries(v).map(([name, item]) => name + ': ' + plain(item)).join(', ') + '}' : String(v);
+            const manualDefault = d => d.kind === 'literal' ? (d.value === '' ? '(empty)' : plain(d.value)) :
+                d.kind === 'derived' ? d.rule : d.kind === 'absent' ? '(none)' : d.kind === 'required' ? '(required)' :
+                Object.entries(d.profiles).map(([name, choice]) => manualDefault(choice) + ' (' + name + ')').join('; ');
+            const formValue = v => v === '' ? 'Empty text' : typeof v === 'string' ? '"' + v + '"' :
+                typeof v === 'object' ? JSON.stringify(v) : String(v);
             const formDefault = d => d.kind === 'literal' ? formValue(d.value) : d.kind === 'derived' ? 'Derived. ' + d.rule :
                 d.kind === 'absent' ? 'Absent' : d.kind === 'required' ? 'Required, no default' :
                 'By profile. ' + Object.entries(d.profiles).map(([name, choice]) => name + ': ' + formDefault(choice)).join('; ');
@@ -29,41 +38,39 @@ internal object ConfigurationEditorHelpChecks {
             const problems = [];
             const expect = (ok, d, what) => { if (!ok) problems.push(d.key + ': ' + what); };
             if (cards.length !== entries.length) problems.push('The page has ' + cards.length + ' of ' + entries.length);
+            if (sections.size !== entries.length) problems.push('The manual has ' + sections.size + ' of ' + entries.length);
             for (const d of entries) {
-                const name = '`' + d.key + '`';
                 const card = cards.find(node => node.dataset.key === d.key);
-                if (!card) { problems.push(d.key + ': no card'); continue; }
+                const section = sections.get(d.key);
+                if (!card || !section) { problems.push(d.key + ': card ' + !!card + ', manual ' + !!section); continue; }
                 const fact = id => card.querySelector('[data-fact=' + id + ']')?.textContent;
-                const item = lines.find(line => line.startsWith('- ' + name + ': for example ')) || '';
-                const at = lines.indexOf('### ' + name);
-                const row = at < 0 ? lines.find(line => line.startsWith('| ' + name + ' |')) || '' :
-                    lines.slice(at, lines.indexOf(item)).join('\n');
-                for (const text of [d.description, d.example_help]) {
+                const line = id => prose((section.find(text => text.startsWith('- ' + id + ':')) || '').slice(id.length + 3));
+                for (const id of ['category', 'label', 'description', 'example_help', 'unit', 'risk', 'instructions']) {
+                    expect(line(id) === prose(d[id] || ''), d, 'manual ' + id + ': ' + line(id));
+                }
+                for (const id of ['type', 'scope', 'owner', 'change_via', 'apply_mode', 'help_anchor']) {
+                    expect(line(id) === d[id], d, 'manual ' + id + ': ' + line(id));
+                }
+                const same = (id, value, text) => typeof value === 'number' ? Number(line(id)) === value : line(id) === prose(text);
+                expect(same('default', d.default.value, manualDefault(d.default)), d, 'manual default: ' + line('default'));
+                expect(same('example', d.example, d.example === '' ? '""' : plain(d.example)), d, 'manual example: ' + line('example'));
+                expect(line('constraints') === prose(plain(d.constraints)), d, 'manual constraints: ' + line('constraints'));
+                expect(line('aliases') === d.aliases.join(' or '), d, 'manual aliases: ' + line('aliases'));
+                expect(card.querySelector('h3').textContent === d.label, d, 'label');
+                for (const text of [d.description, 'Example: ' + formValue(d.example) + '. ' + d.example_help]) {
                     expect(card.textContent.includes(text), d, 'the page lacks ' + text);
                 }
-                expect(row.includes(cell(d.description)), d, 'manual description');
-                for (const text of [d.example_help, d.unit, d.risk, d.instructions]) {
-                    expect(!text || item.includes(text), d, 'the manual lacks ' + text);
+                for (const id of ['category', 'unit', 'instructions', 'risk']) expect((fact(id) || '') === (d[id] || ''), d, id);
+                for (const id of ['type', 'scope', 'owner', 'change_via', 'apply_mode']) {
+                    expect(fact(id) === d[id].replaceAll('_', ' '), d, id);
                 }
-                expect(card.querySelector('h3').textContent === d.label, d, 'label');
-                for (const field of ['category', 'unit', 'instructions', 'risk']) {
-                    expect((fact(field) || '') === (d[field] || ''), d, field);
-                }
-                expect(fact('type') === d.type.replaceAll('_', ' '), d, 'type');
-                expect(fact('apply_mode') === d.apply_mode.replaceAll('_', ' '), d, 'timing');
-                expect(fact('default') === formDefault(d.default), d, 'default');
+                expect(fact('default') === formDefault(d.default), d, 'default ' + fact('default'));
                 const limits = Object.values(d.constraints).flat().map(String);
                 expect(limits.every(limit => fact('constraints')?.includes(limit)), d, 'constraints');
-                expect(d.aliases.every(alias => fact('aliases')?.includes(alias)), d, 'aliases');
+                expect((fact('aliases') || '') === d.aliases.join(', '), d, 'aliases');
                 const link = card.querySelector('a').getAttribute('href');
                 expect(link === '/docs/configuration#' + encodeURIComponent(d.help_anchor), d, 'link ' + link);
-                expect(html.includes(d.key), d, 'the linked page lacks the setting');
-                if (at < 0) continue;
-                const field = id => lines.slice(at).find(line => line.startsWith('| ' + id + ' | ')) || '';
-                expect(field('label').includes(d.label), d, 'manual label');
-                expect(field('default').includes(cell(manualDefault(d.default))), d, 'manual default');
-                expect(field('apply_mode').includes(d.apply_mode), d, 'manual timing');
-                expect(limits.every(limit => field('constraints').includes(limit)), d, 'manual constraints');
+                expect(docs.includes(d.key), d, 'the linked page lacks it');
             }
             return problems.slice(0, 20);
         }"""

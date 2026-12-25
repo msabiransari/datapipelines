@@ -71,6 +71,7 @@ internal class ConfigurationEditorHost : AutoCloseable {
             "--datapipelines.redis.port=${redis.getMappedPort(6379)}",
             "--datapipelines.redis.password=",
             "--datapipelines.auth.local.enabled=true",
+            "--datapipelines.auth.rate-limit.login-per-minute=100",
             "--datapipelines.auth.base-url=$origin",
             "--datapipelines.scheduler.enabled=false",
             "--datapipelines.posture=development",

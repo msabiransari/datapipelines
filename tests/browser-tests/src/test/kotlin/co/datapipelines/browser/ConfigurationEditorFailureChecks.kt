@@ -18,6 +18,7 @@ internal object ConfigurationEditorFailureChecks {
     ) {
         val editor = host.editor(base)
         val rival = host.editor(base)
+        val (revisions, commands, settings) = host.changes()
         editor.previews("7")
         rival.previews("9")
         rival.saves(2)
@@ -26,7 +27,7 @@ internal object ConfigurationEditorFailureChecks {
         assertThat(editor.card).containsText("Saved target 9")
         assertThat(editor.message).containsText("preview again")
         assertThat(editor.save).isDisabled()
-        host.changes() shouldBe listOf(2, 1, 1)
+        host.changes() shouldBe listOf(revisions + 1, commands + 1, settings)
         editor.previews()
         val sent = dropFirstReply(editor)
         editor.save.click()
@@ -34,7 +35,7 @@ internal object ConfigurationEditorFailureChecks {
         assertThat(editor.notice).containsText("Saved revision 3. This is the original receipt.")
         sent shouldHaveSize 2
         sent.map(::identity).distinct() shouldHaveSize 1
-        host.changes() shouldBe listOf(3, 2, 1)
+        host.changes() shouldBe listOf(revisions + 2, commands + 2, settings)
         editor.revisions() shouldBe 3
     }
 
@@ -58,12 +59,13 @@ internal object ConfigurationEditorFailureChecks {
         base: String,
     ) {
         val editor = host.editor(base)
+        val (revisions, commands, settings) = host.changes()
         editor.previews("7")
         val sent = dropFirstReply(editor)
         editor.save.click()
         assertThat(editor.page.locator("#retry")).isVisible()
         val saved = host.changes()
-        saved shouldBe listOf(2, 1, 1)
+        saved shouldBe listOf(revisions + 1, commands + 1, settings)
         host.demote()
         val refused = editor.page.waitForResponse({ it.request().method() == "PUT" }) { editor.page.click("#retry") }
         refused.status() shouldBe 403

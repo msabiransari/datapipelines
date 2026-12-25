@@ -99,7 +99,7 @@ class ConfigurationFleetIntegrationTest : SharedOneProviderOidcE2eBase() {
             val badInput = FleetInstallation.pristine.copy("invalid_window")
             val refusals =
                 listOf<Pair<String, () -> FleetServer>>(
-                    ActivitySetting.KEY to { launch(badInput, SHIPPED, activityInput("x1")) },
+                    "Configuration startup refused (input_unavailable)." to { launch(badInput, SHIPPED, activityInput("x1")) },
                     "datapipelines.ui.theme 'no-such-theme' matches no vendored" to { launch(managed, editable, properties = theme) },
                     "datapipelines.bootstrap.datasources-file is set but" to { launch(managed, editable, properties = bootstrap) },
                 )

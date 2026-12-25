@@ -117,7 +117,7 @@ class ConfigurationEditorBrowserTest {
     }
 
     @Test
-    fun resetAndUndo() =
+    fun resetAndUndo() {
         ConfigurationEditorHost().use { host ->
             val editor = host.editor(host.start().server(deployedDays = 21))
             host.seedOverview()
@@ -141,12 +141,13 @@ class ConfigurationEditorBrowserTest {
             editor.revisions() shouldBe 4
             for ((family, counts) in editor.overview()) withClue(family) { counts[WINDOW_METRIC] shouldBe "1" }
         }
+    }
 
     @Test
     fun forgedControl() = injectedHost { host, editor -> ConfigurationEditorFailureChecks.forgedControl(host, editor) }
 
     @Test
-    fun literalContent(output: CapturedOutput) =
+    fun literalContent(output: CapturedOutput) {
         ConfigurationEditorHost().use { host ->
             val base = host.start().server(fixture = true)
             val page = host.signedIn(base)
@@ -155,10 +156,10 @@ class ConfigurationEditorBrowserTest {
             page.onRequest { requests += it.url() }
             page.onConsoleMessage { console += it.text() }
             page.onPageError { console += it }
-            page.route("**/configuration/{history,status}*") { route -> hostile(route) }
+            page.route("**/configuration/{catalog,history,status}*") { route -> hostile(route) }
             val editor = ConfigurationEditorPage(page, base).open()
             val note = editor.card("datapipelines.fixture.note")
-            assertThat(note).containsText(ConfigurationEditorFixture.LITERAL)
+            assertThat(note).containsText(HOSTILE)
             assertThat(page.locator("#revisions")).containsText("Host operator $HOSTILE")
             assertThat(editor.card.locator("tbody")).containsText(HOSTILE)
             note.locator("input").fill(CANDIDATE)
@@ -179,6 +180,7 @@ class ConfigurationEditorBrowserTest {
             }
             output.all shouldContain "Started DatapipelinesApplication"
         }
+    }
 
     @Test
     fun statusAndErrors() {
@@ -222,6 +224,7 @@ class ConfigurationEditorBrowserTest {
                 .text()
                 .replace("\"actor\":\"system:import\"", "\"actor\":\"host:$HOSTILE\"")
                 .replace("\"reason_code\":null", "\"reason_code\":\"$HOSTILE\"")
+                .replace("Shows a greeting.", HOSTILE)
         route.fulfill(ConfigurationEditorPage.json(body))
     }
 
