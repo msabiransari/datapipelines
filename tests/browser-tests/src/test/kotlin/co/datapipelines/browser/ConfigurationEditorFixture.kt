@@ -26,23 +26,34 @@ internal object ConfigurationEditorFixture {
     fun initializer(revised: Boolean): ApplicationContextInitializer<ConfigurableApplicationContext> =
         ApplicationContextInitializer { context ->
             val source = resource("/catalog-types.yml")
-            val entries = source.substringAfter("settings:\n").split(ENTRY).drop(1).map { it.trimEnd() }
+            val entries =
+                source
+                    .substringAfter("settings:\n")
+                    .split(ENTRY)
+                    .drop(1)
+                    .map { it.trimEnd() }
             val editable =
-                entries.filter { it.substringBefore('\n').substringAfterLast('.') in CONTROLS }
+                entries
+                    .filter { it.substringBefore('\n').substringAfterLast('.') in CONTROLS }
                     .map(::eligible)
             val extra = editable.first().replace("datapipelines.fixture.window-days", EXTRA).replace("FIXTURE_WINDOW_DAYS", "EDITOR_EXTRA")
             val shipped = resource("/config/settings.yml")
             val activity = shipped.substringAfter(ENTRY + ACTIVITY).substringBefore("\n\n")
             val consumer = Class.forName("co.datapipelines.web.configuration.ActivityWindow")
             val adapter =
-                Class.forName("co.datapipelines.web.configuration.ActivityWindowAdapter")
-                    .constructors.single().newInstance({ context.getBeanProvider(consumer).ifAvailable })
+                Class
+                    .forName("co.datapipelines.web.configuration.ActivityWindowAdapter")
+                    .constructors
+                    .single()
+                    .newInstance({ context.getBeanProvider(consumer).ifAvailable })
             val managed = editable + extra
             val registry =
-                type("SettingsAdapterRegistry").getConstructor(List::class.java)
+                type("SettingsAdapterRegistry")
+                    .getConstructor(List::class.java)
                     .newInstance(managed.map { fixtureAdapter(it.substringBefore('\n')) } + adapter)
             val loader = type("SettingsCatalogLoader").getConstructor(type("SettingsAdapterRegistry")).newInstance(registry)
-            val definitions = listOf(entries.first(), entries.single { "access-token" in it.substringBefore('\n') }, ACTIVITY + activity) + managed
+            val definitions =
+                listOf(entries.first(), entries.single { "access-token" in it.substringBefore('\n') }, ACTIVITY + activity) + managed
             val release =
                 if (revised) {
                     val updated =
@@ -74,10 +85,11 @@ internal object ConfigurationEditorFixture {
                 .replace(Regex("    instructions: .*"), "")
                 .replace(Regex("    dependencies: .*"), "")
                 .replace("example_help: Shows a greeting.", "example_help: '$LITERAL'")
-        return block.replace(
-            Regex("(?s)    default:\n.*?    minimum_reader_version:"),
-            "    default: {kind: literal, value: relaxed}\n    minimum_reader_version:",
-        ).trimEnd()
+        return block
+            .replace(
+                Regex("(?s)    default:\n.*?    minimum_reader_version:"),
+                "    default: {kind: literal, value: relaxed}\n    minimum_reader_version:",
+            ).trimEnd()
     }
 
     private fun fixtureAdapter(id: String): Any {

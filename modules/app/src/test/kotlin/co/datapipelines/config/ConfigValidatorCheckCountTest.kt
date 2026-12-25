@@ -3,8 +3,8 @@ package co.datapipelines.config
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
-import org.springframework.mock.env.MockEnvironment
 import org.junit.jupiter.api.Test
+import org.springframework.mock.env.MockEnvironment
 import java.io.File
 
 /**

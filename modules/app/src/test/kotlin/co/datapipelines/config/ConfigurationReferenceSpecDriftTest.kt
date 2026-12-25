@@ -145,7 +145,13 @@ class ConfigurationReferenceSpecDriftTest {
         val documented = inventory.rows(doc.substringBefore("## 4."))
         missingFrom(documented) shouldContainExactly emptyList()
         missingFrom(documented - bound) shouldContainExactly listOf(bound)
-        val catalog = SettingsCatalogProbe.settings(SettingsCatalogProbe.load(SettingsCatalogProbe.packaged().first, listOf(activityKey))).map { it.key }.toSet()
+        val catalog =
+            SettingsCatalogProbe
+                .settings(
+                    SettingsCatalogProbe.load(SettingsCatalogProbe.packaged().first, listOf(activityKey)),
+                ).map {
+                    it.key
+                }.toSet()
         missingFrom(catalog - bound) shouldContainExactly listOf(bound)
     }
 

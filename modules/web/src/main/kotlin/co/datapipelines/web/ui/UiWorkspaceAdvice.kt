@@ -112,7 +112,8 @@ class UiWorkspaceAdvice(
     @ModelAttribute("navConfiguration")
     fun navConfiguration(): Boolean =
         principal()?.let {
-            it.isSuperAdmin && currentBusinessPrincipal() == null && configurationAccess != null && configurationAccess.refusalNow(it) == null
+            it.isSuperAdmin && currentBusinessPrincipal() == null && configurationAccess != null &&
+                configurationAccess.refusalNow(it) == null
         } == true
 
     /** 2026-09-20 — the three rail items that follow a §7.6 row ([RoleModel.Shell]). */

@@ -41,7 +41,13 @@ internal class ConfigurationEditorControlChecks(
 
     private fun search() {
         val days = "datapipelines.fixture.window-days"
-        val searches = mapOf("fixture.WINDOW-days" to days, "FIXTURE_WINDOW_DAYS" to days, "Fixture stance" to STANCE, "Zero means no" to WAIT)
+        val searches =
+            mapOf(
+                "fixture.WINDOW-days" to days,
+                "FIXTURE_WINDOW_DAYS" to days,
+                "Fixture stance" to STANCE,
+                "Zero means no" to WAIT,
+            )
         for ((text, key) in searches) {
             withClue(text) {
                 page.fill("#query", text)
@@ -125,8 +131,18 @@ internal class ConfigurationEditorControlChecks(
         const val TOTAL = 9
         const val EDITING = 3
         const val MAX_TABS = 5
-        val FIXED_FACTS = mapOf("change_via" to "fixed", "apply_mode" to "fixed", "instructions" to "It never changes.", "default" to "Required, no default")
+        val FIXED_FACTS =
+            mapOf(
+                "change_via" to "fixed",
+                "apply_mode" to "fixed",
+                "instructions" to "It never changes.",
+                "default" to "Required, no default",
+            )
         val TOKEN_FACTS =
-            mapOf("change_via" to "rotation", "apply_mode" to "next request", "instructions" to "Issue a new token, then revoke the old one.")
+            mapOf(
+                "change_via" to "rotation",
+                "apply_mode" to "next request",
+                "instructions" to "Issue a new token, then revoke the old one.",
+            )
     }
 }

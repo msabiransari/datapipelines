@@ -2,21 +2,21 @@ package co.datapipelines.browser
 
 import co.datapipelines.integration.ConfigurationCachingProxy
 import com.microsoft.playwright.Browser
+import com.microsoft.playwright.Page
 import com.microsoft.playwright.Playwright
-import org.testcontainers.containers.GenericContainer
+import de.mkammerer.argon2.Argon2Factory
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.context.ConfigurableApplicationContext
-import java.net.ServerSocket
-import java.util.concurrent.TimeUnit
-import com.microsoft.playwright.Page
-import de.mkammerer.argon2.Argon2Factory
+import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.PostgreSQLContainer
+import java.net.ServerSocket
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.sql.DriverManager
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -31,7 +31,10 @@ internal class ConfigurationEditorHost : AutoCloseable {
     private val key = Base64.getEncoder().encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) })
     private val playwright = Playwright.create()
     private val browser: Browser = playwright.chromium().launch()
-    private val directory = java.nio.file.Files.createTempDirectory("editor-").toFile()
+    private val directory =
+        java.nio.file.Files
+            .createTempDirectory("editor-")
+            .toFile()
 
     fun start(): ConfigurationEditorHost {
         postgres.start()
@@ -48,27 +51,38 @@ internal class ConfigurationEditorHost : AutoCloseable {
         val port = ServerSocket(0, 0, java.net.InetAddress.getLoopbackAddress()).use { it.localPort }
         val proxy = ConfigurationCachingProxy(URI("http://127.0.0.1:$port"))
         proxies += proxy
-        val output = directory.resolve("server-${processes.size}.log")
-        val flags =
-            listOf(
-                "--server.address=127.0.0.1",
-                "--server.port=$port",
-                "--logging.level.root=WARN",
-                "--management.server.port=0",
-                "--spring.datasource.url=${postgres.jdbcUrl}",
-                "--spring.flyway.user=${MetadataLogins.MIGRATOR}",
-                "--spring.datasource.username=${MetadataLogins.RUNTIME}",
-                "--datapipelines.redis.host=${redis.host}",
-                "--datapipelines.redis.port=${redis.getMappedPort(6379)}",
-                "--datapipelines.redis.password=",
-                "--datapipelines.auth.local.enabled=true",
-                "--datapipelines.auth.base-url=${proxy.uri}",
-                "--datapipelines.scheduler.enabled=false",
-                "--datapipelines.posture=development",
-            )
-        if (fixture) {
-            val args =
-                flags + listOf(
+        if (fixture) startFixture(flags(port, proxy.uri), revised) else startJar(flags(port, proxy.uri), proxy.uri, deployedDays)
+        return proxy.uri.toString()
+    }
+
+    private fun flags(
+        port: Int,
+        origin: URI,
+    ): List<String> =
+        listOf(
+            "--server.address=127.0.0.1",
+            "--server.port=$port",
+            "--logging.level.root=WARN",
+            "--management.server.port=0",
+            "--spring.datasource.url=${postgres.jdbcUrl}",
+            "--spring.flyway.user=${MetadataLogins.MIGRATOR}",
+            "--spring.datasource.username=${MetadataLogins.RUNTIME}",
+            "--datapipelines.redis.host=${redis.host}",
+            "--datapipelines.redis.port=${redis.getMappedPort(6379)}",
+            "--datapipelines.redis.password=",
+            "--datapipelines.auth.local.enabled=true",
+            "--datapipelines.auth.base-url=$origin",
+            "--datapipelines.scheduler.enabled=false",
+            "--datapipelines.posture=development",
+        )
+
+    private fun startFixture(
+        flags: List<String>,
+        revised: Boolean,
+    ) {
+        val args =
+            flags +
+                listOf(
                     "--spring.datasource.password=${postgres.password}",
                     "--spring.flyway.password=${postgres.password}",
                     "--datapipelines.jwt.secret=$key",
@@ -76,13 +90,19 @@ internal class ConfigurationEditorHost : AutoCloseable {
                     // Everything the application would say about a request is in the captured output.
                     "--logging.level.co.datapipelines=DEBUG",
                 )
-            contexts +=
-                SpringApplicationBuilder(Class.forName("co.datapipelines.DatapipelinesApplication"))
-                    .initializers(ConfigurationEditorFixture.initializer(revised))
-                    .registerShutdownHook(false)
-                    .run(*args.toTypedArray())
-            return proxy.uri.toString()
-        }
+        contexts +=
+            SpringApplicationBuilder(Class.forName("co.datapipelines.DatapipelinesApplication"))
+                .initializers(ConfigurationEditorFixture.initializer(revised))
+                .registerShutdownHook(false)
+                .run(*args.toTypedArray())
+    }
+
+    private fun startJar(
+        flags: List<String>,
+        origin: URI,
+        deployedDays: Int?,
+    ) {
+        val output = directory.resolve("server-${processes.size}.log")
         val jar = requireNotNull(System.getProperty("dp.bootJar.path"))
         val command = listOf(System.getProperty("java.home") + "/bin/java", "-Xmx1g", "-jar", jar)
         val builder = ProcessBuilder(command + flags).directory(directory).redirectErrorStream(true).redirectOutput(output)
@@ -94,13 +114,13 @@ internal class ConfigurationEditorHost : AutoCloseable {
                 "DATAPIPELINES_DB_ENCRYPTION_KEY" to key,
             ),
         )
-        if (deployedDays != null) builder.environment()["DATAPIPELINES_UI_ACTIVELY_DEVELOPED_DAYS"] = deployedDays.toString()
+        builder.environment().remove(ACTIVITY_ALIAS)
+        if (deployedDays != null) builder.environment()[ACTIVITY_ALIAS] = deployedDays.toString()
         val child = builder.start()
         processes += child
         val deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(2)
         while (child.isAlive && System.nanoTime() < deadline) {
-            val ready = runCatching { proxy.uri.resolve("/ready").toURL().readText() }.isSuccess
-            if (ready) return proxy.uri.toString()
+            if (runCatching { origin.resolve("/ready").toURL().readText() }.isSuccess) return
             Thread.sleep(250)
         }
         val diagnostics = output.readLines().filter { "ERROR" in it || "Caused by" in it }.takeLast(5)
@@ -296,6 +316,7 @@ internal class ConfigurationEditorHost : AutoCloseable {
     }
 
     private companion object {
+        const val ACTIVITY_ALIAS = "DATAPIPELINES_UI_ACTIVELY_DEVELOPED_DAYS"
         val DRAFTS =
             listOf(
                 Draft("pipelines", "pipeline_versions", "pipeline_id", """'{"nodes":[]}'::jsonb""", owner = "owner_id"),
@@ -316,7 +337,8 @@ internal class ConfigurationEditorHost : AutoCloseable {
                     "visualizations",
                     "visualization_versions",
                     "visualization_id",
-                    """'{"display_name":"Editor","renderer":{"kind":"table","version":"1"},"inputs":{},"config":{},"bindings":{}}'::jsonb""",
+                    """'{"display_name":"Editor","renderer":{"kind":"table","version":"1"},"inputs":{},"config":{},"bindings":{}}'""" +
+                        "::jsonb",
                 ),
                 Draft(
                     "parameter_sets",

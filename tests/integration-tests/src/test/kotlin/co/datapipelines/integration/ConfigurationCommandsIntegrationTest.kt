@@ -24,6 +24,7 @@ import co.datapipelines.integration.Proposals.restore
 import co.datapipelines.integration.Proposals.set
 import co.datapipelines.integration.ShippedSettings.Companion.definitionOnly
 import co.datapipelines.integration.ShippedSettings.Companion.history
+import co.datapipelines.web.configuration.ActivitySetting
 import co.datapipelines.web.configuration.ConfigurationCatalogConfiguration
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -31,7 +32,6 @@ import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
-import co.datapipelines.web.configuration.ActivitySetting
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
