@@ -43,8 +43,8 @@ import java.util.concurrent.atomic.AtomicReference
  * No sleep decides the order: [HoldingCsvConverter] holds the server's writer inside its first flush (the header and page
  * one have been flushed to the response) until the test has committed the reset and released it, so the reset is known to
  * precede the judgement before page two. It delegates every byte and the broken-download handling to the real
- * [CsvDownloadConverter]; it only wraps the stream that converter hands the download. The controls hold the same way: the same provider download with no reset is complete, and a
- * password session is not cut by a reset of another person.
+ * [CsvDownloadConverter]; it only wraps the stream that converter hands the download. The controls hold the same way: the
+ * same provider download with no reset is complete, and a password session is not cut by a reset of another person.
  *
  * The provider person stays seeded with its directory row after the class (the reset's audit row references it, as in
  * [ExecutionStreamRevocationE2eTest]); [StreamProviderSession.cleanup] removes the provider and its binding.
@@ -112,12 +112,14 @@ class CsvDownloadRevocationE2eTest : SharedOneProviderOidcE2eBase() {
         }
     }
 
-    /** What the client received: the status, every byte that arrived, and whether the transfer broke before its end. */
+    /** What the client received: the status, every byte that arrived, and the exception a transfer that broke before its end raised. */
     private data class Download(
         val status: Int,
         val body: String,
-        val broken: Boolean,
-    )
+        val brokenBy: String?,
+    ) {
+        val broken: Boolean get() = brokenBy != null
+    }
 
     /**
      * Downloads [executionId]'s result as CSV with [session], holding the server's writer at its first flush while
@@ -142,14 +144,14 @@ class CsvDownloadRevocationE2eTest : SharedOneProviderOidcE2eBase() {
                 reader.submit<Download> {
                     val response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofInputStream())
                     val bytes = ByteArrayOutputStream()
-                    val broken =
+                    val brokenBy =
                         try {
                             response.body().use { it.transferTo(bytes) }
-                            false
+                            null
                         } catch (e: IOException) {
-                            true
+                            e.javaClass.name
                         }
-                    Download(response.statusCode(), bytes.toString(Charsets.UTF_8), broken)
+                    Download(response.statusCode(), bytes.toString(Charsets.UTF_8), brokenBy)
                 }
             withClue("the server never flushed the download's first page") {
                 hold.firstFlush.await(HOLD_TIMEOUT_SECONDS, TimeUnit.SECONDS) shouldBe true
