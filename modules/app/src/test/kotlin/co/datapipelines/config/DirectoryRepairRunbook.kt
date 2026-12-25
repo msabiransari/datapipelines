@@ -3,6 +3,7 @@ package co.datapipelines.config
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.core.ResultSetExtractor
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 import java.io.File
@@ -20,6 +21,21 @@ internal class DirectoryRepairRunbook(
     private val transaction = TransactionTemplate(DataSourceTransactionManager(dataSource))
 
     fun decide(steps: Decision.() -> Unit) = transaction.executeWithoutResult { Decision().steps() }
+
+    /** Runs the §7.17 read-only query listing unresolved witnesses by registration ID (never selecting a subject). */
+    fun unresolvedWitnesses(): Map<String, Long> =
+        jdbc.query(
+            sqlOf("unresolved-witnesses").trimEnd().removeSuffix(";"),
+            ResultSetExtractor { rs ->
+                val columns = (1..rs.metaData.columnCount).map { rs.metaData.getColumnLabel(it) }
+                withClue("unresolved-witnesses columns") { columns shouldBe listOf("registration_id", "unresolved_witnesses") }
+                buildMap {
+                    while (rs.next()) {
+                        put(requireNotNull(rs.getString(1)), rs.getLong(2))
+                    }
+                }
+            },
+        )
 
     inner class Decision {
         private val ticket = UUID.randomUUID().toString()
