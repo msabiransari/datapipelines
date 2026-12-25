@@ -292,9 +292,17 @@ class SharedLoginDirectoryRepository(
 
     /**
      * Whether no binding holds this credential although the V78 upgrade witnessed it on a person or a Business link that is
-     * not recorded as gone for good (#1337 r14 N1). The reconciliation writes a tombstone for every witness it can resolve;
-     * this covers one whose registration had no verified namespace at that time, until the next start writes it. A person's
-     * registration counts with any revision whose namespace was verified, so moving the registration on frees nothing.
+     * not recorded as gone for good (#1337 r14 N1, r15 U1). The reconciliation writes a tombstone for every witness it can
+     * resolve; this covers a witness whose tombstone has not been written yet or whose registration has never had a verified
+     * namespace.
+     *
+     * A person's external witness (not `bootstrap` or `local`) is in one of two states at claim time:
+     * - **Resolved**: at least one provider with the witnessed registration ID has a `VERIFIED` namespace row at any revision
+     *   — refuses a claim of the same subject under any of those verified namespaces while no binding holds that key.
+     * - **Unresolved**: no provider with that registration ID has a `VERIFIED` namespace row at any revision — refuses a claim
+     *   of the same subject under any namespace, of any kind, while no binding holds the claim's own key.
+     *
+     * A Business link's witness names its issuer itself and refuses under `oidc_issuer` matching that issuer.
      */
     fun isWitnessedCredentialUnbound(credential: VerifiedCredentialInput): Boolean =
         jdbc.queryForObject(
@@ -306,14 +314,23 @@ class SharedLoginDirectoryRepository(
                           AND inv.decision_outcome IS DISTINCT FROM 'source_removed'
                           AND CASE inv.side
                                   WHEN 'business' THEN ? = 'oidc_issuer' AND inv.witnessed_issuer = ?
-                                  ELSE inv.witnessed_issuer NOT IN ('bootstrap', 'local') AND EXISTS (
-                                      SELECT 1
-                                        FROM public.auth_providers p
-                                        JOIN public.auth_provider_namespaces ns ON ns.provider_id = p.id
-                                       WHERE p.registration_id = inv.witnessed_issuer
-                                         AND ns.state = 'VERIFIED'
-                                         AND ns.namespace_kind = ?
-                                         AND ns.namespace_value = ?
+                                  ELSE inv.witnessed_issuer NOT IN ('bootstrap', 'local') AND (
+                                      EXISTS (
+                                          SELECT 1
+                                            FROM public.auth_providers p
+                                            JOIN public.auth_provider_namespaces ns ON ns.provider_id = p.id
+                                           WHERE p.registration_id = inv.witnessed_issuer
+                                             AND ns.state = 'VERIFIED'
+                                             AND ns.namespace_kind = ?
+                                             AND ns.namespace_value = ?
+                                      )
+                                      OR NOT EXISTS (
+                                          SELECT 1
+                                            FROM public.auth_providers p
+                                            JOIN public.auth_provider_namespaces ns ON ns.provider_id = p.id
+                                           WHERE p.registration_id = inv.witnessed_issuer
+                                             AND ns.state = 'VERIFIED'
+                                      )
                                   )
                               END
                    )

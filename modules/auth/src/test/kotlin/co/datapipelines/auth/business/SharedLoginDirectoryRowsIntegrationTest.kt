@@ -67,6 +67,69 @@ class SharedLoginDirectoryRowsIntegrationTest {
     }
 
     @Test
+    fun `an unresolved person witness reserves its subject under every namespace until verified or source_removed`() {
+        val source = UUID.randomUUID()
+        val otherProvider = UUID.randomUUID()
+        val claimCorp =
+            VerifiedCredentialInput(BusinessAuthSchema.PROVIDER, 1L, NamespaceKind.OIDC_ISSUER, BusinessAuthSchema.ISSUER, "sub-w")
+        val claimOther = VerifiedCredentialInput(otherProvider, 1L, NamespaceKind.OIDC_ISSUER, "https://other.example", "sub-w")
+        val claimOauth = VerifiedCredentialInput(otherProvider, 1L, NamespaceKind.OAUTH2_PROVIDER, otherProvider.toString(), "sub-w")
+        try {
+            schema.migrator.update(
+                "INSERT INTO public.auth_directory_inventory (inventory_generation, source_kind, source_id, side, owner_id, " +
+                    "raw_issuer, raw_subject, witnessed_issuer, witnessed_subject, disposition) " +
+                    "VALUES (1, 'system_user', ?, 'system', ?, 'gone-reg', 'sub-w', 'gone-reg', 'sub-w', 'RECONCILED')",
+                source,
+                source,
+            )
+            // Unresolved: registration is absent -> refuses every namespace kind and value.
+            directory.isWitnessedCredentialUnbound(claimCorp) shouldBe true
+            directory.isWitnessedCredentialUnbound(claimOther) shouldBe true
+            directory.isWitnessedCredentialUnbound(claimOauth) shouldBe true
+
+            // Existing binding for the claim's own key is not blocked (supports exact retries).
+            val existing = identity(UUID.randomUUID(), "holder@example.test").shouldNotBeNull()
+            binding(existing, "sub-w").shouldNotBeNull()
+            directory.isWitnessedCredentialUnbound(claimCorp) shouldBe false
+            directory.isWitnessedCredentialUnbound(claimOther) shouldBe true
+
+            // Resolved: seeded registration ('idp-example') has a VERIFIED namespace -> refuses only that namespace.
+            schema.migrator.update(
+                "UPDATE public.auth_directory_inventory SET witnessed_issuer = 'idp-example' WHERE source_id = ?",
+                source,
+            )
+            directory.isWitnessedCredentialUnbound(claimOther) shouldBe false
+            directory.isWitnessedCredentialUnbound(claimOauth) shouldBe false
+            // Resolved matching namespace (no binding for 'sub-w2'): refuses claimCorp, spares claimOther.
+            val claimCorp2 =
+                VerifiedCredentialInput(BusinessAuthSchema.PROVIDER, 1L, NamespaceKind.OIDC_ISSUER, BusinessAuthSchema.ISSUER, "sub-w2")
+            val claimOther2 = VerifiedCredentialInput(otherProvider, 1L, NamespaceKind.OIDC_ISSUER, "https://other.example", "sub-w2")
+            schema.migrator.update(
+                "UPDATE public.auth_directory_inventory SET witnessed_subject = 'sub-w2' WHERE source_id = ?",
+                source,
+            )
+            directory.isWitnessedCredentialUnbound(claimCorp2) shouldBe true
+            directory.isWitnessedCredentialUnbound(claimOther2) shouldBe false
+
+            // Local/bootstrap witnesses reserve nothing, and source_removed frees an unresolved witness.
+            schema.migrator.update(
+                "UPDATE public.auth_directory_inventory SET witnessed_issuer = 'local', witnessed_subject = 'sub-w' WHERE source_id = ?",
+                source,
+            )
+            directory.isWitnessedCredentialUnbound(claimOther) shouldBe false
+            schema.migrator.update(
+                "UPDATE public.auth_directory_inventory SET witnessed_issuer = 'gone-reg', decision_audit_id = gen_random_uuid(), " +
+                    "decision_revision = 2, decision_previous_disposition = 'CONFLICT_UNMAPPED_NAMESPACE', " +
+                    "decision_outcome = 'source_removed', revision = 2 WHERE source_id = ?",
+                source,
+            )
+            directory.isWitnessedCredentialUnbound(claimOther) shouldBe false
+        } finally {
+            schema.migrator.update("DELETE FROM public.auth_directory_inventory WHERE source_id = ?", source)
+        }
+    }
+
+    @Test
     fun `only a reservation that was never active is deleted`() {
         val account = UUID.randomUUID()
         val identity = identity(account, "ada@example.test").shouldNotBeNull()

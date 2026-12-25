@@ -56,7 +56,11 @@
 --      or names another owner or credential, or a Business link with neither an
 --      inventory row nor its enrollment attempt, holds (`legacy_inventory_missing`).
 --      A witnessed credential that still has no row holds as the last reason
---      (`witnessed_credential_unreserved`).
+--      (`witnessed_credential_unreserved`). Settled external person witnesses
+--      whose registration has no VERIFIED namespace at any revision are counted
+--      into `unresolved_witnesses` in the audit details on every pass with
+--      complete inventory (r15 U1); they never hold and add nothing to
+--      `outstanding_conflicts`.
 --      Rows written after cutover are checked by both directions of mapping, not
 --      counted.
 --   6. CONFLICT_* rows are never moved by this script: only the audited repair
@@ -96,6 +100,7 @@ DECLARE
     disputed_bound        BIGINT := 0;
     witness_tombstones    BIGINT := 0;
     unreserved_witnesses  BIGINT := 0;
+    unresolved_witnesses  BIGINT := 0;
     live_links            TEXT := '';
     next_hold_reason      TEXT := NULL;
 BEGIN
@@ -669,6 +674,25 @@ BEGIN
                       AND b.namespace_value = w.namespace_value
                       AND b.subject = w.subject
                );
+
+            SELECT COUNT(*)
+              INTO unresolved_witnesses
+              FROM public.auth_directory_inventory inv
+             WHERE inv.inventory_generation = readiness.inventory_generation
+               AND inv.side = 'system'
+               AND inv.disposition IN ('RECONCILED', 'QUARANTINED_NO_EMAIL')
+               AND inv.decision_outcome IS DISTINCT FROM 'source_removed'
+               AND inv.witnessed_issuer NOT IN ('bootstrap', 'local')
+               -- Same predicate as chk_auth_identity_bindings_subject.
+               AND btrim(inv.witnessed_subject) <> ''
+               AND char_length(inv.witnessed_subject) <= 512
+               AND NOT EXISTS (
+                   SELECT 1
+                     FROM public.auth_providers p
+                     JOIN public.auth_provider_namespaces ns ON ns.provider_id = p.id
+                    WHERE p.registration_id = inv.witnessed_issuer
+                      AND ns.state = 'VERIFIED'
+               );
         END IF;
     END IF;
 
@@ -857,6 +881,7 @@ BEGIN
             'unaccounted_business_links', inventory.unaccounted_biz_links,
             'witness_tombstones', witness_tombstones,
             'unreserved_witnesses', unreserved_witnesses,
+            'unresolved_witnesses', unresolved_witnesses,
             'quarantined', quarantined_rows
         )
     );

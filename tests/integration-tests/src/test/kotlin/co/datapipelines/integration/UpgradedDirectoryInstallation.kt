@@ -176,6 +176,33 @@ internal class UpgradedInstallation(
         return id
     }
 
+    /** An OAuth2 registration with its own immutable `oauth2_provider` (`provider_id`) namespace (#1337 r15 U1). */
+    fun oauthProvider(
+        registration: String,
+        state: String = "VERIFIED",
+    ): UUID {
+        val id = UUID.randomUUID()
+        jdbc.update(
+            """
+            INSERT INTO public.auth_providers (
+                id, registration_id, protocol, system_enabled, display_name, authorization_uri, token_uri, user_info_uri,
+                user_name_attribute, scopes_json, callback_uri, client_id, credential_ref, owner_id
+            ) VALUES (?, ?, 'oauth2', TRUE, 'Solo OAuth', 'https://solo.example/authorize', 'https://solo.example/token',
+                      'https://solo.example/user', 'id', '["user"]', 'http://localhost/callback', 'client', 'ref', 'system')
+            """.trimIndent(),
+            id,
+            registration,
+        )
+        jdbc.update(
+            "INSERT INTO public.auth_provider_namespaces (provider_id, provider_revision, namespace_kind, namespace_value, " +
+                "subject_rule_id, evidence_revision, state) VALUES (?, 1, 'oauth2_provider', ?, 'test:rule', 'test:1', ?)",
+            id,
+            id.toString(),
+            state,
+        )
+        return id
+    }
+
     /** An OAuth registration that a reviewed adapter mapped to the subjects of [issuer]. */
     fun oauthAlias(
         registration: String,
@@ -329,6 +356,19 @@ internal class UpgradedInstallation(
         jdbc.queryForObject(
             "SELECT phase || ':' || COALESCE(hold_reason, '-') FROM public.auth_directory_readiness",
             String::class.java,
+        )
+
+    /** The phase, hold reason and conflict count of the readiness row. */
+    fun readinessDetails(): Map<String, Any?> =
+        jdbc.queryForMap(
+            "SELECT phase, hold_reason, outstanding_conflicts FROM public.auth_directory_readiness WHERE singleton_key = 1",
+        )
+
+    /** The latest `directory.reconciliation` audit row's outcome, reason and `unresolved_witnesses` count (#1337 r15 U1). */
+    fun latestReconciliationAudit(): Map<String, Any?> =
+        jdbc.queryForMap(
+            "SELECT outcome, reason_code, (details_json ->> 'unresolved_witnesses')::bigint AS unresolved_witnesses " +
+                "FROM public.auth_directory_audit WHERE action = 'directory.reconciliation' ORDER BY before_revision DESC LIMIT 1",
         )
 
     fun disposition(user: UUID): String? =
@@ -573,13 +613,14 @@ internal class WriterReplica(
         issuer: String,
         subject: String,
         registration: String = "corp",
+        namespaceKind: NamespaceKind = NamespaceKind.OIDC_ISSUER,
     ) = UserService(users, AuthCache(properties), properties, audit, directory).claimFederatedLogin(
         email = email,
         displayName = "Changed",
         pictureUrl = null,
         provider = registration,
         providerSubject = subject,
-        credential = VerifiedCredentialInput(provider, 1L, NamespaceKind.OIDC_ISSUER, issuer, subject),
+        credential = VerifiedCredentialInput(provider, 1L, namespaceKind, issuer, subject),
     )
 
     /** A returning sign-in through [provider] at [revision], as the sign-in callback writes it (#1337 r14 N3). */
@@ -636,6 +677,7 @@ internal class WriterReplica(
         provider: UUID,
         issuer: String,
         subject: String,
+        namespaceKind: NamespaceKind = NamespaceKind.OIDC_ISSUER,
     ) = directory.execute(
         DirectoryReservationCommand<Unit>(
             intentKind = ReservationIntentKind.BUSINESS_ENROLLMENT_RESERVE,
@@ -644,7 +686,7 @@ internal class WriterReplica(
             side = LoginSide.BUSINESS,
             localAccountId = principal,
             rawEmail = email,
-            credential = VerifiedCredentialInput(provider, 1L, NamespaceKind.OIDC_ISSUER, issuer, subject),
+            credential = VerifiedCredentialInput(provider, 1L, namespaceKind, issuer, subject),
         ) {},
     )
 

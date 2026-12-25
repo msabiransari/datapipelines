@@ -1,9 +1,9 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.102 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.103 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
-**Last updated:** 2026-12-24
+**Last updated:** 2026-12-25
 
 ---
 
@@ -4325,7 +4325,40 @@ SELECT d.decision_audit_id, :'ticket'::uuid, 'migration', current_user, 'directo
 ```
 <!-- v78-repair-accept-link-credential:end -->
 
-**A credential the upgrade witnessed is never freed by a repair.** Every external credential V78 found on a person or a link keeps one row in `auth_identity_bindings` for good: the owner's binding, the binding of the owner an audited decision awarded it to, or a tombstone (`REVOKED`, `ever_active`, with the owner who gave it up). The reconciliation writes the tombstone for a settled row, on every start and only with complete inventory, after both sides had their bindings. It waits while another owner who is not settled yet names the credential, because Business V3 stops on a key somebody else holds; the directory is then `HELD` for that other row's own reason. When the credential's provider is no longer registered, or has no verified namespace, there is no key to write and the directory does not hold for it. A claim of such a credential is refused `credential_unavailable` on both sides, for its former owner too, once its provider is registered with a verified namespace, and the next start writes the tombstone. Only the outcome `source_removed` frees a witnessed credential, and not while another staged row witnessed the same one.
+**A credential the upgrade witnessed is never freed by a repair.** Every external credential V78 found on a person or a link keeps one row in `auth_identity_bindings` for good: the owner's binding, the binding of the owner an audited decision awarded it to, or a tombstone (`REVOKED`, `ever_active`, with the owner who gave it up). The reconciliation writes the tombstone for a settled row, on every start and only with complete inventory, after both sides had their bindings. It waits while another owner who is not settled yet names the credential, because Business V3 stops on a key somebody else holds; the directory is then `HELD` for that other row's own reason. When the credential's provider is no longer registered, or has no verified namespace, there is no key to write and the directory does not hold for it. A Business link's witness names its issuer itself and refuses a claim of that issuer and subject on both sides until the next start writes its tombstone. A person's external witness (not `bootstrap`, not `local`) is decided at the moment of a claim in one of two states:
+
+- **Resolved** (at least one provider with the witnessed registration ID has a `VERIFIED` namespace row at any revision): a claim of the same subject under any of those verified namespaces is refused `credential_unavailable` on both sides, for its former owner too, while no binding holds that key, and the next start writes the tombstone.
+- **Unresolved** (no provider with that registration ID has a `VERIFIED` namespace row at any revision — the registration is absent or was never verified): a claim of the same subject under **any** namespace, of any kind, System or Business, is refused `credential_unavailable`, for its former owner too, while no binding holds the claim's own key. This also refuses a different person whose unrelated provider happens to issue the same subject string; a person who already holds a binding keeps signing in.
+
+An operator sees the generic `credential_unavailable` refusal at claim time (never naming the witness or subject) and the `unresolved_witnesses` count in `details_json` of the `directory.reconciliation` audit row on every pass with complete inventory (it never holds the directory and adds nothing to `outstanding_conflicts`). To list unresolved witnesses by registration ID without printing any subject:
+
+<!-- v78-repair-unresolved-witnesses:start -->
+```sql
+SELECT inv.witnessed_issuer AS registration_id, COUNT(*) AS unresolved_witnesses
+  FROM public.auth_directory_inventory inv
+ WHERE inv.inventory_generation = (SELECT inventory_generation FROM public.auth_directory_readiness WHERE singleton_key = 1)
+   AND inv.side = 'system'
+   AND inv.disposition IN ('RECONCILED', 'QUARANTINED_NO_EMAIL')
+   AND inv.decision_outcome IS DISTINCT FROM 'source_removed'
+   AND inv.witnessed_issuer NOT IN ('bootstrap', 'local')
+   AND btrim(inv.witnessed_subject) <> ''
+   AND char_length(inv.witnessed_subject) <= 512
+   AND NOT EXISTS (
+       SELECT 1
+         FROM public.auth_providers p
+         JOIN public.auth_provider_namespaces ns ON ns.provider_id = p.id
+        WHERE p.registration_id = inv.witnessed_issuer
+          AND ns.state = 'VERIFIED'
+   )
+ GROUP BY inv.witnessed_issuer
+ ORDER BY inv.witnessed_issuer;
+```
+<!-- v78-repair-unresolved-witnesses:end -->
+
+There are two ways to end an unresolved witness's broad refusal:
+
+- **Register a returning provider under its former registration ID** with a verified namespace: the witness becomes resolved, the next start writes its tombstone in that namespace and drops `unresolved_witnesses`, and the subject is free under every other namespace. Registering the same issuer under a new registration ID leaves the witness unresolved.
+- **Or record the source `source_removed`** with verified evidence (block F, removing any remaining bindings and directory row as block E describes): only `source_removed` frees a witnessed credential, and not while another staged row witnessed the same one.
 
 The decision is accepted from the staged row's `decision_*` columns, which only the migration login can write; the audit row they name is the record. An accepted pair, on a link or a person, requires a block G decision above revision 1 and its matching audit at the current revision. A pair without that proof holds the whole directory at any revision. A row with `revision > 1` whose columns do not describe exactly its current revision, or whose audit row is missing or names another source, generation, revision, previous disposition or outcome, or whose audit row and accepted pair disagree about block G (`accepted_link_credential` without a pair, or a pair under a block F record), holds everything (`repair_unaudited`): an audit row alone, which the runtime login could insert, releases nothing. A staged row whose person or link no longer exists, settled before or not, becomes `RECONCILED` / `source_removed` only with the outcome `source_removed`; without it the directory holds (`legacy_source_missing`) on every start. The outcome `released` does not settle it, and a disputed person's row cannot be inserted again by itself (block E).
 
@@ -4763,6 +4796,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-25 | v1.103 | V78 (#1337 r15, shared login directory) | **§7.17 only, no DDL change:** a person's witnessed external credential whose registration ID has no `VERIFIED` namespace at any revision is unresolved and refuses claims of the same subject under any namespace of any kind (System or Business) until the returning provider is registered under its former registration ID with a verified namespace or the source is settled `source_removed`. The reconciliation script counts settled unresolved person witnesses into `details_json.unresolved_witnesses` of its `directory.reconciliation` audit row on every complete-inventory pass without holding; §7.17 documents the two states, the audit key, the registration-ID query (no subject printed) and both ways out. |
 | 2026-12-24 | v1.102 | V78 (#1337 r14, shared login directory) | **§4.94, §7.17:** `auth_directory_inventory` gains `witnessed_issuer` and `witnessed_subject`, the credential the upgrade found, which no repair rewrites. A credential given up by blocks B, C, F or G keeps its key for good as a `REVOKED` binding (function `public.auth_directory_witnessed_credentials`, dropped by the rollback); one whose provider is unknown is refused at the claim; new last hold reason `witnessed_credential_unreserved`. An address is keyed whenever its live key is ASCII, so a spelling with a Unicode space or the Kelvin sign is grouped with its plain twin, and a repaired non-ASCII address waits until every other one is proved. |
 | 2026-12-24 | v1.101 | Business V6 in place (#1339, restore markers) | **§7.20:** `business_auth.assignment_restore_boundaries` gains `backfilled BOOLEAN NOT NULL DEFAULT FALSE`, set only by the V6 backfill, and a CHECK that every other boundary has a revision and a restore epoch. The latest boundary written after the upgrade governs; an unordered legacy one governs only until then. A failed completion of a held episode defers it like a failed discovery. |
 | 2026-12-24 | v1.100 | V79 / Business V4 (#1338, restore) | **§7.18 only, no DDL change:** replaying captured withdrawals and entry ends after a restore is necessary and never sufficient to reopen. Reopening needs fencing before traffic, an independent end witness and settlement by the original writers; otherwise the installation stays closed. Replaces the v1.96 guidance. |

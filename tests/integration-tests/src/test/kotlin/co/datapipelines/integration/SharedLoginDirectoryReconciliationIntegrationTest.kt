@@ -7,6 +7,7 @@ import co.datapipelines.auth.DirectoryReservationOutcome
 import co.datapipelines.auth.DirectoryUnavailableException
 import co.datapipelines.auth.LocalAuthService
 import co.datapipelines.auth.LoginEmailNormalizer
+import co.datapipelines.auth.NamespaceKind
 import co.datapipelines.auth.SessionInvalidException
 import co.datapipelines.auth.UserRepository
 import co.datapipelines.auth.WorkspaceRole
@@ -1425,6 +1426,170 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         assertTombstone(db, person, "subject-witnessed", identityOwned = true)
     }
 
+    /**
+     * #1337 r15 U1 (C2R-1): while a person's witnessed registration has no VERIFIED namespace at any revision, the witness is
+     * unresolved and reserves its subject under every namespace (renamed OIDC provider, unrelated issuer, independent OAuth2
+     * `oauth2_provider`) for both System and Business across repeated starts.
+     */
+    @Test
+    fun `an unresolved witness reserves its subject across renamed, unrelated and oauth2_provider namespaces`() {
+        val (db, _) = unresolvedPerson("unresolved_renamed_1337")
+        db.oidcProvider("corp-renamed", ISSUER)
+        db.oidcProvider("other", OTHER_ISSUER)
+        val solo = db.oauthProvider("solo-oauth")
+        assertUnresolvedReady(db, expectedCount = 1L, registrations = mapOf("corp" to 1L))
+
+        val targets =
+            listOf(
+                ClaimTarget("corp-renamed", ISSUER),
+                ClaimTarget("other", OTHER_ISSUER),
+                ClaimTarget("solo-oauth", solo.toString(), NamespaceKind.OAUTH2_PROVIDER),
+            )
+        repeat(RESTARTS) { round ->
+            db.reconcile()
+            assertUnresolvedReady(db, expectedCount = 1L, registrations = mapOf("corp" to 1L))
+            targets.forEach { target ->
+                withClue("round=$round registration=${target.registration}") {
+                    assertUnclaimable(db, target, "subject-witnessed", STAGED_EMAIL, "r$round")
+                }
+            }
+            db.bindings().filter { it.contains(":subject-witnessed:") } shouldBe emptyList()
+        }
+    }
+
+    /**
+     * #1337 r15 U1 resolution: registering the returning provider under its former registration ID with a verified namespace
+     * resolves the witness, keeps its own issuer refused, writes the tombstone at the next start, zeroes `unresolved_witnesses`,
+     * and frees the subject under unrelated namespaces.
+     */
+    @Test
+    fun `registering the former registration ID with a verified namespace resolves the witness and frees other namespaces`() {
+        val (db, person) = unresolvedPerson("unresolved_resolved_1337")
+        db.oidcProvider("other", OTHER_ISSUER)
+        val solo = db.oauthProvider("solo-oauth")
+        assertUnresolvedReady(db, expectedCount = 1L, registrations = mapOf("corp" to 1L))
+        assertUnclaimable(db, ClaimTarget("other", OTHER_ISSUER), "subject-witnessed", STAGED_EMAIL, "before")
+        val soloTarget = ClaimTarget("solo-oauth", solo.toString(), NamespaceKind.OAUTH2_PROVIDER)
+        assertUnclaimable(db, soloTarget, "subject-witnessed", STAGED_EMAIL, "before")
+
+        db.oidcProvider("corp", ISSUER)
+        db.oauthAlias("corp-alias", ISSUER)
+        listOf("corp", "corp-alias").forEach { registration ->
+            withClue(registration) {
+                assertUnclaimable(db, ClaimTarget(registration, ISSUER), "subject-witnessed", STAGED_EMAIL, "resolved")
+            }
+        }
+        repeat(RESTARTS) {
+            db.reconcile()
+            assertUnresolvedReady(db, expectedCount = 0L, registrations = emptyMap())
+            db.bindingsOf(person) shouldBe listOf("system:$person:$ISSUER:subject-witnessed:REVOKED")
+        }
+        assertTombstone(db, person, "subject-witnessed", identityOwned = true)
+
+        db.replica().use { replica ->
+            val otherUser =
+                replica.federatedClaim("free.other@example.test", db.provider("other"), OTHER_ISSUER, "subject-witnessed", "other").user
+            db.bindingsOf(otherUser.id) shouldBe listOf("system:${otherUser.id}:$OTHER_ISSUER:subject-witnessed:ACTIVE")
+            val soloUser =
+                replica
+                    .federatedClaim(
+                        "free.solo@example.test",
+                        solo,
+                        solo.toString(),
+                        "subject-witnessed",
+                        "solo-oauth",
+                        NamespaceKind.OAUTH2_PROVIDER,
+                    ).user
+            db.bindingsOf(soloUser.id) shouldBe listOf("system:${soloUser.id}:$solo:subject-witnessed:ACTIVE")
+        }
+    }
+
+    /** #1337 r15 U1: a registration that exists but never had a VERIFIED namespace at any revision is still unresolved. */
+    @Test
+    fun `a witness whose registration exists without a verified namespace stays unresolved`() {
+        val (db, _) = unresolvedPerson("unresolved_never_verified_1337")
+        db.oidcProvider("corp", ISSUER, state = "DISPUTED")
+        db.oauthAlias("corp-alias", ISSUER)
+        db.oidcProvider("other", OTHER_ISSUER)
+        val solo = db.oauthProvider("solo-oauth")
+        repeat(RESTARTS) {
+            db.reconcile()
+            assertUnresolvedReady(db, expectedCount = 1L, registrations = mapOf("corp" to 1L))
+        }
+        listOf(
+            ClaimTarget("corp-alias", ISSUER),
+            ClaimTarget("other", OTHER_ISSUER),
+            ClaimTarget("solo-oauth", solo.toString(), NamespaceKind.OAUTH2_PROVIDER),
+        ).forEach { target ->
+            withClue(target.registration) { assertUnclaimable(db, target, "subject-witnessed", STAGED_EMAIL) }
+        }
+        db.bindings().filter { it.contains(":subject-witnessed:") } shouldBe emptyList()
+    }
+
+    /** #1337 r15 U1: recording the witnessed source `source_removed` clears both the refusal and `unresolved_witnesses`. */
+    @Test
+    fun `recording an unresolved witness source_removed frees the subject and zeroes the audit count`() {
+        val (db, person) = unresolvedPerson("unresolved_removed_1337")
+        db.oidcProvider("corp-renamed", ISSUER)
+        assertUnresolvedReady(db, expectedCount = 1L, registrations = mapOf("corp" to 1L))
+        assertUnclaimable(db, ClaimTarget("corp-renamed", ISSUER), "subject-witnessed", STAGED_EMAIL)
+
+        db.runbook.decide {
+            db.jdbc.update("UPDATE public.audit_log SET user_id = NULL WHERE user_id = ?", person)
+            db.jdbc.update("DELETE FROM public.users WHERE id = ?", person) shouldBe 1
+            db.jdbc.update("DELETE FROM public.auth_identities WHERE local_account_id = ?", person) shouldBe 1
+            release("system_user", person, DirectoryRepairRunbook.SOURCE_REMOVED)
+        }
+        repeat(RESTARTS) {
+            db.reconcile()
+            assertUnresolvedReady(db, expectedCount = 0L, registrations = emptyMap())
+        }
+        db.replica().use { replica ->
+            val claimed =
+                replica.federatedClaim("freed@example.test", db.provider("corp-renamed"), ISSUER, "subject-witnessed", "corp-renamed").user
+            db.bindingsOf(claimed.id) shouldBe listOf("system:${claimed.id}:$ISSUER:subject-witnessed:ACTIVE")
+        }
+    }
+
+    /**
+     * #1337 r15 U1 controls: an existing binding on another namespace keeps signing in and joins its own exact retry, an
+     * accepted claim's exact retry joins its own binding, and `local`/`bootstrap` witnesses reserve nothing.
+     */
+    @Test
+    fun `an unresolved witness spares existing bindings, exact retries, and local or bootstrap witnesses`() {
+        val db = v77("reconcile_unresolved_controls_1337")
+        db.oidcProviderBeforeV78("other", OTHER_ISSUER)
+        val unresolved = db.legacyUser(STAGED_EMAIL, "corp", "subject-witnessed")
+        val holder = db.legacyUser("holder@example.test", "other", "subject-witnessed")
+        val admin = db.legacyUser("admin@example.test", "local", "admin@example.test")
+        db.legacyUser("boot@example.test", "bootstrap", "boot@example.test")
+        db.migratePublic("78")
+        db.oidcNamespace("other", OTHER_ISSUER)
+        db.reconcile()
+        db.disposition(unresolved) shouldBe "CONFLICT_UNMAPPED_NAMESPACE"
+        db.replica().use { it.resetIdentity(unresolved, admin) shouldBe true }
+        db.runbook.decide { release("system_user", unresolved) }
+        db.reconcile()
+        assertUnresolvedReady(db, expectedCount = 1L, registrations = mapOf("corp" to 1L))
+
+        val renamed = db.oidcProvider("corp-renamed", ISSUER)
+        db.replica().use { replica ->
+            // Existing holder with the same subject under another namespace keeps signing in and joins an exact retry.
+            replica.returningThrough(db.provider("other"), 1L, OTHER_ISSUER, "subject-witnessed").user.id shouldBe holder
+            replica.federatedClaim("holder@example.test", db.provider("other"), OTHER_ISSUER, "subject-witnessed", "other").user.id shouldBe
+                holder
+            // Unrelated subject through corp-renamed is accepted, and an exact retry joins its own binding.
+            val first = replica.federatedClaim("fresh@example.test", renamed, ISSUER, "subject-fresh", "corp-renamed").user
+            val retried = replica.federatedClaim("fresh@example.test", renamed, ISSUER, "subject-fresh", "corp-renamed").user
+            retried.id shouldBe first.id
+            // Local and bootstrap witnesses reserve nothing: claims whose subjects equal their addresses are accepted.
+            val localMatch = replica.federatedClaim("claim.local@example.test", renamed, ISSUER, "admin@example.test", "corp-renamed").user
+            db.bindingsOf(localMatch.id) shouldBe listOf("system:${localMatch.id}:$ISSUER:admin@example.test:ACTIVE")
+            val bootMatch = replica.federatedClaim("claim.boot@example.test", renamed, ISSUER, "boot@example.test", "corp-renamed").user
+            db.bindingsOf(bootMatch.id) shouldBe listOf("system:${bootMatch.id}:$ISSUER:boot@example.test:ACTIVE")
+        }
+    }
+
     /** The witness of a link names its issuer itself, so a claim under that issuer is refused whatever registration brings it. */
     @Test
     fun `a given-up link credential of an unknown issuer is refused at the claim and becomes a tombstone at the next start`() {
@@ -1713,6 +1878,12 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
             "named" to identityOwned,
         )
 
+    private data class ClaimTarget(
+        val registration: String,
+        val namespaceValue: String,
+        val namespaceKind: NamespaceKind = NamespaceKind.OIDC_ISSUER,
+    )
+
     /**
      * The credential is refused through the real directory writer to a second System person, to a Business enrollment and to
      * [formerOwner], with no new row; an unwitnessed subject of the same registration is accepted.
@@ -1723,22 +1894,72 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         issuer: String,
         subject: String,
         formerOwner: String?,
+    ) = assertUnclaimable(db, ClaimTarget(registration, issuer), subject, formerOwner)
+
+    private fun assertUnclaimable(
+        db: UpgradedInstallation,
+        target: ClaimTarget,
+        subject: String,
+        formerOwner: String?,
+        tag: String = "",
     ) = db.replica().use { replica ->
-        val provider = db.provider(registration)
+        val provider = db.provider(target.registration)
         val before = db.logins()
-        listOfNotNull("newcomer.$registration@example.test", formerOwner).forEach { email ->
+        val suffix = if (tag.isEmpty()) target.registration else "${target.registration}.$tag"
+        listOfNotNull("newcomer.$suffix@example.test", formerOwner).forEach { email ->
             shouldThrow<DirectoryReservationConflictException> {
-                replica.federatedClaim(email, provider, issuer, subject, registration)
+                replica.federatedClaim(email, provider, target.namespaceValue, subject, target.registration, target.namespaceKind)
             }.reasonCode shouldBe SharedLoginDirectoryReasons.CREDENTIAL_UNAVAILABLE
         }
         replica
-            .businessReservation(UUID.randomUUID(), "enrolled.$registration@example.test", provider, issuer, subject)
-            .shouldBeInstanceOf<DirectoryReservationOutcome.Conflict>()
+            .businessReservation(
+                UUID.randomUUID(),
+                "enrolled.$suffix@example.test",
+                provider,
+                target.namespaceValue,
+                subject,
+                target.namespaceKind,
+            ).shouldBeInstanceOf<DirectoryReservationOutcome.Conflict>()
             .reasonCode shouldBe SharedLoginDirectoryReasons.CREDENTIAL_UNAVAILABLE
         db.logins() shouldBe before
-        val fresh = "subject-fresh-$registration"
-        val claimed = replica.federatedClaim("newcomer.$registration@example.test", provider, issuer, fresh, registration).user
-        db.bindingsOf(claimed.id) shouldBe listOf("system:${claimed.id}:$issuer:$fresh:ACTIVE")
+        val fresh = "subject-fresh-$suffix"
+        val claimed =
+            replica
+                .federatedClaim(
+                    "newcomer.$suffix@example.test",
+                    provider,
+                    target.namespaceValue,
+                    fresh,
+                    target.registration,
+                    target.namespaceKind,
+                ).user
+        db.bindingsOf(claimed.id) shouldBe listOf("system:${claimed.id}:${target.namespaceValue}:$fresh:ACTIVE")
+    }
+
+    /** A person on unregistered `corp`, reset and released to `READY` so their witnessed credential is unresolved. */
+    private fun unresolvedPerson(name: String): Pair<UpgradedInstallation, UUID> {
+        val db = v77("reconcile_$name")
+        val person = db.legacyUser(STAGED_EMAIL, "corp", "subject-witnessed")
+        val admin = db.legacyUser("admin@example.test", "local", "admin@example.test")
+        db.migratePublic("78")
+        db.reconcile()
+        db.disposition(person) shouldBe "CONFLICT_UNMAPPED_NAMESPACE"
+        db.replica().use { it.resetIdentity(person, admin) shouldBe true }
+        db.runbook.decide { release("system_user", person) }
+        db.reconcile()
+        return db to person
+    }
+
+    /** The directory stays `READY` with zero conflicts while reporting [expectedCount] in the audit row and §7.17 query. */
+    private fun assertUnresolvedReady(
+        db: UpgradedInstallation,
+        expectedCount: Long,
+        registrations: Map<String, Long>,
+    ) {
+        db.readinessDetails() shouldBe mapOf("phase" to "READY", "hold_reason" to null, "outstanding_conflicts" to 0L)
+        db.latestReconciliationAudit() shouldBe
+            mapOf("outcome" to "READY", "reason_code" to "finalized_ready", "unresolved_witnesses" to expectedCount)
+        db.runbook.unresolvedWitnesses() shouldBe registrations
     }
 
     private fun UpgradedInstallation.userId(email: String): UUID =
