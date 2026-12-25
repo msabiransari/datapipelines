@@ -1,5 +1,6 @@
 package co.datapipelines.auth
 
+import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.longs.shouldBeLessThan
@@ -29,6 +30,7 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
 import java.util.Base64
+import java.util.UUID
 import kotlin.time.TimeSource
 
 /**
@@ -59,6 +61,8 @@ class OAuth2LoginIntegrationTest {
 
     @Autowired private lateinit var authProviderConfigImporter: AuthProviderConfigImporter
 
+    @Autowired private lateinit var registrations: RegistryClientRegistrationRepository
+
     @Autowired private lateinit var mfaService: MfaService
 
     @Autowired private lateinit var mfaRepository: MfaRepository
@@ -81,8 +85,7 @@ class OAuth2LoginIntegrationTest {
 
     @BeforeEach
     fun freshBrowser() {
-        SharedPostgres.resetProviderRegistry()
-        authProviderConfigImporter.importOnceOrCheckDrift()
+        freshRegistry()
         // #802: the credential filters anchor ahead of LogoutFilter, which also moves the
         // login rate limiter ahead of the OAuth2 handlers — this class's /oauth2/ and
         // /login/oauth2/code requests are now METERED, and the per-IP window is shared by
@@ -98,12 +101,19 @@ class OAuth2LoginIntegrationTest {
         stub.emails = OAuth2ProviderStub.VERIFIED_PRIMARY
         stub.emailsStatus = HTTP_OK
         stub.tokenDelayMillis = 0
+        elsewhere.recorded.clear()
+    }
+
+    private fun freshRegistry() {
+        SharedPostgres.resetProviderRegistry()
+        authProviderConfigImporter.importOnceOrCheckDrift()
     }
 
     @AfterAll
     fun closeOrigin() {
         origin.close()
         stub.close()
+        elsewhere.close()
     }
 
     @Test
@@ -244,6 +254,74 @@ class OAuth2LoginIntegrationTest {
         ) shouldBe "nameless-octo"
     }
 
+    /**
+     * #1337 r14 N2: `github-elsewhere` has the first registration's endpoints and an emails address on another allowed host.
+     * Without a verified namespace nothing reaches either host, and the answer is a disabled registration's.
+     */
+    @Test
+    fun `an unverified registration starts no sign-in, has no button and is answered as a disabled one`() {
+        val disabled = withElsewhere("UPDATE public.auth_providers SET state = 'DISABLED' WHERE id = ?") { startAnswer() }
+        for (change in UNVERIFYING) {
+            withClue(change) {
+                withElsewhere(change) {
+                    startAnswer() shouldBe disabled
+                    registrations.listActiveRegistrations().map { it.registrationId } shouldBe listOf("github")
+                }
+            }
+        }
+        disabled.second shouldBe null
+        setCookieNames.shouldBeEmpty()
+        stub.recorded.shouldBeEmpty()
+        elsewhere.recorded.shouldBeEmpty()
+    }
+
+    @Test
+    fun `a callback started while verified sends no code, secret or token once the namespace is not verified`() {
+        val disabled = withElsewhere("UPDATE public.auth_providers SET state = 'DISABLED' WHERE id = ?", callback = true) { it }
+        for (change in UNVERIFYING) {
+            withClue(change) { withElsewhere(change, callback = true) { it } shouldBe disabled }
+        }
+        disabled shouldContain "/login?error=oidc_error"
+        jar["dp_session"].shouldBeNull()
+        val exchanged = listOf(OAuth2ProviderStub.TOKEN, OAuth2ProviderStub.USER, OAuth2ProviderStub.EMAILS)
+        (stub.recorded + elsewhere.recorded).filter { it.path in exchanged }.shouldBeEmpty()
+    }
+
+    /** The control: the same registration, verified, completes and reads the emails of the host its row names, once. */
+    @Test
+    fun `the verified registration completes a sign-in with the emails of its own host`() {
+        stub.user = user(id = 5005, login = "elsewhere-octo")
+        elsewhere.emails = """[{"email":"elsewhere@datapipelines.co","primary":true,"verified":true,"visibility":"private"}]"""
+
+        followUntilSession(location(send("GET", location(send("GET", "$base$ELSEWHERE_START")))))
+
+        jwtService.validate(jar["dp_session"].shouldNotBeNull())["email"] shouldBe "elsewhere@datapipelines.co"
+        stub.requestsTo(OAuth2ProviderStub.TOKEN) shouldHaveSize 1
+        stub.requestsTo(OAuth2ProviderStub.EMAILS).shouldBeEmpty()
+        elsewhere.requestsTo(OAuth2ProviderStub.EMAILS) shouldHaveSize 1
+        registrations.listActiveRegistrations().map { it.registrationId }.sorted() shouldBe listOf("github", "github-elsewhere")
+    }
+
+    /**
+     * Runs [change] on `github-elsewhere` in a fresh registry and hands [block] the place the callback of a sign-in started
+     * before the change lands on, or an empty string without [callback].
+     */
+    private fun <T> withElsewhere(
+        change: String,
+        callback: Boolean = false,
+        block: (String) -> T,
+    ): T {
+        freshRegistry()
+        val pending = if (callback) location(send("GET", location(send("GET", "$base$ELSEWHERE_START")))) else null
+        val id = jdbc.jdbcTemplate.queryForObject("SELECT id FROM public.auth_providers WHERE registration_id = ?", UUID::class.java, NAME)
+        SharedPostgres.ownerJdbc.update(change, checkNotNull(id)) shouldBe 1
+        return block(pending?.let { location(send("GET", it)) }.orEmpty())
+    }
+
+    /** What the browser sees of a start through `github-elsewhere`: the status and where it goes. */
+    private fun startAnswer(): Pair<Int, String?> =
+        send("GET", "$base$ELSEWHERE_START").let { it.statusCode() to it.headers().firstValue("Location").orElse(null) }
+
     /** One refused provider login: the redirect, no session, and the single oidc_error audit row's fields. */
     private data class Refusal(
         val reason: String?,
@@ -358,6 +436,19 @@ class OAuth2LoginIntegrationTest {
 
         private val stub = OAuth2ProviderStub()
 
+        /** The other allowed host that `github-elsewhere` reads its emails from. */
+        private val elsewhere = OAuth2ProviderStub()
+
+        const val NAME = "github-elsewhere"
+        const val ELSEWHERE_START = "/oauth2/authorization/$NAME"
+
+        /** What leaves a registration usable but its identity namespace unproved. */
+        val UNVERIFYING =
+            listOf(
+                "UPDATE public.auth_provider_namespaces SET state = 'QUARANTINED' WHERE provider_id = ?",
+                "DELETE FROM public.auth_provider_namespaces WHERE provider_id = ?",
+            )
+
         val postgres get() = SharedPostgres.postgres
 
         @JvmStatic
@@ -371,8 +462,18 @@ class OAuth2LoginIntegrationTest {
             registry.add("datapipelines.jwt.secret") { Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES) { 7 }) }
             registry.add("datapipelines.auth.base-url") { "http://localhost:${origin.originPort}" }
             registry.add("datapipelines.auth.oidc.provider-read-timeout-seconds") { "1" }
-            val p = "datapipelines.auth.oidc.providers[0]"
-            registry.add("$p.name") { "github" }
+            github(registry, index = 0, name = "github", emailsHost = stub)
+            github(registry, index = 1, name = NAME, emailsHost = elsewhere)
+        }
+
+        private fun github(
+            registry: DynamicPropertyRegistry,
+            index: Int,
+            name: String,
+            emailsHost: OAuth2ProviderStub,
+        ) {
+            val p = "datapipelines.auth.oidc.providers[$index]"
+            registry.add("$p.name") { name }
             registry.add("$p.protocol") { "oauth2" }
             registry.add("$p.client-id") { "gh-client" }
             registry.add("$p.client-secret") { "gh-secret" }
@@ -381,7 +482,7 @@ class OAuth2LoginIntegrationTest {
             registry.add("$p.user-info-uri") { "${stub.base}${OAuth2ProviderStub.USER}" }
             registry.add("$p.user-name-attribute") { "id" }
             registry.add("$p.scopes") { "read:user,user:email" }
-            registry.add("$p.emails-uri") { "${stub.base}${OAuth2ProviderStub.EMAILS}" }
+            registry.add("$p.emails-uri") { "${emailsHost.base}${OAuth2ProviderStub.EMAILS}" }
             registry.add("$p.display-name") { "GitHub" }
             // F5: set deliberately — it must change nothing for an entry with an emails-uri.
             registry.add("$p.trust-email-without-verified-claim") { "true" }

@@ -292,6 +292,10 @@ CREATE TABLE public.auth_directory_inventory (
     -- raw_issuer/raw_subject stay the checkpoint's observation; only this decision admits the live pair.
     decision_accepted_issuer      TEXT   NULL,
     decision_accepted_subject     TEXT   NULL,
+    -- The credential V78 (or the checkpoint row a restore puts back) found on the source. Written once, at staging, and by no
+    -- repair and no reconciliation: raw_issuer/raw_subject may be repaired, this pair stays reserved (#1337 r14 N1).
+    witnessed_issuer     TEXT        NULL,
+    witnessed_subject    TEXT        NULL,
     created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
@@ -400,23 +404,29 @@ ALTER TABLE public.member_mfa_challenges
 -- 6a. The login key of a legacy address (#1337 r11 D8)
 --
 -- The key must equal the application's LoginEmailNormalizer (Kotlin trim(), then lowercase under Locale.ROOT) whatever the
--- database collation is, so PostgreSQL's btrim (spaces only) and lower (the collation's rules) decide nothing. An ASCII
--- address is trimmed of exactly the characters Kotlin trim() removes in ASCII (TAB, LF, VT, FF, CR, the four separators
--- 0x1C to 0x1F, space) and A to Z are lowercased by translate. Any other address has no key here (NULL): it is held for
--- the audited repair, which sets the proved key, and is never keyed with another spelling.
+-- database collation is, so PostgreSQL's btrim default (spaces only) and lower (the collation's rules) decide nothing. The
+-- address is trimmed of exactly the characters Kotlin trim() removes (TAB, LF, VT, FF, CR, 0x1C to 0x1F, space, and the
+-- Unicode spaces and separators named below); then A to Z and the Kelvin sign U+212A, the only other character whose lower
+-- case is ASCII, are lowercased by translate (r14 N4). A result that is ASCII is the live key. Any other address has no key
+-- here (NULL), which therefore means that its live key is certainly not ASCII: it is held for the audited repair, which
+-- sets the proved key, and is never keyed with another spelling.
 -- ---------------------------------------------------------------------------
 
 CREATE FUNCTION public.auth_legacy_login_email_key(raw TEXT) RETURNS TEXT
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
 AS $key$
-    SELECT CASE
-               WHEN raw ~ '^[\x01-\x7f]*$'
-                   THEN translate(
-                       btrim(raw, E'\t\n\x0b\f\r\x1c\x1d\x1e\x1f '),
-                       'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
-                       'abcdefghijklmnopqrstuvwxyz'
-                   )
-           END
+    SELECT CASE WHEN live.key COLLATE "C" ~ '^[\x01-\x7f]*$' THEN live.key END
+      FROM (
+          SELECT translate(
+                     btrim(
+                         raw,
+                         E'\t\n\x0b\f\r\x1c\x1d\x1e\x1f \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007'
+                             || E'\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000'
+                     ),
+                     E'ABCDEFGHIJKLMNOPQRSTUVWXYZ\u212a',
+                     'abcdefghijklmnopqrstuvwxyzk'
+                 ) AS key
+      ) live
 $key$;
 
 REVOKE ALL ON FUNCTION public.auth_legacy_login_email_key(TEXT) FROM PUBLIC, "${runtimeRole}";
@@ -439,10 +449,10 @@ DECLARE
     business_evidence BOOLEAN := FALSE;
     business_total    BIGINT := 0;
 BEGIN
-    -- Stage every legacy human, with the key its address normalizes to (NULL: a non-ASCII address, held below).
+    -- Stage every legacy human, with the key its address normalizes to (NULL: a key outside ASCII, held below).
     INSERT INTO public.auth_directory_inventory (
         inventory_generation, source_kind, source_id, side, owner_id,
-        normalized_email, raw_issuer, raw_subject, disposition
+        normalized_email, raw_issuer, raw_subject, witnessed_issuer, witnessed_subject, disposition
     )
     SELECT 1,
            'system_user',
@@ -450,6 +460,8 @@ BEGIN
            'system',
            u.id,
            public.auth_legacy_login_email_key(u.email),
+           u.provider,
+           u.provider_subject,
            u.provider,
            u.provider_subject,
            'STAGED'
@@ -467,7 +479,8 @@ BEGIN
        AND source_kind = 'system_user'
        AND (normalized_email = 'system@system.invalid' OR right(normalized_email, 13) = '@keys.invalid');
 
-    -- A non-ASCII address has no key the database can compute without its collation (r11 D8): held for the repair.
+    -- An address whose live key is not ASCII has none the database can compute without its collation (r11 D8, r14 N4): held
+    -- for the repair. A spelling whose live key is ASCII is keyed above and compared with every other address below.
     UPDATE public.auth_directory_inventory
        SET disposition = 'CONFLICT_UNREPRESENTABLE_EMAIL',
            conflict_detail = 'non-ASCII address held for repair',
@@ -602,13 +615,15 @@ BEGIN
         EXECUTE $biz$
             INSERT INTO public.auth_directory_inventory (
                 inventory_generation, source_kind, source_id, side, owner_id,
-                raw_issuer, raw_subject, disposition
+                raw_issuer, raw_subject, witnessed_issuer, witnessed_subject, disposition
             )
             SELECT 1,
                    'business_identity_link',
                    l.id,
                    'business',
                    l.principal_id,
+                   l.issuer,
+                   l.subject,
                    l.issuer,
                    l.subject,
                    'STAGED'
@@ -880,4 +895,51 @@ END
 $inventory$;
 
 REVOKE ALL ON FUNCTION public.auth_directory_inventory_facts(public.auth_directory_readiness, BOOLEAN)
+FROM PUBLIC, "${runtimeRole}";
+
+-- ---------------------------------------------------------------------------
+-- 11. The external credentials V78 witnessed, by the key that reserves them (#1337 r14 N1)
+--
+--     One row per staged source, not recorded as gone for good, whose witnessed pair is an external credential the
+--     directory can hold and whose namespace is known now: VERIFIED at the provider's current revision. A person's
+--     registration ID names the provider; a link's is the OIDC provider whose verified namespace equals its issuer. A
+--     witness that resolves to nothing has no row here and is refused at the claim instead.
+-- ---------------------------------------------------------------------------
+
+CREATE FUNCTION public.auth_directory_witnessed_credentials(generation BIGINT) RETURNS TABLE (
+    source_kind TEXT,
+    source_id UUID,
+    side TEXT,
+    owner_id UUID,
+    settled BOOLEAN,
+    provider_id UUID,
+    provider_revision BIGINT,
+    namespace_kind TEXT,
+    namespace_value TEXT,
+    subject TEXT
+)
+LANGUAGE sql STABLE
+SET search_path = pg_catalog
+AS $witnessed$
+    SELECT inv.source_kind, inv.source_id, inv.side, inv.owner_id,
+           inv.disposition IN ('RECONCILED', 'QUARANTINED_NO_EMAIL'),
+           p.id, p.revision, ns.namespace_kind, ns.namespace_value, inv.witnessed_subject
+      FROM public.auth_directory_inventory inv
+      JOIN public.auth_providers p
+        ON CASE inv.side
+               WHEN 'system' THEN p.registration_id = inv.witnessed_issuer
+               ELSE p.protocol = 'oidc'
+           END
+      JOIN public.auth_provider_namespaces ns
+        ON ns.provider_id = p.id AND ns.provider_revision = p.revision AND ns.state = 'VERIFIED'
+     WHERE inv.inventory_generation = generation
+       AND inv.decision_outcome IS DISTINCT FROM 'source_removed'
+       AND (inv.side = 'business' OR inv.witnessed_issuer NOT IN ('bootstrap', 'local'))
+       AND (inv.side = 'system' OR (ns.namespace_kind = 'oidc_issuer' AND ns.namespace_value = inv.witnessed_issuer))
+       -- Same predicate as chk_auth_identity_bindings_subject.
+       AND btrim(inv.witnessed_subject) <> ''
+       AND char_length(inv.witnessed_subject) <= 512
+$witnessed$;
+
+REVOKE ALL ON FUNCTION public.auth_directory_witnessed_credentials(BIGINT)
 FROM PUBLIC, "${runtimeRole}";

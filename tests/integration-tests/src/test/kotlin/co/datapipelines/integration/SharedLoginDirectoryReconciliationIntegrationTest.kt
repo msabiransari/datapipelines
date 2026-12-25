@@ -23,6 +23,7 @@ import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.sql.SQLException
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -744,8 +745,10 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
                         ?.let { "${escape(raw)}: $it" }
                 }
             mismatches shouldBe emptyList()
-            // An address with a character outside ASCII is held, never keyed by the database.
-            people.filter { (_, raw) -> raw.any { it.code >= ASCII_LIMIT } }.forEach { (person, raw) ->
+            // An address whose live key has a character outside ASCII is held, never keyed by the database (r14 N4).
+            val held = people.filter { (_, raw) -> LoginEmailNormalizer.normalizeOrNull(raw).orEmpty().any { it.code >= ASCII_LIMIT } }
+            held.map { (_, raw) -> escape(raw) }.sorted() shouldBe HELD_VECTORS
+            held.forEach { (person, raw) ->
                 withClue(escape(raw)) { db.disposition(person) shouldBe "CONFLICT_UNREPRESENTABLE_EMAIL" }
             }
             db.jdbc.queryForObject("SELECT count(*) FROM pg_collation WHERE collname = ?", Long::class.java, TURKISH) == 1L
@@ -753,7 +756,7 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
 
     /**
      * What is wrong with one staged vector, or null: the row must be held exactly when the live writer refuses the address
-     * (or it is not ASCII), and a row that is not held carries the live key on both the identity and the account.
+     * (or its key is not ASCII), and a row that is not held carries the live key on both the identity and the account.
      */
     private fun mismatchOf(
         raw: String,
@@ -765,11 +768,134 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         val held = disposition?.startsWith("CONFLICT_") == true
         return when {
             live == null && !held -> "refused by the live writer but $disposition"
-            live != null && raw.all { it.code < ASCII_LIMIT } && held -> "accepted by the live writer but $disposition"
+            live != null && live.all { it.code < ASCII_LIMIT } && held -> "accepted by the live writer but $disposition"
             held && key != null -> "held with a directory row"
             !held && (key != live || stored != live) -> "keyed '$key', live '$live'"
             else -> null
         }
+    }
+
+    /**
+     * #1337 r14 N4: for every Unicode code point (NUL and the surrogates left out) before, after and inside an address, the
+     * staged key is Kotlin's `trim()` and `lowercase(Locale.ROOT)` when that is ASCII and nothing otherwise. The database
+     * computes all of them in one statement and answers only the keys it gives, so a missing one and an extra one both show.
+     */
+    @Test
+    fun `the staged key equals the live rule for every code point in every place, on the default and a Turkish collation`() {
+        val db = v77("reconcile_every_code_point_1337")
+        db.migratePublic("78")
+        val expected =
+            (1..Character.MAX_CODE_POINT)
+                .filter { it !in SURROGATES }
+                .flatMap { code ->
+                    val c = String(Character.toChars(code))
+                    listOf("${c}ab@example.test", "ab@example.test$c", "a${c}b@example.test").mapIndexedNotNull { place, raw ->
+                        val live = raw.trim().lowercase(Locale.ROOT)
+                        if (live.all { it.code < ASCII_LIMIT }) "$code|$place|$live" else null
+                    }
+                }.toSet()
+        // Every ASCII character in three places, and the Unicode spaces and the Kelvin sign where they give an ASCII key.
+        withClue("the live rule's own answers") { (expected.size > ASCII_KEYS) shouldBe true }
+        val turkish = count(db, "SELECT count(*) FROM pg_collation WHERE collname = '$TURKISH'") == 1L
+        listOfNotNull("default", TURKISH.takeIf { turkish }).forEach { collation ->
+            val keys =
+                db.jdbc.queryForList(
+                    """
+                    SELECT code || '|' || place || '|' || key
+                      FROM (
+                          SELECT c.code, p.place,
+                                 public.auth_legacy_login_email_key((
+                                     CASE p.place
+                                         WHEN 0 THEN chr(c.code) || 'ab@example.test'
+                                         WHEN 1 THEN 'ab@example.test' || chr(c.code)
+                                         ELSE 'a' || chr(c.code) || 'b@example.test'
+                                     END
+                                 ) COLLATE "$collation") AS key
+                            FROM generate_series(1, ${Character.MAX_CODE_POINT}) AS c (code)
+                           CROSS JOIN (VALUES (0), (1), (2)) AS p (place)
+                           WHERE c.code NOT BETWEEN ${SURROGATES.first} AND ${SURROGATES.last}
+                      ) every
+                     WHERE key IS NOT NULL
+                    """.trimIndent(),
+                    String::class.java,
+                )
+            withClue("$collation: keyed otherwise") { (keys.toSet() - expected).map(::escape).sorted() shouldBe emptyList() }
+            withClue("$collation: not keyed") { (expected - keys.toSet()).map(::escape).sorted() shouldBe emptyList() }
+            println("N4 code points: collation $collation gave ${keys.size} keys, all equal to the live rule")
+        }
+    }
+
+    /** A spelling with the Kelvin sign or a no-break space is the same login as its plain ASCII twin, so neither person wins. */
+    @ParameterizedTest
+    @ValueSource(strings = ["\u212Aelvin@example.test", "\u00A0kelvin@example.test"])
+    fun `an ASCII person and a twin whose spelling has the same live key are both disputed`(spelling: String) {
+        val db = v77("reconcile_unicode_twin_${spelling.first().code}_1337")
+        val plain = db.legacyUser("kelvin@example.test", "local", "plain")
+        val twin = db.legacyUser(spelling, "local", "twin")
+        val admin = db.legacyUser("ws-admin@example.test", "local", "ws-admin@example.test")
+        db.legacyFactor(plain)
+        val session = LegacySessions.password(plain, "kelvin@example.test")
+        db.migratePublic("78")
+        repeat(RESTARTS) {
+            db.reconcile()
+            db.readiness() shouldBe "HELD:inventory_conflicts_outstanding"
+            listOf(plain, twin).map(db::disposition) shouldBe List(2) { "CONFLICT_DUPLICATE_EMAIL" }
+            listOf(plain, twin).map(db.secondConnection()::identityOf) shouldBe listOf(null, null)
+        }
+        db.jdbc.update("INSERT INTO public.workspaces (id, name, display_name) VALUES (gen_random_uuid(), 'twin-add', 'Add')")
+        val principal = AuthenticatedPrincipal(admin, "ws-admin@example.test", "Admin", AuthMethod.OIDC, superAdmin = true)
+        db.replica().use { replica ->
+            val refused = replica.useSession(session)
+            refused.principal shouldBe null
+            refused.error?.code shouldBe "auth.session.invalid"
+            replica.signIn().workspaces.addMember(principal, "twin-add", "kelvin@example.test", WorkspaceRole.AUTHOR) shouldBe
+                WorkspaceService.AddMemberOutcome.Invited("kelvin@example.test", WorkspaceRole.AUTHOR)
+        }
+        count(db, "SELECT count(*) FROM public.workspace_members WHERE user_id IN ('$plain', '$twin')") shouldBe 0L
+    }
+
+    /** Only proved keys can be compared, so a repaired non-ASCII address waits until every other one is proved (r14 N4). */
+    @Test
+    fun `a repaired non-ASCII address waits for the other unproved one and an ASCII repair does not`() {
+        val db = v77("reconcile_non_ascii_twins_1337")
+        val upper = db.legacyUser("JOS\u00C9@EXAMPLE.TEST", "local", "upper")
+        val lower = db.legacyUser("jos\u00E9@example.test", "local", "lower")
+        val plain = db.legacyUser("no-at-sign", "local", "plain")
+        db.migratePublic("78")
+        db.reconcile()
+        val second = db.secondConnection()
+        listOf(upper, lower).map(db::disposition) shouldBe List(2) { "CONFLICT_UNREPRESENTABLE_EMAIL" }
+
+        db.repair(plain, correctedEmail = "plain@example.test")
+        db.repair(upper, correctedEmail = "jos\u00E9@example.test")
+        repeat(RESTARTS) {
+            db.reconcile()
+            second.identityOf(plain) shouldBe "plain@example.test"
+            db.disposition(upper) shouldBe "CONFLICT_UNREPRESENTABLE_EMAIL"
+            db.jdbc.queryForObject(
+                "SELECT conflict_detail FROM public.auth_directory_inventory WHERE source_id = ?",
+                String::class.java,
+                upper,
+            ) shouldBe "another non-ASCII address is still unproved"
+            listOf(upper, lower).map(second::identityOf) shouldBe listOf(null, null)
+        }
+
+        // Both proved to be one login: neither is chosen.
+        db.runbook.decide {
+            address(lower, "jos\u00E9@example.test")
+            listOf(upper, lower).forEach { release("system_user", it) }
+        }
+        db.reconcile()
+        listOf(upper, lower).map(db::disposition) shouldBe List(2) { "CONFLICT_DUPLICATE_EMAIL" }
+        listOf(upper, lower).map(second::identityOf) shouldBe listOf(null, null)
+
+        db.runbook.decide {
+            address(lower, "jos\u00E9.second@example.test")
+            listOf(upper, lower).forEach { release("system_user", it) }
+        }
+        db.reconcile()
+        db.readiness() shouldBe "READY:-"
+        listOf(upper, lower).map(second::identityOf) shouldBe listOf("jos\u00E9@example.test", "jos\u00E9.second@example.test")
     }
 
     @Test
@@ -879,7 +1005,9 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
             listOf(
                 "business:$controlPrincipal:$ISSUER:subject-control:QUARANTINED",
                 "business:$principal:$ISSUER:subject-current:QUARANTINED",
+                "business:$principal:$ISSUER:subject-witnessed:REVOKED",
             ).sorted()
+        assertTombstone(db, principal, "subject-witnessed", identityOwned = false)
         db.stagedRecord(link) shouldBe "QUARANTINED_NO_EMAIL|$principal|$ISSUER|subject-witnessed"
         db.stagedRecord(control) shouldBe "QUARANTINED_NO_EMAIL|$controlPrincipal|$ISSUER|subject-control"
         // A start after READY still accepts the decision and the binding it names.
@@ -911,7 +1039,8 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         db.disposition(link) shouldBe "CONFLICT_AMBIGUOUS_OWNER"
         db.runbook.decide { acceptLinkCredential(link, ISSUER, "subject-current") }
         db.startDirectorySteps(business = true) shouldBe null
-        db.bindings().single().substringAfter(ISSUER) shouldBe ":subject-current:QUARANTINED"
+        db.bindings().map { it.substringAfter(ISSUER) }.sorted() shouldBe
+            listOf(":subject-current:QUARANTINED", ":subject-witnessed:REVOKED")
     }
 
     private fun assertPairCheck(error: DataAccessException) {
@@ -1071,8 +1200,10 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
             db.startDirectorySteps(business = true) shouldBe null
             db.readiness() shouldBe "READY:-"
             db.stagedRecord(person) shouldBe "RECONCILED|$person|corp|subject-witnessed"
-            db.bindingsOf(person) shouldBe listOf("system:$person:$ISSUER:subject-current:ACTIVE")
+            db.bindingsOf(person).sorted() shouldBe
+                listOf("system:$person:$ISSUER:subject-current:ACTIVE", "system:$person:$ISSUER:subject-witnessed:REVOKED")
         }
+        assertTombstone(db, person, "subject-witnessed", identityOwned = true)
         db.replica().use { replica ->
             replica
                 .returning(ISSUER, "subject-current")
@@ -1097,9 +1228,12 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         db.bindingsOf(person) shouldBe listOf("system:$person:$ISSUER:subject-witnessed:ACTIVE")
     }
 
-    /** Someone else may prove the witnessed credential later, so only the operator's decision says the person gives it up. */
+    /**
+     * #1337 r14 N1: the operator's decision says the person gives the witnessed credential up, and the credential stays reserved
+     * all the same: one tombstone in the person's name, the same row on every later start, refused to everybody.
+     */
     @Test
-    fun `a person reset while the directory is held settles only after a release and without a binding`() {
+    fun `a person reset while the directory is held settles only after a release and leaves a tombstone nobody can claim`() {
         val (db, person) = stagedPerson("person_reset_held", business = true)
         val admin = db.userId("control@example.test")
         db.replica().use { it.resetIdentity(person, admin) shouldBe true }
@@ -1108,15 +1242,253 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         repeat(RESTARTS) {
             db.startDirectorySteps(business = true)
             assertPersonHeld(db, person)
+            db.bindingsOf(person) shouldBe emptyList()
         }
         db.runbook.decide { release("system_user", person) }
+        var tombstone: String? = null
+        repeat(RESTARTS + 1) { start ->
+            db.startDirectorySteps(business = true) shouldBe null
+            withClue("start $start after the release") {
+                db.readiness() shouldBe "READY:-"
+                db.stagedRecord(person) shouldBe "RECONCILED|$person|corp|subject-witnessed"
+                db.settledBinding(person) shouldBe null
+                db.bindingsOf(person) shouldBe listOf("system:$person:$ISSUER:subject-witnessed:REVOKED")
+                val row = db.bindingRow("subject-witnessed")
+                tombstone?.let { row shouldBe it }
+                tombstone = row
+            }
+        }
+        assertTombstone(db, person, "subject-witnessed", identityOwned = true)
+        db.secondConnection().storedLogin(person) shouldBe "$STAGED_EMAIL|bootstrap|$STAGED_EMAIL"
+        assertUnclaimable(db, "corp", ISSUER, "subject-witnessed", formerOwner = STAGED_EMAIL)
+
+        // Putting the old credential back and releasing the row again revives nothing: the tombstone is final.
+        db.nameCredential(person, "corp", "subject-witnessed")
+        db.runbook.decide { release("system_user", person) }
+        db.startDirectorySteps(business = true) shouldBe null
+        db.bindingRow("subject-witnessed") shouldBe tombstone
+        db.bindingsOf(person) shouldBe listOf("system:$person:$ISSUER:subject-witnessed:REVOKED")
+    }
+
+    /** Block B replaces the credential of a person with an address dispute; the one V78 read is still theirs to give up only. */
+    @Test
+    fun `a replaced staged credential leaves the one the upgrade read as a tombstone`() {
+        val db = v77("reconcile_block_b_witness_1337")
+        db.oidcProviderBeforeV78("corp", ISSUER)
+        val person = db.legacyUser("no-at-sign", "corp", "subject-witnessed")
+        db.migratePublic("78")
+        db.oidcNamespace("corp", ISSUER)
+        db.reconcile()
+        db.disposition(person) shouldBe "CONFLICT_UNREPRESENTABLE_EMAIL"
+        db.bindings() shouldBe emptyList()
+
+        db.runbook.decide {
+            address(person, STAGED_EMAIL)
+            stagedCredential(person, "corp", "subject-proved")
+            release("system_user", person)
+        }
+        repeat(RESTARTS) {
+            db.reconcile()
+            db.readiness() shouldBe "READY:-"
+            db.stagedRecord(person) shouldBe "RECONCILED|$person|corp|subject-proved"
+            db.bindingsOf(person).sorted() shouldBe
+                listOf("system:$person:$ISSUER:subject-proved:ACTIVE", "system:$person:$ISSUER:subject-witnessed:REVOKED")
+        }
+        assertTombstone(db, person, "subject-witnessed", identityOwned = true)
+        assertUnclaimable(db, "corp", ISSUER, "subject-witnessed", formerOwner = null)
+    }
+
+    /** Block C: Business V3 stops on a key somebody else holds, so the person's tombstone must not come before the link's binding. */
+    @Test
+    fun `a credential awarded to the Business link gets no tombstone before V3 and none after it`() {
+        val db = v77("reconcile_block_c_witness_1337")
+        db.oidcProviderBeforeV78("corp", ISSUER)
+        db.migrateBusiness("1")
+        val person = db.legacyUser(STAGED_EMAIL, "corp", "subject-witnessed")
+        val principal = db.businessHuman()
+        val link = db.legacyLink(principal, ISSUER, "subject-witnessed", "ACTIVE")
+        db.migratePublic("78")
+        db.oidcNamespace("corp", ISSUER)
+        db.migrateBusiness("2")
+        db.reconcile()
+        listOf(person, link).map(db::disposition) shouldBe List(2) { "CONFLICT_DUPLICATE_CREDENTIAL" }
+
+        db.runbook.decide {
+            awardToBusiness(person)
+            release("system_user", person)
+            release("business_identity_link", link)
+        }
+        repeat(RESTARTS) {
+            db.reconcile()
+            db.disposition(person) shouldBe "RECONCILED"
+            db.bindings() shouldBe emptyList()
+        }
         repeat(RESTARTS) {
             db.startDirectorySteps(business = true) shouldBe null
             db.readiness() shouldBe "READY:-"
-            db.stagedRecord(person) shouldBe "RECONCILED|$person|corp|subject-witnessed"
-            db.bindingsOf(person) shouldBe emptyList()
+            db.bindings() shouldBe listOf("business:$principal:$ISSUER:subject-witnessed:QUARANTINED")
         }
-        db.secondConnection().storedLogin(person) shouldBe "$STAGED_EMAIL|bootstrap|$STAGED_EMAIL"
+    }
+
+    /** Two people name one credential: the one who gives it up is settled first and must not take it from the undecided other. */
+    @Test
+    fun `a tombstone waits while another person who names the credential is undecided`() {
+        val db = v77("reconcile_tombstone_waits_1337")
+        db.oidcProviderBeforeV78("corp", ISSUER)
+        val gives = db.legacyUser(STAGED_EMAIL, "corp", "subject-shared")
+        val keeps = db.legacyUser("keeps@example.test", "corp-oauth", "subject-shared")
+        db.migratePublic("78")
+        db.oidcNamespace("corp", ISSUER)
+        db.oauthAlias("corp-oauth", ISSUER)
+        db.reconcile()
+        listOf(gives, keeps).map(db::disposition) shouldBe List(2) { "CONFLICT_DUPLICATE_CREDENTIAL" }
+
+        db.nameCredential(gives, "bootstrap", STAGED_EMAIL)
+        db.runbook.decide { release("system_user", gives) }
+        repeat(RESTARTS) {
+            db.reconcile()
+            db.readiness() shouldBe "HELD:inventory_conflicts_outstanding"
+            db.disposition(gives) shouldBe "RECONCILED"
+            db.bindings() shouldBe emptyList()
+        }
+        db.runbook.decide { release("system_user", keeps) }
+        repeat(RESTARTS) {
+            db.reconcile()
+            db.readiness() shouldBe "READY:-"
+            db.bindings() shouldBe listOf("system:$keeps:$ISSUER:subject-shared:ACTIVE")
+        }
+    }
+
+    /** Only the tombstone of a credential the owner's own staged link witnessed needs no link; every other orphan still holds. */
+    @ParameterizedTest
+    @CsvSource("subject-unknown,QUARANTINED,false", "subject-unknown,REVOKED,false", "subject-witnessed,REVOKED,true")
+    fun `a Business binding without a link that its owner's staged row did not witness holds`(
+        subject: String,
+        state: String,
+        replacesTombstone: Boolean,
+    ) {
+        val (db, link) = restoredLink("orphan_${subject.replace('-', '_')}_$state".lowercase())
+        db.reconcile()
+        db.runbook.decide { acceptLinkCredential(link, ISSUER, "subject-current") }
+        db.startDirectorySteps(business = true) shouldBe null
+        db.readiness() shouldBe "READY:-"
+        if (replacesTombstone) {
+            db.jdbc.update("DELETE FROM public.auth_identity_bindings WHERE subject = ? AND state = 'REVOKED'", subject) shouldBe 1
+        }
+        db.jdbc.update(
+            "INSERT INTO public.auth_identity_bindings (id, side, local_account_id, provider_id, provider_revision, namespace_kind, " +
+                "namespace_value, subject, state, ever_active, revoked_at) VALUES (gen_random_uuid(), 'business', gen_random_uuid(), " +
+                "?, 1, 'oidc_issuer', ?, ?, ?, FALSE, CASE WHEN ? = 'REVOKED' THEN NOW() END)",
+            db.provider("corp"),
+            ISSUER,
+            subject,
+            state,
+            state,
+        ) shouldBe 1
+        repeat(RESTARTS) {
+            db.reconcile()
+            db.readiness() shouldBe "HELD:business_bindings_unmatched"
+        }
+    }
+
+    /**
+     * A person whose provider is not registered any more has no key to reserve and is not held for it. The claim refuses the
+     * credential as soon as the registration, or a reviewed alias of its namespace, is there; the next start writes the row.
+     */
+    @Test
+    fun `a given-up credential of an unknown provider is refused at the claim and becomes a tombstone at the next start`() {
+        val db = v77("reconcile_unresolved_person_1337")
+        val person = db.legacyUser(STAGED_EMAIL, "corp", "subject-witnessed")
+        val admin = db.legacyUser("admin@example.test", "local", "admin@example.test")
+        db.migratePublic("78")
+        db.reconcile()
+        db.disposition(person) shouldBe "CONFLICT_UNMAPPED_NAMESPACE"
+        db.replica().use { it.resetIdentity(person, admin) shouldBe true }
+        db.runbook.decide { release("system_user", person) }
+        repeat(RESTARTS) {
+            db.reconcile()
+            db.readiness() shouldBe "READY:-"
+            db.bindings() shouldBe emptyList()
+        }
+
+        db.oidcProvider("corp", ISSUER)
+        db.oauthAlias("corp-oauth", ISSUER)
+        listOf("corp", "corp-oauth").forEach { registration ->
+            withClue(registration) { assertUnclaimable(db, registration, ISSUER, "subject-witnessed", formerOwner = STAGED_EMAIL) }
+        }
+        repeat(RESTARTS) {
+            db.reconcile()
+            db.readiness() shouldBe "READY:-"
+            db.bindingsOf(person) shouldBe listOf("system:$person:$ISSUER:subject-witnessed:REVOKED")
+        }
+        assertTombstone(db, person, "subject-witnessed", identityOwned = true)
+    }
+
+    /** The witness of a link names its issuer itself, so a claim under that issuer is refused whatever registration brings it. */
+    @Test
+    fun `a given-up link credential of an unknown issuer is refused at the claim and becomes a tombstone at the next start`() {
+        val db = v77("reconcile_unresolved_link_1337")
+        db.oidcProviderBeforeV78("corp", ISSUER)
+        db.migrateBusiness("1")
+        val principal = db.businessHuman()
+        val link = db.legacyLink(principal, OTHER_ISSUER, "subject-witnessed", "ACTIVE")
+        db.migratePublic("78")
+        db.oidcNamespace("corp", ISSUER)
+        db.jdbc.update(
+            "UPDATE business_auth.identity_links SET issuer = ?, subject = 'subject-current' WHERE id = ?",
+            ISSUER,
+            link,
+        ) shouldBe 1
+        db.startDirectorySteps(business = true)
+        db.disposition(link) shouldBe "CONFLICT_AMBIGUOUS_OWNER"
+        db.runbook.decide { acceptLinkCredential(link, ISSUER, "subject-current") }
+        db.startDirectorySteps(business = true) shouldBe null
+        db.readiness() shouldBe "READY:-"
+        val current = "business:$principal:$ISSUER:subject-current:QUARANTINED"
+        db.bindings() shouldBe listOf(current)
+
+        db.oidcProvider("other", OTHER_ISSUER)
+        assertUnclaimable(db, "other", OTHER_ISSUER, "subject-witnessed", formerOwner = null)
+        repeat(RESTARTS) {
+            db.reconcile()
+            db.readiness() shouldBe "READY:-"
+            db.bindings().filter { it.startsWith("business:") }.sorted() shouldBe
+                listOf(current, "business:$principal:$OTHER_ISSUER:subject-witnessed:REVOKED").sorted()
+        }
+        assertTombstone(db, principal, "subject-witnessed", identityOwned = false)
+    }
+
+    /**
+     * #1337 r14 N3: a binding's revision is one of its own registration. A return through a reviewed alias at another revision
+     * completes and leaves the stored pair alone, so the next start finds the namespace the pair names.
+     */
+    @Test
+    fun `a return through an alias keeps the binding's own provider and revision and the next start is READY`() {
+        val (db, person) = stagedPerson("alias_return", business = false)
+        db.reconcile()
+        db.readiness() shouldBe "READY:-"
+        val corp = db.provider("corp")
+        val storedPair = {
+            db.jdbc.queryForObject(
+                "SELECT provider_id || '@' || provider_revision FROM public.auth_identity_bindings WHERE subject = 'subject-witnessed'",
+                String::class.java,
+            )
+        }
+        db.oauthAlias("corp-oauth", ISSUER)
+        db.advance("corp-oauth")
+        db.replica().use { replica ->
+            replica.returningThrough(db.provider("corp-oauth"), 2L, ISSUER, "subject-witnessed").user.id shouldBe person
+        }
+        storedPair() shouldBe "$corp@1"
+        db.reconcile()
+        db.readiness() shouldBe "READY:-"
+
+        // Control: the binding's own registration moved on, and a return through it stores the revision it proved.
+        db.advance("corp")
+        db.replica().use { it.returningThrough(corp, 2L, ISSUER, "subject-witnessed").user.id shouldBe person }
+        storedPair() shouldBe "$corp@2"
+        db.reconcile()
+        db.readiness() shouldBe "READY:-"
     }
 
     /** A credential claimed after READY is not the checkpoint's: a restored staged row settles on it only by a decision. */
@@ -1177,7 +1549,8 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
             db.readiness() shouldBe "READY:-"
             db.stagedRecord(person) shouldBe "RECONCILED|$person|corp|subject-witnessed"
             db.settledBinding(person) shouldBe null
-            db.bindingsOf(person) shouldBe listOf("system:$person:$ISSUER:subject-current:REVOKED")
+            db.bindingsOf(person).sorted() shouldBe
+                listOf("system:$person:$ISSUER:subject-current:REVOKED", "system:$person:$ISSUER:subject-witnessed:REVOKED")
         }
     }
 
@@ -1316,14 +1689,70 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         accepted(db, person) shouldBe decided
     }
 
+    /** The tombstone of [subject]: revoked for good in its former owner's name, on the owner's directory row when they have one. */
+    private fun assertTombstone(
+        db: UpgradedInstallation,
+        owner: UUID,
+        subject: String,
+        identityOwned: Boolean,
+    ) = db.jdbc.queryForMap(
+        "SELECT b.state, b.ever_active, b.revoked_at IS NOT NULL AS ended, b.local_account_id, b.generation > 0 AS generated, " +
+            "b.identity_id IS NOT DISTINCT FROM (SELECT i.id FROM public.auth_identities i WHERE i.local_account_id = ?) AS owned, " +
+            "b.identity_id IS NOT NULL AS named FROM public.auth_identity_bindings b WHERE b.subject = ?",
+        owner,
+        subject,
+    ) shouldBe
+        mapOf(
+            "state" to "REVOKED",
+            "ever_active" to true,
+            "ended" to true,
+            "local_account_id" to owner,
+            "generated" to true,
+            "owned" to true,
+            "named" to identityOwned,
+        )
+
+    /**
+     * The credential is refused through the real directory writer to a second System person, to a Business enrollment and to
+     * [formerOwner], with no new row; an unwitnessed subject of the same registration is accepted.
+     */
+    private fun assertUnclaimable(
+        db: UpgradedInstallation,
+        registration: String,
+        issuer: String,
+        subject: String,
+        formerOwner: String?,
+    ) = db.replica().use { replica ->
+        val provider = db.provider(registration)
+        val before = db.logins()
+        listOfNotNull("newcomer.$registration@example.test", formerOwner).forEach { email ->
+            shouldThrow<DirectoryReservationConflictException> {
+                replica.federatedClaim(email, provider, issuer, subject, registration)
+            }.reasonCode shouldBe SharedLoginDirectoryReasons.CREDENTIAL_UNAVAILABLE
+        }
+        replica
+            .businessReservation(UUID.randomUUID(), "enrolled.$registration@example.test", provider, issuer, subject)
+            .shouldBeInstanceOf<DirectoryReservationOutcome.Conflict>()
+            .reasonCode shouldBe SharedLoginDirectoryReasons.CREDENTIAL_UNAVAILABLE
+        db.logins() shouldBe before
+        val fresh = "subject-fresh-$registration"
+        val claimed = replica.federatedClaim("newcomer.$registration@example.test", provider, issuer, fresh, registration).user
+        db.bindingsOf(claimed.id) shouldBe listOf("system:${claimed.id}:$issuer:$fresh:ACTIVE")
+    }
+
     private fun UpgradedInstallation.userId(email: String): UUID =
         requireNotNull(jdbc.queryForObject("SELECT id FROM public.users WHERE email = ?", UUID::class.java, email))
 
     private fun UpgradedInstallation.bindingsOf(person: UUID): List<String> = bindings().filter { it.startsWith("system:$person:") }
 
+    /** The active binding of the person; a tombstone they left is not it. */
     private fun UpgradedInstallation.bindingId(person: UUID): UUID =
         requireNotNull(
-            jdbc.queryForObject("SELECT id FROM public.auth_identity_bindings WHERE local_account_id = ?", UUID::class.java, person),
+            jdbc.queryForObject(
+                "SELECT id FROM public.auth_identity_bindings WHERE local_account_id = ? AND state = 'ACTIVE'",
+                UUID::class.java,
+                person,
+            ),
         )
 
     /** The binding the staged row says it settled on. */
@@ -1365,6 +1794,11 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         const val TURKISH = "tr-x-icu"
         const val ASCII_LIMIT = 0x80
         const val HEX = 16
+        const val ASCII_KEYS = 300
+        val SURROGATES = 0xD800..0xDFFF
+
+        /** The vectors whose live key is not ASCII, as [escape] writes them. */
+        val HELD_VECTORS = listOf("JOS\\u00C9@EXAMPLE.COM", "\\u0130LKER@EXAMPLE.COM", "\\u0131lker@example.com").sorted()
         const val CONTRADICTION = "link credential differs from the staged credential"
         const val PERSON_CONTRADICTION = "person credential differs from the staged credential"
         const val OTHER_ISSUER = "https://other.example"

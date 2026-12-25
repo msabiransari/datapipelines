@@ -48,7 +48,8 @@ internal object DirectoryKeyClaims {
     /**
      * Joins an existing binding of the same owner, when it is active or when this exact intent wrote it. A subject bound
      * through another registration of the same OAuth2 service is not joined; a reviewed OIDC alias is (r11 D1,
-     * [VerifiedCredentialInput.mayUseBindingOf]).
+     * [VerifiedCredentialInput.mayUseBindingOf]). A credential the upgrade witnessed and nobody holds stays reserved for
+     * good, from its former owner too (r14 N1); the readiness row held `FOR SHARE` keeps that answer true until the insert.
      */
     fun claimBinding(
         session: DirectoryWriteSession<*>,
@@ -58,6 +59,9 @@ internal object DirectoryKeyClaims {
         val credential = credentialOf(session)
         val command = session.command
         if (identity.side == LoginSide.SYSTEM && holdsAnotherCredential(session, identity, credential)) {
+            session.conflict(SharedLoginDirectoryReasons.CREDENTIAL_UNAVAILABLE)
+        }
+        if (session.repository.isWitnessedCredentialUnbound(credential)) {
             session.conflict(SharedLoginDirectoryReasons.CREDENTIAL_UNAVAILABLE)
         }
         val inserted =

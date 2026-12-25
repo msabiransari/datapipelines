@@ -61,6 +61,7 @@ class OAuth2IdentityUserService(
 
     override fun loadUser(userRequest: OAuth2UserRequest): OAuth2User {
         val registration = userRequest.clientRegistration
+        requireVerifiedNamespace(registration.registrationId)
         val nameAttribute = registration.providerDetails.userInfoEndpoint.userNameAttributeName
         val user =
             try {
@@ -90,6 +91,19 @@ class OAuth2IdentityUserService(
         }
         val present = attributes.entries.mapNotNull { (key, value) -> value?.let { key to it } }.toMap()
         return DefaultOAuth2User(user.authorities, present, nameAttribute)
+    }
+
+    /**
+     * With a registry, the access token goes to the user-info and emails endpoints only while the registration's identity
+     * namespace is verified at its current revision (#1337 r14 N2). The error is the one Spring gives for a registration
+     * that is not available, so neither the public answer nor the audit row says why.
+     */
+    private fun requireVerifiedNamespace(registrationId: String) {
+        val repository = providerRepository ?: return
+        val row = repository.findProviderByRegistrationId(registrationId)
+        if (row != null && repository.hasVerifiedNamespace(row)) return
+        log.warn(UNVERIFIED_SIGN_IN_REFUSED, registrationId)
+        throw OAuth2AuthenticationException(OAuth2Error(REGISTRATION_UNAVAILABLE))
     }
 
     /**
@@ -198,6 +212,9 @@ class OAuth2IdentityUserService(
 
         /** Spring's own code for a malformed user-info answer, reused for the missing subject. */
         const val INVALID_USER_INFO_RESPONSE = "invalid_user_info_response"
+
+        /** Spring's own code for a callback whose registration is not available (`OAuth2LoginAuthenticationFilter`). */
+        const val REGISTRATION_UNAVAILABLE = "client_registration_not_found"
 
         private val ROWS = object : ParameterizedTypeReference<List<Any?>>() {}
     }

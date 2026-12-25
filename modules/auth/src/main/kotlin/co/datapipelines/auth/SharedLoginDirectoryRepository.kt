@@ -290,6 +290,50 @@ class SharedLoginDirectoryRepository(
             localAccountId,
         )
 
+    /**
+     * Whether no binding holds this credential although the V78 upgrade witnessed it on a person or a Business link that is
+     * not recorded as gone for good (#1337 r14 N1). The reconciliation writes a tombstone for every witness it can resolve;
+     * this covers one whose registration had no verified namespace at that time, until the next start writes it. A person's
+     * registration counts with any revision whose namespace was verified, so moving the registration on frees nothing.
+     */
+    fun isWitnessedCredentialUnbound(credential: VerifiedCredentialInput): Boolean =
+        jdbc.queryForObject(
+            """
+            SELECT EXISTS (
+                       SELECT 1
+                         FROM public.auth_directory_inventory inv
+                        WHERE inv.witnessed_subject = ?
+                          AND inv.decision_outcome IS DISTINCT FROM 'source_removed'
+                          AND CASE inv.side
+                                  WHEN 'business' THEN ? = 'oidc_issuer' AND inv.witnessed_issuer = ?
+                                  ELSE inv.witnessed_issuer NOT IN ('bootstrap', 'local') AND EXISTS (
+                                      SELECT 1
+                                        FROM public.auth_providers p
+                                        JOIN public.auth_provider_namespaces ns ON ns.provider_id = p.id
+                                       WHERE p.registration_id = inv.witnessed_issuer
+                                         AND ns.state = 'VERIFIED'
+                                         AND ns.namespace_kind = ?
+                                         AND ns.namespace_value = ?
+                                  )
+                              END
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1
+                         FROM public.auth_identity_bindings b
+                        WHERE b.namespace_kind = ? AND b.namespace_value = ? AND b.subject = ?
+                   )
+            """,
+            Boolean::class.java,
+            credential.subject,
+            credential.namespaceKind.wire,
+            credential.namespaceValue,
+            credential.namespaceKind.wire,
+            credential.namespaceValue,
+            credential.namespaceKind.wire,
+            credential.namespaceValue,
+            credential.subject,
+        ) == true
+
     /** Serializes an absent-key race on `(namespace_kind, namespace_value, subject)` via unique insert. */
     @Suppress("LongParameterList")
     fun insertBindingIfAbsent(

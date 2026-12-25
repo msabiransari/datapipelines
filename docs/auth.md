@@ -1,6 +1,6 @@
 # Auth & Security Specification
 
-**Status:** v3.118 (revised — see Change Log)
+**Status:** v3.119 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
 **Last updated:** 2026-12-24
@@ -292,6 +292,8 @@ OIDC providers are configured as a **list** in the deployment config. Each provi
 - **GitHub over OAuth 2.0**: exactly `https://github.com/login/oauth/authorize`, `https://github.com/login/oauth/access_token`, `https://api.github.com/user` and the subject attribute `id`; its subjects form their own space, keyed by the provider's UUID. The `id` is the GitHub account's and does not depend on the client, so a client-ID change commits.
 
 Every other `oauth2` entry, and any OAuth 2.0 registration claiming to share an OIDC issuer's subjects (an alias), has no contract: its namespace is stored `QUARANTINED`. No first sign-in, enrollment or claim can reserve a credential through it, and an existing person who signs in through it is held at the upgrade (`CONFLICT_UNMAPPED_NAMESPACE`, [Metadata DB §7.17](metadata-db.md#717-rolling-back-v78-publicauth_-shared-login-directory-and-business-v3-1337)) until a contract for that provider ships. The import, System provider management and the start-up backfill of providers that predate V78 all use this one resolver.
+
+**Such a registration receives nothing (#1337 r14).** While the namespace of a registration is not `VERIFIED` at its current revision, or has no row at that revision, the registration behaves for sign-in as a disabled one: the login page has no button for it, a sign-in cannot start, and the callback of one that had started is refused before the token request, so no authorization code, client secret or access token leaves the server. The user-info and emails endpoints are guarded a second time, right before the access token would be sent. The answer is the one a disabled registration gives; a refused attempt writes one warning log line with the registration ID (`event=auth.provider.sign_in_refused`). It does not count as a remaining sign-in method either, so the last verified provider cannot be switched off on the strength of it. The provider list and detail still show it.
 
 Each provider still accepts `trust-email-without-verified-claim` (default `false`, #187), but since #1337 it opens no sign-in: the first claim of a login address needs `email_verified: true` from the provider whatever the key says, and a credential that is already bound never asks for it (§4.2). An IdP that never emits the claim can not be used for first sign-ins; it must be configured to emit it. The key stays bound so an existing configuration still starts.
 
@@ -2038,6 +2040,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-24 | v3.119 | 1337 r14 (#1337, shared login directory) | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** **§5.1:** a registration without a verified namespace at its current revision has no sign-in button, starts no sign-in and receives no code, secret or token, and it is no remaining sign-in method. |
 | 2026-12-24 | v3.118 | #1338 | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** **§5.7:** a client's origin or a redirect in use is changed only after the live entries that use it have ended (`client_entries_must_be_ended`). |
 | 2026-12-24 | v3.117 | 1337 r11 (#1337, shared login directory) | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** **§4.2:** every registration of a reviewed identity service shares one namespace, and a credential bound through one registration of an `oauth2` service does not sign in through another (a reviewed OIDC alias keeps its issuer's credentials); an `oauth2` entry's email evidence comes only from the emails endpoint its contract pins; every ownership refusal is one `identity_mismatch` answer with one reworded banner, the class kept in the audit `reason`; every human System session use requires the account's ACTIVE directory identity at its own address, and a session ended that way writes `auth.session.login_identity_inactive`. |
 | 2026-12-23 | v3.116 | #1338 | Separate provider entry trust from management revision in §5.7 and require completed withdrawals before replacement. |

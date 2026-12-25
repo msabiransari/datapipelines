@@ -211,6 +211,18 @@ internal class UpgradedInstallation(
         state,
     )
 
+    /** The next revision of a registration with the same trust, so its verified namespace carries over, as a provider edit does. */
+    fun advance(registration: String) {
+        jdbc.update("UPDATE public.auth_providers SET revision = revision + 1 WHERE registration_id = ?", registration) shouldBe 1
+        jdbc.update(
+            "INSERT INTO public.auth_provider_namespaces (provider_id, provider_revision, namespace_kind, namespace_value, " +
+                "subject_rule_id, evidence_revision, state) SELECT p.id, p.revision, n.namespace_kind, n.namespace_value, " +
+                "n.subject_rule_id, n.evidence_revision, n.state FROM public.auth_providers p JOIN public.auth_provider_namespaces n " +
+                "ON n.provider_id = p.id AND n.provider_revision = p.revision - 1 WHERE p.registration_id = ?",
+            registration,
+        ) shouldBe 1
+    }
+
     /** Releases one disputed or restored person back to STAGED with its decision; the next reconciliation judges it. */
     fun repair(
         person: UUID,
@@ -339,6 +351,19 @@ internal class UpgradedInstallation(
     fun bindings(): List<String> =
         jdbc.queryForList(
             "SELECT concat_ws(':', side, local_account_id, namespace_value, subject, state) FROM public.auth_identity_bindings",
+            String::class.java,
+        )
+
+    /** The one binding that holds [subject], whole; a tombstone must stay byte for byte the same row through later starts. */
+    fun bindingRow(subject: String): String? =
+        jdbc.queryForObject("SELECT to_jsonb(b)::text FROM public.auth_identity_bindings b WHERE subject = ?", String::class.java, subject)
+
+    /** Every login the installation knows: who holds which address and which credential, on both sides. */
+    fun logins(): List<String> =
+        jdbc.queryForList(
+            "SELECT concat_ws(':', 'identity', side, local_account_id, normalized_email, state) FROM public.auth_identities " +
+                "UNION ALL SELECT concat_ws(':', 'binding', side, local_account_id, subject, state) FROM public.auth_identity_bindings " +
+                "UNION ALL SELECT concat_ws(':', 'user', id, email, provider, provider_subject) FROM public.users ORDER BY 1",
             String::class.java,
         )
 
@@ -542,13 +567,26 @@ internal class WriterReplica(
         provider: UUID,
         issuer: String,
         subject: String,
+        registration: String = "corp",
     ) = UserService(users, AuthCache(properties), properties, audit, directory).claimFederatedLogin(
         email = email,
         displayName = "Changed",
         pictureUrl = null,
-        provider = "corp",
+        provider = registration,
         providerSubject = subject,
         credential = VerifiedCredentialInput(provider, 1L, NamespaceKind.OIDC_ISSUER, issuer, subject),
+    )
+
+    /** A returning sign-in through [provider] at [revision], as the sign-in callback writes it (#1337 r14 N3). */
+    fun returningThrough(
+        provider: UUID,
+        revision: Long,
+        issuer: String,
+        subject: String,
+    ) = UserService(users, AuthCache(properties), properties, audit, directory).refreshReturningFederated(
+        VerifiedCredentialInput(provider, revision, NamespaceKind.OIDC_ISSUER, issuer, subject),
+        displayName = "Returned",
+        pictureUrl = null,
     )
 
     /** The insert the application writes a reserved person with. */
