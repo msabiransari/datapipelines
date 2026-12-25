@@ -455,6 +455,7 @@ internal class EntryApprovalUpgradeStartupTest : ProviderUpgradeStartupBed() {
                     "public.auth_identities",
                     "public.auth_identity_bindings",
                     "public.auth_directory_inventory",
+                    "public.auth_directory_legacy_registrations",
                     "business_auth.client_redirects",
                     "business_auth.client_audiences",
                     "business_auth.installation",

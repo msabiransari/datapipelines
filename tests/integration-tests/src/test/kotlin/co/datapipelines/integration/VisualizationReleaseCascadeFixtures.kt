@@ -187,6 +187,7 @@ internal class VisualizationReleaseCascadeFixtures(
         // The factor E2eSession.jwt seeded references the user row (#1237).
         execute("DELETE FROM member_authenticators WHERE member_id = ?::uuid", userId)
         execute("DELETE FROM users WHERE id = ?::uuid", userId)
+        execute("DELETE FROM auth_identities WHERE side = 'system' AND local_account_id = ?::uuid", userId)
     }
 
     private fun document(title: String): String =

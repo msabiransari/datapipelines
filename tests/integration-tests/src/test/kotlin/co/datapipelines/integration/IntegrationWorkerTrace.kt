@@ -51,6 +51,8 @@ internal object IntegrationTraceState {
     private val pendingByClass = ConcurrentHashMap<Class<*>, PendingClassTrace>()
     private val capturedCtxIdByClass = ConcurrentHashMap<Class<*>, Int>()
     private val workerPid: Long = ProcessHandle.current().pid()
+    private val directoryBoundaryLock = Any()
+    private var lastObservedDirectoryState: DirectoryBoundaryState.Observed? = null
 
     private data class PendingClassTrace(
         val seq: Int,
@@ -124,13 +126,30 @@ internal object IntegrationTraceState {
                 "kind=${c.kind} group=${c.groupOrDash} dirty=${c.dirty} " +
                 "ctxId=$ctxId pgBoundary=$pgText/$PG_MAX_CONNECTIONS",
         )
+        val directoryState = DirectoryBoundaryGuard.readIfApplicable()
+        println(DirectoryBoundaryGuard.formatTraceLine(workerPid, pending.seq, topClass.name, directoryState))
+        val directoryFailure = evaluateDirectoryBoundary(topClass.name, pending.seq, directoryState)
         if (pgCount != null && pgCount > PG_BOUNDARY_CEILING) {
             throw AssertionError(
                 "Class-boundary pg_stat_activity $pgCount/$PG_MAX_CONNECTIONS exceeded ceiling " +
                     "$PG_BOUNDARY_CEILING after ${topClass.name} (pid=$workerPid seq=${pending.seq})",
             )
         }
+        if (directoryFailure != null) {
+            throw AssertionError(directoryFailure)
+        }
     }
+
+    private fun evaluateDirectoryBoundary(
+        className: String,
+        seq: Int,
+        current: DirectoryBoundaryState,
+    ): String? =
+        synchronized(directoryBoundaryLock) {
+            val decision = DirectoryBoundaryGuard.evaluate(lastObservedDirectoryState, current, className, workerPid, seq)
+            lastObservedDirectoryState = decision.nextRemembered
+            decision.failureMessage
+        }
 
     private fun queryPgBoundaryIfStarted(): Int? {
         if (!SharedE2e.isPostgresStarted) return null

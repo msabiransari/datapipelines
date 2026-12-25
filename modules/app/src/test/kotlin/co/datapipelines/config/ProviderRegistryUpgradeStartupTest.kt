@@ -646,7 +646,8 @@ internal class ProviderRegistryUpgradeStartupTest : ProviderUpgradeStartupBed() 
                 "auth_entry_approvals",
                 "auth_system_entries",
             )
-        val PUBLIC_READ_ONLY = listOf("auth_directory_readiness", "auth_directory_inventory")
+        val PUBLIC_READ_ONLY =
+            listOf("auth_directory_readiness", "auth_directory_inventory", "auth_directory_legacy_registrations")
         val APPEND_ONLY = listOf("auth_registry_audit", "auth_provider_versions", "auth_directory_audit")
     }
 }

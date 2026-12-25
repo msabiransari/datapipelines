@@ -67,7 +67,7 @@ class SharedLoginDirectoryRowsIntegrationTest {
     }
 
     @Test
-    fun `an unresolved person witness reserves its subject under every namespace until verified or source_removed`() {
+    fun `an unknown person witness reserves its subject under every namespace until recorded or source_removed`() {
         val source = UUID.randomUUID()
         val otherProvider = UUID.randomUUID()
         val claimCorp =
@@ -82,7 +82,13 @@ class SharedLoginDirectoryRowsIntegrationTest {
                 source,
                 source,
             )
-            // Unresolved: registration is absent -> refuses every namespace kind and value.
+            // Unknown: no record row -> refuses every namespace kind and value.
+            directory.isWitnessedCredentialUnbound(claimCorp) shouldBe true
+            directory.isWitnessedCredentialUnbound(claimOther) shouldBe true
+            directory.isWitnessedCredentialUnbound(claimOauth) shouldBe true
+
+            // Registering a verified provider under the missing ID later does not resolve it without a record row (r16 W2).
+            insertVerifiedProvider(otherProvider, "gone-reg", "https://other.example")
             directory.isWitnessedCredentialUnbound(claimCorp) shouldBe true
             directory.isWitnessedCredentialUnbound(claimOther) shouldBe true
             directory.isWitnessedCredentialUnbound(claimOauth) shouldBe true
@@ -93,14 +99,13 @@ class SharedLoginDirectoryRowsIntegrationTest {
             directory.isWitnessedCredentialUnbound(claimCorp) shouldBe false
             directory.isWitnessedCredentialUnbound(claimOther) shouldBe true
 
-            // Resolved: seeded registration ('idp-example') has a VERIFIED namespace -> refuses only that namespace.
+            // Keyed by the record: seeded cutover registration ('idp-example') refuses only its recorded namespace.
             schema.migrator.update(
                 "UPDATE public.auth_directory_inventory SET witnessed_issuer = 'idp-example' WHERE source_id = ?",
                 source,
             )
             directory.isWitnessedCredentialUnbound(claimOther) shouldBe false
             directory.isWitnessedCredentialUnbound(claimOauth) shouldBe false
-            // Resolved matching namespace (no binding for 'sub-w2'): refuses claimCorp, spares claimOther.
             val claimCorp2 =
                 VerifiedCredentialInput(BusinessAuthSchema.PROVIDER, 1L, NamespaceKind.OIDC_ISSUER, BusinessAuthSchema.ISSUER, "sub-w2")
             val claimOther2 = VerifiedCredentialInput(otherProvider, 1L, NamespaceKind.OIDC_ISSUER, "https://other.example", "sub-w2")
@@ -111,7 +116,7 @@ class SharedLoginDirectoryRowsIntegrationTest {
             directory.isWitnessedCredentialUnbound(claimCorp2) shouldBe true
             directory.isWitnessedCredentialUnbound(claimOther2) shouldBe false
 
-            // Local/bootstrap witnesses reserve nothing, and source_removed frees an unresolved witness.
+            // Local/bootstrap witnesses reserve nothing, and source_removed frees an unknown witness.
             schema.migrator.update(
                 "UPDATE public.auth_directory_inventory SET witnessed_issuer = 'local', witnessed_subject = 'sub-w' WHERE source_id = ?",
                 source,
@@ -126,6 +131,8 @@ class SharedLoginDirectoryRowsIntegrationTest {
             directory.isWitnessedCredentialUnbound(claimOther) shouldBe false
         } finally {
             schema.migrator.update("DELETE FROM public.auth_directory_inventory WHERE source_id = ?", source)
+            schema.migrator.update("DELETE FROM public.auth_provider_namespaces WHERE provider_id = ?", otherProvider)
+            schema.migrator.update("DELETE FROM public.auth_providers WHERE id = ?", otherProvider)
         }
     }
 
@@ -373,6 +380,29 @@ class SharedLoginDirectoryRowsIntegrationTest {
         val staged = stagedAttempt("ada@example.test", "sub-ada")
         BusinessDomainReceiptVerifier.FAIL_CLOSED.verifyCommittedReceipt(staged, "receipt") shouldBe
             DomainReceiptVerificationResult.Refused("verifier_unavailable")
+    }
+
+    private fun insertVerifiedProvider(
+        id: UUID,
+        registrationId: String,
+        issuer: String,
+    ) {
+        schema.migrator.update(
+            "INSERT INTO public.auth_providers (id, registration_id, protocol, state, system_enabled, display_name, " +
+                "issuer_uri, discovery_uri, jwks_uri, callback_uri, client_id, credential_ref, owner_id) " +
+                "VALUES (?, ?, 'oidc', 'ACTIVE', TRUE, 'Later', ?, ?, ?, 'https://app.example/callback', 'cid', 'sealed:later:v1', 'test')",
+            id,
+            registrationId,
+            issuer,
+            "$issuer/.well-known/openid-configuration",
+            "$issuer/jwks",
+        )
+        schema.migrator.update(
+            "INSERT INTO public.auth_provider_namespaces (provider_id, provider_revision, namespace_kind, namespace_value, " +
+                "subject_rule_id, evidence_revision, state) VALUES (?, 1, 'oidc_issuer', ?, 'oidc:sub:v1', 'test:1', 'VERIFIED')",
+            id,
+            issuer,
+        )
     }
 
     private fun person(): UUID = UUID.randomUUID().also { identities.insertPrincipal(it, "human") }
