@@ -453,6 +453,13 @@ class MetadataPrivilegeSplitIntegrationTest {
 
         /** V77, #1293 round 2 R2-D10: registry tables keep their rows, and the audit and version tables are insert-only. */
         val APPEND_ONLY = setOf("public.auth_provider_versions", "public.auth_registry_audit")
-        val NO_DELETE = setOf("public.auth_registry_state", "public.auth_providers", "public.auth_registry_commands")
+        val NO_DELETE =
+            setOf(
+                "public.auth_registry_state",
+                "public.auth_providers",
+                "public.auth_registry_commands",
+                "public.shapes",
+                "public.pages",
+            )
     }
 }
