@@ -1413,6 +1413,9 @@ object PipelineErrorCodes {
          * purges nothing.
          */
         const val IN_USE = "workspace.in_use"
+
+        /** The workspace writer wait expired before deletion (§13.12). */
+        const val WRITE_BUSY = "workspace.write.busy"
     }
 
     /**

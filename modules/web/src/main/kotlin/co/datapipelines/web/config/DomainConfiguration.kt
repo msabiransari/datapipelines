@@ -4,11 +4,15 @@ import co.datapipelines.application.datasources.DatasourceCreateService
 import co.datapipelines.application.datasources.DatasourceUpdateService
 import co.datapipelines.application.dependencies.DatasourceReferencesAdapter
 import co.datapipelines.application.dependencies.RegistryIncomingRows
+import co.datapipelines.application.promotion.DesignWorkspaceContent
+import co.datapipelines.application.promotion.PromotionStagedVersionRepository
 import co.datapipelines.application.results.ReleasedResultDependencies
 import co.datapipelines.application.results.VolatileTemplateScan
 import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.auth.UserService
 import co.datapipelines.auth.WorkspaceContentCheck
+import co.datapipelines.auth.WorkspaceDeletionGuard
+import co.datapipelines.auth.WorkspaceErrorCodes
 import co.datapipelines.auth.WorkspaceRepository
 import co.datapipelines.datasources.DatasourceAuditSink
 import co.datapipelines.datasources.DatasourceMetadataCache
@@ -541,6 +545,30 @@ class DomainConfiguration {
             }
         }
 
+    @Bean
+    fun workspaceDeletionGuard(
+        metadataTransactionManager: org.springframework.transaction.PlatformTransactionManager,
+        writer: co.datapipelines.typesystem.guard.MetadataWriterGuard,
+    ): WorkspaceDeletionGuard {
+        val transaction =
+            org.springframework.transaction.support
+                .TransactionTemplate(metadataTransactionManager)
+        return WorkspaceDeletionGuard { id, delete ->
+            writer.withinOneDeadline {
+                transaction.execute {
+                    writer.workspaces(listOf(id), WorkspaceErrorCodes.WRITE_BUSY)
+                    delete()
+                }
+            }
+        }
+    }
+
+    @Bean
+    fun designWorkspaceContent(
+        jdbc: NamedParameterJdbcTemplate,
+        staging: PromotionStagedVersionRepository,
+    ): DesignWorkspaceContent = DesignWorkspaceContent(jdbc.jdbcOperations, staging)
+
     /**
      * The `workspace.in_use` port (auth's `WorkspaceService.delete`): the non-deleted content
      * counts of a workspace, by kind. Auth cannot query these tables (module-structure §4.2),
@@ -552,6 +580,7 @@ class DomainConfiguration {
      */
     @Bean
     fun workspaceContentCheck(
+        designs: DesignWorkspaceContent,
         pipelines: PipelineRepository,
         templates: TemplateRepository,
         datasources: DatasourceRegistry,
@@ -561,6 +590,7 @@ class DomainConfiguration {
     ): WorkspaceContentCheck =
         WorkspaceContentCheck { workspaceId ->
             buildMap {
+                putAll(designs.counts(workspaceId))
                 pipelines.countAll(workspaceId).takeIf { it > 0 }?.let { put("pipelines", it) }
                 schedules.ifAvailable
                     ?.countLive(workspaceId)

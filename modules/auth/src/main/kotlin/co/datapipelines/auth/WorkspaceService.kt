@@ -15,7 +15,7 @@ import java.util.UUID
 fun interface WorkspaceContentCheck {
     /**
      * Non-deleted content counts owned by [workspaceId], keyed by kind
-     * (`pipelines`, `templates`, `datasources`); kinds with zero rows are omitted.
+     * (including staged-only pages and shapes); kinds with zero rows are omitted.
      */
     fun nonDeletedCounts(workspaceId: UUID): Map<String, Int>
 
@@ -102,6 +102,7 @@ open class WorkspaceService(
      * See [ManagedDatasourceGrants]; a context with no datasource layer passes [ManagedDatasourceGrants.NONE].
      */
     private val managedDatasourceGrants: ManagedDatasourceGrants = ManagedDatasourceGrants.NONE,
+    private val deletionGuard: WorkspaceDeletionGuard = WorkspaceDeletionGuard.AUTH_ONLY,
 ) : WorkspaceLiveness {
     private val log = LoggerFactory.getLogger(WorkspaceService::class.java)
 
@@ -388,17 +389,8 @@ open class WorkspaceService(
     }
 
     /**
-     * Soft-deletes the workspace: refused with [WorkspaceInUseException] while it still owns
-     * non-deleted content. Super admin only since D-R10 — deactivation is the operation
-     * operators want, and delete stays for the empty-workspace case.
-     *
-     * ## The accepted check-then-act race (022/F10, 025 A3)
-     * The content count and the soft delete are not one transaction and cannot be: the counted
-     * tables belong to three other modules (module-structure §4.2), reached through
-     * [WorkspaceContentCheck]. A content-creating request that resolved this workspace before
-     * the delete and commits after the count strands its rows. v1 DETECTS rather than prevents:
-     * a post-delete recount emits `auth.workspace.stranded_content` instead of leaving the
-     * strand silent. Best-effort — a commit landing after the recount still strands silently.
+     * Count content and delete under the same metadata workspace lock. Pages writers acquire it before their
+     * liveness check. Keep the follow-up audit for older writers that do not yet participate in this protocol.
      */
     open fun delete(
         principal: AuthenticatedPrincipal,
@@ -407,10 +399,14 @@ open class WorkspaceService(
         // read() FIRST, for the reason [deactivate] gives.
         val workspace = read(principal, name)
         requireInstancePermission(principal, Permission.WORKSPACE_LIFECYCLE)
-        val counts = contentCheck.nonDeletedCounts(workspace.id).filterValues { it > 0 }
-        if (counts.isNotEmpty()) throw WorkspaceInUseException(name, counts)
-        val members = workspaceRepository.findMembersOf(workspace.id)
-        workspaceRepository.softDelete(workspace.id)
+        val members =
+            deletionGuard.locked(workspace.id) {
+                val counts = contentCheck.nonDeletedCounts(workspace.id).filterValues { it > 0 }
+                if (counts.isNotEmpty()) throw WorkspaceInUseException(name, counts)
+                val affected = workspaceRepository.findMembersOf(workspace.id)
+                if (!workspaceRepository.softDelete(workspace.id)) throw WorkspaceNotFoundException(name)
+                affected
+            }
         members.forEach { authCache.invalidateMemberships(it.userId) }
         authCache.invalidateWorkspace(workspace)
         audit(principal, "auth.workspace.deleted", name, mapOf("workspace" to name))

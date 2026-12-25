@@ -569,6 +569,7 @@ object ApiErrorCatalog {
                 "A workspace with that name already exists. Pick a different name.",
             PipelineErrorCodes.Workspace.INVITATION_NOT_FOUND to
                 "There is no pending invitation for that email in this workspace.",
+            PipelineErrorCodes.Workspace.WRITE_BUSY to WRITER_BUSY_USER_MESSAGE,
             PipelineErrorCodes.Workspace.IN_USE to
                 "This workspace still has content in it, so it can't be deleted yet.",
             PipelineErrorCodes.Result.EXPIRED to
@@ -1003,6 +1004,7 @@ private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
         PipelineErrorCodes.Workspace.NAME_INVALID to HttpStatus.BAD_REQUEST,
         PipelineErrorCodes.Workspace.DUPLICATE_NAME to HttpStatus.CONFLICT,
         PipelineErrorCodes.Workspace.IN_USE to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Workspace.WRITE_BUSY to HttpStatus.CONFLICT,
         // §13.9 — the T23 mapping: the workspace UNIQUE(name) violation is a 409.
         PipelineErrorCodes.Template.DUPLICATE_NAME to HttpStatus.CONFLICT,
         // 074 §13.14 / rest-api §19.6 — the published-endpoint status table. Only the

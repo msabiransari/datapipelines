@@ -68,6 +68,18 @@ class PromotionStagedVersionRepository(
             ::mapRow,
         )
 
+    /** Delete admission needs identities only. Do not load transferred bodies or expose names to the refusal. */
+    fun stagedKeys(
+        workspaceId: UUID,
+        family: FamilyKey,
+    ): Set<String> =
+        jdbc
+            .query(
+                "SELECT DISTINCT canonical_identity FROM promotion_staged_version WHERE workspace_id = :workspaceId AND family = :family",
+                mapOf("workspaceId" to workspaceId, "family" to family.wire),
+            ) { row, _ -> checkNotNull(row.getString(1)) }
+            .toSet()
+
     fun listByFamily(
         workspaceId: UUID,
         family: FamilyKey,

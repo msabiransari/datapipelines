@@ -138,6 +138,7 @@ class AuthConfiguration {
         demoWorkspaceSeeder: ObjectProvider<DemoWorkspaceSeeder>,
         userService: UserService,
         managedDatasourceGrants: ObjectProvider<ManagedDatasourceGrants>,
+        deletionGuard: ObjectProvider<WorkspaceDeletionGuard>,
     ): WorkspaceService =
         WorkspaceService(
             workspaceRepository,
@@ -159,6 +160,7 @@ class AuthConfiguration {
             // #823 — the managed lake's grant in the creation transaction. An ObjectProvider for the same reason as the
             // seeder above: an auth-only slice has no datasource layer, and creates exactly what it always did.
             managedDatasourceGrants.getIfAvailable() ?: ManagedDatasourceGrants.NONE,
+            deletionGuard.getIfAvailable() ?: WorkspaceDeletionGuard.AUTH_ONLY,
         )
 
     /**

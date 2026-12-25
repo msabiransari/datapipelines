@@ -1,9 +1,9 @@
 # Pipeline Contract Specification
 
-**Status:** v1.133 (revised — see Change Log)
+**Status:** v1.134 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md)
-**Last updated:** 2026-12-21
+**Last updated:** 2026-12-25
 
 ---
 
@@ -1513,7 +1513,8 @@ there is no name there whose existence a 403 could leak.
 | `workspace.invitation.not_found` | 404 | The INVITATION addressed does not exist (113): revoked already, never created, or created for another workspace. Its own code rather than `workspace.not_found` because the workspace itself resolved fine — the not-found thing is the invitation — and one answer for all three causes keeps an admin from probing which emails hold pending invitations off the status code ([Auth §4.6](auth.md#46-invitations)) |
 | `workspace.validation.name_invalid` | 400 | Workspace name fails `[a-z0-9_-]+`, 1–63 |
 | `workspace.validation.duplicate_name` | 409 | Workspace name exists (global namespace, soft-deleted included — house rule) |
-| `workspace.in_use` | 409 | Delete blocked: workspace still owns non-deleted pipelines/templates/datasources. Deactivation (D-R10) is the operation that needs no such check — it purges nothing |
+| `workspace.in_use` | 409 | Delete blocked: workspace still owns non-deleted pipelines, schedules, templates, datasources or ordinary or staged page or shape identities. Deactivation (D-R10) is the operation that needs no such check — it purges nothing |
+| `workspace.write.busy` | 409 | Workspace deletion exhausted the metadata writer wait before writing. Another change in this workspace is in progress. Nothing was written; try again in a moment. Details contain only `lock_wait_seconds`. |
 
 ### 13.13 Versioning / draft-release lifecycle / promotion
 
@@ -2270,6 +2271,7 @@ Out of scope for v1.1, tracked for future:
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-25 | v1.134 | #1348 | §13.12 covers locked workspace deletion and design counts. |
 | 2026-12-21 | v1.133 | 820 (#820) | **§13.25:** gains `lake.definition.unapplied_release` (HTTP `—`, `NEVER_RETURNED_LIVE`): a draft write or release against an unapplied current release whose field ids disagree with what Iceberg would assign on this environment's applied schema (or `1..n` when none has applied). Landed in the SAME commit as `PipelineErrorCodes.Lake.DEFINITION_UNAPPLIED_RELEASE`, its `ApiErrorCatalog.NEVER_RETURNED_LIVE` entry and the §13 row count (561 → 562). |
 | 2026-12-17 | v1.132 | 1291 (#1291, P01b promotion transport) | **§13.13:** `step_malformed` names the reasons of the envelope v1 push — `operation_id_invalid`, `step_id_invalid`, `digest_invalid`, `payload_sha256_mismatch` and `entry_invalid` join; `run_id_invalid`, `two_arms`, `payload_hash_mismatch` and `pins_missing` are retired with the wire that had them. `plan_limit_exceeded` gains the five bounds of one step, `target_changed` the stopped and out-of-order steps, `steps_unsupported` the envelope and the family. No code added or removed. |
 | 2026-12-16 | v1.131 | 1289 (#1289, R02b result recovery) | **§13.10:** no new code. `result.storage_unavailable` lists the reasons of a shared computation and of a restore; `result.expired` also covers a removed result. |
