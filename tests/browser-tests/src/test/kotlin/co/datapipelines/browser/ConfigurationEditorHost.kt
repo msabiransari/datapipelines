@@ -105,8 +105,10 @@ internal class ConfigurationEditorHost : AutoCloseable {
     ) {
         val output = directory.resolve("server-${processes.size}.log")
         val jar = requireNotNull(System.getProperty("dp.bootJar.path"))
-        val command = listOf(System.getProperty("java.home") + "/bin/java", "-Xmx1g", "-jar", jar)
-        val builder = ProcessBuilder(command + flags).directory(directory).redirectErrorStream(true).redirectOutput(output)
+        val temp = directory.resolve("tmp-${processes.size}").also { it.mkdirs() }
+        val java = System.getProperty("java.home") + "/bin/java"
+        val command = listOf(java, "-Djava.io.tmpdir=$temp", "-Xmx1g", "-jar", jar) + flags
+        val builder = ProcessBuilder(command).directory(directory).redirectErrorStream(true).redirectOutput(output)
         builder.environment().putAll(
             mapOf(
                 "SPRING_FLYWAY_PASSWORD" to postgres.password,

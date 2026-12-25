@@ -3,17 +3,18 @@
   const root = '/api/system/v1/admin/configuration/';
   const sameHead = (a, b) => a.generation === b.generation && a.revision === b.revision;
 
-  async function request(path, options = {}) {
-    const headers = { Accept: 'application/json' };
-    if (options.method) {
-      headers['DP-CSRF-Token'] = window.DpCsrf.token();
-      headers['Content-Type'] = 'application/json';
-      headers['If-Match'] = options.tag;
-      if (options.operation) headers['Idempotency-Key'] = options.operation;
-    }
+  /** What both writes send: the session's token and the revision that the proposal was made from. */
+  const signed = ({ tag }) => ({ 'DP-CSRF-Token': window.DpCsrf.token(), 'Content-Type': 'application/json', 'If-Match': tag });
+  const writes = {
+    preview: proposal => ({ method: 'POST', headers: signed(proposal), body: proposal.body }),
+    values: proposal => ({ method: 'PUT', headers: { ...signed(proposal), 'Idempotency-Key': proposal.operation }, body: proposal.body })
+  };
+
+  async function request(path, proposal) {
+    const { headers, ...init } = proposal ? writes[path](proposal) : { method: 'GET' };
     const response = await fetch(root + path, {
       credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store',
-      method: options.method || 'GET', headers, body: options.body
+      ...init, headers: { Accept: 'application/json', ...headers }
     });
     window.DpSession.leaveIfSignedOut(response);
     const payload = await response.json().catch(() => ({}));
@@ -78,7 +79,7 @@
     async function save(proposal) {
       if (proposal) {
         if (uncertain) throw new Error('A save still needs confirmation');
-        uncertain = { ...proposal, method: 'PUT', operation: crypto.randomUUID() };
+        uncertain = { ...proposal, operation: crypto.randomUUID() };
       }
       if (!uncertain) throw new Error('No pending operation');
       ++sequence;
@@ -101,7 +102,7 @@
       },
       stop, refresh, save,
       canRetry: () => Boolean(uncertain),
-      preview: proposal => request('preview', { ...proposal, method: 'POST' }),
+      preview: proposal => request('preview', proposal),
       history: cursor => request('history' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : '')),
       detail: revision => request('history/' + encodeURIComponent(revision))
     };

@@ -51,7 +51,9 @@ internal object ConfigurationEditorHelpChecks {
                 for (const id of ['type', 'scope', 'owner', 'change_via', 'apply_mode', 'help_anchor']) {
                     expect(line(id) === d[id], d, 'manual ' + id + ': ' + line(id));
                 }
-                const same = (id, value, text) => typeof value === 'number' ? Number(line(id)) === value : line(id) === prose(text);
+                const members = text => text.replace(/^{|}$/g, '').split(', ').sort().join();
+                const same = (id, value, text) => typeof value === 'number' ? Number(line(id)) === value :
+                    value !== null && typeof value === 'object' ? members(line(id)) === members(prose(text)) : line(id) === prose(text);
                 expect(same('default', d.default.value, manualDefault(d.default)), d, 'manual default: ' + line('default'));
                 expect(same('example', d.example, d.example === '' ? '""' : plain(d.example)), d, 'manual example: ' + line('example'));
                 expect(line('constraints') === prose(plain(d.constraints)), d, 'manual constraints: ' + line('constraints'));

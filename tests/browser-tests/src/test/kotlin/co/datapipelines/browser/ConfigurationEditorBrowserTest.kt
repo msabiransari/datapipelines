@@ -159,6 +159,8 @@ class ConfigurationEditorBrowserTest {
             page.route("**/configuration/{catalog,history,status}*") { route -> hostile(route) }
             val editor = ConfigurationEditorPage(page, base).open()
             val note = editor.card("datapipelines.fixture.note")
+            val induced = page.locator("#configuration-editor :is(img, i, script:not([src]))")
+            assertThat(induced).hasCount(0)
             assertThat(note).containsText(HOSTILE)
             assertThat(page.locator("#revisions")).containsText("Host operator $HOSTILE")
             assertThat(editor.card.locator("tbody")).containsText(HOSTILE)
@@ -167,7 +169,7 @@ class ConfigurationEditorBrowserTest {
             assertThat(note.locator("[role=status]")).containsText(CANDIDATE)
             note.locator("[data-verb=configuration-save]").click()
             assertThat(editor.notice).containsText("Saved revision 2.")
-            page.locator("#configuration-editor :is(img, i, script:not([src]))").count() shouldBe 0
+            assertThat(induced).hasCount(0)
             page.evaluate("() => window.induced === undefined") shouldBe true
             val link = note.locator("a").getAttribute("href")
             link shouldBe "/docs/configuration#datapipelines.fixture.note"
@@ -178,7 +180,7 @@ class ConfigurationEditorBrowserTest {
             for (text in requests + console + disclosed + output.all) {
                 for (form in listOf(CANDIDATE, ENCODED)) (form in text) shouldBe false
             }
-            output.all shouldContain "Started DatapipelinesApplication"
+            output.all shouldContain "Configuration validated ("
         }
     }
 

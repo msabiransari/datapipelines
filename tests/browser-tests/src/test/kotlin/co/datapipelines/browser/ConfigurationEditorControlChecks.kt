@@ -28,8 +28,11 @@ internal class ConfigurationEditorControlChecks(
 
     private fun filters() {
         counts(marked.size)
+        // No adapter reads the rotated credential, so its report is Unknown and it is the one that needs attention.
         page.selectOption("#visibility", "attention")
-        counts(0)
+        counts(1)
+        assertThat(visible).hasAttribute("data-key", TOKEN)
+        assertThat(visible.locator("summary")).containsText("Unknown")
         page.selectOption("#visibility", "all")
         counts(TOTAL)
         page.selectOption("#category", "Fixture editing")
