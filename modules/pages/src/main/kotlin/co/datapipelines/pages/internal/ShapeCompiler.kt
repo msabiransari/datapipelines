@@ -39,6 +39,7 @@ internal object FieldParts {
     fun choices(
         reader: ObjectReader,
         type: PagesType,
+        nullable: Boolean,
     ): List<String>? {
         val raw = reader.array("choices") ?: return null
         val strings = raw.filterIsInstance<String>()
@@ -49,6 +50,10 @@ internal object FieldParts {
 
             strings.size != raw.size || strings.isEmpty() || strings.size > MAX_CHOICES -> {
                 reader.issue("choices", "Must be 1 to $MAX_CHOICES strings")
+            }
+
+            nullable && "" in strings -> {
+                reader.issue("choices", "The empty choice is reserved for null")
             }
 
             strings.toSet().size != strings.size -> {
@@ -123,7 +128,10 @@ internal class ShapeCompiler(
         val fields = fields(root)
         val ids = fields.orEmpty().map { it.id }
         val projections = root.obj("projections")?.let { projections(it, ids) }
-        presentation?.let { core -> fields?.forEachIndexed { i, f -> checkDisplay(core, f, fields, "/fields/$i") } }
+        // A refused size is absent from the descriptor. Never ask the formatter to diagnose that partial shape.
+        if (issues.empty && presentation != null) {
+            fields?.forEachIndexed { i, field -> checkDisplay(presentation, field, fields, "/fields/$i") }
+        }
         if (name == null || fields == null || projections == null) return null
         return ShapeModel(name, fields, projections.first, projections.second)
     }
@@ -186,9 +194,12 @@ internal class ShapeCompiler(
         val nullable = reader.boolean("nullable")
         if (type == null || id == null) return null
         if (label == null || nullable == null) return null
-        val precision = reader.integer("precision")?.toInt()
-        val scale = reader.integer("scale")?.toInt()
-        checkSizing(reader, type, precision, scale)
+        val precision = size(reader, "precision", 1)
+        val scale = size(reader, "scale", 0, precision ?: Int.MAX_VALUE)
+        val decimal = type == PagesType.DECIMAL || type == PagesType.BIGDECIMAL
+        if (!decimal && (precision != null || scale != null)) {
+            reader.issue("precision", "Only a decimal has a precision or scale")
+        }
         val base =
             PagesField(
                 id = id,
@@ -198,34 +209,37 @@ internal class ShapeCompiler(
                 precision = precision,
                 scale = scale,
                 maxLength = maxLength(reader, type),
-                choices = FieldParts.choices(reader, type),
+                choices = FieldParts.choices(reader, type, nullable),
                 display = FieldParts.display(reader),
-                displayScale = reader.integer("display_scale")?.toInt(),
+                displayScale = size(reader, "display_scale", 0),
             )
         return FieldParts.bounds(reader, base).copy(control = control(reader, base))
     }
 
-    private fun checkSizing(
+    private fun size(
         reader: ObjectReader,
-        type: PagesType,
-        precision: Int?,
-        scale: Int?,
-    ) {
-        val decimal = type == PagesType.DECIMAL || type == PagesType.BIGDECIMAL
-        if (!decimal && (precision != null || scale != null)) reader.issue("precision", "Only a decimal has a precision or scale")
-        if (precision != null && precision < 1) reader.issue("precision", "Must be positive")
-        val above = scale != null && precision != null && scale > precision
-        if (above || (scale != null && scale < 0)) reader.issue("scale", "Must be 0 to the precision")
+        key: String,
+        minimum: Int,
+        maximum: Int = Int.MAX_VALUE,
+    ): Int? {
+        val number = reader.integer(key) ?: return null
+        if (number !in minimum..maximum) {
+            reader.issue(key, "Must be $minimum to $maximum")
+            return null
+        }
+        return number.toInt()
     }
 
     private fun maxLength(
         reader: ObjectReader,
         type: PagesType,
     ): Int? {
-        val value = reader.integer("max_length") ?: return null
-        if (type != PagesType.STRING) reader.issue("max_length", "Only a STRING has a maximum length")
-        if (value !in 1..WireValues.MAX_LENGTH_CEILING) reader.issue("max_length", "Must be 1 to ${WireValues.MAX_LENGTH_CEILING}")
-        return value.toInt()
+        val length = size(reader, "max_length", 1, WireValues.MAX_LENGTH_CEILING)
+        if (length != null && type != PagesType.STRING) {
+            reader.issue("max_length", "Only a STRING has a maximum length")
+            return null
+        }
+        return length
     }
 
     private fun control(

@@ -63,7 +63,7 @@ internal class Issues(
 internal val IDENTIFIER = Regex("[a-z][a-z0-9_]{0,63}")
 
 /** One route or slug segment, and the grammar of site, policy and record-type names. */
-internal val SLUG = Regex("[a-z0-9]+(-[a-z0-9]+)*")
+internal val SLUG = Regex("[a-z0-9]++(?:-[a-z0-9]++)*+")
 
 internal fun String.codePointLength(): Int = codePointCount(0, length)
 

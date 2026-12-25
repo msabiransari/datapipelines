@@ -47,6 +47,19 @@ internal object SampleDocuments {
 }
 
 private val FINGERPRINT = Regex("[A-Za-z0-9_-]{1,128}")
+private val PREVIEW_SCRIPT = Regex("[0-9a-f]{64}\\.js")
+
+private fun validatePreview(request: RenderRequest) {
+    val navigation = request.navigation
+    val scope = navigation.assetBase
+    val prefix = "/preview/${navigation.pageId}/"
+    require(FINGERPRINT.matches(navigation.pageId)) { "Invalid preview page ID" }
+    require(scope.startsWith(prefix) && FINGERPRINT.matches(scope.removePrefix(prefix))) { "Invalid preview scope" }
+    require(navigation.path == scope) { "The preview path must match its scope" }
+    val assets = "$scope/assets/"
+    val url = request.assets.runtimeUrl
+    require(url.startsWith(assets) && PREVIEW_SCRIPT.matches(url.removePrefix(assets))) { "Invalid preview runtime" }
+}
 
 /** The live renderer: full customer and preview documents and their fragments. */
 internal class LivePageRenderer(
@@ -55,11 +68,14 @@ internal class LivePageRenderer(
     private val documents = PageDocumentRenderer(observer)
 
     override fun render(request: RenderRequest): RenderResult {
+        if (request.variant == RenderVariant.PREVIEW) validatePreview(request)
+        require(request.fingerprint == null || FINGERPRINT.matches(request.fingerprint)) { "The fingerprint is not an opaque token" }
+        val page = request.plan.page
+        val detail = request.navigation.detail
+        require(detail == null || (page.route.placeholder != null && SLUG.matches(detail))) { "Invalid route detail" }
         val logo =
             SampleDocuments.logo(request.assets.localBranding)
                 ?: return RenderResult.InvalidAsset("The branding is not a verified PNG")
-        require(request.fingerprint == null || FINGERPRINT.matches(request.fingerprint)) { "The fingerprint is not an opaque token" }
-        val page = request.plan.page
         val inputs =
             ViewInputs(
                 variant = if (request.variant == RenderVariant.PREVIEW) DocumentVariant.PREVIEW else DocumentVariant.CUSTOMER,
@@ -72,7 +88,7 @@ internal class LivePageRenderer(
             )
         val view =
             try {
-                ViewBuilder(page, inputs).document()
+                ViewBuilder(page, inputs).document(request.instance)
             } catch (mismatch: ValueMismatchSignal) {
                 return RenderResult.ValueRejected(mismatch.path, mismatch.message.orEmpty())
             }

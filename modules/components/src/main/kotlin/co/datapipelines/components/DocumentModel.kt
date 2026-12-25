@@ -14,6 +14,7 @@ internal class DocumentModel(
     private val fragment: String?,
 ) {
     private val live = view.variant != DocumentVariant.SAMPLE
+    private val destinations = view.variant == DocumentVariant.CUSTOMER
 
     fun root(): Map<String, Any?> =
         mapOf(
@@ -46,7 +47,7 @@ internal class DocumentModel(
         return mapOf(
             "f" to
                 mapOf(
-                    "action" to filters.action.takeIf { live },
+                    "action" to filters.action.takeIf { destinations },
                     "label" to view.texts.filters,
                     "submit" to view.texts.submit,
                     "utc" to view.texts.utc,
@@ -80,7 +81,7 @@ internal class DocumentModel(
             when (component) {
                 is ComponentView.Heading -> mapOf("text" to component.text.value)
                 is ComponentView.Text -> mapOf("text" to component.text.value)
-                is ComponentView.Passive -> mapOf("html" to if (live) component.html.live else component.html.inert)
+                is ComponentView.Passive -> mapOf("html" to if (destinations) component.html.live else component.html.inert)
                 is ComponentView.Navigation -> mapOf("links" to component.links.map(::link))
                 is ComponentView.Items -> items(component)
                 is ComponentView.Table -> table(component)
@@ -88,11 +89,14 @@ internal class DocumentModel(
         return mapOf("c" to base + specific, "t" to texts())
     }
 
-    private fun link(link: LinkView): Map<String, Any?> = mapOf("label" to link.label.value, "href" to link.href.takeIf { live })
+    private fun link(link: LinkView): Map<String, Any?> = mapOf("label" to link.label.value, "href" to link.href.takeIf { destinations })
 
     private fun items(component: ComponentView.Items): Map<String, Any?> =
         mapOf(
-            "items" to component.items.map { (cell, href) -> mapOf("text" to format(cell)["text"], "href" to href.takeIf { live }) },
+            "items" to
+                component.items.map { (cell, href) ->
+                    mapOf("text" to format(cell)["text"], "href" to href.takeIf { destinations })
+                },
             "unavailable" to component.unavailable,
             "pager" to component.pager?.let { pager(component.instanceId, it) },
         )

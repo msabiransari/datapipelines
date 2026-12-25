@@ -45,24 +45,33 @@ internal class ViewBuilder(
 ) {
     private val sample = inputs.variant == DocumentVariant.SAMPLE
 
-    fun document(): DocumentView {
+    fun document(target: String? = null): DocumentView {
         val sheet = PagesStylesheets.theme(page.theme)
         val base = inputs.navigation.assetBase
-        val style = if (sample) StyleRef.Inline(sheet.text) else StyleRef.Linked("$base/css/${sheet.sha256Hex}.css")
-        val logoSrc = if (sample) inputs.logo.dataUrl else "$base/logo/${inputs.logo.sha256Hex}.png"
+        val preview = inputs.variant == DocumentVariant.PREVIEW
+        val css = if (preview) "$base/assets" else "$base/css"
+        val logos = if (preview) "$base/assets" else "$base/logo"
+        val style = if (sample) StyleRef.Inline(sheet.text) else StyleRef.Linked("$css/${sheet.sha256Hex}.css")
+        val logoSrc = if (sample) inputs.logo.dataUrl else "$logos/${inputs.logo.sha256Hex}.png"
         return DocumentView(
             variant = inputs.variant,
             layout = page.layout,
             title = InlineText(page.title),
             description = page.description,
             indexable = page.index && inputs.navigation.query.isEmpty() && inputs.navigation.positions.isEmpty(),
-            canonicalUrl = inputs.navigation.canonicalUrl,
+            canonicalUrl = inputs.navigation.canonicalUrl.takeUnless { preview },
             style = style,
             logo = LogoRef(logoSrc, inputs.logoAlt, inputs.logo.width, inputs.logo.height),
             runtimeUrl = inputs.runtimeUrl.takeIf { !sample },
             sampleLabel = inputs.sampleLabel,
             filters = Filters(page, inputs).view(),
-            slots = page.layout.slots.associateWith { slot -> page.slots[slot].orEmpty().map(::component) },
+            slots =
+                page.layout.slots.associateWith { slot ->
+                    page.slots[slot]
+                        .orEmpty()
+                        .filter { target == null || it.id == target }
+                        .map(::component)
+                },
             texts = texts(),
         )
     }
@@ -207,14 +216,24 @@ internal class Links(
         val query =
             navigation.query.entries.map { it.key to it.value } +
                 page.bindings.keys.mapNotNull { id -> positions[id]?.takeIf { it > 1 }?.let { "p_$id" to it.toString() } }
-        val encoded = if (query.isEmpty()) "" else "?" + query.joinToString("&") { (k, v) -> "${encode(k)}=${encode(v)}" }
+        val encoded = suffix(query)
         val fingerprint = inputs.fingerprint
         val fragment =
             fingerprint?.let {
-                "${navigation.assetBase}/fragment/${navigation.pageId}/${navigation.version}/${instance.id}/$it$encoded"
+                val detail =
+                    page.route.placeholder?.let { key ->
+                        key to requireNotNull(navigation.detail) { "A detail fragment URL requires a route slug" }
+                    }
+                val search = if (detail == null) encoded else suffix(listOf(detail) + query)
+                val base = "${navigation.assetBase}/fragment"
+                val root = if (inputs.variant == DocumentVariant.PREVIEW) base else "$base/${navigation.pageId}/${navigation.version}"
+                "$root/${instance.id}/$it$search"
             }
         return PagerLink(navigation.path + encoded, fragment)
     }
+
+    private fun suffix(query: List<Pair<String, String>>): String =
+        if (query.isEmpty()) "" else "?" + query.joinToString("&") { (k, v) -> "${encode(k)}=${encode(v)}" }
 
     private fun encode(text: String): String =
         java.net.URLEncoder

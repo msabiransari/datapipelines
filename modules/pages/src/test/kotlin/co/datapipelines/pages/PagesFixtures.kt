@@ -50,6 +50,28 @@ object PagesFixtures {
         }
         """.trimIndent()
 
+    val DETAIL: String =
+        """
+        {
+          "name":"StaffDetail","site":"community","route":"/directory/{person}","title":"Staff member",
+          "metadata":{"description":"One staff member and the team","index":true},
+          "layout":"single-column@1","theme":{"preset":"light","accent":"ocean"},"access_policy":"public-directory",
+          "slots":{"main":[
+            {"id":"card","component":"table@1","binding":"profile",
+              "props":{"caption":"Profile","columns":[{"field":"name","label":"Name"},{"field":"title","label":"Title"}]}},
+            {"id":"staff","component":"table@1","binding":"people",
+              "props":{"caption":"Team","columns":[{"field":"name","label":"Name"},{"field":"title","label":"Title"}]}}]},
+          "parameters":{
+            "person":{"from":"path","type":"STRING","nullable":false},
+            "title_filter":{"from":"query","type":"STRING","label":"Job title","nullable":true,"choices":["engineer","manager"]}},
+          "bindings":{
+            "profile":{"type":"staff","records":"StaffSummary@1/public","cardinality":"one","required":true,"slug_parameter":"person"},
+            "people":{"pipeline":"people/staff-directory@3","shape":"StaffSummary@1/public",
+              "cardinality":"many","required":true,"inputs":{"job":{"parameter":"title_filter"}},"fields":{"name":"display_name","title":"job_title"},
+              "paging":{"size":20,"offset_input":"start_row","limit_input":"fetch_rows","order":["staff_id"]}}}
+        }
+        """.trimIndent()
+
     /** A static page: one heading, passive text and navigation, no bindings or parameters. */
     fun staticPage(
         route: String = "/about",

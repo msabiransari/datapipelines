@@ -58,7 +58,7 @@ class PackagedMarkupTest {
             "#dp-c-rows th:first-child > bdi",
         )
 
-    /** In the saved sample the two link positions print inert text instead of anchors. */
+    /** In previews and saved samples the two link positions print inert text instead of anchors. */
     private val samplePositions =
         positions.map {
             it.replace("#dp-c-nav li a > bdi", "#dp-c-nav li span > bdi").replace("#dp-c-items li a > bdi", "#dp-c-items li > bdi")
@@ -67,7 +67,7 @@ class PackagedMarkupTest {
     private fun selector(
         variant: DocumentVariant,
         position: Int,
-    ): String = (if (variant == DocumentVariant.SAMPLE) samplePositions else positions)[position]
+    ): String = (if (variant != DocumentVariant.CUSTOMER) samplePositions else positions)[position]
 
     /** One case per position, so removing one wrapper turns exactly that position's case red. */
     @ParameterizedTest(name = "position {0}")
@@ -173,5 +173,27 @@ class PackagedMarkupTest {
         (renderer.document(sample, ENGLISH, exact) as RenderOutcome.Html).length.toLong() shouldBe exact
         renderer.document(sample, ENGLISH, exact - 1) shouldBe RenderOutcome.Overflow
         renderer.document(sample, ENGLISH, exact, countOnly = true) shouldBe RenderOutcome.Counted(exact)
+    }
+
+    @Test
+    fun `preview filters are read only in either layout`() {
+        for (layout in LayoutTemplate.entries) {
+            val preview = document(DocumentVariant.PREVIEW, layout = layout)
+            preview.select("form,select,input,button").size shouldBe 0
+            preview.select("dl.dp-filters dd").text() shouldBe "eng"
+            document(DocumentVariant.CUSTOMER, layout = layout).select("form[action=/d]").size shouldBe 1
+        }
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(LayoutTemplate::class)
+    fun `only the customer keeps authored destinations`(layout: LayoutTemplate) {
+        val preview = document(DocumentVariant.PREVIEW, "Read me", layout)
+        preview.select("a[href]").eachAttr("href").sorted() shouldBe listOf("/d?p_rows=1", "/d?p_rows=3")
+        preview.select("#dp-c-nav li").text() shouldBe "Read me"
+        preview.select("#dp-c-items li").text() shouldBe "Read me"
+        preview.select("#dp-c-block a").text() shouldBe "the FAQ"
+        val customer = document(DocumentVariant.CUSTOMER, "Read me", layout)
+        customer.select("#dp-c-nav a,#dp-c-items a,#dp-c-block a").eachAttr("href") shouldBe listOf("/faq", "/about", "/d/one")
     }
 }

@@ -10,6 +10,9 @@ enum class RenderVariant {
  * The canonical navigation of one request: the page and version, the resolved route [path], the validated
  * canonical filter values in parameter order, each pageable binding's position (absent is page 1), the asset and
  * fragment base of the host (`/_pages` on a customer site), and the absolute canonical URL of an indexable page.
+ * In a preview [assetBase] is the verified handoff scope /preview/{pageId}/{hash} and [path] equals that scope.
+ * [detail] is the verified placeholder value. Supply it for a detail route when a fragment URL will be emitted.
+ * A supplied value must be one route slug and the route must have a placeholder.
  */
 data class PageNavigation(
     val pageId: String,
@@ -19,6 +22,7 @@ data class PageNavigation(
     val positions: Map<String, Int> = emptyMap(),
     val assetBase: String = DEFAULT_ASSET_BASE,
     val canonicalUrl: String? = null,
+    val detail: String? = null,
 ) {
     companion object {
         const val DEFAULT_ASSET_BASE: String = "/_pages"
@@ -52,7 +56,7 @@ sealed interface BindingValues {
 }
 
 /**
- * One render: the validated [plan], each binding's values, the selected assets, the deployment presentation, the
+ * One render: the validated [plan], the required binding values, the selected assets, the deployment presentation, the
  * navigation and, for a fragment, the component [instance] and the opaque [fingerprint] P7 computed. [limit] is
  * the effective max-response-bytes.
  */
@@ -191,6 +195,9 @@ class RuntimeAsset(
 
     /** The immutable path the asset is served at under [assetBase]. */
     fun path(assetBase: String = PageNavigation.DEFAULT_ASSET_BASE): String = "$assetBase/runtime/$sha256Hex.js"
+
+    /** The same runtime under the authorized preview [scope]. */
+    fun previewPath(scope: String): String = "$scope/assets/$sha256Hex.js"
 }
 
 /** Supplies [RuntimeAsset]. Web implements it over `static/vendor/htmx/htmx.min.js`. */

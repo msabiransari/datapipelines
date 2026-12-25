@@ -118,7 +118,7 @@ object PassiveHtml {
 
     private val ELEMENTS = setOf("p", "br", "strong", "em", "ul", "ol", "li", "blockquote", "code", "pre", "span", "div", "a")
     private val LINK_ATTRIBUTES = setOf("href", "title")
-    private val SITE_PATH = Regex("/|(/[a-z0-9]+(-[a-z0-9]+)*)+")
+    private val SITE_PATH = Regex("/|(?:/[a-z0-9]++(?:-[a-z0-9]++)*+)++")
 
     /** Validates [html] and returns its tree, or the first refusal. */
     fun validate(html: String): PassiveHtmlResult {

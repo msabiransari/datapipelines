@@ -1,5 +1,7 @@
 package co.datapipelines.pages
 
+import co.datapipelines.pages.internal.SLUG
+
 /**
  * The production route reservations of behavior record S1 and their overlap matcher (#1347). The inventory is one
  * packaged resource of normalized entries: a literal path, `{}` for one template parameter or single wildcard
@@ -76,7 +78,7 @@ object PageRouteReservations {
             if (part == SUBTREE) return segments.size >= i
             val segment = segments.getOrNull(i) ?: return false
             val placeholder = segment.startsWith("{")
-            val matches = part == PARAMETER || (if (placeholder) SLUG_SEGMENT.matches(part) else part == segment)
+            val matches = part == PARAMETER || (if (placeholder) SLUG.matches(part) else part == segment)
             if (!matches) return false
         }
         return parts.size == segments.size
@@ -93,5 +95,4 @@ object PageRouteReservations {
 
     private const val PARAMETER = "{}"
     private const val SUBTREE = "**"
-    private val SLUG_SEGMENT = Regex("[a-z0-9]+(-[a-z0-9]+)*")
 }

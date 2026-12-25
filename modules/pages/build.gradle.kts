@@ -16,6 +16,7 @@ dependencies {
     implementation(project(":modules:locale"))
     implementation(project(":modules:dependency-contract"))
     implementation(project(":modules:pipeline-contract"))
+    testImplementation(libs.jsoup) // Inspect the rendered filter options and navigation as decoded HTML attributes.
 }
 
 val archive = tasks.named<Jar>("jar")

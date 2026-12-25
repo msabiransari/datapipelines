@@ -26,7 +26,7 @@ internal class Filters(
                 .sortedBy { it.id }
         if (query.isEmpty()) return null
         val sample = inputs.variant == DocumentVariant.SAMPLE
-        val action = if (sample) null else inputs.navigation.path
+        val action = inputs.navigation.path.takeIf { inputs.variant == DocumentVariant.CUSTOMER }
         return FilterView(action, query.map { control(it, sample) })
     }
 

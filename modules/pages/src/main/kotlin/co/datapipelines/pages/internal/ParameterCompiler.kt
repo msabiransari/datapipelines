@@ -46,7 +46,8 @@ internal class ParameterCompiler(
         val nullable = reader.boolean("nullable")
         if (from == null || type == null || nullable == null) return null
         val label = if (from == ParameterSource.QUERY) FieldParts.label(reader) else null
-        val base = PagesField(id = id, label = label ?: id, type = type, nullable = nullable, choices = FieldParts.choices(reader, type))
+        val choices = FieldParts.choices(reader, type, nullable)
+        val base = PagesField(id = id, label = label ?: id, type = type, nullable = nullable, choices = choices)
         val field = FieldParts.bounds(reader, base)
         return when (from) {
             ParameterSource.PATH -> path(reader, field)
