@@ -148,10 +148,10 @@ internal object ConfigurationEditorFailureChecks {
         editor.shows("7")
         assertThat(editor.page.locator("#settings")).isVisible()
         meanwhile()
-        val answer =
-            editor.page.waitForResponse({ API in it.url() && it.status() != 503 }) {
-                for (route in held.toList()) route.resume()
-            }
+        // A successful read from the previous poll can still arrive. Only the reads released here prove the denial.
+        val released = held.toList()
+        val requests = released.map { it.request() }
+        val answer = editor.page.waitForResponse({ it.request() in requests }) { released.forEach { it.resume() } }
         answer.status() shouldBe 403
         answer.text() shouldContain "\"auth.role_required\""
         assertCleared(editor)
