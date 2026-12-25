@@ -1,6 +1,14 @@
 package co.datapipelines.integration
 
+import co.datapipelines.application.pages.DesignWriter
+import co.datapipelines.auth.AuthMethod
+import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.WorkspaceContentCheck
+import co.datapipelines.auth.WorkspaceDeletionGuard
+import co.datapipelines.auth.WorkspaceInUseException
+import co.datapipelines.auth.WorkspaceRepository
+import co.datapipelines.auth.WorkspaceService
+import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.pages.BodyOrigin
 import co.datapipelines.pages.CompileResult
 import co.datapipelines.pages.DesignAddress
@@ -14,13 +22,17 @@ import co.datapipelines.pages.ExpectedDesign
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PostgresDesignRepository
 import co.datapipelines.typesystem.DatapipelinesException
+import co.datapipelines.typesystem.guard.WriterBusy
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.context.ApplicationContext
+import org.springframework.jdbc.core.JdbcTemplate
+import java.sql.Connection
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.sql.DataSource
 
@@ -69,6 +81,143 @@ class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
                 db.rollback()
             }
         }
+    }
+
+    private val writer get() = context.getBean(DesignWriter::class.java)
+    private val service get() = context.getBean(WorkspaceService::class.java)
+    private val admin by lazy {
+        val sql =
+            """
+            INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin)
+            VALUES (?, ?, 'Design test', 'test', ?, true, true)
+            """.trimIndent()
+        val email = "$actor@example.invalid"
+        source.connection.use { db ->
+            db.prepareStatement(sql).use {
+                it.setObject(1, actor)
+                it.setString(2, email)
+                it.setString(3, actor.toString())
+                it.executeUpdate() shouldBe 1
+            }
+        }
+        AuthenticatedPrincipal(actor, email, "Test", AuthMethod.OIDC, superAdmin = true)
+    }
+
+    private fun newWorkspace(): DesignAddress {
+        val id = UUID.randomUUID()
+        source.connection.use { connection ->
+            connection.prepareStatement("INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Design race')").use {
+                it.setObject(1, id)
+                it.setString(2, "design-$id")
+                it.executeUpdate() shouldBe 1
+            }
+        }
+        return address.copy(workspaceId = id)
+    }
+
+    private fun firstSave(target: DesignAddress) {
+        val first = compile(PagesAuthorityFixtures.staticPage("/first"), target.workspaceId)
+        writer.locked(target) {
+            PostgresDesignRepository(it, admissionFor(target.workspaceId), authoring = true).saveDraft(target, first, null, actor)
+        }
+    }
+
+    @Test
+    fun `an inactive or deleted workspace loses first-save admission even after an earlier live read`() {
+        val deleted = newWorkspace()
+        val disabled = newWorkspace()
+        val control = newWorkspace()
+        service.delete(admin, "design-${deleted.workspaceId}")
+        service.deactivate(admin, "design-${disabled.workspaceId}")
+        for (target in listOf(deleted, disabled)) {
+            shouldThrow<DatapipelinesException> { firstSave(target) }.code shouldBe "workspace.not_found"
+            context.getBean(WorkspaceContentCheck::class.java).nonDeletedCounts(target.workspaceId) shouldBe emptyMap<String, Int>()
+        }
+        firstSave(control)
+        val error = shouldThrow<WorkspaceInUseException> { service.delete(admin, "design-${control.workspaceId}") }
+        error.details["counts"] shouldBe mapOf("pages" to 1)
+    }
+
+    @Test
+    fun `workspace deletion waits for a saved private page and observes the committed blocker`() {
+        val target = newWorkspace()
+        val first = compile(PagesAuthorityFixtures.staticPage("/first"), target.workspaceId)
+        val inserted = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val peerId = CompletableFuture<Int>()
+        val creator =
+            CompletableFuture.supplyAsync {
+                writer.locked(target) { owner ->
+                    val store = PostgresDesignRepository(owner, admissionFor(target.workspaceId), authoring = true)
+                    val result = store.saveDraft(target, first, null, actor)
+                    peerId.complete(
+                        owner.createStatement().use { sql ->
+                            sql.executeQuery("SELECT pg_backend_pid()").use {
+                                it.next()
+                                it.getInt(1)
+                            }
+                        },
+                    )
+                    inserted.countDown()
+                    check(resume.await(15, TimeUnit.SECONDS))
+                    result
+                }
+            }
+        try {
+            inserted.await(15, TimeUnit.SECONDS) shouldBe true
+            val deleted =
+                CompletableFuture.supplyAsync {
+                    shouldThrow<WorkspaceInUseException> { service.delete(admin, "design-${target.workspaceId}") }
+                }
+            try {
+                awaitBlockedPeer(peerId.get())
+            } finally {
+                resume.countDown()
+            }
+            creator.get(15, TimeUnit.SECONDS).revision shouldBe 1L
+            deleted.get(15, TimeUnit.SECONDS).details["counts"] shouldBe mapOf("pages" to 1)
+        } finally {
+            resume.countDown()
+        }
+    }
+
+    @Test
+    fun `deletion first excludes both private writers before any identity is created`() {
+        val guard = context.getBean(WorkspaceDeletionGuard::class.java)
+        val content = context.getBean(WorkspaceContentCheck::class.java)
+        val workspaces = context.getBean(WorkspaceRepository::class.java)
+        for (kind in DesignKind.entries) {
+            val target = newWorkspace().copy(kind = kind)
+            val started = CompletableFuture<String>()
+            guard.locked(target.workspaceId) {
+                content.nonDeletedCounts(target.workspaceId) shouldBe emptyMap<String, Int>()
+                CompletableFuture
+                    .supplyAsync {
+                        shouldThrow<DatapipelinesException> {
+                            writer.locked(target) { error("An inactive write reached its first insert") }
+                        }.code
+                    }.whenComplete { code, failure ->
+                        if (failure == null) started.complete(code) else started.completeExceptionally(failure)
+                    }
+                val owner = context.getBean(org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate::class.java).jdbcTemplate
+                awaitBlockedPeer(checkNotNull(owner.queryForObject("SELECT pg_backend_pid()", Int::class.java)))
+                workspaces.softDelete(target.workspaceId) shouldBe true
+                emptyList()
+            }
+            started.get(15, TimeUnit.SECONDS) shouldBe "workspace.not_found"
+            content.nonDeletedCounts(target.workspaceId) shouldBe emptyMap<String, Int>()
+        }
+    }
+
+    private fun awaitBlockedPeer(holder: Int) {
+        val sql = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))"
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
+        val probe = JdbcTemplate(source)
+        while (System.nanoTime() < deadline) {
+            if (probe.queryForObject(sql, Boolean::class.java, holder) == true) return
+            Thread.sleep(20)
+        }
+        error("The design transaction did not block workspace deletion")
     }
 
     @Test
@@ -198,5 +347,117 @@ class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
             store.find(address, 2) shouldBe null
             requireNotNull(store.find(address, 1)).canonical.contentEquals(draft.canonical) shouldBe true
         }
+    }
+
+    @Test
+    fun `a held workspace refuses deletion and both first writes with only the configured guard wait`() {
+        val target = newWorkspace()
+        val reader = context.getBean(WorkspaceContentCheck::class.java)
+        val actor = admin
+        source.connection.use { peer ->
+            peer.autoCommit = false
+            try {
+                holdWorkspace(peer, target.workspaceId)
+                assertBusy("workspace.write.busy") { service.delete(actor, "design-${target.workspaceId}") }
+                assertBusy("page.release.busy") { firstSave(target) }
+                assertBusy("shape.release.busy") { writer.locked(target.copy(kind = DesignKind.SHAPE)) { error("entered") } }
+                reader.nonDeletedCounts(target.workspaceId) shouldBe emptyMap<String, Int>()
+            } finally {
+                peer.rollback()
+            }
+        }
+        firstSave(target)
+        reader.nonDeletedCounts(target.workspaceId) shouldBe mapOf("pages" to 1)
+        val empty = newWorkspace()
+        service.delete(actor, "design-${empty.workspaceId}")
+    }
+
+    private fun holdWorkspace(
+        peer: Connection,
+        workspaceId: UUID,
+    ) {
+        peer.prepareStatement("SELECT id FROM workspaces WHERE id = ? FOR NO KEY UPDATE").use {
+            it.setObject(1, workspaceId)
+            it.executeQuery().use { rows -> rows.next() shouldBe true }
+        }
+    }
+
+    private fun assertBusy(
+        expected: String,
+        block: () -> Unit,
+    ) {
+        val refusal = shouldThrow<DatapipelinesException> { block() }
+        refusal.code shouldBe expected
+        refusal.message shouldBe WriterBusy.MESSAGE
+        refusal.details.keys shouldBe setOf(WriterBusy.DETAIL_LOCK_WAIT_SECONDS)
+        (refusal.details[WriterBusy.DETAIL_LOCK_WAIT_SECONDS] as Int > 0) shouldBe true
+    }
+
+    @Test
+    fun `retained and ordinary keys count once and a staged shape alone preserves the workspace`() {
+        val target = newWorkspace()
+        val counts = context.getBean(WorkspaceContentCheck::class.java)
+        val sql = JdbcTemplate(source)
+        val id = target.workspaceId
+        val principal = admin
+        stage(sql, id, "shape", "FaqEntry", 1)
+        stage(sql, id, "shape", "FaqEntry", 2)
+        counts.nonDeletedCounts(id) shouldBe mapOf("shapes" to 1)
+        val refusal = shouldThrow<WorkspaceInUseException> { service.delete(principal, "design-$id") }
+        refusal.details["counts"] shouldBe mapOf("shapes" to 1)
+        firstSave(target)
+        stage(sql, id, "page", "About", 2)
+        counts.nonDeletedCounts(id) shouldBe mapOf("pages" to 1, "shapes" to 1)
+        stage(sql, id, "page", "Questions", 1)
+        counts.nonDeletedCounts(id) shouldBe mapOf("pages" to 2, "shapes" to 1)
+    }
+
+    private fun stage(
+        jdbc: JdbcTemplate,
+        workspace: UUID,
+        family: String,
+        name: String,
+        version: Int,
+    ) {
+        val operation = UUID.randomUUID()
+        val digest = "a".repeat(64)
+        jdbc.update(
+            """
+            INSERT INTO promotion_receive(workspace_id, operation_id, peer_actor_id, peer_key_id, target_deployment, plan_sha256)
+            VALUES (?, ?, ?, 'synthetic-peer', 'local-test', ?)
+            """.trimIndent(),
+            workspace,
+            operation,
+            actor,
+            digest,
+        )
+        jdbc.update(
+            """
+            INSERT INTO promotion_receipt(workspace_id, operation_id, step_id, family, format_version, payload_sha256, receipt_bytes)
+            VALUES (?, ?, 1, ?, 1, ?, ?)
+            """.trimIndent(),
+            workspace,
+            operation,
+            family,
+            digest,
+            byteArrayOf(1),
+        )
+        jdbc.update(
+            """
+            INSERT INTO promotion_staged_version(
+                workspace_id, family, canonical_identity, logical_name, display_name, version, portable_bytes, body_hash,
+                format_version, pins_json, local_requirements_json, impact_facts_json, source_operation_id, source_step_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, '[]', '[]', '{}', ?, 1)
+            """.trimIndent(),
+            workspace,
+            family,
+            LogicalObjectKey(listOf(name)).encode(),
+            name,
+            name,
+            version,
+            byteArrayOf(1),
+            digest,
+            operation,
+        )
     }
 }

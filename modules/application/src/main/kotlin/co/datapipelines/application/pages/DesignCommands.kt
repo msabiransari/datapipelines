@@ -1,0 +1,118 @@
+package co.datapipelines.application.pages
+
+import co.datapipelines.pages.BodyOrigin
+import co.datapipelines.pages.CompileResult
+import co.datapipelines.pages.DesignAddress
+import co.datapipelines.pages.DesignAdmission
+import co.datapipelines.pages.DesignHead
+import co.datapipelines.pages.DesignKind
+import co.datapipelines.pages.DesignOperation
+import co.datapipelines.pages.DesignRepository
+import co.datapipelines.pages.DesignTransition
+import co.datapipelines.pages.DesignVersion
+import co.datapipelines.pages.ExpectedDesign
+import co.datapipelines.pages.PagesErrorCodes
+import co.datapipelines.pages.PostgresDesignRepository
+import co.datapipelines.typesystem.DatapipelinesException
+import java.sql.Connection
+import java.util.UUID
+
+/** Access to this command is private to the authenticated orchestration layer. No operator route in P2. */
+data class DesignEdit(
+    val address: DesignAddress,
+    val actor: UUID,
+    val expectedDigest: String?,
+)
+
+/** One authoritative validation per command. No caller-provided compiled plan crosses a write boundary. */
+class DesignCommands(
+    private val writer: DesignWriter,
+    private val compilation: DesignCompilation,
+    private val admission: DesignAdmission,
+    private val authoring: Boolean,
+) {
+    fun validate(
+        address: DesignAddress,
+        body: ByteArray,
+    ): CompileResult =
+        writer.locked(address) { db ->
+            compilation.compile(db, address, DesignOperation.VALIDATE, BodyOrigin.SUBMITTED, body)
+        }
+
+    fun save(
+        edit: DesignEdit,
+        body: ByteArray,
+    ): DesignHead =
+        writer.locked(edit.address) { db ->
+            val candidate = compilation.compile(db, edit.address, DesignOperation.SAVE, BodyOrigin.SUBMITTED, body).requireCandidate()
+            store(db).saveDraft(edit.address, candidate, edit.expectedDigest, edit.actor)
+        }
+
+    /** Validate received bytes in their destination workspace before the caller may materialize or stage the version. */
+    fun receive(
+        address: DesignAddress,
+        body: ByteArray,
+        insert: (Connection, CompileResult.Compiled) -> DesignHead,
+    ): DesignHead =
+        writer.locked(address) { db ->
+            val decoded = compilation.compile(db, address, DesignOperation.RECEIVE, BodyOrigin.SUBMITTED, body)
+            val candidate = decoded.requireCandidate()
+            admission.save(address, candidate)
+            insert(db, candidate)
+        }
+
+    /** Release, switch and recovery use the addressed bytes, never the last plan a client happened to view. */
+    fun change(
+        address: DesignAddress,
+        expected: ExpectedDesign,
+        operation: DesignTransition,
+        actor: UUID,
+    ): DesignHead =
+        writer.locked(address) { db ->
+            val repository = store(db)
+            val version = addressed(repository, address, expected)
+            if (operation == DesignTransition.RELEASE) {
+                val result = compilation.compile(db, address, DesignOperation.RELEASE, BodyOrigin.STORED, version.canonical)
+                val compiled = result.requireCandidate()
+                if (compiled.design.digest != version.digest) conflict(address.kind)
+            }
+            repository.transition(address, expected, operation, actor)
+        }
+
+    private fun store(db: Connection): DesignRepository = PostgresDesignRepository(db, admission, authoring)
+
+    private fun addressed(
+        repository: DesignRepository,
+        address: DesignAddress,
+        expected: ExpectedDesign,
+    ): DesignVersion {
+        val head = repository.lock(address)
+        val target = repository.find(address, expected.version)
+        if (head == null || target == null) {
+            val code = if (address.kind == DesignKind.PAGE) PagesErrorCodes.PAGE_NOT_FOUND else PagesErrorCodes.SHAPE_NOT_FOUND
+            throw DatapipelinesException(code, "Design not found")
+        }
+        if (head.revision != expected.revision || target.digest != expected.digest) conflict(address.kind)
+        return target
+    }
+
+    private fun conflict(kind: DesignKind): Nothing {
+        val code = if (kind == DesignKind.PAGE) PagesErrorCodes.PAGE_CONFLICT else PagesErrorCodes.SHAPE_CONFLICT
+        throw DatapipelinesException(code, "The design has changed")
+    }
+}
+
+private fun CompileResult.requireCandidate(): CompileResult.Compiled =
+    when (this) {
+        is CompileResult.Compiled -> {
+            this
+        }
+
+        is CompileResult.LimitRefused -> {
+            throw DatapipelinesException(code, "Design limit exceeded", mapOf("setting" to setting.key, "limit" to limit))
+        }
+
+        else -> {
+            throw DatapipelinesException(checkNotNull(code), "Design refused")
+        }
+    }

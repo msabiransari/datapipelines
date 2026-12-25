@@ -4,6 +4,8 @@ import co.datapipelines.application.datasources.DatasourceCreateService
 import co.datapipelines.application.datasources.DatasourceUpdateService
 import co.datapipelines.application.dependencies.DatasourceReferencesAdapter
 import co.datapipelines.application.dependencies.RegistryIncomingRows
+import co.datapipelines.application.pages.ClosedDesignReader
+import co.datapipelines.application.pages.DesignWriter
 import co.datapipelines.application.promotion.DesignWorkspaceContent
 import co.datapipelines.application.promotion.PromotionStagedVersionRepository
 import co.datapipelines.application.results.ReleasedResultDependencies
@@ -544,6 +546,22 @@ class DomainConfiguration {
                 )
             }
         }
+
+    @Bean
+    fun privateDesignReader(): co.datapipelines.pages.SourceReader = ClosedDesignReader()
+
+    @Bean
+    fun designWriter(
+        metadataTransactionManager: org.springframework.transaction.PlatformTransactionManager,
+        writer: co.datapipelines.typesystem.guard.MetadataWriterGuard,
+        jdbc: NamedParameterJdbcTemplate,
+    ): DesignWriter =
+        DesignWriter(
+            writer,
+            org.springframework.transaction.support
+                .TransactionTemplate(metadataTransactionManager),
+            jdbc.jdbcOperations,
+        )
 
     @Bean
     fun workspaceDeletionGuard(
