@@ -206,7 +206,6 @@ internal class BusinessAdminCore(
         conferring: List<BusinessAssignmentRow>,
     ): Prepared? {
         val receipt = repos.installation.findCommandReceipt(facts.attempt.identityKey) ?: return null
-        val grant = facts.attempt.command as? BusinessAdminCommand.GrantAssignment
         return when {
             !holdsAtReceiptScope(facts.attempt.command, conferring) -> {
                 refused(BusinessError.DENIED, BusinessCallerAuthority.CALLER_NOT_AUTHORIZED, facts.installation)
@@ -217,19 +216,27 @@ internal class BusinessAdminCore(
             }
 
             else -> {
-                val tenant = grant?.targetScope?.tenantId
-                val scopeRefusal =
-                    if (grant != null && tenant != null && facts.principals[grant.principalId]?.kind == "human") {
-                        assignmentRecovery.grantScopeRefusal(grant, facts, tenant)
-                    } else {
-                        null
-                    }
-                if (scopeRefusal == null) {
+                val refusal = replayGrantRefusal(facts)
+                if (refusal == null) {
                     Prepared.Repeated(receipt, facts.installation.authorizationRevision)
                 } else {
-                    refused(BusinessError.CONFLICT, scopeRefusal, facts.installation)
+                    Prepared.Refused(refusal, facts.installation.authorizationRevision)
                 }
             }
+        }
+    }
+
+    /** A replayed human tenant grant still checks scope and recovery-provider availability before disclosing its receipt. */
+    private fun replayGrantRefusal(facts: CommandFacts): OpResult.Fail? {
+        val grant = facts.attempt.command as? BusinessAdminCommand.GrantAssignment
+        val tenant = grant?.targetScope?.tenantId
+        return if (grant != null && tenant != null && facts.principals[grant.principalId]?.kind == "human") {
+            assignmentRecovery
+                .grantScopeRefusal(grant, facts, tenant)
+                ?.let { OpResult.Fail(BusinessError.CONFLICT, it) }
+                ?: assignmentRecovery.providerRefusal(facts.attempt)
+        } else {
+            null
         }
     }
 

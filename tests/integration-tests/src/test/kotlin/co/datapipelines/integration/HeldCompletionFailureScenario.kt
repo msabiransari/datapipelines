@@ -7,6 +7,9 @@ import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import java.sql.Connection
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.TimeUnit
 
 /** How the locked completion of one pair fails after its discovery succeeded. */
 enum class CompletionFailure { STATEMENT_TIMEOUT, DATABASE_ERROR, LOST_COMMIT }
@@ -49,6 +52,159 @@ internal class HeldCompletionFailureScenario(
             }
             biz.holdReleasesOf(older) shouldBe 1L
             biz.holdReleasesOf(younger) shouldBe 1L
+        }
+    }
+
+    /** A row lock on the oldest episode must not keep a younger ready pair out of a one-completion page (#1339 F5). */
+    fun lockedHeadDoesNotBlockYoungerPair(concurrentReplicas: Boolean) {
+        val scopes = ActivatedScopes(harness)
+        val inputs = ContractBusinessRecovery(scopeObserver = scopes, limits = WriteRecoveryLimits(maxCompletions = 1))
+        harness.onTwoReplicas(inputs) { worker, other ->
+            val biz = BusinessContractScenario(harness, worker)
+            val (older, younger) = twoDuePairs(worker, biz, scopes)
+            val dueBefore = biz.dueAt(older)
+            val attemptsBefore = biz.attemptsOf(older)
+            whileEpisodeLocked(older) {
+                tickUntilReleased(worker, other, biz, younger, concurrentReplicas)
+                tickPair(worker, other, concurrentReplicas)
+                biz.holdReleasesOf(younger) shouldBe 1L
+                biz.holdMembersOf(younger) shouldBe 0L
+                biz.holdReleasesOf(older) shouldBe 0L
+                biz.holdMembersOf(older) shouldBe 3L
+                biz.dueAt(older) shouldBe dueBefore
+                biz.attemptsOf(older) shouldBe attemptsBefore
+            }
+            tickUntilReleased(worker, other, biz, older, concurrentReplicas)
+            tickPair(worker, other, concurrentReplicas)
+            biz.holdReleasesOf(older) shouldBe 1L
+            biz.holdMembersOf(older) shouldBe 0L
+            biz.holdReleasesOf(younger) shouldBe 1L
+        }
+    }
+
+    /** An older due row belonging to another installation is never picked and cannot starve the current one (#1339 F5). */
+    fun otherInstallationRowDoesNotBlockCurrentPair() {
+        val scopes = ActivatedScopes(harness)
+        val inputs = ContractBusinessRecovery(scopeObserver = scopes, limits = WriteRecoveryLimits(maxCompletions = 1))
+        harness.onTwoReplicas(inputs) { worker, other ->
+            val biz = BusinessContractScenario(harness, worker)
+            val ready = singleDuePair(worker, biz, scopes)
+            val foreignEpisode = UUID.randomUUID()
+            harness.migrator.update(
+                """
+                INSERT INTO business_auth.assignment_hold_recovery (
+                    episode_id, installation_id, principal_id, tenant_id, restore_epoch, due_at, attempts
+                ) VALUES (?, ?, ?, ?, 1, clock_timestamp() - INTERVAL '10 minutes', 0)
+                """.trimIndent(),
+                foreignEpisode,
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+            ) shouldBe 1
+            val foreignDueBefore = biz.dueAtEpisode(foreignEpisode)
+            tickUntilReleased(worker, other, biz, ready, concurrentReplicas = false)
+            biz.holdReleasesOf(ready) shouldBe 1L
+            biz.holdMembersOf(ready) shouldBe 0L
+            biz.dueAtEpisode(foreignEpisode) shouldBe foreignDueBefore
+            biz.text("SELECT attempts::text FROM business_auth.assignment_hold_recovery WHERE episode_id = ?", foreignEpisode) shouldBe "0"
+            biz.text("SELECT audit_id::text FROM business_auth.assignment_hold_recovery WHERE episode_id = ?", foreignEpisode) shouldBe null
+        }
+    }
+
+    private fun tickUntilReleased(
+        worker: BusinessContractReplica,
+        other: BusinessContractReplica,
+        biz: BusinessContractScenario,
+        person: UUID,
+        concurrentReplicas: Boolean,
+    ) {
+        for (tick in 0 until TICKS) {
+            if (biz.holdReleasesOf(person) != 0L) break
+            if (concurrentReplicas) {
+                tickBothAtOnce(worker, other)
+            } else {
+                (if (tick % 2 == 0) worker else other).recovery.runtime.tick()
+            }
+        }
+    }
+
+    private fun tickPair(
+        worker: BusinessContractReplica,
+        other: BusinessContractReplica,
+        concurrentReplicas: Boolean,
+    ) {
+        if (concurrentReplicas) tickBothAtOnce(worker, other) else other.recovery.runtime.tick()
+    }
+
+    private fun tickBothAtOnce(
+        first: BusinessContractReplica,
+        second: BusinessContractReplica,
+    ) {
+        val gate = CyclicBarrier(2)
+        val run = { replica: BusinessContractReplica ->
+            CompletableFuture.supplyAsync {
+                gate.await(CONCURRENT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                replica.recovery.runtime.tick()
+            }
+        }
+        val a = run(first)
+        val b = run(second)
+        a.get(CONCURRENT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        b.get(CONCURRENT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+    }
+
+    private fun singleDuePair(
+        worker: BusinessContractReplica,
+        biz: BusinessContractScenario,
+        scopes: ActivatedScopes,
+    ): UUID {
+        val admin = biz.administrator()
+        biz.applied(BusinessAdminCommand.SetMultiTenantMode(enabled = true), admin)
+        val scope = BusinessScope.tenant(biz.tenant(admin))
+        val roles = biz.ordinaryRole(admin) to biz.ordinaryRole(admin)
+        val marker = biz.applied(BusinessAdminCommand.RestoreQuarantine(reason = "restore"), admin)
+        val activation = worker.activationOf(marker.receiptId)
+        scopes.activation = activation
+        val held = biz.heldPair(harness, admin, scope, roles)
+        biz.applied(held.revokeFirst(), admin)
+        biz.holdMembersOf(held.pair.principalId) shouldBe 3L
+        worker.stageActivation(activation, held.pair)
+        harness.migrator.update(
+            "UPDATE business_auth.assignment_hold_recovery SET due_at = clock_timestamp() - INTERVAL '1 minute' WHERE principal_id = ?",
+            held.pair.principalId,
+        ) shouldBe 1
+        return held.pair.principalId
+    }
+
+    private fun BusinessContractScenario.dueAtEpisode(episodeId: UUID): Long =
+        checkNotNull(
+            text(
+                """
+                SELECT (extract(epoch FROM due_at) * 1000)::bigint::text
+                  FROM business_auth.assignment_hold_recovery WHERE episode_id = ?
+                """.trimIndent(),
+                episodeId,
+            ),
+        ).toLong()
+
+    private fun whileEpisodeLocked(
+        person: UUID,
+        block: () -> Unit,
+    ) {
+        checkNotNull(harness.migrator.dataSource).connection.use { holder ->
+            holder.autoCommit = false
+            holder
+                .prepareStatement(
+                    "SELECT episode_id FROM business_auth.assignment_hold_recovery WHERE principal_id = ? AND audit_id IS NULL FOR UPDATE",
+                ).use {
+                    it.setObject(1, person)
+                    it.executeQuery().next() shouldBe true
+                }
+            try {
+                block()
+            } finally {
+                holder.rollback()
+            }
         }
     }
 
@@ -179,5 +335,6 @@ internal class HeldCompletionFailureScenario(
 
     private companion object {
         const val TICKS = 6
+        const val CONCURRENT_TIMEOUT_SECONDS = 20L
     }
 }

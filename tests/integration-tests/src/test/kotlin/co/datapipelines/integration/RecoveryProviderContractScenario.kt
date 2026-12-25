@@ -5,8 +5,11 @@ import co.datapipelines.application.business.BusinessAssignmentRecoveryScope
 import co.datapipelines.application.business.BusinessAssignmentScopeAdmission
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessError
+import co.datapipelines.authorization.BusinessPrincipalKind
 import co.datapipelines.authorization.BusinessScope
+import co.datapipelines.authorization.BusinessSeedPins
 import io.kotest.assertions.withClue
+import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import java.util.UUID
 
@@ -70,10 +73,15 @@ internal class RecoveryProviderContractScenario(
     private fun BusinessContractScenario.refusedAsPending(
         command: BusinessAdminCommand,
         admin: UUID,
+    ) = refusedAsPending(command, ContractSender(admin))
+
+    private fun BusinessContractScenario.refusedAsPending(
+        command: BusinessAdminCommand,
+        sender: ContractSender,
     ) {
         val before = authority()
         val correlation = UUID.randomUUID()
-        refused(command, ContractSender(admin, correlationId = correlation)) shouldBe pending
+        refused(command, sender.copy(correlationId = correlation)) shouldBe pending
         authority() shouldBe before
         text(
             "SELECT string_agg(outcome || ':' || reason_code, ',') FROM business_auth.audit_events WHERE correlation_id = ?",
@@ -192,5 +200,154 @@ internal class RecoveryProviderContractScenario(
             BusinessContractScenario(harness, second).applied(state.revoke, sender).receiptId shouldBe receipt.receiptId
             providers.open.get() shouldBe 0
         }
+    }
+
+    /** Exact replay of a human tenant grant refuses as pending during a provider outage, keeping caller/digest order (#1339 F6). */
+    fun grantReplayRefusedDuringProviderOutage() {
+        val proof = BusinessRestoreEvidence()
+        val providers = FaultyRecovery(proof)
+        harness.onTwoReplicas(ContractBusinessRecovery(providers, providers)) { first, second ->
+            val state = restored(first, proof)
+            val peers = listOf(first, second).map { BusinessContractScenario(harness, it) }
+            val biz = peers.first()
+            val scope = state.replacement.scope
+            val tenant = checkNotNull(scope.tenantId)
+            val scopedAdmin = tenantScopedAdmin(biz, state.admin, scope, proof)
+            val person = biz.human(state.admin)
+            biz.applied(biz.membership(tenant, person), state.admin)
+            val grant = biz.grant(person, state.replacement.roleId, scope)
+            reconcileFor(proof, person, tenant, grant.validity)
+            val grantSender = ContractSender(scopedAdmin.id, revision = biz.revision())
+            val grantReceipt = biz.applied(grant, grantSender)
+            val revokeSender = ContractSender(state.admin, revision = biz.revision())
+            val revokeReceipt = biz.applied(state.revoke, revokeSender)
+
+            val fresh = biz.grant(biz.human(state.admin).also { biz.applied(biz.membership(tenant, it), state.admin) }, grant.roleId, scope)
+            for (fault in listOf(ProviderFault.EVIDENCE_THROWS, ProviderFault.OBSERVER_THROWS)) {
+                providers.fault = fault
+                verifyOutageReplay(peers, grant, grantSender, state.revoke, revokeSender, revokeReceipt.receiptId, fresh, state.admin)
+            }
+
+            providers.fault = ProviderFault.NONE
+            peers.forEach { peer ->
+                val replayed = peer.applied(grant, grantSender)
+                replayed.receiptId shouldBe grantReceipt.receiptId
+                replayed.replayed shouldBe true
+            }
+
+            biz.applied(BusinessAdminCommand.RevokeAssignment(scopedAdmin.tenantAssignmentId, scope, 2L, "drop scope"), state.admin)
+            for (fault in listOf(ProviderFault.EVIDENCE_THROWS, ProviderFault.OBSERVER_THROWS)) {
+                providers.fault = fault
+                peers.forEach { peer ->
+                    val before = peer.authority()
+                    peer.refused(grant, grantSender) shouldBe ContractRefusal(BusinessError.DENIED, "caller_not_authorized")
+                    peer.authority() shouldBe before
+                }
+            }
+            providers.open.get() shouldBe 0
+        }
+    }
+
+    private data class ScopedAdmin(
+        val id: UUID,
+        val tenantAssignmentId: UUID,
+    )
+
+    private fun tenantScopedAdmin(
+        biz: BusinessContractScenario,
+        admin: UUID,
+        scope: BusinessScope,
+        proof: BusinessRestoreEvidence,
+    ): ScopedAdmin {
+        val id = biz.human(admin)
+        val tenant = checkNotNull(scope.tenantId)
+        val otherTenant = biz.tenant(admin)
+        biz.applied(biz.membership(tenant, id), admin)
+        biz.applied(biz.membership(otherTenant, id), admin)
+        val inScope = biz.grant(id, BusinessSeedPins.BUSINESS_ADMIN_ROLE_ID, scope)
+        reconcileFor(proof, id, tenant, inScope.validity)
+        biz.approved(inScope, admin)
+        val elsewhere = biz.grant(id, BusinessSeedPins.BUSINESS_ADMIN_ROLE_ID, BusinessScope.tenant(otherTenant))
+        reconcileFor(proof, id, otherTenant, elsewhere.validity)
+        biz.approved(elsewhere, admin)
+        return ScopedAdmin(id, inScope.assignmentId)
+    }
+
+    @Suppress("LongParameterList")
+    private fun verifyOutageReplay(
+        peers: List<BusinessContractScenario>,
+        grant: BusinessAdminCommand.GrantAssignment,
+        grantSender: ContractSender,
+        revoke: BusinessAdminCommand.RevokeAssignment,
+        revokeSender: ContractSender,
+        revokeReceiptId: UUID,
+        fresh: BusinessAdminCommand.GrantAssignment,
+        admin: UUID,
+    ) {
+        val differentDigest = grant.copy(assignmentId = UUID.randomUUID())
+        for (peer in peers) {
+            peer.refusedAsPending(grant, grantSender)
+            val before = peer.authority()
+            peer.refused(differentDigest, grantSender) shouldBe ContractRefusal(BusinessError.CONFLICT, "idempotency_digest_mismatch")
+            peer.authority() shouldBe before
+            peer.refusedAsPending(fresh, admin)
+            val replayedRevoke = peer.applied(revoke, revokeSender)
+            replayedRevoke.receiptId shouldBe revokeReceiptId
+            replayedRevoke.replayed shouldBe true
+        }
+    }
+
+    /** A failing human recovery provider is never called for, and never refuses, a service or missing-principal grant (#1339 F7). */
+    fun serviceAndMissingPrincipalBypassHumanRecovery() {
+        val proof = BusinessRestoreEvidence()
+        val providers = FaultyRecovery(proof)
+        harness.onTwoReplicas(ContractBusinessRecovery(providers, providers)) { first, second ->
+            val state = restored(first, proof)
+            val biz = BusinessContractScenario(harness, first)
+            val peer = BusinessContractScenario(harness, second)
+            val scope = state.replacement.scope
+            val tenant = checkNotNull(scope.tenantId)
+            val owner = biz.human(state.admin)
+            val service = UUID.randomUUID()
+            biz.applied(BusinessAdminCommand.CreatePrincipal(service, BusinessPrincipalKind.SERVICE, ownerPrincipalId = owner), state.admin)
+            biz.applied(biz.membership(tenant, service), state.admin)
+            val roles = listOf(biz.ordinaryRole(state.admin), biz.ordinaryRole(state.admin))
+            val human = biz.human(state.admin)
+            biz.applied(biz.membership(tenant, human), state.admin)
+
+            listOf(ProviderFault.OBSERVER_THROWS, ProviderFault.EVIDENCE_THROWS).forEachIndexed { idx, fault ->
+                providers.fault = fault
+                val scopeBefore = providers.scopeCalls.get()
+                val evidenceBefore = providers.evidenceCalls.get()
+                val serviceGrant = biz.grant(service, roles[idx], scope)
+                val sender = ContractSender(state.admin, revision = biz.revision())
+                val receipt = peer.applied(serviceGrant, sender)
+                biz.assignmentState(serviceGrant.assignmentId) shouldBe "ACTIVE"
+                biz.applied(serviceGrant, sender).receiptId shouldBe receipt.receiptId
+                peer.refused(biz.grant(service, roles[idx], scope), ContractSender(state.admin)) shouldBe
+                    ContractRefusal(BusinessError.CONFLICT, "overlapping_active_assignment")
+                peer.refused(biz.grant(UUID.randomUUID(), roles[idx], scope), ContractSender(state.admin)) shouldBe
+                    ContractRefusal(BusinessError.CONCEALED, "principal_not_found")
+                providers.scopeCalls.get() shouldBe scopeBefore
+                providers.evidenceCalls.get() shouldBe evidenceBefore
+
+                val humanGrant = biz.grant(human, roles[idx], scope)
+                reconcileFor(proof, human, tenant, humanGrant.validity)
+                peer.refusedAsPending(humanGrant, state.admin)
+                providers.scopeCalls.get() shouldBeGreaterThan scopeBefore
+                if (fault == ProviderFault.EVIDENCE_THROWS) providers.evidenceCalls.get() shouldBeGreaterThan evidenceBefore
+            }
+            providers.open.get() shouldBe 0
+        }
+    }
+
+    private fun reconcileFor(
+        proof: BusinessRestoreEvidence,
+        principalId: UUID,
+        tenantId: UUID,
+        validity: co.datapipelines.authorization.ValidityInterval,
+    ) {
+        val current = proof.admission as BusinessAssignmentScopeAdmission.Reconciled
+        proof.admission = current.copy(scope = current.scope.copy(principalId = principalId, tenantId = tenantId, interval = validity))
     }
 }

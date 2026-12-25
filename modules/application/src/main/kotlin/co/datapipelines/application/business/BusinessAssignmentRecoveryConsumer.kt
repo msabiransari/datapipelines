@@ -75,6 +75,7 @@ internal class BusinessAssignmentRecoveryConsumer(
 
     private fun discoverGrant(command: BusinessAdminCommand.GrantAssignment): BusinessAssignmentRecoveryAttempt? {
         val tenant = checkNotNull(command.targetScope.tenantId)
+        if (repos.identity.findPrincipal(command.principalId)?.kind != "human") return null
         val installation = enabledInstallation() ?: return null
         val scope = BusinessAssignmentRecoveryScope(installation.installationId, command.principalId, tenant, command.validity)
         return discover(scope, installation, protectiveClose = false) { ended(scope).mapTo(mutableSetOf()) { it.id } }

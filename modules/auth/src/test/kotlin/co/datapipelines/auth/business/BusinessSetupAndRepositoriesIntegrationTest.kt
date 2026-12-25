@@ -691,10 +691,11 @@ class BusinessSetupAndRepositoriesIntegrationTest {
 
             val episode = checkNotNull(work.stage(updated, pair, receipt.id))
             work.hasPending(updated.installationId, pair).shouldBeTrue()
-            work.due(1).single().episodeId shouldBe episode
+            work.due(updated.installationId, 1).single().episodeId shouldBe episode
+            work.due(UUID.randomUUID(), 1).shouldBeEmpty()
             work.lock(episode)?.attempts shouldBe 0
             work.defer(episode, attempts = 1, delaySeconds = 30)
-            work.due(1).shouldBeEmpty()
+            work.due(updated.installationId, 1).shouldBeEmpty()
 
             val activation = BusinessAssignmentHoldActivation(1, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "history-end")
             work.stage(updated, pair, receipt.id, activation) shouldBe episode
@@ -706,7 +707,7 @@ class BusinessSetupAndRepositoriesIntegrationTest {
             work.finish(episode, recordReleaseAudit(holder, tenant))
             work.stage(updated, pair, receipt.id, activation).shouldBeNull()
             work.hasPending(updated.installationId, pair).shouldBeFalse()
-            work.due(1).shouldBeEmpty()
+            work.due(updated.installationId, 1).shouldBeEmpty()
         }
     }
 
