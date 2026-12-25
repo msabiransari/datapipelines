@@ -31,8 +31,11 @@ internal data class RouteModel(
     val pattern: String
         get() = "/" + (literals + listOfNotNull(placeholder?.let { "{$it}" })).joinToString("/")
 
-    /** The path of this route with [slug] in its placeholder. */
-    fun path(slug: String?): String = "/" + (literals + listOfNotNull(slug.takeIf { placeholder != null })).joinToString("/")
+    /** The path of this route with [slug] in its placeholder; a slug outside the route-slug grammar is refused. */
+    fun path(slug: String?): String {
+        require(slug == null || SLUG.matches(slug)) { "A route placeholder takes one route slug" }
+        return "/" + (literals + listOfNotNull(slug.takeIf { placeholder != null })).joinToString("/")
+    }
 }
 
 internal enum class ParameterSource {

@@ -119,14 +119,25 @@ internal class PipelineChecks(
         reader.closed(setOf("size", "offset_input", "limit_input", "order"))
         if (many != true) reader.issue("size", "Only a many binding pages")
         val size = BindingCompiler(state).pageSize(reader)
-        val offset = reader.string("offset_input")
-        val limit = reader.string("limit_input")
+        val offset = serverInput(reader, "offset_input")
+        val limit = serverInput(reader, "limit_input")
         val order = reader.array("order")?.map { it as? String }
         if (order != null && !distinctNames(order)) reader.issue("order", "Must be a nonempty list of distinct column names")
         if (offset != null && offset == limit) reader.issue("limit_input", "Must differ from offset_input")
         if (size == null || offset == null) return null
         if (limit == null || order == null) return null
         return PagingModel(size, offset, limit, order.filterNotNull())
+    }
+
+    /** A pipeline input the server fills while paging; a reserved selector is refused there and reads as absent. */
+    private fun serverInput(
+        reader: ObjectReader,
+        key: String,
+    ): String? {
+        val name = reader.string(key) ?: return null
+        if (!ReservedSelectors.reserved(name)) return name
+        issues.reservedSelector(reader.at(key), "'$name' is supplied by the server")
+        return null
     }
 
     private fun distinctNames(order: List<String?>): Boolean =

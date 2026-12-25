@@ -71,6 +71,28 @@ class PagesRendererTest {
     }
 
     @Test
+    fun `a live row links only through a route slug, and any other slug rejects the render`() {
+        val list =
+            """{"id":"staff","component":"list@1","binding":"people",""" +
+                """"props":{"text_field":"name","detail_path":"/directory/{person}","slug_field":"title"}}"""
+        val body =
+            DIRECTORY
+                .replace(Regex("""\{"id":"staff","component":"table@1".*?\]\}\}""", RegexOption.DOT_MATCHES_ALL), list)
+                .replace(""""title":"مهندس"}]""", """"title":"engineer-1"}]""")
+        val (_, plan) = plan(body)
+        val navigation = PageNavigation("directory", 3, "/directory")
+
+        fun request(slug: String): RenderRequest {
+            val row = mapOf("name" to PagesValue.Text("Synthetic person"), "title" to PagesValue.Text(slug))
+            return RenderRequest(plan, mapOf("people" to BindingValues.Rows(listOf(row), hasNext = false)), assets, english, navigation)
+        }
+        PagesApiConsumer.render(renderer, request("engineer-1")) shouldContain "href=\"/directory/engineer-1\""
+        for (hostile in listOf("../admin", "//evil.example", "a/b", "x?y=1", "Engineer")) {
+            PagesApiConsumer.render(renderer, request(hostile)) shouldBe "rejected:/values/people/0/title"
+        }
+    }
+
+    @Test
     fun `lang and dir come from the presentation on the first response`() {
         val (_, plan) = plan(PagesFixtures.staticPage())
         val navigation = PageNavigation("about", 1, "/about")

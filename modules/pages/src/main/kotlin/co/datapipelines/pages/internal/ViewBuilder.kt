@@ -102,8 +102,8 @@ internal class ViewBuilder(
         val rows = rows(binding)
         val field = binding.shape.publicFields.first { it.id == props.textField }
         val items =
-            rows?.rows.orEmpty().map { row ->
-                val slug = props.slugField?.let { (row[it] as? PagesValue.Text)?.value }
+            rows?.rows.orEmpty().mapIndexed { i, row ->
+                val slug = props.slugField?.let { linkSlug(row[it], "/values/${binding.id}/$i/$it") }
                 CellView(field.toDisplayField(), row[field.id]?.toCanonical()) to props.detail?.takeIf { slug != null }?.path(slug)
             }
         return ComponentView.Items(instance.id, items, pager(instance, binding, rows), unavailable = rows == null)
@@ -140,6 +140,16 @@ internal class ViewBuilder(
             }
         }
         return rows
+    }
+
+    /** A row's link slug: absent for no link; a value outside the route-slug grammar never reaches a link. */
+    private fun linkSlug(
+        value: PagesValue?,
+        path: String,
+    ): String? {
+        val slug = (value as? PagesValue.Text)?.value ?: return null
+        if (!SLUG.matches(slug)) mismatch(path, "A link slug is one route slug")
+        return slug
     }
 
     private fun mismatch(

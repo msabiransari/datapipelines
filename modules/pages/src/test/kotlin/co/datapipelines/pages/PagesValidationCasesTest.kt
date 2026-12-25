@@ -113,6 +113,11 @@ class PagesValidationCasesTest {
                 val asDestination = PagesApiConsumer.compile(compiler, bytes(destination), context(operation))
                 asDestination.issues.map { it.first to it.second } shouldBe
                     listOf("/bindings/people/inputs/$name" to PagesErrorCodes.PAGE_RESERVED_SELECTOR)
+                for ((key, input) in listOf("offset_input" to "start_row", "limit_input" to "fetch_rows")) {
+                    val paged = DIRECTORY.replace("\"$key\":\"$input\"", "\"$key\":\"$name\"")
+                    PagesApiConsumer.compile(compiler, bytes(paged), context(operation)).issues.map { it.first to it.second } shouldBe
+                        listOf("/bindings/people/paging/$key" to PagesErrorCodes.PAGE_RESERVED_SELECTOR)
+                }
             }
         }
     }
