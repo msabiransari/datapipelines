@@ -398,12 +398,12 @@ Examples and how to change these settings:
 | YAML path | Default | Description |
 |---|---|---|
 | `datapipelines.ui.theme` | `dark` | Deployment-default design-system theme. An authenticated user's saved theme preference overrides it; unauthenticated pages and users without a preference use this value. Validated at startup against the vendored themes in `modules/web/src/main/resources/static/vendor/design-system/` |
-| `datapipelines.ui.actively-developed-days` | `14` | Days since a draft's last write within which an object counts as actively developed on every lifecycle home (Pipelines since #598; Templates, Dashboards, Visualizations and Parameter Sets since #599). Integer ≥ 1. |
+| `datapipelines.ui.actively-developed-days` | `14` | Counts drafts last edited within this many days on each overview page. |
 
 Examples and how to change these settings:
 
 - `datapipelines.ui.theme`: for example `light`. Sign-in pages and people without a saved preference see the light theme. To change it: Set `DATAPIPELINES_UI_THEME` in the deployment environment, then restart every instance.
-- `datapipelines.ui.actively-developed-days`: for example `7` days. A draft edited 10 days ago counts with a 14-day window and drops out with a 7-day window. To change it: Set `DATAPIPELINES_UI_ACTIVELY_DEVELOPED_DAYS` in the deployment environment, then restart every instance.
+- `datapipelines.ui.actively-developed-days`: for example `7` days. A draft edited 10 days ago counts with a 14-day window and drops out with a 7-day window. To change it: Edit it under Configuration.
 
 [//]: # (settings ui end)
 
