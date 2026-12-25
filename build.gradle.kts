@@ -131,6 +131,12 @@ val allowedInternalDependencies: Map<String, Set<String>> = mapOf(
     // formatting. Its only edge is typesystem, for the supported locale tags and the logical types; a renderer or a
     // settings edge here would tie plain text to one consumer.
     ":modules:locale" to setOf(":modules:typesystem"),
+    // #1347 (DP Pages implementation record P1) — layer 0: the theme tokens and the five packaged stylesheets. A leaf: a
+    // theme is bytes and tokens, and every module that prints a page sits above it.
+    ":modules:styles" to emptySet(),
+    // #1347 — layer 2: the packaged FreeMarker catalog, passive HTML and the bounded renderer. `locale` supplies the one
+    // deployment presentation that sets lang/dir and formats every value; `typesystem` the logical types.
+    ":modules:components" to setOf(":modules:typesystem", ":modules:locale"),
     // 7a script engine — layer 0 beside typesystem. The seam evaluates untrusted script
     // bodies as pure functions of their JSON input (transform-nodes design §4.1); its only
     // internal edge is typesystem, for the canonical LogicalType/ColumnSchema the type gate
@@ -169,6 +175,17 @@ val allowedInternalDependencies: Map<String, Set<String>> = mapOf(
         ":modules:log-capture",
     ),
     ":modules:pipeline-contract" to setOf(":modules:typesystem", ":modules:calculators"),
+    // #1347 — layer 2: the DP Pages domain, compiler and ports. `dependency-contract` for DeclaredPin on every resolved
+    // pin (internal/CompileState.declared); `pipeline-contract` for OrgContext.KEYS, ContextKeys.PLATFORM and the
+    // pipeline name grammar. Application → Pages starts with P2.
+    ":modules:pages" to setOf(
+        ":modules:components",
+        ":modules:styles",
+        ":modules:typesystem",
+        ":modules:locale",
+        ":modules:dependency-contract",
+        ":modules:pipeline-contract",
+    ),
     ":modules:templates" to setOf(":modules:typesystem", ":modules:pipeline-contract", ":modules:scripting"),
     // `persistence` since #336: FailureShape for the lease's cleanup WARNs (module-structure §5.4).
     ":modules:datasources" to setOf(
@@ -321,6 +338,9 @@ val allowedInternalDependencies: Map<String, Set<String>> = mapOf(
         ":modules:dependency-contract",
         // #987 (js-rendered F3) — the page loads the chart engine's files from the engine module (ui/JsRenderedAssetConfig).
         ":modules:js-rendered",
+        // #1347 — the Pages asset contract (HtmxRuntimeProvider over static/vendor/htmx) and the two refusing authority
+        // beans (web/config/PagesAuthorityConfiguration).
+        ":modules:pages",
         // #756 — test-only: the shared log capture (module-structure §5.23).
         ":modules:log-capture",
         // #1290 — test-only: synthetic rank-7 promotion extension fixture (module-structure §5.27).
@@ -334,6 +354,8 @@ val allowedInternalDependencies: Map<String, Set<String>> = mapOf(
     ":tests:integration-tests" to setOf(
         ":modules:app", ":modules:web", ":modules:auth", ":modules:pipeline-contract", ":modules:dependency-contract",
         ":modules:log-capture", ":modules:authorization", ":modules:application", ":modules:promotion-test-family",
+        // #1347 — test-only `pages` and `locale`: the reservation parity, compiler contexts and production-authority boot.
+        ":modules:pages", ":modules:locale",
     ),
     // #987 — test-only `js-rendered` (module-structure §5.12); #1291 Gate 2 — test-only `promotion-test-family`.
     ":tests:browser-tests" to setOf(":modules:app", ":modules:web", ":modules:js-rendered", ":modules:promotion-test-family"),
