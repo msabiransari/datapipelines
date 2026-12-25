@@ -84,11 +84,12 @@ class PlanQueueIntegrationTest {
         ).toInstant()
 
     private fun instances(): List<String> =
-        LakeTestDb.jdbc.queryForList(
-            "SELECT task_instance FROM scheduled_tasks WHERE task_name = ? ORDER BY task_instance",
-            String::class.java,
-            worker.name,
-        )
+        LakeTestDb.jdbc
+            .queryForList(
+                "SELECT task_instance FROM scheduled_tasks WHERE task_name = ? ORDER BY task_instance",
+                String::class.java,
+                worker.name,
+            ).map { checkNotNull(it) { "scheduled_tasks.task_instance is NOT NULL" } }
 
     @Test
     fun `N9 - a rewrite queued by an earlier plan runs AFTER a cleanup that became due later`() {

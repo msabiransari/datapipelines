@@ -5,6 +5,13 @@
 spring:
   application:
     name: datapipelines
+  # #834 — Boot 4 auto-configures Jackson 3 and puts it on the MVC converter by default. The REST surface
+  # keeps its Jackson 2 mapper (Boot's Jackson 2 ObjectMapper from spring-boot-jackson2, built over
+  # RequestLimits.jsonFactory by RequestBodyCapFilter's customizer) as the converter's mapper until the
+  # Jackson 3 migration. Spring Boot's own framework key; datapipelines defines no key of its own for it.
+  http:
+    converters:
+      preferred-json-mapper: jackson2
   datasource:
     url: ${SPRING_DATASOURCE_URL}
     username: ${SPRING_DATASOURCE_USERNAME}
@@ -128,9 +135,21 @@ management:
         # is the scrape of the Micrometer registry `modules/app` ships (#708).
         # ApplicationSmokeTest asserts the actuator index lists exactly these two.
         include: "health,prometheus"
+  endpoint:
+    health:
+      probes:
+        # #834: Boot 4 turns its liveness/readiness health groups on by default (Boot 3 left them off
+        # outside Kubernetes); they would add a `groups` list to the status-only management health
+        # (#806) and two more management paths. The product's probes are its own root `/health` and
+        # `/ready` (observability.md §6). Spring Boot's own framework key, kept at its Boot 3 default.
+        enabled: false
   health:
-    # observability.md §6.1: nothing in this architecture writes to local disk, so
-    # a disk-space signal would restart a perfectly healthy pod.
+    # Boot's default disk-space indicator stays disabled (#940, observability.md §6.1). It
+    # checks a path and threshold of its own — by default the working directory against
+    # 10 MB — not the DuckDB staging scratch directory against one default reservation,
+    # and a full-disk reading in the public `/health` check could restart a healthy pod.
+    # File-backed DuckDB staging has its own signal: the management-only, status-only
+    # `duckdb_scratch` indicator and the `datapipelines.staging.scratch.*` gauges.
     diskspace:
       enabled: false
     # #9 (scheduler design revision §7.2): db-scheduler's own health indicator reports DOWN until
@@ -693,6 +712,7 @@ datapipelines:
       max-resolve-batch-size: ${DATAPIPELINES_RELEASE_DEPENDENCIES_MAX_RESOLVE_BATCH_SIZE:256}
       metadata-timeout-seconds: ${DATAPIPELINES_RELEASE_DEPENDENCIES_METADATA_TIMEOUT_SECONDS:30}
       statement-timeout-seconds: ${DATAPIPELINES_RELEASE_DEPENDENCIES_STATEMENT_TIMEOUT_SECONDS:5}
+      lake-reference-backfill-page-size: ${DATAPIPELINES_RELEASE_DEPENDENCIES_LAKE_REFERENCE_BACKFILL_PAGE_SIZE:100}
   # The managed lake (configuration.md §3.36, #785 dp-lake P2; design record §6). Server configuration,
   # never UI. Inert unless enabled. Appended after the whole datapipelines: tree (the reparenting lesson —
   # MISTAKES.md); LakeConfigKeysSpecDriftTest pins every key, its default and its neighbours. Sizes use

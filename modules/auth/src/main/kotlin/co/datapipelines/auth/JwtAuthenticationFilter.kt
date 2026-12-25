@@ -1,6 +1,5 @@
 package co.datapipelines.auth
 
-import io.jsonwebtoken.Claims
 import jakarta.servlet.FilterChain
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
@@ -159,7 +158,7 @@ class JwtAuthenticationFilter(
         val primaryAt: Long?,
     )
 
-    private fun requireAssuranceClaims(claims: Claims): AssuranceClaims {
+    private fun requireAssuranceClaims(claims: SessionClaims): AssuranceClaims {
         val mfaAt = (claims[JwtService.MFA_AT_CLAIM] as? Number)?.toLong()
         val mfaEpoch = (claims[JwtService.MFA_EPOCH_CLAIM] as? Number)?.toInt()
         val primaryAt = (claims[JwtService.PRIMARY_AT_CLAIM] as? Number)?.toLong()
@@ -204,7 +203,7 @@ class JwtAuthenticationFilter(
      * (one issued before the pin existed) is refused, so that person signs in once more; a password session carries no pin
      * and is not checked.
      */
-    private fun requireLiveProviderPin(claims: Claims): ProviderPin? {
+    private fun requireLiveProviderPin(claims: SessionClaims): ProviderPin? {
         val repo = providerRepository ?: return null
         if (LoginMethod.fromAmr(claims[JwtService.AMR_CLAIM] as String?) != LoginMethod.OIDC) return null
         val pin =
@@ -221,7 +220,7 @@ class JwtAuthenticationFilter(
 
     private fun buildPrincipal(
         userId: UUID,
-        claims: Claims,
+        claims: SessionClaims,
         authority: LiveSessionAuthority,
         assurance: AssuranceClaims,
     ): AuthenticatedPrincipal =

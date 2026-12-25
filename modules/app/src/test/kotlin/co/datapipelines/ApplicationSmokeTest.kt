@@ -21,10 +21,11 @@ import io.micrometer.core.instrument.MeterRegistry
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability
+import org.springframework.boot.micrometer.metrics.test.autoconfigure.AutoConfigureMetrics
+import org.springframework.boot.resttestclient.TestRestTemplate
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.context.TestConfiguration
-import org.springframework.boot.test.web.client.TestRestTemplate
 import org.springframework.boot.test.web.server.LocalManagementPort
 import org.springframework.context.ApplicationContext
 import org.springframework.context.annotation.Bean
@@ -63,13 +64,17 @@ import java.util.Base64
  * after the 2026-08-07 HIGH-2 finding. The secrets below are generated per-run and never
  * written down. [ApplicationHardenedSmokeTest] is the other posture's boot.
  *
- * `@AutoConfigureObservability(tracing = false)`: a Spring Boot test switches metrics export
+ * `@AutoConfigureMetrics` (Boot 4's metrics test switch; Boot 3's `@AutoConfigureObservability(tracing = false)`,
+ * #834): a Spring Boot test switches metrics export
  * OFF by default (`management.defaults.metrics.export.enabled=false`), which would leave the
  * Prometheus registry and its scrape endpoint unbuilt. Production keeps Boot's default (on), so
  * the smoke boot re-enables export to boot the shipped registry shape (#708). Tracing stays off:
  * the application ships no tracer (observability.md §5).
+ *
+ * `@AutoConfigureTestRestTemplate`: Boot 4 registers [TestRestTemplate] only on request (#834).
  */
-@AutoConfigureObservability(tracing = false)
+@AutoConfigureMetrics
+@AutoConfigureTestRestTemplate
 @SpringBootTest(
     classes = [DatapipelinesApplication::class],
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,

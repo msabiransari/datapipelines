@@ -8,6 +8,7 @@ import co.datapipelines.web.api.ApiErrorCatalog
 import co.datapipelines.web.api.ApiErrorResponse
 import co.datapipelines.web.api.CorrelationId
 import co.datapipelines.web.api.clientDisconnected
+import co.datapipelines.web.api.fallbackReasonPhrase
 import co.datapipelines.web.api.notAcceptableResponse
 import jakarta.servlet.http.HttpServletRequest
 import org.slf4j.LoggerFactory
@@ -118,7 +119,7 @@ class UiExceptionHandler(
         val status = HttpStatus.resolve(error.statusCode.value()) ?: HttpStatus.INTERNAL_SERVER_ERROR
         logAt(status, request, error)
         // `reason` is controller-authored refusal text, never a stack frame.
-        return refusal(status, error.reason ?: status.reasonPhrase, INTERNAL_STAND_IN_CODE, request)
+        return refusal(status, error.reason ?: fallbackReasonPhrase(status), INTERNAL_STAND_IN_CODE, request)
     }
 
     /**

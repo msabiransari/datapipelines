@@ -39,22 +39,24 @@ class RemovalChecks(
     fun protectedRevisions(target: RemovalTarget): Set<String> {
         requireNoTransaction()
         val pointer =
-            jdbc.queryForList(
-                "SELECT metadata_location FROM iceberg_tables WHERE catalog_name = ? AND table_namespace = ? AND table_name = ?" +
-                    " AND metadata_location IS NOT NULL",
-                String::class.java,
-                catalogName,
-                target.namespace,
-                target.name,
-            )
+            jdbc
+                .queryForList(
+                    "SELECT metadata_location FROM iceberg_tables WHERE catalog_name = ? AND table_namespace = ? AND table_name = ?" +
+                        " AND metadata_location IS NOT NULL",
+                    String::class.java,
+                    catalogName,
+                    target.namespace,
+                    target.name,
+                ).map { requireNotNull(it) { "the pointer query selects only non-null locations" } }
         val revisions =
-            jdbc.queryForList(
-                "SELECT metadata_location FROM lake_table_revisions WHERE namespace = ? AND table_name = ?" +
-                    " AND (superseded_at IS NULL OR protected_until IS NULL OR protected_until > now())",
-                String::class.java,
-                target.namespace,
-                target.name,
-            )
+            jdbc
+                .queryForList(
+                    "SELECT metadata_location FROM lake_table_revisions WHERE namespace = ? AND table_name = ?" +
+                        " AND (superseded_at IS NULL OR protected_until IS NULL OR protected_until > now())",
+                    String::class.java,
+                    target.namespace,
+                    target.name,
+                ).map { requireNotNull(it) { "lake_table_revisions.metadata_location is NOT NULL" } }
         return (pointer + revisions + pins.pinnedLocations(target.namespace, target.name)).toSet()
     }
 

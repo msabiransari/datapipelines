@@ -3,8 +3,8 @@ package co.datapipelines.web.health
 import co.datapipelines.staging.StagingFactory
 import co.datapipelines.typesystem.StagingEngine
 import kotlinx.coroutines.runBlocking
-import org.springframework.boot.actuate.health.Health
-import org.springframework.boot.actuate.health.HealthIndicator
+import org.springframework.boot.health.contributor.Health
+import org.springframework.boot.health.contributor.HealthIndicator
 import java.util.UUID
 
 /**

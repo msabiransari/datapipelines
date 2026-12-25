@@ -40,8 +40,7 @@ class SavepointReadIsolation(
         }
         // NESTED inside an active transaction is a savepoint: a RuntimeException from `read` rolls back to it and is
         // rethrown as the same instance; a value returns as is.
-        @Suppress("UNCHECKED_CAST")
-        return savepoint.execute { read() } as T
+        return savepoint.execute { read() }
     }
 
     override fun toString(): String = "SavepointReadIsolation"

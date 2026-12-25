@@ -168,10 +168,13 @@ class OidcConfig {
             RestClient
                 .builder()
                 .requestFactory(boundedRequestFactory(authProperties))
-                .messageConverters {
-                    it.clear()
-                    it.add(FormHttpMessageConverter())
-                    it.add(OAuth2AccessTokenResponseHttpMessageConverter())
+                .configureMessageConverters { converters ->
+                    // Runs last over the assembled list: the client keeps exactly these two (#834).
+                    converters.configureMessageConvertersList {
+                        it.clear()
+                        it.add(FormHttpMessageConverter())
+                        it.add(OAuth2AccessTokenResponseHttpMessageConverter())
+                    }
                 }.defaultStatusHandler(OAuth2ErrorResponseErrorHandler())
                 .build()
         return RestClientAuthorizationCodeTokenResponseClient().apply { setRestClient(client) }
@@ -296,20 +299,20 @@ class OidcConfig {
 internal object NoStoreAuthorizedClientRepository : OAuth2AuthorizedClientRepository {
     override fun <T : OAuth2AuthorizedClient> loadAuthorizedClient(
         clientRegistrationId: String,
-        principal: Authentication?,
+        principal: Authentication,
         request: HttpServletRequest,
     ): T? = null
 
     override fun saveAuthorizedClient(
         authorizedClient: OAuth2AuthorizedClient,
-        principal: Authentication?,
+        principal: Authentication,
         request: HttpServletRequest,
         response: HttpServletResponse,
     ) = Unit
 
     override fun removeAuthorizedClient(
         clientRegistrationId: String,
-        principal: Authentication?,
+        principal: Authentication,
         request: HttpServletRequest,
         response: HttpServletResponse,
     ) = Unit

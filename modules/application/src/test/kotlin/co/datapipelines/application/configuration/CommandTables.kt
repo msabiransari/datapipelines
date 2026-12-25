@@ -35,12 +35,15 @@ internal class CommandTables : CommandRows {
     override fun durable(): List<String> =
         listOf("state", "settings", "revisions", "commands")
             .flatMap { table ->
-                owner.queryForList("SELECT row_to_json(t)::text FROM public.system_config_$table t ORDER BY 1", String::class.java)
+                owner
+                    .queryForList("SELECT row_to_json(t)::text FROM public.system_config_$table t ORDER BY 1", String::class.java)
+                    .map { checkNotNull(it) { "a configuration row renders as JSON text" } }
             } +
-            owner.queryForList(
-                "SELECT row_to_json(t)::text FROM public.system_config_audit t WHERE outcome = 'success' ORDER BY 1",
-                String::class.java,
-            )
+            owner
+                .queryForList(
+                    "SELECT row_to_json(t)::text FROM public.system_config_audit t WHERE outcome = 'success' ORDER BY 1",
+                    String::class.java,
+                ).map { checkNotNull(it) { "a successful audit row renders as JSON text" } }
 
     override fun failures(): List<List<String?>> =
         owner.query(

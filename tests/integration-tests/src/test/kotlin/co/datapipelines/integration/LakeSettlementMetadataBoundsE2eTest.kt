@@ -29,8 +29,8 @@ import org.springframework.context.annotation.Configuration
 import org.springframework.scheduling.support.ScheduledTaskObservationContext
 import org.testcontainers.DockerClientFactory
 import org.testcontainers.containers.GenericContainer
-import org.testcontainers.containers.PostgreSQLContainer
 import org.testcontainers.containers.wait.strategy.Wait
+import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
@@ -74,7 +74,7 @@ import java.util.concurrent.atomic.AtomicReference
 @Timeout(value = 6, unit = TimeUnit.MINUTES)
 class LakeSettlementMetadataBoundsE2eTest {
     private val password = HexFormat.of().formatHex(ByteArray(SECRET_BYTES).also(SecureRandom()::nextBytes))
-    private val postgres: PostgreSQLContainer<*> =
+    private val postgres: PostgreSQLContainer =
         PostgreSQLContainer("postgres:16-alpine").withDatabaseName("datapipelines_858").withUsername("dp").withPassword(password)
     private val redis: GenericContainer<*> =
         GenericContainer(DockerImageName.parse("redis:7-alpine"))

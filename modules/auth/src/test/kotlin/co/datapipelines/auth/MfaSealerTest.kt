@@ -223,7 +223,7 @@ class MfaSealerTest {
         var transactions = 0
         var rollbacks = 0
 
-        override fun <T> execute(action: TransactionCallback<T>): T? {
+        override fun <T> execute(action: TransactionCallback<T>): T {
             transactions++
             val status = mockk<TransactionStatus>(relaxed = true)
             every { status.setRollbackOnly() } answers { rollbacks++ }

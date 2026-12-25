@@ -86,7 +86,7 @@ import java.util.zip.ZipFile
  *  - The Spring Boot BOM is imported as a Gradle `platform()` rather than via
  *    the `io.spring.dependency-management` plugin. Same effect (BOM-managed
  *    versions, §6 gate G2 step 3) without the legacy plugin, and a non-enforced
- *    platform lets the Kotlin plugin's newer stdlib win over the BOM's 1.9.25.
+ *    platform lets the Kotlin plugin's newer stdlib win over the BOM's kotlin-bom.
  */
 class CommonConventionsPlugin : Plugin<Project> {
     // The convention script: one block per convention, in the order the plugins it configures are
@@ -129,52 +129,34 @@ class CommonConventionsPlugin : Plugin<Project> {
             add("implementation", platform(lib("spring-boot-dependencies")))
             add("testImplementation", platform(lib("spring-boot-dependencies")))
 
-            // SECURITY OVERRIDE (2026-08-07, GHSA-5gvw-p9qm-jgwh / GHSA-5jmj-h7xm-6q6v /
-            // GHSA-mhm7-754m-9p8w): jackson-bom 2.21.6 applied AFTER the Spring Boot BOM.
-            // Both are non-enforced platforms, so Gradle's conflict resolution picks the
-            // higher version and every Jackson artifact — including the transitively
-            // pulled jackson-databind the advisories name — moves to 2.21.6. Retirement
-            // condition is documented on the `jackson` entry in libs.versions.toml.
-            add("implementation", platform(lib("jackson-bom")))
-            add("testImplementation", platform(lib("jackson-bom")))
+            // The Jackson 2 and Netty security platforms and the Tomcat constraints retired with the
+            // Boot 4.1.4 move (#834, 2026-12-24): its BOM manages jackson-2-bom 2.21.9, netty-bom
+            // 4.2.22.Final and Tomcat 11.0.30, above every advisory those overrides closed.
 
-            // SECURITY OVERRIDE (2026-08-15, GHSA-558v-64gr-wgg4; bumped 2026-09-13 for three more): netty-bom at the `netty` version,
-            // applied after the jackson override, same non-enforced-platform mechanism.
-            // Netty comes in via Lettuce (spring-boot-starter-data-redis) and sits on
-            // the production runtime classpath. Retirement condition is documented on
-            // the `netty` entry in libs.versions.toml.
-            add("implementation", platform(lib("netty-bom")))
-            add("testImplementation", platform(lib("netty-bom")))
-
-            // SECURITY OVERRIDE (2026-09-06, GHSA-9xv2-5v5q-p794 / GHSA-gcx9-497g-6cp6 /
-            // GHSA-h3x4-894j-xpx5 — three CRITICALs in tomcat-embed-core < 10.1.58; bumped
-            // 2026-12-22 for GHSA-hjgg-fgrg-v37h, a CRITICAL in tomcat-embed-core < 10.1.62): Tomcat
-            // ships no BOM, so the three embed artifacts the web starter pulls in are held
-            // at one version by constraints — a constraint raises a transitive version the
-            // way a BOM would, without adding a direct dependency. Retirement condition is
-            // documented on the `tomcat` entry in libs.versions.toml.
-            for (artifact in listOf("tomcat-embed-core", "tomcat-embed-el", "tomcat-embed-websocket")) {
+            // QUALIFIED DRIVER HOLDS (#834, 2026-12-24): the Boot 4.1.4 BOM moves the six JDBC drivers the
+            // product qualifies by measurement, so each is held at its qualified version with a `strictly`
+            // constraint (the rich versions and their rationale are the driver entries in libs.versions.toml).
+            // A constraint selects the version of a driver a configuration already resolves and adds none, so
+            // the optional MySQL and Oracle builds keep their flags. Requalification: #1036 and #1085.
+            for (driver in listOf("h2", "sqlite-jdbc", "mysql-connector-j", "mssql-jdbc", "ojdbc11", "postgresql")) {
                 for (configuration in listOf("implementation", "testImplementation")) {
-                    constraints.add(configuration, lib(artifact)) {
-                        because(
-                            "GHSA-9xv2-5v5q-p794 / GHSA-gcx9-497g-6cp6 / GHSA-h3x4-894j-xpx5 / GHSA-hjgg-fgrg-v37h: " +
-                                "tomcat-embed < 10.1.62",
-                        )
+                    constraints.add(configuration, lib(driver)) {
+                        because("#834: held at the qualified driver version until requalification (#1036, #1085)")
                     }
                 }
             }
             // SECURITY OVERRIDE (2026-09-13, GHSA-hjcp-jmpx-g3qm / GHSA-hf6x-8p5f-cgmf /
-            // GHSA-v3jc-474w-2wm6; bumped 2026-12-22 for GHSA-72q8-9rgw-5g6j, a CRITICAL in
-            // httpclient5 < 5.6.4): httpcomponents 5 ships no BOM either; the three artifacts are
-            // held by the same constraint mechanism. It is a floor: iceberg-core already asks for
-            // the fixed httpclient5 on the production runtime, the `datasources` test runtime does not.
+            // GHSA-v3jc-474w-2wm6; GHSA-72q8-9rgw-5g6j httpclient5 < 5.6.4 added 2026-12-24, #834):
+            // httpcomponents 5 ships no BOM of its own; the three artifacts the test S3 client pulls
+            // transitively are held at these floors by constraints. On Boot 4.1.4 the BOM's versions are
+            // higher, so they are the ones selected; the floors stay.
             // Rationale + retirement condition on the `httpcomponents-*` entries in libs.versions.toml.
             for (artifact in listOf("httpclient5", "httpcore5", "httpcore5-h2")) {
                 for (configuration in listOf("implementation", "testImplementation")) {
                     constraints.add(configuration, lib(artifact)) {
                         because(
-                            "GHSA-hjcp-jmpx-g3qm / GHSA-72q8-9rgw-5g6j / GHSA-hf6x-8p5f-cgmf / GHSA-v3jc-474w-2wm6: " +
-                                "httpclient5 < 5.6.4, httpcore5 < 5.4.3",
+                            "GHSA-hjcp-jmpx-g3qm / GHSA-hf6x-8p5f-cgmf / GHSA-v3jc-474w-2wm6: httpclient5 < 5.6.3, httpcore5 < 5.4.3; " +
+                                "GHSA-72q8-9rgw-5g6j: httpclient5 < 5.6.4",
                         )
                     }
                 }

@@ -268,12 +268,13 @@ internal class ManifestRewriteHarness {
 
     /** Every revision's metadata location, oldest first (the catalog's own record of the commits). */
     fun revisionLocations(table: MaintenanceTable): List<String> =
-        LakeTestDb.jdbc.queryForList(
-            "SELECT metadata_location FROM lake_table_revisions WHERE namespace = ? AND table_name = ? ORDER BY seq",
-            String::class.java,
-            table.namespace,
-            table.name,
-        )
+        LakeTestDb.jdbc
+            .queryForList(
+                "SELECT metadata_location FROM lake_table_revisions WHERE namespace = ? AND table_name = ? ORDER BY seq",
+                String::class.java,
+                table.namespace,
+                table.name,
+            ).map { checkNotNull(it) { "lake_table_revisions.metadata_location is NOT NULL" } }
 
     fun revisions(table: MaintenanceTable): Int = m.revisions(table)
 

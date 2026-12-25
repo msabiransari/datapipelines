@@ -60,7 +60,7 @@ dependencies {
     // engine module's resources, in the order JsRenderedEngineFiles gives — the same files the server draws with.
     implementation(project(":modules:js-rendered"))
 
-    implementation(libs.spring.boot.starter.web)
+    implementation(libs.spring.boot.starter.webmvc)
     implementation(libs.spring.boot.starter.actuator)
     implementation(libs.spring.boot.starter.thymeleaf)
     implementation(libs.spring.boot.starter.validation)
@@ -73,6 +73,11 @@ dependencies {
     implementation(libs.spring.boot.starter.data.redis)
     implementation(libs.micrometer.core)
     implementation(libs.jackson.module.kotlin)
+    // #834: Boot 4 auto-configures Jackson 3 by default. spring-boot-jackson2 keeps the Boot-managed Jackson 2
+    // ObjectMapper (RequestBodyCapFilter's customizer, the admin CLI's context, the MCP transport) and
+    // `spring.http.converters.preferred-json-mapper=jackson2` makes it the MVC converter's mapper, until the
+    // Jackson 3 migration removes the compatibility wiring.
+    implementation(libs.spring.boot.jackson2)
     // 033: renders the packaged spec set (classpath:docs/*.md) at /docs. Extension
     // selection justified at the version pin in libs.versions.toml.
     implementation(libs.commonmark)
@@ -90,7 +95,7 @@ dependencies {
     //  - coroutines: `PipelineExecutor.execute` and `EventEmitter.emit` are `suspend`;
     //    the SSE surface drives them from a servlet thread.
     //  - slf4j: request/SSE diagnostics (observability §3.4 — every module logs via the API).
-    implementation(libs.spring.boot.starter.oauth2.client)
+    implementation(libs.spring.boot.starter.security.oauth2.client)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.slf4j.api)
 

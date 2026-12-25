@@ -90,7 +90,7 @@ internal class DashboardEndUserSearchController(
             result,
             object : DeferredResultProcessingInterceptor {
                 // MVC starts the servlet async lifecycle and installs its callbacks before entering this hook.
-                override fun <T> preProcess(
+                override fun <T : Any> preProcess(
                     request: NativeWebRequest,
                     deferredResult: DeferredResult<T>,
                 ) {

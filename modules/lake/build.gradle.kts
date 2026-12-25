@@ -20,10 +20,10 @@ dependencies {
     // as `implementation`, so no db-scheduler type reaches this module's compile classpath: the boundary holds by it.
     implementation(project(":modules:scheduler"))
 
-    // Jackson stays at the product's pin: Iceberg 1.12.0's POMs import jackson-bom 2.22.2, which wins
-    // over the conventions' platform(jackson-bom 2.21.7) under default resolution (E1 #774 / E2).
+    // Jackson stays at the product's line: Iceberg 1.12.0's POMs import jackson-bom 2.22.2, which wins
+    // over the Boot BOM's jackson-2-bom (2.21.9 on Boot 4.1.4, #834) under default resolution (E1 #774 / E2).
     // enforcedPlatform, not eachDependency/useVersion: jackson-annotations has its own version line, so
-    // forcing every com.fasterxml.jackson module to 2.21.7 does not resolve (E2, observed). THIS module only.
+    // forcing every com.fasterxml.jackson module to one version does not resolve (E2, observed). THIS module only.
     implementation(enforcedPlatform(libs.jackson.bom))
     testImplementation(enforcedPlatform(libs.jackson.bom))
 

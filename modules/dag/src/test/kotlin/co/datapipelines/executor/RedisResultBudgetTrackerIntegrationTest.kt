@@ -288,14 +288,12 @@ class RedisResultBudgetTrackerIntegrationTest {
         val now = Instant.now()
         val down = AtomicBoolean()
         val flaky =
-            object : StringRedisTemplate(requireNotNull(redis.connectionFactory)) {
-                override fun <T : Any?> execute(
-                    script: RedisScript<T>,
+            object : ScriptObservingRedisTemplate(requireNotNull(redis.connectionFactory)) {
+                override fun beforeScript(
+                    script: RedisScript<*>,
                     keys: List<String>,
-                    vararg args: Any,
-                ): T & Any {
+                ) {
                     if (down.get()) throw RedisConnectionFailureException("down")
-                    return super.execute(script, keys, *args)
                 }
             }
         val tracker = RedisResultBudgetTracker(flaky, Clock.fixed(now, ZoneOffset.UTC))

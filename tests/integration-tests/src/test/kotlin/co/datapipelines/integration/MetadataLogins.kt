@@ -1,6 +1,6 @@
 package co.datapipelines.integration
 
-import org.testcontainers.containers.PostgreSQLContainer
+import org.testcontainers.postgresql.PostgreSQLContainer
 import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
@@ -53,7 +53,7 @@ internal object MetadataLogins {
      * The four settings a suite that runs the application as its own PROCESS passes it. No Spring context of the
      * suite's own boots there, so [MetadataLoginsInitializer] never runs: this does the same for the child.
      */
-    fun environment(database: PostgreSQLContainer<*>): Map<String, String> {
+    fun environment(database: PostgreSQLContainer): Map<String, String> {
         provision(database.jdbcUrl, database.username, database.password)
         return mapOf(
             "SPRING_DATASOURCE_USERNAME" to RUNTIME,
@@ -67,7 +67,7 @@ internal object MetadataLogins {
      * The URL of a business database on the metadata database's own server, for a suite that wants a real PostgreSQL
      * datasource and has only the one container. A datasource may not BE the metadata database; it may be beside it.
      */
-    fun businessDatabase(metadata: PostgreSQLContainer<*>): String {
+    fun businessDatabase(metadata: PostgreSQLContainer): String {
         DriverManager.getConnection(metadata.jdbcUrl, metadata.username, metadata.password).use { connection ->
             connection.createStatement().use { statement ->
                 val exists = statement.executeQuery("SELECT 1 FROM pg_database WHERE datname = '$BUSINESS'").use { it.next() }

@@ -53,7 +53,24 @@ class SettlementOverrunDerivationTest {
         configuration shouldContain "| `datapipelines.redis.command-timeout` | `${REDIS_SECONDS}s` |"
         configuration shouldContain "| `datapipelines.redis.connect-timeout` | `${REDIS_SECONDS}s` |"
 
-        val projection = inFlightSeconds() + REDIS_SECONDS + REDIS_SECONDS + LakeAppendRuntime.STATEMENT_TIMEOUT_SECONDS
+        val readerSource =
+            LakeTestDb
+                .repoFile("modules/web/src/main/kotlin/co/datapipelines/web/config/ProjectionRepairSnapshotReader.kt")
+                .readText()
+        val waitMatch =
+            checkNotNull(Regex("""const val COMPARISON_CALLER_WAIT_SECONDS\s*=\s*(\d+)L""").find(readerSource)) {
+                "COMPARISON_CALLER_WAIT_SECONDS missing in ProjectionRepairSnapshotReader.kt"
+            }
+        val statementMatch =
+            checkNotNull(Regex("""const val COMPARISON_STATEMENT_TIMEOUT_SECONDS\s*=\s*(\d+)""").find(readerSource)) {
+                "COMPARISON_STATEMENT_TIMEOUT_SECONDS missing in ProjectionRepairSnapshotReader.kt"
+            }
+        val comparisonSeconds = waitMatch.groupValues[1].toLong()
+        comparisonSeconds shouldBe EXPECTED_COMPARISON_SECONDS
+        statementMatch.groupValues[1].toLong() shouldBe EXPECTED_COMPARISON_SECONDS
+
+        val projection =
+            inFlightSeconds() + comparisonSeconds + REDIS_SECONDS + REDIS_SECONDS + LakeAppendRuntime.STATEMENT_TIMEOUT_SECONDS
 
         (projection <= LakeSettlementSweep.PERMITTED_OVERRUN.toSeconds()) shouldBe true
         projection shouldBe STATED_PROJECTION_SECONDS
@@ -77,6 +94,7 @@ class SettlementOverrunDerivationTest {
 
         lake shouldContain "**A tick ends at most ${LakeSettlementSweep.PERMITTED_OVERRUN.toSeconds()} seconds after its budget**"
         lake shouldContain "whole wall clock is at most $STATED_WALL_CLOCK_SECONDS seconds"
+        lake shouldContain "at most $EXPECTED_COMPARISON_SECONDS s of local comparison"
         lake shouldContain "$STATED_PROJECTION_SECONDS s in all"
     }
 
@@ -85,8 +103,9 @@ class SettlementOverrunDerivationTest {
     private companion object {
         const val SPRING_ROUNDING_SECONDS = 1L
         const val EXPECTED_IN_FLIGHT_SECONDS = 6L
+        const val EXPECTED_COMPARISON_SECONDS = 1L
         const val STATED_WALL_CLOCK_SECONDS = 31L
-        const val STATED_PROJECTION_SECONDS = 15L
+        const val STATED_PROJECTION_SECONDS = 16L
         const val REDIS_SECONDS = 2L
         const val TTL_JUST_OVER_ONE_SECOND_MILLIS = 1_500L
     }

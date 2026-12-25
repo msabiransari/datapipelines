@@ -27,16 +27,16 @@ internal object ResultRetentionRules {
         val rawRetention =
             binder
                 .bind("datapipelines.result.retention", Bindable.mapOf(String::class.java, String::class.java))
-                .orElse(emptyMap())
+                .orElseGet { emptyMap() }
         val rawBudgets =
             binder
                 .bind("datapipelines.result.workspace-budgets", Bindable.mapOf(String::class.java, Map::class.java))
-                .orElse(emptyMap())
+                .orElseGet { emptyMap() }
                 .mapValues { (_, v) -> stringMap(v) }
         val rawBindings =
             binder
                 .bind("datapipelines.result.retention-bindings", Bindable.mapOf(String::class.java, Map::class.java))
-                .orElse(emptyMap())
+                .orElseGet { emptyMap() }
                 .mapValues { (_, pipelines) ->
                     nestedBindingMap(pipelines)
                 }

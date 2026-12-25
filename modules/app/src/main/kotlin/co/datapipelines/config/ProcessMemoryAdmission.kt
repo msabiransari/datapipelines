@@ -2,10 +2,14 @@ package co.datapipelines.config
 
 import co.datapipelines.web.config.appendWriterMemoryBytes
 import org.springframework.util.unit.DataSize
+import java.io.IOException
+import java.io.InputStreamReader
 import java.math.BigDecimal
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
 
 /**
  * §7 / §3.36 (#819; dp-lake design record §6 and its 2026-11-15 amendment) — the process memory admission: every
@@ -346,20 +350,20 @@ fun interface ContainerMemoryLimitSource {
 
 /**
  * The EFFECTIVE cgroup memory limit of this process, from files only (no command, no host RAM, no heap): a limit on any
- * ancestor binds the process too, so the limit is the smallest finite one over the process's own cgroup and every
+ * ancestor can bind the process too, so both versions walk the process's own cgroup and every visible
  * ancestor up to the mount root (#819 round 3). The own cgroup is `<mount>/<path>` from `/proc/self/cgroup` when that
  * directory exists inside the mount, else the mount root (a container sees its cgroup there); the walk never leaves
  * the mount.
  * - **v2** (the unified hierarchy: `<root>/cgroup.controllers` exists, `/proc/self/cgroup` has a `0::<path>` line):
  *   each level's `memory.max`; `max` is no limit at that level, and a level without the file (the memory controller
- *   not enabled there) adds none.
+ *   not enabled there) adds none. Limits above the visible cgroup namespace root are invisible to the process.
  * - **v1** (a `<n>:…memory…:<path>` line, mount `<root>/memory`): each level's `memory.limit_in_bytes`; a value at or
  *   above [V1_UNLIMITED_FROM] (the kernel's page-rounded `LONG_MAX`) is no limit at that level. The parent's limit is
  *   taken as binding whatever `memory.use_hierarchy` says: an over-counted constraint refuses a boot, an ignored one
- *   lets the kernel kill the process.
- * - No finite limit at any level is unlimited. No limit file at any level, a file that exists and cannot be read, a
- *   value that does not parse, or a read that fails is unavailable — never unlimited — with the reason in
- *   [ContainerMemoryLimit.source].
+ *   lets the kernel kill the process. After a successful walk, the own cgroup's `memory.stat` field
+ *   `hierarchical_memory_limit` can supply a tighter inherited bound from above the mount root (#1009).
+ * - A successful read yields the smallest finite limit, or unlimited if none is finite. A walk without any limit
+ *   file, an unreadable limit source, or a malformed limit yields unavailable with the reason in [ContainerMemoryLimit.source].
  */
 class CgroupMemoryLimitSource(
     private val cgroupRoot: Path = Path.of("/sys/fs/cgroup"),
@@ -368,7 +372,7 @@ class CgroupMemoryLimitSource(
     override fun read(): ContainerMemoryLimit =
         try {
             resolve()
-        } catch (e: java.io.IOException) {
+        } catch (e: IOException) {
             ContainerMemoryLimit.Unavailable("cgroup_read_failed:${e.javaClass.simpleName}")
         } catch (e: SecurityException) {
             ContainerMemoryLimit.Unavailable("cgroup_read_failed:${e.javaClass.simpleName}")
@@ -394,14 +398,76 @@ class CgroupMemoryLimitSource(
             missing = "cgroup_v2_no_memory.max",
         ) { raw -> if (raw == "max") Long.MAX_VALUE else raw.toLongOrNull() }
 
-    private fun v1(relative: String): ContainerMemoryLimit =
-        effective(
-            cgroupRoot.resolve("memory").normalize(),
-            relative,
-            fileName = "memory.limit_in_bytes",
-            label = "cgroup_v1",
-            missing = "cgroup_v1_no_limit_file",
-        ) { raw -> raw.toLongOrNull()?.let { if (it >= V1_UNLIMITED_FROM) Long.MAX_VALUE else it } }
+    private fun v1(relative: String): ContainerMemoryLimit {
+        val mount = cgroupRoot.resolve("memory").normalize()
+        val walk =
+            effective(
+                mount,
+                relative,
+                fileName = "memory.limit_in_bytes",
+                label = "cgroup_v1",
+                missing = "cgroup_v1_no_limit_file",
+            ) { raw -> raw.toLongOrNull()?.let { if (it >= V1_UNLIMITED_FROM) Long.MAX_VALUE else it } }
+        if (walk is ContainerMemoryLimit.Unavailable) return walk
+
+        val statFile = (inside(mount, relative) ?: mount).resolve("memory.stat")
+        return when (val stat = v1Stat(statFile)) {
+            is ContainerMemoryLimit.Finite -> if (walk !is ContainerMemoryLimit.Finite || stat.bytes < walk.bytes) stat else walk
+            is ContainerMemoryLimit.Unavailable -> stat
+            is ContainerMemoryLimit.Unlimited, null -> walk
+        }
+    }
+
+    private fun v1Stat(statFile: Path): ContainerMemoryLimit? =
+        try {
+            val attributes = statAttributes(statFile)
+            when {
+                attributes == null -> {
+                    null
+                }
+
+                !attributes.isRegularFile -> {
+                    ContainerMemoryLimit.Unavailable("unreadable:$statFile")
+                }
+
+                else -> {
+                    InputStreamReader(Files.newInputStream(statFile, LinkOption.NOFOLLOW_LINKS), Charsets.UTF_8.newDecoder())
+                        .useLines { parseV1Stat(it, statFile) }
+                }
+            }
+        } catch (_: IOException) {
+            ContainerMemoryLimit.Unavailable("unreadable:$statFile")
+        } catch (_: SecurityException) {
+            ContainerMemoryLimit.Unavailable("unreadable:$statFile")
+        }
+
+    /** Absence is optional only during discovery. Failure opening or reading a discovered file is unavailable. */
+    private fun statAttributes(statFile: Path): BasicFileAttributes? =
+        try {
+            Files.readAttributes(statFile, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        } catch (_: NoSuchFileException) {
+            null
+        }
+
+    private fun parseV1Stat(
+        lines: Sequence<String>,
+        statFile: Path,
+    ): ContainerMemoryLimit? {
+        val matches =
+            lines
+                .filter { it.isNotBlank() }
+                .map { it.trim().split(STAT_WHITESPACE) }
+                .filter { it.first() == "hierarchical_memory_limit" }
+                .toList()
+        if (matches.isEmpty()) return null
+        val value = matches.singleOrNull()?.takeIf { it.size == STAT_FIELDS }?.last()
+        val bytes = value?.takeIf(STAT_DECIMAL::matches)?.toLongOrNull()?.takeIf { it >= 0 }
+        return when {
+            bytes == null -> ContainerMemoryLimit.Unavailable("unparsable:$statFile")
+            bytes >= V1_UNLIMITED_FROM -> ContainerMemoryLimit.Unlimited("cgroup_v1:$statFile")
+            else -> ContainerMemoryLimit.Finite(bytes, "cgroup_v1:$statFile")
+        }
+    }
 
     /**
      * The smallest finite [fileName] value over the own cgroup ([relative] under [mount]) and every ancestor up to
@@ -451,5 +517,9 @@ class CgroupMemoryLimitSource(
 
         /** The fields of a cgroup v1 line in `/proc/self/cgroup`. */
         private const val V1_FIELDS = 3
+
+        private const val STAT_FIELDS = 2
+        private val STAT_WHITESPACE = Regex("\\s+")
+        private val STAT_DECIMAL = Regex("[+-]?[0-9]+")
     }
 }

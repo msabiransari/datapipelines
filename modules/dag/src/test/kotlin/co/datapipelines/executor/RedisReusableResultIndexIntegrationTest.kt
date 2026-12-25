@@ -15,8 +15,8 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.data.redis.core.script.DefaultRedisScript
+import java.time.Duration
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 
 /** #1288 A.2, #1289 A.2 — publication is conditional on the lease, complete content and the expected generations. */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -65,9 +65,9 @@ class RedisReusableResultIndexIntegrationTest {
                     "the rows are gone" to { redis.delete("${it.reference.locator}:rows") },
                     "the header is gone" to { redis.delete("${it.reference.locator}:meta") },
                     "the header is about to expire" to
-                        { redis.expire("${it.reference.locator}:meta", 900, TimeUnit.MILLISECONDS) },
+                        { redis.expire("${it.reference.locator}:meta", Duration.ofMillis(900)) },
                     "the rows are about to expire" to
-                        { redis.expire("${it.reference.locator}:rows", 900, TimeUnit.MILLISECONDS) },
+                        { redis.expire("${it.reference.locator}:rows", Duration.ofMillis(900)) },
                 )
             damage.forEach { (what, apply) ->
                 withClue(what) {

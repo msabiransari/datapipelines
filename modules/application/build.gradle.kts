@@ -59,9 +59,9 @@ dependencies {
     // published path here and matching a route there cannot drift. Declared `compileOnly` so
     // this library compiles against those types WITHOUT bundling an embedded server; the
     // running application supplies spring-web via :modules:web (§5.9/§5.10).
-    compileOnly(libs.spring.boot.starter.web)
+    compileOnly(libs.spring.boot.starter.webmvc)
 
-    testImplementation(libs.spring.boot.starter.web)
+    testImplementation(libs.spring.boot.starter.webmvc)
     testImplementation(libs.spring.boot.starter.test)
     // 074 — the endpoint services collaborate with concrete repositories and PipelineService;
     // mockk mocks final classes, which is what lets those units be tested here rather than only

@@ -231,7 +231,10 @@ class AuditLogRetentionIntegrationTest {
         jdbc.queryForObject("SELECT count(*) FROM audit_log WHERE event = :event", mapOf("event" to event), Int::class.java)!!
 
     private fun ids(event: String): Set<Long> =
-        jdbc.queryForList("SELECT id FROM audit_log WHERE event = :event", mapOf("event" to event), Long::class.javaObjectType).toSet()
+        jdbc
+            .queryForList("SELECT id FROM audit_log WHERE event = :event", mapOf("event" to event), Long::class.javaObjectType)
+            .map { checkNotNull(it) { "audit_log.id is the primary key" } }
+            .toSet()
 
     private fun retention(
         jdbc: NamedParameterJdbcTemplate = this.jdbc,

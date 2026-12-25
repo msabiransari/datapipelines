@@ -35,6 +35,9 @@ dependencies {
     // #750: housekeeping fixtures share the real metadata transaction. These compile-time
     // JDBC/transaction types already arrive at runtime through app, as in app's own build.
     testImplementation(libs.spring.boot.starter.jdbc)
+    // #834: Boot 4's embedded-server context types (the booted application's port) live in their own
+    // module, which app keeps as an implementation detail.
+    testImplementation(libs.spring.boot.web.server)
     testImplementation(libs.testcontainers)
     testImplementation(libs.testcontainers.junit.jupiter)
     // One container module per supported dialect that needs a real server.

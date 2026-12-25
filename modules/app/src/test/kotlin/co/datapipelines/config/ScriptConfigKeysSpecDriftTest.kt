@@ -94,7 +94,10 @@ class ScriptConfigKeysSpecDriftTest {
                 .MockEnvironment()
         environment.propertySources.addLast(
             org.springframework.core.env
-                .MapPropertySource("shipped", shipped),
+                .MapPropertySource(
+                    "shipped",
+                    shipped.mapValues { (key, value) -> checkNotNull(value) { "application.yml $key is empty" } },
+                ),
         )
         mapOf(
             "$PREFIX.pool-size" to "2",

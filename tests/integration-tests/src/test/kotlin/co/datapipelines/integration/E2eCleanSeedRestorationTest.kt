@@ -98,6 +98,7 @@ class E2eCleanSeedRestorationTest : SharedOneProviderOidcE2eBase() {
     private fun configurationTables(reader: JdbcTemplate): List<String> =
         reader
             .queryForList("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename", String::class.java)
+            .map { checkNotNull(it) }
             .filter { it.startsWith(E2eClean.CONFIGURATION_TABLES) }
 
     private fun configurationSeed(reader: JdbcTemplate): List<List<Any?>> =

@@ -152,7 +152,7 @@ class LakeProfilesIntegrationTest {
             .code shouldBe PipelineErrorCodes.Lake.DEFINITION_NOT_FOUND
     }
 
-    private fun icebergMetadata(): List<String> =
+    private fun icebergMetadata(): List<String?> =
         h.jdbc.queryForList("SELECT metadata_location FROM iceberg_tables ORDER BY table_name", String::class.java)
 
     private companion object {

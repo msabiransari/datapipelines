@@ -250,7 +250,7 @@ class EndpointPersistenceIntegrationTest {
                 ),
                 LegacyEndpointColumns(pipelineId, 60, ""),
             )
-        }!!
+        }
 
         // The whole registry read still answers the valid row.
         endpoints.findAll().map { it.pathPattern } shouldBe listOf("/nyc/v1/{borough}/revenue")
@@ -410,8 +410,7 @@ class EndpointPersistenceIntegrationTest {
         transactions
             .execute {
                 insertWithVersion(path)
-            }!!
-            .let { requireNotNull(endpoints.findById(it.id)) { "the endpoint just published is not readable" } }
+            }.let { requireNotNull(endpoints.findById(it.id)) { "the endpoint just published is not readable" } }
 
     private fun insertWithVersion(path: String): PublishedEndpoint =
         endpoints

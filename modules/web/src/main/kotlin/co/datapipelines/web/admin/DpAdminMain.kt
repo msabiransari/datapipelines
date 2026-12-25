@@ -19,12 +19,11 @@ import co.datapipelines.web.configuration.ConfigurationCatalogConfiguration
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.boot.Banner
 import org.springframework.boot.WebApplicationType
-import org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration
-import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
-import org.springframework.boot.autoconfigure.jdbc.JdbcTemplateAutoConfiguration
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.boot.context.properties.bind.Bindable
 import org.springframework.boot.context.properties.bind.Binder
+import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
+import org.springframework.boot.jdbc.autoconfigure.JdbcTemplateAutoConfiguration
 import org.springframework.context.ApplicationContextInitializer
 import org.springframework.context.ConfigurableApplicationContext
 import org.springframework.context.annotation.Configuration
@@ -570,14 +569,21 @@ object DpAdminMain {
             Binder
                 .get(environment)
                 .bind(key, Bindable.mapOf(String::class.java, String::class.java))
-                .orElse(emptyMap())
+                .orElseGet { emptyMap() }
     }
 
+    /**
+     * The non-web admin context. Boot 4 auto-configures Jackson 3, which provides no
+     * `com.fasterxml.jackson.databind.ObjectMapper`; `issueHostBootstrapToken` obtains that bean for
+     * `AuditLogger`, so the context imports Boot's Jackson 2 auto-configuration (deprecated in Boot 4,
+     * named in full inside this suppressed declaration) until the Jackson 3 migration (#834).
+     */
+    @Suppress("DEPRECATION") // Boot 4 / Framework 7 deprecate the Jackson 2 types; kept until the Jackson 3 migration (#1378)
     @Configuration
     @Import(
         DataSourceAutoConfiguration::class,
         JdbcTemplateAutoConfiguration::class,
-        JacksonAutoConfiguration::class,
+        org.springframework.boot.jackson2.autoconfigure.Jackson2AutoConfiguration::class,
         MfaFactorResetHooksConfiguration::class,
         ConfigurationCatalogConfiguration::class,
     )

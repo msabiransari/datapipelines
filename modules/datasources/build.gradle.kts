@@ -77,7 +77,8 @@ dependencies {
 // single lockfile can satisfy both, so these two are the build's only ignored
 // dependencies. Side effect: mysql-connector-j on the always-present TEST
 // runtime classpath is also unvalidated — accepted; its version is still
-// BOM-pinned, and every other artifact in every configuration stays locked.
+// held exactly by the catalog's `strictly` driver hold (CommonConventionsPlugin, #834), and every
+// other artifact in every configuration stays locked.
 dependencyLocking {
     ignoredDependencies.add("com.oracle.database.jdbc:ojdbc11")
     ignoredDependencies.add("com.mysql:mysql-connector-j")
@@ -105,9 +106,10 @@ tasks.named<Test>("test") {
 // product states (DuckDbVersion, the site) is what the jar carries — never a typed literal. Read off
 // the runtime graph like :modules:app's generateThirdPartyNotices; the catalog is the declaration,
 // this is the resolution (STRICT locks make them equal, DuckDbVersionTest proves it).
-// #826 — the same file now also carries the BOM-managed H2 and SQLite JDBC drivers' resolved
-// versions (keys "h2" and "sqlite_jdbc", mirroring DriverVersions): they have no catalog row, so
-// this generated resolution is the drift guard's (DriverVersionSpecDriftTest) authority for them.
+// #826 — the same file now also carries the H2 and SQLite JDBC drivers' resolved versions (keys "h2"
+// and "sqlite_jdbc", mirroring DriverVersions). Since #834 the catalog holds both with a `strictly`
+// rich version over the BOM; this generated resolution stays the drift guard's (DriverVersionSpecDriftTest)
+// authority for them, so the version the product states is the one the build resolved.
 val generateDuckDbVersion =
     tasks.register<WriteProperties>("generateDuckDbVersion") {
         description =

@@ -1,6 +1,7 @@
 package co.datapipelines.lake.maintenance.compaction
 
 import co.datapipelines.lake.maintenance.MaintenanceOutcome
+import co.datapipelines.lake.maintenance.PartFailureSnapshot
 import co.datapipelines.lake.maintenance.PartFigures
 import co.datapipelines.lake.maintenance.PartResult
 
@@ -90,5 +91,15 @@ class CompactionTally {
             figures = PartFigures(files = groups.sumOf { it.inputFiles.toLong() }, bytes = groups.sumOf { it.inputBytes }),
             details = details,
         )
+    }
+
+    /**
+     * What the run row keeps when the part throws (#1020): the figures and details of [result] once a group's commit is
+     * confirmed, null before. A later change of the tally never reaches a snapshot already taken.
+     */
+    internal fun failureSnapshot(): PartFailureSnapshot? {
+        if (!committed) return null
+        val soFar = result()
+        return PartFailureSnapshot(soFar.figures, soFar.details)
     }
 }

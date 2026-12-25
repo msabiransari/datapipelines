@@ -105,7 +105,7 @@ class ParameterEvaluationRequestsTest {
         val error = shouldThrow<ApiException> { ParameterEvaluationRequests.read(oversized) }
 
         error.code shouldBe "request.body_too_large"
-        ApiErrorCatalog.statusFor(error.code) shouldBe HttpStatus.PAYLOAD_TOO_LARGE
+        ApiErrorCatalog.statusFor(error.code) shouldBe HttpStatus.CONTENT_TOO_LARGE
         error.details["limit_bytes"] shouldBe ParameterEvaluationRequests.MAX_EVALUATE_REQUEST_BYTES
     }
 

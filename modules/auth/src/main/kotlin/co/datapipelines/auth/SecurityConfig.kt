@@ -18,7 +18,6 @@ import org.springframework.security.oauth2.client.web.OAuth2AuthorizedClientRepo
 import org.springframework.security.web.SecurityFilterChain
 import org.springframework.security.web.authentication.logout.LogoutFilter
 import org.springframework.security.web.authentication.session.NullAuthenticatedSessionStrategy
-import org.springframework.security.web.csrf.CookieCsrfTokenRepository
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler
 import org.springframework.security.web.header.HeaderWriterFilter
 import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter.ReferrerPolicy
@@ -274,22 +273,19 @@ class SecurityConfig(
     /**
      * CSRF token in a JS-readable `dp_csrf` cookie; SPA echoes it in `DP-CSRF-Token`.
      * `Secure` follows the base-url scheme (T33) — see [AuthProperties.secureCookies].
+     * Security 7 sets both through the cookie customizer ([CsrfCookieRepository], #834).
      */
-    @Suppress("DEPRECATION") // setSecure is the API this Spring Security version ships; the replacement ctor does not exist yet
-    private fun csrfTokenRepository(): CookieCsrfTokenRepository =
-        CookieCsrfTokenRepository.withHttpOnlyFalse().apply {
-            setCookieName(CSRF_COOKIE)
-            setHeaderName(CSRF_HEADER)
-            setSecure(authProperties.secureCookies())
+    private fun csrfTokenRepository(): CsrfCookieRepository =
+        CsrfCookieRepository(
+            secure = authProperties.secureCookies(),
             // #202: the token cookie lives exactly as long as the session cookie it guards
             // (`dp_session`, jwt.ttl-hours). Spring's default is a browser-session cookie, so a
             // browser restart dropped `dp_csrf` while `dp_session` survived — every POST from a
             // tab restored from before the restart was then refused (missing, then mismatch on
             // the retry) until the page was reloaded. `SameSite=Lax` is stated rather than left
             // to the browser default: the double-submit pair is same-site by construction.
-            setCookieMaxAge((authProperties.jwt.ttlHours * SECONDS_PER_HOUR).toInt())
-            setCookieCustomizer { it.sameSite("Lax") }
-        }
+            maxAgeSeconds = (authProperties.jwt.ttlHours * SECONDS_PER_HOUR).toInt(),
+        )
 
     /**
      * Registers both MVC interceptors, IN ORDER (auth.md §8.1, §5A.4).

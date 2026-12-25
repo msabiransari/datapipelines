@@ -124,7 +124,7 @@ class DatasourceDetailRenderTest {
                     .buildApplication(MockServletContext())
                     .buildExchange(MockHttpServletRequest(), MockHttpServletResponse()),
             ).withRoles()
-        model.asMap().forEach { (k, v) -> context.setVariable(k, v) }
+        context.setVariables(model.asMap())
         val engine =
             SpringTemplateEngine().apply {
                 setTemplateResolver(
@@ -210,7 +210,7 @@ class DatasourceDetailRenderTest {
                     .buildApplication(MockServletContext())
                     .buildExchange(MockHttpServletRequest(), MockHttpServletResponse()),
             ).withRoles()
-        model.asMap().forEach { (k, v) -> context.setVariable(k, v) }
+        context.setVariables(model.asMap())
         val engine =
             SpringTemplateEngine().apply {
                 setTemplateResolver(

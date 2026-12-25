@@ -270,7 +270,9 @@ internal fun CapturedOutput.shouldHoldNoCanary() {
 internal fun metadataFingerprint(database: ConfigurationBootDatabase): Map<String, String?> {
     val observer = database.migrator
     val tables =
-        observer.queryForList("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = 'public' ORDER BY 1", String::class.java)
+        observer
+            .queryForList("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = 'public' ORDER BY 1", String::class.java)
+            .map { checkNotNull(it) }
     check(tables.size >= FINGERPRINT_FLOOR) { "The fingerprint saw only ${tables.size} tables" }
     val contents =
         tables.associateWith { table ->

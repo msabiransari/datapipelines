@@ -1,7 +1,8 @@
 package co.datapipelines.config
 
 /**
- * Source policy behind the Spring advisory exemptions of `osv-scanner.toml` (#461, #834). Scan every main source/resource and lockfile,
+ * Source policy that stood behind the Spring advisory exemptions of `osv-scanner.toml` (#461), kept after #834 retired
+ * them with Spring Framework 7. Scan every main source/resource and lockfile,
  * not today's sender filenames. SSE sources cannot mix view types with emitters; sends must build
  * an event inline, with Jackson-serialized JSON or a constant comment. An opaque builder/helper
  * requires review rather than silently inheriting the exemption. This is a conservative lexical

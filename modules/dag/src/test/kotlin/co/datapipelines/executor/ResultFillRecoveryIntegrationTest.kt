@@ -29,6 +29,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.dao.DataAccessResourceFailureException
+import org.springframework.data.redis.core.types.Expiration
 import java.sql.ResultSet
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -600,7 +601,7 @@ class ResultFillRecoveryIntegrationTest {
             .associateWith { requireNotNull(installation.redis.dump(it)) }
 
     private fun restore(snapshot: Map<String, ByteArray>) =
-        snapshot.forEach { (key, bytes) -> installation.redis.restore(key, bytes, 300, TimeUnit.SECONDS, true) }
+        snapshot.forEach { (key, bytes) -> installation.redis.restore(key, bytes, Expiration.seconds(300), true) }
 
     private fun reader() = ResultReader(installation.userId, installation.workspaceId, ResultReader.REST)
 

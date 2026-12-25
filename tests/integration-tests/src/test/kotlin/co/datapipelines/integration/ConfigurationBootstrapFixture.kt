@@ -97,25 +97,29 @@ internal class ConfigurationBootDatabase(
     fun revisions(): Int = requireNotNull(migrator.queryForObject("SELECT count(*) FROM public.system_config_revisions", Int::class.java))
 
     fun configurationDocuments(): List<String> =
-        migrator.queryForList(
-            "SELECT row_to_json(r)::text FROM public.system_config_revisions r ORDER BY generation, revision",
-            String::class.java,
-        ) +
-            migrator.queryForList(
-                "SELECT row_to_json(a)::text FROM public.system_config_audit a ORDER BY event_id",
+        migrator
+            .queryForList(
+                "SELECT row_to_json(r)::text FROM public.system_config_revisions r ORDER BY generation, revision",
                 String::class.java,
-            ) +
-            migrator.queryForList(
-                "SELECT row_to_json(s)::text FROM public.system_config_settings s ORDER BY key, version",
-                String::class.java,
-            )
+            ).map { checkNotNull(it) } +
+            migrator
+                .queryForList(
+                    "SELECT row_to_json(a)::text FROM public.system_config_audit a ORDER BY event_id",
+                    String::class.java,
+                ).map { checkNotNull(it) } +
+            migrator
+                .queryForList(
+                    "SELECT row_to_json(s)::text FROM public.system_config_settings s ORDER BY key, version",
+                    String::class.java,
+                ).map { checkNotNull(it) }
 
     /** Every row the running servers reported, oldest first. */
     fun reports(): List<String> =
-        migrator.queryForList(
-            "SELECT row_to_json(i)::text FROM public.system_config_instances i ORDER BY observed_at",
-            String::class.java,
-        )
+        migrator
+            .queryForList(
+                "SELECT row_to_json(i)::text FROM public.system_config_instances i ORDER BY observed_at",
+                String::class.java,
+            ).map { checkNotNull(it) }
 
     /** What the last start said about its own deployment input of [key]. */
     fun lastStartupInput(key: String = CONFIGURATION_TEST_KEY): JsonNode =

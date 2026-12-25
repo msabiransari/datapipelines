@@ -102,7 +102,7 @@ class ScheduleRunRepository(
             .query(
                 "SELECT * FROM schedule_runs WHERE schedule_id = :sid AND requested_by = :by AND idempotency_key = :key",
                 mapOf("sid" to scheduleId, "by" to requestedBy, "key" to key),
-            ) { rs, n -> rowMapper.mapRow(rs, n)!! to rs.getString("idempotency_hash") }
+            ) { rs, n -> rowMapper.mapRow(rs, n) to rs.getString("idempotency_hash") }
             .singleOrNull()
 
     /** A schedule's runs, newest first (record §6). */

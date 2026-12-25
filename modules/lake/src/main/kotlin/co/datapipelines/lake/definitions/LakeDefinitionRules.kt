@@ -101,6 +101,73 @@ object LakeDefinitionRules {
         }
     }
 
+    /**
+     * Checks that [body]'s field ids match what Iceberg would assign when applying against this environment's locally
+     * applied definition ([appliedBase], or `1..n` for a new table when no version has ever applied here; lake.md §1,
+     * #820). Runs only when [table.currentDefinitionVersion] is non-null and differs from [table.appliedVersionHere].
+     * Never rewrites a field id; refuses the first mismatch in listed order with `lake.definition.unapplied_release`.
+     */
+    fun appliedIdRules(
+        body: LakeDefinitionBody,
+        table: LakeManagedTable,
+        appliedBase: LakeDefinitionBody?,
+    ) {
+        val currentVersion = table.currentDefinitionVersion ?: return
+        if (currentVersion == table.appliedVersionHere) return
+        if (appliedBase == null) {
+            checkCreateFieldIds(body, table, currentVersion)
+        } else {
+            checkEvolvedFieldIds(body, table, currentVersion, appliedBase)
+        }
+    }
+
+    private fun checkCreateFieldIds(
+        body: LakeDefinitionBody,
+        table: LakeManagedTable,
+        currentVersion: Int,
+    ) {
+        body.fields.forEachIndexed { i, field ->
+            val expected = i + 1
+            if (field.id != expected) {
+                throw LakeDefinitionErrors.unappliedRelease(
+                    tableId = table.id,
+                    currentVersion = currentVersion,
+                    appliedVersion = null,
+                    applyState = table.applyState,
+                    field = field.name,
+                    expectedId = expected,
+                    givenId = field.id,
+                )
+            }
+        }
+    }
+
+    private fun checkEvolvedFieldIds(
+        body: LakeDefinitionBody,
+        table: LakeManagedTable,
+        currentVersion: Int,
+        appliedBase: LakeDefinitionBody,
+    ) {
+        val appliedIds = appliedBase.fields.map { it.id }.toSet()
+        var next = (appliedIds.maxOrNull() ?: 0) + 1
+        body.fields.forEach { field ->
+            if (field.id !in appliedIds) {
+                if (field.id != next) {
+                    throw LakeDefinitionErrors.unappliedRelease(
+                        tableId = table.id,
+                        currentVersion = currentVersion,
+                        appliedVersion = table.appliedVersionHere,
+                        applyState = table.applyState,
+                        field = field.name,
+                        expectedId = next,
+                        givenId = field.id,
+                    )
+                }
+                next++
+            }
+        }
+    }
+
     private fun typeRules(
         field: LakeFieldDefinition,
         path: String,

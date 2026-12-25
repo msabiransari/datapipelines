@@ -17,6 +17,7 @@ import co.datapipelines.templates.TemplateValidator
 import co.datapipelines.templates.WorkspaceTemplateEngines
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
@@ -25,7 +26,7 @@ import io.modelcontextprotocol.server.McpStatelessSyncServer
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
 import org.springframework.boot.autoconfigure.AutoConfigurations
-import org.springframework.boot.autoconfigure.security.SecurityProperties
+import org.springframework.boot.security.autoconfigure.web.servlet.SecurityFilterProperties
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
 import org.springframework.boot.web.servlet.FilterRegistrationBean
 import org.springframework.boot.web.servlet.ServletRegistrationBean
@@ -56,8 +57,8 @@ class McpServerAutoConfigurationTest {
 
             assertAll(
                 { registration.urlPatterns shouldContainExactly listOf(McpServerFactory.ENDPOINT) },
-                { (registration.order > SecurityProperties.DEFAULT_FILTER_ORDER) shouldBe true },
-                { registration.filter::class shouldBe McpAuthFilter::class },
+                { (registration.order > SecurityFilterProperties.DEFAULT_FILTER_ORDER) shouldBe true },
+                { registration.filter.shouldNotBeNull()::class shouldBe McpAuthFilter::class },
             )
         }
     }

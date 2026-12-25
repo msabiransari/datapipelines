@@ -216,7 +216,7 @@ class UserSettingsControllerTest {
         val response = entity(controller.changeOwnPassword("current-password-1", "new-password-1", "new-password-1"))
 
         response.statusCode shouldBe HttpStatus.OK
-        response.headers.containsKey("HX-Redirect") shouldBe false
+        response.headers.containsHeader("HX-Redirect") shouldBe false
         response.body shouldContain "hx-swap-oob=\"beforeend:#toast\""
         response.body shouldContain "Password changed"
     }

@@ -1,8 +1,7 @@
 package co.datapipelines.auth
 
 import com.fasterxml.jackson.databind.ObjectMapper
-import io.jsonwebtoken.Jwts
-import io.jsonwebtoken.security.Keys
+import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.nulls.shouldBeNull
@@ -18,9 +17,10 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Qualifier
+import org.springframework.boot.resttestclient.TestRestTemplate
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.context.TestConfiguration
-import org.springframework.boot.test.web.client.TestRestTemplate
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Primary
@@ -41,8 +41,9 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Instant
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Base64
-import java.util.Date
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -58,6 +59,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * gate, not the endpoints, so the gate is what gets exercised.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@AutoConfigureTestRestTemplate // Boot 4 registers TestRestTemplate only on request (#834)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class AuthHttpBoundaryTest {
     @Autowired private lateinit var restTemplate: TestRestTemplate
@@ -574,6 +576,105 @@ class AuthHttpBoundaryTest {
         code(response) shouldBe "auth.session.invalid"
     }
 
+    /**
+     * #834: a session in the pre-upgrade issuer's exact layout ([SessionTokenCrafter], which `JwtServiceTest` proves
+     * byte-equal to that issuer's committed output), signed under this context's key and still inside its window,
+     * passes the upgraded filter chain. The SAME signed principal is refused once its live authority is revoked:
+     * `auth.principal_deactivated`, the cookie cleared exactly once, and the handler never reached.
+     */
+    @Test
+    fun `a pre-upgrade session passes the upgraded chain, and the same token is refused once its authority is revoked`() {
+        // A super admin like this class's own session user, so the probe's workspace resolution admits it without a membership.
+        val member = UserRepository(jdbc).insert("pre-upgrade@company.com", "Pre Upgrade", null, "keycloak", "sub-834", isAdmin = true)
+        TestMfaSupport.seedActiveAuthenticator(mfaRepository, mfaSealer, member.id)
+        val epoch = checkNotNull(mfaRepository.findAuthenticator(member.id)).epoch
+        val token = SessionTokenCrafter.preUpgradeSession(Base64.getDecoder().decode(JWT_SECRET), member, epoch)
+        val cookie = headers(cookies = listOf("dp_session=$token"))
+
+        val live = call(HttpMethod.GET, "/api/v1/probe", cookie)
+        live.statusCode.value() shouldBe 200
+        mapper.readValue(live.body, Map::class.java)["email"] shouldBe member.email
+        clearsSession(live) shouldBe false
+
+        jdbc.update("UPDATE users SET is_active = FALSE WHERE id = :id", mapOf("id" to member.id))
+        val revoked = call(HttpMethod.GET, "/api/v1/probe", cookie)
+
+        revoked.statusCode.value() shouldBe 401
+        code(revoked) shouldBe AuthErrorCodes.PRINCIPAL_DEACTIVATED
+        revoked.headers[HttpHeaders.SET_COOKIE]
+            .orEmpty()
+            .count { it.startsWith("${OidcSuccessHandler.SESSION_COOKIE}=") && deletesCookie(it) } shouldBe 1
+    }
+
+    /**
+     * #834: the token never chooses how it is checked. Each is signed under this context's own key, so only the header
+     * differs from a valid session: another HMAC algorithm, a compressed payload, a critical extension or another
+     * token type is `auth.session.invalid` at the wire, and the cookie is cleared.
+     */
+    @Test
+    fun `a session token whose header asks for another algorithm, compression, crit or type is 401 auth-session-invalid`() {
+        val key = Base64.getDecoder().decode(JWT_SECRET)
+        val now = Instant.now().epochSecond
+        val members =
+            arrayOf<Pair<String, Any>>(
+                "sub" to user.id.toString(),
+                "email" to user.email,
+                "name" to user.displayName,
+                "iss" to "datapipelines",
+                "iat" to now,
+                "exp" to now + 600,
+            )
+        val headers =
+            mapOf(
+                """{"alg":"HS512"}""" to "HmacSHA512",
+                """{"alg":"HS384"}""" to "HmacSHA384",
+                """{"alg":"HS256","zip":"DEF"}""" to "HmacSHA256",
+                """{"alg":"HS256","crit":["x-dp"],"x-dp":1}""" to "HmacSHA256",
+                """{"alg":"HS256","typ":"at+jwt"}""" to "HmacSHA256",
+            )
+        headers.forEach { (header, mac) ->
+            withClue(header) {
+                val token = SessionTokenCrafter.signed(key, header, *members, mac = mac)
+                val response = call(HttpMethod.GET, "/api/v1/probe", headers(cookies = listOf("dp_session=$token")))
+                response.statusCode.value() shouldBe 401
+                code(response) shouldBe "auth.session.invalid"
+                clearsSession(response) shouldBe true
+            }
+        }
+    }
+
+    /**
+     * #834 r4 (834-r3.2): an unauthenticated 401 never echoes caller-written header text. The headers are the ones
+     * `JwtServiceTest` sends ([UntrustedSessionHeaders.cases]); the same claims under the plain HS256 header first pass the
+     * chain, so only the header decides each refusal. Every input's assertions are collected, so one leak cannot hide
+     * another; the message is read after JSON decoding and the marker is searched in the raw body too.
+     */
+    @Test
+    fun `a session token whose alg or typ is caller text is refused with the fixed reason on the wire`() {
+        val key = Base64.getDecoder().decode(JWT_SECRET)
+        val now = Instant.now().epochSecond
+        val epoch = checkNotNull(mfaRepository.findAuthenticator(user.id)).epoch
+        val mfa = arrayOf<Pair<String, Any>>("mfa_at" to now, "mfa_epoch" to epoch, "primary_at" to now)
+        val members = UntrustedSessionHeaders.liveMembers(user.id.toString(), user.email, user.displayName, *mfa)
+        val controlToken = SessionTokenCrafter.hs256(key, *members)
+        val control = call(HttpMethod.GET, "/api/v1/probe", headers(cookies = listOf("dp_session=$controlToken")))
+        withClue("positive control: the same claims under the plain HS256 header") { control.statusCode.value() shouldBe 200 }
+        assertSoftly {
+            UntrustedSessionHeaders.cases.forEach { (header, marker) ->
+                withClue(marker) {
+                    val token = SessionTokenCrafter.signed(key, header, *members)
+                    val response = call(HttpMethod.GET, "/api/v1/probe", headers(cookies = listOf("dp_session=$token")))
+                    response.statusCode.value() shouldBe 401
+                    code(response) shouldBe "auth.session.invalid"
+                    clearsSession(response) shouldBe true
+                    error(response)["message"] shouldBe UntrustedSessionHeaders.SESSION_INVALID
+                    response.body.orEmpty() shouldNotContain marker
+                    response.headers.toString() shouldNotContain marker
+                }
+            }
+        }
+    }
+
     @Test
     fun `an api key wins over a session cookie when both are present (AU-TEST-11)`() {
         // On `/mcp`, the MCP key's own surface (B2) — where both credentials could be honoured.
@@ -771,11 +872,26 @@ class AuthHttpBoundaryTest {
             fetchSite?.let { set("Sec-Fetch-Site", it) }
         }
 
-    /** True only when the response explicitly EXPIRES dp_session (Max-Age=0), never for a mint. */
+    /** True only when the response explicitly EXPIRES dp_session, never for a mint. */
     private fun clearsSession(response: ResponseEntity<String>): Boolean =
         response.headers[HttpHeaders.SET_COOKIE].orEmpty().any {
-            it.startsWith("dp_session=") && it.contains("Max-Age=0")
+            it.startsWith("dp_session=") && deletesCookie(it)
         }
+
+    /**
+     * Whether a `Set-Cookie` line deletes its cookie, read as RFC 6265 §5.3 does: a `Max-Age` of zero or less, or, with
+     * no `Max-Age`, an `Expires` already past. Tomcat 11 writes only `Expires` (its fixed 1970 date) for a cookie whose
+     * max age is 0; Tomcat 10 also wrote `Max-Age=0` (#834). A minted cookie is never a deletion.
+     */
+    private fun deletesCookie(setCookie: String): Boolean {
+        val attributes =
+            setCookie.split(';').drop(1).associate { part ->
+                part.substringBefore('=').trim().lowercase() to part.substringAfter('=', "").trim()
+            }
+        return attributes["max-age"]?.toLongOrNull()?.let { it <= 0 }
+            ?: attributes["expires"]?.let { ZonedDateTime.parse(it, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant() < Instant.now() }
+            ?: false
+    }
 
     @Test
     fun `a browser-shaped csrf refusal of an app route answers html - not the envelope`() {
@@ -948,18 +1064,17 @@ class AuthHttpBoundaryTest {
         ) { "COUNT(*) returned no row" }
 
     private fun expiredSession(): String {
-        val past = Instant.now().minusSeconds(3600)
-        return Jwts
-            .builder()
-            .subject(user.id.toString())
-            .claim("email", user.email)
-            .claim("name", user.displayName)
-            .claim("scopes", listOf("read"))
-            .issuer("datapipelines")
-            .issuedAt(Date.from(past.minusSeconds(60)))
-            .expiration(Date.from(past))
-            .signWith(Keys.hmacShaKeyFor(Base64.getDecoder().decode(JWT_SECRET)), Jwts.SIG.HS256)
-            .compact()
+        val past = Instant.now().minusSeconds(3600).epochSecond
+        return SessionTokenCrafter.hs256(
+            Base64.getDecoder().decode(JWT_SECRET),
+            "sub" to user.id.toString(),
+            "email" to user.email,
+            "name" to user.displayName,
+            "scopes" to listOf("read"),
+            "iss" to "datapipelines",
+            "iat" to past - 60,
+            "exp" to past,
+        )
     }
 
     private companion object {

@@ -308,7 +308,11 @@ open class ArtifactRepository<B : Any>(
     fun searchIds(
         workspaceId: UUID,
         query: String,
-    ): Set<UUID> = jdbc.queryForList(sql.searchIds, searchParams(workspaceId, query), UUID::class.java).toSet()
+    ): Set<UUID> =
+        jdbc
+            .queryForList(sql.searchIds, searchParams(workspaceId, query), UUID::class.java)
+            .map { requireNotNull(it) { "artifacts.id is the primary key" } }
+            .toSet()
 
     /**
      * Every live artifact that HAS a current RELEASED version — the promoter lens's input

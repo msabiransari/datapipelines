@@ -109,7 +109,7 @@ internal class ConfigurationApiWire(
             )
         rows.size.toLong() shouldBe site.head().revision
         for (text in rows) {
-            val row = parsedJson(text) as ObjectNode
+            val row = parsedJson(checkNotNull(text)) as ObjectNode
             row.put("saved_at", row.time("saved_at").toInstant().toString())
             entries.add(row)
         }
