@@ -32,10 +32,10 @@ import javax.sql.DataSource
  * over `seconds`. A DataSource wrapper would take them OUT of it (the transaction's connection is keyed by DataSource
  * identity), which is why the socket bound is set on the template, per statement, on whichever connection it runs on.
  * Consequence, stated: inside a transaction the connection keeps the bound after the statement, until the transaction ends
- * and HikariCP restores the pool's own network timeout on return (its proxy marks the setting dirty; verified on the
- * pinned HikariCP 6.3.3 and pinned by `BoundedJdbcPostgresIntegrationTest`). So a transaction that mixes statements of a
- * bounded template with a LONGER statement on another template would cut the longer one at the last-applied bound — keep
- * a transaction's statements on templates of one bound.
+ * and HikariCP restores the pool's own network timeout on return (its proxy marks the setting dirty; verified on
+ * HikariCP 6.3.3, unchanged in the pinned 7.0.2 (#834), and pinned by `BoundedJdbcPostgresIntegrationTest`). So a
+ * transaction that mixes statements of a bounded template with a LONGER statement on another template would cut the
+ * longer one at the last-applied bound — keep a transaction's statements on templates of one bound.
  */
 object BoundedJdbc {
     /** Holds a row lock across separate commands, each with a fresh READ COMMITTED snapshot. */

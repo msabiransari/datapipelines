@@ -15,7 +15,8 @@ object GuardedTransaction {
     /** For directly constructed services in unit tests: runs the block with no transaction, as they always did. */
     val DIRECT: TransactionOperations =
         object : TransactionOperations {
-            override fun <T : Any?> execute(action: TransactionCallback<T>): T? = action.doInTransaction(SimpleTransactionStatus())
+            // Framework 7 (#834): `execute` answers T, whose nullness is T's own; the block's value is returned as before.
+            override fun <T : Any?> execute(action: TransactionCallback<T>): T = action.doInTransaction(SimpleTransactionStatus())
         }
 
     /** Runs [block] in [transactions] after [guard] admitted [workspaceId] for [family]. */

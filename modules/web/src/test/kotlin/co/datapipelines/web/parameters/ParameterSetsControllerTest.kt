@@ -443,7 +443,7 @@ class ParameterSetsControllerTest {
         val error = shouldThrow<co.datapipelines.web.api.ApiException> { controller.evaluate(setId, oversized) }
 
         error.code shouldBe "request.body_too_large"
-        statusOf(error.code) shouldBe HttpStatus.PAYLOAD_TOO_LARGE
+        statusOf(error.code) shouldBe HttpStatus.CONTENT_TOO_LARGE
         error.details["limit_bytes"] shouldBe MAX_EVALUATE_REQUEST_BYTES
         verify(exactly = 0) { evaluator.evaluateBlocking(any(), any(), any(), any(), any()) }
     }
@@ -538,13 +538,13 @@ class ParameterSetsControllerTest {
     @Test
     fun `the catalog owns the route-reachable evaluate statuses`() {
         statusOf("parameter.evaluate.timeout") shouldBe HttpStatus.GATEWAY_TIMEOUT
-        statusOf("parameter.evaluate.response_too_large") shouldBe HttpStatus.PAYLOAD_TOO_LARGE
+        statusOf("parameter.evaluate.response_too_large") shouldBe HttpStatus.CONTENT_TOO_LARGE
         statusOf("parameter.evaluate.unknown_parameter") shouldBe HttpStatus.BAD_REQUEST
         statusOf("parameter.not_found") shouldBe HttpStatus.NOT_FOUND
         statusOf("parameter.validation.duplicate_name") shouldBe HttpStatus.CONFLICT
         statusOf("parameter.authoring.disabled") shouldBe HttpStatus.FORBIDDEN
         statusOf("parameter.validation.body_invalid") shouldBe HttpStatus.BAD_REQUEST
-        statusOf("request.body_too_large") shouldBe HttpStatus.PAYLOAD_TOO_LARGE
+        statusOf("request.body_too_large") shouldBe HttpStatus.CONTENT_TOO_LARGE
     }
 
     @Test

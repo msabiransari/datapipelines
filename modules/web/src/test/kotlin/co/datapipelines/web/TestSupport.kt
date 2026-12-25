@@ -133,6 +133,8 @@ object TestRedis {
 
     private val container: GenericContainer<*> by lazy {
         GenericContainer(DockerImageName.parse(IMAGE))
+            // No snapshots: with save points, the FLUSHALL in [flush] writes one before it answers (#1384).
+            .withCommand("redis-server", "--save", "", "--appendonly", "no")
             .withExposedPorts(PORT)
             .also { it.start() }
     }
@@ -148,6 +150,15 @@ object TestRedis {
     fun flush(template: StringRedisTemplate) {
         template.connectionFactory?.getConnection()?.use { it.serverCommands().flushAll() }
     }
+
+    /** Files in the server's data directory: a snapshot leaves `dump.rdb` here (#1384). */
+    fun dataFiles(): List<String> =
+        container
+            .execInContainer("ls", "-A", "/data")
+            .also { result -> check(result.exitCode == 0) { "ls /data failed: ${result.stderr}" } }
+            .stdout
+            .lines()
+            .filter { it.isNotBlank() }
 
     /**
      * A THROWAWAY container plus a template on it, for the one kind of test whose subject is

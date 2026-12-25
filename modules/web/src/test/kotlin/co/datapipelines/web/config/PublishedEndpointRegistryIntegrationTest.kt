@@ -248,7 +248,7 @@ class PublishedEndpointRegistryIntegrationTest {
                     versions.insert(it.id, 1, PipelineVersionStatus.RELEASED, EndpointVersionBody(PIPELINE_NAME, 1, 30, ""), USER_ID)
                     versions.setCurrent(it.id, 1)
                 }
-        }!!
+        }
 
     /** The PRODUCTION publisher, so the message shape under test is the shipped one. */
     private fun publisherFor(instanceId: String): EndpointInvalidationPublisher =

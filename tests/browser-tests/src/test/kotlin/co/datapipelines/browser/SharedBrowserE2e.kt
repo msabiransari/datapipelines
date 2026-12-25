@@ -1,7 +1,7 @@
 package co.datapipelines.browser
 
 import org.testcontainers.containers.GenericContainer
-import org.testcontainers.containers.PostgreSQLContainer
+import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
 import java.sql.DriverManager
 import java.sql.SQLException
@@ -81,7 +81,7 @@ internal object SharedBrowserE2e {
     private const val REDIS_PORT = 6379
 
     /** The shared Postgres, started and reset to an empty database on first touch. */
-    val postgres: PostgreSQLContainer<*> by lazy {
+    val postgres: PostgreSQLContainer by lazy {
         PostgreSQLContainer(PG_IMAGE)
             .withDatabaseName(DATABASE)
             .withUsername(USER)
@@ -191,7 +191,7 @@ internal object SharedBrowserE2e {
 
     /** The admin connection targets the `postgres` maintenance database — never the one being dropped. */
     private fun withAdminConnection(
-        container: PostgreSQLContainer<*>,
+        container: PostgreSQLContainer,
         block: (java.sql.Statement) -> Unit,
     ) {
         val adminUrl = container.jdbcUrl.substringBeforeLast('/').substringBefore('?') + "/postgres"

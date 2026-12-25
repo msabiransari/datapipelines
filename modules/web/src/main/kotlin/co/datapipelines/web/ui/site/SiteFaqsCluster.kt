@@ -147,10 +147,9 @@ object SiteFaqsCluster {
             ),
             FaqEntry(
                 "Can it join two databases in one question?",
-                "Yes. Each source is read in place and staged into an in-memory database created for that one " +
-                    "execution, and the join runs there as ordinary SQL. That is the staging join, and the " +
-                    "worked example runs it on real NYC data. Staging is docs/staging.md §1.",
-                "docs/staging.md §1",
+                "Yes. The pipeline reads each source in place and joins the results in a temporary staging database " +
+                    "for that run. The worked example uses real NYC data. Engine selection is in docs/staging.md §3.1.",
+                "docs/staging.md §3.1",
             ),
         )
 
@@ -194,10 +193,9 @@ object SiteFaqsCluster {
         listOf(
             FaqEntry(
                 "Do I need a warehouse for this?",
-                "No, and that is the fork with dbt. The join across Postgres, MySQL and SQLite happens in a " +
-                    "staging database created for that one execution and destroyed with it; nothing is loaded " +
-                    "anywhere first. Staging is docs/staging.md §1.",
-                "docs/staging.md §1",
+                "No. The join across Postgres, MySQL and SQLite happens in a temporary staging database for " +
+                    "that execution. See how the staging engine is selected in docs/staging.md §3.1.",
+                "docs/staging.md §3.1",
             ),
             FaqEntry(
                 "Which sources can it read?",
@@ -269,36 +267,37 @@ object SiteFaqsCluster {
             ),
         )
 
-    /** The federated-query page's four: where the join runs, the copies, the demo, the engine's future. */
+    /** The federated-query page's four: where the join runs, the copies, the demo, DuckDB cleanup. */
     val FEDERATED_QUERY: List<FaqEntry> =
         listOf(
             FaqEntry(
                 "Where does the cross-engine join actually run?",
-                "In a per-execution staging database: an isolated in-memory H2 instance created when the run " +
-                    "starts, at jdbc:h2:mem:exec_{execution_id}, where each source's result is a table the join " +
-                    "SQL reads. The lifecycle is docs/staging.md §3.1.",
-                "docs/staging.md §3.1",
+                "In a temporary staging database for that run. The pipeline selects in-memory H2 or file-backed DuckDB. " +
+                    "The join uses the selected engine's SQL to read the staged results. Engine selection is in " +
+                    "docs/staging.md §3.1 and DuckDB storage is in docs/staging.md §10.1.",
+                "docs/staging.md §3.1, docs/staging.md §10.1",
             ),
             FaqEntry(
                 "Is anything copied between the engines?",
-                "Nothing permanent: results are staged into the scratch database for the duration of the one " +
-                    "execution, and the staging database is destroyed when the execution ends. That is by design, not " +
-                    "as a limitation. The per-execution staging design is docs/staging.md §1.",
-                "docs/staging.md §1",
+                "The pipeline copies results into its own staging database for the run. H2 drops it when the last " +
+                    "connection closes. DuckDB deletes its staging files on normal close. See docs/staging.md §3.1 " +
+                    "for H2 and docs/staging.md §8.5 for DuckDB cleanup.",
+                "docs/staging.md §3.1, docs/staging.md §8.5",
             ),
             FaqEntry(
                 "Can I try it without my own data?",
                 "Yes. The NYC demo seeds the Postgres trips, the SQLite zone lookup and the pipeline that joins " +
-                    "them, nyc/mobility/revenue_by_borough, and its SQL is printed verbatim on the page. The " +
-                    "demo quickstart is docs/deployment.md Appendix B.",
-                "docs/deployment.md Appendix B",
+                    "them, nyc/mobility/revenue_by_borough. It stages in memory with H2, and its SQL is printed " +
+                    "verbatim on this page. See docs/deployment.md Appendix B for the demo quickstart and " +
+                    "docs/staging.md §3.1 for H2 staging.",
+                "docs/deployment.md Appendix B, docs/staging.md §3.1",
             ),
             FaqEntry(
-                "Will staging always be in-memory H2?",
-                "No. DuckDB as a staging engine is a planned roadmap item, and the staging abstraction exists so " +
-                    "a larger analytical engine can take H2's place. The honest limit today: join a rollup to a " +
-                    "lookup, not two billion-row fact tables. The roadmap is docs/ROADMAP.md §2.",
-                "docs/ROADMAP.md §2",
+                "What happens to DuckDB staging files?",
+                "Normal close removes the database, write-ahead log and any spill directory. After a crash, " +
+                    "the next factory checks ownership before admitting work. Leftovers it cannot vouch for count " +
+                    "against scratch-bytes. The cleanup and recovery rules are in docs/staging.md §8.5.",
+                "docs/staging.md §8.5",
             ),
         )
 

@@ -70,7 +70,10 @@ class LakeDefinitionService(
      * [expectedHash]; without one, a new draft opens from the current released version when THAT version's hash is
      * [expectedHash] (copy-on-write, versioning §3.3). A stale hash is `lake.definition.version_conflict`. The body is
      * validated against the current released definition (its new fields take the next ids), and its sort columns
-     * against the table's first version ever released (the lock, [LakeDefinitionRules.sortRules]).
+     * against the table's first version ever released (the lock, [LakeDefinitionRules.sortRules]). When the current
+     * release has not applied here, the candidate's field ids are also checked against the locally applied version (or
+     * `1..n` when none has applied) after the hash check, refusing a mismatch with `lake.definition.unapplied_release`
+     * ([LakeDefinitionRules.appliedIdRules]).
      */
     fun writeDraft(
         tableId: UUID,
@@ -82,33 +85,24 @@ class LakeDefinitionService(
         requireAuthoring()
         return inTransaction {
             val table = definitions.findTableForUpdate(tableId) ?: throw LakeDefinitionErrors.notFound(tableId)
-            val released = table.currentDefinitionVersion?.let { definitions.findVersion(tableId, it) }
+            val (released, applied) = resolvePointers(table)
             val body =
                 LakeDefinitionBodies.parse(
                     bodyJson,
                     base = released?.let { LakeDefinitionBodies.read(it.bodyJson) },
                     lockBasis = lockBasis(tableId),
                 )
-            val canonical = LakeDefinitionBodies.toJson(body)
             val draft = definitions.findDraft(tableId)
-            when {
-                draft != null -> {
-                    definitions.overwriteDraft(tableId, canonical, expectedHash, actor, via)
-                        ?: throw LakeDefinitionErrors.versionConflict(tableId)
-                }
-
-                released == null -> {
-                    throw LakeDefinitionErrors.notFound(tableId)
-                }
-
-                released.bodyHash != expectedHash -> {
-                    throw LakeDefinitionErrors.versionConflict(tableId)
-                }
-
-                else -> {
-                    definitions.insertDraft(tableId, definitions.maxVersion(tableId) + 1, canonical, actor, via)
-                        ?: throw LakeDefinitionErrors.versionConflict(tableId)
-                }
+            val baseHash = (draft ?: released ?: throw LakeDefinitionErrors.notFound(tableId)).bodyHash
+            if (baseHash != expectedHash) throw LakeDefinitionErrors.versionConflict(tableId)
+            LakeDefinitionRules.appliedIdRules(body, table, applied?.let { LakeDefinitionBodies.read(it.bodyJson) })
+            val canonical = LakeDefinitionBodies.toJson(body)
+            if (draft != null) {
+                definitions.overwriteDraft(tableId, canonical, expectedHash, actor, via)
+                    ?: throw LakeDefinitionErrors.versionConflict(tableId)
+            } else {
+                definitions.insertDraft(tableId, definitions.maxVersion(tableId) + 1, canonical, actor, via)
+                    ?: throw LakeDefinitionErrors.versionConflict(tableId)
             }
         }
     }
@@ -121,10 +115,13 @@ class LakeDefinitionService(
      * busy table, a catalog refusal, or an unknown commit outcome, which includes an exception the catalog does not
      * classify from the commit step (`Unknown`, `lake.definition.apply_unclassified`, #811).
      *
-     * Before the draft is flipped, its stored body is judged by the sort-column rule, and only it, against the table's
-     * first version ever released (none for a first release): a draft stored before the rule existed, or one whose
-     * table was released since it was written, is refused `lake.definition.invalid_body` like an authoring write, with
-     * nothing released and no audit row ([LakeDefinitionRules.sortRules]). The other rules held when it was stored.
+     * Before an eligible draft is flipped, its stored body is rechecked under the table row lock by:
+     * 1. the sort-column rule against the table's first version ever released (none for a first release): a draft
+     *    stored before the rule existed, or one whose table was released since it was written, is refused
+     *    `lake.definition.invalid_body` like an authoring write ([LakeDefinitionRules.sortRules]);
+     * 2. the unapplied-release field-id rule against the now-locked version pointers when the current release has not
+     *    applied here: a mismatch is refused `lake.definition.unapplied_release` ([LakeDefinitionRules.appliedIdRules]).
+     * Either refusal leaves the draft unflipped and writes no audit row. The other body rules held when it was stored.
      *
      * Nothing is thrown after the landing committed (#822, record §7): a failure at any step of the apply — the
      * deadline read itself, which the applier performs, the catalog session, DP's metadata store — is returned as
@@ -144,7 +141,12 @@ class LakeDefinitionService(
             definitions
                 .findVersion(tableId, version)
                 ?.takeIf { it.status == PipelineVersionStatus.DRAFT && (expectedHash == null || it.bodyHash == expectedHash) }
-                ?.let { draft -> LakeDefinitionRules.sortRules(LakeDefinitionBodies.read(draft.bodyJson), lockBasis(tableId)) }
+                ?.let { draft ->
+                    val draftBody = LakeDefinitionBodies.read(draft.bodyJson)
+                    LakeDefinitionRules.sortRules(draftBody, lockBasis(tableId))
+                    val (_, applied) = resolvePointers(table)
+                    LakeDefinitionRules.appliedIdRules(draftBody, table, applied?.let { LakeDefinitionBodies.read(it.bodyJson) })
+                }
             if (definitions.releaseDraft(tableId, version, expectedHash, actor) == 0) {
                 val row = definitions.findVersion(tableId, version) ?: throw LakeDefinitionErrors.notFound(tableId, version)
                 if (row.status == PipelineVersionStatus.DRAFT) throw LakeDefinitionErrors.versionConflict(tableId)
@@ -252,6 +254,24 @@ class LakeDefinitionService(
     /** The body of the table's first version ever released (the sort columns' lock), or null when there is none. */
     private fun lockBasis(tableId: UUID): LakeDefinitionBody? =
         definitions.findFirstRelease(tableId)?.let { LakeDefinitionBodies.read(it.bodyJson) }
+
+    /**
+     * Resolves the table's non-null current and locally applied definition rows under the table lock, reusing the same
+     * row when both pointers name the same version. A missing referenced row throws `lake.definition.not_found`.
+     */
+    private fun resolvePointers(table: LakeManagedTable): Pair<LakeDefinitionVersion?, LakeDefinitionVersion?> {
+        val current = table.currentDefinitionVersion?.let { resolveVersion(table.id, it) }
+        val applied =
+            table.appliedVersionHere?.let { version ->
+                if (version == table.currentDefinitionVersion) current else resolveVersion(table.id, version)
+            }
+        return current to applied
+    }
+
+    private fun resolveVersion(
+        tableId: UUID,
+        version: Int,
+    ): LakeDefinitionVersion = definitions.findVersion(tableId, version) ?: throw LakeDefinitionErrors.notFound(tableId, version)
 
     private fun requireAuthoring() {
         if (!authoring.developmentPosture) throw LakeDefinitionErrors.authoringDisabled()

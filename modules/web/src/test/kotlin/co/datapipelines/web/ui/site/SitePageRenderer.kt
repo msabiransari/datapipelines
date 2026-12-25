@@ -201,7 +201,7 @@ object SitePageRenderer {
         serverName: String?,
     ): String {
         val context = webContext(serverName)
-        model.asMap().forEach { (k, v) -> context.setVariable(k, v) }
+        context.setVariables(model.asMap())
         // The offline render bypasses Spring MVC (no SiteOriginAdvice), so the label's
         // decision is repeated here from the same predicate — the export passes the public
         // host, tests default to a deployment host.

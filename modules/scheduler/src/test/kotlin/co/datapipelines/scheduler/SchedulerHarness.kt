@@ -125,11 +125,12 @@ internal class SchedulerHarness(
 
     /** Every `scheduled_tasks` row of the run task. */
     fun runTasks(): List<String> =
-        SchedulerTestDb.jdbc.queryForList(
-            "SELECT task_instance FROM scheduled_tasks WHERE task_name = :t ORDER BY task_instance",
-            mapOf("t" to SchedulerTasks.RUN),
-            String::class.java,
-        )
+        SchedulerTestDb.jdbc
+            .queryForList(
+                "SELECT task_instance FROM scheduled_tasks WHERE task_name = :t ORDER BY task_instance",
+                mapOf("t" to SchedulerTasks.RUN),
+                String::class.java,
+            ).map { checkNotNull(it) { "scheduled_tasks.task_instance is NOT NULL" } }
 
     fun runsOf(scheduleId: UUID): List<ScheduleRun> = runs.listForSchedule(SchedulerTestDb.WORKSPACE, scheduleId, LIMIT, 0)
 

@@ -2,9 +2,14 @@ package co.datapipelines.web.config
 
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.PoolInvalidationPublisher
+import co.datapipelines.datasources.pooling.PoolRetirementCause
+import co.datapipelines.datasources.pooling.ProjectionRepairSnapshotProvider
+import co.datapipelines.lake.LakeProperties
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.dao.DataAccessException
@@ -15,7 +20,7 @@ import org.springframework.data.redis.connection.SubscriptionListener
 import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.data.redis.listener.ChannelTopic
 import org.springframework.data.redis.listener.RedisMessageListenerContainer
-import org.springframework.scheduling.annotation.Scheduled
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.util.UUID
 
 /**
@@ -74,12 +79,23 @@ class DatasourceInvalidationConfiguration {
         instanceId: String,
     ): PoolInvalidationPublisher = RedisPoolInvalidationPublisher(redis, mapper, instanceId)
 
+    @Bean(destroyMethod = "close")
+    fun projectionRepairSnapshotReader(
+        jdbc: NamedParameterJdbcTemplate,
+        lakeProperties: ObjectProvider<LakeProperties>,
+    ): ProjectionRepairSnapshotReader =
+        ProjectionRepairSnapshotReader.overMetadata(
+            jdbc = jdbc,
+            lakeEnabled = lakeProperties.ifAvailable?.enabled == true,
+        )
+
     @Bean
     fun datasourceInvalidationListener(
         registry: DatasourceRegistry,
         mapper: ObjectMapper,
         instanceId: String,
-    ): DatasourceInvalidationListener = DatasourceInvalidationListener(registry, mapper, instanceId)
+        snapshotReader: ProjectionRepairSnapshotProvider,
+    ): DatasourceInvalidationListener = DatasourceInvalidationListener(registry, mapper, instanceId, snapshotReader)
 
     /**
      * The subscription. `autoStartup` (the default) begins the subscription during context
@@ -103,11 +119,14 @@ internal object PoolInvalidationChannel {
     const val NAME = "dp:datasource-invalidated"
 }
 
-/** What the channel carries. `origin` lets a subscriber recognize and skip its own publish. */
+/** What the channel carries. `origin` lets a subscriber recognize and skip its own publish; `cause` is optional (#1022). */
 @JsonIgnoreProperties(ignoreUnknown = true)
 data class PoolInvalidationMessage(
     val origin: String,
     val name: String,
+    @param:JsonInclude(JsonInclude.Include.NON_NULL)
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val cause: String? = null,
 )
 
 /** The publishing half — see [DatasourceInvalidationConfiguration]. */
@@ -116,10 +135,20 @@ class RedisPoolInvalidationPublisher(
     private val mapper: ObjectMapper,
     private val instanceId: String,
 ) : PoolInvalidationPublisher {
+    override fun publish(datasourceName: String) = publishEnvelope(datasourceName, cause = null)
+
+    override fun publish(
+        datasourceName: String,
+        cause: PoolRetirementCause,
+    ) = publishEnvelope(datasourceName, cause = cause.wire)
+
     @Suppress("SwallowedException")
-    override fun publish(datasourceName: String) {
+    private fun publishEnvelope(
+        datasourceName: String,
+        cause: String?,
+    ) {
         try {
-            val payload = mapper.writeValueAsString(PoolInvalidationMessage(origin = instanceId, name = datasourceName))
+            val payload = mapper.writeValueAsString(PoolInvalidationMessage(origin = instanceId, name = datasourceName, cause = cause))
             redis.convertAndSend(PoolInvalidationChannel.NAME, payload)
         } catch (e: DataAccessException) {
             // The save that triggered this already committed; failing it over fan-out would be
@@ -143,6 +172,11 @@ class RedisPoolInvalidationPublisher(
  * save path already retired synchronously — reacting again would retire a pool that an
  * in-flight lease may just have rebuilt from the new row).
  *
+ * #1022 (A4): on a valid foreign envelope, only the exact `cause == "projection_repair"` requests
+ * bounded comparison against the live managed generation; all other causes (missing, invalid or
+ * unrecognized) retire unconditionally. Every actual retirement initiated here attributes
+ * [PoolRetirementCause.PEER_INVALIDATION].
+ *
  * ALSO a [SubscriptionListener], which is what makes the channel safe to miss: every
  * (re)subscription reconciles this instance's live pools against the rows (094; see the
  * configuration's KDoc). Returns are ignored, and every failure path is caught and logged
@@ -152,6 +186,7 @@ class DatasourceInvalidationListener(
     private val registry: DatasourceRegistry,
     private val mapper: ObjectMapper,
     private val instanceId: String,
+    private val snapshotProvider: ProjectionRepairSnapshotProvider = ProjectionRepairSnapshotProvider.UNAVAILABLE,
 ) : MessageListener,
     SubscriptionListener {
     override fun onMessage(
@@ -169,7 +204,17 @@ class DatasourceInvalidationListener(
                 return
             }
         if (parsed.origin == instanceId) return
-        if (registry.retirePool(parsed.name)) {
+        val retired =
+            if (parsed.cause == PoolRetirementCause.PROJECTION_REPAIR.wire) {
+                registry.retirePoolAfterProjectionRepair(
+                    parsed.name,
+                    snapshotProvider,
+                    PoolRetirementCause.PEER_INVALIDATION,
+                )
+            } else {
+                registry.retirePool(parsed.name, PoolRetirementCause.PEER_INVALIDATION)
+            }
+        if (retired) {
             LOG.info(
                 "event=datasource.pool_invalidated_remotely datasource={} origin={} " +
                     "message=\"pool retired after a save on another instance; next use rebuilds from the row\"",

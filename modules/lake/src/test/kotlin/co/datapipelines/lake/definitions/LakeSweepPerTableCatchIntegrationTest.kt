@@ -34,7 +34,10 @@ class LakeSweepPerTableCatchIntegrationTest {
     fun `a table whose verification throws does not keep the next table from being settled in the same tick`() {
         val other = h.addTable("returns")
         val names = mapOf(h.tableId to "orders", other to "returns")
-        val (first, second) = h.jdbc.queryForList("SELECT id FROM lake_tables_managed ORDER BY id", UUID::class.java)
+        val (first, second) =
+            h.jdbc
+                .queryForList("SELECT id FROM lake_tables_managed ORDER BY id", UUID::class.java)
+                .map { checkNotNull(it) { "lake_tables_managed.id is the primary key" } }
         names.forEach { (id, name) -> h.applyingWithEvidence(id, name) }
         // The first table's applied stamp is refused by the database, inside verifyApplying, on every visit.
         LakeTestDb.ownerJdbc.execute(

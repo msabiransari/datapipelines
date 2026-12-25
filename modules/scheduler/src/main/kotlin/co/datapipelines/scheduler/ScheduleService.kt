@@ -122,7 +122,7 @@ class ScheduleService(
                     ),
                     replayed = false,
                 )
-            }!!
+            }
         } catch (e: DuplicateKeyException) {
             // Two uniquenesses can refuse the insert: the create key (a concurrent replay) and the
             // live name. Re-read the key first — it is the one whose answer is not an error.
@@ -284,7 +284,7 @@ class ScheduleService(
                 )
             }
             unblocked
-        }!!
+        }
     }
 
     /**
@@ -301,7 +301,7 @@ class ScheduleService(
         val key = idempotencyKey?.let(::checkedKey)
         val hash = key?.let { sha256("run-now:$id") }
         return try {
-            transactions.execute { runNowLocked(workspaceId, id, actor, key, hash) }!!
+            transactions.execute { runNowLocked(workspaceId, id, actor, key, hash) }
         } catch (e: DuplicateKeyException) {
             // A concurrent replay under the same key won the insert: answer it (L1). Any OTHER lost
             // uniqueness is the catalogued overlap answer, never a raw DuplicateKeyException (#253).

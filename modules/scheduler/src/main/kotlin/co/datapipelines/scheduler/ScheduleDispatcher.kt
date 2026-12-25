@@ -75,7 +75,7 @@ class ScheduleDispatcher(
                 val recorded = DispatchReport()
                 due.forEach { schedule -> dispatch(schedule, now, queue, recorded) }
                 recorded
-            } ?: DispatchReport()
+            }
         if (report.total > 0) {
             LOG.info(
                 "event=scheduler.dispatched queued={} catch_up={} missed={} overlap={}",

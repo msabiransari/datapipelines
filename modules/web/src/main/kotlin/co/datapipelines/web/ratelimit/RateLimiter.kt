@@ -8,7 +8,6 @@ import org.springframework.data.redis.core.StringRedisTemplate
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** The IETF draft rate-limit response headers (rest-api.md §12.2). */
@@ -141,7 +140,7 @@ class RedisRateLimiter(
         val used =
             try {
                 redis.opsForValue().increment(key)?.also {
-                    if (it == 1L) redis.expire(key, ttl.seconds, TimeUnit.SECONDS)
+                    if (it == 1L) redis.expire(key, Duration.ofSeconds(ttl.seconds))
                 } ?: return failClosed(limit, window, bucket, ttl, reason = NO_REPLY, cause = null)
             } catch (e: DataAccessException) {
                 return failClosed(limit, window, bucket, ttl, reason = e.javaClass.simpleName, cause = e)

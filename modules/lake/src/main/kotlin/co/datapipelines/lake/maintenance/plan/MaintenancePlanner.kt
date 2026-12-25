@@ -53,9 +53,10 @@ class MaintenancePlanner(
     override val fixedDelay: Duration = bounds.interval
 
     override fun run() {
+        val profiles = PlanProfileReader()
         repository.pruneUsage()
-        val measured = measurePage()
-        val plan = due.plan(repository.decisionInputs(), registered(), repository.catalogNow())
+        val measured = measurePage(profiles)
+        val plan = due.plan(repository.decisionInputs(profiles), registered(), repository.catalogNow())
         val plannedAt = clock.instant()
         var enqueued = 0
         var moved = 0
@@ -100,7 +101,7 @@ class MaintenancePlanner(
 
     private enum class Measured { YES, NO }
 
-    private fun measurePage(): PageResult {
+    private fun measurePage(profiles: PlanProfileReader): PageResult {
         val page = repository.page(bounds.pageSize, readers.outstandingTables())
         var measured = 0
         var notMeasured = 0
@@ -115,15 +116,18 @@ class MaintenancePlanner(
                 }
                 break
             }
-            if (measureOne(target) == Measured.YES) measured++ else notMeasured++
+            if (measureOne(target, profiles) == Measured.YES) measured++ else notMeasured++
         }
         return PageResult(measured, notMeasured)
     }
 
     /** One table's attempt: stamped, read on a reader under the bound, published by exactly one winner (D2). */
-    private fun measureOne(target: PlanTarget): Measured {
+    private fun measureOne(
+        target: PlanTarget,
+        profiles: PlanProfileReader,
+    ): Measured {
         val attempt = PlanAttempt(target.tableId, UUID.randomUUID())
-        val profile = repository.startAttempt(target.tableId, attempt.id) ?: return Measured.NO
+        val profile = repository.startAttempt(target.tableId, attempt.id, profiles) ?: return Measured.NO
         val reader = readers.reader()
         val started = System.nanoTime()
         val future = reader.submit { read(reader, target, profile, attempt) }

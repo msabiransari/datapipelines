@@ -174,7 +174,7 @@ class ReleaseAdaptersTest {
         val log = ArrayList<String>()
         val recording =
             object : TransactionOperations {
-                override fun <T> execute(action: TransactionCallback<T>): T? {
+                override fun <T> execute(action: TransactionCallback<T>): T {
                     log += "begin"
                     return action.doInTransaction(SimpleTransactionStatus()).also { log += "end" }
                 }

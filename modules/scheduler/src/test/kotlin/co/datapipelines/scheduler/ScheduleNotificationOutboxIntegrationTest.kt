@@ -377,11 +377,12 @@ class ScheduleNotificationOutboxIntegrationTest {
     }
 
     private fun outcomes(): List<String> =
-        SchedulerTestDb.jdbc.queryForList(
-            "SELECT outcome FROM schedule_notification_events WHERE schedule_id = :id ORDER BY occurred_at, sequence, outcome DESC",
-            mapOf("id" to schedule.id),
-            String::class.java,
-        )
+        SchedulerTestDb.jdbc
+            .queryForList(
+                "SELECT outcome FROM schedule_notification_events WHERE schedule_id = :id ORDER BY occurred_at, sequence, outcome DESC",
+                mapOf("id" to schedule.id),
+                String::class.java,
+            ).map { checkNotNull(it) { "schedule_notification_events.outcome is NOT NULL" } }
 
     private fun countEvents(outcome: String? = null): Int =
         SchedulerTestDb.jdbc.queryForObject(

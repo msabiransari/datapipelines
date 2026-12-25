@@ -8,6 +8,7 @@ import co.datapipelines.pipeline.NodeOutput
 import co.datapipelines.staging.DuckDbStaging
 import co.datapipelines.staging.StagingEngineMemoryLimitException
 import co.datapipelines.staging.StagingScratchLimitException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
@@ -21,6 +22,21 @@ import java.sql.SQLFeatureNotSupportedException
 import java.sql.Statement
 import java.time.Instant
 import java.util.UUID
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+
+/** Carries the execution's unwind state into the managed append's detached body. */
+internal class ManagedAppendUnwind(
+    private val unwinding: () -> Boolean,
+) : AbstractCoroutineContextElement(Key) {
+    fun isUnwinding(): Boolean = unwinding()
+
+    fun ensureActive() {
+        if (isUnwinding()) throw CancellationException("Managed append execution is unwinding.")
+    }
+
+    companion object Key : CoroutineContext.Key<ManagedAppendUnwind>
+}
 
 /** The native managed-append leg: materialize once, then validate and write stable, cancellable scans. */
 internal object LakeNodeWriteback {
@@ -70,29 +86,54 @@ internal object LakeNodeWriteback {
             }
         // The first lease returned (and checked scratch) before stats acquires another connection.
         afterMaterialized()
-        val job = currentCoroutineContext().job
-        val checkActive = {
-            ctx.handle.abortReason?.let { throw ExecutionAbortedException(it) }
-            job.ensureActive()
-        }
-        val written =
-            ctx.staging.withConnection { connection ->
-                // One registration for both scans: the ordered one may need several statements in turn (#1306).
-                SwitchingStatement(connection, resolved.seconds).use { holder ->
-                    ctx.handle.withStatement(node.id, holder) {
-                        op.phase(OperationPhase.WRITING)
-                        val classify = StableInput.engineFailures(ctx.staging)
-                        val input =
-                            StableInput(holder, table, columns, checkActive, classify, scratchCheck(ctx.staging)) { action ->
-                                runBlocking(job) { ctx.handle.whileExecuting(node.id, holder, action) }
-                            }
-                        session.append(output, input, checkActive)
-                    }
-                }
-            }
+        ctx.phases.enter(node.id, NodePhase.WRITEBACK)
+        val written = appendMaterialized(node, output, table, columns, ctx, resolved, session, op)
         op.written(written)
         op.committed()
         return NodeResult.of(node.id, written, startedAt)
+    }
+
+    @Suppress("LongParameterList")
+    private suspend fun appendMaterialized(
+        node: ExecutableNode,
+        output: NodeOutput.Datasource,
+        table: String,
+        columns: List<LakeAppendColumn>,
+        ctx: NodeExecutionContext,
+        resolved: ResolvedQueryTimeout,
+        session: LakeAppendSession,
+        op: OperationObserver,
+    ): Long {
+        val context = currentCoroutineContext()
+        val job = context.job
+        val unwind = context[ManagedAppendUnwind]
+        val checkBodyActive = {
+            ctx.handle.abortReason?.let { throw ExecutionAbortedException(it) }
+            job.ensureActive()
+            unwind?.ensureActive()
+        }
+        checkBodyActive()
+        return ctx.staging.withConnection { connection ->
+            // One registration for both scans: the ordered one may need several statements in turn (#1306).
+            SwitchingStatement(connection, resolved.seconds) {
+                ctx.handle.abortReason != null || !job.isActive || unwind?.isUnwinding() == true
+            }.use { holder ->
+                val checkActive = {
+                    checkBodyActive()
+                    if (holder.isStopped) throw CancellationException("Managed append was cancelled.")
+                }
+                ctx.handle.withStatement(node.id, holder) {
+                    checkActive()
+                    op.phase(OperationPhase.WRITING)
+                    val classify = StableInput.engineFailures(ctx.staging)
+                    val input =
+                        StableInput(holder, table, columns, checkActive, classify, scratchCheck(ctx.staging)) { action ->
+                            runBlocking(job) { ctx.handle.whileExecuting(node.id, holder, action) }
+                        }
+                    holder.withWaiter { session.append(output, input, checkActive) }
+                }
+            }
+        }
     }
 
     /**
@@ -214,23 +255,67 @@ private class SingleStatement(
 internal class SwitchingStatement(
     private val connection: Connection,
     private val timeoutSeconds: Int,
+    private val targetedStop: () -> Boolean = { true },
 ) : Statement by refusing(),
     StatementSource {
-    @Volatile private var active: Statement? = null
+    private val lock = Any()
+    private var active: Statement? = null
+    private var waiter: Thread? = null
+
+    @Volatile private var stopped = false
+    private var wokeWaiter = false
+
+    val isStopped: Boolean get() = stopped
 
     override val replaceable = true
 
-    override fun fresh(): Statement {
-        closeActive()
-        return connection.createStatement().also {
-            it.queryTimeout = timeoutSeconds
-            active = it
+    /** Arms the current thread to wake on a targeted [cancel], then disarms and clears that wakeup before returning. */
+    fun <T> withWaiter(block: () -> T): T {
+        val thread = Thread.currentThread()
+        synchronized(lock) {
+            wokeWaiter = false
+            if (!stopped) waiter = thread
+        }
+        try {
+            return block()
+        } finally {
+            val clearWakeup =
+                synchronized(lock) {
+                    if (waiter === thread) waiter = null
+                    val woke = wokeWaiter
+                    wokeWaiter = false
+                    woke
+                }
+            if (clearWakeup) Thread.interrupted()
         }
     }
 
+    override fun fresh(): Statement {
+        val previous =
+            synchronized(lock) {
+                if (stopped) throw CancellationException("Managed append statement holder was cancelled.")
+                active.also { active = null }
+            }
+        previous?.close()
+        val created = connection.createStatement().also { it.queryTimeout = timeoutSeconds }
+        val stoppedWhileCreating =
+            synchronized(lock) {
+                if (stopped) {
+                    true
+                } else {
+                    active = created
+                    false
+                }
+            }
+        if (stoppedWhileCreating) {
+            closeCancelled(created)
+            throw CancellationException("Managed append statement holder was cancelled.")
+        }
+        return created
+    }
+
     override fun closeActive() {
-        val closing = active
-        active = null
+        val closing = synchronized(lock) { active.also { active = null } }
         closing?.close()
     }
 
@@ -244,12 +329,32 @@ internal class SwitchingStatement(
     override fun getQueryTimeout(): Int = timeoutSeconds
 
     override fun cancel() {
-        active?.cancel()
+        val current =
+            synchronized(lock) {
+                if (!targetedStop()) return
+                stopped = true
+                waiter?.let {
+                    wokeWaiter = true
+                    it.interrupt()
+                }
+                active
+            }
+        current?.cancel()
     }
 
     override fun close() = closeActive()
 
-    override fun isClosed(): Boolean = active?.isClosed ?: true
+    override fun isClosed(): Boolean = synchronized(lock) { active }?.isClosed ?: true
+
+    private fun closeCancelled(statement: Statement) {
+        try {
+            statement.cancel()
+        } catch (_: SQLException) {
+            // Best-effort cancel of an unused statement closed after a concurrent stop.
+        } finally {
+            statement.close()
+        }
+    }
 
     private companion object {
         fun refusing(): Statement =

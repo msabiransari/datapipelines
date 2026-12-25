@@ -372,30 +372,31 @@ class MetadataPrivilegeSplitIntegrationTest {
 
     /** Direct read of `pg_default_acl` for the migration login, expanded with `aclexplode`. */
     private fun defaultPrivileges(url: String): List<String> =
-        administrator(url).queryForList(
-            """
-            SELECT entry FROM (
-                SELECT coalesce(n.nspname, '<global>') || ' ' ||
-                       CASE d.defaclobjtype
-                           WHEN 'r' THEN 'table'
-                           WHEN 'S' THEN 'sequence'
-                           WHEN 'f' THEN 'routine'
-                           WHEN 'T' THEN 'type'
-                           WHEN 'n' THEN 'schema'
-                           ELSE d.defaclobjtype::text
-                       END || ' grantee=' ||
-                       CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END ||
-                       ' privs=' || string_agg(a.privilege_type, ',' ORDER BY a.privilege_type COLLATE "C") AS entry
-                  FROM pg_catalog.pg_default_acl d
-                  LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace
-                  JOIN LATERAL aclexplode(d.defaclacl) a ON true
-                 WHERE d.defaclrole = '${MetadataLogins.MIGRATOR}'::regrole
-                 GROUP BY n.nspname, d.defaclobjtype, a.grantee
-            ) AS defaults
-            ORDER BY entry COLLATE "C"
-            """.trimIndent(),
-            String::class.java,
-        )
+        administrator(url)
+            .queryForList(
+                """
+                SELECT entry FROM (
+                    SELECT coalesce(n.nspname, '<global>') || ' ' ||
+                           CASE d.defaclobjtype
+                               WHEN 'r' THEN 'table'
+                               WHEN 'S' THEN 'sequence'
+                               WHEN 'f' THEN 'routine'
+                               WHEN 'T' THEN 'type'
+                               WHEN 'n' THEN 'schema'
+                               ELSE d.defaclobjtype::text
+                           END || ' grantee=' ||
+                           CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END ||
+                           ' privs=' || string_agg(a.privilege_type, ',' ORDER BY a.privilege_type COLLATE "C") AS entry
+                      FROM pg_catalog.pg_default_acl d
+                      LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace
+                      JOIN LATERAL aclexplode(d.defaclacl) a ON true
+                     WHERE d.defaclrole = '${MetadataLogins.MIGRATOR}'::regrole
+                     GROUP BY n.nspname, d.defaclobjtype, a.grantee
+                ) AS defaults
+                ORDER BY entry COLLATE "C"
+                """.trimIndent(),
+                String::class.java,
+            ).map { checkNotNull(it) { "a catalog read renders every row as text" } }
 
     /** Direct read of one relation's `relacl`, expanded with `aclexplode`. */
     private fun relationAcl(
@@ -426,28 +427,29 @@ class MetadataPrivilegeSplitIntegrationTest {
 
     /** Every schema, table and sequence of the installation: who owns it, and what the runtime login and PUBLIC hold on it. */
     private fun inventory(url: String): List<String> =
-        administrator(url).queryForList(
-            """
-            WITH objects(kind, name, owner, acl, acl_kind) AS (
-                SELECT 'schema', n.nspname::text, n.nspowner, n.nspacl, 'n'::"char"
-                  FROM pg_namespace n WHERE n.nspname IN ('public', 'customer_auth')
-                UNION ALL
-                SELECT CASE c.relkind WHEN 'S' THEN 'sequence' ELSE 'table' END, n.nspname || '.' || c.relname, c.relowner, c.relacl,
-                       CASE c.relkind WHEN 'S' THEN 's' ELSE 'r' END::"char"
-                  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                 WHERE n.nspname IN ('public', 'customer_auth') AND c.relkind IN ('r', 'p', 'v', 'm', 'S')
-            )
-            SELECT kind || ' ' || name || ' owner=' || pg_get_userbyid(owner) ||
-                   ' runtime=' || coalesce(string_agg(a.privilege_type, ',' ORDER BY a.privilege_type COLLATE "C")
-                                             FILTER (WHERE a.grantee = '${MetadataLogins.RUNTIME}'::regrole), '-') ||
-                   ' public=' || coalesce(string_agg(a.privilege_type, ',' ORDER BY a.privilege_type COLLATE "C")
-                                            FILTER (WHERE a.grantee = 0), '-')
-              FROM objects LEFT JOIN LATERAL aclexplode(coalesce(acl, acldefault(acl_kind, owner))) a ON true
-             GROUP BY kind, name, owner
-             ORDER BY 1
-            """.trimIndent(),
-            String::class.java,
-        )
+        administrator(url)
+            .queryForList(
+                """
+                WITH objects(kind, name, owner, acl, acl_kind) AS (
+                    SELECT 'schema', n.nspname::text, n.nspowner, n.nspacl, 'n'::"char"
+                      FROM pg_namespace n WHERE n.nspname IN ('public', 'customer_auth')
+                    UNION ALL
+                    SELECT CASE c.relkind WHEN 'S' THEN 'sequence' ELSE 'table' END, n.nspname || '.' || c.relname, c.relowner, c.relacl,
+                           CASE c.relkind WHEN 'S' THEN 's' ELSE 'r' END::"char"
+                      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                     WHERE n.nspname IN ('public', 'customer_auth') AND c.relkind IN ('r', 'p', 'v', 'm', 'S')
+                )
+                SELECT kind || ' ' || name || ' owner=' || pg_get_userbyid(owner) ||
+                       ' runtime=' || coalesce(string_agg(a.privilege_type, ',' ORDER BY a.privilege_type COLLATE "C")
+                                                 FILTER (WHERE a.grantee = '${MetadataLogins.RUNTIME}'::regrole), '-') ||
+                       ' public=' || coalesce(string_agg(a.privilege_type, ',' ORDER BY a.privilege_type COLLATE "C")
+                                                FILTER (WHERE a.grantee = 0), '-')
+                  FROM objects LEFT JOIN LATERAL aclexplode(coalesce(acl, acldefault(acl_kind, owner))) a ON true
+                 GROUP BY kind, name, owner
+                 ORDER BY 1
+                """.trimIndent(),
+                String::class.java,
+            ).map { checkNotNull(it) { "a catalog read renders every row as text" } }
 
     private fun migrate(
         url: String,

@@ -142,10 +142,7 @@ class LakeProfiles internal constructor(
             .toList()
     }
 
-    private fun <T> inTransaction(block: () -> T): T {
-        @Suppress("UNCHECKED_CAST")
-        return tx.execute { block() } as T
-    }
+    private fun <T> inTransaction(block: () -> T): T = tx.execute { block() }
 
     companion object {
         private val NAME = Regex("^[a-z0-9_]{1,63}$")

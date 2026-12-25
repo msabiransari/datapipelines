@@ -176,13 +176,18 @@ class DatasourceGrantRepository(
             }
         }
 
-    /** The live instance (unowned) datasources' names, sorted — [grantAllInstanceDatasourcesTo]'s key discovery. */
+    /**
+     * The live instance (unowned) datasources' names, sorted — [grantAllInstanceDatasourcesTo]'s key discovery.
+     * Framework 7 types each element nullable; `datasources.name` is NOT NULL, so a null is an invariant failure,
+     * never a dropped row (#834).
+     */
     private fun instanceDatasourceNames(): List<String> =
-        jdbc.queryForList(
-            "SELECT name FROM datasources WHERE owner_workspace_id IS NULL AND is_deleted = FALSE ORDER BY name COLLATE \"C\"",
-            MapSqlParameterSource(),
-            String::class.java,
-        )
+        jdbc
+            .queryForList(
+                "SELECT name FROM datasources WHERE owner_workspace_id IS NULL AND is_deleted = FALSE ORDER BY name COLLATE \"C\"",
+                MapSqlParameterSource(),
+                String::class.java,
+            ).map { requireNotNull(it) { "datasources.name is NOT NULL" } }
 
     /**
      * #818 (dp-lake record D3: the lake is server-level) — grants [datasourceName] to every workspace
@@ -301,16 +306,18 @@ class DatasourceGrantRepository(
         var serverSetting: String = "0"
     }
 
+    /** Framework 7 types each element nullable; `workspaces.id` is the primary key, so a null is an invariant failure (#834). */
     private fun ungrantedWorkspaceIds(datasourceName: String): List<UUID> =
-        jdbc.queryForList(
-            """
-            SELECT w.id FROM workspaces w
-             WHERE w.is_deleted = FALSE
-               AND NOT EXISTS (SELECT 1 FROM datasource_workspaces g WHERE g.datasource_name = :name AND g.workspace_id = w.id)
-            """.trimIndent(),
-            MapSqlParameterSource("name", datasourceName),
-            UUID::class.java,
-        )
+        jdbc
+            .queryForList(
+                """
+                SELECT w.id FROM workspaces w
+                 WHERE w.is_deleted = FALSE
+                   AND NOT EXISTS (SELECT 1 FROM datasource_workspaces g WHERE g.datasource_name = :name AND g.workspace_id = w.id)
+                """.trimIndent(),
+                MapSqlParameterSource("name", datasourceName),
+                UUID::class.java,
+            ).map { requireNotNull(it) { "workspaces.id is NOT NULL" } }
 
     /**
      * Revokes the grant; false when there was none. A removed grant advances the datasource's generation once;

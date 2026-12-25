@@ -47,7 +47,7 @@ class MetadataWriterGuardIntegrationTest {
             override fun queryForList(
                 sql: String,
                 vararg args: Any?,
-            ): MutableList<MutableMap<String, Any>> {
+            ): MutableList<MutableMap<String, Any?>> {
                 if (sql.contains("pg_advisory_xact_lock")) lockStatements.incrementAndGet()
                 return super.queryForList(sql, *args)
             }

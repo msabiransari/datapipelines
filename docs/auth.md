@@ -1,6 +1,6 @@
 # Auth & Security Specification
 
-**Status:** v3.116 (revised — see Change Log)
+**Status:** v3.117 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
 **Last updated:** 2026-12-25
@@ -1935,7 +1935,7 @@ The "nothing references" predicate is DERIVED from the live schema (`pg_constrai
 - Spring Security (OAuth2 client, CSRF, filter chain).
 - Spring Security OAuth2Jose (JWT validation for OIDC ID tokens).
 - `de.mkammerer:argon2-jvm` — API key hashing.
-- `io.jsonwebtoken:jjwt` — internal JWT issue/validate.
+- `com.nimbusds:nimbus-jose-jwt` — internal session JWT issue/validate (HS256).
 
 ### 12.3 Persistence (JDBC)
 
@@ -1988,9 +1988,10 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-25 | v3.116 | configuration editor (#1366) | **§7.6: no row added or removed, no role cell changed.** The Surfaces cell of `configuration.manage` gains the page `GET /admin/configuration`. |
-| 2026-12-24 | v3.115 | configuration administration (#1365) | **§7.6** gains `configuration.manage` (117 permissions): super admin ✓, every other member role and every key role ✗, interactive sessions only (`RolePermissions.SESSION_ONLY`, `RolePermissions.INSTANCE`); its Surfaces cell names the seven `/api/system/v1/admin/configuration` routes. **§8.2** gains step 0, the configuration latch ahead of CORS. **§8.6.1** gains the `configurationAdmissionFilterRegistration` row at order -2147483637; `corsFilterRegistration` moves to -2147483636 and `requestBodyCapFilterRegistration` to -2147483635. F01's `system-baseline.json` carries the permission, the seven handler rows and the three filter rows. |
-| 2026-12-23 | v3.114 | configuration refresh (#1363) | **§7.6: no row added or removed, no cell changed** (no action, no permission, no route, no tool). **§8.6.1** gains the internal `ConfigurationReconciliationJob#reconcile` row (`fixedDelay`, every PT10S, not reachable from a request); F01's `system-baseline.json` carries the same row. |
+| 2026-12-25 | v3.117 | configuration editor (#1366) — renumbered at merge after #834's v3.114 | **§7.6: no row added or removed, no role cell changed.** The Surfaces cell of `configuration.manage` gains the page `GET /admin/configuration`. |
+| 2026-12-24 | v3.116 | configuration administration (#1365) — renumbered at merge after #834's v3.114 | **§7.6** gains `configuration.manage` (117 permissions): super admin ✓, every other member role and every key role ✗, interactive sessions only (`RolePermissions.SESSION_ONLY`, `RolePermissions.INSTANCE`); its Surfaces cell names the seven `/api/system/v1/admin/configuration` routes. **§8.2** gains step 0, the configuration latch ahead of CORS. **§8.6.1** gains the `configurationAdmissionFilterRegistration` row at order -2147483637; `corsFilterRegistration` moves to -2147483636 and `requestBodyCapFilterRegistration` to -2147483635. F01's `system-baseline.json` carries the permission, the seven handler rows and the three filter rows. |
+| 2026-12-23 | v3.115 | configuration refresh (#1363) — renumbered at merge after #834's v3.114 | **§7.6: no row added or removed, no cell changed** (no action, no permission, no route, no tool). **§8.6.1** gains the internal `ConfigurationReconciliationJob#reconcile` row (`fixedDelay`, every PT10S, not reachable from a request); F01's `system-baseline.json` carries the same row. |
+| 2026-12-24 | v3.114 | 834 (#834) | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** §12.2: the session dependency is replaced. Internal session JWTs now use `com.nimbusds:nimbus-jose-jwt` (HS256), the JOSE library Spring Security's OIDC decoder already uses; the wire format, claims, key bytes and the expired/invalid split are unchanged, so a session issued before the move stays valid after it. |
 | 2026-12-18 | v3.113 | 1293 (#1293 round 6) | **§5.5, §5A.8 and §10.1A:** the provider callback uses one metadata connection. MFA completion resolves the workspace between two provider checks and commits its protected writes under the second check. |
 | 2026-12-18 | v3.112 | 1293 (#1293 round 5) | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** §5.5: the provider pin of a sign-in, compared under a share lock on the provider row and carried through MFA on the challenge row. §6.1: provider sessions carry `provider_id` and `provider_rev`; reissues copy them. §6.3: an `oidc` session without a complete pin, or whose provider is no longer usable at that revision, is refused. Service key pins and native return origins are checked against operator configuration. |
 | 2026-12-16 | v3.111 | 1289 (#1289, R02b result recovery) | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** §7.7 gains the paragraph on executions that wait for a shared result. |

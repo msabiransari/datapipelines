@@ -134,7 +134,7 @@ class WorkspacesUiControllerTest {
             engine().process(
                 "partials/workspace-member-row",
                 setOf("saved"),
-                webContext().apply { model.forEach { (k, v) -> setVariable(k, v) } },
+                webContext().apply { setVariables(model) },
             )
         // The row that comes back is the page's own fragment: the select with the NEW role
         // selected, posting to the same partial, and the toast bound for the stack.

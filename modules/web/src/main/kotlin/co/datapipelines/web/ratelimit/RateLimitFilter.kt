@@ -10,7 +10,7 @@ import co.datapipelines.web.api.ApiErrorCatalog
 import jakarta.servlet.FilterChain
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
-import org.springframework.boot.autoconfigure.security.SecurityProperties
+import org.springframework.boot.security.autoconfigure.web.servlet.SecurityFilterProperties
 import org.springframework.boot.web.servlet.FilterRegistrationBean
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -33,7 +33,7 @@ import org.springframework.web.filter.OncePerRequestFilter
  * so this is the only place the limit exists.
  *
  * ## Ordering
- * Registered **after** the Spring Security chain (`SecurityProperties.DEFAULT_FILTER_ORDER` is
+ * Registered **after** the Spring Security chain (`SecurityFilterProperties.DEFAULT_FILTER_ORDER` is
  * -100; this is +1). Two consequences, both intended: the principal has been resolved, so the
  * limit is per user rather than per IP; and an unauthenticated request is 401'd before it consumes
  * anyone's budget, so an anonymous flood cannot exhaust a real user's quota. It is also ordered
@@ -152,7 +152,7 @@ class RateLimitFilter(
         const val API_PREFIX: String = "/api/v1/"
 
         /** Just after the Spring Security chain, ahead of `mcp-server`'s own filter (+10). */
-        const val ORDER: Int = SecurityProperties.DEFAULT_FILTER_ORDER + 1
+        const val ORDER: Int = SecurityFilterProperties.DEFAULT_FILTER_ORDER + 1
     }
 }
 

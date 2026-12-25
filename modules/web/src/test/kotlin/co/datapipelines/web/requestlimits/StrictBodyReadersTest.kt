@@ -12,6 +12,7 @@ import co.datapipelines.auth.UserService
 import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.web.api.ApiExceptionHandler
+import co.datapipelines.web.api.jackson2Converter
 import co.datapipelines.web.authapi.AuthController
 import co.datapipelines.web.dashboards.DashboardKeyBindingsController
 import co.datapipelines.web.endpoints.EndpointsController
@@ -22,6 +23,7 @@ import co.datapipelines.web.pipelines.PromotionReceiveService
 import co.datapipelines.web.pipelines.PromotionWire
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.shouldBe
@@ -35,6 +37,8 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.springframework.http.MediaType
+import org.springframework.http.converter.ByteArrayHttpMessageConverter
+import org.springframework.http.converter.StringHttpMessageConverter
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.test.web.servlet.MockMvc
@@ -78,6 +82,11 @@ class StrictBodyReadersTest {
                 EndpointsController(publishing, endpointKeyService, bindings, apiKeyRepository),
                 PromotionController(inventoryService, receiveService, lakeTableStates),
                 DashboardKeyBindingsController(dashboardKeys, apiKeyRepository),
+            ).setMessageConverters(
+                // #834: the promotion push reads raw bytes; Framework 7's stand-alone default would read JSON with Jackson 3.
+                ByteArrayHttpMessageConverter(),
+                StringHttpMessageConverter(),
+                jackson2Converter(jacksonObjectMapper()),
             ).setControllerAdvice(ApiExceptionHandler())
             .build()
 

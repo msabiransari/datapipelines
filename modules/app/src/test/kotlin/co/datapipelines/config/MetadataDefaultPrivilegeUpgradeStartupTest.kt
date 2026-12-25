@@ -319,87 +319,92 @@ class MetadataDefaultPrivilegeUpgradeStartupTest {
         )!!
 
     private fun schemaOwners(): List<String> =
-        administrator.queryForList(
-            """
-            SELECT entry FROM (
-                SELECT nspname || '=' || pg_catalog.pg_get_userbyid(nspowner) AS entry
-                  FROM pg_catalog.pg_namespace
-            ) AS schemas
-            ORDER BY entry COLLATE "C"
-            """.trimIndent(),
-            String::class.java,
-        )
+        administrator
+            .queryForList(
+                """
+                SELECT entry FROM (
+                    SELECT nspname || '=' || pg_catalog.pg_get_userbyid(nspowner) AS entry
+                      FROM pg_catalog.pg_namespace
+                ) AS schemas
+                ORDER BY entry COLLATE "C"
+                """.trimIndent(),
+                String::class.java,
+            ).map { checkNotNull(it) { "a catalog read renders every row as text" } }
 
     private fun relationOwners(): List<String> =
-        administrator.queryForList(
-            """
-            SELECT entry FROM (
-                SELECT n.nspname || '.' || c.relname || ':' || c.relkind::text || '=' ||
-                       pg_catalog.pg_get_userbyid(c.relowner) AS entry
-                  FROM pg_catalog.pg_class c
-                  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                 WHERE n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
-            ) AS relations
-            ORDER BY entry COLLATE "C"
-            """.trimIndent(),
-            String::class.java,
-        )
+        administrator
+            .queryForList(
+                """
+                SELECT entry FROM (
+                    SELECT n.nspname || '.' || c.relname || ':' || c.relkind::text || '=' ||
+                           pg_catalog.pg_get_userbyid(c.relowner) AS entry
+                      FROM pg_catalog.pg_class c
+                      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                     WHERE n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
+                ) AS relations
+                ORDER BY entry COLLATE "C"
+                """.trimIndent(),
+                String::class.java,
+            ).map { checkNotNull(it) { "a catalog read renders every row as text" } }
 
     private fun allMemberships(): List<String> =
-        administrator.queryForList(
-            """
-            SELECT entry FROM (
-                SELECT r.rolname || '->' || u.rolname || ' by ' || g.rolname ||
-                       ' admin=' || m.admin_option || ' inherit=' || m.inherit_option ||
-                       ' set=' || m.set_option AS entry
+        administrator
+            .queryForList(
+                """
+                SELECT entry FROM (
+                    SELECT r.rolname || '->' || u.rolname || ' by ' || g.rolname ||
+                           ' admin=' || m.admin_option || ' inherit=' || m.inherit_option ||
+                           ' set=' || m.set_option AS entry
+                      FROM pg_catalog.pg_auth_members m
+                      JOIN pg_catalog.pg_roles r ON r.oid = m.roleid
+                      JOIN pg_catalog.pg_roles u ON u.oid = m.member
+                      JOIN pg_catalog.pg_roles g ON g.oid = m.grantor
+                ) AS memberships
+                ORDER BY entry COLLATE "C"
+                """.trimIndent(),
+                String::class.java,
+            ).map { checkNotNull(it) { "a catalog read renders every row as text" } }
+
+    private fun migratorDefaults(): List<String> =
+        administrator
+            .queryForList(
+                """
+                SELECT entry FROM (
+                    SELECT coalesce(n.nspname, '<global>') || ' ' ||
+                           CASE d.defaclobjtype
+                               WHEN 'r' THEN 'table'
+                               WHEN 'S' THEN 'sequence'
+                               WHEN 'f' THEN 'routine'
+                               WHEN 'T' THEN 'type'
+                               WHEN 'n' THEN 'schema'
+                               ELSE d.defaclobjtype::text
+                           END || ' grantee=' ||
+                           CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(a.grantee) END ||
+                           ' privs=' || string_agg(a.privilege_type, ',' ORDER BY a.privilege_type COLLATE "C") AS entry
+                      FROM pg_catalog.pg_default_acl d
+                      LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace
+                      JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) a ON true
+                     WHERE d.defaclrole = ?::regrole
+                     GROUP BY n.nspname, d.defaclobjtype, a.grantee
+                ) AS defaults
+                ORDER BY entry COLLATE "C"
+                """.trimIndent(),
+                String::class.java,
+                MIGRATOR,
+            ).map { checkNotNull(it) { "a catalog read renders every row as text" } }
+
+    private fun heldMemberships(): List<String> =
+        administrator
+            .queryForList(
+                """
+                SELECT r.rolname || '->' || u.rolname
                   FROM pg_catalog.pg_auth_members m
                   JOIN pg_catalog.pg_roles r ON r.oid = m.roleid
                   JOIN pg_catalog.pg_roles u ON u.oid = m.member
-                  JOIN pg_catalog.pg_roles g ON g.oid = m.grantor
-            ) AS memberships
-            ORDER BY entry COLLATE "C"
-            """.trimIndent(),
-            String::class.java,
-        )
-
-    private fun migratorDefaults(): List<String> =
-        administrator.queryForList(
-            """
-            SELECT entry FROM (
-                SELECT coalesce(n.nspname, '<global>') || ' ' ||
-                       CASE d.defaclobjtype
-                           WHEN 'r' THEN 'table'
-                           WHEN 'S' THEN 'sequence'
-                           WHEN 'f' THEN 'routine'
-                           WHEN 'T' THEN 'type'
-                           WHEN 'n' THEN 'schema'
-                           ELSE d.defaclobjtype::text
-                       END || ' grantee=' ||
-                       CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(a.grantee) END ||
-                       ' privs=' || string_agg(a.privilege_type, ',' ORDER BY a.privilege_type COLLATE "C") AS entry
-                  FROM pg_catalog.pg_default_acl d
-                  LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace
-                  JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) a ON true
-                 WHERE d.defaclrole = ?::regrole
-                 GROUP BY n.nspname, d.defaclobjtype, a.grantee
-            ) AS defaults
-            ORDER BY entry COLLATE "C"
-            """.trimIndent(),
-            String::class.java,
-            MIGRATOR,
-        )
-
-    private fun heldMemberships(): List<String> =
-        administrator.queryForList(
-            """
-            SELECT r.rolname || '->' || u.rolname
-              FROM pg_catalog.pg_auth_members m
-              JOIN pg_catalog.pg_roles r ON r.oid = m.roleid
-              JOIN pg_catalog.pg_roles u ON u.oid = m.member
-             ORDER BY 1
-            """.trimIndent(),
-            String::class.java,
-        )
+                 ORDER BY 1
+                """.trimIndent(),
+                String::class.java,
+            ).map { checkNotNull(it) { "a catalog read renders every row as text" } }
 
     private fun flywayHistory(): List<Map<String, Any?>> =
         administrator.queryForList("SELECT * FROM flyway_schema_history ORDER BY installed_rank")

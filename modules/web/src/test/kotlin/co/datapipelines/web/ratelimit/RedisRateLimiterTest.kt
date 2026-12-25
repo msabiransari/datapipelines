@@ -18,6 +18,7 @@ import org.slf4j.LoggerFactory
 import org.springframework.dao.DataAccessResourceFailureException
 import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.data.redis.core.ValueOperations
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 
@@ -58,7 +59,7 @@ class RedisRateLimiterTest {
         every { redis.opsForValue() } returns ops
         every { ops.increment(match { it.contains(":s:") }) } returns second
         every { ops.increment(match { it.contains(":m:") }) } returns minute
-        every { redis.expire(any<String>(), any<Long>(), any()) } returns true
+        every { redis.expire(any<String>(), any<Duration>()) } returns true
     }
 
     private fun messagesAt(level: Level): List<String> = appender.list.filter { it.level == level }.map { it.formattedMessage }

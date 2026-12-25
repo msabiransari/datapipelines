@@ -1,11 +1,14 @@
 package co.datapipelines.lake.append
 
 import co.datapipelines.lake.LakeMinio
+import co.datapipelines.lake.LakeNames
 import co.datapipelines.lake.LeaseKind
 import co.datapipelines.lake.LeaseOutcome
 import co.datapipelines.lake.delivery.DeliveryAdmission
+import co.datapipelines.lake.delivery.DeliveryConclusion
 import co.datapipelines.lake.delivery.DeliveryKey
 import co.datapipelines.lake.delivery.DeliveryLanding
+import co.datapipelines.lake.delivery.LakeDeliveryFailurePhase
 import co.datapipelines.lake.delivery.LakeDeliveryState
 import co.datapipelines.lake.delivery.LakeStagingStorage
 import co.datapipelines.lake.delivery.TrustedDeliveryListing
@@ -135,26 +138,213 @@ class LakeWritebackRunnerIntegrationTest {
     }
 
     @Test
-    fun `an occupied table lease refuses without changing its holder or starting publication`() {
+    fun `an occupied table lease refuses at admitted deadline without changing its holder or starting publication`() {
         LakeMinio.client().use { client ->
-            h.withRequest { request, _ ->
+            h.withRequest(deadline = Duration.ofMillis(SHORT_DEADLINE_MILLIS)) { request, _ ->
+                val leaseName = LakeNames.tableLeaseName(request.target.namespace, request.target.table)
+                val other = UUID.randomUUID()
+                val holderDeadline = h.leases.catalogNowPlus(Duration.ofMinutes(2))
+                h.leases
+                    .acquire(
+                        LeaseKind.TABLE,
+                        leaseName,
+                        other,
+                        Duration.ofMinutes(2),
+                        holderDeadline,
+                        "apply",
+                    ).shouldBeInstanceOf<LeaseOutcome.Acquired>()
+                try {
+                    val checks = AtomicInteger()
+                    val failure =
+                        shouldThrow<DatapipelinesException> {
+                            h.runner(client).publish(request) { checks.incrementAndGet() }
+                        }
+                    failure.code shouldBe Lake.TABLE_BUSY
+                    failure.details["table_lease"] shouldBe leaseName
+                    failure.details["admitted_deadline"] shouldBe request.deadline.toString()
+                    Instant.parse(failure.details["admitted_deadline"] as String) shouldBe request.deadline
+                    (checks.get() >= 2) shouldBe true
+                    h.leases.catalogNowPlus(Duration.ZERO).isBefore(request.deadline) shouldBe false
+                    h.deliveries.find(request.delivery.id)?.state shouldBe LakeDeliveryState.RECEIVED
+                    h.watchesStarted shouldBe 0
+                    h.h.revisions(AppendPublicationHarness.NAMESPACE, AppendPublicationHarness.TABLE) shouldBe 1
+                    h.jdbc.queryForObject("SELECT operation_id FROM lake_leases WHERE kind = 'table'", UUID::class.java) shouldBe other
+                } finally {
+                    h.leases.release(other)
+                }
+                h.dataKeys() shouldBe emptyList()
+            }
+        }
+    }
+
+    @Test
+    fun `a waiter publishes when the competing table lease releases past lease-wait-seconds before admitted deadline`() {
+        LakeMinio.client().use { client ->
+            h.withRequest(deadline = Duration.ofSeconds(10)) { request, _ ->
+                val leaseName = LakeNames.tableLeaseName(request.target.namespace, request.target.table)
+                val other = UUID.randomUUID()
+                val holderDeadline = h.leases.catalogNowPlus(Duration.ofMinutes(2))
+                h.leases
+                    .acquire(
+                        LeaseKind.TABLE,
+                        leaseName,
+                        other,
+                        Duration.ofMinutes(2),
+                        holderDeadline,
+                        "append",
+                    ).shouldBeInstanceOf<LeaseOutcome.Acquired>()
+                val polledBusy = CountDownLatch(2)
+                val releaser =
+                    thread(isDaemon = true, name = "lake-lease-release-1021") {
+                        polledBusy.await(WORKER_TIMEOUT, TimeUnit.SECONDS)
+                        Thread.sleep(PAST_OLD_CAP_MILLIS)
+                        h.leases.release(other)
+                    }
+                try {
+                    h.runner(client).publish(request) { polledBusy.countDown() } shouldBe 3
+                    h.deliveries.find(request.delivery.id)?.state shouldBe LakeDeliveryState.PUBLISHED
+                    h.h.revisions(AppendPublicationHarness.NAMESPACE, AppendPublicationHarness.TABLE) shouldBe 2
+                    h.watchesStarted shouldBe 1
+                    h.watchesClosed shouldBe 1
+                    leaseCount(request) shouldBe 0
+                } finally {
+                    h.leases.release(other)
+                    releaser.join(TimeUnit.SECONDS.toMillis(WORKER_TIMEOUT))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `an interrupted wait restores interrupt flag invokes checkActive and propagates when not cancelled`() {
+        LakeMinio.client().use { client ->
+            h.withRequest(deadline = Duration.ofSeconds(10)) { request, _ ->
+                val leaseName = LakeNames.tableLeaseName(request.target.namespace, request.target.table)
                 val other = UUID.randomUUID()
                 h.leases
                     .acquire(
                         LeaseKind.TABLE,
-                        "${request.target.namespace}.${request.target.table}",
+                        leaseName,
                         other,
-                        Duration.ofMinutes(1),
-                        request.deadline,
-                        "apply",
+                        Duration.ofMinutes(2),
+                        h.leases.catalogNowPlus(Duration.ofMinutes(2)),
+                        "append",
                     ).shouldBeInstanceOf<LeaseOutcome.Acquired>()
+                val entered = CountDownLatch(1)
+                val interruptedFlagSeen = AtomicBoolean(false)
+                val cancelled = AtomicBoolean(false)
+                val waiter =
+                    FutureTask {
+                        try {
+                            runCatching {
+                                h.runner(client).publish(request) {
+                                    entered.countDown()
+                                    if (Thread.currentThread().isInterrupted) interruptedFlagSeen.set(true)
+                                    if (cancelled.get()) throw CancellationException("caller stopped")
+                                }
+                            }
+                        } finally {
+                            Thread.interrupted()
+                        }
+                    }
+                val worker = thread(isDaemon = true, name = "lake-wait-interrupt-1021") { waiter.run() }
                 try {
-                    shouldThrow<DatapipelinesException> { h.runner(client).publish(request) {} }.code shouldBe Lake.TABLE_BUSY
+                    entered.await(WORKER_TIMEOUT, TimeUnit.SECONDS) shouldBe true
+                    Thread.sleep(WAIT_SETTLE_MILLIS)
+                    worker.interrupt()
+                    waiter.get(WORKER_TIMEOUT, TimeUnit.SECONDS).exceptionOrNull().shouldBeInstanceOf<InterruptedException>()
+                    interruptedFlagSeen.get() shouldBe true
                     h.deliveries.find(request.delivery.id)?.state shouldBe LakeDeliveryState.RECEIVED
                     h.watchesStarted shouldBe 0
                     h.jdbc.queryForObject("SELECT operation_id FROM lake_leases WHERE kind = 'table'", UUID::class.java) shouldBe other
                 } finally {
+                    worker.join(TimeUnit.SECONDS.toMillis(WORKER_TIMEOUT))
                     h.leases.release(other)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `cancellation immediately after lease acquisition releases the lease without starting publication`() {
+        LakeMinio.client().use { client ->
+            h.withRequest(deadline = Duration.ofSeconds(10)) { request, _ ->
+                val calls = AtomicInteger()
+                shouldThrow<CancellationException> {
+                    h.runner(client).publish(request) {
+                        if (calls.incrementAndGet() == 2) throw CancellationException("stopped after acquire")
+                    }
+                }
+                calls.get() shouldBe 2
+                h.watchesStarted shouldBe 0
+                val row =
+                    h.jdbc.queryForMap(
+                        "SELECT state, failure_phase, failure_code FROM lake_deliveries WHERE id = ?",
+                        request.delivery.id,
+                    )
+                row["state"] shouldBe LakeDeliveryState.FAILED.name
+                row["failure_phase"] shouldBe LakeDeliveryFailurePhase.VALIDATION.wire
+                row["failure_code"] shouldBe null
+                leaseCount(request) shouldBe 0
+                h.h.revisions(AppendPublicationHarness.NAMESPACE, AppendPublicationHarness.TABLE) shouldBe 1
+            }
+        }
+    }
+
+    @Test
+    fun `post-acquire ownership refusal keeps beginPublishing distinct from admitted expiry`() {
+        LakeMinio.client().use { client ->
+            h.withRequest(deadline = Duration.ofSeconds(10)) { request, _ ->
+                h.ledger.conclude(request.delivery, DeliveryConclusion.Failed(LakeDeliveryFailurePhase.VALIDATION, null))
+                val failure = shouldThrow<DatapipelinesException> { h.runner(client).publish(request) {} }
+                failure.code shouldBe Lake.TABLE_BUSY
+                failure.details.containsKey("table_lease") shouldBe false
+                failure.details.containsKey("admitted_deadline") shouldBe false
+                leaseCount(request) shouldBe 0
+                h.h.revisions(AppendPublicationHarness.NAMESPACE, AppendPublicationHarness.TABLE) shouldBe 1
+            }
+        }
+    }
+
+    @Test
+    fun `post-acquire authority loss fails the claimed delivery without stealing the replacement holder`() {
+        LakeMinio.client().use { client ->
+            h.withRequest(deadline = Duration.ofSeconds(10)) { request, input ->
+                val leaseName = LakeNames.tableLeaseName(request.target.namespace, request.target.table)
+                val replacement = UUID.randomUUID()
+                val takenOver = AtomicBoolean(false)
+                try {
+                    val failure =
+                        shouldThrow<DatapipelinesException> {
+                            h.runner(client).publish(request) {
+                                if (input.scans == 1 && takenOver.compareAndSet(false, true)) {
+                                    h.leases.release(request.delivery.operationId)
+                                    h.leases
+                                        .acquire(
+                                            LeaseKind.TABLE,
+                                            leaseName,
+                                            replacement,
+                                            Duration.ofMinutes(2),
+                                            h.leases.catalogNowPlus(Duration.ofMinutes(2)),
+                                            "apply",
+                                        ).shouldBeInstanceOf<LeaseOutcome.Acquired>()
+                                }
+                            }
+                        }
+                    failure.code shouldBe Lake.APPEND_AUTHORITY_LOST
+                    val row =
+                        h.jdbc.queryForMap(
+                            "SELECT state, failure_phase, failure_code FROM lake_deliveries WHERE id = ?",
+                            request.delivery.id,
+                        )
+                    row["state"] shouldBe LakeDeliveryState.FAILED.name
+                    row["failure_phase"] shouldBe LakeDeliveryFailurePhase.PUBLISH.wire
+                    row["failure_code"] shouldBe Lake.APPEND_AUTHORITY_LOST
+                    h.h.revisions(AppendPublicationHarness.NAMESPACE, AppendPublicationHarness.TABLE) shouldBe 1
+                    h.jdbc.queryForObject("SELECT operation_id FROM lake_leases WHERE kind = 'table'", UUID::class.java) shouldBe
+                        replacement
+                } finally {
+                    h.leases.release(replacement)
                 }
             }
         }
@@ -575,6 +765,9 @@ class LakeWritebackRunnerIntegrationTest {
 
     private companion object {
         const val WORKER_TIMEOUT = 30L
+        const val SHORT_DEADLINE_MILLIS = 700L
+        const val PAST_OLD_CAP_MILLIS = 600L
+        const val WAIT_SETTLE_MILLIS = 80L
         val CLOSE_TIMEOUT: Duration = Duration.ofSeconds(5)
     }
 }

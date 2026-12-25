@@ -9,6 +9,7 @@ import io.restassured.config.RestAssuredConfig
 import io.restassured.http.ContentType
 import io.restassured.response.Response
 import java.sql.DriverManager
+import java.time.Duration
 import java.util.UUID
 
 /** Each fixture owns one workspace; JDBC assertions use new auto-commit connections after HTTP completes. */
@@ -140,8 +141,8 @@ internal class VisualizationReleaseCascadeFixtures(
                 RestAssuredConfig.config().httpClient(
                     HttpClientConfig
                         .httpClientConfig()
-                        .setParam("http.connection.timeout", HTTP_TIMEOUT_MS)
-                        .setParam("http.socket.timeout", HTTP_TIMEOUT_MS),
+                        .connectTimeout(Duration.ofMillis(HTTP_TIMEOUT_MS.toLong()))
+                        .readTimeout(Duration.ofMillis(HTTP_TIMEOUT_MS.toLong())),
                 ),
             ).asSession(session)
             .contentType(ContentType.JSON)

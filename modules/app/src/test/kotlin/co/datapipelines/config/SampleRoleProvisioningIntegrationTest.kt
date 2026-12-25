@@ -16,7 +16,7 @@ import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.datasource.DriverManagerDataSource
 import org.testcontainers.containers.Container
-import org.testcontainers.containers.PostgreSQLContainer
+import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.MountableFile
 import java.io.File
 import java.sql.DriverManager
@@ -30,7 +30,7 @@ import java.sql.DriverManager
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class SampleRoleProvisioningIntegrationTest {
-    private val postgres: PostgreSQLContainer<*> =
+    private val postgres: PostgreSQLContainer =
         PostgreSQLContainer("postgres:16-alpine")
             .withDatabaseName(META_DB)
             .withUsername(ADMIN)
@@ -389,15 +389,16 @@ class SampleRoleProvisioningIntegrationTest {
 
     private fun snapshot(extraDbs: List<String> = emptyList()): ClusterSnapshot {
         val roleAttributes =
-            adminMeta.queryForList(
-                """
-                SELECT rolname || ':' || rolsuper || ',' || rolinherit || ',' || rolcreaterole || ',' ||
-                       rolcreatedb || ',' || rolcanlogin || ',' || rolreplication || ',' || rolbypassrls
-                  FROM pg_catalog.pg_roles
-                 ORDER BY rolname COLLATE "C"
-                """.trimIndent(),
-                String::class.java,
-            )
+            adminMeta
+                .queryForList(
+                    """
+                    SELECT rolname || ':' || rolsuper || ',' || rolinherit || ',' || rolcreaterole || ',' ||
+                           rolcreatedb || ',' || rolcanlogin || ',' || rolreplication || ',' || rolbypassrls
+                      FROM pg_catalog.pg_roles
+                     ORDER BY rolname COLLATE "C"
+                    """.trimIndent(),
+                    String::class.java,
+                ).map { checkNotNull(it) { "a catalog read renders every row as text" } }
         val hashes = linkedMapOf<String, String?>()
         adminMeta.query(
             """SELECT rolname, rolpassword FROM pg_catalog.pg_authid ORDER BY rolname COLLATE "C"""",
@@ -405,29 +406,31 @@ class SampleRoleProvisioningIntegrationTest {
             hashes[rs.getString(1)] = rs.getString(2)
         }
         val memberships =
-            adminMeta.queryForList(
-                """
-                SELECT entry FROM (
-                    SELECT r.rolname || '->' || u.rolname || ' by ' || g.rolname ||
-                           ' admin=' || m.admin_option || ' inherit=' || m.inherit_option || ' set=' || m.set_option AS entry
-                      FROM pg_catalog.pg_auth_members m
-                      JOIN pg_catalog.pg_roles r ON r.oid = m.roleid
-                      JOIN pg_catalog.pg_roles u ON u.oid = m.member
-                      JOIN pg_catalog.pg_roles g ON g.oid = m.grantor
-                ) AS memberships
-                 ORDER BY entry COLLATE "C"
-                """.trimIndent(),
-                String::class.java,
-            )
+            adminMeta
+                .queryForList(
+                    """
+                    SELECT entry FROM (
+                        SELECT r.rolname || '->' || u.rolname || ' by ' || g.rolname ||
+                               ' admin=' || m.admin_option || ' inherit=' || m.inherit_option || ' set=' || m.set_option AS entry
+                          FROM pg_catalog.pg_auth_members m
+                          JOIN pg_catalog.pg_roles r ON r.oid = m.roleid
+                          JOIN pg_catalog.pg_roles u ON u.oid = m.member
+                          JOIN pg_catalog.pg_roles g ON g.oid = m.grantor
+                    ) AS memberships
+                     ORDER BY entry COLLATE "C"
+                    """.trimIndent(),
+                    String::class.java,
+                ).map { checkNotNull(it) { "a catalog read renders every row as text" } }
         val databaseOwners =
-            adminMeta.queryForList(
-                """
-                SELECT datname || '=' || pg_catalog.pg_get_userbyid(datdba)
-                  FROM pg_catalog.pg_database
-                 ORDER BY datname COLLATE "C"
-                """.trimIndent(),
-                String::class.java,
-            )
+            adminMeta
+                .queryForList(
+                    """
+                    SELECT datname || '=' || pg_catalog.pg_get_userbyid(datdba)
+                      FROM pg_catalog.pg_database
+                     ORDER BY datname COLLATE "C"
+                    """.trimIndent(),
+                    String::class.java,
+                ).map { checkNotNull(it) { "a catalog read renders every row as text" } }
         val ownersByDb =
             (listOf(META_DB) + extraDbs).associateWith { db ->
                 objectOwners(jdbc(db, ADMIN, ADMIN_PASSWORD))
@@ -454,35 +457,36 @@ class SampleRoleProvisioningIntegrationTest {
     }
 
     private fun objectOwners(db: JdbcTemplate): List<String> =
-        db.queryForList(
-            """
-            SELECT entry FROM (
-                SELECT 'schema ' || n.nspname || ' owner=' || pg_catalog.pg_get_userbyid(n.nspowner) AS entry
-                  FROM pg_catalog.pg_namespace n
-                 WHERE n.nspname IN ('public', 'customer_auth')
-                UNION ALL
-                SELECT CASE c.relkind WHEN 'S' THEN 'sequence ' ELSE 'table ' END ||
-                       n.nspname || '.' || c.relname || ' owner=' || pg_catalog.pg_get_userbyid(c.relowner)
-                  FROM pg_catalog.pg_class c
-                  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                 WHERE n.nspname IN ('public', 'customer_auth') AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
-                UNION ALL
-                SELECT 'routine ' || p.oid::regprocedure::text || ' owner=' || pg_catalog.pg_get_userbyid(p.proowner)
-                  FROM pg_catalog.pg_proc p
-                  JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-                 WHERE n.nspname IN ('public', 'customer_auth')
-                UNION ALL
-                SELECT 'type ' || t.oid::regtype::text || ' owner=' || pg_catalog.pg_get_userbyid(t.typowner)
-                  FROM pg_catalog.pg_type t
-                  JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
-                  LEFT JOIN pg_catalog.pg_class c ON c.oid = t.typrelid
-                 WHERE n.nspname IN ('public', 'customer_auth')
-                   AND (t.typtype IN ('e', 'd', 'r') OR c.relkind = 'c')
-            ) AS owners
-            ORDER BY entry COLLATE "C"
-            """.trimIndent(),
-            String::class.java,
-        )
+        db
+            .queryForList(
+                """
+                SELECT entry FROM (
+                    SELECT 'schema ' || n.nspname || ' owner=' || pg_catalog.pg_get_userbyid(n.nspowner) AS entry
+                      FROM pg_catalog.pg_namespace n
+                     WHERE n.nspname IN ('public', 'customer_auth')
+                    UNION ALL
+                    SELECT CASE c.relkind WHEN 'S' THEN 'sequence ' ELSE 'table ' END ||
+                           n.nspname || '.' || c.relname || ' owner=' || pg_catalog.pg_get_userbyid(c.relowner)
+                      FROM pg_catalog.pg_class c
+                      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                     WHERE n.nspname IN ('public', 'customer_auth') AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+                    UNION ALL
+                    SELECT 'routine ' || p.oid::regprocedure::text || ' owner=' || pg_catalog.pg_get_userbyid(p.proowner)
+                      FROM pg_catalog.pg_proc p
+                      JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                     WHERE n.nspname IN ('public', 'customer_auth')
+                    UNION ALL
+                    SELECT 'type ' || t.oid::regtype::text || ' owner=' || pg_catalog.pg_get_userbyid(t.typowner)
+                      FROM pg_catalog.pg_type t
+                      JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+                      LEFT JOIN pg_catalog.pg_class c ON c.oid = t.typrelid
+                     WHERE n.nspname IN ('public', 'customer_auth')
+                       AND (t.typtype IN ('e', 'd', 'r') OR c.relkind = 'c')
+                ) AS owners
+                ORDER BY entry COLLATE "C"
+                """.trimIndent(),
+                String::class.java,
+            ).map { checkNotNull(it) { "a catalog read renders every row as text" } }
 
     private fun jdbc(
         db: String,

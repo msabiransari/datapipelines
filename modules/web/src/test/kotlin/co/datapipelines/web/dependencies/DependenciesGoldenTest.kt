@@ -6,6 +6,7 @@ import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.GraphLimits
 import co.datapipelines.dependencies.Lifecycle
 import co.datapipelines.web.api.ApiExceptionHandler
+import co.datapipelines.web.api.jackson2Converter
 import co.datapipelines.web.config.ReleaseDependencyProperties
 import co.datapipelines.web.pipelines.PromotionFamilies
 import co.datapipelines.web.pipelines.PromotionTargetClient
@@ -124,6 +125,7 @@ class DependenciesGoldenTest {
         val mvc =
             MockMvcBuilders
                 .standaloneSetup(DependenciesController(service))
+                .setMessageConverters(jackson2Converter(jacksonObjectMapper()))
                 .setControllerAdvice(ApiExceptionHandler())
                 .build()
         return mvc

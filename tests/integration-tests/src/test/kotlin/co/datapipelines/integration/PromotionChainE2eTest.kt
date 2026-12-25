@@ -26,9 +26,9 @@ import org.junit.jupiter.api.assertAll
 import org.junit.jupiter.api.io.TempDir
 import org.springframework.context.ConfigurableApplicationContext
 import org.testcontainers.containers.GenericContainer
-import org.testcontainers.containers.PostgreSQLContainer
 import org.testcontainers.junit.jupiter.Container
 import org.testcontainers.junit.jupiter.Testcontainers
+import org.testcontainers.postgresql.PostgreSQLContainer
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -1229,17 +1229,17 @@ class PromotionChainE2eTest {
 
         @Container
         @JvmStatic
-        val postgresProd: PostgreSQLContainer<*> =
+        val postgresProd: PostgreSQLContainer =
             PostgreSQLContainer("postgres:16-alpine").withDatabaseName("dp_prod").withUsername("dp").withPassword("dp")
 
         @Container
         @JvmStatic
-        val postgresUat: PostgreSQLContainer<*> =
+        val postgresUat: PostgreSQLContainer =
             PostgreSQLContainer("postgres:16-alpine").withDatabaseName("dp_uat").withUsername("dp").withPassword("dp")
 
         @Container
         @JvmStatic
-        val postgresDev: PostgreSQLContainer<*> =
+        val postgresDev: PostgreSQLContainer =
             PostgreSQLContainer("postgres:16-alpine").withDatabaseName("dp_dev").withUsername("dp").withPassword("dp")
 
         @Container

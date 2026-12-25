@@ -135,6 +135,10 @@ tasks.named<Test>("test") {
     if (project.providers.gradleProperty("junit.jupiter.testclass.order.default").orNull == null) {
         systemProperty("junit.jupiter.testclass.order.default", "org.junit.jupiter.api.ClassOrderer\$ClassName")
     }
+    // #834: Spring Framework 7 stops a cached context's lifecycle beans when another class takes over and starts them
+    // again on return. SchedulerAdmission.stop() pauses db-scheduler for good (it is the shutdown path), so a re-entered
+    // app accepted "Run now" and never ran it. Keep cached apps running, as Framework 6 did.
+    systemProperty("spring.test.context.cache.pause", "never")
     // #438 (owner ruling 2026-10-03): the gates run the browser suite with CI's per-action
     // patience. Only a project property reaches here — `-D` and ORG_GRADLE_PROJECT_* env vars
     // lose to the repo's gradle.properties (measured 2026-09-19) — so scripts/gate.sh and

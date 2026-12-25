@@ -3,6 +3,7 @@ package co.datapipelines.integration
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.longs.shouldBeLessThan
 import io.kotest.matchers.shouldBe
@@ -132,13 +133,9 @@ class PersistenceBatchingE2eTest : SharedOneProviderOidcE2eBase() {
         }
         // Non-vacuity: the running application routed these events through the batching writer
         // (multi-row group commits are proven over the real classes in web's integration test).
-        val committedBatches = statistic(metric("datapipelines.persistence.batch.size", "store:execution_events"), "COUNT")
-        println(
-            "persistence-e2e D1 execution_events batches=$committedBatches max=${meterMax(
-                "datapipelines.persistence.batch.size",
-                "execution_events",
-            )}",
-        )
+        val events = batchSample(metric("datapipelines.persistence.batch.size", "store:execution_events"))
+        val committedBatches = events.count
+        println("persistence-e2e D1 execution_events batches=$committedBatches events=${events.total}")
         withClue("the writer committed this suite's events") { (committedBatches > 0.0) shouldBe true }
     }
 
@@ -149,6 +146,7 @@ class PersistenceBatchingE2eTest : SharedOneProviderOidcE2eBase() {
     fun `D2 - under load, an MCP key's render is read back by its own next execute - 100 of 100 admitted`() {
         mcpFixture()
         val admitted = AtomicInteger()
+        val before = auditSample()
         withBackgroundLoad {
             repeat(READS) { n ->
                 // templates_update re-arms the render-freshness check; the render's mcp.tool.called
@@ -177,8 +175,12 @@ class PersistenceBatchingE2eTest : SharedOneProviderOidcE2eBase() {
             }
         }
         admitted.get() shouldBe READS
-        withClue("the audit writer committed multi-row batches while the reads ran") {
-            (meterMax("datapipelines.persistence.batch.size", "audit") > 1.0) shouldBe true
+        val after = auditSample()
+        println(
+            "persistence-e2e D2 admitted=${admitted.get()} audit batches=${after.count - before.count} rows=${after.total - before.total}",
+        )
+        withClue("the audit writer committed multi-row batches while the reads ran: $before to $after") {
+            after.containsMultiRowSince(before) shouldBe true
         }
     }
 
@@ -512,10 +514,48 @@ class PersistenceBatchingE2eTest : SharedOneProviderOidcE2eBase() {
 
     private fun meterSum(name: String): Double = statistic(metric(name), "COUNT")
 
-    private fun meterMax(
-        name: String,
-        store: String,
-    ): Double = statistic(metric(name, "store:$store"), "MAX")
+    private fun auditSample(): BatchSample = batchSample(metric("datapipelines.persistence.batch.size", "store:audit"))
+
+    private fun batchSample(node: JsonNode?): BatchSample {
+        val measurements = checkNotNull(node?.get("measurements")) { "missing batch size measurements" }
+
+        fun required(name: String): Double {
+            val value = measurements.singleOrNull { it["statistic"]?.asText() == name }?.get("value")
+            check(value != null && value.isNumber && value.asDouble().isFinite()) { "missing or invalid batch size $name" }
+            return value.asDouble()
+        }
+
+        return BatchSample(required("COUNT"), required("TOTAL"))
+    }
+
+    private data class BatchSample(
+        val count: Double,
+        val total: Double,
+    ) {
+        fun containsMultiRowSince(before: BatchSample): Boolean {
+            val batches = count - before.count
+            val rows = total - before.total
+            return batches > 0 && rows > batches
+        }
+    }
+
+    @Test
+    fun `only a multi-row commit inside the measured interval counts`() {
+        val before = BatchSample(4.0, 10.0)
+        BatchSample(1.0, 1.0).containsMultiRowSince(BatchSample(0.0, 0.0)) shouldBe false
+        BatchSample(6.0, 12.0).containsMultiRowSince(before) shouldBe false
+        BatchSample(4.0, 12.0).containsMultiRowSince(before) shouldBe false
+        BatchSample(6.0, 13.0).containsMultiRowSince(before) shouldBe true
+    }
+
+    @Test
+    fun `both statistics must be present in each batch summary`() {
+        shouldThrow<IllegalStateException> { batchSample(null) }
+        listOf("COUNT", "TOTAL").forEach { name ->
+            val partial = mapper.readTree("""{"measurements":[{"statistic":"$name","value":1}]}""")
+            shouldThrow<IllegalStateException> { batchSample(partial) }
+        }
+    }
 
     /** A gauge that must exist — its absence fails rather than reading as zero. */
     private fun meterValue(name: String): Double = statistic(checkNotNull(metric(name)) { "gauge $name is not registered" }, "VALUE")

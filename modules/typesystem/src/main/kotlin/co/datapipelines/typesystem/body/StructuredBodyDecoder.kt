@@ -1,6 +1,8 @@
 package co.datapipelines.typesystem.body
 
+import com.fasterxml.jackson.core.JacksonException
 import com.fasterxml.jackson.core.JsonFactory
+import com.fasterxml.jackson.core.JsonParseException
 import com.fasterxml.jackson.core.JsonParser
 import com.fasterxml.jackson.core.JsonToken
 import com.fasterxml.jackson.core.StreamReadFeature
@@ -164,12 +166,22 @@ class StructuredBodyDecoder(
                 StructuredBodyRefusalReason.INVALID_ENCODING
             } catch (err: StreamConstraintsException) {
                 StructuredBodyRefusalReason.TOKEN_TOO_LARGE
-            } catch (err: com.fasterxml.jackson.core.JacksonException) {
+            } catch (err: JacksonException) {
                 (err.cause as? TooManyBytes)?.let { StructuredBodyRefusalReason.TOO_MANY_BYTES }
                     ?: (err.cause as? CharacterCodingException)?.let { StructuredBodyRefusalReason.INVALID_ENCODING }
-                    ?: StructuredBodyRefusalReason.MALFORMED
+                    ?: parseReason(err)
             }
         return StructuredBodyDecoding.Refused(StructuredBodyRefusal(reason, offsetOf(parser)))
+    }
+
+    // Jackson rejects these names before the tree walk. Only match its fixed diagnostic prefixes.
+    private fun parseReason(error: JacksonException): StructuredBodyRefusalReason {
+        val message = (error as? JsonParseException)?.originalMessage ?: return StructuredBodyRefusalReason.MALFORMED
+        return when {
+            message.startsWith("Unexpected low surrogate in field name: ") -> StructuredBodyRefusalReason.INVALID_ENCODING
+            message.startsWith("Broken surrogate pair in field name: ") -> StructuredBodyRefusalReason.INVALID_ENCODING
+            else -> StructuredBodyRefusalReason.MALFORMED
+        }
     }
 
     /** The root rule, then the tree — iterative, so the depth cap is the only bound that matters. */

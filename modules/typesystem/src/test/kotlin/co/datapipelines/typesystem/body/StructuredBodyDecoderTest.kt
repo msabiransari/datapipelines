@@ -135,6 +135,52 @@ class StructuredBodyDecoderTest {
     }
 
     @Test
+    fun `bad escaped names have the same refusal on every parser path`() {
+        listOf(
+            """{"\udc00":1}""",
+            """{"\ud800":1}""",
+            """{"a\ud800":1}""",
+        ).forEach { json ->
+            invalidName(json)
+        }
+        nameOutcomes("""{"\ud800\udc00":1}""").forEach { it.shouldBeInstanceOf<StructuredBodyDecoding.Decoded>() }
+        refused("""{"Broken surrogate pair in field name: ":}""").reason shouldBe StructuredBodyRefusalReason.MALFORMED
+    }
+
+    @Test
+    fun `a high surrogate followed by an escaped letter is invalid encoding`() {
+        invalidName("""{"\ud800\u0041":1}""")
+    }
+
+    @Test
+    fun `a high surrogate followed by another escaped high surrogate is invalid encoding`() {
+        invalidName("""{"\ud800\ud800":1}""")
+    }
+
+    private fun invalidName(json: String) {
+        nameOutcomes(json).forEach {
+            it.shouldBeInstanceOf<StructuredBodyDecoding.Refused>().refusal.reason shouldBe StructuredBodyRefusalReason.INVALID_ENCODING
+        }
+    }
+
+    private fun nameOutcomes(json: String): List<StructuredBodyDecoding> =
+        listOf(
+            decoder.decode(json.toByteArray()),
+            decoder.decodeFixture(json),
+            decoder.decodeMember(json, "request_body"),
+            decoder.decodeMember("""{"request_body":$json}""", "request_body"),
+        )
+
+    @Test
+    fun `a refusal reports the location when its owning or embedded parser catches it`() {
+        val offsets =
+            nameOutcomes("""{"\ud800\u0041":1}""").map {
+                it.shouldBeInstanceOf<StructuredBodyDecoding.Refused>().refusal.offset
+            }
+        offsets shouldBe listOf(18L, 18L, 18L, 30L)
+    }
+
+    @Test
     fun `nested Unicode arrives unchanged, escaped or literal`() {
         val body = decoded("""{"name":"Zoë 名前 😀","nested":[{"emoji":"😀"}]}""")
         val root = body.shouldBeInstanceOf<StructuredBody.ObjectRoot>().members

@@ -459,7 +459,7 @@ class ApiKeysAdminControllerTest {
         val html =
             engine().process(
                 view,
-                webContext().apply { model.forEach { (k, v) -> setVariable(k, v) } },
+                webContext().apply { setVariables(model) },
             )
 
         html shouldContain "Your new API key (shown once)" // the secret persists inline
@@ -492,7 +492,7 @@ class ApiKeysAdminControllerTest {
         val html =
             engine().process(
                 view,
-                webContext().apply { model.forEach { (k, v) -> setVariable(k, v) } },
+                webContext().apply { setVariables(model) },
             )
 
         view shouldBe "partials/api-keys-rows"
@@ -680,7 +680,7 @@ class ApiKeysAdminControllerTest {
 
         val model = ExtendedModelMap()
         val view = associate("dpk_abc123", null, listOf("POST /lending/v1/applications"), offered, model)
-        val html = engine().process(view, webContext().apply { model.forEach { (k, v) -> setVariable(k, v) } })
+        val html = engine().process(view, webContext().apply { setVariables(model) })
         val doc = org.jsoup.Jsoup.parse("<table><tbody>$html</tbody></table>")
 
         doc.select("input[name=grantsOffered]").eachAttr("value") shouldBe offered
@@ -1205,7 +1205,7 @@ class ApiKeysNamespaceWritesControllerTest {
     }
 
     private fun rendered(model: ExtendedModelMap): org.jsoup.nodes.Document {
-        val html = engine().process("partials/api-keys-rows", webContext().apply { model.forEach { (k, v) -> setVariable(k, v) } })
+        val html = engine().process("partials/api-keys-rows", webContext().apply { setVariables(model) })
         return org.jsoup.Jsoup.parse("<table><tbody>$html</tbody></table>")
     }
 
