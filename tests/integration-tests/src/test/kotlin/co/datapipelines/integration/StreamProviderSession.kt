@@ -45,8 +45,7 @@ internal class StreamProviderSession private constructor(
     }
 
     /** The binding row's state as stored. */
-    fun bindingState(): String? =
-        query("SELECT state FROM public.auth_identity_bindings WHERE id = '${bindingPin.first}'")
+    fun bindingState(): String? = query("SELECT state FROM public.auth_identity_bindings WHERE id = '${bindingPin.first}'")
 
     /** A new request with [session] is refused `401 auth.session.invalid`: the filter's own answer after the reset. */
     fun assertRefusedAtTheFilter(
@@ -125,9 +124,11 @@ internal class StreamProviderSession private constructor(
 
         private fun query(sql: String): String? {
             val pg = SharedE2e.postgres
+            // Closing the statement also closes its result set (java.sql.Statement.close).
             return DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { c ->
                 c.createStatement().use { statement ->
-                    statement.executeQuery(sql).use { rows -> if (rows.next()) rows.getString(1) else null }
+                    val rows = statement.executeQuery(sql)
+                    if (rows.next()) rows.getString(1) else null
                 }
             }
         }

@@ -86,22 +86,22 @@ internal class RegistryRig(
         repository: AuthProviderRepository = providerRepo,
         directory: SharedLoginDirectoryPort? = bed.sharedDirectory,
     ) = SystemAuthProviderService(
-            repository = repository,
-            userRepository = UserRepository(named),
-            mfaRepository = MfaRepository(named),
-            metadata =
-                SystemProviderMetadataDeps(
-                    authProperties = AuthProperties(baseUrl = "https://dp.example.com", local = AuthProperties.Local(enabled = true)),
-                    metadataHttpClient = httpClient,
-                    secretSealer = SEALER,
-                    objectMapper = mapper,
-                ),
-            transactionManager = bed.transactionManager,
-            authority = authority,
-            digester = digester,
-            sharedLoginDirectory = directory,
-            entryRepository = entryRepo,
-        )
+        repository = repository,
+        userRepository = UserRepository(named),
+        mfaRepository = MfaRepository(named),
+        metadata =
+            SystemProviderMetadataDeps(
+                authProperties = AuthProperties(baseUrl = "https://dp.example.com", local = AuthProperties.Local(enabled = true)),
+                metadataHttpClient = httpClient,
+                secretSealer = SEALER,
+                objectMapper = mapper,
+            ),
+        transactionManager = bed.transactionManager,
+        authority = authority,
+        digester = digester,
+        sharedLoginDirectory = directory,
+        entryRepository = entryRepo,
+    )
 
     /** [trustedOrigins] are the operator's configured key-set and native-redirect origins (R5-D5); none by default. */
     fun businessOver(
