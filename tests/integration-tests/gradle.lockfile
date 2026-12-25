@@ -300,6 +300,7 @@ org.jetbrains.kotlinx:kover-jvm-agent:0.9.9=koverJvmAgent,koverJvmReporter
 org.jetbrains:annotations:13.0=compileClasspath,detekt,kotlinAbiValidationCompatClasspath,kotlinBuildToolsApiClasspath,kotlinCompilerClasspath,kotlinCompilerPluginClasspathMain,kotlinCompilerPluginClasspathTest,kotlinKlibCommonizerClasspath,ktlint,ktlintBaselineReporter,ktlintReporter,ktlintRuleset,runtimeClasspath
 org.jetbrains:annotations:17.0.0=testCompileClasspath
 org.jetbrains:annotations:23.0.0=testRuntimeClasspath
+org.jsoup:jsoup:1.23.2=testRuntimeClasspath
 org.jspecify:jspecify:1.0.1=testCompileClasspath,testRuntimeClasspath
 org.junit.jupiter:junit-jupiter-api:6.0.3=testCompileClasspath,testRuntimeClasspath
 org.junit.jupiter:junit-jupiter-engine:6.0.3=testRuntimeClasspath

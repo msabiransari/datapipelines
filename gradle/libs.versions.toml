@@ -97,9 +97,13 @@ snappy = "1.1.10.12"
 #   vulnerable = ">= 2.2.0, < 2.3.35"   first_patched_version = "2.3.35"
 # The Spring Boot 3.5.16 BOM pinned 2.3.34 — vulnerable. Pinned to 2.3.35: the patch
 # release on the same 2.3 line (smallest step; 2.3.35 verified on Maven Central).
-# Our only loader is RegistryTemplateLoader (no file or classpath loader, no
-# caller-supplied locale), so the practical exposure is low; fixed, not ignored,
-# because the scan is the gate and the rating is Critical (#223).
+# Two loaders exist. The template registry engine uses RegistryTemplateLoader (no file
+# or classpath loader, no caller-supplied locale). Since #1347 the DP Pages catalog in
+# modules/components has its own separate configuration: a classpath-only loader rooted
+# at /co/datapipelines/components/pages/v1/, localized lookup off, the API built-ins off,
+# selected by fixed catalog identifiers only, never a design-supplied name or locale.
+# The practical exposure is low on both; fixed, not ignored, because the scan is the gate
+# and the rating is Critical (#223).
 # buildSrc carries its own 2.3.32 through the Kover report tooling — constrained to
 # the same version in buildSrc/build.gradle.kts. RETIRE when the BOM reaches >= 2.3.35.
 # The Boot 4.1.4 BOM manages 2.3.35 (#834), so the pin now equals the BOM; it stays only
@@ -198,7 +202,9 @@ playwright = "1.62.0"
 # element from JSON string content). 1.23.2 = Maven Central's <release> (verified
 # against maven-metadata.xml, 2026-09-21 — the search-API latestVersion field is stale
 # and suggested 1.21.1, which the gate's vuln scan then refused: GHSA-pmhh-3w7g-xqp8,
-# fixed 1.23.1). Single jar, no transitive dependencies, TEST scope only.
+# fixed 1.23.1). Single jar, no transitive dependencies. Web keeps it at TEST scope; since
+# #1347 modules/components is its one production consumer, the passive-HTML parser that
+# admits a design's passive subset (and so reaches Web's runtime through modules/pages).
 jsoup = "1.23.2"
 # Independent decoder for MFA QR unit and browser tests only (#1237).
 zxing = "3.5.4"

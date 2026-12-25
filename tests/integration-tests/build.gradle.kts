@@ -17,6 +17,10 @@ dependencies {
     testImplementation(project(":modules:auth"))
     testImplementation(project(":modules:pipeline-contract"))
     testImplementation(project(":modules:dependency-contract"))
+    // #1347 — test-only: the Pages reservation parity, compiler contexts and production-authority boot; `locale` for
+    // the isolated presentation the Pages suites compare against.
+    testImplementation(project(":modules:pages"))
+    testImplementation(project(":modules:locale"))
 
     // The tracer-bullet E2E seeds API keys via SQL, and the stored hash must be a real
     // Argon2id of the full key (auth.md §7.2). The P7 brief asked for auth's

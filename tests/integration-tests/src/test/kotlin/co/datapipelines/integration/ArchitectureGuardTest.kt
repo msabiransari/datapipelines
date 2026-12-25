@@ -372,6 +372,10 @@ class ArchitectureGuardTest {
                 "parameters",
                 "scheduler",
                 "scripting",
+                // #1347 — DP Pages: the stylesheets, the packaged components and the Pages domain sit below Web.
+                "styles",
+                "components",
+                "pages",
             )
 
         /**
