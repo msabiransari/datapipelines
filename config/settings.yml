@@ -2066,6 +2066,25 @@ settings:
     apply_mode: restart
     instructions: "Part of the packaged wiring. Leave it as shipped."
 
+  - key: spring.http.converters.preferred-json-mapper
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Framework
+    label: "HTTP JSON mapper"
+    description: "`jackson2` keeps MVC on the configured Jackson 2 mapper so it enforces the request depth limit."
+    example: "jackson2"
+    example_help: "MVC uses the Jackson 2 mapper to enforce the request depth limit."
+    default: {kind: literal, value: jackson2}
+    minimum_reader_version: 1
+    aliases: []
+    type: string
+    constraints: {min_length: 1}
+    scope: instance
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Part of the packaged wiring. Leave it as shipped."
+
   - key: spring.flyway.enabled
     version: 1
     policy: DEFINITION_ONLY
@@ -2347,6 +2366,25 @@ settings:
     example: true
     example_help: "A run requested now starts without waiting for the next poll."
     default: {kind: literal, value: true}
+    minimum_reader_version: 1
+    aliases: []
+    type: boolean
+    constraints: {}
+    scope: instance
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Part of the packaged wiring. Leave it as shipped."
+
+  - key: management.endpoint.health.probes.enabled
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Framework
+    label: "Management health probes"
+    description: "`false` disables Boot's liveness and readiness groups to keep management health status-only. Use the application's `/health` and `/ready` probes."
+    example: false
+    example_help: "The application serves its own health and readiness probes."
+    default: {kind: literal, value: false}
     minimum_reader_version: 1
     aliases: []
     type: boolean
@@ -5254,6 +5292,25 @@ settings:
     dependencies: [datapipelines.release.dependencies.metadata-timeout-seconds]
     instructions: "Set `DATAPIPELINES_RELEASE_DEPENDENCIES_STATEMENT_TIMEOUT_SECONDS` in the deployment environment, then restart every instance."
 
+  - key: datapipelines.release.dependencies.lake-reference-backfill-page-size
+    version: 1
+    policy: DEFINITION_ONLY
+    category: "Release dependencies"
+    label: "Lake reference backfill page size"
+    description: "Base query size for the lake reference index backfill at boot in both managed and standalone LAKE. 1..1000. The query limit grows by the number of versions that failed earlier in the pass so they cannot hide later versions."
+    example: 250
+    example_help: "Each backfill query reads up to 250 versions."
+    default: {kind: literal, value: 100}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_RELEASE_DEPENDENCIES_LAKE_REFERENCE_BACKFILL_PAGE_SIZE]
+    type: integer
+    constraints: {min: 1, max: 1000}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_RELEASE_DEPENDENCIES_LAKE_REFERENCE_BACKFILL_PAGE_SIZE` in the deployment environment, then restart every instance."
+
   - key: datapipelines.lake.enabled
     version: 1
     policy: DEFINITION_ONLY
@@ -5565,9 +5622,9 @@ settings:
     policy: DEFINITION_ONLY
     category: "Managed lake"
     label: "Largest lake delivery"
-    description: "The largest delivery, summed over its objects (P4). `max-delivery-bytes × staging-expansion-factor` must not exceed `scratch-bytes`. 1GB since the owner's ruling of 2026-11-16 (#997; 2GB before): a delivery reserves `max-delivery-bytes × staging-expansion-factor` whatever its real size, so at the shipped values two deliveries hold the whole shipped `scratch-bytes` (20GB) and compaction's declaration ceiling (`scratch-bytes` less one delivery's reservation) is 10GB, where 2GB left it 0; while two deliveries hold their reservations a due compaction is refused `capacity` / `scratch_refused` until one ends. A delivery above the limit is refused `lake.delivery.too_large` (413) by the listing, before any node runs. Larger deliveries: raise this and `scratch-bytes` together ([Lake §6](lake.md#6-deliveries), the measured 2 GiB example); reserving by a delivery's real size is #1024"
+    description: "The largest delivery, summed over its objects (P4). `max-delivery-bytes × staging-expansion-factor` must not exceed `scratch-bytes` (equality is valid, and it is compaction's zero: below). 1GB since the owner's ruling of 2026-11-16 (#997; 2GB before): a delivery reserves `max-delivery-bytes × staging-expansion-factor` whatever its real size, so at the shipped values two deliveries hold the whole shipped `scratch-bytes` (20GB) and compaction's declaration ceiling (`scratch-bytes` less one delivery's reservation) is 10GB, where 2GB left it 0. **A zero ceiling (#1019)** — this key × the factor equals `scratch-bytes`, so one delivery's reservation takes the whole scratch and no compaction run can be granted anything — stops compaction entirely and says so once: the planner reports an otherwise-due table `capacity` and queues no task for compaction alone (a table queued for other work runs it: the part declares nothing, so it records `nothing_to_do` with nothing reserved), and startup logs one WARN `lake.maintenance.compaction_unavailable` with the ceiling and the three admission numbers ([Observability §3.4Y](observability.md#34y-lake-compaction-events-969)). To leave positive headroom, raise `scratch-bytes` above `max-delivery-bytes × staging-expansion-factor` or lower this key; the next plan queues the candidates again ([Lake §11](lake.md#11-maintenance-runs)). That differs from a temporary refusal at a positive ceiling: while two deliveries hold their reservations a due compaction is refused `capacity` / `scratch_refused` until one ends, and the table stays due — its next task retries. A delivery above the limit is refused `lake.delivery.too_large` (413) by the listing, before any node runs. Larger deliveries: raise this and `scratch-bytes` together ([Lake §6](lake.md#6-deliveries), the measured 2 GiB example); reserving by a delivery's real size is #1024"
     example: "2GB"
-    example_help: "A delivery whose files total more than 2 GB is refused."
+    example_help: "Deliveries above 2 GB are refused. At the default expansion factor of 10, raise `scratch-bytes` above 20 GB to leave room for compaction."
     default: {kind: literal, value: "1GB"}
     minimum_reader_version: 1
     aliases: [DATAPIPELINES_LAKE_ADMISSION_MAX_DELIVERY_BYTES]
@@ -5585,7 +5642,7 @@ settings:
     policy: DEFINITION_ONLY
     category: "Managed lake"
     label: "Scratch space factor"
-    description: "Scratch reserved per ingestion = delivery bytes × this factor (P1). ≥ 1. 10 is the largest scratch peak ÷ delivery bytes #997 measured, 7.84 (a 2 GiB mixed ordered append), × 1.25 rounded up: measured on mixed and incompressible data, it does not cover highly compressible data (highly compressible data, measured by #997's second round: 34.55–35.32 over twelve 100 MB deliveries at the shipped `staging-memory-limit` 1GB, which would need 45 (41.43 at 256MB, which would need 52); a 1 GB compressible delivery outgrew its 12 GiB reservation at 15 × or more, and a 2 GB one hit the 60 s statement budget in staging first). At the shipped `max-delivery-bytes` (1GB) a delivery's reservation is 10GB, so two deliveries hold the whole shipped `scratch-bytes` (20GB), and one default staging reservation is 10GB. Consumed by DuckDB staging with or without a lake (#804): validated always as a whole number in 1..2147483647 (its binding is an `Int`), and it sizes the staging reservation `scratch-bytes` must hold"
+    description: "Scratch reserved per ingestion = delivery bytes × this factor (P1). ≥ 1. 10 is the largest scratch peak ÷ delivery bytes #997 measured, 7.84 (a 2 GiB mixed ordered append), × 1.25 rounded up: measured on mixed and incompressible data, it does not cover highly compressible data (highly compressible data, measured by #997's second round: 34.55–35.32 over twelve 100 MB deliveries at the shipped `staging-memory-limit` 1GB, which would need 45 (41.43 at 256MB, which would need 52); a 1 GB compressible delivery outgrew its 12 GiB reservation at 15 × or more, and a 2 GB one hit the 60 s statement budget in staging first). At the shipped `max-delivery-bytes` (1GB) a delivery's reservation is 10GB, so two deliveries hold the whole shipped `scratch-bytes` (20GB), and one default staging reservation is 10GB. Consumed by DuckDB staging with or without a lake (#804): validated always as a whole number in 1..2147483647 (its binding is an `Int`), and it sizes the staging reservation `scratch-bytes` must hold. It sizes each DuckDB staging reservation: a standalone database reserves `staging-memory-limit × staging-expansion-factor` and a delivery `max-delivery-bytes × staging-expansion-factor`, whatever the delivery's real bytes. A reservation that does not fit the aggregate is refused `pipeline.staging.scratch_blocked` or `pipeline.staging.scratch_exhausted` (`scratch-bytes`); a database whose workload outgrows the grant it received fails `pipeline.staging.scratch_limit_exceeded` — raise this factor for such a workload ([Staging §8.5](staging.md#85-the-duckdb-engine))"
     example: 12
     example_help: "A 1 GB delivery reserves 12 GB of scratch space."
     default: {kind: literal, value: 10}
@@ -5604,7 +5661,7 @@ settings:
     policy: DEFINITION_ONLY
     category: "Managed lake"
     label: "Lake scratch space"
-    description: "Scratch space across every staging database, writer and compaction (P1/P6). At least one default staging reservation, `staging-memory-limit × staging-expansion-factor` — validated with or without a lake (#804)"
+    description: "Scratch space across every staging database, writer and compaction (P1/P6), debited once by the bytes of leftover files a crashed process left in the scratch directory that nobody can vouch for (left in place, always counted). At least one default staging reservation, `staging-memory-limit × staging-expansion-factor` — validated with or without a lake (#804). A reservation that fits once running ones release is refused `pipeline.staging.scratch_exhausted`: a standalone DuckDB run fails before any file exists and can retry after release, while delivery admission polls within the remaining `admission.lease-wait-seconds` budget and ends as `lake.capacity.busy` when it expires. A reservation that exceeds the aggregate even after the leftover bytes are accounted for is `pipeline.staging.scratch_blocked`: standalone runs and deliveries fail at once, and only an operator can help — clear the scratch directory while no instance uses it, or raise this key and restart. Growth beyond a reservation already granted is the separate `pipeline.staging.scratch_limit_exceeded` ([Staging §8.5](staging.md#85-the-duckdb-engine))"
     example: "40GB"
     example_help: "Staging databases, writers and compaction share 40 GB of disk."
     default: {kind: literal, value: "20GB"}
@@ -5623,7 +5680,7 @@ settings:
     policy: DEFINITION_ONLY
     category: "Managed lake"
     label: "Staging memory per database"
-    description: "DuckDB `memory_limit` per staging database (P1; provisional until E10b measures the profile). At least 1 MiB, DuckDB's floor — consumed and validated with or without a lake (#804)"
+    description: "DuckDB `memory_limit` per staging database (P1; provisional until E10b measures the profile): the locked ceiling of the engine's buffer manager. At least 1 MiB, DuckDB's floor — consumed and validated with or without a lake (#804). An allocation past it fails inside the engine and surfaces as `pipeline.staging.memory_limit_exceeded`, with the engine's own reading in `details.engine_reading`. It is not the §3.3 heap threshold `datapipelines.staging.h2.max-memory-mb`, which the executor compares with this engine's `duckdb_memory()` reading after each write; and a standalone reservation is `staging-memory-limit × staging-expansion-factor`, so it sizes the standalone scratch calculation too ([Staging §8.5](staging.md#85-the-duckdb-engine))"
     example: "2GB"
     example_help: "Each DuckDB staging database may use 2 GB of memory."
     default: {kind: literal, value: "1GB"}
@@ -5700,7 +5757,7 @@ settings:
     policy: DEFINITION_ONLY
     category: "Managed lake"
     label: "Lake job deadline"
-    description: "Every attempt's absolute deadline, fixed at admission and inherited by its leases (P4/P6). Enters the `orphan-grace-hours` rule"
+    description: "Every attempt's absolute deadline, fixed at admission on the catalog clock (`DeliveryAdmission`) and inherited by its leases and internal DuckDB statements — landing materialization and the append writer's `COPY` both receive the remaining seconds before this deadline as their JDBC timeout (P4/P6, #1013). It is not the budget of the executor's tempdb statements, which run under `node-query-timeout-seconds` (60 s, each wide-fallback batch query separately) and end when the JDBC call returns its cursor or throws, nor of the post-query cursor drain (`rows.use(consume)`) and writer staging that follow, which run under the enclosing node and execution wall clocks (`node-timeout-seconds` 300 s and `execution-timeout-seconds` 600 s, §3.2) and under this deadline. In the measured two-CPU 1 GiB Mixed run the 300 s node wall clock expired during cursor draining while time remained on the admitted-job clock (§3.2, [Lake §7](lake.md#7-append-publication)). Enters the `orphan-grace-hours` rule (`orphan-grace-hours × 3600 > job-timeout + catalog.statement-timeout-seconds + 3600`)"
     example: "4h"
     example_help: "A load or maintenance attempt must finish within 4 hours."
     default: {kind: literal, value: "2h"}
@@ -5719,9 +5776,9 @@ settings:
     policy: DEFINITION_ONLY
     category: "Managed lake"
     label: "Lake lease wait"
-    description: "How long an operation waits for a busy lease (P4/P6). Must be below `datapipelines.executor.node-query-timeout-max-seconds` (§3.2)"
+    description: "How long ingestion admission waits for a free ingestion slot and scratch reservation (`DeliveryAdmission`, ending `lake.capacity.busy`) and how long definition applies wait for busy namespace/table leases (`LakeApplyLeases`, [Lake §3](lake.md#3-apply-states)) (P4/P6). Since #1021 it does **not** cap a staged append's wait for a busy TABLE lease at writeback: a staged append polls within the earliest of its original admitted `admission.job-timeout` deadline (`lake.table.busy` with `table_lease` and `admitted_deadline`), remaining node wall-clock time (`pipeline.node.timeout`, `phase=writeback`), remaining execution wall-clock time (`pipeline.execution.timeout`), or explicit caller cancellation (`execution_aborted`), holding its ingestion slot and scratch reservation with no FIFO or ordering guarantee ([Lake §6](lake.md#6-deliveries), [§7](lake.md#7-append-publication)). Must be below `datapipelines.executor.node-query-timeout-max-seconds` (§3.2)"
     example: 30
-    example_help: "An operation gives up after waiting 30 seconds for a busy table."
+    example_help: "Ingestion waits up to 30 seconds for a free slot and scratch space. A definition apply waits up to 30 seconds for a busy lease."
     default: {kind: literal, value: 60}
     minimum_reader_version: 1
     aliases: [DATAPIPELINES_LAKE_ADMISSION_LEASE_WAIT_SECONDS]
@@ -6013,7 +6070,7 @@ settings:
     policy: DEFINITION_ONLY
     category: "Managed lake"
     label: "Compaction scratch factor"
-    description: "(#969) Scratch a compaction rewrite group needs per byte of its input (the sort spills into the run's scratch database). 7 is the largest sampled scratch peak ÷ input #997 measured over spilling groups at two CPUs, 5.435 (a 3.3 GB group of a 10 GB mixed table; the 0.77 GB groups reached 4.69), × 1.25 rounded up: measured on mixed and incompressible data, it does not cover highly compressible data (highly compressible data, measured by #997's second round: the one committed group of a 1.5 GB compressible table, 381 MB, peaked at 25.26 × its input, which would need 32; the next group ran out of scratch under a factor-7 grant). It divides the run's granted scratch into a group limit, and the compaction part declares this factor × the smaller of the profile's bytes cap and the table's candidate bytes at admission (never more than `admission.scratch-bytes` minus one delivery's reservation). A group the engine still runs out of scratch for ends `capacity` / `scratch` and logs its input bytes and the grant: the evidence to raise it. A whole number **≥ 1** (§7)"
+    description: "(#969) Scratch a compaction rewrite group needs per byte of its input (the sort spills into the run's scratch database). 7 is the largest sampled scratch peak ÷ input #997 measured over spilling groups at two CPUs, 5.435 (a 3.3 GB group of a 10 GB mixed table; the 0.77 GB groups reached 4.69), × 1.25 rounded up: measured on mixed and incompressible data, it does not cover highly compressible data (highly compressible data, measured by #997's second round: the one committed group of a 1.5 GB compressible table, 381 MB, peaked at 25.26 × its input, which would need 32; the next group ran out of scratch under a factor-7 grant). It divides the run's granted scratch into a group limit, and the compaction part declares this factor × the smaller of the profile's bytes cap and the table's candidate bytes at admission (never more than `admission.scratch-bytes` minus one delivery's reservation; at a zero ceiling, when that reservation equals `scratch-bytes`, the part declares nothing for any table and the planner reports otherwise-due compaction `capacity` with no task for it alone — #1019, the `max-delivery-bytes` row). A group the engine still runs out of scratch for ends `capacity` / `scratch` and logs its input bytes and the grant: the evidence to raise it. A whole number **≥ 1** (§7)"
     example: 9
     example_help: "Rewriting 1 GB of table files reserves 9 GB of scratch space."
     default: {kind: literal, value: 7}
@@ -6415,6 +6472,7 @@ reference:
     columns: [key, description]
     keys:
       - spring.application.name
+      - spring.http.converters.preferred-json-mapper
       - spring.flyway.enabled
       - spring.flyway.locations
       - spring.flyway.baseline-on-migrate
@@ -6430,6 +6488,7 @@ reference:
       - db-scheduler.shutdown-max-wait
       - db-scheduler.table-name
       - db-scheduler.immediate-execution-enabled
+      - management.endpoint.health.probes.enabled
       - management.endpoints.web.exposure.include
       - management.health.diskspace.enabled
 
@@ -6710,6 +6769,7 @@ reference:
       - datapipelines.release.dependencies.max-resolve-batch-size
       - datapipelines.release.dependencies.metadata-timeout-seconds
       - datapipelines.release.dependencies.statement-timeout-seconds
+      - datapipelines.release.dependencies.lake-reference-backfill-page-size
 
   - id: managed-lake
     headers: ["YAML path", Default, Description]

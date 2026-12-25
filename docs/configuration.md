@@ -1,6 +1,6 @@
 # Configuration Reference
 
-**Status:** v1.141 (operator reference; source-traced configuration authority)
+**Status:** v1.142 (operator reference; source-traced configuration authority)
 **Owner:** datapipelines.co core
 **Last updated:** 2026-12-25
 
@@ -499,6 +499,7 @@ These framework key paths appear in `application.yml` as internal wiring. They a
 Examples and how to change these settings:
 
 - `spring.application.name`: for example `datapipelines`. Logs and metrics carry this name. To change it: Part of the packaged wiring. Leave it as shipped.
+- `spring.http.converters.preferred-json-mapper`: for example `jackson2`. MVC uses the Jackson 2 mapper to enforce the request depth limit. To change it: Part of the packaged wiring. Leave it as shipped.
 - `spring.flyway.enabled`: for example `true`. Pending metadata migrations run before the application starts serving. To change it: Part of the packaged wiring. Leave it as shipped.
 - `spring.flyway.locations`: for example `classpath:db/migration,classpath:db/downgrade-barrier`. Startup applies the scripts packaged at these two places. To change it: Part of the packaged wiring. Leave it as shipped.
 - `spring.flyway.baseline-on-migrate`: for example `false`. Startup refuses a nonempty schema that has no migration history. To change it: Part of the packaged wiring. Leave it as shipped.
@@ -514,6 +515,7 @@ Examples and how to change these settings:
 - `db-scheduler.shutdown-max-wait`: for example `5s`. A shutdown wait of 5 reaches the library as `5s`. To change it: Leave this as shipped. Change `datapipelines.scheduler.shutdown-wait-seconds` instead.
 - `db-scheduler.table-name`: for example `scheduled_tasks`. The library keeps its tasks in the `scheduled_tasks` metadata table. To change it: Part of the packaged wiring. Leave it as shipped.
 - `db-scheduler.immediate-execution-enabled`: for example `true`. A run requested now starts without waiting for the next poll. To change it: Part of the packaged wiring. Leave it as shipped.
+- `management.endpoint.health.probes.enabled`: for example `false`. The application serves its own health and readiness probes. To change it: Part of the packaged wiring. Leave it as shipped.
 - `management.endpoints.web.exposure.include`: for example `health,prometheus`. The management port serves the health and Prometheus endpoints. To change it: Part of the packaged wiring. Leave it as shipped.
 - `management.health.diskspace.enabled`: for example `false`. A nearly full disk does not change the health answer. To change it: Part of the packaged wiring. Leave it as shipped.
 
@@ -1290,6 +1292,7 @@ Examples and how to change these settings:
 - `datapipelines.release.dependencies.max-resolve-batch-size`: for example `128`. Dependencies are read 128 at a time. To change it: Set `DATAPIPELINES_RELEASE_DEPENDENCIES_MAX_RESOLVE_BATCH_SIZE` in the deployment environment, then restart every instance.
 - `datapipelines.release.dependencies.metadata-timeout-seconds`: for example `60` seconds. Reading everything a release plan needs may take a minute. To change it: Set `DATAPIPELINES_RELEASE_DEPENDENCIES_METADATA_TIMEOUT_SECONDS` in the deployment environment, then restart every instance.
 - `datapipelines.release.dependencies.statement-timeout-seconds`: for example `10` seconds. One query of a release plan is stopped after 10 seconds. To change it: Set `DATAPIPELINES_RELEASE_DEPENDENCIES_STATEMENT_TIMEOUT_SECONDS` in the deployment environment, then restart every instance.
+- `datapipelines.release.dependencies.lake-reference-backfill-page-size`: for example `250`. Each backfill query reads up to 250 versions. To change it: Set `DATAPIPELINES_RELEASE_DEPENDENCIES_LAKE_REFERENCE_BACKFILL_PAGE_SIZE` in the deployment environment, then restart every instance.
 
 [//]: # (settings release-dependencies end)
 
@@ -1404,7 +1407,7 @@ Examples and how to change these settings:
 - `datapipelines.lake.storage.reader-secret-key`: for example `<reader-secret-key>`. Replace the placeholder with the secret key of a login that can only read the bucket. To change it: Issue a new key pair at the object store, set both halves of it (this one is `DATAPIPELINES_LAKE_S3_READER_SECRET_KEY`), restart every instance, then revoke the old pair.
 - `datapipelines.lake.admission.max-concurrent-ingestions`: for example `4`. Four executions can load deliveries into the lake at once. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_MAX_CONCURRENT_INGESTIONS` in the deployment environment, then restart the instance.
 - `datapipelines.lake.admission.max-concurrent-maintenance`: for example `2`. Two maintenance runs can proceed at once. With scheduling on, that needs at least 4 scheduler threads. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_MAX_CONCURRENT_MAINTENANCE` in the deployment environment, then restart the instance.
-- `datapipelines.lake.admission.max-delivery-bytes`: for example `2GB`. A delivery whose files total more than 2 GB is refused. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_MAX_DELIVERY_BYTES` in the deployment environment, then restart the instance.
+- `datapipelines.lake.admission.max-delivery-bytes`: for example `2GB`. Deliveries above 2 GB are refused. At the default expansion factor of 10, raise `scratch-bytes` above 20 GB to leave room for compaction. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_MAX_DELIVERY_BYTES` in the deployment environment, then restart the instance.
 - `datapipelines.lake.admission.staging-expansion-factor`: for example `12`. A 1 GB delivery reserves 12 GB of scratch space. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_STAGING_EXPANSION_FACTOR` in the deployment environment, then restart the instance.
 - `datapipelines.lake.admission.scratch-bytes`: for example `40GB`. Staging databases, writers and compaction share 40 GB of disk. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_SCRATCH_BYTES` in the deployment environment, then restart the instance.
 - `datapipelines.lake.admission.staging-memory-limit`: for example `2GB`. Each DuckDB staging database may use 2 GB of memory. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_STAGING_MEMORY_LIMIT` in the deployment environment, then restart the instance.
@@ -1412,7 +1415,7 @@ Examples and how to change these settings:
 - `datapipelines.lake.admission.memory-headroom`: for example `0.2`. Startup keeps a fifth of the container's memory limit free. The value must stay below 1. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_MEMORY_HEADROOM` in the deployment environment, then restart the instance.
 - `datapipelines.lake.admission.max-open-partitions-per-append`: for example `128`. One append can write to 128 partitions at the same time. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_MAX_OPEN_PARTITIONS_PER_APPEND` in the deployment environment, then restart the instance.
 - `datapipelines.lake.admission.job-timeout`: for example `4h`. A load or maintenance attempt must finish within 4 hours. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_JOB_TIMEOUT` in the deployment environment, then restart the instance.
-- `datapipelines.lake.admission.lease-wait-seconds`: for example `30` seconds. An operation gives up after waiting 30 seconds for a busy table. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_LEASE_WAIT_SECONDS` in the deployment environment, then restart the instance.
+- `datapipelines.lake.admission.lease-wait-seconds`: for example `30` seconds. Ingestion waits up to 30 seconds for a free slot and scratch space. A definition apply waits up to 30 seconds for a busy lease. To change it: Set `DATAPIPELINES_LAKE_ADMISSION_LEASE_WAIT_SECONDS` in the deployment environment, then restart the instance.
 - `datapipelines.lake.catalog.lock-timeout-seconds`: for example `10` seconds. A lake catalog statement waits at most 10 seconds for a lock. To change it: Set `DATAPIPELINES_LAKE_CATALOG_LOCK_TIMEOUT_SECONDS` in the deployment environment, then restart every instance.
 - `datapipelines.lake.catalog.statement-timeout-seconds`: for example `60` seconds. A lake catalog statement is stopped after a minute. To change it: Set `DATAPIPELINES_LAKE_CATALOG_STATEMENT_TIMEOUT_SECONDS` in the deployment environment, then restart every instance.
 - `datapipelines.lake.reads.max-generation-age-seconds`: for example `1800` seconds. A lake reader is replaced after 30 minutes at most. To change it: Set `DATAPIPELINES_LAKE_READS_MAX_GENERATION_AGE_SECONDS` in the deployment environment, then restart the instance.
@@ -2285,6 +2288,7 @@ The Helm input reference already lives in the commented `deploy/helm/datapipelin
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-25 | v1.142 | settings catalog (#1358, develop sync) | The catalog now supplies the three framework and release settings added on develop and the revised descriptions of seven lake settings. The published tables keep the same keys and defaults. |
 | 2026-12-25 | v1.141 | configuration editor (#1366) — renumbered at merge after #834's v1.136 | **§3.10, §7, §8:** `datapipelines.ui.actively-developed-days` is edited under **Admin → Configuration** once it has been imported. The first import accepts 1 to 36500 and stops on anything else; after it a restart takes the saved window from the database. The trace names `ActivityWindowAdapter`. No key or default change. |
 | 2026-12-24 | v1.140 | 1376 (#1376, the metadata pool's size and wait) — renumbered at merge after #834's v1.136 | **§3.13:** `spring.datasource.hikari.maximum-pool-size` is the limit of the primary metadata pool; the configuration refresh (#1363) keeps a second pool of at most 3 connections, so plan for the size plus 3 per instance (13 with the default, 23 with the example). `spring.datasource.hikari.connection-timeout` bounds the primary pool's wait; the refresh waits on its own pool at most 4 s, or less when this setting is lower, and that wait counts inside its 5 s of database work. Both entries point to Deployment §6.2. No key, default or template change. |
 | 2026-12-23 | v1.139 | configuration refresh (#1363) — renumbered at merge after #834's v1.136 | New **§3.38 Configuration refresh**: `datapipelines.configuration.reconcile-seconds` (10), `expiry-seconds` (30), `poll-seconds` (5) and `retention-seconds` (86400), with their §5 lines, their §7 rule and their §8 trace. **§3.10, §7:** the activity window is judged as a deployment value only while the deployment owns it; no default change. |
