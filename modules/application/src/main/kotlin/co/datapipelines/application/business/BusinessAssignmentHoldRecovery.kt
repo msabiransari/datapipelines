@@ -92,7 +92,8 @@ class BusinessAssignmentHoldRecovery internal constructor(
         return false
     }
 
-    internal fun due(limit: Int): List<BusinessAssignmentHoldWork> = if (enabledInstallation() == null) emptyList() else work.due(limit)
+    internal fun due(limit: Int): List<BusinessAssignmentHoldWork> =
+        enabledInstallation()?.let { work.due(it.installationId, limit) }.orEmpty()
 
     internal fun discover(
         work: BusinessAssignmentHoldWork,

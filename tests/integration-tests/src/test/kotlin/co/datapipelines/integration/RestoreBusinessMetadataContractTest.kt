@@ -653,6 +653,16 @@ class RestoreBusinessMetadataContractTest {
         RecoveryProviderContractScenario(harness).failingCloseKeepsTheAnswer()
     }
 
+    @Test
+    fun `an exact replay of a human tenant grant refuses as pending during a recovery provider outage`() {
+        RecoveryProviderContractScenario(harness).grantReplayRefusedDuringProviderOutage()
+    }
+
+    @Test
+    fun `a failing human recovery provider is never called for and never refuses a service or missing principal grant`() {
+        RecoveryProviderContractScenario(harness).serviceAndMissingPrincipalBypassHumanRecovery()
+    }
+
     private fun BusinessContractScenario.sessionOf(
         admin: UUID,
         person: ContractHolder,
