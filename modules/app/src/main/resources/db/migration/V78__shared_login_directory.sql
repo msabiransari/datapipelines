@@ -1,6 +1,7 @@
 -- =============================================================================
--- V78 — Shared human login directory, provider namespaces, readiness and
--- legacy inventory (#1337, implementation §2.2, metadata-db.md §4.90–§4.95 / §5A)
+-- V78 — Shared human login directory, provider namespaces, readiness,
+-- legacy inventory and legacy registration record (#1337, implementation §2.2,
+-- metadata-db.md §4.90–§4.95 / §5A)
 --
 -- Always-on environment-local tables in `public`, applied on both standalone
 -- and Business-enabled installations under V70's privilege split. No triggers,
@@ -18,9 +19,10 @@
 --      the composite FK `fk_users_auth_identity`.
 --   3. Only the migration principal can transition `auth_directory_readiness`
 --      from `HELD` to `READY` after import and reconciliation (the runtime
---      role holds SELECT on `auth_directory_readiness` and
---      `auth_directory_inventory`, plus UPDATE of the pinned readiness key,
---      which `SELECT ... FOR SHARE` needs).
+--      role holds SELECT on `auth_directory_readiness`,
+--      `auth_directory_inventory` and `auth_directory_legacy_registrations`,
+--      plus UPDATE of the pinned readiness key, which `SELECT ... FOR SHARE`
+--      needs).
 -- =============================================================================
 
 CREATE SEQUENCE public.auth_directory_generation_seq
@@ -339,6 +341,50 @@ CREATE TABLE public.auth_directory_inventory (
 
 CREATE INDEX idx_auth_directory_inventory_disp
     ON public.auth_directory_inventory (inventory_generation, disposition);
+
+-- ---------------------------------------------------------------------------
+-- 4a. Legacy registration record (#1337 r16 W1)
+--
+-- Maps a legacy registration ID stored on upgraded `public.users` / inventory
+-- rows to the provider row and verified namespace it represented at cutover
+-- (written once by the first reconciliation pass) or by an audited operator
+-- repair decision (docs/metadata-db.md §7.17 block H). Runtime holds SELECT
+-- only; no block or script updates or deletes a row.
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE public.auth_directory_legacy_registrations (
+    registration_id   TEXT        NOT NULL,
+    provider_id       UUID        NOT NULL,
+    provider_revision BIGINT      NOT NULL,
+    namespace_kind    TEXT        NOT NULL,
+    namespace_value   TEXT        NOT NULL,
+    source            TEXT        NOT NULL,
+    decision_audit_id UUID        NULL,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT pk_auth_directory_legacy_registrations PRIMARY KEY (registration_id),
+    CONSTRAINT fk_auth_directory_legacy_registrations_provider FOREIGN KEY (provider_id)
+        REFERENCES public.auth_providers (id) ON DELETE RESTRICT,
+    CONSTRAINT chk_auth_directory_legacy_registrations_id CHECK (
+        btrim(registration_id) <> ''
+        AND char_length(registration_id) <= 128
+        AND registration_id NOT IN ('bootstrap', 'local')
+    ),
+    CONSTRAINT chk_auth_directory_legacy_registrations_provider_rev CHECK (provider_revision >= 1),
+    CONSTRAINT chk_auth_directory_legacy_registrations_ns_kind CHECK (
+        namespace_kind IN ('oidc_issuer', 'oauth2_provider')
+    ),
+    CONSTRAINT chk_auth_directory_legacy_registrations_ns_val CHECK (
+        btrim(namespace_value) <> '' AND char_length(namespace_value) <= 512
+    ),
+    CONSTRAINT chk_auth_directory_legacy_registrations_source CHECK (
+        source IN ('cutover', 'operator')
+    ),
+    CONSTRAINT chk_auth_directory_legacy_registrations_decision CHECK (
+        (source = 'cutover' AND decision_audit_id IS NULL)
+        OR (source = 'operator' AND decision_audit_id IS NOT NULL)
+    )
+);
 
 -- ---------------------------------------------------------------------------
 -- 5. Append-only directory audit log
@@ -717,6 +763,7 @@ REVOKE ALL ON TABLE
     public.auth_identity_bindings,
     public.auth_directory_readiness,
     public.auth_directory_inventory,
+    public.auth_directory_legacy_registrations,
     public.auth_directory_audit
 FROM PUBLIC, "${runtimeRole}";
 
@@ -731,10 +778,11 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     public.auth_identity_bindings
 TO "${runtimeRole}";
 
--- Readiness and legacy inventory: READ-ONLY for runtime; ONLY the migration principal may update or finalize.
+-- Readiness, legacy inventory and legacy registration record: READ-ONLY for runtime; ONLY the migration principal may write.
 GRANT SELECT ON TABLE
     public.auth_directory_readiness,
-    public.auth_directory_inventory
+    public.auth_directory_inventory,
+    public.auth_directory_legacy_registrations
 TO "${runtimeRole}";
 
 -- A directory writer holds the readiness row FOR SHARE, and PostgreSQL requires UPDATE on at least one column for that
@@ -898,16 +946,20 @@ REVOKE ALL ON FUNCTION public.auth_directory_inventory_facts(public.auth_directo
 FROM PUBLIC, "${runtimeRole}";
 
 -- ---------------------------------------------------------------------------
--- 11. The external credentials V78 witnessed, by the key that reserves them (#1337 r14 N1, r15 U1)
+-- 11. The external credentials V78 witnessed, by the key that reserves them (#1337 r14 N1, r16 W2)
 --
 --     One row per staged source, not recorded as gone for good, whose witnessed pair is an external credential the
---     directory can hold and whose namespace is known now: VERIFIED at the provider's current revision. A person's
---     registration ID names the provider; a link's is the OIDC provider whose verified namespace equals its issuer. A
---     witness that has no row here is protected at the claim instead: a resolved person witness (whose registration has
---     a VERIFIED namespace at any revision) refuses under those verified namespaces until the next start writes its
---     tombstone; an unresolved person witness (no provider with that registration ID has a VERIFIED namespace at any
---     revision) refuses the same subject under any namespace of any kind until resolved or settled as source_removed;
---     a Business link witness names its issuer itself and refuses under that issuer.
+--     directory can hold and whose namespace is known:
+--       - a person's registration ID is resolved ONLY through `public.auth_directory_legacy_registrations` (the
+--         namespace, provider and revision recorded at cutover or by operator block H); no record row, no key here;
+--       - a Business link names its issuer itself and joins the OIDC provider whose VERIFIED namespace at its current
+--         revision equals that issuer.
+--     A witness that has no row here is protected by the reservation rules instead:
+--       - an unknown person witness (no row in `public.auth_directory_legacy_registrations`) reserves its subject under
+--         every namespace, of any kind, at runtime claim and in the SQL binders (except against a row's own witnessed
+--         pair) until block H records its registration or the row settles as `source_removed`;
+--       - a keyed person witness whose tombstone has not been written yet refuses claims under its recorded namespace;
+--       - a Business link witness refuses claims under its own issuer.
 -- ---------------------------------------------------------------------------
 
 CREATE FUNCTION public.auth_directory_witnessed_credentials(generation BIGINT) RETURNS TABLE (
@@ -927,19 +979,33 @@ SET search_path = pg_catalog
 AS $witnessed$
     SELECT inv.source_kind, inv.source_id, inv.side, inv.owner_id,
            inv.disposition IN ('RECONCILED', 'QUARANTINED_NO_EMAIL'),
+           lr.provider_id, lr.provider_revision, lr.namespace_kind, lr.namespace_value, inv.witnessed_subject
+      FROM public.auth_directory_inventory inv
+      JOIN public.auth_directory_legacy_registrations lr
+        ON lr.registration_id = inv.witnessed_issuer
+     WHERE inv.inventory_generation = generation
+       AND inv.side = 'system'
+       AND inv.decision_outcome IS DISTINCT FROM 'source_removed'
+       AND inv.witnessed_issuer NOT IN ('bootstrap', 'local')
+       -- Same predicate as chk_auth_identity_bindings_subject.
+       AND btrim(inv.witnessed_subject) <> ''
+       AND char_length(inv.witnessed_subject) <= 512
+    UNION ALL
+    SELECT inv.source_kind, inv.source_id, inv.side, inv.owner_id,
+           inv.disposition IN ('RECONCILED', 'QUARANTINED_NO_EMAIL'),
            p.id, p.revision, ns.namespace_kind, ns.namespace_value, inv.witnessed_subject
       FROM public.auth_directory_inventory inv
       JOIN public.auth_providers p
-        ON CASE inv.side
-               WHEN 'system' THEN p.registration_id = inv.witnessed_issuer
-               ELSE p.protocol = 'oidc'
-           END
+        ON p.protocol = 'oidc'
       JOIN public.auth_provider_namespaces ns
-        ON ns.provider_id = p.id AND ns.provider_revision = p.revision AND ns.state = 'VERIFIED'
+        ON ns.provider_id = p.id
+       AND ns.provider_revision = p.revision
+       AND ns.state = 'VERIFIED'
+       AND ns.namespace_kind = 'oidc_issuer'
+       AND ns.namespace_value = inv.witnessed_issuer
      WHERE inv.inventory_generation = generation
+       AND inv.side = 'business'
        AND inv.decision_outcome IS DISTINCT FROM 'source_removed'
-       AND (inv.side = 'business' OR inv.witnessed_issuer NOT IN ('bootstrap', 'local'))
-       AND (inv.side = 'system' OR (ns.namespace_kind = 'oidc_issuer' AND ns.namespace_value = inv.witnessed_issuer))
        -- Same predicate as chk_auth_identity_bindings_subject.
        AND btrim(inv.witnessed_subject) <> ''
        AND char_length(inv.witnessed_subject) <= 512
@@ -947,3 +1013,40 @@ $witnessed$;
 
 REVOKE ALL ON FUNCTION public.auth_directory_witnessed_credentials(BIGINT)
 FROM PUBLIC, "${runtimeRole}";
+
+-- ---------------------------------------------------------------------------
+-- 12. One definition of "subject reserved by an unknown witness" (#1337 r16 W3 / C2T-1)
+--
+--     Called by the reconciliation script (step 2), Business V3, and the runtime claim
+--     (`SharedLoginDirectoryRepository.isWitnessedCredentialUnbound`). Reads only
+--     `public.auth_directory_inventory` and `public.auth_directory_legacy_registrations`,
+--     both of which `${runtimeRole}` already holds SELECT on.
+-- ---------------------------------------------------------------------------
+
+CREATE FUNCTION public.auth_directory_subject_reserved_by_unknown_witness(candidate_subject TEXT) RETURNS BOOLEAN
+    LANGUAGE sql STABLE
+    SET search_path = pg_catalog
+AS $unknown_witness$
+    SELECT candidate_subject IS NOT NULL
+       AND btrim(candidate_subject) <> ''
+       AND char_length(candidate_subject) <= 512
+       AND EXISTS (
+           SELECT 1
+             FROM public.auth_directory_inventory inv
+            WHERE inv.source_kind = 'system_user'
+              AND (inv.disposition <> 'RECONCILED' OR inv.decision_outcome IS DISTINCT FROM 'source_removed')
+              AND inv.witnessed_issuer IS NOT NULL
+              AND inv.witnessed_issuer NOT IN ('bootstrap', 'local')
+              AND inv.witnessed_subject = candidate_subject
+              AND NOT EXISTS (
+                  SELECT 1
+                    FROM public.auth_directory_legacy_registrations lr
+                   WHERE lr.registration_id = inv.witnessed_issuer
+              )
+       )
+$unknown_witness$;
+
+REVOKE ALL ON FUNCTION public.auth_directory_subject_reserved_by_unknown_witness(TEXT)
+FROM PUBLIC, "${runtimeRole}";
+GRANT EXECUTE ON FUNCTION public.auth_directory_subject_reserved_by_unknown_witness(TEXT)
+TO "${runtimeRole}";

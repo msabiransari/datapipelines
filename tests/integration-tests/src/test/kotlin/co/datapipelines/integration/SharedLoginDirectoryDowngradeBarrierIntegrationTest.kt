@@ -102,6 +102,8 @@ class SharedLoginDirectoryDowngradeBarrierIntegrationTest {
         history() shouldNotContain "78|shared login directory"
         history() shouldNotContain "R|shared login directory downgrade barrier"
         query("SELECT to_regclass('public.auth_identities')::text") shouldBe listOf(null)
+        query("SELECT to_regclass('public.auth_directory_legacy_registrations')::text") shouldBe listOf(null)
+        query("SELECT to_regprocedure('public.auth_directory_subject_reserved_by_unknown_witness(text)')::text") shouldBe listOf(null)
         query("SELECT count(*)::text FROM public.users WHERE email = 'legacy-v77@example.test'") shouldBe listOf("1")
         validate(db, previousBinary, previousBarriers) shouldBe null
     }

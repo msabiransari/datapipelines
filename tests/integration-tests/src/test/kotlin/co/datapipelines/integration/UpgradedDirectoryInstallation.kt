@@ -250,6 +250,44 @@ internal class UpgradedInstallation(
         ) shouldBe 1
     }
 
+    /** Edits an OIDC registration's issuer at a new revision with a VERIFIED namespace (#1337 r16 H4/H18). */
+    fun editOidcIssuer(
+        registration: String,
+        newIssuer: String,
+    ) {
+        jdbc.update(
+            "UPDATE public.auth_providers SET revision = revision + 1, issuer_uri = ?, discovery_uri = ?, jwks_uri = ? " +
+                "WHERE registration_id = ?",
+            newIssuer,
+            "$newIssuer/.well-known/openid-configuration",
+            "$newIssuer/jwks",
+            registration,
+        ) shouldBe 1
+        jdbc.update(
+            "INSERT INTO public.auth_provider_namespaces (provider_id, provider_revision, namespace_kind, namespace_value, " +
+                "subject_rule_id, evidence_revision, state) SELECT p.id, p.revision, 'oidc_issuer', ?, 'test:rule', 'test:2', " +
+                "'VERIFIED' FROM public.auth_providers p WHERE p.registration_id = ?",
+            newIssuer,
+            registration,
+        ) shouldBe 1
+    }
+
+    /** Every row of `public.auth_directory_legacy_registrations`, ordered by `registration_id` (#1337 r16 W1). */
+    fun legacyRegistrations(): List<String> =
+        jdbc
+            .queryForList(
+                "SELECT concat_ws('|', registration_id, provider_id, provider_revision, namespace_kind, namespace_value, source, " +
+                    "(decision_audit_id IS NOT NULL)::text) FROM public.auth_directory_legacy_registrations ORDER BY registration_id",
+                String::class.java,
+            ).map { checkNotNull(it) { "the query selects only non-null values" } }
+
+    fun conflictDetail(source: UUID): String? =
+        jdbc.queryForObject(
+            "SELECT conflict_detail FROM public.auth_directory_inventory WHERE source_id = ?",
+            String::class.java,
+            source,
+        )
+
     /** Releases one disputed or restored person back to STAGED with its decision; the next reconciliation judges it. */
     fun repair(
         person: UUID,

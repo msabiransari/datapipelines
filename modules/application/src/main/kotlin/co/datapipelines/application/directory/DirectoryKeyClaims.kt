@@ -49,11 +49,12 @@ internal object DirectoryKeyClaims {
      * Joins an existing binding of the same owner, when it is active or when this exact intent wrote it. A subject bound
      * through another registration of the same OAuth2 service is not joined; a reviewed OIDC alias is (r11 D1,
      * [VerifiedCredentialInput.mayUseBindingOf]). A credential the upgrade witnessed and nobody holds stays reserved for
-     * good, from its former owner too (r14 N1, r15 U1): a resolved person witness (whose registration has a `VERIFIED`
-     * namespace at any revision) refuses under those verified namespaces until the next start writes its tombstone, while an
-     * unresolved person witness (whose registration has no `VERIFIED` namespace at any revision) refuses the same subject
-     * under any namespace of any kind until resolved or `source_removed`; a Business link witness refuses under its own
-     * issuer. The readiness row held `FOR SHARE` keeps that answer true until the insert.
+     * good, from its former owner too (r14 N1, r15 U1, r16 W2/W3): a person witness keyed by the legacy registration
+     * record (`public.auth_directory_legacy_registrations`) refuses under its recorded namespace until the next start
+     * writes its tombstone, while an unknown person witness (no record row for its registration ID) refuses the same
+     * subject under any namespace of any kind until operator block H records its registration or the row settles as
+     * `source_removed`; a Business link witness refuses under its own issuer. The readiness row held `FOR SHARE` keeps
+     * that answer true until the insert.
      */
     fun claimBinding(
         session: DirectoryWriteSession<*>,

@@ -16,6 +16,7 @@ import co.datapipelines.authorization.SharedLoginDirectoryReasons
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
@@ -207,12 +208,25 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         }
 
         db.oidcProvider("corp", "https://corp.example")
-        // r3 D1: mapping the provider is a change of the source rows; a restart alone still moves no disputed row.
+        // r3 D1 + r16 W1/W2: registering a provider after the cutover adds no legacy registration record and moves no held row.
         db.reconcile()
         db.readiness() shouldBe "HELD:inventory_conflicts_outstanding"
         db.disposition(person) shouldBe "CONFLICT_UNMAPPED_NAMESPACE"
+        db.legacyRegistrations() shouldBe emptyList()
 
+        // Releasing without block H still holds: the live registry never resolves a legacy row.
         db.repair(person)
+        db.reconcile()
+        db.readiness() shouldBe "HELD:inventory_conflicts_outstanding"
+        db.disposition(person) shouldBe "CONFLICT_UNMAPPED_NAMESPACE"
+        db.conflictDetail(person) shouldBe "registration not in legacy registration record"
+        db.bindings() shouldBe emptyList()
+
+        // H11: block H records the legacy registration against the verified provider, then block F releases the person.
+        db.runbook.decide {
+            recordLegacyRegistration("corp", db.provider("corp"))
+            release("system_user", person)
+        }
         db.reconcile()
 
         db.readiness() shouldBe "READY:-"
@@ -220,7 +234,7 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         db.jdbc.queryForList(
             "SELECT outcome FROM public.auth_directory_audit WHERE action = 'directory.reconciliation' ORDER BY before_revision",
             String::class.java,
-        ) shouldBe listOf("HELD", "HELD", "HELD", "READY")
+        ) shouldBe listOf("HELD", "HELD", "HELD", "HELD", "READY")
     }
 
     @Test
@@ -235,11 +249,22 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         db.readiness() shouldBe "HELD:inventory_conflicts_outstanding"
         db.disposition(person) shouldBe "CONFLICT_DISPUTED_NAMESPACE"
         db.bindings() shouldBe emptyList()
+        db.legacyRegistrations() shouldBe emptyList()
 
+        // r16 H8: verifying the provider after cutover writes no legacy registration record; block H is still required.
         db.jdbc.update("UPDATE public.auth_provider_namespaces SET state = 'VERIFIED' WHERE provider_id = ?", provider) shouldBe 1
         db.reconcile()
         db.readiness() shouldBe "HELD:inventory_conflicts_outstanding"
         db.repair(person)
+        db.reconcile()
+        db.readiness() shouldBe "HELD:inventory_conflicts_outstanding"
+        db.disposition(person) shouldBe "CONFLICT_UNMAPPED_NAMESPACE"
+        db.conflictDetail(person) shouldBe "registration not in legacy registration record"
+
+        db.runbook.decide {
+            recordLegacyRegistration("corp", provider)
+            release("system_user", person)
+        }
         db.reconcile()
         db.readiness() shouldBe "READY:-"
         db.bindings() shouldBe listOf("system:$person:https://corp.example:subject-1:ACTIVE")
@@ -1415,6 +1440,8 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
 
         db.oidcProvider("corp", ISSUER)
         db.oauthAlias("corp-oauth", ISSUER)
+        // r16 W1/W2: operator block H records the legacy registration against the verified provider.
+        db.runbook.decide { recordLegacyRegistration("corp", db.provider("corp")) }
         listOf("corp", "corp-oauth").forEach { registration ->
             withClue(registration) { assertUnclaimable(db, registration, ISSUER, "subject-witnessed", formerOwner = STAGED_EMAIL) }
         }
@@ -1427,9 +1454,9 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
     }
 
     /**
-     * #1337 r15 U1 (C2R-1): while a person's witnessed registration has no VERIFIED namespace at any revision, the witness is
-     * unresolved and reserves its subject under every namespace (renamed OIDC provider, unrelated issuer, independent OAuth2
-     * `oauth2_provider`) for both System and Business across repeated starts.
+     * #1337 r15 U1 / r16 H6 (C2R-1): while a person's witnessed registration has no legacy registration record row, the
+     * witness is unknown and reserves its subject under every namespace (renamed OIDC provider, unrelated issuer,
+     * independent OAuth2 `oauth2_provider`) for both System and Business across repeated starts.
      */
     @Test
     fun `an unresolved witness reserves its subject across renamed, unrelated and oauth2_provider namespaces`() {
@@ -1458,26 +1485,73 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
     }
 
     /**
-     * #1337 r15 U1 resolution: registering the returning provider under its former registration ID with a verified namespace
-     * resolves the witness, keeps its own issuer refused, writes the tombstone at the next start, zeroes `unresolved_witnesses`,
-     * and frees the subject under unrelated namespaces.
+     * #1337 r16 H7 (C2R-1): registering an unrelated verified issuer under the former registration ID itself does not add a
+     * legacy registration record row, leaves the witness unknown, writes no tombstone under the newcomer's namespace across
+     * restarts, keeps the witnessed subject refused everywhere, and lets other subjects through the newcomer sign in.
      */
     @Test
-    fun `registering the former registration ID with a verified namespace resolves the witness and frees other namespaces`() {
-        val (db, person) = unresolvedPerson("unresolved_resolved_1337")
-        db.oidcProvider("other", OTHER_ISSUER)
+    fun `H7 - registering an unrelated verified issuer under the legacy registration ID does not resolve the witness`() {
+        val (db, _) = unresolvedPerson("h7_reused_id_1337")
+        db.oidcProvider("corp", OTHER_ISSUER)
+        db.oidcProvider("corp-real", ISSUER)
         val solo = db.oauthProvider("solo-oauth")
-        assertUnresolvedReady(db, expectedCount = 1L, registrations = mapOf("corp" to 1L))
-        assertUnclaimable(db, ClaimTarget("other", OTHER_ISSUER), "subject-witnessed", STAGED_EMAIL, "before")
-        val soloTarget = ClaimTarget("solo-oauth", solo.toString(), NamespaceKind.OAUTH2_PROVIDER)
-        assertUnclaimable(db, soloTarget, "subject-witnessed", STAGED_EMAIL, "before")
 
-        db.oidcProvider("corp", ISSUER)
-        db.oauthAlias("corp-alias", ISSUER)
-        listOf("corp", "corp-alias").forEach { registration ->
-            withClue(registration) {
-                assertUnclaimable(db, ClaimTarget(registration, ISSUER), "subject-witnessed", STAGED_EMAIL, "resolved")
+        val targets =
+            listOf(
+                ClaimTarget("corp", OTHER_ISSUER),
+                ClaimTarget("corp-real", ISSUER),
+                ClaimTarget("solo-oauth", solo.toString(), NamespaceKind.OAUTH2_PROVIDER),
+            )
+        repeat(RESTARTS) { round ->
+            db.reconcile()
+            db.legacyRegistrations() shouldBe emptyList()
+            assertUnresolvedReady(db, expectedCount = 1L, registrations = mapOf("corp" to 1L))
+            db.bindings().filter { it.contains(":subject-witnessed:") } shouldBe emptyList()
+            targets.forEach { target ->
+                withClue("round=$round registration=${target.registration}") {
+                    assertUnclaimable(db, target, "subject-witnessed", STAGED_EMAIL, "h7r$round")
+                }
             }
+            db.bindings().filter { it.contains(":subject-witnessed:") } shouldBe emptyList()
+        }
+    }
+
+    /**
+     * #1337 r16 H9: from H7's state (unrelated issuer registered under `corp`, real issuer under `corp-real`), operator
+     * block H records `corp` against `corp-real`'s provider UUID with one audit row; the next start writes the tombstone
+     * under the real issuer, drops `unresolved_witnesses` to 0, keeps the real issuer refused and frees other namespaces.
+     */
+    @Test
+    fun `H9 - operator block H records the legacy registration, writes its tombstone and frees other namespaces`() {
+        val (db, person) = unresolvedPerson("h9_block_h_1337")
+        val unrelated = db.oidcProvider("corp", OTHER_ISSUER)
+        val real = db.oidcProvider("corp-real", ISSUER)
+        db.oauthAlias("corp-alias", ISSUER)
+        val solo = db.oauthProvider("solo-oauth")
+        db.reconcile()
+        assertUnresolvedReady(db, expectedCount = 1L, registrations = mapOf("corp" to 1L))
+
+        db.runbook.decide { recordLegacyRegistration("corp", real) }
+        db.legacyRegistrations() shouldBe listOf("corp|$real|1|oidc_issuer|$ISSUER|operator|true")
+        val audit =
+            db.jdbc.queryForMap(
+                "SELECT a.action, a.actor_side, a.outcome, a.reason_code, a.details_json::text AS details " +
+                    "FROM public.auth_directory_audit a JOIN public.auth_directory_legacy_registrations lr " +
+                    "ON lr.decision_audit_id = a.id WHERE lr.registration_id = 'corp'",
+            )
+        audit["action"] shouldBe "directory.repair"
+        audit["actor_side"] shouldBe "migration"
+        audit["outcome"] shouldBe "RELEASED"
+        val details = audit["details"].toString()
+        details shouldContain "\"registration_id\": \"corp\""
+        details shouldContain "\"provider_id\": \"$real\""
+        details shouldContain "\"provider_revision\": 1"
+        details shouldContain "\"evidence\": \"synthetic evidence\""
+        details.contains("subject-witnessed") shouldBe false
+        details.contains(STAGED_EMAIL) shouldBe false
+
+        listOf("corp-real", "corp-alias").forEach { registration ->
+            withClue(registration) { assertUnclaimable(db, ClaimTarget(registration, ISSUER), "subject-witnessed", STAGED_EMAIL, "pre") }
         }
         repeat(RESTARTS) {
             db.reconcile()
@@ -1488,7 +1562,7 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
 
         db.replica().use { replica ->
             val otherUser =
-                replica.federatedClaim("free.other@example.test", db.provider("other"), OTHER_ISSUER, "subject-witnessed", "other").user
+                replica.federatedClaim("free.other@example.test", unrelated, OTHER_ISSUER, "subject-witnessed", "corp").user
             db.bindingsOf(otherUser.id) shouldBe listOf("system:${otherUser.id}:$OTHER_ISSUER:subject-witnessed:ACTIVE")
             val soloUser =
                 replica
@@ -1504,11 +1578,47 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         }
     }
 
-    /** #1337 r15 U1: a registration that exists but never had a VERIFIED namespace at any revision is still unresolved. */
+    /** #1337 r16 H10: block H returns 0 and writes nothing for unknown, unverified, reserved or already-recorded inputs. */
+    @Test
+    fun `H10 - block H returns 0 and writes nothing when refused`() {
+        val db = v77("reconcile_h10_block_h_refused_1337")
+        db.oidcProviderBeforeV78("cutover-reg", ISSUER)
+        db.migratePublic("78")
+        db.oidcNamespace("cutover-reg", ISSUER)
+        db.reconcile()
+
+        val disputed = db.oidcProvider("disp-reg", OTHER_ISSUER, state = "DISPUTED")
+        val noNs = UUID.randomUUID()
+        db.jdbc.update(
+            "INSERT INTO public.auth_providers (id, registration_id, protocol, system_enabled, display_name, issuer_uri, " +
+                "discovery_uri, jwks_uri, callback_uri, client_id, credential_ref, owner_id) VALUES (?, 'no-ns', 'oidc', TRUE, " +
+                "'NoNs', 'https://nons.example', 'https://nons.example/.well-known/openid-configuration', 'https://nons.example/jwks', " +
+                "'http://localhost/callback', 'client', 'ref', 'system')",
+            noNs,
+        )
+        val verified = db.oidcProvider("op-target", "https://op.example")
+        db.runbook.decide { recordLegacyRegistration("op-reg", verified) }
+        val beforeRegs = db.legacyRegistrations()
+        val beforeAudits = db.jdbc.queryForObject("SELECT COUNT(*) FROM public.auth_directory_audit", Long::class.java)
+
+        db.runbook.decide {
+            tryRecordLegacyRegistration("missing-prov", UUID.randomUUID()) shouldBe 0
+            tryRecordLegacyRegistration("disp-target", disputed) shouldBe 0
+            tryRecordLegacyRegistration("no-ns-target", noNs) shouldBe 0
+            tryRecordLegacyRegistration("cutover-reg", verified) shouldBe 0
+            tryRecordLegacyRegistration("op-reg", verified) shouldBe 0
+            tryRecordLegacyRegistration("local", verified) shouldBe 0
+            tryRecordLegacyRegistration("bootstrap", verified) shouldBe 0
+        }
+        db.legacyRegistrations() shouldBe beforeRegs
+        db.jdbc.queryForObject("SELECT COUNT(*) FROM public.auth_directory_audit", Long::class.java) shouldBe beforeAudits
+    }
+
+    /** #1337 r15 U1 / r16 H8: a registration unverified at cutover stays unrecorded and unknown even if verified later. */
     @Test
     fun `a witness whose registration exists without a verified namespace stays unresolved`() {
         val (db, _) = unresolvedPerson("unresolved_never_verified_1337")
-        db.oidcProvider("corp", ISSUER, state = "DISPUTED")
+        val corp = db.oidcProvider("corp", ISSUER, state = "DISPUTED")
         db.oauthAlias("corp-alias", ISSUER)
         db.oidcProvider("other", OTHER_ISSUER)
         val solo = db.oauthProvider("solo-oauth")
@@ -1516,7 +1626,15 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
             db.reconcile()
             assertUnresolvedReady(db, expectedCount = 1L, registrations = mapOf("corp" to 1L))
         }
+        // Verifying corp's namespace after cutover still adds no record row and keeps the witness unknown (r16 H8).
+        db.jdbc.update("UPDATE public.auth_provider_namespaces SET state = 'VERIFIED' WHERE provider_id = ?", corp) shouldBe 1
+        repeat(RESTARTS) {
+            db.reconcile()
+            db.legacyRegistrations() shouldBe emptyList()
+            assertUnresolvedReady(db, expectedCount = 1L, registrations = mapOf("corp" to 1L))
+        }
         listOf(
+            ClaimTarget("corp", ISSUER),
             ClaimTarget("corp-alias", ISSUER),
             ClaimTarget("other", OTHER_ISSUER),
             ClaimTarget("solo-oauth", solo.toString(), NamespaceKind.OAUTH2_PROVIDER),
@@ -1526,20 +1644,36 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         db.bindings().filter { it.contains(":subject-witnessed:") } shouldBe emptyList()
     }
 
-    /** #1337 r15 U1: recording the witnessed source `source_removed` clears both the refusal and `unresolved_witnesses`. */
+    /** #1337 r15 U1 / r16 H12: recording an unknown witness source_removed frees it only when no other witness remains. */
     @Test
     fun `recording an unresolved witness source_removed frees the subject and zeroes the audit count`() {
-        val (db, person) = unresolvedPerson("unresolved_removed_1337")
-        db.oidcProvider("corp-renamed", ISSUER)
-        assertUnresolvedReady(db, expectedCount = 1L, registrations = mapOf("corp" to 1L))
-        assertUnclaimable(db, ClaimTarget("corp-renamed", ISSUER), "subject-witnessed", STAGED_EMAIL)
-
-        db.runbook.decide {
-            db.jdbc.update("UPDATE public.audit_log SET user_id = NULL WHERE user_id = ?", person)
-            db.jdbc.update("DELETE FROM public.users WHERE id = ?", person) shouldBe 1
-            db.jdbc.update("DELETE FROM public.auth_identities WHERE local_account_id = ?", person) shouldBe 1
-            release("system_user", person, DirectoryRepairRunbook.SOURCE_REMOVED)
+        val db = v77("reconcile_unresolved_removed_1337")
+        val first = db.legacyUser(STAGED_EMAIL, "corp-a", "subject-witnessed")
+        val second = db.legacyUser("second@example.test", "corp-b", "subject-witnessed")
+        val admin = db.legacyUser("admin@example.test", "local", "admin@example.test")
+        db.migratePublic("78")
+        db.reconcile()
+        db.replica().use {
+            it.resetIdentity(first, admin) shouldBe true
+            it.resetIdentity(second, admin) shouldBe true
         }
+        db.runbook.decide {
+            release("system_user", first)
+            release("system_user", second)
+        }
+        db.reconcile()
+        db.oidcProvider("corp-renamed", ISSUER)
+        assertUnresolvedReady(db, expectedCount = 2L, registrations = mapOf("corp-a" to 1L, "corp-b" to 1L))
+        assertUnclaimable(db, ClaimTarget("corp-renamed", ISSUER), "subject-witnessed", STAGED_EMAIL, "two")
+
+        removePerson(db, first)
+        repeat(RESTARTS) {
+            db.reconcile()
+            assertUnresolvedReady(db, expectedCount = 1L, registrations = mapOf("corp-b" to 1L))
+        }
+        assertUnclaimable(db, ClaimTarget("corp-renamed", ISSUER), "subject-witnessed", "second@example.test", "one")
+
+        removePerson(db, second)
         repeat(RESTARTS) {
             db.reconcile()
             assertUnresolvedReady(db, expectedCount = 0L, registrations = emptyMap())
@@ -1552,8 +1686,9 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
     }
 
     /**
-     * #1337 r15 U1 controls: an existing binding on another namespace keeps signing in and joins its own exact retry, an
-     * accepted claim's exact retry joins its own binding, and `local`/`bootstrap` witnesses reserve nothing.
+     * #1337 r15 U1 / r16 H16 & H20: a row binding its own witnessed pair on a recorded registration is not blocked by
+     * another person's unknown witness; existing bindings keep signing in and join exact retries; `local`/`bootstrap` reserve
+     * nothing.
      */
     @Test
     fun `an unresolved witness spares existing bindings, exact retries, and local or bootstrap witnesses`() {
@@ -1566,7 +1701,10 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         db.migratePublic("78")
         db.oidcNamespace("other", OTHER_ISSUER)
         db.reconcile()
+        // H16: P2 binds its own witnessed pair on pass 1 while P1 is held unmapped.
         db.disposition(unresolved) shouldBe "CONFLICT_UNMAPPED_NAMESPACE"
+        db.disposition(holder) shouldBe "RECONCILED"
+        db.bindingsOf(holder) shouldBe listOf("system:$holder:$OTHER_ISSUER:subject-witnessed:ACTIVE")
         db.replica().use { it.resetIdentity(unresolved, admin) shouldBe true }
         db.runbook.decide { release("system_user", unresolved) }
         db.reconcile()
@@ -1590,7 +1728,7 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         }
     }
 
-    /** The witness of a link names its issuer itself, so a claim under that issuer is refused whatever registration brings it. */
+    /** The witness of a link names its issuer itself, so a claim under that issuer is refused and other issuers are spared. */
     @Test
     fun `a given-up link credential of an unknown issuer is refused at the claim and becomes a tombstone at the next start`() {
         val db = v77("reconcile_unresolved_link_1337")
@@ -1613,6 +1751,14 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         val current = "business:$principal:$ISSUER:subject-current:QUARANTINED"
         db.bindings() shouldBe listOf(current)
 
+        // H20: a Business link's witness refuses under its own issuer only; a third issuer is allowed.
+        val third = db.oidcProvider("third", "https://third.example")
+        db.replica().use { replica ->
+            val thirdUser =
+                replica.federatedClaim("third@example.test", third, "https://third.example", "subject-witnessed", "third").user
+            db.bindingsOf(thirdUser.id) shouldBe listOf("system:${thirdUser.id}:https://third.example:subject-witnessed:ACTIVE")
+        }
+
         db.oidcProvider("other", OTHER_ISSUER)
         assertUnclaimable(db, "other", OTHER_ISSUER, "subject-witnessed", formerOwner = null)
         repeat(RESTARTS) {
@@ -1622,6 +1768,326 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
                 listOf(current, "business:$principal:$OTHER_ISSUER:subject-witnessed:REVOKED").sorted()
         }
         assertTombstone(db, principal, "subject-witnessed", identityOwned = false)
+    }
+
+    /** #1337 r16 H1: fresh installation records first start's verified providers or nothing, reaches READY and accepts claims. */
+    @Test
+    fun `H1 - fresh installation with no legacy person reaches READY and accepts a first claim`() {
+        val empty = v77("reconcile_h1_empty_1337")
+        empty.migratePublic("78")
+        empty.reconcile()
+        empty.readiness() shouldBe "READY:-"
+        empty.legacyRegistrations() shouldBe emptyList()
+        val late = empty.oidcProvider("late", ISSUER)
+        empty.reconcile()
+        empty.legacyRegistrations() shouldBe emptyList()
+        empty.replica().use { replica ->
+            val claimed = replica.federatedClaim("first@example.test", late, ISSUER, "sub-1", "late").user
+            empty.bindingsOf(claimed.id) shouldBe listOf("system:${claimed.id}:$ISSUER:sub-1:ACTIVE")
+        }
+
+        val withProvider = v77("reconcile_h1_provider_1337")
+        withProvider.oidcProviderBeforeV78("corp", ISSUER)
+        withProvider.migratePublic("78")
+        withProvider.oidcNamespace("corp", ISSUER)
+        withProvider.reconcile()
+        withProvider.readiness() shouldBe "READY:-"
+        val corp = withProvider.provider("corp")
+        withProvider.legacyRegistrations() shouldBe listOf("corp|$corp|1|oidc_issuer|$ISSUER|cutover|false")
+        withProvider.replica().use { replica ->
+            val claimed = replica.federatedClaim("first@example.test", corp, ISSUER, "sub-1", "corp").user
+            withProvider.bindingsOf(claimed.id) shouldBe listOf("system:${claimed.id}:$ISSUER:sub-1:ACTIVE")
+        }
+    }
+
+    /** #1337 r16 H2 & H3: cutover records verified provider once; later passes add nothing; revoking provider frees nothing. */
+    @Test
+    fun `H2 and H3 - cutover records verified provider once, later passes add no row and revoking keeps the binding`() {
+        val db = v77("reconcile_h2_h3_cutover_1337")
+        db.oidcProviderBeforeV78("corp", ISSUER)
+        val person = db.legacyUser(STAGED_EMAIL, "corp", "subject-1")
+        db.migratePublic("78")
+        db.oidcNamespace("corp", ISSUER)
+        db.reconcile()
+
+        val corp = db.provider("corp")
+        val expectedRecord = listOf("corp|$corp|1|oidc_issuer|$ISSUER|cutover|false")
+        db.readiness() shouldBe "READY:-"
+        db.legacyRegistrations() shouldBe expectedRecord
+        db.bindingsOf(person) shouldBe listOf("system:$person:$ISSUER:subject-1:ACTIVE")
+
+        // H2: a second pass after creating another verified provider adds no record row.
+        db.oidcProvider("later", OTHER_ISSUER)
+        repeat(RESTARTS) {
+            db.reconcile()
+            db.readiness() shouldBe "READY:-"
+            db.legacyRegistrations() shouldBe expectedRecord
+        }
+
+        // H3: revoking the recorded provider keeps the record row, binding and reservation.
+        db.jdbc.update(
+            "UPDATE public.auth_providers SET state = 'REVOKED', system_enabled = FALSE, revoked_at = NOW() WHERE id = ?",
+            corp,
+        ) shouldBe 1
+        repeat(RESTARTS) {
+            db.reconcile()
+            db.readiness() shouldBe "READY:-"
+            db.legacyRegistrations() shouldBe expectedRecord
+            db.bindingsOf(person) shouldBe listOf("system:$person:$ISSUER:subject-1:ACTIVE")
+        }
+        db.oauthAlias("corp-alias", ISSUER)
+        assertUnclaimable(db, "corp-alias", ISSUER, "subject-1", formerOwner = null)
+    }
+
+    /** #1337 r16 H4: if a recorded provider's issuer is edited while P is still STAGED, P binds under the recorded namespace. */
+    @Test
+    fun `H4 - editing a recorded provider issuer before binding still binds the legacy person under the recorded namespace`() {
+        val db = v77("reconcile_h4_edited_issuer_1337")
+        db.oidcProviderBeforeV78("corp", ISSUER)
+        val person = db.legacyUser(STAGED_EMAIL, "corp", "subject-1")
+        val bystander = db.legacyUser("bystander@example.test", "local", "bystander@example.test")
+        db.migratePublic("78")
+        db.oidcNamespace("corp", ISSUER)
+        // Remove the bystander's staged row so pass 1 records corp at ISSUER (rev 1) while leaving person STAGED.
+        db.jdbc.update("DELETE FROM public.auth_directory_inventory WHERE source_id = ?", bystander) shouldBe 1
+        db.reconcile()
+        db.readiness() shouldBe "HELD:legacy_inventory_missing"
+        db.disposition(person) shouldBe "STAGED"
+        db.bindings() shouldBe emptyList()
+
+        // Edit corp's issuer to OTHER_ISSUER at revision 2 before restoring bystander and completing reconciliation.
+        db.editOidcIssuer("corp", OTHER_ISSUER)
+        db.runbook.decide {
+            restorePerson(bystander, "bystander@example.test", "local", "bystander@example.test")
+            release("system_user", bystander)
+        }
+        repeat(RESTARTS) {
+            db.reconcile()
+            db.readiness() shouldBe "READY:-"
+            db.bindingsOf(person) shouldBe listOf("system:$person:$ISSUER:subject-1:ACTIVE")
+        }
+    }
+
+    /** #1337 r16 H13 (C2T-1, System binder): unknown witness holds an unbound person's accepted pair until resolved or removed. */
+    @Test
+    fun `H13 - unknown witness holds an unbound person accepted pair in step 2 until block H or source_removed`() {
+        val db = v77("reconcile_h13_system_binder_1337")
+        db.oidcProviderBeforeV78("r3", OTHER_ISSUER)
+        val p1 = db.legacyUser(STAGED_EMAIL, "corp", "subject-witnessed")
+        val p2 = db.legacyUser("second@example.test", "r3", "subject-old")
+        val admin = db.legacyUser("admin@example.test", "local", "admin@example.test")
+        db.migratePublic("78")
+        db.oidcNamespace("r3", OTHER_ISSUER)
+        // Hold p2 initially by changing its live subject before pass 1, then release p1 as unknown witness.
+        db.nameCredential(p2, "r3", "subject-witnessed")
+        db.reconcile()
+        db.disposition(p1) shouldBe "CONFLICT_UNMAPPED_NAMESPACE"
+        db.disposition(p2) shouldBe "CONFLICT_AMBIGUOUS_OWNER"
+        db.replica().use { it.resetIdentity(p1, admin) shouldBe true }
+        db.runbook.decide {
+            release("system_user", p1)
+            acceptPersonCredential(p2, "r3", "subject-witnessed")
+        }
+        repeat(RESTARTS) {
+            db.reconcile()
+            db.readiness() shouldBe "HELD:inventory_conflicts_outstanding"
+            db.disposition(p2) shouldBe "CONFLICT_DUPLICATE_CREDENTIAL"
+            db.conflictDetail(p2) shouldBe UNKNOWN_WITNESS_DETAIL
+            db.bindings().filter { it.contains(":subject-witnessed:") } shouldBe emptyList()
+        }
+
+        // Branch A: block H resolves P1's corp to another namespace (ISSUER); P2 released again is bound under OTHER_ISSUER.
+        val resolvedCopy = db.copyTo("reconcile_h13_resolved_1337")
+        try {
+            val corpReal = resolvedCopy.oidcProvider("corp-real", ISSUER)
+            resolvedCopy.runbook.decide {
+                recordLegacyRegistration("corp", corpReal)
+                release("system_user", p2)
+            }
+            resolvedCopy.reconcile()
+            resolvedCopy.disposition(p2) shouldBe "CONFLICT_AMBIGUOUS_OWNER"
+            resolvedCopy.runbook.decide { acceptPersonCredential(p2, "r3", "subject-witnessed") }
+            resolvedCopy.reconcile()
+            resolvedCopy.readiness() shouldBe "READY:-"
+            resolvedCopy.bindingsOf(p1) shouldBe listOf("system:$p1:$ISSUER:subject-witnessed:REVOKED")
+            resolvedCopy.bindingsOf(p2).sorted() shouldBe
+                listOf("system:$p2:$OTHER_ISSUER:subject-old:REVOKED", "system:$p2:$OTHER_ISSUER:subject-witnessed:ACTIVE").sorted()
+        } finally {
+            resolvedCopy.drop()
+        }
+
+        // Branch B: P1 is settled source_removed; P2 released again is bound under OTHER_ISSUER.
+        removePerson(db, p1)
+        db.runbook.decide { release("system_user", p2) }
+        db.reconcile()
+        db.disposition(p2) shouldBe "CONFLICT_AMBIGUOUS_OWNER"
+        db.runbook.decide { acceptPersonCredential(p2, "r3", "subject-witnessed") }
+        db.reconcile()
+        db.readiness() shouldBe "READY:-"
+        db.bindingsOf(p2).sorted() shouldBe
+            listOf("system:$p2:$OTHER_ISSUER:subject-old:REVOKED", "system:$p2:$OTHER_ISSUER:subject-witnessed:ACTIVE").sorted()
+    }
+
+    /** #1337 r16 H14 (C2T-1, same person): the former owner's own accepted pair on another registration is held too. */
+    @Test
+    fun `H14 - unknown witness holds the former owner accepted pair on another registration`() {
+        val db = v77("reconcile_h14_former_owner_1337")
+        db.oidcProviderBeforeV78("r3", OTHER_ISSUER)
+        val p1 = db.legacyUser(STAGED_EMAIL, "corp", "subject-witnessed")
+        val admin = db.legacyUser("admin@example.test", "local", "admin@example.test")
+        db.migratePublic("78")
+        db.oidcNamespace("r3", OTHER_ISSUER)
+        db.reconcile()
+        db.replica().use { it.resetIdentity(p1, admin) shouldBe true }
+        db.runbook.decide { release("system_user", p1) }
+        db.reconcile()
+        assertUnresolvedReady(db, expectedCount = 1L, registrations = mapOf("corp" to 1L))
+
+        db.nameCredential(p1, "r3", "subject-witnessed")
+        db.runbook.decide { release("system_user", p1) }
+        db.reconcile()
+        db.disposition(p1) shouldBe "CONFLICT_AMBIGUOUS_OWNER"
+        db.runbook.decide { acceptPersonCredential(p1, "r3", "subject-witnessed") }
+        repeat(RESTARTS) {
+            db.reconcile()
+            db.readiness() shouldBe "HELD:inventory_conflicts_outstanding"
+            db.disposition(p1) shouldBe "CONFLICT_DUPLICATE_CREDENTIAL"
+            db.conflictDetail(p1) shouldBe UNKNOWN_WITNESS_DETAIL
+            db.bindings() shouldBe emptyList()
+        }
+    }
+
+    /** #1337 r16 H15 (C2T-1, Business V3): step 2 marks the link and V3 itself still refuses even without the step 2 mark. */
+    @Test
+    fun `H15 - unknown witness holds a Business link accepted pair in step 2 and in Business V3 itself`() {
+        val db = v77("reconcile_h15_business_v3_1337")
+        db.oidcProviderBeforeV78("r3", OTHER_ISSUER)
+        db.migrateBusiness("1")
+        val p1 = db.legacyUser(STAGED_EMAIL, "corp", "subject-witnessed")
+        val admin = db.legacyUser("admin@example.test", "local", "admin@example.test")
+        val link = db.legacyLink(db.businessHuman(), OTHER_ISSUER, "subject-old", "ACTIVE")
+        db.migratePublic("78")
+        db.oidcNamespace("r3", OTHER_ISSUER)
+        db.jdbc.update("UPDATE business_auth.identity_links SET subject = 'subject-witnessed' WHERE id = ?", link) shouldBe 1
+        db.startDirectorySteps(business = true).orEmpty() shouldContain "business_auth V3 backfill stopped"
+        db.disposition(p1) shouldBe "CONFLICT_UNMAPPED_NAMESPACE"
+        db.disposition(link) shouldBe "CONFLICT_AMBIGUOUS_OWNER"
+
+        db.replica().use { it.resetIdentity(p1, admin) shouldBe true }
+        db.runbook.decide {
+            release("system_user", p1)
+            acceptLinkCredential(link, OTHER_ISSUER, "subject-witnessed")
+        }
+        val stopped = db.startDirectorySteps(business = true).orEmpty()
+        stopped shouldContain "business_auth V3 backfill stopped"
+        stopped shouldContain "1 disputed row(s)"
+        db.disposition(link) shouldBe "CONFLICT_DUPLICATE_CREDENTIAL"
+        db.conflictDetail(link) shouldBe UNKNOWN_WITNESS_DETAIL
+        db.bindings() shouldBe emptyList()
+
+        // V3's own test: clear the step 2 mark back to STAGED by a plant and run V3 directly; V3 must still refuse.
+        db.jdbc.update(
+            "UPDATE public.auth_directory_inventory SET disposition = 'STAGED', conflict_detail = NULL WHERE source_id = ?",
+            link,
+        ) shouldBe 1
+        val v3Failure = shouldThrow<Exception> { db.migrateBusiness("3") }
+        val message = generateSequence<Throwable>(v3Failure) { it.cause }.joinToString(" | ") { it.message.orEmpty() }
+        message shouldContain "business_auth V3 backfill stopped"
+        message shouldContain "1 disputed row(s)"
+        db.bindings() shouldBe emptyList()
+    }
+
+    /** #1337 r16 H17: losing legacy registration rows after READY treats every legacy ID as unknown and binds nothing. */
+    @Test
+    fun `H17 - losing the legacy registration record after READY treats every legacy ID as unknown`() {
+        val db = v77("reconcile_h17_record_lost_1337")
+        db.oidcProviderBeforeV78("corp", ISSUER)
+        val person = db.legacyUser(STAGED_EMAIL, "corp", "subject-witnessed")
+        db.migratePublic("78")
+        db.oidcNamespace("corp", ISSUER)
+        db.reconcile()
+        db.readiness() shouldBe "READY:-"
+        db.oidcProvider("other", OTHER_ISSUER)
+
+        // Delete the legacy registration record rows (simulating a partial restore that lost the table).
+        db.jdbc.update("DELETE FROM public.auth_directory_legacy_registrations") shouldBe 1
+        db.reconcile()
+        db.legacyRegistrations() shouldBe emptyList()
+        assertUnresolvedReady(db, expectedCount = 1L, registrations = mapOf("corp" to 1L))
+        // Witnessed subject is now unknown: refused under every namespace.
+        assertUnclaimable(db, ClaimTarget("other", OTHER_ISSUER), "subject-witnessed", formerOwner = null)
+
+        // A released row is held unmapped rather than bound through the live registry.
+        db.runbook.decide { release("system_user", person) }
+        db.reconcile()
+        db.readiness() shouldBe "HELD:inventory_conflicts_outstanding"
+        db.disposition(person) shouldBe "CONFLICT_UNMAPPED_NAMESPACE"
+        db.conflictDetail(person) shouldBe "registration not in legacy registration record"
+    }
+
+    /** #1337 r16 H18: a staged row restored via block E resolves through the record, never a later provider under its ID. */
+    @Test
+    fun `H18 - a restored staged row resolves through the record and never a newcomer registered under its ID`() {
+        val db = v77("reconcile_h18_restored_row_1337")
+        db.oidcProviderBeforeV78("corp", ISSUER)
+        val recorded = db.legacyUser("recorded@example.test", "corp", "subject-recorded")
+        val absent = db.legacyUser("absent@example.test", "gone", "subject-absent")
+        db.migratePublic("78")
+        db.oidcNamespace("corp", ISSUER)
+        db.reconcile()
+        db.bindingsOf(recorded) shouldBe listOf("system:$recorded:$ISSUER:subject-recorded:ACTIVE")
+        db.disposition(absent) shouldBe "CONFLICT_UNMAPPED_NAMESPACE"
+
+        // Edit corp's issuer and register an unrelated verified provider under `gone`.
+        db.editOidcIssuer("corp", "https://edited.example")
+        db.oidcProvider("gone", OTHER_ISSUER)
+        db.jdbc.update("DELETE FROM public.auth_directory_inventory WHERE source_id IN (?, ?)", recorded, absent) shouldBe 2
+        db.runbook.decide {
+            restorePerson(recorded, "recorded@example.test", "corp", "subject-recorded")
+            release("system_user", recorded)
+            restorePerson(absent, "absent@example.test", "gone", "subject-absent")
+            release("system_user", absent)
+        }
+        db.reconcile()
+        db.disposition(recorded) shouldBe "RECONCILED"
+        db.bindingsOf(recorded) shouldBe listOf("system:$recorded:$ISSUER:subject-recorded:ACTIVE")
+        db.disposition(absent) shouldBe "CONFLICT_UNMAPPED_NAMESPACE"
+        db.conflictDetail(absent) shouldBe "registration not in legacy registration record"
+        db.bindingsOf(absent) shouldBe emptyList()
+    }
+
+    /** #1337 r16 H19: a complete restore after READY preserves the record rows, adds no new row, and keeps bindings/counts. */
+    @Test
+    fun `H19 - a complete restore after READY preserves the legacy registration record, bindings and counts`() {
+        val db = v77("reconcile_h19_complete_restore_1337")
+        db.oidcProviderBeforeV78("corp", ISSUER)
+        val bound = db.legacyUser("bound@example.test", "corp", "subject-bound")
+        val unknown = db.legacyUser(STAGED_EMAIL, "gone", "subject-unknown")
+        val admin = db.legacyUser("admin@example.test", "local", "admin@example.test")
+        db.migratePublic("78")
+        db.oidcNamespace("corp", ISSUER)
+        db.reconcile()
+        db.replica().use { it.resetIdentity(unknown, admin) shouldBe true }
+        db.runbook.decide { release("system_user", unknown) }
+        db.reconcile()
+        assertUnresolvedReady(db, expectedCount = 1L, registrations = mapOf("gone" to 1L))
+        val savedRecord = db.legacyRegistrations()
+        val savedBindings = db.bindings()
+
+        val dump = db.checkpoint()
+        try {
+            db.restore(dump)
+            db.oidcProvider("after-restore", OTHER_ISSUER)
+            repeat(RESTARTS) {
+                db.reconcile()
+                db.legacyRegistrations() shouldBe savedRecord
+                db.bindings() shouldBe savedBindings
+                assertUnresolvedReady(db, expectedCount = 1L, registrations = mapOf("gone" to 1L))
+            }
+            db.bindingsOf(bound) shouldBe listOf("system:$bound:$ISSUER:subject-bound:ACTIVE")
+        } finally {
+            db.drop(dump)
+        }
     }
 
     /**
@@ -1792,6 +2258,7 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         db.disposition(moved) shouldBe "CONFLICT_AMBIGUOUS_OWNER"
         db.oauthAlias("late-oauth", ISSUER)
         db.runbook.decide {
+            recordLegacyRegistration("late-oauth", db.provider("late-oauth"))
             acceptPersonCredential(moved, "other", "subject-current")
             release("system_user", waiting)
         }
@@ -1864,9 +2331,11 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
     ) = db.jdbc.queryForMap(
         "SELECT b.state, b.ever_active, b.revoked_at IS NOT NULL AS ended, b.local_account_id, b.generation > 0 AS generated, " +
             "b.identity_id IS NOT DISTINCT FROM (SELECT i.id FROM public.auth_identities i WHERE i.local_account_id = ?) AS owned, " +
-            "b.identity_id IS NOT NULL AS named FROM public.auth_identity_bindings b WHERE b.subject = ?",
+            "b.identity_id IS NOT NULL AS named FROM public.auth_identity_bindings b " +
+            "WHERE b.subject = ? AND b.local_account_id = ?",
         owner,
         subject,
+        owner,
     ) shouldBe
         mapOf(
             "state" to "REVOKED",
@@ -1934,6 +2403,17 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
                     target.namespaceKind,
                 ).user
         db.bindingsOf(claimed.id) shouldBe listOf("system:${claimed.id}:${target.namespaceValue}:$fresh:ACTIVE")
+    }
+
+    /** Deletes a person and their directory row and settles their staged row `source_removed`. */
+    private fun removePerson(
+        db: UpgradedInstallation,
+        person: UUID,
+    ) = db.runbook.decide {
+        db.jdbc.update("UPDATE public.audit_log SET user_id = NULL WHERE user_id = ?", person)
+        db.jdbc.update("DELETE FROM public.users WHERE id = ?", person) shouldBe 1
+        db.jdbc.update("DELETE FROM public.auth_identities WHERE local_account_id = ?", person) shouldBe 1
+        release("system_user", person, DirectoryRepairRunbook.SOURCE_REMOVED)
     }
 
     /** A person on unregistered `corp`, reset and released to `READY` so their witnessed credential is unresolved. */
@@ -2023,6 +2503,7 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         val HELD_VECTORS = listOf("JOS\\u00C9@EXAMPLE.COM", "\\u0130LKER@EXAMPLE.COM", "\\u0131lker@example.com").sorted()
         const val CONTRADICTION = "link credential differs from the staged credential"
         const val PERSON_CONTRADICTION = "person credential differs from the staged credential"
+        const val UNKNOWN_WITNESS_DETAIL = "subject reserved by a witness whose provider is not known"
         const val OTHER_ISSUER = "https://other.example"
         const val STAGED_EMAIL = "ada.staged@example.test"
     }

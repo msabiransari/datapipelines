@@ -2713,9 +2713,11 @@ class FlywayMigrationIntegrationTest {
                 "auth_registry_audit",
                 "auth_registry_commands",
                 "auth_registry_state",
-                // #1337 (V78) — shared login directory, provider namespaces, readiness, inventory and audit (metadata-db §4.90–§4.95).
+                // #1337 (V78) — shared login directory, provider namespaces, readiness, inventory, legacy registrations and audit
+                // (metadata-db §4.90–§4.95).
                 "auth_directory_audit",
                 "auth_directory_inventory",
+                "auth_directory_legacy_registrations",
                 "auth_directory_readiness",
                 "auth_identities",
                 "auth_identity_bindings",
@@ -2918,6 +2920,7 @@ class FlywayMigrationIntegrationTest {
                 "auth_directory_audit.pk_auth_directory_audit",
                 "auth_directory_inventory.idx_auth_directory_inventory_disp",
                 "auth_directory_inventory.pk_auth_directory_inventory",
+                "auth_directory_legacy_registrations.pk_auth_directory_legacy_registrations",
                 "auth_directory_readiness.pk_auth_directory_readiness",
                 "auth_identities.idx_auth_identities_side_owner",
                 "auth_identities.pk_auth_identities",
@@ -3258,6 +3261,13 @@ class FlywayMigrationIntegrationTest {
                 "chk_auth_directory_inventory_kind",
                 "chk_auth_directory_inventory_rev",
                 "chk_auth_directory_inventory_side",
+                // r16 W1: legacy registration record constraints (metadata-db §4.94a).
+                "chk_auth_directory_legacy_registrations_decision",
+                "chk_auth_directory_legacy_registrations_id",
+                "chk_auth_directory_legacy_registrations_ns_kind",
+                "chk_auth_directory_legacy_registrations_ns_val",
+                "chk_auth_directory_legacy_registrations_provider_rev",
+                "chk_auth_directory_legacy_registrations_source",
                 "chk_auth_directory_readiness_checkpoint",
                 "chk_auth_directory_readiness_consistency",
                 "chk_auth_directory_readiness_counts",
