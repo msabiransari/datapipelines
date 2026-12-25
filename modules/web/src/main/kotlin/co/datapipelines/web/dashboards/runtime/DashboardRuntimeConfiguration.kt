@@ -12,6 +12,7 @@ import co.datapipelines.application.templates.TemplateEvaluateService
 import co.datapipelines.auth.ApiKeyRepository
 import co.datapipelines.auth.AuditEventSink
 import co.datapipelines.auth.PrincipalLiveness
+import co.datapipelines.auth.SharedLoginDirectoryPort
 import co.datapipelines.auth.UserService
 import co.datapipelines.auth.WorkspaceService
 import co.datapipelines.executor.BoundedJdbc
@@ -43,6 +44,7 @@ import co.datapipelines.web.pipelines.RecordingExecutionRunner
 import co.datapipelines.web.sse.ExecutionStreamRegistry
 import co.datapipelines.web.sse.SseJson
 import io.micrometer.core.instrument.MeterRegistry
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -117,7 +119,9 @@ class DashboardRuntimeConfiguration {
         users: UserService,
         apiKeys: ApiKeyRepository,
         mfaRepository: co.datapipelines.auth.MfaRepository,
-    ): RefreshStreamAuthority = RefreshStreamAuthority(liveness, workspaces, users, apiKeys, mfaRepository)
+        sharedLoginDirectory: ObjectProvider<SharedLoginDirectoryPort>,
+    ): RefreshStreamAuthority =
+        RefreshStreamAuthority(liveness, workspaces, users, apiKeys, mfaRepository, sharedLoginDirectory.getIfAvailable())
 
     /** The `dashboard` key's binding table (L5, metadata-db §4.36). */
     @Bean

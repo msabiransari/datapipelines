@@ -66,10 +66,10 @@ class WorkspaceSwitchProviderPinTest {
     fun `P6 - a switch of a local password session carries neither claim`() {
         val claims = claimsOf(switchAs(LoginMethod.PWD, pin = null))
 
-        claims[JwtService.PROVIDER_ID_CLAIM] shouldBe null
-        claims[JwtService.PROVIDER_REV_CLAIM] shouldBe null
-        claims[JwtService.BINDING_ID_CLAIM] shouldBe null
-        claims[JwtService.BINDING_REV_CLAIM] shouldBe null
+        claims.containsKey(JwtService.PROVIDER_ID_CLAIM) shouldBe false
+        claims.containsKey(JwtService.PROVIDER_REV_CLAIM) shouldBe false
+        claims.containsKey(JwtService.BINDING_ID_CLAIM) shouldBe false
+        claims.containsKey(JwtService.BINDING_REV_CLAIM) shouldBe false
         claims[JwtService.AMR_CLAIM] shouldBe LoginMethod.PWD.amr
     }
 

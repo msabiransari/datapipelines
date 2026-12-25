@@ -12,6 +12,7 @@ import co.datapipelines.auth.ProviderMetadataException
 import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.auth.ProviderNamespaceAdapter
 import co.datapipelines.auth.SecretSealer
+import co.datapipelines.auth.SharedLoginDirectoryPort
 import co.datapipelines.auth.UserRepository
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.dao.DataAccessException
@@ -44,6 +45,8 @@ class SystemAuthProviderService(
     transactionManager: PlatformTransactionManager,
     authority: AuthorityTransitionRuntime,
     private val digester: RegistryRequestDigester,
+    /** #1338 r6 S1: a provider session's directory binding, checked with the caller. Null only in slice tests. */
+    private val sharedLoginDirectory: SharedLoginDirectoryPort?,
     private val clock: () -> Instant = Instant::now,
     namespaceAdapter: ProviderNamespaceAdapter = ProviderNamespaceAdapter.DEFAULT,
     entryRepository: AuthEntryRepository? = null,
@@ -338,14 +341,14 @@ class SystemAuthProviderService(
         block: () -> RegistryCommandOutcome<T>,
     ): RegistryCommandOutcome<T> =
         try {
-            SystemRegistryLedger.liveSuperAdminRefusal(mfaRepository, actor, forShare = false) ?: block()
+            SystemRegistryLedger.liveSuperAdminRefusal(mfaRepository, sharedLoginDirectory, actor, forShare = false) ?: block()
         } catch (_: DataAccessException) {
             SystemRegistryErrors.unavailable(PRIMARY_UNAVAILABLE)
         }
 
     private fun preflight(actor: AuthenticatedPrincipal): RegistryCommandOutcome.Rejected? =
         try {
-            SystemRegistryLedger.liveSuperAdminRefusal(mfaRepository, actor, forShare = false)
+            SystemRegistryLedger.liveSuperAdminRefusal(mfaRepository, sharedLoginDirectory, actor, forShare = false)
         } catch (_: DataAccessException) {
             SystemRegistryErrors.unavailable(PRIMARY_UNAVAILABLE)
         }
@@ -353,7 +356,7 @@ class SystemAuthProviderService(
     private fun ledger(
         actor: AuthenticatedPrincipal,
         correlationId: UUID,
-    ) = SystemRegistryLedger(repository, mfaRepository, actor, correlationId)
+    ) = SystemRegistryLedger(repository, mfaRepository, sharedLoginDirectory, actor, correlationId)
 
     private fun keyOf(raw: String?): String? = raw?.trim()?.takeIf { it.isNotEmpty() }
 

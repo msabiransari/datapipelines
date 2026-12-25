@@ -75,6 +75,8 @@ class ExecutionStreamAuthorityTest {
         mfaEpoch = mfaEpoch,
     )
 
+    private val directory = StreamBindingDirectory(userId)
+
     private fun authority(nowMillis: () -> Long = System::currentTimeMillis) =
         ExecutionStreamAuthority(
             executions,
@@ -82,6 +84,7 @@ class ExecutionStreamAuthorityTest {
             workspaceService(),
             users,
             mfaRepository,
+            directory.port,
             nowMillis,
         )
 
@@ -380,6 +383,21 @@ class ExecutionStreamAuthorityTest {
 
         every { mfaRepository.readLiveSessionAuthority(userId) } throws DataAccessResourceFailureException("primary down")
         authority().verdict(subscriberAtOpen(mfaEpoch = 1), executionId) shouldBe StreamVerdict.REVOKED
+    }
+
+    /**
+     * #1338 r6 S1 (C2S-2): a provider session's open stream keeps reading only while the directory binding it was signed
+     * in with is live: a reset, a moved revision, a missing pin or a failing read each end it at the next write; a password
+     * session is allowed with zero directory reads.
+     */
+    @Test
+    fun `a provider session's stream needs its live binding and a password session's stream reads no binding`() {
+        memberships(WorkspaceRole.AUTHOR)
+        ownRun()
+        liveUser()
+        val authority = authority()
+
+        directory.assertEveryRow(subscriberAtOpen()) { authority.verdict(it, executionId) }
     }
 
     private fun workspaceService() =

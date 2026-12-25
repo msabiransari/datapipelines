@@ -328,6 +328,52 @@ class ParameterEvaluationStreamE2eTest : SharedLocalAuthE2eBase() {
         }
     }
 
+    /**
+     * #1338 r6 S1 (C2S-2): a provider-signed-in viewer's open evaluation stream is cut at the next write once a second
+     * super admin resets that identity; the evaluation runs on to its end, and the same cookie is refused at the filter.
+     */
+    @Test
+    @Order(10)
+    fun `a provider session's evaluation stream is cut at the next write after an identity reset - the evaluation runs on`() {
+        awaitNoStreams()
+        awaitUntil("no statement is held") { selectorsAdmitted() == 0 }
+        val subscriber = providerViewer()
+        val appender = capture()
+        val id = uuid()
+        try {
+            val session = subscriber.session(JWT_SECRET, WORKSPACE)
+            val socket = openRaw(slowSetId, id, session, selections = """{"mode":"brief"}""")
+            readUntil(socket, "parameter_running")
+            subscriber.reset(context, ADMIN_ID)
+
+            val rest = readUntil(socket, CHUNKED_END)
+            socket.close()
+            rest shouldContain ":revoked"
+            rest shouldNotContain "evaluation_completed"
+            awaitUntil("the evaluation ran on to its end") { lines(appender).any { it.contains("evaluation_id=$id outcome=COMPLETED") } }
+            subscriber.assertRefusedAtTheFilter(port, session)
+        } finally {
+            release(appender)
+            subscriber.cleanup()
+        }
+    }
+
+    /** A fresh viewer of the workspace signed in through a provider: its own account, so a reset touches no other case. */
+    private fun providerViewer(): StreamProviderSession {
+        val id = uuid()
+        val email = "pe375-provider-${id.take(8)}@e2e.test"
+        sql(
+            SharedE2e.withHumanDirectory(
+                """
+                INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
+                    ('$id', '$email', 'PE Provider Viewer', 'google', 'sub-$id', TRUE, FALSE)
+                """.trimIndent(),
+            ),
+        )
+        sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WORKSPACE_ID', '$id', 'viewer')")
+        return StreamProviderSession.create(id, email)
+    }
+
     // ---- helpers -------------------------------------------------------------------------------------------------------
 
     private fun observedBody(

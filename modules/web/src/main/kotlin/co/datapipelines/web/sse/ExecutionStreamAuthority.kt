@@ -1,11 +1,13 @@
 package co.datapipelines.web.sse
 
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.LiveBindingPin
 import co.datapipelines.auth.LiveSessionAssurance
 import co.datapipelines.auth.LiveSessionAuthorityOutcome
 import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.PrincipalLiveness
+import co.datapipelines.auth.SharedLoginDirectoryPort
 import co.datapipelines.auth.UserService
 import co.datapipelines.auth.WorkspaceService
 import co.datapipelines.executor.ExecutionRepository
@@ -54,7 +56,9 @@ import java.util.UUID
  *
  * Liveness, identity and memberships go through the existing caches; live MFA assurance
  * ([LiveSessionAssurance]) performs one uncached primary-key read per judgement of a session stream
- * so a factor reset cuts open streams at their next write or heartbeat (#1237 r9 D1).
+ * so a factor reset cuts open streams at their next write or heartbeat (#1237 r9 D1). A provider session must also still
+ * hold the directory binding it was signed in with ([LiveBindingPin], one uncached read, #1338 r6 S1), so an identity reset
+ * cuts it at the same point; a password session is not read for it.
  * An answer that cannot be established (a store error behind an expired cache entry or the live
  * factor read) is NO: fail closed — an open stream never keeps serving on an unknown answer.
  */
@@ -64,6 +68,8 @@ class ExecutionStreamAuthority(
     private val workspaces: WorkspaceService,
     private val users: UserService,
     private val mfaRepository: MfaRepository,
+    /** The shared login directory; null only in slice contexts without one (then the binding is not checked). */
+    private val sharedLoginDirectory: SharedLoginDirectoryPort?,
     /** Test seam: the instant "now" is judged at. House pattern — [ExecutionStream]'s own. */
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
@@ -124,6 +130,7 @@ class ExecutionStreamAuthority(
         if (LiveSessionAssurance.check(mfaRepository, subscriber.userId, subscriber.mfaEpoch) !is LiveSessionAuthorityOutcome.Valid) {
             return false
         }
+        if (!LiveBindingPin.judge(subscriber, sharedLoginDirectory).admits) return false
         val user = users.snapshot(subscriber.userId) ?: return false
         // The identity refresh FIRST: `is_admin` is a per-request read on the request path
         // (D-R1), and the resolution below branches on it (D-R8), so a demoted super admin must
