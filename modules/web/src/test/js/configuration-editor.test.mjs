@@ -131,58 +131,205 @@ test("an obsolete read cannot publish or schedule another poll after a write sta
   assert.deepEqual(errors, []);
 });
 
-test("catalog controls retain literal examples and use the real protocol documents", async () => {
-  const js = new URL('../../main/resources/static/js/', import.meta.url);
-  const resources = new URL('../../../../application/src/test/resources/configuration/commands/', import.meta.url);
-  const sample=name=>JSON.parse(readFileSync(new URL(name + ".json", resources), "utf8"));
-  const data={catalog:sample("catalog"), values:sample('values'), history:sample('history'), preview:sample('preview')};
-  const head={generation:data.values.generation, revision:data.values.revision};
-  data.preview={...data.preview,...head};
-  data.status={...head, poll_seconds:5, serving_boot_id:'me',instances:[{boot_id:'me',settings:{}}]};
-  const first=data.catalog.descriptors[0];
-  const other={...first, key:'test.unfamiliar',label:'unfamiliar',type:'boolean',label:'<script>alert(1)</script>', constraints:{}};
-  data.catalog.descriptors.push(other);
-  data.values.values[other.key]=false;
-  const status={actual:14, status:"applied",startup_input:{value:14}};
-  data.status.instances[0].settings[first.key]=status;
-  let requested=[];
-  class El {
-    constructor(tag){this.tag=tag;this.children=[];this.childNodes=this.children;this.options=this.children;this.dataset={};this.value='';this.isConnected=true;this.textContent='';this.handlers={};}
-    setAttribute(k,v){this[k]=v}
-    removeAttribute(k){delete this[k]}
-    replaceChildren(...args){this.children.length=0;this.append(...args)}
-    append(...nodes){this.children.push(...nodes)}
-    querySelector(selector){if(selector.startsWith('#')) return ids[selector.slice(1)]; return this.children.find(x=>x.tag===selector)}
-    querySelectorAll(){return this.actions??=Array.from({length:4},()=>new El('button'))}
-    addEventListener(event,f){this.handlers[event]=f}
-    focus(){this.focused=true}
-    remove(){}
-    checkValidity(){return true}
+const js = new URL("../../main/resources/static/js/", import.meta.url);
+const commands = new URL("../../../../application/src/test/resources/configuration/commands/", import.meta.url);
+const sample = name => JSON.parse(readFileSync(new URL(name + ".json", commands), "utf8"));
+
+/** Only the parts of the DOM that the editor touches. Layout, focus order and real validation belong to the browser suite. */
+class El {
+  constructor(tag) {
+    Object.assign(this, {tag, children: [], attributes: {}, dataset: {}, handlers: {}, value: '', isConnected: true, hidden: false});
+    this.text = '';
   }
-  const ids=Object.fromEntries([...readFileSync(new URL("../../main/resources/templates/admin/configuration.html", import.meta.url), "utf8").matchAll(/\bid="(.*?)"/g)].map(m=>[m[1],new El('div')]));
-  for(const e of Object.values(ids)) e.content={cloneNode:()=>new El('template')};
-  const document={hidden:false,createElement:type=>new El(type),getElementById:id=>ids[id],addEventListener(){},removeEventListener(){}};
-  const window={DpCsrf:{token:()=>'csrf'},addEventListener(){}};
-  const box={window,document,clearTimeout(){},setTimeout(){},crypto:{randomUUID},
-    async fetch(path,options){
-      const key=path.split('/').pop();
-      requested.push([key,options]);
-      const reply=options.method==='PUT'?sample('receipt'):data[key];
-      return {ok:true,status:200,headers:{get:()=>'"abc"'},json:async()=>({data:reply})};
+  get textContent() { return this.text + this.children.map(child => child.textContent).join(' '); }
+  set textContent(value) { this.children = []; this.text = value; }
+  get options() { return this.children; }
+  setAttribute(name, value) { this.attributes[name] = value; }
+  getAttribute(name) { return this.attributes[name]; }
+  removeAttribute(name) { delete this.attributes[name]; }
+  replaceChildren(...nodes) { this.text = ''; this.children = nodes; }
+  append(...nodes) { this.children.push(...nodes); }
+  querySelectorAll() { return this.actions ??= Array.from({length: 4}, () => new El('button')); }
+  addEventListener(name, callback) { this.handlers[name] = callback; }
+  checkValidity() { return this.value !== '' && Number(this.value) >= this.attributes.min && Number(this.value) <= this.attributes.max; }
+  focus() { El.focused = this; }
+  remove() { this.isConnected = false; }
+  all() { return [this, ...this.children.flatMap(child => child.all())]; }
+  find(tag) { return this.all().filter(node => node.tag === tag); }
+}
+
+/** The three production scripts over the provider's own wire examples. [answer] may replace any single reply. */
+async function editor(answer = () => undefined) {
+  const page = readFileSync(new URL("../../main/resources/templates/admin/configuration.html", import.meta.url), "utf8");
+  const ids = Object.fromEntries([...page.matchAll(/\bid="(.*?)"/g)].map(match => [match[1], new El('div')]));
+  ids.actions.content = {cloneNode: () => new El('template')};
+  ids['configuration-editor'].querySelector = selector => ids[selector.slice(1)];
+  ids.visibility.value = 'editable';
+  const catalog = sample('catalog');
+  const values = sample('values');
+  const window_ = catalog.descriptors[0];
+  const flag = {...window_, key: 'test.unfamiliar', label: '<b>unfamiliar</b>', type: 'boolean', constraints: {}, unit: undefined};
+  catalog.descriptors.push(flag);
+  values.values[flag.key] = false;
+  values.origins[flag.key] = {value: true, input_kind: 'environment', alias: 'TEST_FLAG'};
+  const data = {catalog, values, history: sample('history'), detail: sample('history-detail')};
+  data.head = {generation: values.generation, revision: values.revision};
+  const reading = {status: 'applied', actual: 14, source: 'database', startup_input: {state: 'absent'}};
+  data.status = {poll_seconds: 5, serving_boot_id: 'me',
+    instances: [{boot_id: 'me', instance_id: 'one', settings: {[window_.key]: reading}}]};
+  const requested = [];
+  const document = {hidden: false, createElement: tag => new El(tag), getElementById: id => ids[id],
+    get activeElement() { return El.focused; }, addEventListener() {}, removeEventListener() {}};
+  const window = {DpCsrf: {token: () => 'csrf'}, addEventListener() {}};
+  const box = {window, document, clearTimeout() {}, setTimeout() {}, crypto: {randomUUID},
+    async fetch(url, options) {
+      const path = url.split('/configuration/')[1];
+      requested.push([options.method + ' ' + path, options]);
+      const custom = await answer(options.method + ' ' + path, options, data);
+      if (custom?.error) return {ok: false, status: custom.status, headers: {get: () => null}, json: async () => custom};
+      const change = options.body && JSON.parse(options.body).changes[0];
+      const name = path.startsWith('history/') ? 'detail' : path;
+      const reply = options.method === 'PUT' ? {...sample('receipt'), revision: data.head.revision + 1} :
+        options.method === 'POST' ? {...sample('preview'), ...data.head, changes: [{...change, before: {value: 14}, after: {value: change.value}}]} :
+          {...data[name], ...(name === 'detail' ? {} : data.head)};
+      return {ok: true, status: 200, headers: {get: () => '"' + data.head.revision + '"'}, json: async () => ({data: reply})};
     }};
-  for(const kind of ['client','fields','editor'])runInNewContext(readFileSync(new URL('configuration-' + kind + '.js', js), 'utf8'),box);
+  for (const kind of ['client', 'fields', 'editor']) {
+    runInNewContext(readFileSync(new URL('configuration-' + kind + '.js', js), 'utf8'), box);
+  }
   await setImmediate();
-  assert.deepEqual(ids.settings.children.filter(el=>el.actions).map(el=>el.dataset.key),[first.key,other.key]);
-  assert.equal(ids.settings.children[2].querySelector('h2').textContent,other.label);
-  assert.equal(ids.settings.children[2].querySelector("label").children[0].value,false);
-  const article=ids.settings.children[0];
-  assert.ok(article, ids.notice.textContent);
-  assert.ok(article.actions, ids.notice.textContent);
-  const field=article.querySelector("label").children[0];
-  field.value='7';
-  field.handlers.input();
-  await article.actions[2].onclick();
-  assert.equal(article.actions[3].disabled,false,ids.notice.textContent);
-  await article.actions[3].onclick();
-  assert.equal(requested.filter(([_,init])=>init.method==='PUT').length,1);
+  const card = key => {
+    const article = ids.settings.find('article').find(node => node.dataset.key === key);
+    const [reset, restore, preview, save] = article.actions ?? [];
+    const control = [...article.find('input'), ...article.find('select')][0];
+    return {article, control, reset, restore, preview, save,
+      type(text) { control.value = text; control.handlers.input(); },
+      message: () => article.find('p').find(node => node.attributes.role === 'status').textContent};
+  };
+  const off = button => button.attributes['aria-disabled'] === 'true';
+  const sent = method => requested.filter(([line]) => line.startsWith(method + ' ')).map(([, options]) => options);
+  return {ids, data, card, off, sent, requested, days: card(window_.key), flag: card(flag.key)};
+}
+
+test("every approved control comes from its descriptor and prints it as text", async () => {
+  const {ids, days, flag, card, data} = await editor();
+  const controls = ids.settings.find('article').filter(node => [...node.find('input'), ...node.find('select')].length);
+  assert.deepEqual(controls.map(node => node.dataset.key), data.catalog.descriptors.filter(d => d.ui_editable).map(d => d.key));
+  assert.equal(flag.article.find('h3')[0].textContent, '<b>unfamiliar</b>');
+  assert.equal(flag.article.find('b').length, 0);
+  assert.equal(flag.control.value, 'false');
+  assert.equal(days.control.value, '14');
+  const note = card('test.window-note').article;
+  assert.match(note.textContent, /Saved target Absent/);
+  assert.match(note.textContent, /Set it and restart\./);
+  assert.match(days.article.textContent, /Applied on 1 of 1 reporting servers/);
+});
+
+test("a save needs its own preview, and a later edit survives the receipt", async () => {
+  let release;
+  const {days, off, sent, ids} = await editor(line => line === 'PUT values' ? new Promise(resolve => { release = resolve; }) : undefined);
+  assert.equal(off(days.save), true);
+  days.type('7');
+  await days.save.onclick();
+  assert.equal(sent('PUT').length, 0);
+  await days.preview.onclick();
+  assert.equal(off(days.save), false);
+  const saving = days.save.onclick();
+  await setImmediate();
+  assert.equal(off(days.save), true);
+  days.type('9');
+  release();
+  await saving;
+  assert.deepEqual(JSON.parse(sent('PUT')[0].body), sample('proposal'));
+  assert.match(ids.notice.textContent, /Saved revision 5/);
+  assert.equal(days.control.value, '9');
+  assert.match(days.message(), /not saved/);
+  assert.equal(off(days.save), true);
+});
+
+test("an edit during a preview discards that preview", async () => {
+  let release;
+  const {days, off} = await editor(line => line === 'POST preview' ? new Promise(resolve => { release = resolve; }) : undefined);
+  days.type('7');
+  const previewing = days.preview.onclick();
+  await setImmediate();
+  days.type('8');
+  release();
+  await previewing;
+  assert.equal(days.control.value, '8');
+  assert.equal(off(days.save), true);
+  assert.match(days.message(), /Preview again/);
+});
+
+test("a refused bound keeps the candidate and moves focus to it without a request", async () => {
+  const {days, sent} = await editor();
+  days.type('0');
+  await days.preview.onclick();
+  assert.equal(sent('POST').length, 0);
+  assert.equal(days.control.attributes['aria-invalid'], 'true');
+  assert.equal(El.focused, days.control);
+  assert.match(days.message(), /at least 1 days, at most 36500 days/);
+});
+
+test("reset and undo show the value they will save, and an undo survives a new revision", async () => {
+  let conflict = true;
+  const {ids, data, days, sent} = await editor((line, _, wire) => {
+    if (line !== 'PUT values' || !conflict) return undefined;
+    conflict = false;
+    wire.head.revision++;
+    wire.values.values['test.window-days'] = 21;
+    return {status: 412, error: {code: 'configuration.stale', details: {}}, correlation_id: 'c1'};
+  });
+  days.type('9');
+  days.reset.onclick();
+  assert.equal(days.control.value, '14');
+  const compare = ids.revisions.find('button').find(button => button.textContent.endsWith(' 3'));
+  await compare.onclick();
+  days.restore.onclick();
+  assert.equal(days.control.value, '10');
+  await days.preview.onclick();
+  await days.save.onclick();
+  await setImmediate();
+  assert.match(ids.notice.textContent, /target changed.*c1/);
+  assert.equal(days.control.value, '10');
+  assert.match(days.article.textContent, /Saved target 21/);
+  await days.preview.onclick();
+  assert.deepEqual(JSON.parse(sent('POST').at(-1).body).changes, [{key: 'test.window-days', action: 'restore', from_revision: 3}]);
+  data.head = {generation: randomUUID(), revision: 1};
+  await ids.history.onclick();
+  await setImmediate();
+  await days.preview.onclick();
+  assert.deepEqual(JSON.parse(sent('POST').at(-1).body).changes, [{key: 'test.window-days', action: 'set', value: 10}]);
+});
+
+test("an uncertain save offers only its own repeat", async () => {
+  let lost = true;
+  const {ids, days, off, sent} = await editor(line => {
+    if (line !== 'PUT values' || !lost) return undefined;
+    lost = false;
+    throw new Error('Lost receipt');
+  });
+  days.type('7');
+  await days.preview.onclick();
+  await days.save.onclick();
+  assert.equal(ids.retry.hidden, false);
+  assert.equal(off(days.preview), true);
+  await days.preview.onclick();
+  assert.equal(sent('POST').length, 1);
+  ids.retry.focus();
+  await ids.retry.onclick();
+  const [first, second] = sent('PUT');
+  assert.equal(second.headers['Idempotency-Key'], first.headers['Idempotency-Key']);
+  assert.equal(second.body, first.body);
+  assert.equal(ids.retry.hidden, true);
+  assert.equal(El.focused, days.control);
+});
+
+test("a lost session removes every value", async () => {
+  const {ids, days} = await editor(line => line === 'POST preview' ? {status: 401, error: {code: 'auth.required'}} : undefined);
+  ids['configuration-editor'].querySelector = selector =>
+    ids['configuration-editor'].children.length ? null : ids[selector.slice(1)];
+  days.type('7');
+  await days.preview.onclick();
+  assert.equal(ids['configuration-editor'].textContent, 'Access expired. Sign in again.');
 });

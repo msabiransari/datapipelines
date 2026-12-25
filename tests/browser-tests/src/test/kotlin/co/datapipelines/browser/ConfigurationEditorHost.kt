@@ -73,6 +73,8 @@ internal class ConfigurationEditorHost : AutoCloseable {
                     "--spring.flyway.password=${postgres.password}",
                     "--datapipelines.jwt.secret=$key",
                     "--datapipelines.db.encryption-key=$key",
+                    // Everything the application would say about a request is in the captured output.
+                    "--logging.level.co.datapipelines=DEBUG",
                 )
             contexts +=
                 SpringApplicationBuilder(Class.forName("co.datapipelines.DatapipelinesApplication"))
@@ -134,30 +136,48 @@ internal class ConfigurationEditorHost : AutoCloseable {
         return guest().also { loginAt(it, base, email, password, token) }
     }
 
-    /** The same inventory on both nodes. Only the two-day draft fits the proposed seven-day window. */
+    fun editor(base: String): ConfigurationEditorPage = ConfigurationEditorPage(signedIn(base), base).open()
+
+    /** Drafts of 2, 10 and 20 days in all five families. Fourteen days hold two of them and seven days hold one. */
     fun seedOverview() {
         jdbc { connection ->
-            val query =
-                """
-                WITH owner AS (
-                    SELECT user_id, workspace_id FROM workspace_members JOIN users ON users.id = workspace_members.user_id
-                    WHERE users.is_admin LIMIT 1
-                ), draft AS (
-                    INSERT INTO public.pipelines (id, workspace_id, name, display_name, owner_id)
-                    SELECT gen_random_uuid(), workspace_id, 'editor/draft_' || age, 'Editor ' || age, user_id
-                    FROM owner CROSS JOIN (VALUES (2), (10), (20)) days(age)
-                    RETURNING id, owner_id, name
-                )
-                INSERT INTO public.pipeline_versions (
-                    pipeline_id, version, body_json, body_hash, status, created_by, created_at, updated_at
-                )
-                SELECT id, 1, '{"nodes":[]}'::jsonb, md5(name), 'DRAFT', owner_id, stamp - INTERVAL '1 day', stamp
-                FROM draft CROSS JOIN LATERAL (
-                    SELECT now() - make_interval(days => split_part(name, '_', 2)::int) AS stamp
-                ) age
-                """.trimIndent()
-            connection.createStatement().use { check(it.executeUpdate(query) == 3) }
+            connection.createStatement().use { statement ->
+                for (draft in DRAFTS) for (age in listOf(2, 10, 20)) check(statement.executeUpdate(draft.insert(age)) == 1)
+            }
         }
+    }
+
+    /** One family's draft: its tables, the column that names its owner, and the columns of its body. */
+    private class Draft(
+        val objects: String,
+        val versions: String,
+        val reference: String,
+        val body: String,
+        val columns: String = "body_json",
+        val owner: String = "created_by",
+    ) {
+        fun insert(age: Int): String =
+            """
+            WITH editor AS (
+                SELECT m.user_id, m.workspace_id FROM public.workspace_members m
+                JOIN public.users u ON u.id = m.user_id WHERE u.is_admin LIMIT 1
+            ), item AS (
+                INSERT INTO public.$objects (id, workspace_id, name, display_name, $owner)
+                SELECT gen_random_uuid(), workspace_id, 'editor/draft_$age', 'Editor $age', user_id FROM editor
+                RETURNING id, $owner AS person
+            )
+            INSERT INTO public.$versions (
+                $reference, version, $columns, body_hash, status, created_by, created_at, updated_at
+            )
+            SELECT id, 1, $body, 'editor-' || id, 'DRAFT', person,
+                now() - make_interval(days => ${age + 1}), now() - make_interval(days => $age)
+            FROM item
+            """.trimIndent()
+    }
+
+    /** Ends every current second factor, as an administrator's reset does. */
+    fun resetFactors() {
+        jdbc { db -> db.createStatement().use { it.execute("UPDATE public.member_authenticators SET epoch = epoch + 1") } }
     }
 
     fun demote() {
@@ -275,4 +295,35 @@ internal class ConfigurationEditorHost : AutoCloseable {
         targetPage.waitForURL { url -> !URI(url).path.startsWith("/auth/") && URI(url).path != "/login" }
     }
 
+    private companion object {
+        val DRAFTS =
+            listOf(
+                Draft("pipelines", "pipeline_versions", "pipeline_id", """'{"nodes":[]}'::jsonb""", owner = "owner_id"),
+                Draft(
+                    "templates",
+                    "template_versions",
+                    "template_id",
+                    "'freemarker', 'POSTGRES', FALSE, '[]'::jsonb, 'SELECT 1'",
+                    columns = "engine, dialect, is_library, imports_json, body",
+                ),
+                Draft(
+                    "dashboards",
+                    "dashboard_versions",
+                    "dashboard_id",
+                    """'{"display_name":"Editor","visualizations":[],"layout":{}}'::jsonb""",
+                ),
+                Draft(
+                    "visualizations",
+                    "visualization_versions",
+                    "visualization_id",
+                    """'{"display_name":"Editor","renderer":{"kind":"table","version":"1"},"inputs":{},"config":{},"bindings":{}}'::jsonb""",
+                ),
+                Draft(
+                    "parameter_sets",
+                    "parameter_set_versions",
+                    "parameter_set_id",
+                    """'{"display_name":"Editor","parameters":[]}'::jsonb""",
+                ),
+            )
+    }
 }

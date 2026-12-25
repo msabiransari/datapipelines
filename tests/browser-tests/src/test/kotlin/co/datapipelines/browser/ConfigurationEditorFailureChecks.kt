@@ -1,124 +1,185 @@
 package co.datapipelines.browser
 
-import com.microsoft.playwright.Page
+import co.datapipelines.browser.ConfigurationEditorPage.Companion.API
+import co.datapipelines.browser.ConfigurationEditorPage.Companion.json
+import com.microsoft.playwright.Request
 import com.microsoft.playwright.assertions.PlaywrightAssertions.assertThat
+import io.kotest.assertions.withClue
+import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldNotContain
+import java.util.UUID
 
-/** The error presentations use the same editor and host as the success paths. */
+/** Saves that the server refuses, or whose reply never reaches the page. */
 internal object ConfigurationEditorFailureChecks {
-    private const val API = "/api/system/v1/admin/configuration"
-    private const val ACTIVITY = "datapipelines.ui.actively-developed-days"
-    private const val INPUT = "#settings input[data-key='$ACTIVITY']"
-    private const val PREVIEW = "[data-verb=configuration-preview]:visible"
-    private const val SAVE = "[data-verb=configuration-save]:visible"
-    private const val HELP_CHECK =
-            """async () => {
-                const response = await fetch('$API/catalog');
-                const entries = (await response.json()).data.descriptors;
-                const html = await (await fetch('/docs/configuration')).text();
-                const help = new DOMParser().parseFromString(html, 'text/html');
-                const errors = [];
-                const cards = Array.from(document.querySelectorAll('#settings article'));
-                if (cards.length !== entries.length) errors.push("form count");
-                for (const d of entries) {
-                    const row = cards.find(article => article.dataset.key === d.key);
-                    const url = row?.querySelector("a")?.getAttribute("href");
-                    const section = help.getElementById(d.help_anchor);
-                    const content = row?.textContent || '';
-                    const text = [d.label, d.description, d.example_help, d.unit,
-                        JSON.stringify(d.constraints), JSON.stringify(d.default), d.apply_mode];
-                    if (!section || !url || decodeURIComponent(url.split('#')[1]) !== d.help_anchor ||
-                        text.filter(Boolean).some(t => !content.includes(t))) errors.push(d.key);
-                }
-                return errors;
-            }"""
-
-    private const val PAGE = "/admin/configuration"
-
-    fun demotionBeforeSave() {
-        ConfigurationEditorHost().use { host ->
-            val base = host.start().server()
-            val admin = host.signedIn(base)
-            admin.navigate(base + PAGE)
-            preview(admin, "7")
-            val before = host.changes()
-            host.demote()
-            val refused = admin.waitForResponse({ it.request().method() == "PUT" && it.url().endsWith("/values") }) { admin.click(SAVE) }
-            refused.status() shouldBe 403
-            assertThat(admin.locator("#settings")).hasCount(0)
-            host.changes() shouldBe before
-        }
+    fun conflictThenLostReply(
+        host: ConfigurationEditorHost,
+        base: String,
+    ) {
+        val editor = host.editor(base)
+        val rival = host.editor(base)
+        editor.previews("7")
+        rival.previews("9")
+        rival.saves(2)
+        assertThat(editor.fleet).containsText("revision 2.")
+        editor.shows("7")
+        assertThat(editor.card).containsText("Saved target 9")
+        assertThat(editor.message).containsText("preview again")
+        assertThat(editor.save).isDisabled()
+        host.changes() shouldBe listOf(2, 1, 1)
+        editor.previews()
+        val sent = dropFirstReply(editor)
+        editor.save.click()
+        editor.page.click("#retry")
+        assertThat(editor.notice).containsText("Saved revision 3. This is the original receipt.")
+        sent shouldHaveSize 2
+        sent.map(::identity).distinct() shouldHaveSize 1
+        host.changes() shouldBe listOf(3, 2, 1)
+        editor.revisions() shouldBe 3
     }
 
-    fun formHelpParity() {
-        for (injected in listOf(false, true)) {
-            ConfigurationEditorHost().use { host ->
-                val base = host.start().server(fixture = injected)
-                val page = host.signedIn(base)
-                page.navigate(base + PAGE)
-                page.locator(INPUT).waitFor()
-                page.selectOption("#visibility", "all")
-                page.evaluate(HELP_CHECK) shouldBe emptyList<String>()
-                if (injected) {
-                    val next = host.server(fixture = true, revised = true)
-                    val upgraded = host.signedIn(next)
-                    upgraded.navigate(next + PAGE)
-                    assertThat(upgraded.locator(INPUT)).hasValue("14")
-                    upgraded.selectOption("#visibility", "all")
-                    assertThat(upgraded.locator("#settings")).containsText("Changed explanation for the editor.")
-                    upgraded.evaluate(HELP_CHECK) shouldBe emptyList<String>()
-                }
-            }
-        }
+    fun demotionBeforeSave(
+        host: ConfigurationEditorHost,
+        base: String,
+    ) {
+        val editor = host.editor(base)
+        editor.previews("7")
+        val before = host.changes()
+        host.demote()
+        val refused = editor.clickedSaveResponse()
+        refused.status() shouldBe 403
+        refused.text() shouldNotContain "\"data\""
+        assertCleared(editor)
+        host.changes() shouldBe before
     }
 
-    fun refusalsKeepTheirRecovery() {
-        fixture { page ->
-            val responses = listOf(
-                Triple(400, "invalid", "Check the proposed value"),
-                Triple(428, "precondition_required", "Reload the target"),
-                Triple(403, "read_only", "Read only"),
-                Triple(404, "revision_missing", "no longer available"),
-                Triple(412, "stale", "target changed"),
-                Triple(409, "command_conflict", "Check history"),
-                Triple(503, "unavailable", "Unknown"),
-                Triple(409, "incompatible", "compatible server"),
-            )
-            page.fill(INPUT, "8")
-            val preview = page.locator("article[data-key='$ACTIVITY'] [data-verb=configuration-preview]")
-            for ((status, code, message) in responses) {
-                val reference = java.util.UUID.randomUUID().toString()
-                val reply =
-                    """{"schema_version":1,"correlation_id":"$reference","error":{"code":"configuration.$code","details":{}}}"""
-                page.route("**/configuration/preview") { route ->
-                    route.fulfill(
-                        com.microsoft.playwright.Route.FulfillOptions().setStatus(status).setContentType("application/json").setBody(reply),
-                    )
-                }
-                preview.click()
-                assertThat(page.locator("#notice")).containsText(message)
-                assertThat(page.locator("#notice")).containsText(reference)
-                assertThat(page.locator(INPUT)).hasValue("8")
+    fun demotionBeforeReplay(
+        host: ConfigurationEditorHost,
+        base: String,
+    ) {
+        val editor = host.editor(base)
+        editor.previews("7")
+        val sent = dropFirstReply(editor)
+        editor.save.click()
+        assertThat(editor.page.locator("#retry")).isVisible()
+        val saved = host.changes()
+        saved shouldBe listOf(2, 1, 1)
+        host.demote()
+        val refused = editor.page.waitForResponse({ it.request().method() == "PUT" }) { editor.page.click("#retry") }
+        refused.status() shouldBe 403
+        for (part in listOf("operation_id", "changed_keys", "\"data\"")) refused.text() shouldNotContain part
+        sent.map(::identity).distinct() shouldHaveSize 1
+        assertCleared(editor)
+        host.changes() shouldBe saved
+    }
+
+    fun forgedControl(
+        host: ConfigurationEditorHost,
+        editor: ConfigurationEditorPage,
+    ) {
+        editor.page.selectOption("#visibility", "all")
+        val fixed = editor.card("spring.datasource.url")
+        assertThat(fixed).isVisible()
+        assertThat(fixed.locator("input, select")).hasCount(0)
+        val before = host.changes()
+        val head = editor.api("values")
+        fixed.evaluate(FORGE_CONTROL)
+        assertThat(fixed.locator("input")).isVisible()
+        val refusals = editor.page.evaluate(SEND_FORGED)
+        refusals shouldBe listOf(listOf(403, "configuration.read_only"), listOf(400, "configuration.invalid"))
+        host.changes() shouldBe before
+        parsed(editor.api("values")) shouldBe parsed(head)
+        editor.revisions() shouldBe 1
+        editor.previews("7")
+        editor.saves(2)
+        host.changes() shouldBe listOf(before[0] + 1, before[1] + 1, before[2])
+    }
+
+    fun refusalsKeepTheirRecovery(editor: ConfigurationEditorPage) {
+        val page = editor.page
+        editor.field.fill("8")
+        for ((status, code, message) in RECOVERIES) {
+            withClue(code) {
+                val reference = UUID.randomUUID().toString()
+                val reply = """{"correlation_id":"$reference","error":{"code":"configuration.$code","message":"m","details":{}}}"""
+                page.route("**/configuration/preview") { route -> route.fulfill(json(reply, status)) }
+                editor.preview.click()
+                assertThat(editor.notice).containsText(message)
+                assertThat(editor.notice).containsText(reference)
+                editor.shows("8")
+                assertThat(editor.save).isDisabled()
+                if (code == "read_only") assertThat(editor.message).containsText("Changed through configuration")
+                if (code == "invalid") assertThat(editor.field).hasAttribute("aria-invalid", "true")
                 page.unroute("**/configuration/preview")
             }
-            assertThat(preview).isDisabled()
         }
+        assertThat(editor.preview).isDisabled()
+        assertThat(editor.field).isDisabled()
     }
 
-    private fun preview(page: Page, value: String) {
-        page.fill(INPUT, value)
-        page.click(PREVIEW)
-        assertThat(page.locator(SAVE)).isEnabled()
-    }
-
-    private fun fixture(work: (Page) -> Unit) {
-        ConfigurationEditorHost().use { host ->
-            val base = host.start().server(fixture = true)
-            val page = host.signedIn(base)
-            page.navigate(base + PAGE)
-            page.locator("#settings input").first().waitFor()
-            work(page)
+    /** Lets the server finish the first save and then loses its reply. */
+    private fun dropFirstReply(editor: ConfigurationEditorPage): List<Request> {
+        val sent = mutableListOf<Request>()
+        editor.page.route("**/configuration/values") { route ->
+            val request = route.request()
+            if (request.method() == "PUT") sent += request
+            if (request.method() == "PUT" && sent.size == 1) {
+                route.fetch().status() shouldBe 200
+                route.abort()
+            } else {
+                route.resume()
+            }
         }
+        return sent
     }
 
+    private fun identity(request: Request): List<String?> =
+        listOf(request.headers().getValue("idempotency-key"), request.headers().getValue("if-match"), request.postData())
+
+    private fun assertCleared(editor: ConfigurationEditorPage) {
+        assertThat(editor.page.locator("#configuration-editor")).hasText("Access expired. Sign in again.")
+        assertThat(editor.page.locator("#settings")).hasCount(0)
+    }
+
+    private fun parsed(text: String) =
+        com.google.gson.JsonParser
+            .parseString(text)
+            .asJsonObject
+            .get("data")
+
+    private val RECOVERIES =
+        listOf(
+            Triple(400, "invalid", "Check the proposed value"),
+            Triple(428, "precondition_required", "Reload the target"),
+            Triple(403, "read_only", "Read only"),
+            Triple(404, "revision_missing", "no longer available"),
+            Triple(412, "stale", "target changed"),
+            Triple(409, "command_conflict", "Check history"),
+            Triple(503, "unavailable", "Unknown"),
+            Triple(409, "incompatible", "compatible server"),
+        )
+
+    private const val FORGE_CONTROL =
+        """card => {
+            const field = document.createElement('input');
+            field.value = 'jdbc:postgresql://example.invalid/fixture';
+            field.dataset.key = card.dataset.key;
+            card.append(field);
+        }"""
+
+    private const val SEND_FORGED =
+        """async () => {
+            const headers = {'Content-Type': 'application/json', 'DP-CSRF-Token': window.DpCsrf.token()};
+            headers['If-Match'] = (await fetch('$API/values')).headers.get('ETag');
+            const field = document.querySelector("input[data-key='spring.datasource.url']");
+            const change = {key: field.dataset.key, action: 'set', value: field.value};
+            const replies = [];
+            for (const extra of [{}, {ui_editable: true}]) {
+                headers['Idempotency-Key'] = crypto.randomUUID();
+                const body = JSON.stringify({changes: [{...change, ...extra}]});
+                const response = await fetch('$API/values', {method: 'PUT', headers, body});
+                replies.push([response.status, (await response.json()).error.code]);
+            }
+            return replies;
+        }"""
 }

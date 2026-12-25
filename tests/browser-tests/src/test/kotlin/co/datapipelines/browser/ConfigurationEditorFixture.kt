@@ -14,6 +14,11 @@ internal object ConfigurationEditorFixture {
     private const val ACTIVITY = "datapipelines.ui.actively-developed-days"
     private const val ENTRY = "  - key: "
     const val EXTRA = "datapipelines.fixture.unfamiliar"
+    const val REVISED = "Changed explanation for the editor."
+    private val CONTROLS = listOf("window-days", "enabled", "wait-seconds", "stance", "note")
+
+    /** The entries that this catalog marks editable beside the activity window, one of each type and one of no known ID. */
+    val EDITABLE = CONTROLS.map { "datapipelines.fixture.$it" } + EXTRA
     const val LITERAL = "<img src=x onerror=alert(1)>"
 
     private fun type(name: String): Class<*> = Class.forName(PACKAGE + name)
@@ -22,9 +27,8 @@ internal object ConfigurationEditorFixture {
         ApplicationContextInitializer { context ->
             val source = resource("/catalog-types.yml")
             val entries = source.substringAfter("settings:\n").split(ENTRY).drop(1).map { it.trimEnd() }
-            val controls = setOf("window-days", "enabled", "wait-seconds", "stance", "note")
             val editable =
-                entries.filter { it.substringBefore('\n').substringAfterLast('.') in controls }
+                entries.filter { it.substringBefore('\n').substringAfterLast('.') in CONTROLS }
                     .map(::eligible)
             val extra = editable.first().replace("datapipelines.fixture.window-days", EXTRA).replace("FIXTURE_WINDOW_DAYS", "EDITOR_EXTRA")
             val shipped = resource("/config/settings.yml")
@@ -38,14 +42,14 @@ internal object ConfigurationEditorFixture {
                 type("SettingsAdapterRegistry").getConstructor(List::class.java)
                     .newInstance(managed.map { fixtureAdapter(it.substringBefore('\n')) } + adapter)
             val loader = type("SettingsCatalogLoader").getConstructor(type("SettingsAdapterRegistry")).newInstance(registry)
-            val definitions = listOf(entries.first(), ACTIVITY + activity) + managed
+            val definitions = listOf(entries.first(), entries.single { "access-token" in it.substringBefore('\n') }, ACTIVITY + activity) + managed
             val release =
                 if (revised) {
                     val updated =
                         (ACTIVITY + activity)
                             .replace("    version: 1", "    version: 2")
                             .replace("    policy: BOTH", "    policy: DEFINITION_ONLY")
-                            .replace(Regex("    example_help: .*"), "    example_help: Changed explanation for the editor.")
+                            .replace(Regex("    example_help: .*"), "    example_help: $REVISED")
                     definitions + updated
                 } else {
                     definitions
