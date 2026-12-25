@@ -898,12 +898,16 @@ REVOKE ALL ON FUNCTION public.auth_directory_inventory_facts(public.auth_directo
 FROM PUBLIC, "${runtimeRole}";
 
 -- ---------------------------------------------------------------------------
--- 11. The external credentials V78 witnessed, by the key that reserves them (#1337 r14 N1)
+-- 11. The external credentials V78 witnessed, by the key that reserves them (#1337 r14 N1, r15 U1)
 --
 --     One row per staged source, not recorded as gone for good, whose witnessed pair is an external credential the
 --     directory can hold and whose namespace is known now: VERIFIED at the provider's current revision. A person's
 --     registration ID names the provider; a link's is the OIDC provider whose verified namespace equals its issuer. A
---     witness that resolves to nothing has no row here and is refused at the claim instead.
+--     witness that has no row here is protected at the claim instead: a resolved person witness (whose registration has
+--     a VERIFIED namespace at any revision) refuses under those verified namespaces until the next start writes its
+--     tombstone; an unresolved person witness (no provider with that registration ID has a VERIFIED namespace at any
+--     revision) refuses the same subject under any namespace of any kind until resolved or settled as source_removed;
+--     a Business link witness names its issuer itself and refuses under that issuer.
 -- ---------------------------------------------------------------------------
 
 CREATE FUNCTION public.auth_directory_witnessed_credentials(generation BIGINT) RETURNS TABLE (
