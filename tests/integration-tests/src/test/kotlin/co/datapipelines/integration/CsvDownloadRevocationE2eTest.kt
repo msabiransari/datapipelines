@@ -1,5 +1,6 @@
 package co.datapipelines.integration
 
+import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import co.datapipelines.web.executions.CsvDownload
 import co.datapipelines.web.executions.CsvDownloadConverter
@@ -10,6 +11,7 @@ import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.context.TestConfiguration
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
@@ -19,7 +21,9 @@ import org.springframework.core.Ordered
 import org.springframework.http.HttpOutputMessage
 import org.springframework.http.MediaType
 import org.springframework.http.converter.HttpMessageConverter
-import org.springframework.test.context.TestPropertySource
+import org.springframework.test.annotation.DirtiesContext
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.OutputStream
@@ -46,17 +50,25 @@ import java.util.concurrent.atomic.AtomicReference
  * [CsvDownloadConverter]; it only wraps the stream that converter hands the download. The controls hold the same way: the
  * same provider download with no reset is complete, and a password session is not cut by a reset of another person.
  *
+ * A dedicated context (`IntegrationContextSharingGuardTest`'s allowlist): the hold is a bean of its own, and the result
+ * pages are two rows. It shares the per-JVM containers and secrets with the shared contexts and is closed after the class.
+ *
  * The provider person stays seeded with its directory row after the class (the reset's audit row references it, as in
  * [ExecutionStreamRevocationE2eTest]); [StreamProviderSession.cleanup] removes the provider and its binding.
  */
-@TestPropertySource(
+@SpringBootTest(
+    classes = [DatapipelinesApplication::class],
+    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
     properties = [
+        "management.server.port=0",
+        "datapipelines.auth.base-url=http://localhost:8080",
         "datapipelines.result.page-size-rows=2",
         "datapipelines.result.page-max-rows=2",
     ],
 )
 @Import(CsvDownloadRevocationE2eTest.HoldConfiguration::class)
-class CsvDownloadRevocationE2eTest : SharedOneProviderOidcE2eBase() {
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+class CsvDownloadRevocationE2eTest {
     @LocalServerPort
     private var port: Int = 0
 
@@ -405,5 +417,24 @@ class CsvDownloadRevocationE2eTest : SharedOneProviderOidcE2eBase() {
         private val ARMED = AtomicReference<Hold?>(null)
 
         private val SECRET: String get() = SharedApp.jwtSecret
+
+        /** The shared contexts' containers, per-JVM secrets and one `google` provider, as the one-provider root registers them. */
+        @DynamicPropertySource
+        @JvmStatic
+        fun properties(registry: DynamicPropertyRegistry) {
+            registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
+            registry.add("spring.datasource.username") { SharedE2e.postgres.username }
+            registry.add("spring.datasource.password") { SharedE2e.postgres.password }
+            registry.add("datapipelines.redis.password") { "" }
+            registry.add("datapipelines.redis.host") { SharedE2e.redisHost }
+            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
+            registry.add("datapipelines.jwt.secret") { SharedApp.jwtSecret }
+            registry.add("datapipelines.db.encryption-key") { SharedApp.encryptionKey }
+            registry.add("datapipelines.auth.oidc.providers[0].name") { "google" }
+            registry.add("datapipelines.auth.oidc.providers[0].client-id") { "test-google-client-id" }
+            registry.add("datapipelines.auth.oidc.providers[0].client-secret") { "test-google-client-secret" }
+            registry.add("datapipelines.auth.oidc.providers[0].issuer-uri") { SharedApp.oidc.issuerFor("google") }
+            registry.add("datapipelines.auth.oidc.providers[0].display-name") { "Test google" }
+        }
     }
 }
