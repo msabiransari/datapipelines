@@ -190,7 +190,7 @@ internal class BusinessEntryPlans(
 
             EntryKind.NATIVE -> {
                 approval.origin == null &&
-                    EntryInputRules.originOfReturn(approval.redirect) in trustedOrigins.nativeRedirect
+                    EntryInputRules.originOfReturn(kind, approval.redirect) in trustedOrigins.nativeRedirect
             }
         }
 
