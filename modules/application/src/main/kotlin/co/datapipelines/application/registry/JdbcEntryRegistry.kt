@@ -40,7 +40,7 @@ class JdbcEntryRegistry(
                 EntryKind.BROWSER -> EntryInputRules.canonicalOrigin(request.trustedOrigin) ?: return denied(ORIGIN_INVALID)
                 EntryKind.NATIVE -> null
             }
-        if (!EntryInputRules.isExactReturn(request.redirect)) return denied(REDIRECT_INVALID)
+        if (!EntryInputRules.isExactReturn(request.kind, request.redirect)) return denied(REDIRECT_INVALID)
         return guarded {
             when (request.side) {
                 RegistrySide.SYSTEM -> resolveSystem(request, origin)
