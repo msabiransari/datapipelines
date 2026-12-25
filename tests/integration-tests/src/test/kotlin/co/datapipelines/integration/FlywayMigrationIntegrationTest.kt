@@ -312,6 +312,7 @@ class FlywayMigrationIntegrationTest {
                 badKind.message.orEmpty() shouldContain "chk_mail_sends_kind"
                 // The row proves an attempt: claimed now, nothing else stamped yet.
                 statement.execute("DELETE FROM users WHERE id = '$userId'")
+                statement.execute("DELETE FROM auth_identities WHERE side = 'system' AND local_account_id = '$userId'")
             }
         }
         query("SELECT COUNT(*) FROM mail_sends WHERE user_id = '$userId'") { it.getInt(1) }.single() shouldBe 0
@@ -366,6 +367,7 @@ class FlywayMigrationIntegrationTest {
                 statement.execute("DELETE FROM pipeline_check_runs WHERE pipeline_id = '$pipelineId'")
                 statement.execute("DELETE FROM pipelines WHERE id = '$pipelineId'")
                 statement.execute("DELETE FROM users WHERE id = '$userId'")
+                statement.execute("DELETE FROM auth_identities WHERE side = 'system' AND local_account_id = '$userId'")
             }
         }
         query("SELECT COUNT(*) FROM pipeline_check_runs WHERE pipeline_id = '$pipelineId'") { it.getInt(1) }
@@ -801,6 +803,7 @@ class FlywayMigrationIntegrationTest {
                 // A purged SET takes its history (the cascade).
                 statement.execute("DELETE FROM parameter_sets WHERE id = '$setId'")
                 statement.execute("DELETE FROM users WHERE id = '$userId'")
+                statement.execute("DELETE FROM auth_identities WHERE side = 'system' AND local_account_id = '$userId'")
             }
         }
         query("SELECT COUNT(*) FROM parameter_evaluations WHERE parameter_set_id = '$setId'") { it.getInt(1) }.single() shouldBe 0
@@ -1938,6 +1941,7 @@ class FlywayMigrationIntegrationTest {
             connection.createStatement().use { statement ->
                 statement.execute("DELETE FROM datasources WHERE name IN ('$first', '$second')")
                 statement.execute("DELETE FROM users WHERE id = '$userId'")
+                statement.execute("DELETE FROM auth_identities WHERE side = 'system' AND local_account_id = '$userId'")
             }
         }
     }
