@@ -46,6 +46,14 @@ class RoleVisibilityRenderTest {
         }
     }
 
+    /** One element with the attribute keeps the whole page out of htmx's history cache, so it sits on the root and is there in every state. */
+    @Test
+    fun `the configuration page is never kept in the browser's history store`() {
+        val root = Regex("<[^>]*\\bid=\"configuration-editor\"[^>]*>")
+        val admin = render("admin/configuration") { withRoles(isSuperAdmin = true) }
+        root.findAll(admin).single().value shouldContain "hx-history=\"false\""
+    }
+
     // ------------------------------------------------------------------ the editors
 
     /**

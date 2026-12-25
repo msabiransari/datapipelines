@@ -1,6 +1,6 @@
 # Configuration Reference
 
-**Status:** v1.133 (operator reference; source-traced configuration authority)
+**Status:** v1.134 (operator reference; source-traced configuration authority)
 **Owner:** datapipelines.co core
 **Last updated:** 2026-12-24
 
@@ -2270,6 +2270,7 @@ The Helm input reference already lives in the commented `deploy/helm/datapipelin
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-25 | v1.134 | configuration editor (#1366) | **§3.10, §7, §8:** `datapipelines.ui.actively-developed-days` is edited under **Admin → Configuration** once it has been imported. The first import accepts 1 to 36500 and stops on anything else; after it a restart takes the saved window from the database. The trace names `ActivityWindowAdapter`. No key or default change. |
 | 2026-12-24 | v1.133 | 1376 (#1376, the metadata pool's size and wait) | **§3.13:** `spring.datasource.hikari.maximum-pool-size` is the limit of the primary metadata pool; the configuration refresh (#1363) keeps a second pool of at most 3 connections, so plan for the size plus 3 per instance (13 with the default, 23 with the example). `spring.datasource.hikari.connection-timeout` bounds the primary pool's wait; the refresh waits on its own pool at most 4 s, or less when this setting is lower, and that wait counts inside its 5 s of database work. Both entries point to Deployment §6.2. No key, default or template change. |
 | 2026-12-23 | v1.132 | configuration refresh (#1363) | New **§3.38 Configuration refresh**: `datapipelines.configuration.reconcile-seconds` (10), `expiry-seconds` (30), `poll-seconds` (5) and `retention-seconds` (86400), with their §5 lines, their §7 rule and their §8 trace. **§3.10, §7:** the activity window is judged as a deployment value only while the deployment owns it; no default change. |
 | 2026-12-22 | v1.131 | configuration upgrades (#1361) | **§9** explains what each entry policy does to the definition, the stored value and the reset value of an installation. No key, default or template change. |

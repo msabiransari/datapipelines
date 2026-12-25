@@ -1,6 +1,6 @@
 # Auth & Security Specification
 
-**Status:** v3.115 (revised — see Change Log)
+**Status:** v3.116 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
 **Last updated:** 2026-12-24
@@ -1988,6 +1988,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-25 | v3.116 | configuration editor (#1366) | **§7.6: no row added or removed, no role cell changed.** The Surfaces cell of `configuration.manage` gains the page `GET /admin/configuration`. |
 | 2026-12-24 | v3.115 | configuration administration (#1365) | **§7.6** gains `configuration.manage` (117 permissions): super admin ✓, every other member role and every key role ✗, interactive sessions only (`RolePermissions.SESSION_ONLY`, `RolePermissions.INSTANCE`); its Surfaces cell names the seven `/api/system/v1/admin/configuration` routes. **§8.2** gains step 0, the configuration latch ahead of CORS. **§8.6.1** gains the `configurationAdmissionFilterRegistration` row at order -2147483637; `corsFilterRegistration` moves to -2147483636 and `requestBodyCapFilterRegistration` to -2147483635. F01's `system-baseline.json` carries the permission, the seven handler rows and the three filter rows. |
 | 2026-12-23 | v3.114 | configuration refresh (#1363) | **§7.6: no row added or removed, no cell changed** (no action, no permission, no route, no tool). **§8.6.1** gains the internal `ConfigurationReconciliationJob#reconcile` row (`fixedDelay`, every PT10S, not reachable from a request); F01's `system-baseline.json` carries the same row. |
 | 2026-12-18 | v3.113 | 1293 (#1293 round 6) | **§5.5, §5A.8 and §10.1A:** the provider callback uses one metadata connection. MFA completion resolves the workspace between two provider checks and commits its protected writes under the second check. |

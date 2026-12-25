@@ -10,10 +10,19 @@ const head = {generation: randomUUID(), revision: 7};
 const tag = '"' + head.generation + ':7"';
 const proposal = {tag, body: JSON.stringify({changes: [{key: 'test.window-days', action: 'set', value: 7}]})};
 
+const ENDED = 'Access expired. Sign in again.';
+const ROLE = {status: 403, error: {code: 'auth.role_required'}};
+const HOMELESS = {status: 404, error: {code: 'workspace.not_found'}};
+const EXPIRED = {status: 401, error: {code: 'auth.session.expired'}};
+const DOWN = {status: 503, error: {code: 'configuration.unavailable'}};
+const MISSING = {status: 404, error: {code: 'configuration.revision_missing'}};
+const turns = async (count = 4) => { for (let turn = 0; turn < count; turn++) await setImmediate(); };
+
 function harness(reply) {
   const requests = [];
   const joined = [];
   const errors = [];
+  const denials = [];
   const timers = new Map();
   const document = {
     hidden: false,
@@ -28,11 +37,13 @@ function harness(reply) {
     async fetch(url, init) {
       requests.push({url, init});
       const data = await reply(url.split('/').pop(), init, requests.length);
+      if (data.error) return {ok: false, status: data.status, headers: {get: () => null}, json: async () => data};
       return {ok: true, status: 200, headers: {get: name => name === "ETag" ? tag : null}, json: async () => ({data})};
     },
   });
-  const client = window.ConfigurationClient.create(state => joined.push(state), error => errors.push(error));
-  return {requests, client, document, joined, errors, timers};
+  const client = window.ConfigurationClient.create(
+    state => joined.push(state), error => errors.push(error), () => denials.push(requests.length), () => true);
+  return {requests, client, document, joined, errors, denials, timers};
 }
 
 test("requestIdentity", async () => {
@@ -131,6 +142,32 @@ test("an obsolete read cannot publish or schedule another poll after a write sta
   assert.deepEqual(errors, []);
 });
 
+test("the client is silent after a denial", async () => {
+  let refused = false;
+  const {client, requests, joined, errors, denials, timers} = harness(path =>
+    refused && path === 'values' ? ROLE : {...head, poll_seconds: 3});
+  await client.start();
+  assert.equal(joined.length, 1);
+  assert.equal(timers.size, 1);
+  refused = true;
+  await client.refresh();
+  assert.equal(denials.length, 1);
+  assert.equal(timers.size, 0);
+  const sent = requests.length;
+  refused = false;
+  await client.refresh();
+  await assert.rejects(client.save(proposal), /has ended/);
+  await assert.rejects(client.preview(proposal), /has ended/);
+  await assert.rejects(client.history(), /has ended/);
+  await assert.rejects(client.detail(3), /has ended/);
+  assert.equal(client.canRetry(), false);
+  assert.equal(requests.length, sent);
+  assert.equal(joined.length, 1);
+  assert.equal(denials.length, 1);
+  assert.deepEqual(errors, []);
+  assert.equal(timers.size, 0);
+});
+
 const js = new URL("../../main/resources/static/js/", import.meta.url);
 const commands = new URL("../../../../application/src/test/resources/configuration/commands/", import.meta.url);
 const sample = name => JSON.parse(readFileSync(new URL(name + ".json", commands), "utf8"));
@@ -163,7 +200,8 @@ async function editor(answer = () => undefined) {
   const page = readFileSync(new URL("../../main/resources/templates/admin/configuration.html", import.meta.url), "utf8");
   const ids = Object.fromEntries([...page.matchAll(/\bid="(.*?)"/g)].map(match => [match[1], new El('div')]));
   ids.actions.content = {cloneNode: () => new El('template')};
-  ids['configuration-editor'].querySelector = selector => ids[selector.slice(1)];
+  const root = ids['configuration-editor'];
+  root.querySelector = selector => root.children.length ? null : ids[selector.slice(1)];
   ids.visibility.value = 'editable';
   const catalog = sample('catalog');
   const values = sample('values');
@@ -181,13 +219,26 @@ async function editor(answer = () => undefined) {
   data.status = {poll_seconds: 5, serving_boot_id: 'me',
     instances: [{boot_id: 'me', instance_id: 'one', settings: {[window_.key]: reading,
       'test.credential': {status: 'unknown', reason_code: 'no_sample', actual: null, source: 'unknown'}}}]};
+  let client;
   const requested = [];
+  // What is registered now, beside every callback the page ever handed out, which a test may still call.
+  const listeners = new Map();
+  const held = new Map();
+  const timers = new Map();
+  const recorded = [];
   const document = {hidden: false, createElement: tag => new El(tag), getElementById: id => ids[id],
-    get activeElement() { return El.focused; }, addEventListener() {}, removeEventListener() {}};
+    get activeElement() { return El.focused; },
+    addEventListener(name, callback) { listeners.set(name, callback); held.set(name, callback); },
+    removeEventListener(name, callback) { if (listeners.get(name) === callback) listeners.delete(name); }};
   const left = [];
   const DpSession = {leaveIfSignedOut(response) { if (response.status === 401) left.push(response.status); }};
-  const window = {DpCsrf: {token: () => 'csrf'}, DpSession, addEventListener() {}};
-  const box = {window, document, clearTimeout() {}, setTimeout() {}, crypto: {randomUUID},
+  const pageEvents = new Map();
+  const window = {DpCsrf: {token: () => 'csrf'}, DpSession,
+    addEventListener(name, callback) { pageEvents.set(name, callback); },
+    removeEventListener(name, callback) { if (pageEvents.get(name) === callback) pageEvents.delete(name); }};
+  const box = {window, document, crypto: {randomUUID},
+    setTimeout(callback) { const id = {}; timers.set(id, callback); recorded.push(callback); return id; },
+    clearTimeout(id) { timers.delete(id); },
     async fetch(url, options) {
       const path = url.split('/configuration/')[1];
       requested.push([options.method + ' ' + path, options]);
@@ -202,6 +253,9 @@ async function editor(answer = () => undefined) {
     }};
   for (const kind of ['client', 'fields', 'editor']) {
     runInNewContext(readFileSync(new URL('configuration-' + kind + '.js', js), 'utf8'), box);
+    if (kind !== 'client') continue;
+    const create = window.ConfigurationClient.create;
+    window.ConfigurationClient.create = (...args) => client = create(...args);
   }
   await setImmediate();
   const card = key => {
@@ -214,8 +268,450 @@ async function editor(answer = () => undefined) {
   };
   const off = button => button.attributes['aria-disabled'] === 'true';
   const sent = method => requested.filter(([line]) => line.startsWith(method + ' ')).map(([, options]) => options);
-  return {ids, data, card, off, sent, requested, left, days: card(window_.key), flag: card(flag.key)};
+  const poll = () => held.get('visibilitychange')();
+  /** Everything that could still act after the end: the callback of the document and each timer that was ever armed. */
+  const stir = async () => {
+    poll();
+    for (const callback of [...recorded]) callback();
+    await turns();
+  };
+  return {ids, data, card, off, sent, requested, left, root, document, listeners, pageEvents, timers, client, poll, stir,
+    days: card(window_.key), flag: card(flag.key)};
 }
+
+test("a denial that loses the race still ends the editor", async () => {
+  let late;
+  const {root, days, poll} = await editor(async line => {
+    if (!late) return undefined;
+    if (line === 'GET catalog') return DOWN;
+    await setImmediate();
+    return ROLE;
+  });
+  days.type('7');
+  late = true;
+  poll();
+  await turns();
+  assert.equal(root.textContent, ENDED);
+});
+
+test("a refusal for want of a workspace ends the editor", async () => {
+  let homeless = false;
+  const {root, days, requested, timers, poll, stir} = await editor(() => homeless ? HOMELESS : undefined);
+  days.type('7');
+  homeless = true;
+  poll();
+  await turns();
+  assert.equal(root.textContent, ENDED);
+  const before = requested.length;
+  await stir();
+  assert.equal(requested.length, before);
+  assert.equal(timers.size, 0);
+});
+
+/** One answer that waits until the test releases it. */
+function hold() {
+  let release;
+  const reply = new Promise(resolve => { release = resolve; });
+  return {reply, release};
+}
+
+/** An editor with a typed draft, whose replies the test may change at any time. */
+async function steered() {
+  let answer = () => undefined;
+  const page = await editor((...call) => answer(...call));
+  page.days.type('7');
+  return {...page, reply(next) { answer = next; }, lines: () => page.requested.map(([line]) => line)};
+}
+
+/** A steered editor whose save reached the server but whose receipt did not come back. */
+async function uncertain() {
+  const page = await steered();
+  await page.days.preview.onclick();
+  page.reply(line => { if (line === 'PUT values') throw new Error('Lost receipt'); });
+  await page.days.save.onclick();
+  assert.equal(page.ids.retry.hidden, false);
+  assert.equal(page.client.canRetry(), true);
+  page.reply(() => undefined);
+  return page;
+}
+
+const revision = (page, number) =>
+  page.ids.revisions.find('button').find(button => button.textContent === 'Compare revision ' + number);
+
+/** The end as a reader sees it and as the client keeps it. */
+function over({root, client, timers, listeners}) {
+  assert.equal(root.textContent, ENDED);
+  assert.equal(root.children.length, 1);
+  assert.equal(client.canRetry(), false);
+  assert.equal(timers.size, 0);
+  assert.equal(listeners.size, 0);
+}
+
+function alive({root, days, client}, draft = '7') {
+  assert.equal(root.children.length, 0);
+  assert.equal(days.control.value, draft);
+  assert.equal(client.ended(), false);
+}
+
+test("deniedOnEveryRead", async () => {
+  const poll = page => page.poll();
+  const older = async page => {
+    page.data.history.next_cursor = 'c1';
+    await page.ids.history.onclick();
+    return page.ids.more.onclick();
+  };
+  const reads = {
+    'GET catalog': poll, 'GET values': poll, 'GET status': poll,
+    'GET history': page => page.ids.history.onclick(),
+    'GET history?cursor=c1': older,
+    'GET history/3': page => revision(page, 3).onclick(),
+  };
+  for (const denial of [ROLE, HOMELESS]) {
+    for (const [read, act] of Object.entries(reads)) {
+      const page = await steered();
+      page.reply(line => line === read ? denial : undefined);
+      await act(page);
+      await turns();
+      assert.equal(page.lines().at(-1).startsWith('GET '), true, read);
+      assert.equal(page.lines().includes(read), true, read);
+      over(page);
+    }
+  }
+});
+
+test("deniedOnEveryWrite", async () => {
+  const writes = {
+    async preview() {
+      const page = await steered();
+      return [page, 'POST preview', () => page.days.preview.onclick()];
+    },
+    async save() {
+      const page = await steered();
+      await page.days.preview.onclick();
+      return [page, 'PUT values', () => page.days.save.onclick()];
+    },
+    async repeat() {
+      const page = await uncertain();
+      return [page, 'PUT values', () => page.ids.retry.onclick()];
+    },
+  };
+  for (const denial of [ROLE, HOMELESS]) {
+    for (const [name, prepare] of Object.entries(writes)) {
+      const [page, write, act] = await prepare();
+      page.reply(line => line === write ? denial : undefined);
+      await act();
+      await turns();
+      assert.equal(page.lines().at(-1), write, name);
+      over(page);
+      assert.doesNotMatch(page.ids.notice.textContent, /Saved revision/);
+    }
+  }
+});
+
+test("deniedBehindAnotherFailure", async () => {
+  const reads = ['GET catalog', 'GET values', 'GET status'];
+  const runs = reads.flatMap(late => [[steered, late, ROLE], [uncertain, late, ROLE]]);
+  for (const [prepare, late, denial] of [...runs, [steered, 'GET status', HOMELESS]]) {
+    const page = await prepare();
+    const slow = hold();
+    const first = reads.find(read => read !== late);
+    page.reply(line => line === first ? DOWN : line === late ? slow.reply : undefined);
+    page.poll();
+    await turns();
+    assert.match(page.ids.notice.textContent, /cannot reach the configuration store/);
+    alive(page);
+    assert.equal(page.ids.retry.hidden, prepare === steered);
+    slow.release(denial);
+    await turns();
+    over(page);
+  }
+});
+
+test("deniedAfterBeingReplaced", async () => {
+  const replaced = {
+    async 'a poll by a newer poll'(page, slow) {
+      page.reply(line => line === 'GET values' ? slow.reply : undefined);
+      page.poll();
+      await turns();
+      page.reply(() => undefined);
+      page.poll();
+    },
+    async 'a poll by a save'(page, slow) {
+      await page.days.preview.onclick();
+      page.reply(line => line === 'GET status' || line === 'PUT values' ? slow.reply : undefined);
+      page.poll();
+      await turns();
+      page.days.save.onclick();
+      await turns();
+      assert.equal(page.lines().at(-1), 'PUT values');
+    },
+    async 'a poll by a hidden tab'(page, slow) {
+      page.reply(line => line === 'GET catalog' ? slow.reply : undefined);
+      page.poll();
+      await turns();
+      page.document.hidden = true;
+      page.poll();
+    },
+    async 'a history read by a newer one'(page, slow) {
+      page.reply(line => line === 'GET history' ? slow.reply : undefined);
+      page.ids.history.onclick();
+      await turns();
+      page.reply(() => undefined);
+      await page.ids.history.onclick();
+      assert.notEqual(revision(page, 3), undefined);
+    },
+    async 'a history read by a comparison'(page, slow) {
+      const compare = revision(page, 3);
+      page.reply(line => line === 'GET history' ? slow.reply : undefined);
+      page.ids.history.onclick();
+      await turns();
+      await compare.onclick();
+    },
+    async 'a history read by a changed head'(page, slow) {
+      page.reply(line => line === 'GET history' ? slow.reply : undefined);
+      page.ids.history.onclick();
+      await turns();
+      page.reply(() => undefined);
+      page.data.head = {...page.data.head, revision: page.data.head.revision + 1};
+      page.poll();
+      await turns();
+      assert.match(page.ids.fleet.textContent, /Saved revision 5\./);
+    },
+    async 'a history detail by another comparison'(page, slow) {
+      page.reply(line => line === 'GET history/3' ? slow.reply : undefined);
+      revision(page, 3).onclick();
+      await turns();
+      await revision(page, 2).onclick();
+    },
+  };
+  for (const [name, replace] of Object.entries(replaced)) {
+    const page = await steered();
+    const slow = hold();
+    await replace(page, slow);
+    await turns();
+    alive(page);
+    slow.release(ROLE);
+    await turns();
+    assert.equal(page.root.textContent, ENDED, name);
+    over(page);
+  }
+});
+
+test("deniedThenAnswered", async () => {
+  /** The denial arrives while [line] is out. Then [line] gets its good answer. */
+  async function late(page, held, denied) {
+    const slow = hold();
+    page.reply(line => held.includes(line) ? slow.reply : line === denied ? ROLE : undefined);
+    return slow;
+  }
+  async function finish(page, slow, name) {
+    over(page);
+    const notice = page.ids.notice.textContent;
+    const sent = page.requested.length;
+    const cards = page.ids.settings.find('article').length;
+    slow.release(undefined);
+    await turns();
+    over(page);
+    assert.equal(page.ids.notice.textContent, notice, name);
+    assert.equal(page.ids.settings.find('article').length, cards, name);
+    assert.equal(page.requested.length, sent, name);
+  }
+
+  const polled = await steered();
+  const reads = await late(polled, ['GET catalog', 'GET status'], 'GET values');
+  polled.poll();
+  assert.deepEqual(polled.lines().slice(-3), ['GET catalog', 'GET values', 'GET status']);
+  await turns();
+  await finish(polled, reads, 'poll');
+
+  const previewed = await steered();
+  const preview = await late(previewed, ['POST preview'], 'GET values');
+  previewed.days.preview.onclick();
+  await turns();
+  assert.equal(previewed.lines().at(-1), 'POST preview');
+  alive(previewed);
+  previewed.poll();
+  await turns();
+  await finish(previewed, preview, 'preview');
+
+  const saved = await steered();
+  await saved.days.preview.onclick();
+  const save = await late(saved, ['PUT values'], 'GET values');
+  saved.days.save.onclick();
+  await turns();
+  assert.equal(saved.lines().at(-1), 'PUT values');
+  alive(saved);
+  saved.poll();
+  await turns();
+  await finish(saved, save, 'save');
+  assert.doesNotMatch(saved.ids.notice.textContent, /Saved revision/);
+  assert.equal(saved.ids.retry.hidden, true);
+});
+
+test("endedForGood", async () => {
+  const page = await uncertain();
+  const compare = revision(page, 3);
+  page.reply(line => line === 'GET values' ? ROLE : undefined);
+  page.poll();
+  await turns();
+  over(page);
+  // The person is an administrator again, and nothing the old editor still holds may ask.
+  page.reply(() => undefined);
+  const sent = page.requested.length;
+  await page.stir();
+  for (const act of [page.days.preview.onclick, page.days.save.onclick, page.days.reset.onclick, page.days.restore.onclick,
+    page.ids.retry.onclick, page.ids.history.onclick, page.ids.more.onclick, compare.onclick, page.client.refresh]) await act();
+  await turns();
+  assert.equal(page.requested.length, sent);
+  over(page);
+});
+
+test("signedOutLeaves", async () => {
+  for (const [line, act] of [['GET status', page => page.poll()], ['POST preview', page => page.days.preview.onclick()]]) {
+    const page = await steered();
+    page.reply(asked => asked === line ? EXPIRED : undefined);
+    await act(page);
+    await turns();
+    over(page);
+    assert.deepEqual(page.left, [401], line);
+  }
+});
+
+test("stillRecovers", async () => {
+  const READ_ONLY = {status: 403, error: {code: 'configuration.read_only'}};
+  const STALE = {status: 412, error: {code: 'configuration.stale'}};
+  const goesOn = async page => {
+    page.reply(() => undefined);
+    const sent = page.requested.length;
+    page.poll();
+    await turns();
+    assert.deepEqual(page.lines().slice(sent), ['GET catalog', 'GET values', 'GET status']);
+  };
+
+  const refused = await steered();
+  refused.reply(line => line === 'POST preview' ? READ_ONLY : undefined);
+  await refused.days.preview.onclick();
+  assert.match(refused.ids.notice.textContent, /^Read only\./);
+  alive(refused);
+  refused.reply(() => undefined);
+  await turns();
+  await refused.days.preview.onclick();
+  for (const [answer, text] of [[READ_ONLY, /^Read only\./], [STALE, /^The target changed\./]]) {
+    refused.reply(line => line === 'PUT values' ? answer : undefined);
+    assert.equal(refused.off(refused.days.save), false);
+    await refused.days.save.onclick();
+    assert.match(refused.ids.notice.textContent, text);
+    alive(refused);
+    assert.equal(refused.off(refused.days.save), true);
+    await turns();
+    await refused.days.preview.onclick();
+  }
+  await goesOn(refused);
+
+  const down = await steered();
+  down.reply(() => DOWN);
+  down.poll();
+  await turns();
+  assert.match(down.ids.fleet.textContent, /^Unknown/);
+  alive(down);
+  assert.equal(down.timers.size, 1);
+  await goesOn(down);
+  assert.match(down.ids.fleet.textContent, /^Saved revision 4\./);
+  alive(down);
+
+  const gone = await steered();
+  const missing = /^The selected revision is no longer available\. Load the history and choose another\./;
+  gone.reply(line => line === 'GET history/3' ? MISSING : undefined);
+  await revision(gone, 3).onclick();
+  await turns();
+  assert.match(gone.ids.notice.textContent, missing);
+  alive(gone);
+  await goesOn(gone);
+  await revision(gone, 3).onclick();
+  gone.days.restore.onclick();
+  gone.reply(line => line === 'POST preview' ? MISSING : undefined);
+  await gone.days.preview.onclick();
+  await turns();
+  assert.match(gone.ids.notice.textContent, missing);
+  alive(gone, '10');
+  await goesOn(gone);
+
+  const unnamed = await steered();
+  unnamed.reply(line => line === 'GET values' ? {status: 404, error: {}} : undefined);
+  unnamed.poll();
+  await turns();
+  assert.match(unnamed.ids.notice.textContent, /^Unknown\. Could not confirm/);
+  alive(unnamed);
+  await goesOn(unnamed);
+});
+
+test("leftThePage", async () => {
+  const boosted = page => { page.root.isConnected = false; };
+  /** Everything that may be pending when the reader leaves: what starts it, and the answer that comes after. */
+  const pending = {
+    'a poll that fails': [page => page.poll(), 'GET status', DOWN],
+    'a poll that is denied': [page => page.poll(), 'GET status', ROLE],
+    'a poll that succeeds': [page => page.poll(), 'GET status', undefined],
+    'a history read': [page => page.ids.history.onclick(), 'GET history', undefined],
+    'a comparison that is missing': [page => revision(page, 3).onclick(), 'GET history/3', MISSING],
+    'a stale preview': [page => page.days.preview.onclick(), 'POST preview',
+      {status: 412, error: {code: 'configuration.stale'}}],
+  };
+  for (const [name, [act, line, answer]] of Object.entries(pending)) {
+    const page = await steered();
+    const slow = hold();
+    page.reply(asked => asked === line ? slow.reply : undefined);
+    act(page);
+    await turns();
+    const sent = page.requested.length;
+    assert.equal(page.lines().includes(line), true, name);
+    boosted(page);
+    slow.release(answer);
+    await turns();
+    await page.stir();
+    assert.deepEqual(page.lines().slice(sent), [], name);
+    assert.equal(page.timers.size, 0, name);
+    assert.equal(page.listeners.size, 0, name);
+  }
+
+  // The refresh after a save.
+  const saving = await steered();
+  await saving.days.preview.onclick();
+  const receipt = hold();
+  saving.reply(line => line === 'PUT values' ? receipt.reply : undefined);
+  saving.days.save.onclick();
+  await turns();
+  boosted(saving);
+  receipt.release(undefined);
+  await turns();
+  assert.equal(saving.lines().at(-1), 'PUT values');
+  assert.equal(saving.timers.size, 0);
+
+  // htmx names each element that it removes. Only the root itself ends the editor, and then at once.
+  const swapped = await steered();
+  const cleanup = swapped.root.handlers['htmx:beforeCleanupElement'];
+  cleanup({target: swapped.ids.settings});
+  assert.equal(swapped.client.ended(), false);
+  cleanup({target: swapped.root});
+  assert.equal(swapped.timers.size, 0);
+  assert.equal(swapped.listeners.size, 0);
+  assert.equal(swapped.pageEvents.size, 0);
+
+  // The control: the same failure on a page that is still there keeps polling.
+  const stayed = await steered();
+  const slow = hold();
+  stayed.reply(line => line === 'GET status' ? slow.reply : undefined);
+  stayed.poll();
+  await turns();
+  slow.release(DOWN);
+  await turns();
+  assert.equal(stayed.timers.size, 1);
+  stayed.reply(() => undefined);
+  const sent = stayed.requested.length;
+  const [fire] = stayed.timers.values();
+  await fire();
+  assert.equal(stayed.requested.length, sent + 3);
+});
 
 test("every approved control comes from its descriptor and prints it as text", async () => {
   const {ids, days, flag, card, data} = await editor();
@@ -338,8 +834,6 @@ test("an uncertain save offers only its own repeat", async () => {
 
 test("a lost session removes every value", async () => {
   const {ids, days, left} = await editor(line => line === 'POST preview' ? {status: 401, error: {code: 'auth.required'}} : undefined);
-  ids['configuration-editor'].querySelector = selector =>
-    ids['configuration-editor'].children.length ? null : ids[selector.slice(1)];
   days.type('7');
   await days.preview.onclick();
   assert.equal(ids['configuration-editor'].textContent, 'Access expired. Sign in again.');

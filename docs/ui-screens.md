@@ -1,6 +1,6 @@
 # UI Screens Inventory
 
-**Status:** v1.259
+**Status:** v1.260
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
 **Last updated:** 2026-12-18
@@ -3391,6 +3391,7 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-25 | v1.260 | configuration editor (#1366) | **Configuration administration (new section):** the page behind **Admin → Configuration**: its filters, the saved target beside the observed values, preview, save, reset and restore, the repeat of a save whose reply was lost, what Back and Forward do, and what the page does when the session or the right to configure ends. **§4.25:** the activity window is read from the saved configuration once per request. |
 | 2026-12-18 | v1.258 | 1293 (#1293 round 6) | **§4.26:** one set of registry listeners per document, including after in-app navigation. |
 | 2026-12-18 | v1.259 | 1293 (#1293 round 6) | **§4.26:** registry requests use the shared sign-in redirect when the session ends. |
 | 2026-12-18 | v1.257 | 1293 (#1293, provider registry, round 5) | **§4.26:** the System register form gains the OAuth 2.0 inputs; the Business page's five create buttons become forms posted by `admin-auth.js` with the page proof. |
@@ -3669,3 +3670,9 @@ to the first imported value or a restore from history. **Save and apply** record
 revision may still be pending on other instances. Check the serving instance and the observation times.
 After a conflict, compare your draft with the refreshed target and preview it again. If the reply is lost,
 retry the original save. History shows the actor and time of each change.
+
+The browser never keeps this page in its history store: Back or Forward asks the server for it again, and
+an unsaved draft is not kept. When the server answers that the session has ended or that the person may no
+longer manage configuration, the page removes everything it shows and asks the person to sign in again,
+while a read-only setting, a revision that is no longer available, a draft made stale by another save and a
+store that cannot be reached keep the draft and say what to do next.

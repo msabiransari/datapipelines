@@ -4,7 +4,10 @@
   <div class="app-page-h">
     <h1 class="ds-headline u-m0">Configuration</h1>
   </div>
-  <div th:if="${isSuperAdmin == true}" id="configuration-editor" hx-boost="false">
+  <!-- hx-history="false" keeps this page out of htmx's history cache, which is sessionStorage: a snapshot would hold saved
+       values, drafts, history and actors, and Back would show them without asking the server. Back and Forward fetch the page
+       again instead, and the server decides again (ui-screens §5). -->
+  <div th:if="${isSuperAdmin == true}" id="configuration-editor" hx-boost="false" hx-history="false">
     <div role="search" class="u-mb-md">
       <label>Show
         <select id="visibility" class="ds-select" autocomplete="off">

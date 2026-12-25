@@ -7,14 +7,15 @@
   const { sameHead } = window.ConfigurationClient;
   const cards = new Map();
   const groups = new Map();
-  const client = window.ConfigurationClient.create(render, error => unavailable(error, null, true));
+  const client = window.ConfigurationClient.create(
+    render, error => unavailable(error, null, true), accessExpired, () => root.isConnected);
   let state, cursor, pinned, selection, pending;
   let busy = false;
   let frozen = false;
   let historyOrder = 0;
   let sequence = 0;
   const notice = text => { get('notice').textContent = text; };
-  const locked = () => busy || frozen || client.canRetry();
+  const locked = () => !state || busy || frozen || client.canRetry();
 
   /** A locked button keeps the keyboard focus, which the disabled attribute would drop. */
   const lock = (button, off) => button.setAttribute('aria-disabled', String(Boolean(off)));
@@ -126,7 +127,6 @@
   }
 
   function render(next) {
-    if (!root.isConnected || !get('settings')) return client.stop();
     const changed = !state || !sameHead(state.values, next.values);
     if (state && changed) headChanged(next);
     state = next;
@@ -209,7 +209,7 @@
   }
 
   async function previewRow(row) {
-    if (locked() || !state) return;
+    if (locked()) return;
     const change = proposed(row);
     if (change.problem) return invalid(row, change.problem);
     const proposal = { tag: state.tag, body: JSON.stringify({ changes: [change] }), edits: row.edits };
@@ -271,8 +271,8 @@
     'configuration.unavailable': 'Unknown. The server cannot reach the configuration store.'
   };
 
-  function signedOut() {
-    client.stop();
+  /** The client has already stopped for good. This drops everything it showed, whoever asked for the denied answer. */
+  function accessExpired() {
     clearHistory();
     state = null;
     pending = null;
@@ -301,8 +301,7 @@
 
   /** A failed [poll] waits for the next one. Asking again at once could loop on the same answer. */
   function unavailable(error, row, poll) {
-    if (!root.isConnected || !get('settings')) return;
-    if (error.status === 401 || error.status === 403 && error.code !== 'configuration.read_only') return signedOut();
+    if (client.ended()) return;
     const message = recovery[error.code] || 'Unknown. Could not confirm the server response.';
     if (error.code === 'configuration.incompatible') frozen = true;
     if (!error.status || error.status >= 500) unknown();
@@ -389,6 +388,14 @@
     filter();
   };
   window.addEventListener('pagehide', client.stop, { once: true });
-  window.addEventListener('pageshow', event => { if (event.persisted) window.location.reload(); });
+  const reload = event => { if (event.persisted) window.location.reload(); };
+  window.addEventListener('pageshow', reload);
+  /* A boosted link or Back replaces this region inside the same document, without a pagehide. */
+  root.addEventListener('htmx:beforeCleanupElement', event => {
+    if (event.target !== root) return;
+    client.stop();
+    window.removeEventListener('pagehide', client.stop);
+    window.removeEventListener('pageshow', reload);
+  });
   client.start();
 })();
