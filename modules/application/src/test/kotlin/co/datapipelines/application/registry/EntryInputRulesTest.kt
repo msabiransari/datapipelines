@@ -1,6 +1,8 @@
 package co.datapipelines.application.registry
 
+import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.authorization.EntryKind
+import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.withClue
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
@@ -41,6 +43,9 @@ class EntryInputRulesTest {
             "$callback#",
             "$callback next",
             "https:///cb",
+            "https://[2001:db8::1]:65536/cb",
+            "https://u@[2001:db8::1]/cb",
+            "http://[2001:db8::1]/cb",
             callback.padEnd(EntryInputRules.MAX_REDIRECT + 1, 'a'),
         ).forEach { redirect ->
             withClue(redirect) {
@@ -48,6 +53,36 @@ class EntryInputRulesTest {
                 EntryInputRules.pairRefusal(EntryKind.BROWSER, "https://app.example.test", redirect) shouldBe "entry_redirect_invalid"
             }
         }
+    }
+
+    @Test
+    fun `a native return of the longest length is accepted`() {
+        val longest = "https://app.example.test/cb".padEnd(EntryInputRules.MAX_REDIRECT, 'a')
+        EntryInputRules.pairRefusal(EntryKind.NATIVE, null, longest).shouldBeNull()
+    }
+
+    @Test
+    fun `the origin of a native return has the form the configured native origins and the client registry use`() {
+        val metadata = ProviderMetadataHttpClient(ObjectMapper())
+        listOf(
+            "https://App.Example.test" to "https://app.example.test",
+            "https://app.example.test:443" to "https://app.example.test",
+            "https://app.example.test:0" to "https://app.example.test",
+            "https://app.example.test:" to "https://app.example.test",
+            "https://app.example.test:8443" to "https://app.example.test:8443",
+            "https://App.example.test.:443" to "https://app.example.test.",
+            "https://[2001:DB8::1]" to "https://[2001:db8::1]",
+            "https://[2001:DB8::1]:443" to "https://[2001:db8::1]",
+            "https://[2001:db8::1]:8443" to "https://[2001:db8::1]:8443",
+        ).forEach { (configured, canonical) ->
+            withClue(configured) {
+                metadata.canonicalizeOrigin(configured) shouldBe canonical
+                metadata.extractOrigin("$configured/cb") shouldBe canonical
+                EntryInputRules.originOfReturn(EntryKind.NATIVE, "$configured/cb") shouldBe canonical
+            }
+        }
+        // A browser origin keeps the port it was given; only the default port is dropped.
+        EntryInputRules.canonicalOrigin("https://app.example.test:0") shouldBe "https://app.example.test:0"
     }
 
     @Test

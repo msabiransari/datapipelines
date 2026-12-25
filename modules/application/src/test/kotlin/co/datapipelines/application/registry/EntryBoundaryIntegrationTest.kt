@@ -320,7 +320,7 @@ class EntryBoundaryIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = ["https://[2001:DB8::1]:8443", "https://App.example.test.:443"])
+    @ValueSource(strings = ["https://[2001:DB8::1]:8443", "https://App.example.test.:443", "https://app.example.test:0"])
     fun `native entries require the configured origin at bind and the exact approved return at resolution`(origin: String) {
         val world = EntryWorld(rig)
         val redirect = "$origin/cb"

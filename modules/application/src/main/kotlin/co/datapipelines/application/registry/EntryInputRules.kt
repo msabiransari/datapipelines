@@ -28,7 +28,7 @@ internal object EntryInputRules {
         if (raw == null || raw.length > MAX_ORIGIN || FORBIDDEN.containsMatchIn(raw)) return null
         val uri = parse(EntryKind.BROWSER, raw) ?: return null
         val pathless = uri.rawPath.isNullOrEmpty() && uri.rawQuery == null && uri.rawFragment == null
-        return if (pathless) originOf(uri) else null
+        return if (pathless) originOf(EntryKind.BROWSER, uri) else null
     }
 
     /** Whether [raw] is one exact HTTPS return: an absolute URI with a host, no fragment, no wildcard, no surrounding space. */
@@ -43,7 +43,7 @@ internal object EntryInputRules {
         raw: String?,
     ): String? {
         if (raw.isNullOrEmpty() || raw.length > MAX_REDIRECT || FORBIDDEN.containsMatchIn(raw)) return null
-        return parse(kind, raw)?.let(::originOf)
+        return parse(kind, raw)?.let { originOf(kind, it) }
     }
 
     /** Null when the pair is a valid [kind] pair; otherwise the refusal reason. */
@@ -91,9 +91,17 @@ internal object EntryInputRules {
         host: String,
     ): Boolean = kind == EntryKind.NATIVE || STORABLE_HOST.matches(host.lowercase(Locale.ROOT))
 
-    private fun originOf(uri: URI): String {
+    /**
+     * A native return is compared with the configured native origins, so port 0 reads as the default port here as it does
+     * in `ProviderMetadataHttpClient.canonicalizeOrigin`, which writes that list. A browser origin keeps the port it names.
+     */
+    private fun originOf(
+        kind: EntryKind,
+        uri: URI,
+    ): String {
         val host = uri.host.lowercase(Locale.ROOT)
         val port = uri.port
-        return if (port == -1 || port == DEFAULT_HTTPS_PORT) "$HTTPS://$host" else "$HTTPS://$host:$port"
+        val defaultPort = port == -1 || port == DEFAULT_HTTPS_PORT || (kind == EntryKind.NATIVE && port == 0)
+        return if (defaultPort) "$HTTPS://$host" else "$HTTPS://$host:$port"
     }
 }
