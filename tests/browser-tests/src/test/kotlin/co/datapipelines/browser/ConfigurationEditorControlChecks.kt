@@ -93,7 +93,7 @@ internal class ConfigurationEditorControlChecks(
     private fun externalSettings() {
         for ((key, facts) in mapOf(FIXED to FIXED_FACTS, TOKEN to TOKEN_FACTS)) {
             val card = editor.card(key)
-            assertThat(card.locator("input, select, button")).hasCount(0)
+            assertThat(card.locator("input, select, [data-verb]")).hasCount(0)
             for ((name, text) in facts) assertThat(card.locator("[data-fact=$name]")).hasText(text)
         }
         assertThat(editor.card(TOKEN)).containsText("Its value is not shown. Changed through rotation.")
