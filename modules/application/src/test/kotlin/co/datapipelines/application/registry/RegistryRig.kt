@@ -12,6 +12,7 @@ import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.auth.SecretSealer
+import co.datapipelines.auth.SharedLoginDirectoryPort
 import co.datapipelines.auth.UserRepository
 import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.auth.business.BusinessProviderRegistryRepository
@@ -76,9 +77,16 @@ internal class RegistryRig(
     val business: BusinessAuthRegistryService = businessOver(bed.authority)
     val inactiveBusiness: BusinessAuthRegistryService = businessOver(bed.inactiveAuthority)
 
-    fun systemOver(authority: AuthorityTransitionRuntime) =
-        SystemAuthProviderService(
-            repository = providerRepo,
+    /**
+     * [repository] may be a spy of [providerRepo], so a case can hold a command after its caller check, and [directory] a
+     * spy of the shared login directory, so a case can count its reads (#1338 r6).
+     */
+    fun systemOver(
+        authority: AuthorityTransitionRuntime,
+        repository: AuthProviderRepository = providerRepo,
+        directory: SharedLoginDirectoryPort? = bed.sharedDirectory,
+    ) = SystemAuthProviderService(
+            repository = repository,
             userRepository = UserRepository(named),
             mfaRepository = MfaRepository(named),
             metadata =
@@ -91,6 +99,7 @@ internal class RegistryRig(
             transactionManager = bed.transactionManager,
             authority = authority,
             digester = digester,
+            sharedLoginDirectory = directory,
             entryRepository = entryRepo,
         )
 

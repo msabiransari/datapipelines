@@ -67,7 +67,6 @@ class EntryInputRulesTest {
         listOf(
             "https://App.Example.test" to "https://app.example.test",
             "https://app.example.test:443" to "https://app.example.test",
-            "https://app.example.test:0" to "https://app.example.test",
             "https://app.example.test:" to "https://app.example.test",
             "https://app.example.test:8443" to "https://app.example.test:8443",
             "https://App.example.test.:443" to "https://app.example.test.",
@@ -83,6 +82,19 @@ class EntryInputRulesTest {
         }
         // A browser origin keeps the port it was given; only the default port is dropped.
         EntryInputRules.canonicalOrigin("https://app.example.test:0") shouldBe "https://app.example.test:0"
+    }
+
+    /**
+     * #1338 r6 E11 (C2S-3): an explicit port is the port it names, for both kinds; only an omitted port and 443 are the
+     * HTTPS default. The older helper still reads port 0 as the default (#1396), so here the two forms part on purpose.
+     */
+    @Test
+    fun `an explicit port 0 is its own origin for a native return and for a browser return`() {
+        EntryInputRules.originOfReturn(EntryKind.NATIVE, "https://app.example.test:0/cb") shouldBe "https://app.example.test:0"
+        EntryInputRules.originOfReturn(EntryKind.BROWSER, "https://app.example.test:0/cb") shouldBe "https://app.example.test:0"
+        EntryInputRules.originOfReturn(EntryKind.NATIVE, "https://app.example.test/cb") shouldBe "https://app.example.test"
+        EntryInputRules.originOfReturn(EntryKind.NATIVE, "https://app.example.test:443/cb") shouldBe "https://app.example.test"
+        ProviderMetadataHttpClient(ObjectMapper()).extractOrigin("https://app.example.test:0/cb") shouldBe "https://app.example.test"
     }
 
     @Test

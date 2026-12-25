@@ -12,6 +12,7 @@ import co.datapipelines.auth.UserService
 import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.auth.WorkspaceRole
 import co.datapipelines.auth.WorkspaceService
+import co.datapipelines.web.sse.StreamBindingDirectory
 import co.datapipelines.web.sse.StreamVerdict
 import io.kotest.matchers.shouldBe
 import io.mockk.every
@@ -35,7 +36,8 @@ class ParameterEvaluationStreamAuthorityTest {
     private val users = mockk<UserService>()
     private val mfaRepository = mockk<MfaRepository>()
     private val now = 1_000_000L
-    private val authority = ParameterEvaluationStreamAuthority(liveness, workspaces, users, mfaRepository) { now }
+    private val directory = StreamBindingDirectory(userId)
+    private val authority = ParameterEvaluationStreamAuthority(liveness, workspaces, users, mfaRepository, directory.port) { now }
     private val subscriber =
         AuthenticatedPrincipal(
             userId = userId,
@@ -73,6 +75,15 @@ class ParameterEvaluationStreamAuthorityTest {
                 createdAt = Instant.EPOCH,
                 updatedAt = Instant.EPOCH,
             )
+    }
+
+    /** #1338 r6 S1 (C2S-2): a provider session's evaluation stream needs its live binding; a password one reads none. */
+    @Test
+    fun `a provider session's evaluation stream needs its live binding and a password session's stream reads no binding`() {
+        establishLiveSubscriber()
+        every { workspaces.contextFor(any(), opening.name) } returns opening
+
+        directory.assertEveryRow(subscriber, authority::verdict)
     }
 
     @Test

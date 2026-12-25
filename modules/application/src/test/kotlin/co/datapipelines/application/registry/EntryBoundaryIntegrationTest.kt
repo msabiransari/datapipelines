@@ -320,7 +320,7 @@ class EntryBoundaryIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = ["https://[2001:DB8::1]:8443", "https://App.example.test.:443", "https://app.example.test:0"])
+    @ValueSource(strings = ["https://[2001:DB8::1]:8443", "https://App.example.test.:443"])
     fun `native entries require the configured origin at bind and the exact approved return at resolution`(origin: String) {
         val world = EntryWorld(rig)
         val redirect = "$origin/cb"
@@ -364,6 +364,48 @@ class EntryBoundaryIntegrationTest {
             .shouldBeInstanceOf<EntryResolution.Denied>()
             .reason shouldBe
             NOT_APPROVED
+    }
+
+    /**
+     * #1338 r6 E11 (C2S-3): a native return on explicit port 0 is not the default-port origin. With only the default-port
+     * origin configured, or with `:0` written by the operator (canonicalised to the default as production does, #1396), a
+     * registered and approved `:0` return does not bind and nothing resolves. The control binds a default-port return.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = [NATIVE_ORIGIN, "$NATIVE_ORIGIN:0"])
+    fun `a native return on explicit port 0 does not bind against the default-port origin`(configured: String) {
+        val world = EntryWorld(rig)
+        val metadata = ProviderMetadataHttpClient(rig.mapper)
+        val trusted = BusinessTrustedOrigins(nativeRedirect = setOf(metadata.canonicalizeOrigin(configured)))
+        val listed = rig.businessOver(rig.bed.authority, trusted)
+        val entries = EntryFixture(rig.system, listed)
+        val portZero = "$NATIVE_ORIGIN:0/cb"
+        val command =
+            ClientCreateCmd("native-port0", "Port 0", "native", redirects = listOf(portZero, EXACT), audiences = listOf(AUDIENCE))
+        val client =
+            listed
+                .createClient(world.operator, command)
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>()
+                .value.client
+        val binding = world.binding(client.id, "native")
+        val approval = entries.approve(world.superAdmin, world.provider.id, origin = null, redirect = portZero, kind = "native")
+        val before = rows()
+
+        listed
+            .bindClientEntry(world.operator, client.id, entries.bindCommand(world.operator, client.id, approval, binding.id, AUDIENCE))
+            .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+            .reason shouldBe "entry_origin_mismatch"
+        rows() shouldBe before
+        world.registry
+            .resolveEntry(EntryFixture.request(client.id, world.provider.id, AUDIENCE, origin = null, redirect = portZero))
+            .shouldBeInstanceOf<EntryResolution.Denied>()
+            .reason shouldBe NOT_APPROVED
+
+        val control = entries.approve(world.superAdmin, world.provider.id, origin = null, redirect = EXACT, kind = "native")
+        entries.bind(world.operator, client.id, control, binding.id, AUDIENCE)
+        world.registry
+            .resolveEntry(EntryFixture.request(client.id, world.provider.id, AUDIENCE, origin = null, redirect = EXACT))
+            .shouldBeInstanceOf<EntryResolution.Resolved>()
     }
 
     private data class Shared(

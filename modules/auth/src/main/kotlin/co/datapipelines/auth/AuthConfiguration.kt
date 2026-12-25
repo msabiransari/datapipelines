@@ -411,7 +411,13 @@ class AuthConfiguration {
                     sharedLoginDirectory = sharedLoginDirectory.getIfAvailable(),
                     auditLogger = auditLogger,
                 ),
-            oidcSignedInBounce = OidcSignedInBounceFilter(jwtService, mfaRepository, authProperties),
+            oidcSignedInBounce =
+                OidcSignedInBounceFilter(
+                    jwtService = jwtService,
+                    mfaRepository = mfaRepository,
+                    authProperties = authProperties,
+                    sharedLoginDirectory = sharedLoginDirectory.getIfAvailable(),
+                ),
             loginRateLimit =
                 LoginRateLimitFilter(
                     clientAddressResolver,
