@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org" th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <div class="app-page-h">
+    <h1 class="ds-headline u-m0">Configuration</h1>
+  </div>
+  <div th:if="${isSuperAdmin == true}" id="configuration-editor" hx-boost="false">
+    <div role="search" class="u-mb-md">
+      <label>Show
+        <select id="visibility" class="ds-select">
+          <option value="editable">Editable</option>
+          <option value="all">All settings</option>
+          <option value="attention">Needs attention</option>
+        </select>
+      </label>
+      <label>Category <select id="category" class="ds-select"><option value="">All categories</option></select></label>
+      <label>Search settings <input type="search" class="ds-input" id="query" autocomplete="off"></label>
+      <button type="button" class="ds-button" id="clear">Clear filters</button>
+      <output id="count"></output>
+    </div>
+    <p id="fleet" role="status">Loading configuration…</p>
+    <p id="notice" role="status"></p>
+    <button type="button" class="ds-button" id="retry" hidden>Retry original save</button>
+    <div id="settings"></div>
+    <section class="ds-card">
+      <h2 class="ds-title">Revision history</h2>
+      <button class="ds-button" type="button" id="history">Load history</button>
+      <ol id="revisions"></ol>
+      <button class="ds-button" type="button" id="more" hidden>Older revisions</button>
+      <div id="comparison"></div>
+    </section>
+    <template id="actions">
+      <button class="ds-button" type="button" data-verb="configuration-reset">Reset to initial value</button>
+      <button class="ds-button" type="button" data-verb="configuration-restore" hidden>Undo by revision</button>
+      <button class="ds-button" type="button" data-verb="configuration-preview">Preview</button>
+      <button class="ds-button ds-button-primary" type="button" data-verb="configuration-save" disabled>Save and apply</button>
+    </template>
+    <script defer src="/js/csrf.js"></script>
+    <script defer src="/js/configuration-client.js"></script>
+    <script defer src="/js/configuration-fields.js"></script>
+    <script defer src="/js/configuration-editor.js"></script>
+  </div>
+</th:block>
+</html>

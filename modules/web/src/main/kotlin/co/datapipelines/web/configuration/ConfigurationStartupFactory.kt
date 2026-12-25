@@ -54,7 +54,8 @@ class ConfigurationCatalogConfiguration {
     ): SettingsCatalog = SettingsCatalogLoader(adapters).loadPackaged()
 
     @Bean
-    fun configurationSettingsAdapters(): SettingsAdapterRegistry = SettingsAdapterRegistry.PRODUCTION
+    fun configurationSettingsAdapters(window: ObjectProvider<ActivityWindow>): SettingsAdapterRegistry =
+        SettingsAdapterRegistry(listOf(ActivityWindowAdapter { window.ifAvailable }))
 
     @Bean
     fun activityOwnership(adapters: SettingsAdapterRegistry): ActivityOwnership = ActivityOwnership(adapters)

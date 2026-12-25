@@ -12,6 +12,9 @@ internal object CatalogFixture {
         checkNotNull(javaClass.getResourceAsStream("/configuration/catalog-types.yml")).use { it.readBytes().decodeToString() }
     }
 
+    val packagedAdapters: SettingsAdapterRegistry
+        get() = SettingsAdapterRegistry(listOf(WindowAdapter("datapipelines.ui.actively-developed-days")))
+
     val adapters: SettingsAdapterRegistry get() = SettingsAdapterRegistry(listOf(WindowAdapter()))
 
     fun load(

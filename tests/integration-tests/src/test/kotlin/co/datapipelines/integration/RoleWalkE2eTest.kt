@@ -87,6 +87,7 @@ class RoleWalkE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
     fun `every REST route answers each role exactly as auth-md §7-6 says`() {
         ensureSeeded()
         val routes = walkableRoutes()
+        routes.any { it.method == "GET" && it.pattern == "/admin/configuration" && it.permission == "configuration.manage" } shouldBe true
         // #460: ten literal metadata surfaces must participate in the doc-driven five-role walk.
         listOf("pipelines", "templates", "dashboards", "visualizations", "parameter-sets").forEach { family ->
             routes.any { it.pattern == "/api/v1/$family/tree" } shouldBe true

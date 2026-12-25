@@ -52,6 +52,7 @@ internal fun FleetServer.walksEverySession(site: FleetInstallation) {
     val api = ConfigurationApiClient(this)
     val (_, bare) = site.seatPerson("bare-admin", null, admin = true, workspace = null)
     for (cookie in listOf(FleetServer.session, bare)) {
+        verifyEditorPage(api, cookie, listOf(200))
         for ((method, route) in ROUTES) {
             withClue("super admin $method $route") {
                 val first = site.configurationLedger()
@@ -78,6 +79,7 @@ internal fun FleetServer.walksEverySession(site: FleetInstallation) {
         } +
             listOf("demoted super admin" to demotedCookie, "factor-reset super admin" to resetCookie, "anonymous" to null)
     for ((who, cookie) in refused) {
+        verifyEditorPage(api, cookie, if (cookie == null) listOf(302, 401) else listOf(401, 403))
         for ((method, route) in ROUTES) {
             withClue("$who $method $route") {
                 site.unchangedBy {
@@ -94,6 +96,21 @@ internal fun FleetServer.walksEverySession(site: FleetInstallation) {
     checkDeniedKeys(site, api)
 }
 
+private fun verifyEditorPage(
+    api: ConfigurationApiClient,
+    cookie: String?,
+    statuses: List<Int>,
+    headers: List<Pair<String, String>> = emptyList(),
+) {
+    val page = api.send(ConfigurationCall("GET", "/admin/configuration", cookie = cookie, headers = headers, origin = null))
+    withClue("configuration page status ${page.statusCode()} expected $statuses") {
+        (page.statusCode() in statuses) shouldBe true
+        page.answerCacheControl.orEmpty() shouldContain "no-store"
+        page.body().contains("id=\"configuration-editor\"") shouldBe (statuses == listOf(200))
+        page.body().contains("configuration-save") shouldBe (statuses == listOf(200))
+    }
+}
+
 private fun FleetServer.checkDeniedKeys(
     site: FleetInstallation,
     api: ConfigurationApiClient,
@@ -105,6 +122,8 @@ private fun FleetServer.checkDeniedKeys(
             }
     for (kind in kinds) {
         val key = post("/api/v1/auth/api-keys", kind)["key"].asText()
+        val credential = listOf("DP-API-Key" to key)
+        verifyEditorPage(api, null, listOf(401, 403), credential)
         for ((method, route) in ROUTES) {
             withClue("key $kind $method $route") {
                 site.unchangedBy {

@@ -31,6 +31,7 @@ import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
+import co.datapipelines.web.configuration.ActivitySetting
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
@@ -92,6 +93,12 @@ class ConfigurationCommandsIntegrationTest {
         exported["generation"].textValue() shouldBe base.generation.toString()
         exported["revision"].longValue() shouldBe 1
         for (part in listOf("values", "origins")) exported[part].fieldNames().asSequence().toSet() shouldBe packagedKeys()
+        packagedKeys() shouldBe setOf(ActivitySetting.KEY)
+        exported["values"][ActivitySetting.KEY].intValue() shouldBe ActivitySetting.DEFAULT_DAYS
+        val origin = exported["origins"][ActivitySetting.KEY]
+        origin["value"].intValue() shouldBe ActivitySetting.DEFAULT_DAYS
+        origin["input_kind"].asText() shouldBe "file"
+        origin["alias"].isNull shouldBe true
         live.changesNothing {
             packaged(live, "config-reset", *commandFlags(base, operation), stdin = RESET).shouldRefuse("unknown_key")
         }
@@ -102,6 +109,9 @@ class ConfigurationCommandsIntegrationTest {
         val replayed = live.changesNothing { packaged(live, *rotationArgs(base, operation)).payload() }
         replayed.toString() shouldBe first.toString().replace("\"replayed\":false", "\"replayed\":true")
         replayed["replayed"].booleanValue() shouldBe true
+        val rotated = packaged(live, "config-export").payload()
+        rotated["values"] shouldBe exported["values"]
+        rotated["origins"] shouldBe exported["origins"]
     }
 
     private fun packaged(
@@ -114,7 +124,7 @@ class ConfigurationCommandsIntegrationTest {
         return PackagedDpAdmin.run(store.database.database, *args, directory = outside, stdin = document.toByteArray())
     }
 
-    /** What the shipped catalog gives the database. It is empty until a release moves the first setting. */
+    /** What the shipped catalog gives the database. The first managed key is the activity window. */
     private fun packagedKeys(): Set<String> =
         AnnotationConfigApplicationContext(ConfigurationCatalogConfiguration::class.java).use { context ->
             context

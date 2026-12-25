@@ -421,6 +421,9 @@
           <a th:if="${navAdminAuth == true}" th:href="@{/admin/auth}" class="app-nav-link" data-nav-sub="admin-auth"
              th:classappend="${currentPath != null and #strings.startsWith(currentPath, '/admin/auth')} ? 'active' : null"
              th:attr="aria-current=${currentPath != null and #strings.startsWith(currentPath, '/admin/auth')} ? 'page' : null"><svg class="ds-icon ds-icon-sm" aria-hidden="true" focusable="false"><use href="/vendor/icons/lucide-sprite.svg#key"></use></svg><span class="app-rail-label">Auth</span></a>
+          <a th:if="${navConfiguration == true}" th:href="@{/admin/configuration}" class="app-nav-link" data-nav-sub="configuration"
+             hx-boost="false" th:classappend="${currentPath == '/admin/configuration'} ? 'active' : null"
+             th:attr="aria-current=${currentPath == '/admin/configuration'} ? 'page' : null"><svg class="ds-icon ds-icon-sm" aria-hidden="true" focusable="false"><use href="/vendor/icons/lucide-sprite.svg#settings"></use></svg><span class="app-rail-label">Configuration</span></a>
           <a th:href="@{/docs}" class="app-nav-link" data-nav-section="/docs"
              data-nav-group="Organisation" data-nav-label="Docs"
              th:classappend="${activeSection == '/docs'} ? 'active' : null"

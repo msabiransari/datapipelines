@@ -45,12 +45,8 @@ class UiConfigKeysSpecDriftTest {
 
     @Test
     fun `the shipped ui defaults pass the production rules`() {
-        // §7's closing rule, for this block: what a deployment that sets neither variable runs on
-        // must satisfy the production checks — a broken default is fixed at the data.
-        val report =
-            ConfigValidator.validate(
-                ConfigSnapshots.valid().copy(uiActivelyDevelopedDays = defaultOf("$PREFIX.actively-developed-days")),
-            )
+        val snapshot = ConfigSnapshots.valid().copy(uiActivelyDevelopedDays = defaultOf("$PREFIX.actively-developed-days"))
+        val report = ConfigValidator.validate(snapshot)
         report.violations shouldContainExactly emptyList()
     }
 

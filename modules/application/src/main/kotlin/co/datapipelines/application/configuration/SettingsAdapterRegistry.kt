@@ -159,7 +159,7 @@ class SettingsAdapterRegistry(
             }
 
     companion object {
-        /** No setting is editable in this release, so the production registry is empty. */
+        /** An adapter-free loader for isolated catalogs. The shipped registry is supplied by the composition root. */
         val PRODUCTION = SettingsAdapterRegistry(emptyList())
     }
 }

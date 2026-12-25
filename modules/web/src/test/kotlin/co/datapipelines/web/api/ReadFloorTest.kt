@@ -279,7 +279,7 @@ class ReadFloorTest {
         CONFIGURATION(
             floor = 5,
             permissions = setOf(Permission.CONFIGURATION_MANAGE),
-            matches = { path -> path.startsWith("/api/system/v1/admin/configuration/") },
+            matches = { path -> path == "/admin/configuration" || path.startsWith("/api/system/v1/admin/configuration/") },
         ),
 
         /** A super admin's dialog: which workspaces may see a datasource (D-R7). */

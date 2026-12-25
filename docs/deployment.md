@@ -15,6 +15,16 @@ This is **lighter than the core specs** — most operational concerns are the op
 
 ---
 
+
+#### Activity window on first start
+
+Before the first startup with managed settings, check `DATAPIPELINES_UI_ACTIVELY_DEVELOPED_DAYS`
+on the importing instance. Supply an integer from 1 to 36500 or keep the default of 14. The first
+successful import records the value and its source as the reset baseline. A bad initial value refuses
+the import. Correct it and retry. After import, even a malformed deployment override is ignored on
+restart. Change the window in **Admin → Configuration**. Only settings with an installed consumer,
+a supported control and an editable catalog definition are eligible.
+
 ## 2. Design Principles
 
 1. **One artifact, many deployments.** A single Docker image runs in dev, staging, prod. Configuration via env vars + mounted files; no build-time decisions.

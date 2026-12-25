@@ -4,6 +4,7 @@ import co.datapipelines.application.configuration.ConfigurationInputKind
 import co.datapipelines.application.configuration.ConfigurationSnapshotProvider
 import co.datapipelines.application.configuration.ConfigurationStore
 import co.datapipelines.application.configuration.SettingsCatalogLoader
+import co.datapipelines.web.configuration.ActivitySetting
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
@@ -326,6 +327,39 @@ class ConfigurationBootstrapIntegrationTest {
         database.configurationDocuments() shouldBe missing
         database.head() shouldBe upgraded
         database.imports() shouldBe 1
+    }
+
+    @Test
+    fun shippedImportAndRestart() {
+        val site = FleetInstallation.pristine.copy("editor_import")
+        val settings = site.database.bootProperties()
+        val password = settings.getValue("spring.datasource.password")
+        val baseline = """{"value":21,"input_kind":"environment","alias":"$CONFIGURATION_ACTIVITY_ALIAS"}"""
+        val boots = mutableSetOf<String>()
+        require(System.getenv(CONFIGURATION_ACTIVITY_ALIAS) == null)
+        val cases = listOf("21" to 21, "9" to 7, null to 7, "not-a-window" to 7)
+        for ((input, days) in cases) {
+            val env = input?.let { mapOf(CONFIGURATION_ACTIVITY_ALIAS to it) }.orEmpty()
+            val process = ConfigurationBootProcess.jar(childDirectory, settings, password, env)
+            FleetServer(process).use { server ->
+                server.awaitReady()
+                val api = ConfigurationApiClient(server)
+                val settingsNow = api.get("values").answerJson["data"]
+                val key = ActivitySetting.KEY
+                settingsNow["origins"][key] shouldBe parsedJson(baseline)
+                settingsNow["values"][key].intValue() shouldBe days
+                val status = api.get("status").answerJson["data"]
+                val serving = status["serving_boot_id"].asText()
+                boots.add(serving) shouldBe true
+                val instance = status["instances"].single { it["boot_id"].asText() == serving }
+                instance["settings"][key]["actual"].intValue() shouldBe days
+                server.active() shouldBe setOf(if (days == 21) 3 else 1)
+                if (days == 21) {
+                    api.save(ConfigurationApiClient.window(7), listOf(ConfigurationApiClient.tag(site.head()))).statusCode() shouldBe 200
+                }
+                site.head().revision shouldBe 2L
+            }
+        }
     }
 
     private fun wiredFallback(): ConfigurationBootInputs = ConfigurationBootInputs("21")

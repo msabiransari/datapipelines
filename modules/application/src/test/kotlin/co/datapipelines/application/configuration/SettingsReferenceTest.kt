@@ -159,9 +159,10 @@ class SettingsReferenceTest {
     }
 
     @Test
-    fun `the packaged catalog loads with no editable setting and the packaged tables hold every key`() {
-        val catalog = SettingsCatalogLoader().loadPackaged()
-        catalog.settings.count { it.definition.uiEditable } shouldBe 0
+    fun `the packaged catalog loads with one editable setting and the packaged tables hold every key`() {
+        val catalog = SettingsCatalogLoader(CatalogFixture.packagedAdapters).loadPackaged()
+        catalog.settings.filter { it.definition.uiEditable }.map { it.definition.key } shouldContainExactly
+            listOf("datapipelines.ui.actively-developed-days")
         catalog.settings.filter { it.definition.change.via == ChangeVia.FIXED }.map { it.definition.key } shouldContainExactly
             listOf(CatalogRules.METADATA_TARGET)
         catalog.reference.flatMap { it.keys }.sorted() shouldContainExactly catalog.settings.map { it.definition.key }.sorted()
@@ -175,7 +176,7 @@ class SettingsReferenceTest {
     ) {
         val settings = directory.resolve("settings.yml")
         Files.write(settings, checkNotNull(javaClass.getResourceAsStream(SettingsCatalogLoader.RESOURCE)).use { it.readBytes() })
-        val catalog = SettingsCatalogLoader().loadPackaged()
+        val catalog = SettingsCatalogLoader(CatalogFixture.packagedAdapters).loadPackaged()
         val blank =
             catalog.reference.joinToString("\n") {
                 "${SettingsReferenceRenderer.beginMarker(it.id)}\n${SettingsReferenceRenderer.endMarker(it.id)}"

@@ -36,6 +36,16 @@ import java.time.Instant
  */
 @Suppress("LargeClass") // the role inventory is one table (ui-screens §4.3e) and reads best as one class
 class RoleVisibilityRenderTest {
+    @Test
+    fun `configuration commands are only rendered for a super admin`() {
+        val admin = render("admin/configuration") { withRoles(isSuperAdmin = true) }
+        val member = render("admin/configuration") { withRoles(isSuperAdmin = false, canAdminWorkspace = true) }
+        listOf("preview", "save", "reset", "restore").forEach { action ->
+            admin shouldContain "data-verb=\"configuration-$action\""
+            member shouldNotContain "data-verb=\"configuration-$action\""
+        }
+    }
+
     // ------------------------------------------------------------------ the editors
 
     /**
