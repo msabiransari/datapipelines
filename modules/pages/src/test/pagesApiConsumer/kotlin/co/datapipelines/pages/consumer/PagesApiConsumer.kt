@@ -2,6 +2,7 @@ package co.datapipelines.pages.consumer
 
 import co.datapipelines.pages.CompileContext
 import co.datapipelines.pages.CompileResult
+import co.datapipelines.pages.CompiledDesign
 import co.datapipelines.pages.DesignCompiler
 import co.datapipelines.pages.FieldCheck
 import co.datapipelines.pages.FormatResult
@@ -10,6 +11,7 @@ import co.datapipelines.pages.LiveReadPolicy
 import co.datapipelines.pages.MeasureResult
 import co.datapipelines.pages.PageNavigation
 import co.datapipelines.pages.PageRenderer
+import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesField
 import co.datapipelines.pages.PagesPresentation
 import co.datapipelines.pages.PagesText
@@ -21,6 +23,7 @@ import co.datapipelines.pages.RenderAssets
 import co.datapipelines.pages.RenderPlan
 import co.datapipelines.pages.RenderRequest
 import co.datapipelines.pages.RenderResult
+import co.datapipelines.pages.SampleResult
 import co.datapipelines.pages.SourceReader
 
 /**
@@ -181,5 +184,39 @@ object PagesApiConsumer {
         when (val result = renderer.measureCanonical(plan, assets, presentation, navigation, limit)) {
             is MeasureResult.Fits -> result.length
             MeasureResult.Overflow -> -1
+        }
+
+    data class Frame(
+        val status: Int,
+        val code: String?,
+        val policy: String,
+        val bytes: ByteArray,
+    )
+
+    private fun SampleResult.Document.frame(): Frame = Frame(status, code, contentSecurityPolicy, body)
+
+    fun status(
+        status: Int,
+        presentation: PagesPresentation,
+        setting: String? = null,
+    ): Frame =
+        Pages
+            .statusDocuments()
+            .render(
+                status,
+                PagesTextKey.STATUS_LIMIT_EXCEEDED,
+                PagesTextKey.NAVIGATION_ERROR,
+                setting,
+                presentation,
+            ).frame()
+
+    fun sample(
+        design: CompiledDesign,
+        presentation: PagesPresentation,
+        limit: Long,
+    ): Frame =
+        when (val result = Pages.sampleRenderer().render(design, presentation, null, 1, limit)) {
+            is SampleResult.Document -> result.frame()
+            SampleResult.Overflow -> status(413, presentation, SampleResult.Overflow.setting)
         }
 }
