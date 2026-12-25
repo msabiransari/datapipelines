@@ -43,21 +43,22 @@ internal class DirectoryRepairRunbook(
         /** Block D: the losing Business link is deleted. */
         fun awardToSystem(link: UUID) = run("award-system", "source_id" to link)
 
-        /** Block E, for a person. */
+        /** Block E, for a person. The witnessed pair differs from the staged one only after block B. */
         fun restorePerson(
             person: UUID,
             email: String,
             provider: String,
             subject: String,
-        ) = restore("system_user", "system", person, person, email, provider, subject)
+            witnessed: Pair<String, String> = provider to subject,
+        ) = restore("system_user", "system", person, person, email, provider to subject, witnessed)
 
-        /** Block E, for a Business link. */
+        /** Block E, for a Business link, whose staged pair no block rewrites. */
         fun restoreLink(
             link: UUID,
             principal: UUID,
             issuer: String,
             subject: String,
-        ) = restore("business_identity_link", "business", link, principal, "", issuer, subject)
+        ) = restore("business_identity_link", "business", link, principal, "", issuer to subject, issuer to subject)
 
         /** Block E, for a V1 link restored after V2 has matched providers. */
         fun restoreV1Link(checkpointRow: String): Int = updateRepairBlock("restore-v1-link", "link_row" to checkpointRow)
@@ -111,8 +112,8 @@ internal class DirectoryRepairRunbook(
             sourceId: UUID,
             owner: UUID,
             email: String,
-            issuer: String,
-            subject: String,
+            staged: Pair<String, String>,
+            witnessed: Pair<String, String>,
         ) = run(
             "restore-row",
             "source_kind" to sourceKind,
@@ -120,8 +121,10 @@ internal class DirectoryRepairRunbook(
             "source_id" to sourceId,
             "owner_id" to owner,
             "email" to email,
-            "raw_issuer" to issuer,
-            "raw_subject" to subject,
+            "raw_issuer" to staged.first,
+            "raw_subject" to staged.second,
+            "witnessed_issuer" to witnessed.first,
+            "witnessed_subject" to witnessed.second,
         )
     }
 

@@ -76,10 +76,23 @@ class ProviderPinProviderRegistryContractTest {
 
     @Test
     fun `P9 - with local sign-in off, an expired B does not let A be disabled or revoked`() {
+        assertLastMethodKept { insertProvider("idp-b", expired = true) }
+    }
+
+    /** #1337 r14 N2: nobody can sign in through B while its namespace is not verified at its revision. */
+    @Test
+    fun `P9 - with local sign-in off, a B without a verified namespace does not let A be disabled or revoked`() {
+        assertLastMethodKept {
+            insertProvider("idp-b", expired = false, namespace = "QUARANTINED")
+            insertProvider("idp-c", expired = false, namespace = null)
+        }
+    }
+
+    private fun assertLastMethodKept(others: () -> Unit) {
         val props = AuthProperties(baseUrl = "http://localhost:8080", local = AuthProperties.Local(enabled = false))
         withTwoReplicas(props) { r1, _ ->
             val admin = RegistryContractFixtures.seedSuperAdmin(harness)
-            insertProvider("idp-b", expired = true)
+            others()
             val before = providerState(P)
             val outcomes =
                 mapOf(
@@ -120,10 +133,14 @@ class ProviderPinProviderRegistryContractTest {
             }
         }
 
-    /** A second active, System-enabled OIDC provider at revision 1; its metadata expired a minute ago or valid for an hour. */
+    /**
+     * A second active, System-enabled OIDC provider at revision 1; its metadata expired a minute ago or valid for an hour,
+     * with its namespace row in the state [namespace], or without one when null.
+     */
     private fun insertProvider(
         registration: String,
         expired: Boolean,
+        namespace: String? = "VERIFIED",
     ): UUID {
         val id = UUID.randomUUID()
         harness.migrator.update(
@@ -144,6 +161,15 @@ class ProviderPinProviderRegistryContractTest {
             "http://localhost:8080/login/oauth2/code/$registration",
             if (expired) -1 else MINUTES_VALID,
         )
+        namespace?.let { state ->
+            harness.migrator.update(
+                "INSERT INTO public.auth_provider_namespaces (provider_id, provider_revision, namespace_kind, namespace_value, " +
+                    "subject_rule_id, evidence_revision, state) VALUES (?, 1, 'oidc_issuer', ?, 'oidc:sub:v1', 'rev:1', ?)",
+                id,
+                "https://$registration.example",
+                state,
+            )
+        }
         return id
     }
 

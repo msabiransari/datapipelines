@@ -19,7 +19,8 @@
 --      gone, settled before or not, is settled only by a decision with outcome
 --      `source_removed` (`legacy_source_missing`).
 --      The staged `raw_issuer` and `raw_subject` are the checkpoint's observation
---      on both sides and no step writes them (r11 D4, r13 M2). A link, or a person
+--      on both sides and no step writes them (r11 D4, r13 M2), and neither does any
+--      step or repair write the witnessed pair kept beside them (r14 N1). A link, or a person
 --      with a directory reference, whose live row names another credential than its
 --      staged row (or than the row's accepted repair decision) is held
 --      CONFLICT_AMBIGUOUS_OWNER before anything is classified, on every pass. One
@@ -46,11 +47,16 @@
 --      legacy inventory, using the same rule as Business V3, with the staged subject
 --      or the one an accepted repair decision names. A released Business
 --      row whose link already has its binding (V3 ran) settles onto that binding;
---      no Business binding is ever inserted here.
+--      no usable Business binding is ever inserted here. Last, still only with
+--      complete inventory, every witnessed external credential of a settled row that
+--      no binding holds gets a REVOKED tombstone in its owner's name (r14 N1), unless
+--      another owner who is not settled yet names it: then it waits for that decision.
 --   5. Counts: V78's baseline counts and identity digest are never overwritten.
 --      A missing or substituted staged row, a settled row whose binding is gone
 --      or names another owner or credential, or a Business link with neither an
 --      inventory row nor its enrollment attempt, holds (`legacy_inventory_missing`).
+--      A witnessed credential that still has no row holds as the last reason
+--      (`witnessed_credential_unreserved`).
 --      Rows written after cutover are checked by both directions of mapping, not
 --      counted.
 --   6. CONFLICT_* rows are never moved by this script: only the audited repair
@@ -88,6 +94,8 @@ DECLARE
     conflict_rows         BIGINT := 0;
     quarantined_rows      BIGINT := 0;
     disputed_bound        BIGINT := 0;
+    witness_tombstones    BIGINT := 0;
+    unreserved_witnesses  BIGINT := 0;
     live_links            TEXT := '';
     next_hold_reason      TEXT := NULL;
 BEGIN
@@ -215,9 +223,9 @@ BEGIN
                 END IF;
 
                 IF person_identity_id IS NULL THEN
-                    -- The key LoginEmailNormalizer gives, whatever the collation (r11 D8): an ASCII value is keyed by
-                    -- auth_legacy_login_email_key; a repaired non-ASCII key is the operator's, as proved, and the format check
-                    -- below refuses it unless it is already lower case; a person with no key at all stays held.
+                    -- The key LoginEmailNormalizer gives, whatever the collation (r11 D8, r14 N4): a value whose live key is
+                    -- ASCII is keyed by auth_legacy_login_email_key; a repaired non-ASCII key is the operator's, as proved, and
+                    -- the format check below refuses it unless it is already lower case; a person with no key stays held.
                     staged_email := CASE
                         WHEN rec.staged_email IS NOT NULL
                             THEN COALESCE(public.auth_legacy_login_email_key(rec.staged_email), rec.staged_email)
@@ -252,6 +260,28 @@ BEGIN
                         UPDATE public.auth_directory_inventory
                            SET disposition = 'CONFLICT_UNREPRESENTABLE_EMAIL', conflict_detail = 'address the directory can not hold',
                                updated_at = NOW()
+                         WHERE inventory_generation = readiness.inventory_generation
+                           AND source_kind = 'system_user' AND source_id = rec.source_id;
+                        CONTINUE;
+                    END IF;
+                    -- A non-ASCII key can only be compared with proved keys: while another person's non-ASCII address has
+                    -- none, the two may be one login, so neither gets a directory row (r14 N4). An ASCII key does not wait.
+                    IF public.auth_legacy_login_email_key(staged_email) IS NULL AND EXISTS (
+                        SELECT 1
+                          FROM public.users o
+                          LEFT JOIN public.auth_directory_inventory oi
+                            ON oi.inventory_generation = readiness.inventory_generation
+                           AND oi.source_kind = 'system_user'
+                           AND oi.source_id = o.id
+                         WHERE o.kind = 'human'
+                           AND o.id <> rec.user_id
+                           AND o.auth_identity_id IS NULL
+                           AND oi.normalized_email IS NULL
+                           AND public.auth_legacy_login_email_key(o.email) IS NULL
+                    ) THEN
+                        UPDATE public.auth_directory_inventory
+                           SET disposition = 'CONFLICT_UNREPRESENTABLE_EMAIL',
+                               conflict_detail = 'another non-ASCII address is still unproved', updated_at = NOW()
                          WHERE inventory_generation = readiness.inventory_generation
                            AND source_kind = 'system_user' AND source_id = rec.source_id;
                         CONTINUE;
@@ -555,6 +585,91 @@ BEGIN
                    AND l.auth_binding_id IS NOT NULL
             $links$ USING readiness.inventory_generation;
         END IF;
+
+        -- A credential the upgrade witnessed is never freed by a repair (r14 N1). A settled row may have given it up (blocks B,
+        -- C, F and G): when no binding holds its key, a tombstone in the row's own name does, for good. It waits while another
+        -- owner who is not settled names the key, by the witnessed, staged, accepted or live pair, or through a registration
+        -- whose namespace is not known yet: Business V3 stops on a key somebody else owns, and the award is the operator's.
+        IF inventory.is_complete THEN
+            EXECUTE $tombstone$
+                WITH live (namespace_kind, namespace_value, subject, side, owner_id) AS (
+                    SELECT NULL::TEXT, NULL::TEXT, NULL::TEXT, NULL::TEXT, NULL::UUID WHERE FALSE
+            $tombstone$ || live_links || $tombstone$
+                ),
+                undecided AS (
+                    SELECT inv.side, inv.owner_id, pair.issuer, pair.subject
+                      FROM public.auth_directory_inventory inv
+                      LEFT JOIN public.users u ON inv.side = 'system' AND u.id = inv.source_id
+                     CROSS JOIN LATERAL (
+                         VALUES (inv.witnessed_issuer, inv.witnessed_subject),
+                                (inv.raw_issuer, inv.raw_subject),
+                                (inv.decision_accepted_issuer, inv.decision_accepted_subject),
+                                (u.provider, u.provider_subject)
+                     ) AS pair (issuer, subject)
+                     WHERE inv.inventory_generation = $1
+                       AND inv.disposition NOT IN ('RECONCILED', 'QUARANTINED_NO_EMAIL')
+                       AND (inv.side = 'business' OR pair.issuer NOT IN ('bootstrap', 'local'))
+                )
+                INSERT INTO public.auth_identity_bindings (
+                    id, identity_id, side, local_account_id,
+                    provider_id, provider_revision, namespace_kind, namespace_value, subject,
+                    state, ever_active, generation, revision, revoked_at
+                )
+                SELECT gen_random_uuid(), w.identity_id, w.side, w.owner_id,
+                       w.provider_id, w.provider_revision, w.namespace_kind, w.namespace_value, w.subject,
+                       'REVOKED', TRUE, nextval('public.auth_directory_generation_seq'), 1, NOW()
+                  FROM (
+                      SELECT DISTINCT ON (c.namespace_kind, c.namespace_value, c.subject) c.*, u.auth_identity_id AS identity_id
+                        FROM public.auth_directory_witnessed_credentials($1) c
+                        LEFT JOIN public.users u ON c.side = 'system' AND u.id = c.source_id
+                       WHERE c.settled
+                       ORDER BY c.namespace_kind, c.namespace_value, c.subject, c.source_kind, c.source_id
+                  ) w
+                 WHERE NOT EXISTS (
+                           SELECT 1 FROM public.auth_identity_bindings b
+                            WHERE b.namespace_kind = w.namespace_kind
+                              AND b.namespace_value = w.namespace_value
+                              AND b.subject = w.subject
+                       )
+                   AND NOT EXISTS (
+                           SELECT 1 FROM live l
+                            WHERE l.namespace_kind = w.namespace_kind
+                              AND l.namespace_value = w.namespace_value
+                              AND l.subject = w.subject
+                              AND (l.side <> w.side OR l.owner_id <> w.owner_id)
+                       )
+                   AND NOT EXISTS (
+                           SELECT 1 FROM undecided o
+                            WHERE o.subject = w.subject
+                              AND (o.side <> w.side OR o.owner_id <> w.owner_id)
+                              AND CASE o.side
+                                      WHEN 'business' THEN w.namespace_kind = 'oidc_issuer' AND o.issuer = w.namespace_value
+                                      ELSE NOT EXISTS (
+                                          SELECT 1
+                                            FROM public.auth_providers p
+                                            JOIN public.auth_provider_namespaces ns
+                                              ON ns.provider_id = p.id AND ns.provider_revision = p.revision
+                                             AND ns.state = 'VERIFIED'
+                                           WHERE p.registration_id = o.issuer
+                                             AND (ns.namespace_kind, ns.namespace_value)
+                                                 IS DISTINCT FROM (w.namespace_kind, w.namespace_value)
+                                      )
+                                  END
+                       )
+            $tombstone$ USING readiness.inventory_generation;
+            GET DIAGNOSTICS witness_tombstones = ROW_COUNT;
+
+            SELECT COUNT(*)
+              INTO unreserved_witnesses
+              FROM public.auth_directory_witnessed_credentials(readiness.inventory_generation) w
+             WHERE w.settled
+               AND NOT EXISTS (
+                   SELECT 1 FROM public.auth_identity_bindings b
+                    WHERE b.namespace_kind = w.namespace_kind
+                      AND b.namespace_value = w.namespace_value
+                      AND b.subject = w.subject
+               );
+        END IF;
     END IF;
 
     -- -----------------------------------------------------------------------
@@ -613,12 +728,26 @@ BEGIN
                  WHERE b.id IS NULL
             $q$ INTO unmatched_biz_links;
 
+            -- A tombstone of a credential a Business row witnessed has no link and is no orphan (r14 N1).
             EXECUTE $q$
                 SELECT COUNT(*)
                   FROM public.auth_identity_bindings b
                  WHERE b.side = 'business'
                    AND NOT EXISTS (SELECT 1 FROM business_auth.identity_links l WHERE l.auth_binding_id = b.id)
-            $q$ INTO orphan_biz_bindings;
+                   AND NOT (
+                       b.state = 'REVOKED'
+                       AND b.namespace_kind = 'oidc_issuer'
+                       AND EXISTS (
+                           SELECT 1 FROM public.auth_directory_inventory inv
+                            WHERE inv.inventory_generation = $1
+                              AND inv.source_kind = 'business_identity_link'
+                              AND inv.owner_id = b.local_account_id
+                              AND inv.witnessed_issuer = b.namespace_value
+                              AND inv.witnessed_subject = b.subject
+                              AND inv.decision_outcome IS DISTINCT FROM 'source_removed'
+                       )
+                   )
+            $q$ INTO orphan_biz_bindings USING readiness.inventory_generation;
         END IF;
     END IF;
 
@@ -652,6 +781,7 @@ BEGIN
                 THEN 'system_inventory_count_mismatch'
             WHEN unmatched_biz_links > 0 OR orphan_biz_bindings > 0 THEN 'business_bindings_unmatched'
             WHEN observed_biz <> expected_biz THEN 'business_inventory_count_mismatch'
+            WHEN unreserved_witnesses > 0 THEN 'witnessed_credential_unreserved'
             ELSE NULL
         END;
 
@@ -667,7 +797,7 @@ BEGIN
                outstanding_conflicts = inventory.unaudited_repairs + inventory.missing_sources + inventory.missing_bindings
                                        + conflict_rows + disputed_bound + unmatched_sys_users
                                        + orphan_sys_identities + inventory.unaccounted_biz_links + unmatched_biz_links
-                                       + orphan_biz_bindings,
+                                       + orphan_biz_bindings + unreserved_witnesses,
                quarantined_count = quarantined_rows,
                business_schema_detected = (inventory.business_exists OR inventory.inventory_lost OR readiness.business_schema_detected),
                hold_reason = next_hold_reason,
@@ -725,6 +855,8 @@ BEGIN
             'missing_bindings', inventory.missing_bindings,
             'business_inventory_lost', inventory.inventory_lost,
             'unaccounted_business_links', inventory.unaccounted_biz_links,
+            'witness_tombstones', witness_tombstones,
+            'unreserved_witnesses', unreserved_witnesses,
             'quarantined', quarantined_rows
         )
     );

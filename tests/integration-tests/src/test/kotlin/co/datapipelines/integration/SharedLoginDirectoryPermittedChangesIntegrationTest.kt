@@ -11,6 +11,7 @@ import co.datapipelines.auth.business.BusinessEnrollmentReservation
 import co.datapipelines.auth.business.BusinessSetupException
 import co.datapipelines.auth.business.VerifiedBusinessEnrollmentAttempt
 import co.datapipelines.authorization.BusinessAdminCommand
+import co.datapipelines.authorization.BusinessPrincipalStatus
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.throwables.shouldThrowAny
 import io.kotest.assertions.withClue
@@ -146,10 +147,49 @@ class SharedLoginDirectoryPermittedChangesIntegrationTest {
             attempts("ABORTED") shouldBe 1L
         }
 
+    /**
+     * #1337 r14 N1: the tombstone a repaired link leaves (block G) is to its principal what the binding of a link revoked
+     * before the upgrade is: enrolling, disabling, enabling and closing do the same to both principals.
+     */
+    @Test
+    fun `a principal with the tombstone of a repaired link behaves as one with a revoked link`() =
+        onReady("repaired_link", repairedLink = true) {
+            val (repaired, compared) = requireNotNull(repair)
+            val steps =
+                listOf<Pair<String, (UUID, String) -> Unit>>(
+                    "upgraded" to { _, _ -> },
+                    "enrolled" to { principal, name ->
+                        val link = business.stageVerifiedPendingLink(principal, "$name@example.test", "$name-new", provider, issuer)
+                        business.applied(BusinessAdminCommand.ActivateIdentityLink(link, 1L), administrator)
+                    },
+                    "disabled" to { principal, _ -> setStatus(principal, BusinessPrincipalStatus.DISABLED) },
+                    "enabled" to { principal, _ -> setStatus(principal, BusinessPrincipalStatus.ACTIVE) },
+                    "closed" to { principal, _ -> setStatus(principal, BusinessPrincipalStatus.REVOKED) },
+                )
+            steps.forEach { (name, step) ->
+                step(repaired, REPAIRED)
+                step(compared, COMPARED)
+                val states = bindingStates(repaired).map { it.replace(REPAIRED, "") }.sorted()
+                println("tombstone and revoked link, $name: $states")
+                withClue(name) {
+                    states.filter { ":-old:" in it } shouldBe listOf("business:-old:REVOKED")
+                    states shouldBe bindingStates(compared).map { it.replace(COMPARED, "") }.sorted()
+                }
+            }
+        }
+
+    private fun Ready.setStatus(
+        principal: UUID,
+        status: BusinessPrincipalStatus,
+    ) {
+        business.applied(BusinessAdminCommand.SetPrincipalStatus(principal, status, "contract"), administrator)
+    }
+
     /** An upgraded installation at `READY`, and the services of one replica of the application on it. */
     private inner class Ready(
         val db: UpgradedInstallation,
         ref: SharedE2e.SharedPostgresRef,
+        repairedLink: Boolean,
     ) : AutoCloseable {
         val federated = db.legacyUser("person@example.test", CORP, PERSON_SUBJECT)
         val storedLogin = db.secondConnection().storedLogin(federated)
@@ -159,8 +199,16 @@ class SharedLoginDirectoryPermittedChangesIntegrationTest {
         val harness = BusinessMetadataContractHarness(ref)
         val provider = db.provider(CORP)
 
+        /** The principal whose link comes back with another subject and is repaired, and one who had a link revoked before. */
+        val repair = if (repairedLink) db.businessHuman() to db.businessHuman() else null
+        private val contradicted = repair?.let { (repaired, _) -> db.legacyLink(repaired, issuer, "$REPAIRED-old", "ACTIVE") }
+
         init {
             db.legacyUser("local@example.test", "local", "local@example.test")
+            repair?.let { (_, compared) ->
+                db.legacyLink(compared, issuer, "$COMPARED-old", "REVOKED")
+                db.legacyLink(compared, issuer, "$COMPARED-current", "ACTIVE")
+            }
             db.migratePublic("78")
             val source = DriverManagerDataSource(ref.jdbcUrl, MetadataLogins.MIGRATOR, ref.password)
             val mapper = ObjectMapper()
@@ -169,6 +217,7 @@ class SharedLoginDirectoryPermittedChangesIntegrationTest {
                 DataSourceTransactionManager(source),
                 history = V78ProviderNamespaceHistory(db.jdbc, mapper),
             ).run() shouldBe 1
+            contradicted?.let(::acceptAnotherSubject)
             db.startDirectorySteps(business = true) shouldBe null
             db.migratePublic("latest")
             db.migrateBusiness("latest")
@@ -179,6 +228,14 @@ class SharedLoginDirectoryPermittedChangesIntegrationTest {
         val business = BusinessContractScenario(harness, replica)
         val operator = RegistryContractFixtures.seedSuperAdmin(harness)
         val administrator = business.administrator()
+
+        private fun acceptAnotherSubject(contradicted: UUID) {
+            val current = "$REPAIRED-current"
+            db.jdbc.update("UPDATE business_auth.identity_links SET subject = ? WHERE id = ?", current, contradicted) shouldBe 1
+            db.startDirectorySteps(business = true)
+            db.disposition(contradicted) shouldBe "CONFLICT_AMBIGUOUS_OWNER"
+            db.runbook.decide { acceptLinkCredential(contradicted, issuer, current) }
+        }
 
         fun reserve(
             principal: UUID,
@@ -227,6 +284,7 @@ class SharedLoginDirectoryPermittedChangesIntegrationTest {
     /** Makes [change] on an installation of its own and reconciles twice: still `READY`, every staged row as it was. */
     private fun onReady(
         name: String,
+        repairedLink: Boolean = false,
         change: Ready.() -> Unit,
     ) {
         val ref = SharedE2e.scratchDatabase("permitted_$name")
@@ -240,9 +298,9 @@ class SharedLoginDirectoryPermittedChangesIntegrationTest {
             issuer,
         )
         db.migrateBusiness("1")
-        Ready(db, ref).use { ready ->
+        Ready(db, ref, repairedLink).use { ready ->
             val staged = ready.stagedRows()
-            staged shouldHaveSize STAGED_ROWS
+            staged shouldHaveSize if (repairedLink) STAGED_ROWS + REPAIR_ROWS else STAGED_ROWS
             ready.change()
             repeat(2) { pass ->
                 db.reconcile()
@@ -263,5 +321,10 @@ class SharedLoginDirectoryPermittedChangesIntegrationTest {
 
         /** Two people and two links. */
         const val STAGED_ROWS = 4
+
+        /** The repaired link, and the revoked and the live link of the principal it is compared with. */
+        const val REPAIR_ROWS = 3
+        const val REPAIRED = "repaired"
+        const val COMPARED = "compared"
     }
 }

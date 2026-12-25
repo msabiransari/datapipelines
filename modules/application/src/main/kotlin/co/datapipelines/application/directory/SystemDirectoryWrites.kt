@@ -61,8 +61,9 @@ internal object SystemDirectoryWrites {
         // A reviewed OIDC alias is the same method as its issuer and keeps using the issuer's bindings.
         if (!credential.mayUseBindingOf(binding.providerId)) session.denied(SharedLoginDirectoryReasons.CREDENTIAL_UNAVAILABLE)
         returningRefusal(identity, binding)?.let { session.denied(it) }
+        // The stored revision is one of the binding's own registration: a return through an alias leaves the pair alone (r14 N3).
         val current =
-            if (binding.providerRevision == credential.providerRevision) {
+            if (binding.providerId != credential.providerId || binding.providerRevision == credential.providerRevision) {
                 binding
             } else {
                 requireNotNull(

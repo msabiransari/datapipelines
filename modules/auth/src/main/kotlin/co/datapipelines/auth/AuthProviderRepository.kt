@@ -11,6 +11,16 @@ import java.sql.Timestamp
 import java.time.Instant
 import java.util.UUID
 
+/** The one log line of a refused attempt: the registration ID and nothing about why, who or what was presented. */
+internal const val UNVERIFIED_SIGN_IN_REFUSED = "event=auth.provider.sign_in_refused registration_id={}"
+
+/**
+ * The one rule for "this registration may be signed in through" beyond its own state (#1337 r14 N2): its identity namespace
+ * is verified at the revision [row] carries. A missing, disputed or quarantined namespace row answers false.
+ */
+internal fun AuthProviderRepository.hasVerifiedNamespace(row: AuthProviderRow): Boolean =
+    findProviderNamespace(row.id, row.revision)?.isVerified == true
+
 /**
  * Primary-PostgreSQL JDBC repository for the shared identity provider registry (#1293 A01b, V77).
  *
@@ -170,7 +180,8 @@ class AuthProviderRepository(
 
     /**
      * The OTHER providers a System sign-in could use at [now] (#1293 round 5, R5-D12): active, System-enabled, not revoked,
-     * metadata not expired at [now] (a bound parameter), [excludedId] left out.
+     * metadata not expired at [now] (a bound parameter), [excludedId] left out. One without a verified namespace at its
+     * current revision completes no sign-in (#1337 r14 N2), so it is no remaining method.
      */
     fun countOtherUsableSystemProviders(
         excludedId: UUID,
@@ -179,10 +190,14 @@ class AuthProviderRepository(
         requireNotNull(
             jdbc.queryForObject(
                 """
-                SELECT count(*) FROM public.auth_providers
-                 WHERE state = 'ACTIVE' AND system_enabled = TRUE AND revoked_at IS NULL
-                   AND (metadata_expires_at IS NULL OR metadata_expires_at > ?)
-                   AND id <> ?
+                SELECT count(*) FROM public.auth_providers p
+                 WHERE p.state = 'ACTIVE' AND p.system_enabled = TRUE AND p.revoked_at IS NULL
+                   AND (p.metadata_expires_at IS NULL OR p.metadata_expires_at > ?)
+                   AND p.id <> ?
+                   AND EXISTS (
+                       SELECT 1 FROM public.auth_provider_namespaces ns
+                        WHERE ns.provider_id = p.id AND ns.provider_revision = p.revision AND ns.state = 'VERIFIED'
+                   )
                 """.trimIndent(),
                 Long::class.java,
                 Timestamp.from(now),

@@ -303,6 +303,12 @@ class ProviderRegistryRepositoriesIntegrationTest {
         val provider = insertSampleProvider(UUID.randomUUID())
         val now = Instant.now()
 
+        // #1337 r14 N2: no namespace row, or one that is not verified, completes no sign-in, so it is no remaining method.
+        providerRepo.countOtherUsableSystemProviders(UUID.randomUUID(), now) shouldBe 0L
+        providerRepo.upsertProviderNamespace(namespaceOf(provider, AuthProviderNamespaceRow.STATE_QUARANTINED))
+        providerRepo.countOtherUsableSystemProviders(UUID.randomUUID(), now) shouldBe 0L
+        providerRepo.upsertProviderNamespace(namespaceOf(provider, AuthProviderNamespaceRow.STATE_VERIFIED))
+
         // R5-D12: the changing provider is left out, and a provider whose metadata has expired is not usable.
         providerRepo.countOtherUsableSystemProviders(provider.id, now) shouldBe 0L
         providerRepo.countOtherUsableSystemProviders(UUID.randomUUID(), now) shouldBe 1L
@@ -319,6 +325,21 @@ class ProviderRegistryRepositoriesIntegrationTest {
         listOf(named.versionPresent, named.metadataDigest, named.jwksDigest) shouldBe listOf(true, "d".repeat(64), "e".repeat(64))
         providerRepo.findProviderSnapshot(UUID.randomUUID()).shouldBeNull()
     }
+
+    private fun namespaceOf(
+        provider: AuthProviderRow,
+        state: String,
+    ) = AuthProviderNamespaceRow(
+        providerId = provider.id,
+        providerRevision = provider.revision,
+        namespaceKind = NamespaceKind.OIDC_ISSUER,
+        namespaceValue = requireNotNull(provider.issuerUri),
+        subjectRuleId = ProviderNamespaceAdapterEvidence.DEFAULT_OIDC_RULE,
+        evidenceRevision = "oidc:rev:1",
+        state = state,
+        createdAt = Instant.now(),
+        updatedAt = Instant.now(),
+    )
 
     private fun insertSampleProvider(actorId: UUID): AuthProviderRow {
         val now = Instant.now()

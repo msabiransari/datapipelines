@@ -4,6 +4,7 @@ import co.datapipelines.MetadataLogins
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
@@ -117,7 +118,9 @@ internal class ProviderRegistryInventoryCompletenessStartupTest : SettledLossSta
         repeat(2) {
             boot(url, business = true)
             phase(url) shouldBe "READY"
-            bindings(url).filter { ":$person:" in it }.map { it.substringAfter(':') } shouldBe listOf("system:$person:sub-restored:ACTIVE")
+            // The credential V78 found keeps its key: the accepted one is active, the witnessed one is a tombstone.
+            bindings(url).filter { ":$person:" in it }.map { it.substringAfter(':') } shouldContainExactlyInAnyOrder
+                listOf("system:$person:sub-restored:ACTIVE", "system:$person:$Z_SUBJECT:REVOKED")
             LegacyDirectoryCheckpoint(owner(url), migrator(url)).stagedCredential(person) shouldBe staged
         }
     }

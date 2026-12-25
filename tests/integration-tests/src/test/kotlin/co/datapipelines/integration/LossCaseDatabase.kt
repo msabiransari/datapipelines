@@ -30,13 +30,14 @@ internal data class SavedStagedRow(
     val email: String?,
     val issuer: String,
     val subject: String,
+    val witnessed: Pair<String, String>,
     val outcome: String,
 ) {
     fun restore(decision: DirectoryRepairRunbook.Decision) =
         if (kind == LossKind.LINK) {
             decision.restoreLink(source, owner, issuer, subject)
         } else {
-            decision.restorePerson(source, requireNotNull(email), issuer, subject)
+            decision.restorePerson(source, requireNotNull(email), issuer, subject, witnessed)
         }
 }
 
@@ -116,7 +117,8 @@ internal class LossInstallationState(
     private fun stagedRow(state: LossState): SavedStagedRow =
         reader
             .query(
-                "SELECT owner_id, normalized_email, raw_issuer, raw_subject FROM public.auth_directory_inventory WHERE source_id = ?",
+                "SELECT owner_id, normalized_email, raw_issuer, raw_subject, witnessed_issuer, witnessed_subject " +
+                    "FROM public.auth_directory_inventory WHERE source_id = ?",
                 { rows, _ ->
                     SavedStagedRow(
                         source,
@@ -125,6 +127,7 @@ internal class LossInstallationState(
                         rows.getString("normalized_email"),
                         rows.getString("raw_issuer"),
                         rows.getString("raw_subject"),
+                        rows.getString("witnessed_issuer") to rows.getString("witnessed_subject"),
                         if (state.condition == LossCondition.SOURCE_REMOVED) {
                             DirectoryRepairRunbook.SOURCE_REMOVED
                         } else {

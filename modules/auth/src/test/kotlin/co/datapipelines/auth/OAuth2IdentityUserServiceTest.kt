@@ -22,6 +22,7 @@ import org.springframework.security.oauth2.core.AuthorizationGrantType
 import org.springframework.security.oauth2.core.OAuth2AccessToken
 import org.springframework.security.oauth2.core.OAuth2AuthenticationException
 import java.time.Instant
+import java.util.UUID
 import kotlin.time.TimeSource
 
 /**
@@ -49,6 +50,7 @@ class OAuth2IdentityUserServiceTest {
     private fun service(
         emailsUri: String? = "${stub.base}${OAuth2ProviderStub.EMAILS}",
         registered: AuthProviderRow? = null,
+        namespaceState: String? = AuthProviderNamespaceRow.STATE_VERIFIED,
     ) = OAuth2IdentityUserService(
         AuthProperties(
             oidc =
@@ -59,7 +61,16 @@ class OAuth2IdentityUserServiceTest {
         ),
         providerRepository =
             registered?.let { row ->
-                mockk<AuthProviderRepository> { every { findProviderByRegistrationId("github") } returns row }
+                val id = row.id
+                val revision = row.revision
+                val namespace =
+                    namespaceState?.let { state ->
+                        mockk<AuthProviderNamespaceRow> { every { isVerified } returns (state == AuthProviderNamespaceRow.STATE_VERIFIED) }
+                    }
+                mockk<AuthProviderRepository> {
+                    every { findProviderByRegistrationId("github") } returns row
+                    every { findProviderNamespace(id, revision) } returns namespace
+                }
             },
     )
 
@@ -216,8 +227,34 @@ class OAuth2IdentityUserServiceTest {
         line shouldNotContain "@"
     }
 
+    /** #1337 r14 N2: the access token goes nowhere, not even to user-info, while the registration's namespace is not verified. */
+    @Test
+    fun `an unverified registration gets no user-info and no emails request, and the log names the registration only`() {
+        val emails = "${stub.base}${OAuth2ProviderStub.EMAILS}"
+        val logs = SnapshotListAppender().apply { start() }
+        val logger = LoggerFactory.getLogger(OAuth2IdentityUserService::class.java) as Logger
+        logger.addAppender(logs)
+        val states = listOf(AuthProviderNamespaceRow.STATE_QUARANTINED, AuthProviderNamespaceRow.STATE_DISPUTED, null)
+        try {
+            states.forEach { state ->
+                failureOf {
+                    service(emailsUri = null, registered = registryRow(emails), namespaceState = state).loadUser(request())
+                } shouldBe OAuth2IdentityUserService.REGISTRATION_UNAVAILABLE
+            }
+        } finally {
+            logger.detachAppender(logs)
+        }
+
+        stub.recorded.size shouldBe 0
+        logs.messages() shouldBe List(states.size) { "event=auth.provider.sign_in_refused registration_id=github" }
+    }
+
     private fun registryRow(emailsUri: String?): AuthProviderRow =
-        mockk<AuthProviderRow> { every { this@mockk.emailsUri } returns emailsUri }
+        mockk<AuthProviderRow> {
+            every { id } returns UUID.fromString("00000000-0000-4000-8000-000000000655")
+            every { revision } returns 1L
+            every { this@mockk.emailsUri } returns emailsUri
+        }
 
     private companion object {
         const val OK = 200
