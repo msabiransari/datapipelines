@@ -576,7 +576,7 @@ class ExecutionsControllerTest {
         val paged = slot<ReadableResult>()
         every { cursor.jsonPage(capture(paged), 0L, null) } returns mapOf("rows" to emptyList<Any?>())
         authenticate(owner, method = AuthMethod.OIDC)
-        val admitted = SecurityContextHolder.getContext().authentication.principal as AuthenticatedPrincipal
+        val admitted = SecurityContextHolder.getContext().authentication?.principal as AuthenticatedPrincipal
 
         val csv = resultController.result(executionId, null, null, "csv")
 

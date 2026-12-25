@@ -1,17 +1,13 @@
 package co.datapipelines.integration
 
 import co.datapipelines.integration.E2eSession.asSession
+import co.datapipelines.web.executions.CsvDownload
+import co.datapipelines.web.executions.CsvDownloadConverter
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
-import jakarta.servlet.FilterChain
-import jakarta.servlet.ServletOutputStream
-import jakarta.servlet.WriteListener
-import jakarta.servlet.http.HttpServletRequest
-import jakarta.servlet.http.HttpServletResponse
-import jakarta.servlet.http.HttpServletResponseWrapper
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.TestConfiguration
@@ -19,30 +15,35 @@ import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Import
+import org.springframework.core.Ordered
+import org.springframework.http.HttpOutputMessage
+import org.springframework.http.MediaType
+import org.springframework.http.converter.HttpMessageConverter
 import org.springframework.test.context.TestPropertySource
-import org.springframework.web.filter.OncePerRequestFilter
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.OutputStream
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.sql.DriverManager
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * #1338 r7 V1 (C2T-2): an open CSV download of a provider session breaks at its next page once a super admin resets the
  * subscriber's identity, as a mid-download expiry does. The real directory, the real request filter, the real cursor and
  * the real identity reset; the result is five rows in pages of two, so the download reads three pages.
  *
- * No sleep decides the order: [FirstFlushHold] holds the server's writer inside its first flush (the header and page one
- * are already on the wire) until the test has committed the reset and released it, so the reset is known to precede the
- * judgement before page two. The controls hold the same way: the same provider download with no reset is complete, and a
+ * No sleep decides the order: [HoldingCsvConverter] holds the server's writer inside its first flush (the header and page
+ * one have been flushed to the response) until the test has committed the reset and released it, so the reset is known to
+ * precede the judgement before page two. It delegates every byte and the broken-download handling to the real
+ * [CsvDownloadConverter]; it only wraps the stream that converter hands the download. The controls hold the same way: the same provider download with no reset is complete, and a
  * password session is not cut by a reset of another person.
  *
  * The provider person stays seeded with its directory row after the class (the reset's audit row references it, as in
@@ -127,16 +128,14 @@ class CsvDownloadRevocationE2eTest : SharedOneProviderOidcE2eBase() {
         session: String,
         whileHeld: () -> Unit,
     ): Download {
-        val token = UUID.randomUUID().toString()
         val hold = Hold()
-        HOLDS[token] = hold
+        check(ARMED.compareAndSet(null, hold)) { "a held download is already armed" }
         val reader = Executors.newSingleThreadExecutor { r -> Thread(r, "csv1338-reader").apply { isDaemon = true } }
         try {
             val request =
                 HttpRequest
                     .newBuilder(URI.create("http://localhost:$port/api/v1/executions/$executionId/result?format=csv"))
                     .header("Cookie", E2eSession.cookieHeader(session))
-                    .header(HOLD_HEADER, token)
                     .GET()
                     .build()
             val received =
@@ -160,7 +159,7 @@ class CsvDownloadRevocationE2eTest : SharedOneProviderOidcE2eBase() {
             return received.get(HOLD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         } finally {
             hold.release.countDown()
-            HOLDS.remove(token)
+            ARMED.compareAndSet(hold, null)
             reader.shutdownNow()
         }
     }
@@ -330,37 +329,34 @@ class CsvDownloadRevocationE2eTest : SharedOneProviderOidcE2eBase() {
     }
 
     /**
-     * Holds the response of a request that names a registered [HOLD_HEADER] token inside its first flush: the bytes are
-     * flushed to the client first, then the writer waits for [Hold.release]. Every other request passes untouched.
+     * The real [CsvDownloadConverter] with one difference: the next download after a hold is armed writes through a stream
+     * that flushes to the response and then waits for [Hold.release] at its first flush. Ordered first, so it is the
+     * converter the CSV routes pick; every other write is the real converter's.
      */
-    internal class FirstFlushHold : OncePerRequestFilter() {
-        override fun doFilterInternal(
-            request: HttpServletRequest,
-            response: HttpServletResponse,
-            filterChain: FilterChain,
+    internal class HoldingCsvConverter(
+        private val real: CsvDownloadConverter,
+    ) : HttpMessageConverter<CsvDownload> by real,
+        Ordered {
+        override fun getOrder(): Int = Ordered.HIGHEST_PRECEDENCE
+
+        override fun write(
+            download: CsvDownload,
+            contentType: MediaType?,
+            outputMessage: HttpOutputMessage,
         ) {
-            val hold = request.getHeader(HOLD_HEADER)?.let(HOLDS::get)
+            val hold = ARMED.getAndSet(null)
             if (hold == null) {
-                filterChain.doFilter(request, response)
+                real.write(download, contentType, outputMessage)
                 return
             }
-            filterChain.doFilter(request, HoldingResponse(response, hold))
+            real.write(CsvDownload { stream -> download.writeTo(HoldingStream(stream, hold)) }, contentType, outputMessage)
         }
     }
 
-    private class HoldingResponse(
-        response: HttpServletResponse,
-        private val hold: Hold,
-    ) : HttpServletResponseWrapper(response) {
-        private val stream by lazy { HoldingStream(super.getOutputStream(), hold) }
-
-        override fun getOutputStream(): ServletOutputStream = stream
-    }
-
     private class HoldingStream(
-        private val delegate: ServletOutputStream,
+        private val delegate: OutputStream,
         private val hold: Hold,
-    ) : ServletOutputStream() {
+    ) : OutputStream() {
         override fun write(b: Int) = delegate.write(b)
 
         override fun write(
@@ -378,16 +374,12 @@ class CsvDownloadRevocationE2eTest : SharedOneProviderOidcE2eBase() {
         }
 
         override fun close() = delegate.close()
-
-        override fun isReady(): Boolean = delegate.isReady
-
-        override fun setWriteListener(listener: WriteListener) = delegate.setWriteListener(listener)
     }
 
     @TestConfiguration(proxyBeanMethods = false)
     internal class HoldConfiguration {
         @Bean
-        fun csv1338FirstFlushHold(): FirstFlushHold = FirstFlushHold()
+        fun csv1338HoldingCsvConverter(): HoldingCsvConverter = HoldingCsvConverter(CsvDownloadConverter())
     }
 
     companion object {
@@ -401,15 +393,14 @@ class CsvDownloadRevocationE2eTest : SharedOneProviderOidcE2eBase() {
 
         private const val ROWS = 5L
         private const val COMPLETE = "n\n1\n2\n3\n4\n5\n"
-        private const val HOLD_HEADER = "X-Csv1338-Hold"
         private const val HOLD_TIMEOUT_SECONDS = 30L
         private const val PIPELINE_PAGE = 200
         private const val OK = 200
         private const val CREATED = 201
         private const val CONFLICT = 409
 
-        /** The holds the server-side filter reads, by the token the request carries. */
-        private val HOLDS = ConcurrentHashMap<String, Hold>()
+        /** The hold the next CSV download takes; this class's own context serves no other CSV download. */
+        private val ARMED = AtomicReference<Hold?>(null)
 
         private val SECRET: String get() = SharedApp.jwtSecret
     }
