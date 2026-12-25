@@ -120,7 +120,7 @@
     row.target = target;
     const text = origin ? 'Saved target ' + show(target) + ' · Initial value ' + show(origin.value) + ' from ' +
       words(origin.input_kind) + (origin.alias ? ' ' + origin.alias : '') :
-      'Not stored here. Changed through ' + words(d.change_via) + '.';
+      (d.owner === 'database' ? 'Its value is not shown.' : 'Not stored here.') + ' Changed through ' + words(d.change_via) + '.';
     if (row.current.textContent !== text) row.current.textContent = text;
     report(row, d.key, state.status);
   }

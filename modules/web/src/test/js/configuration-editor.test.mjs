@@ -175,10 +175,12 @@ async function editor(answer = () => undefined) {
   const data = {catalog, values, history: sample('history'), detail: sample('history-detail')};
   data.head = {generation: values.generation, revision: values.revision};
   const limits = {...catalog.descriptors.find(d => d.key === 'test.window-note'), key: 'test.limits'};
-  catalog.descriptors.push({...limits, default: {kind: 'literal', value: {small: 2}}});
+  catalog.descriptors.push({...limits, owner: 'deployment', default: {kind: 'literal', value: {small: 2}}});
+  catalog.descriptors.push({...limits, key: 'test.credential', owner: 'database', change_via: 'rotation'});
   const reading = {status: 'applied', actual: 14, source: 'database', startup_input: {state: 'absent'}};
   data.status = {poll_seconds: 5, serving_boot_id: 'me',
-    instances: [{boot_id: 'me', instance_id: 'one', settings: {[window_.key]: reading}}]};
+    instances: [{boot_id: 'me', instance_id: 'one', settings: {[window_.key]: reading,
+      'test.credential': {status: 'unknown', reason_code: 'no_sample', actual: null, source: 'unknown'}}}]};
   const requested = [];
   const document = {hidden: false, createElement: tag => new El(tag), getElementById: id => ids[id],
     get activeElement() { return El.focused; }, addEventListener() {}, removeEventListener() {}};
@@ -228,6 +230,10 @@ test("every approved control comes from its descriptor and prints it as text", a
   assert.match(note.textContent, /Set it and restart\./);
   assert.match(days.article.textContent, /Applied on 1 of 1 reporting servers/);
   assert.match(card('test.limits').article.textContent, /\{"small":2\}/);
+  assert.match(card('test.limits').article.textContent, /Not stored here\./);
+  const credential = card('test.credential').article;
+  assert.match(credential.textContent, /Its value is not shown\. Changed through rotation\./);
+  assert.equal(credential.find('td')[2].textContent, 'Not reported');
 });
 
 test("a save needs its own preview, and a later edit survives the receipt", async () => {

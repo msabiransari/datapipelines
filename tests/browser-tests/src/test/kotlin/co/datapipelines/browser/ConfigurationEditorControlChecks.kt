@@ -82,7 +82,7 @@ internal class ConfigurationEditorControlChecks(
         assertThat(control(WAIT)).hasAccessibleName("Fixture wait (seconds)")
         assertThat(control(NOTE)).hasValue("")
         assertThat(control(NOTE)).hasAttribute("type", "text")
-        val targets = mapOf(ENABLED to "false", WAIT to "0", NOTE to "Empty text", TOKEN to "Absent")
+        val targets = mapOf(ENABLED to "false", WAIT to "0", NOTE to "Empty text")
         for ((key, text) in targets) assertThat(editor.card(key)).containsText("Saved target $text ·")
         control(NOTE).fill("sixsix")
         action(NOTE, "preview").click()
@@ -96,6 +96,8 @@ internal class ConfigurationEditorControlChecks(
             assertThat(card.locator("input, select, button")).hasCount(0)
             for ((name, text) in facts) assertThat(card.locator("[data-fact=$name]")).hasText(text)
         }
+        assertThat(editor.card(TOKEN)).containsText("Its value is not shown. Changed through rotation.")
+        assertThat(editor.card(TOKEN).locator("tbody td").nth(ACTUAL)).hasText("Not reported")
         assertThat(page.locator("#settings [data-fact=change_via]").getByText("fixed")).hasCount(1)
     }
 
@@ -134,6 +136,7 @@ internal class ConfigurationEditorControlChecks(
         const val TOTAL = 9
         const val EDITING = 3
         const val MAX_TABS = 5
+        const val ACTUAL = 2
         val FIXED_FACTS =
             mapOf(
                 "change_via" to "fixed",
@@ -144,6 +147,7 @@ internal class ConfigurationEditorControlChecks(
         val TOKEN_FACTS =
             mapOf(
                 "change_via" to "rotation",
+                "default" to "Absent",
                 "apply_mode" to "next request",
                 "instructions" to "Issue a new token, then revoke the old one.",
             )

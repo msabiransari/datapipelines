@@ -151,7 +151,8 @@
       line.dataset.boot = boot.boot_id;
       add(line, 'td', boot.instance_id + (serving ? ' (serving this page)' : '') + ' · ' + boot.boot_id);
       add(line, 'td', (states[reading.status] || 'Unknown') + (reading.reason_code ? ': ' + words(reading.reason_code) : ''));
-      add(line, 'td', (reading.reason_code === 'expired' ? 'Last known ' : '') + show(reading.actual));
+      const known = reading.status !== 'unknown' || reading.reason_code === 'expired';
+      add(line, 'td', (reading.reason_code === 'expired' ? 'Last known ' : '') + show(known ? reading.actual : reading.actual ?? undefined));
       add(line, 'td', reading.source ? words(reading.source) : show(undefined));
       add(line, 'td', startup(reading.startup_input));
       add(line, 'td', 'Applied ' + show(boot.applied_revision) + ', attempted ' + show(boot.attempted_revision));
