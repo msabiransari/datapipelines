@@ -80,6 +80,7 @@ own-module      co.datapipelines.jsrendered.JsRenderedEngineFilesTest  walks up 
 waived-for-cost co.datapipelines.application.transition.TransitionCoordinatorIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.transition.WriteRecoverySweepIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.browser.JsRenderedLineAreaBrowserTest  starts a container or context: GenericContainer, PostgreSQLContainer; deferred coverage tracked by #1003
+waived-for-cost co.datapipelines.browser.ConfigurationEditorBrowserTest  starts a container or context: GenericContainer, PostgreSQLContainer, SpringApplicationBuilder
 waived-for-cost co.datapipelines.browser.ClientLibraryEmbedBrowserTest  starts a container or context: GenericContainer, PostgreSQLContainer; deferred coverage tracked by #1003
 own-module      co.datapipelines.datasources.DuckDbMemoryFormParityTest  lists the working directory (Path.of("")) before and after only to prove nothing was written there; reads no repository file
 own-module      co.datapipelines.datasources.ReadOnlyConnectionModeMssqlIntegrationTest  reaches the root only to read its own module (modules/datasources/src/test/.../MssqlConnectivityIntegrationTest.kt)

@@ -12,7 +12,7 @@ class ConfigurationReleaseHistoryTest {
     @Test
     fun publishedHistory() {
         val committed = checkNotNull(javaClass.getResourceAsStream("/configuration/previous-published-settings.yml")).use { it.readBytes() }
-        val packaged = SettingsCatalogLoader().loadPackaged()
+        val packaged = SettingsCatalogLoader(CatalogFixture.packagedAdapters).loadPackaged()
         packaged.releases.isNotEmpty() shouldBe true
         historyProblems(SettingsCatalogLoader.loadPublished(committed), packaged) shouldBe emptyList()
 

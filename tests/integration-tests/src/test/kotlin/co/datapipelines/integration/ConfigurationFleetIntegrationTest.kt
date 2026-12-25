@@ -88,7 +88,7 @@ class ConfigurationFleetIntegrationTest : SharedOneProviderOidcE2eBase() {
     }
 
     @Test
-    fun deploymentOwnedStartup() {
+    fun shippedWindowIsManagedAndUnrelatedStartupChecksStillRun() {
         fleet {
             val external = FleetInstallation.pristine.copy("external")
             val managed = FleetInstallation.initialized.copy("refusals")
@@ -96,9 +96,10 @@ class ConfigurationFleetIntegrationTest : SharedOneProviderOidcE2eBase() {
             val editable = listOf(FleetCatalog.EDITABLE.option)
             val theme = QUIET_TIMERS + ("datapipelines.ui.theme" to "no-such-theme")
             val bootstrap = QUIET_TIMERS + ("datapipelines.bootstrap.datasources-file" to "/none/datasources.yml")
+            val badInput = FleetInstallation.pristine.copy("invalid_window")
             val refusals =
                 listOf<Pair<String, () -> FleetServer>>(
-                    "${ActivitySetting.KEY} 'x1' must be an integer" to { launch(external, SHIPPED, activityInput("x1")) },
+                    "Configuration startup refused (input_unavailable)." to { launch(badInput, SHIPPED, activityInput("x1")) },
                     "datapipelines.ui.theme 'no-such-theme' matches no vendored" to { launch(managed, editable, properties = theme) },
                     "datapipelines.bootstrap.datasources-file is set but" to { launch(managed, editable, properties = bootstrap) },
                 )
@@ -632,7 +633,7 @@ class ConfigurationFleetIntegrationTest : SharedOneProviderOidcE2eBase() {
     private fun FleetServer.count(text: String): Int = logs().split(text).size - 1
 
     private companion object {
-        /** Any option that names no catalog leaves the packaged one, whose activity setting stays with the deployment. */
+        /** Any option that names no catalog leaves the packaged one, which manages the activity window. */
         val SHIPPED = listOf("shipped")
         const val TIMERS = "datapipelines.configuration"
 

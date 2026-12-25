@@ -195,6 +195,13 @@ internal fun FleetInstallation.seatPerson(
     return id to E2eSession.cookieHeader(jwt)
 }
 
+internal fun FleetInstallation.memberships(person: UUID): Int =
+    requireNotNull(migrator.queryForObject("SELECT count(*) FROM public.workspace_members WHERE user_id = ?", Int::class.java, person))
+
+/** Whether a server with Business on has run on this database: only that boot creates the service schema. */
+internal fun FleetInstallation.holdsBusinessSchema(): Boolean =
+    requireNotNull(migrator.queryForObject("SELECT to_regclass('business_auth.installation') IS NOT NULL", Boolean::class.java))
+
 internal fun FleetInstallation.demoteFromSuperAdmin(person: UUID) =
     migrator.update("UPDATE public.users SET is_admin = FALSE WHERE id = ?", person)
 

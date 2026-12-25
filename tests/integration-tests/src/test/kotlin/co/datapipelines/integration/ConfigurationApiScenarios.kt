@@ -12,8 +12,10 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldStartWith
+import java.net.URI
 import java.net.http.HttpResponse
 import java.sql.Timestamp
+import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -43,82 +45,310 @@ internal fun FleetInstallation.shouldHoldNo(text: String) {
     }
 }
 
-/**
- * The seven routes as each kind of caller sends them. A live super admin with current MFA succeeds with and without a
- * workspace; every other member role, a demoted or factor-reset super admin, both key kinds and an anonymous caller get the
- * existing denial with no configuration data, and nothing is written.
- */
-internal fun FleetServer.walksEverySession(site: FleetInstallation) {
-    val api = ConfigurationApiClient(this)
-    val (_, bare) = site.seatPerson("bare-admin", null, admin = true, workspace = null)
-    for (cookie in listOf(FleetServer.session, bare)) {
-        for ((method, route) in ROUTES) {
-            withClue("super admin $method $route") {
-                val first = site.configurationLedger()
-                val result = api.answerRoute(site, method, route, cookie)
-                result.statusCode() shouldBe 200
-                result.answerJson.hasNonNull("data") shouldBe true
-                result.answerCacheControl!! shouldContain "no-store"
-                val count = if (method == "PUT") 2 else 0
-                site.configurationLedger().let {
-                    it.revisions shouldBe first.revisions + count
-                    it.receipts shouldBe first.receipts + count
-                    it.successes shouldBe first.successes + count
-                }
-            }
-        }
-    }
-    val (demoted, demotedCookie) = site.seatPerson("demoted-admin", "workspace_admin", admin = true)
-    site.demoteFromSuperAdmin(demoted)
-    val (reset, resetCookie) = site.seatPerson("reset-admin", "workspace_admin", admin = true)
-    site.resetFactor(reset)
-    val refused =
-        listOf("viewer", "author", "promoter", "workspace_admin").map { role ->
-            role to site.seatPerson("member-$role", role, admin = false).second
-        } +
-            listOf("demoted super admin" to demotedCookie, "factor-reset super admin" to resetCookie, "anonymous" to null)
-    for ((who, cookie) in refused) {
-        for ((method, route) in ROUTES) {
-            withClue("$who $method $route") {
-                site.unchangedBy {
-                    val answer = api.answerRoute(site, method, route, cookie)
-                    (answer.statusCode() in setOf(401, 403)) shouldBe true
-                    answer.answerCode!! shouldStartWith "auth."
-                    answer.shouldHideReceipt()
-                    answer.answerJson.has("data") shouldBe false
-                    answer.answerCacheControl!! shouldContain "no-store"
-                }
-            }
-        }
-    }
-    checkDeniedKeys(site, api)
+/** What one kind of refused caller gets: an HTML reader of the page, any other reader of it, and each route. */
+internal data class ConfigurationRefusal(
+    val status: Int,
+    val code: String,
+    val reason: String? = null,
+    /** Where an HTML reader is sent, or null when the refusal itself is the answer. */
+    val location: String? = null,
+    val sessionRemoved: Boolean = false,
+)
+
+/** A caller of the walk. [cookie] is its whole `Cookie` header: a caller without a session still sends the CSRF pair. */
+private class ConfigurationCaller(
+    val who: String,
+    val refusal: ConfigurationRefusal,
+    val cookie: String?,
+    val credential: Pair<String, String>? = null,
+) {
+    /** What the request carried, by name only. */
+    val carrier = credential?.first ?: if (E2eSession.COOKIE + "=" in cookie.orEmpty()) E2eSession.COOKIE else "none"
+
+    fun sends(call: ConfigurationCall) = call.copy(cookie = cookie, headers = call.headers + listOfNotNull(credential))
 }
 
-private fun FleetServer.checkDeniedKeys(
+/**
+ * The page and the seven routes as each kind of caller sends them, in one [business] setting that the database confirms. A
+ * live super admin with current MFA succeeds as a member, with no membership, and at the end on an instance without an active
+ * workspace. Every other caller gets its own existing refusal with no configuration data, and nothing is written. A refused
+ * write carries all that a valid one carries except the authority, so no refusal here is one of a missing CSRF token.
+ */
+internal fun FleetServer.walksEverySession(
     site: FleetInstallation,
-    api: ConfigurationApiClient,
+    business: Boolean,
 ) {
-    val kinds =
-        listOf("""{"name":"config-endpoint","kind":"endpoint"}""") +
-            listOf("author", "promoter", "workspace_admin").map { role ->
-                """{"name":"config-mcp-$role","kind":"mcp","role":"$role"}"""
-            }
-    for (kind in kinds) {
-        val key = post("/api/v1/auth/api-keys", kind)["key"].asText()
-        for ((method, route) in ROUTES) {
-            withClue("key $kind $method $route") {
-                site.unchangedBy {
-                    val call = api.routeCall(site, method, route, null).let { it.copy(headers = it.headers + ("DP-API-Key" to key)) }
-                    val answer = api.send(call)
-                    (answer.statusCode() in setOf(401, 403)) shouldBe true
-                    answer.answerJson.has("data") shouldBe false
-                    answer.answerCacheControl!! shouldContain "no-store"
-                    answer.shouldHideReceipt()
-                }
+    withClue("the service schema of the Business setting") { site.holdsBusinessSchema() shouldBe business }
+    println("1366-caller|http|business=$business")
+    val api = ConfigurationApiClient(this)
+    val (bareId, bare) = site.seatPerson("bare-admin", null, admin = true, workspace = null)
+    site.memberships(bareId) shouldBe 0
+    api.admits(site, "super admin, member", FleetServer.session)
+    api.admits(site, "super admin, no membership", bare)
+    for (role in listOf("viewer", "author", "promoter", "workspace_admin")) {
+        val member = site.seatPerson("member-$role", role, admin = false).second
+        api.refuses(site, ConfigurationCaller(role, ROLE_REQUIRED, member))
+    }
+    for (role in listOf("workspace_admin", null)) {
+        checkLostSessions(site, api, role)
+        checkDemotion(site, api, role)
+    }
+    val sessionless = "${E2eSession.CSRF_COOKIE}=${E2eSession.CSRF_TOKEN}"
+    api.refuses(site, ConfigurationCaller("no session", NO_SESSION, sessionless))
+    checkDeniedKeys(site, api, sessionless)
+    val bearer = "Authorization" to "Bearer ${UUID.randomUUID()}"
+    api.refuses(site, ConfigurationCaller("an unverified Business bearer", NO_SESSION, sessionless, bearer))
+    site.memberships(bareId) shouldBe 0
+    // Last: nothing on this site has an active workspace after it.
+    checkEmptyInstance(site, api, bareId, bare)
+}
+
+/** The page and every route answer this caller, and only its own two saves are written. */
+private fun ConfigurationApiClient.admits(
+    site: FleetInstallation,
+    who: String,
+    cookie: String,
+) {
+    for (accept in listOf(HTML, null)) {
+        val page = send(pageCall(accept).copy(cookie = cookie))
+        observed(who, page, E2eSession.COOKIE)
+        withClue("$who page") {
+            page.statusCode() shouldBe 200
+            page.answerCacheControl.orEmpty() shouldContain "no-store"
+            page.body().contains("id=\"configuration-editor\"") shouldBe true
+            page.body().contains("configuration-save") shouldBe true
+            page.body().contains("href=\"/admin/configuration\"") shouldBe true
+        }
+    }
+    for ((method, route) in ROUTES) {
+        withClue("$who $method $route") {
+            val first = site.configurationLedger()
+            val result = answerRoute(site, method, route, cookie)
+            observed(who, result, E2eSession.COOKIE)
+            result.statusCode() shouldBe 200
+            result.answerJson.hasNonNull("data") shouldBe true
+            result.answerCacheControl!! shouldContain "no-store"
+            val count = if (method == "PUT") 2 else 0
+            site.configurationLedger().let {
+                it.revisions shouldBe first.revisions + count
+                it.receipts shouldBe first.receipts + count
+                it.successes shouldBe first.successes + count
             }
         }
     }
 }
+
+/** The page for both kinds of reader and every route refuse this caller in its own way, and nothing is written. */
+private fun ConfigurationApiClient.refuses(
+    site: FleetInstallation,
+    caller: ConfigurationCaller,
+) {
+    val refusal = caller.refusal
+    for (accept in listOf(HTML, null)) {
+        val page = site.unchangedBy { send(caller.sends(pageCall(accept))) }
+        observed(caller.who, page, caller.carrier)
+        withClue("${caller.who} page as ${accept ?: "any type"}") {
+            if (accept == null || refusal.location == null) {
+                page.shouldRefuse(refusal)
+            } else {
+                page.statusCode() shouldBe 302
+                val sent = page.headers().firstValue("Location").orElse("")
+                (if (refusal.location == NO_WORKSPACE_PAGE) URI(sent).path else sent) shouldBe refusal.location
+                page.answerCacheControl.orEmpty() shouldContain "no-store"
+            }
+            for (part in listOf("configuration-editor", ActivitySetting.KEY)) (part in page.body()) shouldBe false
+            page.shouldTreatSession(refusal)
+        }
+    }
+    for ((method, route) in ROUTES) {
+        withClue("${caller.who} $method $route") {
+            val answer = site.unchangedBy { send(caller.sends(routeCall(site, method, route, null))) }
+            observed(caller.who, answer, caller.carrier)
+            answer.shouldRefuse(refusal)
+            answer.shouldHideReceipt()
+            answer.shouldTreatSession(refusal)
+        }
+    }
+}
+
+private fun pageCall(accept: String?) =
+    ConfigurationCall("GET", "/admin/configuration", headers = listOfNotNull(accept?.let { "Accept" to it }), origin = null)
+
+private fun ConfigurationAnswer.shouldRefuse(refusal: ConfigurationRefusal) {
+    statusCode() shouldBe refusal.status
+    answerCode shouldBe refusal.code
+    refusal.reason?.let { answerJson["error"]["details"]["reason"].textValue() shouldBe it }
+    headers().firstValue("Location").isPresent shouldBe false
+    answerJson.has("data") shouldBe false
+    (ActivitySetting.KEY in body()) shouldBe false
+    answerCacheControl!! shouldContain "no-store"
+}
+
+/** A session that is refused for itself is removed from the browser. Any other refusal leaves the cookie alone. */
+private fun ConfigurationAnswer.shouldTreatSession(refusal: ConfigurationRefusal) {
+    val named = headers().allValues("Set-Cookie").filter { it.startsWith(E2eSession.COOKIE + "=") }
+    withClue("the session cookie is removed") {
+        named.any { it.startsWith(E2eSession.COOKIE + "=;") && "Max-Age=0" in it } shouldBe refusal.sessionRemoved
+        named.size shouldBe if (refusal.sessionRemoved) 1 else 0
+    }
+}
+
+/** One line of the caller table's evidence. It names what the request carried and never its value. */
+private fun observed(
+    who: String,
+    answer: ConfigurationAnswer,
+    carrier: String,
+) {
+    val request = answer.request()
+    val body = answer.body().takeIf { it.startsWith("{") }?.let { answer.answerJson["error"] }
+    val fields =
+        listOf(
+            who,
+            request.method(),
+            request.uri().path,
+            request.headers().firstValue("Accept").orElse("-"),
+            carrier,
+            if (request.headers().firstValue(E2eSession.CSRF_HEADER).isPresent) "pair" else "exempt: DP-API-Key",
+            answer.statusCode(),
+            answer.headers().firstValue("Location").orElse("-"),
+            body?.get("code")?.textValue() ?: "-",
+            body?.get("details")?.get("reason")?.textValue() ?: "-",
+        )
+    println("1366-caller|http|" + fields.joinToString("|"))
+}
+
+/** A super admin who is admitted first and whose session or second factor then ends. A null [role] is no membership. */
+private fun checkLostSessions(
+    site: FleetInstallation,
+    api: ConfigurationApiClient,
+    role: String?,
+) {
+    val state = if (role == null) "no membership" else "member"
+    val workspace = role?.let { FleetInstallation.WORKSPACE }
+    val name = "lost-${role ?: "bare"}"
+    val (person, cookie) = site.seatPerson(name, role, admin = true, workspace = workspace)
+    val seats = if (role == null) 0 else 1
+    site.memberships(person) shouldBe seats
+    val now = Instant.now()
+
+    fun signedAgain(
+        subject: UUID = person,
+        mfaAt: Long? = null,
+        expiresAt: Instant = now.plusSeconds(HOUR_SECONDS),
+    ) = E2eSession.cookieHeader(
+        E2eSession.jwt(
+            SharedApp.jwtSecret,
+            subject.toString(),
+            "$name@e2e.test",
+            workspace,
+            mfaAt = mfaAt,
+            seedAuthenticator = false,
+            expiresAt = expiresAt,
+        ),
+    )
+    val system = requireNotNull(site.migrator.queryForObject("SELECT id FROM public.users WHERE kind = 'system'", UUID::class.java))
+    val aged = now.epochSecond - SESSION_HOURS * HOUR_SECONDS - MINUTE_SECONDS
+    // The token signed again without a change is admitted, so what follows is refused for the changed claim alone.
+    api.admits(site, "super admin, $state, signed again", signedAgain())
+    val changed =
+        listOf(
+            ConfigurationCaller("expired session, $state", EXPIRED, signedAgain(expiresAt = now.minusSeconds(MINUTE_SECONDS))),
+            ConfigurationCaller("aged second factor, $state", FACTOR, signedAgain(mfaAt = aged)),
+            ConfigurationCaller("the system identity, $state", INVALID, signedAgain(subject = system)),
+        )
+    changed.forEach { api.refuses(site, it) }
+    api.admits(site, "super admin, $state", cookie)
+    site.resetFactor(person)
+    api.refuses(site, ConfigurationCaller("factor reset, $state", FACTOR, cookie))
+    site.memberships(person) shouldBe seats
+}
+
+/** A super admin who is admitted first and then demoted. Without a membership the server finds no workspace for the person either. */
+private fun checkDemotion(
+    site: FleetInstallation,
+    api: ConfigurationApiClient,
+    role: String?,
+) {
+    val state = if (role == null) "no membership" else "member"
+    val seats = if (role == null) 0 else 1
+    val workspace = role?.let { FleetInstallation.WORKSPACE }
+    val (demoted, demotedCookie) = site.seatPerson("demoted-${role ?: "bare"}", role, admin = true, workspace = workspace)
+    site.memberships(demoted) shouldBe seats
+    api.admits(site, "super admin, $state, before the demotion", demotedCookie)
+    site.demoteFromSuperAdmin(demoted)
+    api.refuses(site, ConfigurationCaller("demoted super admin, $state", if (role == null) NO_WORKSPACE else ROLE_REQUIRED, demotedCookie))
+    site.memberships(demoted) shouldBe seats
+}
+
+private fun checkDeniedKeys(
+    site: FleetInstallation,
+    api: ConfigurationApiClient,
+    sessionless: String,
+) {
+    fun mint(
+        kind: String,
+        role: String? = null,
+    ): String {
+        val fields = listOfNotNull("name" to "config-$kind-${role ?: "key"}", "kind" to kind, role?.let { "role" to it })
+        val body = fields.joinToString(",", "{", "}") { (name, value) -> "\"$name\":\"$value\"" }
+        val answer = api.send(ConfigurationCall("POST", "/api/v1/auth/api-keys", body.encodeToByteArray()))
+        val key = answer.answerJson["data"]?.get("key")?.textValue()
+        println("1366-mint|http|$kind|${role ?: "-"}|${answer.statusCode()}|key present: ${key != null}")
+        // A kind that cannot be minted fails here and is never skipped.
+        withClue("minting a key of kind $kind") { (answer.statusCode() to (key != null)) shouldBe (201 to true) }
+        return requireNotNull(key)
+    }
+    val agents = listOf("author", "promoter", "workspace_admin").associateWith { mint("mcp", it) }
+    val others = listOf("endpoint", "server", "dashboard").associateWith { mint(it) }
+    val keys =
+        agents.map { (role, key) -> Triple("mcp key, $role", "mcp", key) } +
+            others.map { (kind, key) -> Triple("$kind key", kind, key) }
+    for ((who, kind, key) in keys) {
+        val refusal = ConfigurationRefusal(403, "endpoint.key_kind_refused", reason = "${kind}_key_off_surface")
+        api.refuses(site, ConfigurationCaller(who, refusal, null, "DP-API-Key" to key))
+    }
+    val elsewhere =
+        listOf(
+            "the mcp key as a bearer" to ("Authorization" to "Bearer ${agents.getValue("workspace_admin")}"),
+            "the server key as a promotion key" to ("DP-Promotion-Key" to others.getValue("server")),
+        )
+    for ((who, credential) in elsewhere) api.refuses(site, ConfigurationCaller(who, NO_SESSION, sessionless, credential))
+}
+
+/** The qualified person keeps the page and every route while no workspace of the instance is active. The state is read on both sides. */
+private fun checkEmptyInstance(
+    site: FleetInstallation,
+    api: ConfigurationApiClient,
+    person: UUID,
+    cookie: String,
+) {
+    fun noWorkspaceAtAll() {
+        site.count("SELECT count(*) FROM public.workspaces WHERE is_deleted = FALSE AND deactivated_at IS NULL") shouldBe 0
+        site.memberships(person) shouldBe 0
+        val content = api.send(ConfigurationCall("GET", "/api/v1/pipelines", cookie = cookie, origin = null))
+        observed("super admin, empty instance", content, E2eSession.COOKIE)
+        content.statusCode() shouldBe 404
+        content.answerCode shouldBe "workspace.not_found"
+    }
+    site.migrator.update("UPDATE public.workspaces SET deactivated_at = now() WHERE deactivated_at IS NULL")
+    withClue("before the empty instance's probes") { noWorkspaceAtAll() }
+    api.admits(site, "super admin, empty instance", cookie)
+    withClue("after the empty instance's probes") { noWorkspaceAtAll() }
+}
+
+private const val HTML = "text/html"
+private const val NO_WORKSPACE_PAGE = "/workspaces"
+private const val MINUTE_SECONDS = 60L
+private const val HOUR_SECONDS = 3600L
+
+/** The default of `datapipelines.auth.jwt.ttl-hours`, which this fleet does not set. */
+private const val SESSION_HOURS = 8L
+private val ROLE_REQUIRED = ConfigurationRefusal(403, "auth.role_required")
+private val NO_WORKSPACE = ConfigurationRefusal(404, "workspace.not_found", location = NO_WORKSPACE_PAGE)
+private val NO_SESSION = ConfigurationRefusal(401, "auth.api_key.missing", location = "/login")
+private val EXPIRED = ConfigurationRefusal(401, "auth.session.expired", location = "/login", sessionRemoved = true)
+private val INVALID = ConfigurationRefusal(401, "auth.session.invalid", location = "/login", sessionRemoved = true)
+private val FACTOR = ConfigurationRefusal(401, "auth.mfa_required", location = "/login?error=mfa_required", sessionRemoved = true)
 
 /** The call of one route, as the walk sends it: the save is a no-change replay-free edit at the current tag. */
 internal fun ConfigurationApiClient.routeCall(

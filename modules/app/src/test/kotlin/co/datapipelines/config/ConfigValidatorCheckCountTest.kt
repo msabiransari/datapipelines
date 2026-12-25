@@ -4,6 +4,7 @@ import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
+import org.springframework.mock.env.MockEnvironment
 import java.io.File
 
 /**
@@ -31,6 +32,18 @@ class ConfigValidatorCheckCountTest {
         declared shouldContain "checkRequiredKeys"
 
         declared.size shouldBe ConfigValidator.CHECK_COUNT
+    }
+
+    @Test
+    fun managedActivitySkipsOnlyTheDeploymentCheck() {
+        val environment = MockEnvironment().withProperty("datapipelines.ui.actively-developed-days", "invalid")
+        val managed = ConfigValidator.snapshotFrom(environment, activityManaged = true)
+        val external = ConfigValidator.snapshotFrom(environment, activityManaged = false)
+        managed.uiActivelyDevelopedDays shouldBe null
+        external.uiActivelyDevelopedDays shouldBe "invalid"
+        val healthy = ConfigSnapshots.valid()
+        ConfigValidator.validate(healthy.copy(uiActivelyDevelopedDays = managed.uiActivelyDevelopedDays)).violations shouldBe emptyList()
+        ConfigValidator.validate(healthy.copy(uiActivelyDevelopedDays = external.uiActivelyDevelopedDays)).violations.size shouldBe 1
     }
 
     /**

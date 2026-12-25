@@ -13,6 +13,7 @@ import java.io.File
 
 /** Whole-reference coverage complements the domain-specific default and validation guards. */
 class ConfigurationReferenceSpecDriftTest {
+    private val activityKey = co.datapipelines.web.configuration.ActivitySetting.KEY
     private val inventory = ConfigurationReferenceInventory
     private val doc by lazy { File(inventory.root, "docs/configuration.md").readText() }
     private val resourceDir = File(inventory.root, "modules/app/src/main/resources")
@@ -144,7 +145,13 @@ class ConfigurationReferenceSpecDriftTest {
         val documented = inventory.rows(doc.substringBefore("## 4."))
         missingFrom(documented) shouldContainExactly emptyList()
         missingFrom(documented - bound) shouldContainExactly listOf(bound)
-        val catalog = SettingsCatalogProbe.settings(SettingsCatalogProbe.load(SettingsCatalogProbe.packaged().first)).map { it.key }.toSet()
+        val catalog =
+            SettingsCatalogProbe
+                .settings(
+                    SettingsCatalogProbe.load(SettingsCatalogProbe.packaged().first, listOf(activityKey)),
+                ).map {
+                    it.key
+                }.toSet()
         missingFrom(catalog - bound) shouldContainExactly listOf(bound)
     }
 
@@ -153,7 +160,9 @@ class ConfigurationReferenceSpecDriftTest {
         val (bytes, entries) = SettingsCatalogProbe.packaged()
         entries shouldBe 1
         bytes.contentEquals(File(inventory.root, SettingsCatalogProbe.RESOURCE).readBytes()) shouldBe true
-        val catalog = SettingsCatalogProbe.load(bytes)
+        shouldThrow<RuntimeException> { SettingsCatalogProbe.load(bytes) }.message.orEmpty() shouldContain "MISSING_ADAPTER $activityKey"
+        val catalog = SettingsCatalogProbe.load(bytes, listOf(activityKey))
+        SettingsCatalogProbe.settings(catalog).filter { it.editable }.map { it.key } shouldContainExactly listOf(activityKey)
         val keys = SettingsCatalogProbe.settings(catalog).map { it.key }.toSet()
 
         keys.sorted() shouldContainExactly inventory.rows(doc.substringBefore("## 4.")).sorted()
@@ -201,7 +210,7 @@ class ConfigurationReferenceSpecDriftTest {
     @Test
     fun `catalog aliases are exactly the environment names the shipped configuration reads`() {
         val shipped = shippedByPattern()
-        val settings = SettingsCatalogProbe.settings(SettingsCatalogProbe.load(SettingsCatalogProbe.packaged().first))
+        val settings = SettingsCatalogProbe.settings(SettingsCatalogProbe.load(SettingsCatalogProbe.packaged().first, listOf(activityKey)))
         settings.map { it.key }.shouldNotBeEmpty()
         settings.forEach { setting ->
             val names = shipped[setting.key].orEmpty().mapNotNull { ENV_NAME.find(it)?.groupValues?.get(1) }.distinct()
@@ -218,7 +227,7 @@ class ConfigurationReferenceSpecDriftTest {
     @Test
     fun `typed catalog defaults agree with the shipped fallback values and posture files`() {
         val shipped = shippedByPattern()
-        val settings = SettingsCatalogProbe.settings(SettingsCatalogProbe.load(SettingsCatalogProbe.packaged().first))
+        val settings = SettingsCatalogProbe.settings(SettingsCatalogProbe.load(SettingsCatalogProbe.packaged().first, listOf(activityKey)))
         // The provider entries that ship are two examples. A provider's own defaults are its binding's, checked in auth.
         val compared = settings.filter { it.key in shipped && !it.key.startsWith("datapipelines.auth.oidc.providers[]") }
         compared.size shouldBeGreaterThan compared.count { it.default["kind"].textValue() != "literal" }

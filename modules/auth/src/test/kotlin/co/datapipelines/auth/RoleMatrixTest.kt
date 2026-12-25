@@ -6,6 +6,7 @@ import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.Test
+import java.time.Instant
 import java.util.UUID
 
 /**
@@ -266,6 +267,27 @@ class RoleMatrixTest {
                 legacyKey.holds(permission) shouldBe false
             }
         }
+    }
+
+    /** #1366: a job runs as the system identity, for a workspace or for the instance. Neither may configure the server. */
+    @Test
+    fun `a job principal never holds the configuration permission`() {
+        val actor =
+            User(
+                id = UUID.randomUUID(),
+                email = UserService.SYSTEM_ACTOR_EMAIL,
+                displayName = UserService.SYSTEM_ACTOR_DISPLAY_NAME,
+                provider = UserService.SYSTEM_PROVIDER,
+                providerSubject = UserService.SYSTEM_ACTOR_SUBJECT,
+                isActive = true,
+                isAdmin = false,
+                createdAt = Instant.EPOCH,
+                updatedAt = Instant.EPOCH,
+                kind = UserKind.SYSTEM,
+            )
+        val jobs = listOf(SystemActorPrincipals.forInstance(actor), SystemActorPrincipals.forWorkspace(actor, workspaceId, "acme"))
+        jobs.map { it.holds(Permission.CONFIGURATION_MANAGE) } shouldBe listOf(false, false)
+        superAdminSession().holds(Permission.CONFIGURATION_MANAGE) shouldBe true
     }
 
     @Test

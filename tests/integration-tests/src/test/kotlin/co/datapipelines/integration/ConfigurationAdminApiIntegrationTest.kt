@@ -54,7 +54,7 @@ class ConfigurationAdminApiIntegrationTest {
                 val site = FleetInstallation.revised.copy("api_sessions_$business")
                 val properties = Fleet.QUIET_TIMERS + ("datapipelines.business.enabled" to "$business")
                 val server = fleet.start(site, properties = properties)
-                withClue("business enabled: $business") { server.walksEverySession(site) }
+                withClue("business enabled: $business") { server.walksEverySession(site, business) }
                 server.close()
             }
         }

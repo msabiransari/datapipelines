@@ -22,7 +22,8 @@ class ConfigurationPreflightPackagedIntegrationTest {
         outside.toRealPath().startsWith(PackagedDpAdmin.repoRoot().toPath().toRealPath()) shouldBe false
         val installation = UpgradeInstallation.preModule("packaged")
         val database = installation.database
-        preview(database, 0, """{"mode":"import","changes":[],"errors":[]}""" + "\n")
+        val row = """{"key":"datapipelines.ui.actively-developed-days","version":1,"policy":"BOTH","input":14,"proposed":14}"""
+        preview(database, 0, """{"mode":"import","changes":[$row],"errors":[]}""" + "\n")
 
         val settings = database.bootProperties()
         ConfigurationBootProcess.jar(outside, settings, settings.getValue("spring.datasource.password")).use { it.awaitReady() }

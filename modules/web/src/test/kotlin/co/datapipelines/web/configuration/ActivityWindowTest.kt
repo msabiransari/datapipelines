@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.node.TextNode
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.support.DefaultListableBeanFactory
 
 class ActivityWindowTest {
     private val served = ServedSettings(observations = AcceptingObservations()).initialized().apply { coordinator.reconcile() }
@@ -60,6 +61,11 @@ class ActivityWindowTest {
     fun `the setting is managed exactly when this build has a consumer for it`() {
         ActivityOwnership(served.adapters).managed shouldBe true
         ActivityOwnership(SettingsAdapterRegistry.PRODUCTION).managed shouldBe false
+        val beans = DefaultListableBeanFactory()
+        beans.registerSingleton("activityWindow", window)
+        val shipped = ConfigurationCatalogConfiguration().configurationSettingsAdapters(beans.getBeanProvider(ActivityWindow::class.java))
+        ActivityOwnership(shipped).managed shouldBe true
+        shipped.find(ActivitySetting.KEY)?.readBack() shouldBe DEFAULT
     }
 
     private companion object {

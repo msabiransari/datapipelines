@@ -1,9 +1,9 @@
 # UI Screens Inventory
 
-**Status:** v1.259
+**Status:** v1.260
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
-**Last updated:** 2026-12-18
+**Last updated:** 2026-12-25
 ---
 
 ## 1. Purpose
@@ -3066,7 +3066,8 @@ Released, Events.
 **Actively developed** is the strip's fourth metric: admitted pipelines holding an admitted DRAFT
 last written (`COALESCE(updated_at, created_at)`) at or after `:now` minus
 `datapipelines.ui.actively-developed-days` days (configuration §3.10, default 14, inclusive at the
-edge). A draft keeps only its last write, so this is a count today, not a history. Per-week draft
+boundary). Each request captures the database window once. A change applies to the first new
+request after this server publishes the revision. A draft keeps only its last write, so this is a count today, not a history. Per-week draft
 edits are not shown (the owner's ruling on #598). Through a promoter's lens no DRAFT is admitted, so
 it reads 0. `ChartInventory` refuses an actively developed count above the pipelines holding a
 draft, or more created in the weeks than pipelines in total, and the page then reads unavailable.
@@ -3390,6 +3391,7 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-25 | v1.260 | configuration editor (#1366) | **Configuration administration (new section):** the page behind **Admin → Configuration**: its filters, the saved target beside the observed values, preview, save, reset and restore, the repeat of a save whose reply was lost, what Back and Forward do, and what the page does when the session or the right to configure ends. **§4.25:** the activity window is read from the saved configuration once per request. |
 | 2026-12-18 | v1.258 | 1293 (#1293 round 6) | **§4.26:** one set of registry listeners per document, including after in-app navigation. |
 | 2026-12-18 | v1.259 | 1293 (#1293 round 6) | **§4.26:** registry requests use the shared sign-in redirect when the session ends. |
 | 2026-12-18 | v1.257 | 1293 (#1293, provider registry, round 5) | **§4.26:** the System register form gains the OAuth 2.0 inputs; the Business page's five create buttons become forms posted by `admin-auth.js` with the page proof. |
@@ -3654,3 +3656,23 @@ reachability gap this round left open and the one-line fix it needs.
 
 | 2026-09-19 | v1.57 | 173 (#173) SEO and AI-readiness coverage before indexing | §4.15: the `/compare/dagster-vs-airflow` editorial page; every measured search phrase pinned to a page and surface by `SiteKeywordCoverageTest` (heading renames on eleven pages, retired with reasons in the outline fixture; `/for/analysts` retargeted to "AI data analyst", owner ruling); engine `searchAliases` ("PostgreSQL", "MSSQL"); the homepage `Organization` block and the docs' `TechArticle` + `BreadcrumbList`. §4.15a: `/llms.txt`, `/llms-full.txt`, `/docs/{slug}.md` (+ `Accept: text/markdown`), and the sitemap row corrected — `lastmod` has been absent since 145. §4.16: the `.md` twin. |
 | 2026-09-18 | v1.56 | the header search becomes real (161) | **§3.4 amended — the placeholder is gone (#155)**. The shell's search is a real `<input role="combobox">` (and the same control in the drawer's head), opening a palette on focus/click or ⌘K / Ctrl+K and fetching `GET /partials/search?q=…` over htmx (`input changed delay:200ms`; a BLANK query never reaches the server — `shell.js` cancels it). `SearchController` / `SearchBrowseModel` answer Pipelines / Templates / Executions, ≤ 8 each, workspace- and role-scoped through the screens' own queries (`PipelineService.list`, `TemplateRepository.list`, the execution-history fork), every hit a link (editor / template editor / execution detail; executions show status + started-at) and a "more…" row per group to the FILTERED list page. Combobox keyboard: ↑/↓ move the active row (`aria-activedescendant`; focus stays in the input), Enter opens it, Esc / outside click / any boosted navigation close. §4.3e gains the search's read-only inventory row. Guards: `ShellRenderTest` (real input, no `aria-hidden` search), `SearchControllerTest` / `SearchPartialRenderTest`, the palette half of `shell.test.mjs`, `RoleVisibilityRenderTest`'s viewer arm, and `HeaderSearchBrowserTest` (⌘K → type → arrow → Enter → editor, screenshot). |
+
+
+### Configuration administration
+
+A System super admin with current MFA can open **Admin → Configuration** with or without a workspace.
+**Editable** shows the controls the server authorizes. **All settings** includes external settings with
+their change instructions. **Needs attention** shows pending, failed and unknown readings. Filter by
+category or search the name, key, alias and help. Clear filters to return to the entire catalog.
+
+Compare the saved target with the observed values on each reporting instance. Preview an edit, a reset
+to the first imported value or a restore from history. **Save and apply** records a revision. A saved
+revision may still be pending on other instances. Check the serving instance and the observation times.
+After a conflict, compare your draft with the refreshed target and preview it again. If the reply is lost,
+retry the original save. History shows the actor and time of each change.
+
+The browser never keeps this page in its history store: Back or Forward asks the server for it again, and
+an unsaved draft is not kept. When the server answers that the session has ended or that the person may no
+longer manage configuration, the page removes everything it shows and asks the person to sign in again,
+while a read-only setting, a revision that is no longer available, a draft made stale by another save and a
+store that cannot be reached keep the draft and say what to do next.

@@ -60,7 +60,7 @@ class ActivityOwnership internal constructor(
 
 /**
  * Connects [ActivityWindow] to the managed setting. The window reads the published target itself, so the publication is the
- * switch and there is nothing left to give it. No shipped registry holds this adapter yet.
+ * switch and there is nothing left to give it. Resolve the window lazily after the first publication.
  */
 class ActivityWindowAdapter(
     private val window: () -> ActivityWindow?,

@@ -103,13 +103,14 @@ internal class ConfigurationBootProcess(
             directory: Path,
             properties: Map<String, String>,
             loginPassword: String,
+            environment: Map<String, String> = emptyMap(),
         ): ConfigurationBootProcess {
             val jar = bootJar()
             val args = (properties - "spring.datasource.password").map { (key, value) -> "--$key=$value" }
             return ConfigurationBootProcess(
                 directory,
                 listOf("-jar", jar.toString(), "--datapipelines.observability.logging.format=console") + args,
-                mapOf("SPRING_DATASOURCE_PASSWORD" to loginPassword),
+                environment + ("SPRING_DATASOURCE_PASSWORD" to loginPassword),
             )
         }
 

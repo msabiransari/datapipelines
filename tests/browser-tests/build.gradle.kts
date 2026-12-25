@@ -37,6 +37,21 @@ dependencies {
     testRuntimeOnly(libs.graalvm.js.isolate.community)
 }
 
+// The proxy is one shared test source. The browser module has no dependency on the integration module.
+val stageConfigurationProxy by tasks.registering(Sync::class) {
+    from(rootProject.file("tests/integration-tests/src/test/kotlin/co/datapipelines/integration/ConfigurationCachingProxy.kt"))
+    into(layout.buildDirectory.dir("generated/configuration-proxy"))
+}
+kotlin.sourceSets.named("test") { kotlin.srcDir(stageConfigurationProxy) }
+sourceSets["test"].resources.srcDir(rootProject.file("modules/application/src/test/resources/configuration"))
+
+val configurationJar = project(":modules:app").tasks.named("bootJar").map { it.outputs.files.singleFile }
+tasks.named<Test>("test") {
+    dependsOn(":modules:app:bootJar")
+    inputs.file(configurationJar)
+    jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-Ddp.bootJar.path=" + configurationJar.get().absolutePath) })
+}
+
 // `siteShots` — the marketing site's screenshots, produced by a script (070 §C). Wired the
 // way `websiteExport` is (modules/web/build.gradle.kts): a JavaExec over this module's TEST
 // runtime classpath, because the driver shares the browser suite's Playwright dependency and

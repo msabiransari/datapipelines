@@ -1,9 +1,9 @@
 # Deployment & Packaging Specification
 
-**Status:** v1.102
+**Status:** v1.103
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-23
+**Last updated:** 2026-12-25
 
 ---
 
@@ -14,6 +14,16 @@ This spec defines **how datapipelines.co is packaged, distributed, and deployed*
 This is **lighter than the core specs** — most operational concerns are the operator's responsibility (we ship the artifact, they run it). We document our artifacts, required infrastructure, configuration surface, and recommended deployment patterns.
 
 ---
+
+
+#### Activity window on first start
+
+Before the first startup with managed settings, check `DATAPIPELINES_UI_ACTIVELY_DEVELOPED_DAYS`
+on the importing instance. Supply an integer from 1 to 36500 or keep the default of 14. The first
+successful import records the value and its source as the reset baseline. A bad initial value refuses
+the import. Correct it and retry. After import, even a malformed deployment override is ignored on
+restart. Change the window in **Admin → Configuration**. Only settings with an installed consumer,
+a supported control and an editable catalog definition are eligible.
 
 ## 2. Design Principles
 
@@ -2308,6 +2318,7 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-25 | v1.103 | configuration editor (#1366) | **§1** gains "Activity window on first start": check `DATAPIPELINES_UI_ACTIVELY_DEVELOPED_DAYS` before the first start with managed settings, what a bad value does, and where the window is changed afterwards. |
 | 2026-12-23 | v1.102 | configuration refresh (#1363) | **§6.2** adds how each instance follows the settings held in PostgreSQL, the three conditions in which `/ready` is 503 because of them, what ends each one, and the 3 connections per instance that the refresh has to itself. |
 | 2026-12-23 | v1.101 | configuration commands (#1362, round 4) | **§8.2** says that a proposal `config-reset` cannot read from stdin is a failure and not a refusal: exit `1`, one line on stderr, nothing submitted and no audit row. The exit-1 row says which stderr a refusal gives and which any other failure gives. A document longer than 64 KiB is refused like any other invalid one, whatever it holds. |
 | 2026-12-23 | v1.100 | configuration commands (#1362, round 3) | **§8.2** separates what the host commands store from what the history shows: the operator is the actor (`host:<name>`), the reason and the backup reference stay in the accepted command, and the history shows only the changed keys' before and after values, never the submitted document. The exit-1 row and the first-start paragraphs say that a refused change tries to write one audit row where storage permits: none on a database that never started, one without a revision on an initialized installation whose marker was reset or removed. A repeat under the same operation ID with a number in another form (`7.0`, `7e0` for `7`) is a conflict. |
