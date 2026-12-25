@@ -23,10 +23,10 @@ import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
-import org.testcontainers.containers.MySQLContainer
-import org.testcontainers.containers.PostgreSQLContainer
 import org.testcontainers.junit.jupiter.Container
 import org.testcontainers.junit.jupiter.Testcontainers
+import org.testcontainers.mysql.MySQLContainer
+import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
 import software.amazon.awssdk.core.sync.RequestBody
 import software.amazon.awssdk.services.s3.S3Client
@@ -600,7 +600,7 @@ class TaxiVsRideshareFourEngineE2eTest {
 
         @Container
         @JvmStatic
-        val trips: PostgreSQLContainer<*> =
+        val trips: PostgreSQLContainer =
             PostgreSQLContainer("postgres:16-alpine")
                 .withDatabaseName("dp_sample_trips")
                 .withUsername("dp")
@@ -608,7 +608,7 @@ class TaxiVsRideshareFourEngineE2eTest {
 
         @Container
         @JvmStatic
-        val weather: MySQLContainer<*> =
+        val weather: MySQLContainer =
             // The digest pin is the compose stack's exact image; the digest form needs the
             // explicit compatibility declaration the plain `mysql:8.4` tag carries implicitly.
             MySQLContainer(DockerImageName.parse(MYSQL_IMAGE).asCompatibleSubstituteFor("mysql"))

@@ -627,7 +627,7 @@ class ArtifactLifecycle<B : Any>(
         /** No transaction manager: the action runs directly — a directly constructed test's default (the mould's). */
         val DIRECT: TransactionOperations =
             object : TransactionOperations {
-                override fun <T : Any?> execute(action: TransactionCallback<T>): T? = action.doInTransaction(SimpleTransactionStatus())
+                override fun <T : Any?> execute(action: TransactionCallback<T>): T = action.doInTransaction(SimpleTransactionStatus())
             }
 
         private fun scope(prefix: String?): String = if (prefix.isNullOrEmpty()) "" else "$prefix/"

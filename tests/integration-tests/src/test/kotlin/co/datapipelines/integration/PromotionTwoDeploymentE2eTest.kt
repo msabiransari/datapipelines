@@ -18,9 +18,9 @@ import org.junit.jupiter.api.assertAll
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.context.ConfigurableApplicationContext
 import org.testcontainers.containers.GenericContainer
-import org.testcontainers.containers.PostgreSQLContainer
 import org.testcontainers.junit.jupiter.Container
 import org.testcontainers.junit.jupiter.Testcontainers
+import org.testcontainers.postgresql.PostgreSQLContainer
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -3787,12 +3787,12 @@ class PromotionTwoDeploymentE2eTest {
 
         @Container
         @JvmStatic
-        val postgresDev: PostgreSQLContainer<*> =
+        val postgresDev: PostgreSQLContainer =
             PostgreSQLContainer("postgres:16-alpine").withDatabaseName("dp_dev").withUsername("dp").withPassword("dp")
 
         @Container
         @JvmStatic
-        val postgresUat: PostgreSQLContainer<*> =
+        val postgresUat: PostgreSQLContainer =
             PostgreSQLContainer("postgres:16-alpine").withDatabaseName("dp_uat").withUsername("dp").withPassword("dp")
 
         @Container
@@ -3880,7 +3880,7 @@ class PromotionTwoDeploymentE2eTest {
         }
 
         private fun boot(
-            postgres: PostgreSQLContainer<*>,
+            postgres: PostgreSQLContainer,
             redis: GenericContainer<*>,
             name: String,
             authoring: Boolean,

@@ -117,7 +117,7 @@ class MfaSealer(
             "batchLimit must be in 1..$MAX_REWRAP_BATCH (got $batchLimit)"
         }
         val currentVersion = secretSealer.currentKeyVersion()
-        val closedSetups = tx.execute { repository.closeExpiredOldKeySetups(currentVersion, clock()) } ?: 0
+        val closedSetups = tx.execute { repository.closeExpiredOldKeySetups(currentVersion, clock()) }
         var rewrapped = 0
         val failures = mutableListOf<RewrapFailure>()
         var after: UUID? = null
@@ -126,7 +126,7 @@ class MfaSealer(
             val outcome =
                 tx.execute { status ->
                     rewrapNextRow(repository, currentVersion, cursor, clock()) { status.setRollbackOnly() }
-                } ?: RowOutcome.NoCandidate
+                }
             after =
                 when (outcome) {
                     RowOutcome.NoCandidate -> break

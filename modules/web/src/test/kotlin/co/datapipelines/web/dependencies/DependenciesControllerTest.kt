@@ -3,6 +3,8 @@ package co.datapipelines.web.dependencies
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.Lifecycle
 import co.datapipelines.web.api.ApiExceptionHandler
+import co.datapipelines.web.api.jackson2Converter
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.AfterEach
@@ -27,6 +29,7 @@ class DependenciesControllerTest {
     private val mvc: MockMvc =
         MockMvcBuilders
             .standaloneSetup(DependenciesController(treeService(families.values.toList(), transport.families.map(transport::row))))
+            .setMessageConverters(jackson2Converter(jacksonObjectMapper()))
             .setControllerAdvice(ApiExceptionHandler())
             .build()
 

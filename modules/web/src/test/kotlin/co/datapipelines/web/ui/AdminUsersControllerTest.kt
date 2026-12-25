@@ -239,7 +239,7 @@ class AdminUsersPartialControllerTest {
                     .buildApplication(MockServletContext())
                     .buildExchange(MockHttpServletRequest(), MockHttpServletResponse()),
             ).withRoles()
-        model.asMap().forEach { (k, v) -> context.setVariable(k, v) }
+        context.setVariables(model.asMap())
         // A `template :: fragment` view name (the mail-status partial) renders that fragment alone,
         // as Spring's Thymeleaf view resolver would.
         val fragment = view.substringAfter(" :: ", missingDelimiterValue = "").trim()

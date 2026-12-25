@@ -3,7 +3,7 @@ package co.datapipelines.application
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DriverManagerDataSource
-import org.testcontainers.containers.PostgreSQLContainer
+import org.testcontainers.postgresql.PostgreSQLContainer
 import java.io.File
 import java.sql.DriverManager
 import java.util.UUID
@@ -51,7 +51,7 @@ internal object SharedPostgres {
     private const val PASSWORD = "dp"
 
     /** The shared container, started and migrated on first touch. */
-    val postgres: PostgreSQLContainer<*> by lazy {
+    val postgres: PostgreSQLContainer by lazy {
         PostgreSQLContainer(IMAGE)
             .withDatabaseName(DATABASE)
             .withUsername(USER)
@@ -169,7 +169,7 @@ internal object SharedPostgres {
         isAdmin: Boolean = false,
     ): UUID = insertHumanUser(jdbc.jdbcTemplate, id, email, displayName, provider, providerSubject, isActive, isAdmin)
 
-    private fun boot(container: PostgreSQLContainer<*>) {
+    private fun boot(container: PostgreSQLContainer) {
         container.start()
         // Drop every database this container may still hold (its own first-boot default on a
         // fresh container; yesterday's schema on a reused one) so the JVM below starts from a
@@ -195,7 +195,7 @@ internal object SharedPostgres {
 
     /** Opens the maintenance database (`postgres`) on [container] as its superuser. */
     private inline fun withAdminConnection(
-        container: PostgreSQLContainer<*>,
+        container: PostgreSQLContainer,
         block: (java.sql.Statement) -> Unit,
     ) {
         val adminUrl = urlFor(container, "postgres")
@@ -205,7 +205,7 @@ internal object SharedPostgres {
     }
 
     private fun urlFor(
-        container: PostgreSQLContainer<*>,
+        container: PostgreSQLContainer,
         database: String,
     ): String = container.jdbcUrl.substringBeforeLast('/').substringBefore('?') + "/" + database
 }

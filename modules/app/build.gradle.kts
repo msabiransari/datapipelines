@@ -28,7 +28,7 @@ dependencies {
     runtimeOnly(libs.micrometer.registry.prometheus)
     // Authorized by module-structure.md §5.10: serves the root-level /health,
     // /ready and /info probes (rest-api.md §11, observability.md §6).
-    implementation(libs.spring.boot.starter.web)
+    implementation(libs.spring.boot.starter.webmvc)
     // spring-jdbc + spring-tx: `app` owns the metadata `DataSource` (§3.1 rule 4) and, since
     // 056, declares the ONE transaction manager over it (`TransactionConfiguration`), so
     // `DataSourceTransactionManager` and `@EnableTransactionManagement` are COMPILE-time types
@@ -40,6 +40,9 @@ dependencies {
     // Spring Boot autoconfigures the migration on startup; flyway-core is a COMPILE dependency
     // only for #1236's `MetadataLoginGuard`, the strategy Boot hands its one `Flyway` to. Since
     // Flyway 10 the Postgres support is a separate artifact; flyway-core alone cannot migrate Postgres.
+    // #834: Boot 4 moves Flyway's auto-configuration (and FlywayMigrationStrategy) to spring-boot-flyway,
+    // which its starter brings with the JDBC module.
+    implementation(libs.spring.boot.starter.flyway)
     implementation(libs.flyway.core)
     runtimeOnly(libs.flyway.database.postgresql)
 
@@ -49,6 +52,12 @@ dependencies {
     // #756 — the shared snapshot log capture (module-structure §5.23); test-only, testImplementation alone.
     testImplementation(project(":modules:log-capture"))
     testImplementation(libs.spring.boot.starter.test)
+    // #834: Boot 4 test slices are per technology — TestRestTemplate (spring-boot-resttestclient, through the
+    // webmvc test starter) and the metrics test switch the smoke tests use (the actuator test starter).
+    testImplementation(libs.spring.boot.starter.webmvc.test)
+    // TestRestTemplate builds on spring-boot-restclient's RestTemplateBuilder, which no starter here brings.
+    testImplementation(libs.spring.boot.restclient)
+    testImplementation(libs.spring.boot.starter.actuator.test)
     // The @SpringBootTest smoke test brings its own Postgres and Redis so it is
     // self-contained — it must not depend on deploy/compose.laptop-infra.yml being up.
     testImplementation(libs.testcontainers)

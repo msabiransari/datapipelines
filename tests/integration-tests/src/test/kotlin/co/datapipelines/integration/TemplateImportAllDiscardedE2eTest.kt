@@ -198,17 +198,18 @@ class TemplateImportAllDiscardedE2eTest : SharedOneProviderNoSchedulerE2eBase() 
         id: String,
         workspaceId: String,
     ): List<String> =
-        jdbc().queryForList(
-            "SELECT row_to_json(t)::text FROM templates t WHERE t.workspace_id = ?::uuid AND t.name = ?" +
-                " UNION ALL SELECT x.j FROM (SELECT row_to_json(v)::text AS j, v.version FROM template_versions v" +
-                " JOIN templates t ON t.id = v.template_id WHERE t.workspace_id = ?::uuid AND t.name = ?" +
-                " ORDER BY v.version) x",
-            String::class.java,
-            workspaceId,
-            id,
-            workspaceId,
-            id,
-        )
+        jdbc()
+            .queryForList(
+                "SELECT row_to_json(t)::text FROM templates t WHERE t.workspace_id = ?::uuid AND t.name = ?" +
+                    " UNION ALL SELECT x.j FROM (SELECT row_to_json(v)::text AS j, v.version FROM template_versions v" +
+                    " JOIN templates t ON t.id = v.template_id WHERE t.workspace_id = ?::uuid AND t.name = ?" +
+                    " ORDER BY v.version) x",
+                String::class.java,
+                workspaceId,
+                id,
+                workspaceId,
+                id,
+            ).map { checkNotNull(it) { "row_to_json of a row is never NULL" } }
 
     // ---- B.1, B.2: the version-less path ----------------------------------------------------------------------
 

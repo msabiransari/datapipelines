@@ -154,7 +154,7 @@ class ParameterEvaluationStreamControllerTest {
         val error = shouldThrow<ApiException> { controller.evaluations(setId, oversized, response()) }
 
         error.code shouldBe "request.body_too_large"
-        ApiErrorCatalog.statusFor(error.code) shouldBe HttpStatus.PAYLOAD_TOO_LARGE
+        ApiErrorCatalog.statusFor(error.code) shouldBe HttpStatus.CONTENT_TOO_LARGE
         verify(exactly = 0) { sets.findVersion(any(), any(), any(), any()) }
         nothingStarted()
     }

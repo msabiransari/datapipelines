@@ -135,7 +135,7 @@ class PublishedRequestBodyCodec(
                 else -> null
             }
         return Outcome.Refused(
-            HttpStatus.PAYLOAD_TOO_LARGE,
+            HttpStatus.CONTENT_TOO_LARGE,
             PipelineErrorCodes.EndpointRequest.TOO_LARGE,
             "The request body exceeds this deployment's bound (${reason.wire.replace('_', ' ')}).",
             buildMap {

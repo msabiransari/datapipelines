@@ -157,20 +157,22 @@ class SharedDirectorySignInIntegrationTest {
     }
 
     private fun mismatchAudits(): List<String> =
-        fx.owner.queryForList(
-            "SELECT details_json->>'reason' FROM public.audit_log WHERE event = 'auth.login.identity_mismatch' ORDER BY id",
-            String::class.java,
-        )
+        fx.owner
+            .queryForList(
+                "SELECT details_json->>'reason' FROM public.audit_log WHERE event = 'auth.login.identity_mismatch' ORDER BY id",
+                String::class.java,
+            ).map { checkNotNull(it) { "the query selects only non-null values" } }
 
     /** Every row a sign-in could write: people, directory keys and credentials, and MFA challenges. */
     private fun directoryState(): List<String> =
-        fx.owner.queryForList(
-            "SELECT 'u:' || id || ':' || coalesce(provider, '') || ':' || coalesce(provider_subject, '') FROM public.users " +
-                "UNION ALL SELECT 'i:' || to_jsonb(i)::text FROM public.auth_identities i " +
-                "UNION ALL SELECT 'b:' || to_jsonb(b)::text FROM public.auth_identity_bindings b " +
-                "UNION ALL SELECT 'c:' || id FROM public.member_mfa_challenges ORDER BY 1",
-            String::class.java,
-        )
+        fx.owner
+            .queryForList(
+                "SELECT 'u:' || id || ':' || coalesce(provider, '') || ':' || coalesce(provider_subject, '') FROM public.users " +
+                    "UNION ALL SELECT 'i:' || to_jsonb(i)::text FROM public.auth_identities i " +
+                    "UNION ALL SELECT 'b:' || to_jsonb(b)::text FROM public.auth_identity_bindings b " +
+                    "UNION ALL SELECT 'c:' || id FROM public.member_mfa_challenges ORDER BY 1",
+                String::class.java,
+            ).map { checkNotNull(it) { "the query selects only non-null values" } }
 
     @Test
     fun `a deactivated account is told it is inactive and gets no challenge`() {

@@ -100,8 +100,9 @@ data class PoolSettingViolation(
  * `leakDetectionThreshold = 500` silently becomes 0, `minimumIdle = 50` against
  * `maximumPoolSize = 10` silently becomes 10. The value the row stores and the screen shows is
  * then not the value the pool runs with, and nothing anywhere says so. (Only
- * `connectionTimeout`, `validationTimeout`, `maximumPoolSize < 1` and a negative `minimumIdle`
- * are hard refusals in the setters — verified against the pinned HikariCP 6.3.3.)
+ * `connectionTimeout`, `validationTimeout`, `maximumPoolSize < 1`, a negative `minimumIdle` and a
+ * negative `idleTimeout` are hard refusals in the setters — read on HikariCP 6.3.3, unchanged in
+ * the pinned 7.0.2, #834.)
  *
  * A form that offers these fields has to refuse what the pool would silently rewrite, or it is
  * a form that lies. Every rule below is HikariCP's own; none is invented.

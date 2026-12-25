@@ -10,8 +10,9 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.resttestclient.TestRestTemplate
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate
 import org.springframework.boot.test.context.SpringBootTest
-import org.springframework.boot.test.web.client.TestRestTemplate
 import org.springframework.context.ApplicationContext
 import org.springframework.core.env.Environment
 import org.springframework.test.context.DynamicPropertyRegistry
@@ -43,6 +44,7 @@ import java.util.Base64
  * at all, and the suite is skipped there rather than weakened — the rule keeps its unit
  * coverage regardless.
  */
+@AutoConfigureTestRestTemplate // Boot 4 registers TestRestTemplate only on request (#834)
 @SpringBootTest(
     classes = [DatapipelinesApplication::class],
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,

@@ -82,10 +82,11 @@ internal abstract class ProviderUpgradeStartupBed {
 
     /** Every binding a second connection sees, with its ID: who holds which credential. */
     protected fun bindings(url: String): List<String> =
-        owner(url).queryForList(
-            "SELECT concat_ws(':', id, side, local_account_id, subject, state) FROM public.auth_identity_bindings ORDER BY subject",
-            String::class.java,
-        )
+        owner(url)
+            .queryForList(
+                "SELECT concat_ws(':', id, side, local_account_id, subject, state) FROM public.auth_identity_bindings ORDER BY subject",
+                String::class.java,
+            ).map { checkNotNull(it) { "the query selects only non-null values" } }
 
     protected fun phase(url: String): String? =
         owner(url).queryForObject("SELECT phase FROM public.auth_directory_readiness WHERE singleton_key = 1", String::class.java)
@@ -192,16 +193,18 @@ internal abstract class ProviderUpgradeStartupBed {
     }
 
     protected fun publicVersions(url: String): List<String> =
-        owner(url).queryForList(
-            "SELECT version FROM public.flyway_schema_history WHERE success AND version IS NOT NULL",
-            String::class.java,
-        )
+        owner(url)
+            .queryForList(
+                "SELECT version FROM public.flyway_schema_history WHERE success AND version IS NOT NULL",
+                String::class.java,
+            ).map { checkNotNull(it) { "the query selects only non-null versions" } }
 
     protected fun businessVersions(url: String): List<String> =
-        owner(url).queryForList(
-            "SELECT version FROM business_auth.flyway_schema_history WHERE success AND version IS NOT NULL ORDER BY installed_rank",
-            String::class.java,
-        )
+        owner(url)
+            .queryForList(
+                "SELECT version FROM business_auth.flyway_schema_history WHERE success AND version IS NOT NULL ORDER BY installed_rank",
+                String::class.java,
+            ).map { checkNotNull(it) { "the query selects only non-null versions" } }
 
     protected companion object {
         const val PROVIDER_X = "corp-x"
@@ -255,7 +258,8 @@ internal class LegacyDirectoryCheckpoint(
                 "SELECT id FROM public.auth_identity_bindings WHERE side = 'system' AND local_account_id = ?",
                 UUID::class.java,
                 person,
-            ).map { checkpoint("public.auth_identity_bindings", it) }
+            ).map { checkNotNull(it) { "the query selects only non-null values" } }
+            .map { checkpoint("public.auth_identity_bindings", it) }
 
     fun removeLink(link: UUID): CheckpointRow {
         val saved = checkpoint("business_auth.identity_links", link)

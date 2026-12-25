@@ -133,7 +133,8 @@ class FillInstallation(
 
     fun waiter(executionId: UUID): String? = strings("SELECT state FROM result_waiters WHERE execution_id = '$executionId'").singleOrNull()
 
-    fun strings(sql: String): List<String> = jdbc.jdbcTemplate.queryForList(sql, String::class.java)
+    fun strings(sql: String): List<String> =
+        jdbc.jdbcTemplate.queryForList(sql, String::class.java).map { checkNotNull(it) { "SQL NULL read by: $sql" } }
 
     fun sql(statement: String): Int = jdbc.jdbcTemplate.update(statement)
 }

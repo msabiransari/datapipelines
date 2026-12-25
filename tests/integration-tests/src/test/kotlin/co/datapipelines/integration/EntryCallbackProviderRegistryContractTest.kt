@@ -155,7 +155,9 @@ class EntryCallbackProviderRegistryContractTest {
     /** Every approval, System command receipt, transition and fence, whole. */
     private fun authorityRows(): List<String> =
         listOf("auth_entry_approvals", "auth_registry_commands", "write_transitions", "write_fences").flatMap { table ->
-            harness.migrator.queryForList("SELECT '$table ' || t::text FROM public.$table t ORDER BY 1", String::class.java)
+            harness.migrator.queryForList("SELECT '$table ' || t::text FROM public.$table t ORDER BY 1", String::class.java).map {
+                checkNotNull(it) { "the query selects only non-null values" }
+            }
         }
 
     /** A replica started after the command independently reads the persisted answer. */

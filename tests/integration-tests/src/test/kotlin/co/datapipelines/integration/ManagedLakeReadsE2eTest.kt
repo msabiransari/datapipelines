@@ -38,6 +38,7 @@ import co.datapipelines.logcapture.SnapshotListAppender
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.zaxxer.hikari.HikariDataSource
+import io.kotest.assertions.fail
 import io.kotest.assertions.throwables.shouldThrowAny
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContain
@@ -78,6 +79,8 @@ import java.sql.Connection
 import java.sql.SQLException
 import java.time.Duration
 import java.time.Instant
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -420,23 +423,132 @@ class ManagedLakeReadsE2eTest {
         }
     }
 
+    /**
+     * #1276 — proof (a) in four steps, every count sampled through [sampleServingGeneration]:
+     *
+     * 1. **Setup.** Bounded sampling until a count is credited: the generation that served it is the one to retire.
+     * 2. **Forced retirement.** One attempt that must begin on that generation and retires the pool between its count
+     *    and its second read. The read finds nothing, so the attempt credits nothing: this is the retirement #1276's
+     *    red ran into, now forced instead of raced.
+     * 3. **Recovery.** Bounded sampling again. Its first attempt finds no identity and may build the replacement, but
+     *    earns nothing; a credited attempt must name a NEW reference.
+     * 4. **The natural window.** Three age bounds at the original pace, tallied on its own: no step above counts, and
+     *    at least two distinct references must each have served a lease inside the bound.
+     */
     @Test
     @Order(5)
     fun `proof a - with nothing moving, every lease is served by a generation younger than the age bound`() {
-        val built = mutableSetOf<Instant>()
-        val until = System.nanoTime() + Duration.ofSeconds(A_MAX_AGE_SECONDS * 3).toNanos()
-        while (System.nanoTime() < until) {
-            val leaseStarted = Instant.now()
-            countOn(port) shouldBe ICEBERG_ROWS
-            val builtAt = generationBuiltAt(contextA).shouldNotBeNull()
-            withClue("generation built $builtAt served a lease started $leaseStarted with a ${A_MAX_AGE_SECONDS}s bound") {
-                builtAt.isAfter(leaseStarted.minusSeconds(A_MAX_AGE_SECONDS)) shouldBe true
+        val retired = creditedWithinAgeInterval("setup").credited.shouldNotBeNull()
+        val forced =
+            sampleServingGeneration {
+                retireManagedPool(contextA) shouldBe true
             }
-            built += builtAt
+        withClue("the forced attempt must begin on the generation the setup credited, ${named(retired)}") {
+            (forced.before === retired) shouldBe true
+        }
+        withClue("retired between its count and its second read, the forced attempt must credit nothing") {
+            assertAll(
+                { forced.after shouldBe null },
+                { forced.credited shouldBe null },
+            )
+        }
+        val recovered = creditedWithinAgeInterval("recovery").credited.shouldNotBeNull()
+        withClue("the recovery must credit a new reference, not the retired ${named(retired)}") {
+            (recovered !== retired) shouldBe true
+        }
+
+        val credited = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
+        var samples = 0
+        var lost = 0
+        val windowStarted = System.nanoTime()
+        val until = windowStarted + Duration.ofSeconds(A_MAX_AGE_SECONDS * 3).toNanos()
+        while (System.nanoTime() < until) {
+            val sample = sampleServingGeneration()
+            if (sample.credited == null) {
+                lost++
+            } else {
+                credited += sample.credited
+                samples++
+            }
             Thread.sleep(POLL_MILLIS)
         }
-        built.size shouldBeGreaterThanOrEqual 2
+        println(
+            "PROOF_A natural credited=$samples generations=${credited.size} lost=$lost " +
+                "millis=${Duration.ofNanos(System.nanoTime() - windowStarted).toMillis()}",
+        )
+        withClue(
+            "$samples credited samples over ${credited.size} generations in three age bounds, " +
+                "$lost lost to a missing or changed identity",
+        ) {
+            credited.size shouldBeGreaterThanOrEqual 2
+        }
     }
+
+    /** #1276 — context A's live managed generation, by name: null when none is live. Reads the registry and builds nothing. */
+    private fun liveGeneration(): Any? {
+        val registry = contextA.getBean("datasourceRegistry")
+        return registry.javaClass.getMethod("liveManagedGeneration", String::class.java).invoke(registry, LAKE)
+    }
+
+    /**
+     * #1276 — one sampling attempt of proof (a). Context A's live managed generation, read by name, brackets the
+     * count, and the count is credited only when the SAME reference was live at both reads: read after a retirement,
+     * the registry holds nothing, or a replacement that never served the count. A missing or changed identity is
+     * simply not credited. A failed count, a failed [afterCount] and, once the identity is stable, a missing timestamp
+     * or a lease older than the age bound fail the proof at once.
+     *
+     * [afterCount] runs once the count returned and before the second read; the forced attempt retires the pool there.
+     */
+    private fun sampleServingGeneration(afterCount: () -> Unit = {}): Sample {
+        val before = liveGeneration()
+        val builtAt = generationBuiltAt(contextA)
+        val leaseStarted = Instant.now()
+        countOn(port) shouldBe ICEBERG_ROWS
+        afterCount()
+        val after = liveGeneration()
+        if (before == null || before !== after) return Sample(before, after, credited = null)
+        val servedFrom = builtAt.shouldNotBeNull()
+        withClue("generation built $servedFrom served a lease started $leaseStarted with a ${A_MAX_AGE_SECONDS}s bound") {
+            servedFrom.isAfter(leaseStarted.minusSeconds(A_MAX_AGE_SECONDS)) shouldBe true
+        }
+        return Sample(before, after, credited = before)
+    }
+
+    /**
+     * #1276 — samples until an attempt is credited, for the setup before and the recovery after the forced retirement.
+     * At most [BOUNDED_ATTEMPTS] complete attempts, and none started once one age interval has passed on the monotonic
+     * clock: the step ends while the generation it credits can still be the live one. Exhaustion fails naming every
+     * pair of reads.
+     */
+    private fun creditedWithinAgeInterval(step: String): Sample {
+        val started = System.nanoTime()
+        val noStartAfter = started + Duration.ofSeconds(A_MAX_AGE_SECONDS).toNanos()
+        val reads = mutableListOf<String>()
+        while (reads.size < BOUNDED_ATTEMPTS && System.nanoTime() < noStartAfter) {
+            val sample = sampleServingGeneration()
+            if (sample.credited != null) {
+                val millis = Duration.ofNanos(System.nanoTime() - started).toMillis()
+                println("PROOF_A $step attempts=${reads.size + 1} reads=$reads credited=${named(sample.credited)} millis=$millis")
+                return sample
+            }
+            reads += "${named(sample.before)}>${named(sample.after)}"
+        }
+        fail("$step: no attempt credited within $BOUNDED_ATTEMPTS attempts and one age interval; reads: $reads")
+    }
+
+    /** #1276 — a generation's label for a message: its identity hash, so two reads are named as the proof compares them. */
+    private fun named(identity: Any?): String = if (identity == null) "none" else "generation@${System.identityHashCode(identity)}"
+
+    /**
+     * #1276 — one attempt's reads of context A's live generation, before and after its count. [credited] is the
+     * generation that served the count: the same reference was live at both reads, so nothing retired it in between
+     * and the timestamp captured beside the first read is its own. Null when the identity was missing or changed.
+     */
+    private class Sample(
+        val before: Any?,
+        val after: Any?,
+        val credited: Any?,
+    )
 
     @Test
     @Order(6)
@@ -1931,6 +2043,9 @@ class ManagedLakeReadsE2eTest {
         private const val B_TICK_SECONDS = 2L
 
         private const val POLL_MILLIS = 500L
+
+        /** #1276 — proof (a)'s setup and recovery each sample until a credit: this many attempts at most, none an age interval in. */
+        private const val BOUNDED_ATTEMPTS = 3
 
         /** G (#818b A): a 2 s tick; the bound is the issue's 5 s, a literal (never read back from the class under test). */
         private const val HELD_TICK_SECONDS = 2L

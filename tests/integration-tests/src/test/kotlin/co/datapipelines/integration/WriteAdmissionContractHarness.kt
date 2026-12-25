@@ -36,7 +36,7 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DriverManagerDataSource
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.annotation.EnableTransactionManagement
-import org.testcontainers.containers.PostgreSQLContainer
+import org.testcontainers.postgresql.PostgreSQLContainer
 import java.io.File
 import java.nio.file.Files
 import java.sql.Connection
@@ -58,19 +58,19 @@ import java.util.function.Supplier
  *   and `authored_sql_reader`, plus synthetic `app_settings` and `domain_audit` tables.
  */
 internal class WriteAdmissionContractHarness : AutoCloseable {
-    val metadataContainer: PostgreSQLContainer<*> =
+    val metadataContainer: PostgreSQLContainer =
         PostgreSQLContainer("postgres:16-alpine")
             .withDatabaseName("dp_meta_1285")
             .withUsername("meta_super")
             .withPassword("meta_super_pw")
 
-    val writerContainer: PostgreSQLContainer<*> =
+    val writerContainer: PostgreSQLContainer =
         PostgreSQLContainer("postgres:16-alpine")
             .withDatabaseName("dp_writer_1285")
             .withUsername("writer_super")
             .withPassword("writer_super_pw")
 
-    val altWriterContainer: PostgreSQLContainer<*> =
+    val altWriterContainer: PostgreSQLContainer =
         PostgreSQLContainer("postgres:16-alpine")
             .withDatabaseName("dp_writer_alt_1285")
             .withUsername("writer_super")
@@ -274,7 +274,7 @@ internal class WriteAdmissionContractHarness : AutoCloseable {
 
     fun createWriterFixture(
         spring: SpringHarness,
-        targetContainer: PostgreSQLContainer<*> = writerContainer,
+        targetContainer: PostgreSQLContainer = writerContainer,
         user: String = WRITER_RUNTIME_USER,
         password: String = WRITER_RUNTIME_PASSWORD,
         datasourceId: String = DEFAULT_DATASOURCE_ID,
@@ -432,7 +432,7 @@ internal class WriteAdmissionContractHarness : AutoCloseable {
     fun countWriterTable(
         table: String,
         whereClause: String = "TRUE",
-        container: PostgreSQLContainer<*> = writerContainer,
+        container: PostgreSQLContainer = writerContainer,
     ): Long =
         DriverManager.getConnection(container.jdbcUrl, container.username, container.password).use { conn ->
             conn.createStatement().use { stmt ->
@@ -509,7 +509,7 @@ internal class WriteAdmissionContractHarness : AutoCloseable {
         return ScriptResult(process.exitValue(), stdout, stderr)
     }
 
-    fun reinstallCleanWriterSettlement(container: PostgreSQLContainer<*> = writerContainer) {
+    fun reinstallCleanWriterSettlement(container: PostgreSQLContainer = writerContainer) {
         DriverManager.getConnection(container.jdbcUrl, container.username, container.password).use { conn ->
             conn.createStatement().use { stmt ->
                 stmt.execute("DROP SCHEMA IF EXISTS dp_settlement CASCADE")
@@ -688,7 +688,7 @@ internal class WriteAdmissionContractHarness : AutoCloseable {
 }
 
 private fun bootstrapMetadataDatabase(
-    metadataContainer: PostgreSQLContainer<*>,
+    metadataContainer: PostgreSQLContainer,
     root: File,
 ) {
     val metaMig = WriteAdmissionContractHarness.META_MIGRATOR_USER
@@ -747,7 +747,7 @@ private fun bootstrapMetadataDatabase(
 }
 
 private fun bootstrapWriterDatabase(
-    container: PostgreSQLContainer<*>,
+    container: PostgreSQLContainer,
     installSettlement: Boolean,
 ) {
     val dbName = container.databaseName

@@ -8,6 +8,7 @@ import co.datapipelines.datasources.DatasourceProperties
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.LakeIntrospectionCache
 import co.datapipelines.datasources.PoolInvalidationPublisher
+import co.datapipelines.datasources.pooling.PoolRetirementCause
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.Dialect
@@ -42,10 +43,25 @@ class LakeTableRegistryServiceTest {
     private val registry = mockk<DatasourceRegistry>()
     private val tables = mockk<LakeTableRepository>()
     private val published = mutableListOf<String>()
+    private val publishedCauses = mutableListOf<Pair<String, PoolRetirementCause>>()
     private val evicted = mutableListOf<String>()
+    private val evictedCauses = mutableListOf<Pair<String, PoolRetirementCause>>()
     private val gated = mutableListOf<Datasource>()
 
-    private val invalidation = PoolInvalidationPublisher { name -> published += name }
+    private val invalidation =
+        object : PoolInvalidationPublisher {
+            override fun publish(datasourceName: String) {
+                published += datasourceName
+            }
+
+            override fun publish(
+                datasourceName: String,
+                cause: PoolRetirementCause,
+            ) {
+                published += datasourceName
+                publishedCauses += datasourceName to cause
+            }
+        }
     private val gate =
         LakeTableMutationGate { _, datasource ->
             gated += datasource
@@ -157,8 +173,9 @@ class LakeTableRegistryServiceTest {
     fun `register stores the validated row, then evicts and publishes`() {
         val stored = mutableListOf<LakeTableRegistration>()
         every { tables.insert(any(), any(), any()) } answers { row(secondArg<LakeTableRegistration>().also(stored::add)) }
-        every { registry.retirePool(any()) } answers {
+        every { registry.retirePool(any(), any()) } answers {
             evicted += firstArg<String>()
+            evictedCauses += firstArg<String>() to secondArg<PoolRetirementCause>()
             true
         }
 
@@ -178,7 +195,9 @@ class LakeTableRegistryServiceTest {
             { stored shouldContainExactly listOf(registration) },
             { result.qualifiedName shouldBe "nyc.mobility.hvfhv_zone_day" },
             { evicted shouldContainExactly listOf("sample-lake") },
+            { evictedCauses shouldContainExactly listOf("sample-lake" to PoolRetirementCause.LAKE_TABLE_REGISTRY_CHANGE) },
             { published shouldContainExactly listOf("sample-lake") },
+            { publishedCauses shouldContainExactly listOf("sample-lake" to PoolRetirementCause.LAKE_TABLE_REGISTRY_CHANGE) },
             { gated shouldHaveSize 1 },
         )
     }
@@ -269,7 +288,7 @@ class LakeTableRegistryServiceTest {
     @Test
     fun `a successful mutation drops phase C's introspection cache beside the pool eviction`() {
         every { tables.insert(any(), any(), any()) } answers { row(secondArg<LakeTableRegistration>()) }
-        every { registry.retirePool(any()) } returns true
+        every { registry.retirePool(any(), any()) } returns true
         seedCacheEntry()
 
         service.register(
@@ -311,8 +330,9 @@ class LakeTableRegistryServiceTest {
     @Test
     fun `unregister deletes and invalidates - an absent triple is the catalogued 404`() {
         every { tables.delete(any(), any(), any()) } returns true andThen false
-        every { registry.retirePool(any()) } answers {
+        every { registry.retirePool(any(), any()) } answers {
             evicted += firstArg<String>()
+            evictedCauses += firstArg<String>() to secondArg<PoolRetirementCause>()
             true
         }
 
@@ -323,7 +343,9 @@ class LakeTableRegistryServiceTest {
             { e.code shouldBe PipelineErrorCodes.Datasource.LAKE_TABLE_NOT_FOUND },
             // Exactly ONE invalidation — the successful delete's.
             { evicted shouldContainExactly listOf("sample-lake") },
+            { evictedCauses shouldContainExactly listOf("sample-lake" to PoolRetirementCause.LAKE_TABLE_REGISTRY_CHANGE) },
             { published shouldContainExactly listOf("sample-lake") },
+            { publishedCauses shouldContainExactly listOf("sample-lake" to PoolRetirementCause.LAKE_TABLE_REGISTRY_CHANGE) },
         )
     }
 
@@ -333,8 +355,9 @@ class LakeTableRegistryServiceTest {
     fun `import registers the inline tables block and reports duplicates idempotently`() {
         every { tables.insertIfAbsent(any(), any(), any()) } answers { row(secondArg<LakeTableRegistration>()) } andThenAnswer { null }
         every { tables.findByDatasource(any()) } returns emptyList<LakeTable>()
-        every { registry.retirePool(any()) } answers {
+        every { registry.retirePool(any(), any()) } answers {
             evicted += firstArg<String>()
+            evictedCauses += firstArg<String>() to secondArg<PoolRetirementCause>()
             true
         }
 
@@ -360,7 +383,9 @@ class LakeTableRegistryServiceTest {
             { result.alreadyRegistered shouldContainExactly listOf("nyc.mobility.hvfhv_trips") },
             // One insertion → one invalidation round, not one per row and not zero.
             { evicted shouldContainExactly listOf("sample-lake") },
+            { evictedCauses shouldContainExactly listOf("sample-lake" to PoolRetirementCause.LAKE_TABLE_REGISTRY_CHANGE) },
             { published shouldContainExactly listOf("sample-lake") },
+            { publishedCauses shouldContainExactly listOf("sample-lake" to PoolRetirementCause.LAKE_TABLE_REGISTRY_CHANGE) },
         )
     }
 
@@ -380,8 +405,9 @@ class LakeTableRegistryServiceTest {
         val inserted = mutableListOf<LakeTableRegistration>()
         every { tables.insertIfAbsent(any(), any(), any()) } answers { row(secondArg<LakeTableRegistration>().also(inserted::add)) }
         every { tables.findByDatasource(any()) } returns emptyList<LakeTable>()
-        every { registry.retirePool(any()) } answers {
+        every { registry.retirePool(any(), any()) } answers {
             evicted += firstArg<String>()
+            evictedCauses += firstArg<String>() to secondArg<PoolRetirementCause>()
             true
         }
 
@@ -471,5 +497,28 @@ class LakeTableRegistryServiceTest {
                 principal,
             )
         }.code shouldBe PipelineErrorCodes.Datasource.PROPERTIES_INVALID
+    }
+
+    @Test
+    fun `one-argument SAM PoolInvalidationPublisher still receives lake table mutations`() {
+        val samPublished = mutableListOf<String>()
+        val samService =
+            LakeTableRegistryService(
+                datasources = registry,
+                tables = tables,
+                invalidation = PoolInvalidationPublisher { name -> samPublished += name },
+                mutationGate = gate,
+                introspectionCache = LakeIntrospectionCache(),
+            )
+        every { tables.insert(any(), any(), any()) } answers { row(secondArg<LakeTableRegistration>()) }
+        every { registry.retirePool(any(), any()) } returns true
+
+        samService.register(
+            lake(),
+            body("""{"namespace": "nyc.mobility", "name": "hvfhv_zone_day", "format": "parquet", "location": "s3://b/x"}"""),
+            principal,
+        )
+
+        samPublished shouldContainExactly listOf("sample-lake")
     }
 }

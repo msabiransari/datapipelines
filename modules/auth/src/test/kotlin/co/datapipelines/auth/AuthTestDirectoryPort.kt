@@ -76,7 +76,7 @@ internal class AuthTestDirectoryPort(
                 status.setRollbackOnly()
             }
             result
-        } ?: DirectoryReservationOutcome.Impaired("directory_unavailable", command.correlationId)
+        }
 
     private fun <T> handleEmailOnly(command: DirectoryReservationCommand<T>): DirectoryReservationOutcome<T> {
         val email =

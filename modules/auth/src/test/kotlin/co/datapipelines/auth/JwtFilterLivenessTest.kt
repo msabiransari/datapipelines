@@ -1,5 +1,6 @@
 package co.datapipelines.auth
 
+import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -15,7 +16,9 @@ import org.springframework.mock.web.MockFilterChain
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpServletResponse
 import org.springframework.security.core.context.SecurityContextHolder
+import java.time.Clock
 import java.time.Instant
+import java.time.ZoneOffset
 import java.util.Base64
 import java.util.UUID
 
@@ -68,12 +71,51 @@ class JwtFilterLivenessTest {
     @AfterEach
     fun clear() = SecurityContextHolder.clearContext()
 
-    private fun run(cookieValue: String?): Pair<MockHttpServletRequest, MockHttpServletResponse> {
+    private fun run(
+        cookieValue: String?,
+        through: JwtAuthenticationFilter = filter,
+    ): Pair<MockHttpServletRequest, MockHttpServletResponse> {
         val request = MockHttpServletRequest("GET", "/api/v1/pipelines")
         if (cookieValue != null) request.setCookies(Cookie(OidcSuccessHandler.SESSION_COOKIE, cookieValue))
         val response = MockHttpServletResponse()
-        filter.doFilter(request, response, MockFilterChain())
+        through.doFilter(request, response, MockFilterChain())
         return request to response
+    }
+
+    /**
+     * #834: every committed pre-upgrade session that carries MFA claims ([PreUpgradeSessions]: the old issuer's own
+     * signatures, 32- and 64-byte keys, password and provider sessions) authenticates through the upgraded filter under
+     * a clock pinned inside its window. The SAME signed principal is refused, cookie cleared, once revoked.
+     */
+    @Test
+    fun `a pre-upgrade session authenticates through the filter, and the same token is refused once its authority is revoked`() {
+        val subject = UUID.fromString(PreUpgradeSessions.USER_ID)
+        PreUpgradeSessions.all.filter { it.member(JwtService.MFA_EPOCH_CLAIM) != null }.forEach { fixture ->
+            withClue(fixture.name) {
+                val at = Instant.ofEpochSecond(fixture.issuedAtSeconds + 60)
+                val secret = Base64.getEncoder().encodeToString(fixture.key)
+                val pinnedService = JwtService(JwtProperties(secret), authProperties, Clock.fixed(at, ZoneOffset.UTC))
+                val repository = mockk<MfaRepository>()
+                val pinned = JwtAuthenticationFilter(pinnedService, repository, authProperties, ClientAddressResolver(emptyList()), { at })
+                val live = LiveSessionAuthority(subject, true, false, UserKind.HUMAN, MfaFactorStatus.ACTIVE, 3, holdsDirectoryLogin = true)
+                every { repository.readLiveSessionAuthority(subject) } returns live
+
+                run(fixture.token, pinned)
+
+                val principal = SecurityContextHolder.getContext().authentication?.principal as AuthenticatedPrincipal
+                principal.userId shouldBe subject
+                principal.email shouldBe "alice@company.example"
+                principal.mfaEpoch shouldBe 3
+                SecurityContextHolder.clearContext()
+
+                every { repository.readLiveSessionAuthority(subject) } returns live.copy(isActive = false)
+                val (request, response) = run(fixture.token, pinned)
+
+                SecurityContextHolder.getContext().authentication.shouldBeNull()
+                response.getCookie(OidcSuccessHandler.SESSION_COOKIE)?.maxAge shouldBe 0
+                (request.getAttribute(AuthAttributes.AUTH_ERROR) as AuthException).code shouldBe AuthErrorCodes.PRINCIPAL_DEACTIVATED
+            }
+        }
     }
 
     @Test

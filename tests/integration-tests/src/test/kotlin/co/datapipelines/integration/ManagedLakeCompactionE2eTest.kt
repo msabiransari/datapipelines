@@ -18,6 +18,7 @@ import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import org.junit.jupiter.api.AfterAll
@@ -313,9 +314,11 @@ class ManagedLakeCompactionE2eTest {
         val pipeline = createPipeline(SPILLS)
         repeat(SPILLS_DELIVERIES) { n -> deliver(pipeline, spilling(start = n * SPILLS_ROWS, rows = SPILLS_ROWS)) }
         val before = revisions(SPILLS)
+        val inputBytes = dataBytes(SPILLS)
         measure() shouldContain tableId(SPILLS).toString()
+        val port = PortObserver(PortMode.PASS)
 
-        val run = compact(SPILLS)
+        val (run, events) = compactLogged(SPILLS, observedWorker(port))
 
         withClue("the part: ${run.part}") {
             run.part.path("outcome").asText() shouldBe "capacity"
@@ -327,7 +330,18 @@ class ManagedLakeCompactionE2eTest {
         run.leftInScratch.shouldBeEmpty()
         run.releases shouldBe 1
         run.endReserved shouldBe run.startReserved
-        println("case=c13b grant_bytes=${run.declared} part=${run.part}")
+        // #1020: the driver itself said the sort outgrew its temporary space (a reading, not the disk's size), and the typed
+        // exception, the blocked event and the run row name the same grant and the group's own input.
+        port.failure shouldBe SCRATCH_EXHAUSTED
+        port.exhaustedWithReading shouldBe true
+        port.exhaustedGrant shouldBe run.declared
+        run.part.path("largest_need_bytes").asLong() shouldBe inputBytes
+        val blocked = eventFields(events.single { it.startsWith("$BLOCKED_EVENT ") })
+        blocked["grant_bytes"] shouldBe run.declared.toString()
+        blocked["limit_source"] shouldBe "scratch"
+        blocked["largest_need_bytes"] shouldBe inputBytes.toString()
+        events.filter { it.startsWith(ENGINE_FAILED_EVENT) }.shouldBeEmpty()
+        println("case=c13b grant_bytes=${run.declared} input_bytes=$inputBytes part=${run.part}")
     }
 
     @Test
@@ -335,18 +349,29 @@ class ManagedLakeCompactionE2eTest {
         val pipeline = createPipeline(MISSING)
         repeat(2) { n -> deliver(pipeline, twoRegions(start = n * MISSING_ROWS, rows = MISSING_ROWS)) }
         val before = revisions(MISSING)
+        val snapshot = snapshot(MISSING)
         measure() shouldContain tableId(MISSING).toString()
         val victim = dataKeys(MISSING).first()
         SharedE2e.s3Client().use { client -> client.deleteObject { it.bucket(BUCKET).key(victim) } }
 
-        val run = compact(MISSING)
+        val (run, events) = compactLogged(MISSING)
 
         run.state shouldBe "failed"
         withClue("the part: ${run.part}") { run.part.path("outcome").asText() shouldBe "failed" }
         revisions(MISSING) shouldBe before
+        snapshot(MISSING) shouldBe snapshot
         run.leftInScratch.shouldBeEmpty()
         run.releases shouldBe 1
         run.endReserved shouldBe run.startReserved
+        // #1020: one safe line for the engine's failure; neither the bucket nor the lost key is in it.
+        val failed = events.single { it.startsWith("$ENGINE_FAILED_EVENT ") }
+        println("case=c13c $failed")
+        eventFields(failed).let {
+            it["stage"] shouldBe "copy"
+            it["group_ordinal"] shouldBe "1"
+            it["grant_bytes"] shouldBe run.declared.toString()
+        }
+        listOf(BUCKET, victim, victim.substringAfterLast('/'), "s3://").forEach { text -> failed shouldNotContain text }
     }
 
     @Test
@@ -667,6 +692,29 @@ class ManagedLakeCompactionE2eTest {
             copyOf(copyOf(copyOf(bean(WORKER), "scratch" to scratch), "parts" to parts), "jobTimeout" to timeout)
         }
 
+    /** The production worker with only the compaction part's port behind [port]: the bean's own factor, grant and job timeout. */
+    private fun observedWorker(port: PortObserver): (Any) -> Any =
+        { scratch ->
+            val compaction = bean(PART)
+            val observed = copyOf(compaction, "scratch" to port.proxy())
+            val parts = (field(bean(WORKER), "parts") as List<*>).map { if (it === compaction) observed else it }
+            copyOf(copyOf(bean(WORKER), "scratch" to scratch), "parts" to parts)
+        }
+
+    /** [compact] with the compaction part's own log lines. */
+    private fun compactLogged(
+        table: String,
+        workerWith: (Any) -> Any = { scratch -> copyOf(bean(WORKER), "scratch" to scratch) },
+    ): Pair<ObservedRun, List<String>> {
+        lateinit var run: ObservedRun
+        val events = capturingLogEvents(LoggerFactory.getLogger(PART) as Logger) { run = compact(table, workerWith) }
+        return run to events.map { it.formattedMessage }
+    }
+
+    /** The `name=value` fields of a one-line [event] whose values hold no space. */
+    private fun eventFields(event: String): Map<String, String> =
+        event.split(' ').associate { it.substringBefore('=') to it.substringAfter('=') }
+
     /** Preserve the worker's failure handling while letting C13e include the row-count diagnostic in its assertion. */
     private fun observePartFailure(
         part: Any,
@@ -947,7 +995,8 @@ class ManagedLakeCompactionE2eTest {
     /**
      * The compaction part's port: the production adapter bean behind a proxy that records, on the system clock the
      * adapter decides with, when the part opened, entered the COPY and left it, the deadline it handed over, the file
-     * statistics rows the COPY returned, and the class of the failure that left the open or the COPY.
+     * statistics rows the COPY returned, and the class of the failure that left the open or the COPY. Of a typed scratch
+     * exhaustion it keeps the grant and whether the engine gave a reading, never the reading (#1020).
      */
     private inner class PortObserver(
         private val mode: PortMode,
@@ -963,6 +1012,10 @@ class ManagedLakeCompactionE2eTest {
         @Volatile var failedAt: Instant? = null
 
         @Volatile var failure: String? = null
+
+        @Volatile var exhaustedGrant: Long? = null
+
+        @Volatile var exhaustedWithReading: Boolean? = null
         val statistics = AtomicLong()
         private val adapter = bean(PORT)
 
@@ -1010,6 +1063,10 @@ class ManagedLakeCompactionE2eTest {
             } catch (thrown: Exception) {
                 failedAt = Instant.now()
                 failure = thrown.javaClass.name
+                if (thrown.javaClass.name == SCRATCH_EXHAUSTED) {
+                    exhaustedGrant = invoke(thrown, "getGrantBytes") as Long
+                    exhaustedWithReading = invoke(thrown, "getEngineReading") is String
+                }
                 throw thrown
             }
     }
@@ -1558,6 +1615,9 @@ class ManagedLakeCompactionE2eTest {
         private const val PROFILE_DOCUMENT = "co.datapipelines.lake.profiles.LakeProfileDocument"
         private const val ADAPTER_LOGGER = "co.datapipelines.web.config.TrustedCompactionScratch"
         private const val DEADLINE_EVENT = "event=lake.maintenance.compaction_deadline"
+        private const val BLOCKED_EVENT = "event=lake.maintenance.compaction_blocked"
+        private const val ENGINE_FAILED_EVENT = "event=lake.maintenance.compaction_engine_failed"
+        private const val SCRATCH_EXHAUSTED = "co.datapipelines.lake.maintenance.compaction.CompactionScratchExhausted"
         private const val DRIVER_STATEMENT = "org.duckdb.DuckDBPreparedStatement"
         private const val DEADLINE_PASSED = "co.datapipelines.lake.maintenance.compaction.CompactionDeadlinePassed"
         private const val ROW_COUNT_MISMATCH = "co.datapipelines.lake.maintenance.compaction.CompactionRowCountMismatch"

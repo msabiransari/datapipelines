@@ -53,7 +53,7 @@ class AuthProviderConfigImporter(
                 // The marker only ever moves to initialized, so a set marker that reads unset here is a damaged registry.
                 handleInitialImport(checkNotNull(prepared) { "The provider registry lost its import marker during startup" }, digest)
             }
-        }!!
+        }
     }
 
     private fun prepare(providers: List<AuthProperties.Provider>): List<BuiltProvider> {

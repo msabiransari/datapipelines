@@ -8,7 +8,7 @@ import io.restassured.http.ContentType
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.context.ConfigurableApplicationContext
 import org.testcontainers.containers.GenericContainer
-import org.testcontainers.containers.PostgreSQLContainer
+import org.testcontainers.postgresql.PostgreSQLContainer
 import java.sql.DriverManager
 import java.util.UUID
 
@@ -40,7 +40,7 @@ internal class PromotionChainFixtures(
         private val user: String,
         private val password: String,
     ) {
-        constructor(postgres: PostgreSQLContainer<*>) : this(postgres.jdbcUrl, postgres.username, postgres.password)
+        constructor(postgres: PostgreSQLContainer) : this(postgres.jdbcUrl, postgres.username, postgres.password)
 
         fun scalar(sql: String): String = row(sql).values.first()
 
@@ -716,7 +716,7 @@ internal class PromotionChainFixtures(
      * would not).
      */
     fun boot(
-        postgres: PostgreSQLContainer<*>,
+        postgres: PostgreSQLContainer,
         redis: GenericContainer<*>,
         name: String,
         authoring: Boolean,

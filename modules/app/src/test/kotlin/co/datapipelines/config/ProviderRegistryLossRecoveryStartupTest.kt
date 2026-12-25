@@ -277,7 +277,8 @@ internal class ProviderRegistryLossRecoveryStartupTest : SettledLossStartupBed()
                 "SELECT concat_ws('|', COALESCE(binding_id::text, '-'), source_kind, source_id, owner_id, identity_id, disposition, " +
                     "conflict_detail, revision) FROM public.auth_directory_inventory ORDER BY source_kind, source_id",
                 String::class.java,
-            ).map { nameUnknown(it, known) }
+            ).map { checkNotNull(it) { "the query selects only non-null values" } }
+            .map { nameUnknown(it, known) }
 
     private fun bindingOwners(
         url: String,
@@ -287,7 +288,8 @@ internal class ProviderRegistryLossRecoveryStartupTest : SettledLossStartupBed()
             .queryForList(
                 "SELECT concat_ws('|', id, side, local_account_id, subject, state) FROM public.auth_identity_bindings ORDER BY subject",
                 String::class.java,
-            ).map { nameUnknown(it, known) }
+            ).map { checkNotNull(it) { "the query selects only non-null values" } }
+            .map { nameUnknown(it, known) }
 
     private fun nameUnknown(
         row: String,

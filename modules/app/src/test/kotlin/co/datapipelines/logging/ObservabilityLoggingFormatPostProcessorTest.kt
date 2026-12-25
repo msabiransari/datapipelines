@@ -53,7 +53,7 @@ class ObservabilityLoggingFormatPostProcessorTest {
         val environment = MockEnvironment()
         environment.setProperty(ObservabilityLoggingFormatPostProcessor.SWITCH_KEY, "json")
 
-        ObservabilityLoggingFormatPostProcessor().postProcessEnvironment(environment, null as SpringApplication?)
+        ObservabilityLoggingFormatPostProcessor().postProcessEnvironment(environment, SpringApplication())
 
         environment.getProperty("logging.structured.json.customizer") shouldBe
             "co.datapipelines.logging.RedactingJsonMembersCustomizer"
@@ -70,7 +70,7 @@ class ObservabilityLoggingFormatPostProcessorTest {
 
         val failure =
             shouldThrow<IllegalStateException> {
-                ObservabilityLoggingFormatPostProcessor().postProcessEnvironment(environment, null as SpringApplication?)
+                ObservabilityLoggingFormatPostProcessor().postProcessEnvironment(environment, SpringApplication())
             }
         failure.message.shouldContain("yolo")
     }

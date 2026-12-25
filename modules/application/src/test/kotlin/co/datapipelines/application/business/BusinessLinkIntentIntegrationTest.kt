@@ -439,7 +439,10 @@ internal class BusinessLinkIntentIntegrationTest : BusinessPortSuite() {
     private fun rows(
         sql: String,
         vararg args: Any,
-    ): List<String> = bed.migrator.queryForList(sql, String::class.java, *args)
+    ): List<String> =
+        bed.migrator.queryForList(sql, String::class.java, *args).map {
+            checkNotNull(it) { "the query selects only non-null values" }
+        }
 
     private fun closedFences() = rows("SELECT row_to_json(f)::text FROM public.write_fences f WHERE closed ORDER BY fence_key")
 

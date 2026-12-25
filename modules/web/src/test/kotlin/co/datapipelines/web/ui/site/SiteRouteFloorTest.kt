@@ -202,7 +202,8 @@ class SiteRouteFloorTest {
         // measured phrases, ten of them not rewritten before (/for/agencies already was) —
         // every retirement names its phrase and keeps its anchor. 662 also retires the pillar
         // page's login-era single-key headings, with the section anchor retained.
-        const val REWRITTEN_ROUTES = 18
+        // #1181 records the federated-query storage heading and FAQ question rewrites.
+        const val REWRITTEN_ROUTES = 19
         const val MIN_PINNED_HEADINGS = 400
         const val MIN_ANCHORS = 150
         const val MIN_REASON_CHARS = 20

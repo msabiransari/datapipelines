@@ -395,7 +395,8 @@ internal class ProviderRegistryInventoryCompletenessStartupTest : SettledLossSta
                 "SELECT source_kind || ':' || source_id || ':' || binding_id " +
                     "FROM public.auth_directory_inventory WHERE binding_id IS NOT NULL",
                 String::class.java,
-            ).toSet()
+            ).map { checkNotNull(it) { "the query selects only non-null values" } }
+            .toSet()
 
     private fun assertHeldUntilRestored(url: String) {
         boot(url, business = false)
@@ -458,10 +459,11 @@ internal class ProviderRegistryInventoryCompletenessStartupTest : SettledLossSta
     }
 
     private fun businessDispositions(url: String): List<String> =
-        owner(url).queryForList(
-            "SELECT disposition FROM public.auth_directory_inventory WHERE source_kind = 'business_identity_link'",
-            String::class.java,
-        )
+        owner(url)
+            .queryForList(
+                "SELECT disposition FROM public.auth_directory_inventory WHERE source_kind = 'business_identity_link'",
+                String::class.java,
+            ).map { checkNotNull(it) { "the query selects only non-null values" } }
 
     enum class DisputedSource { PERSON, LINK }
 

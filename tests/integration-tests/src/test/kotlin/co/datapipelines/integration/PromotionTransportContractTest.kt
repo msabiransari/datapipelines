@@ -36,9 +36,9 @@ import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.context.ApplicationContextInitializer
 import org.springframework.context.ConfigurableApplicationContext
 import org.testcontainers.containers.GenericContainer
-import org.testcontainers.containers.PostgreSQLContainer
 import org.testcontainers.junit.jupiter.Container
 import org.testcontainers.junit.jupiter.Testcontainers
+import org.testcontainers.postgresql.PostgreSQLContainer
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -1665,12 +1665,12 @@ class PromotionTransportContractTest {
 
         @Container
         @JvmStatic
-        val postgresDev: PostgreSQLContainer<*> =
+        val postgresDev: PostgreSQLContainer =
             PostgreSQLContainer("postgres:16-alpine").withDatabaseName("dp_tx_dev").withUsername("dp").withPassword("dp")
 
         @Container
         @JvmStatic
-        val postgresUat: PostgreSQLContainer<*> =
+        val postgresUat: PostgreSQLContainer =
             PostgreSQLContainer("postgres:16-alpine").withDatabaseName("dp_tx_uat").withUsername("dp").withPassword("dp")
 
         @Container
@@ -1760,7 +1760,7 @@ class PromotionTransportContractTest {
         }
 
         private fun boot(
-            postgres: PostgreSQLContainer<*>,
+            postgres: PostgreSQLContainer,
             redis: GenericContainer<*>,
             name: String,
             authoring: Boolean,

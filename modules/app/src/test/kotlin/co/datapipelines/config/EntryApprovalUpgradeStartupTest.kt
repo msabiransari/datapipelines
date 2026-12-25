@@ -135,19 +135,21 @@ internal class EntryApprovalUpgradeStartupTest : ProviderUpgradeStartupBed() {
     }
 
     private fun assignmentFacts(url: String): List<String> =
-        owner(url).queryForList(
-            """
+        owner(url)
+            .queryForList(
+                """
             SELECT concat_ws('|', id, principal_id, role_id, tenant_id, status, source_revision, grant_revision, valid_from, valid_until)
               FROM business_auth.assignments ORDER BY id
             """,
-            String::class.java,
-        )
+                String::class.java,
+            ).map { checkNotNull(it) { "the query selects only non-null values" } }
 
     private fun heldAssignments(url: String): List<UUID> =
-        owner(url).queryForList(
-            "SELECT id FROM business_auth.assignments WHERE hold_assignment_id = id ORDER BY id",
-            UUID::class.java,
-        )
+        owner(url)
+            .queryForList(
+                "SELECT id FROM business_auth.assignments WHERE hold_assignment_id = id ORDER BY id",
+                UUID::class.java,
+            ).map { checkNotNull(it) { "the query selects only non-null values" } }
 
     private fun seedLegacyTenantIntervals(url: String) {
         owner(url).execute(
@@ -389,13 +391,19 @@ internal class EntryApprovalUpgradeStartupTest : ProviderUpgradeStartupBed() {
         url: String,
         tables: List<String>,
     ): Map<String, List<String>> =
-        tables.associateWith { owner(url).queryForList("SELECT id::text FROM ${kept(it)} t ORDER BY id", String::class.java) }
+        tables.associateWith {
+            owner(url).queryForList("SELECT id::text FROM ${kept(it)} t ORDER BY id", String::class.java).map {
+                checkNotNull(it) { "the query selects only non-null values" }
+            }
+        }
 
     /** Retained rows, with the original provider projection at both schema heads. */
     private fun rows(url: String): Map<String, List<String>> =
         KEPT_TABLES.associateWith {
             val projection = if (it == "public.auth_providers") "to_jsonb(t) - 'trust_revision'" else "to_jsonb(t)"
-            owner(url).queryForList("SELECT jsonb_strip_nulls($projection)::text FROM ${kept(it)} t ORDER BY 1", String::class.java)
+            owner(url).queryForList("SELECT jsonb_strip_nulls($projection)::text FROM ${kept(it)} t ORDER BY 1", String::class.java).map {
+                checkNotNull(it) { "the query selects only non-null values" }
+            }
         }
 
     /** People only: a first start also creates the installation's own system user, which no upgrade brings. */

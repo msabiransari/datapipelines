@@ -2,6 +2,7 @@ package co.datapipelines.auth
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
@@ -75,7 +76,13 @@ class WorkspaceResolutionFilterTest {
         response.status shouldBe 400
         response.contentAsString.contains("workspace.header_forbidden") shouldBe true
         // The pinned context is untouched — the refusal never rewrites the principal.
-        (SecurityContextHolder.getContext().authentication.principal as AuthenticatedPrincipal).workspace shouldBe acme
+        (
+            SecurityContextHolder
+                .getContext()
+                .authentication
+                .shouldNotBeNull()
+                .principal as AuthenticatedPrincipal
+        ).workspace shouldBe acme
         verify { auditLogger.log("auth.workspace.header_rejected", userId, "dpk_1", any(), null, any()) }
     }
 
@@ -84,7 +91,13 @@ class WorkspaceResolutionFilterTest {
         val response = run(keyPrincipal(), null)
 
         response.status shouldBe 200
-        (SecurityContextHolder.getContext().authentication.principal as AuthenticatedPrincipal).workspace shouldBe acme
+        (
+            SecurityContextHolder
+                .getContext()
+                .authentication
+                .shouldNotBeNull()
+                .principal as AuthenticatedPrincipal
+        ).workspace shouldBe acme
     }
 
     @Test
@@ -94,7 +107,12 @@ class WorkspaceResolutionFilterTest {
         val response = run(oidcPrincipal(), "beta")
 
         response.status shouldBe 200
-        val principal = SecurityContextHolder.getContext().authentication.principal as AuthenticatedPrincipal
+        val principal =
+            SecurityContextHolder
+                .getContext()
+                .authentication
+                .shouldNotBeNull()
+                .principal as AuthenticatedPrincipal
         principal.workspace?.name shouldBe "beta"
         verify { lastUsed.recordUsed(userId, "beta") }
     }
@@ -118,7 +136,13 @@ class WorkspaceResolutionFilterTest {
         val response = run(oidcPrincipal(), null)
 
         response.status shouldBe 200
-        (SecurityContextHolder.getContext().authentication.principal as AuthenticatedPrincipal).workspace shouldBe acme
+        (
+            SecurityContextHolder
+                .getContext()
+                .authentication
+                .shouldNotBeNull()
+                .principal as AuthenticatedPrincipal
+        ).workspace shouldBe acme
     }
 
     @Test
@@ -129,7 +153,13 @@ class WorkspaceResolutionFilterTest {
         val response = run(principal, null)
 
         response.status shouldBe 200
-        (SecurityContextHolder.getContext().authentication.principal as AuthenticatedPrincipal).workspace.shouldBeNull()
+        (
+            SecurityContextHolder
+                .getContext()
+                .authentication
+                .shouldNotBeNull()
+                .principal as AuthenticatedPrincipal
+        ).workspace.shouldBeNull()
     }
 
     @Test

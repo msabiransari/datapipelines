@@ -317,7 +317,7 @@ class AdminAuthWebTest {
                 "admin/auth/providers",
                 ShellRenderFixture.context().apply {
                     ShellRenderFixture.fillLayoutChrome(this)
-                    sysProvidersModel.forEach { (k, v) -> setVariable(k, v) }
+                    setVariables(sysProvidersModel)
                 },
             )
         sysHtml shouldContain "data-testid=\"system-providers-table\""
@@ -329,7 +329,7 @@ class AdminAuthWebTest {
                 "admin/auth/providers",
                 ShellRenderFixture.context().apply {
                     ShellRenderFixture.fillLayoutChrome(this)
-                    sysProvidersModel.forEach { (k, v) -> setVariable(k, v) }
+                    setVariables(sysProvidersModel)
                     setVariable("canManageSystemProviders", false)
                 },
             )
@@ -350,7 +350,7 @@ class AdminAuthWebTest {
                 "admin/auth/providers",
                 ShellRenderFixture.context().apply {
                     ShellRenderFixture.fillLayoutChrome(this)
-                    bizProvidersModel.forEach { (k, v) -> setVariable(k, v) }
+                    setVariables(bizProvidersModel)
                 },
             )
         bizHtml shouldContain "data-testid=\"business-eligible-providers-table\""
@@ -375,7 +375,7 @@ class AdminAuthWebTest {
                 "admin/auth/business",
                 ShellRenderFixture.context().apply {
                     ShellRenderFixture.fillLayoutChrome(this)
-                    bizPageModel.forEach { (k, v) -> setVariable(k, v) }
+                    setVariables(bizPageModel)
                 },
             )
         bizPageHtml shouldContain "data-testid=\"business-clients-section\""

@@ -7,7 +7,7 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DriverManagerDataSource
 import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.support.TransactionTemplate
-import org.testcontainers.containers.PostgreSQLContainer
+import org.testcontainers.postgresql.PostgreSQLContainer
 import java.sql.DriverManager
 import java.util.UUID
 import javax.sql.DataSource
@@ -54,7 +54,7 @@ internal object SharedPostgres {
     private const val PASSWORD = "dp"
 
     /** The shared container, started and migrated on first touch. */
-    val postgres: PostgreSQLContainer<*> by lazy {
+    val postgres: PostgreSQLContainer by lazy {
         PostgreSQLContainer(IMAGE)
             .withDatabaseName(DATABASE)
             .withUsername(USER)
@@ -247,7 +247,7 @@ internal object SharedPostgres {
                 },
         )
 
-    private fun boot(container: PostgreSQLContainer<*>) {
+    private fun boot(container: PostgreSQLContainer) {
         container.start()
         // Drop every database this container may still hold (its own first-boot default
         // on a fresh container; yesterday's schema and scratch databases on a reused one)
@@ -276,7 +276,7 @@ internal object SharedPostgres {
 
     /** Opens the maintenance database (`postgres`) on [container] as its superuser. */
     private inline fun withAdminConnection(
-        container: PostgreSQLContainer<*>,
+        container: PostgreSQLContainer,
         block: (java.sql.Statement) -> Unit,
     ) {
         val adminUrl = urlFor(container, "postgres")
@@ -286,7 +286,7 @@ internal object SharedPostgres {
     }
 
     private fun urlFor(
-        container: PostgreSQLContainer<*>,
+        container: PostgreSQLContainer,
         database: String,
     ): String = container.jdbcUrl.substringBeforeLast('/').substringBefore('?') + "/" + database
 }

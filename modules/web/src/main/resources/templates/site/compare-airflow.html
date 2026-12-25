@@ -47,9 +47,9 @@
       <h2 id="use-us-title" class="ds-headline">Use this instead when…</h2>
       <div class="features-grid">
         <article class="card">
-          <!-- claim: docs/staging.md §1 -->
+          <!-- claim: docs/staging.md §3.1 — staging database per execution -->
           <h3>The data is in several operational databases</h3>
-          <p>Reading Postgres, MySQL and SQLite in one query is the case this was built for. Each source is read in place. The join runs in a per-execution in-memory staging database, and nothing lands. In Airflow that is an extract job, a load job and a warehouse to keep.</p>
+          <p>Reading Postgres, MySQL and SQLite in one query is the case this was built for. Each source is read in place. The join runs in a temporary staging database for that execution without loading a warehouse. In Airflow that is an extract job, a load job and a warehouse to keep.</p>
         </article>
         <article class="card">
           <!-- claim: docs/mcp-server.md §6.2 -->

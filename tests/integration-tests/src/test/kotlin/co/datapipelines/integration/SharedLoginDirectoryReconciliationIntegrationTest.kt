@@ -799,26 +799,27 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         val turkish = count(db, "SELECT count(*) FROM pg_collation WHERE collname = '$TURKISH'") == 1L
         listOfNotNull("default", TURKISH.takeIf { turkish }).forEach { collation ->
             val keys =
-                db.jdbc.queryForList(
-                    """
-                    SELECT code || '|' || place || '|' || key
-                      FROM (
-                          SELECT c.code, p.place,
-                                 public.auth_legacy_login_email_key((
-                                     CASE p.place
-                                         WHEN 0 THEN chr(c.code) || 'ab@example.test'
-                                         WHEN 1 THEN 'ab@example.test' || chr(c.code)
-                                         ELSE 'a' || chr(c.code) || 'b@example.test'
-                                     END
-                                 ) COLLATE "$collation") AS key
-                            FROM generate_series(1, ${Character.MAX_CODE_POINT}) AS c (code)
-                           CROSS JOIN (VALUES (0), (1), (2)) AS p (place)
-                           WHERE c.code NOT BETWEEN ${SURROGATES.first} AND ${SURROGATES.last}
-                      ) every
-                     WHERE key IS NOT NULL
-                    """.trimIndent(),
-                    String::class.java,
-                )
+                db.jdbc
+                    .queryForList(
+                        """
+                        SELECT code || '|' || place || '|' || key
+                          FROM (
+                              SELECT c.code, p.place,
+                                     public.auth_legacy_login_email_key((
+                                         CASE p.place
+                                             WHEN 0 THEN chr(c.code) || 'ab@example.test'
+                                             WHEN 1 THEN 'ab@example.test' || chr(c.code)
+                                             ELSE 'a' || chr(c.code) || 'b@example.test'
+                                         END
+                                     ) COLLATE "$collation") AS key
+                                FROM generate_series(1, ${Character.MAX_CODE_POINT}) AS c (code)
+                               CROSS JOIN (VALUES (0), (1), (2)) AS p (place)
+                               WHERE c.code NOT BETWEEN ${SURROGATES.first} AND ${SURROGATES.last}
+                          ) every
+                         WHERE key IS NOT NULL
+                        """.trimIndent(),
+                        String::class.java,
+                    ).map { checkNotNull(it) { "the query selects only non-null values" } }
             withClue("$collation: keyed otherwise") { (keys.toSet() - expected).map(::escape).sorted() shouldBe emptyList() }
             withClue("$collation: not keyed") { (expected - keys.toSet()).map(::escape).sorted() shouldBe emptyList() }
             println("N4 code points: collation $collation gave ${keys.size} keys, all equal to the live rule")

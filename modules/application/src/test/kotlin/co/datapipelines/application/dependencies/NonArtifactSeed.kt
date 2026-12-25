@@ -103,7 +103,7 @@ class NonArtifactSeed(
         jdbc.queryForObject(
             "SELECT incarnation_id, generation FROM datasources WHERE name = :name",
             mapOf("name" to name),
-        ) { rs, _ -> rs.getObject("incarnation_id", UUID::class.java) to rs.getLong("generation") }!!
+        ) { rs, _ -> rs.getObject("incarnation_id", UUID::class.java) to rs.getLong("generation") }
 
     /** A schedule of [workspace] with [payload] at [schema] for [executorId]. */
     fun schedule(

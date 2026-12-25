@@ -23,6 +23,7 @@ import co.datapipelines.auth.CsrfInvalidException
 import co.datapipelines.auth.SameOriginGuard
 import co.datapipelines.pipeline.RequestLimits
 import co.datapipelines.web.api.ApiExceptionHandler
+import co.datapipelines.web.api.jackson2Converter
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import io.kotest.assertions.withClue
@@ -38,7 +39,6 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.springframework.http.HttpHeaders
 import org.springframework.http.MediaType
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.test.web.servlet.MockMvc
@@ -441,7 +441,7 @@ class EntryMediaWebTest {
     private fun mvc(controller: Any): MockMvc =
         MockMvcBuilders
             .standaloneSetup(controller)
-            .setMessageConverters(MappingJackson2HttpMessageConverter(RequestLimits.requestMapper(ObjectMapper())))
+            .setMessageConverters(jackson2Converter(RequestLimits.requestMapper(ObjectMapper())))
             .setControllerAdvice(ApiExceptionHandler())
             .build()
 

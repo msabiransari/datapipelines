@@ -15,8 +15,8 @@ import org.junit.jupiter.api.Test
 import org.springframework.boot.SpringApplication
 import org.springframework.context.ConfigurableApplicationContext
 import org.testcontainers.containers.GenericContainer
-import org.testcontainers.containers.PostgreSQLContainer
 import org.testcontainers.containers.wait.strategy.Wait
+import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
 import java.net.URI
 import java.net.http.HttpClient
@@ -457,7 +457,7 @@ class MemberMfaTwoReplicaE2eTest {
         private val JWT_SECRET = E2eSession.newSecret()
         private val ENCRYPTION_KEY = E2eSession.newSecret()
 
-        private lateinit var pg: PostgreSQLContainer<*>
+        private lateinit var pg: PostgreSQLContainer
         private lateinit var redis: GenericContainer<*>
         private lateinit var replicaA: ConfigurableApplicationContext
         private lateinit var replicaB: ConfigurableApplicationContext

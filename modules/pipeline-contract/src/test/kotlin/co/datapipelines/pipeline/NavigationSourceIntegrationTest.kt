@@ -88,7 +88,7 @@ class NavigationSourceIntegrationTest {
                     ),
                     String::class.java,
                 )
-            plan.any { it.contains("Execution Time:") } shouldBe true
+            plan.any { checkNotNull(it) { "an EXPLAIN row is text" }.contains("Execution Time:") } shouldBe true
         }
         insert(family, "scope/literal_percent", display = "100% real")
         exhaust(family, ReadLens.Everything, "%").map { it.path } shouldContainExactly listOf("scope/literal_percent")

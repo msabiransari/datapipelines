@@ -45,16 +45,16 @@ dependencies {
     // ApiKeyFilter already established, so `/mcp` has NO second key-validation path —
     // mcp-server.md §13). `compileOnly` so this library compiles against those types
     // without bundling an embedded server; `app`/`web` supply them at runtime (§5.9).
-    compileOnly(libs.spring.boot.starter.web)
-    compileOnly(libs.spring.boot.starter.oauth2.client)
+    compileOnly(libs.spring.boot.starter.webmvc)
+    compileOnly(libs.spring.boot.starter.security.oauth2.client)
     // 107 — `mcpCallAudit` builds the audit-join reader from the metadata
     // `NamedParameterJdbcTemplate`. Same `compileOnly` discipline as the servlet types above:
     // compile against it, never bundle it — `app` supplies spring-jdbc at runtime via `dag`.
     compileOnly(libs.spring.boot.starter.jdbc)
 
     // --- Tests -------------------------------------------------------------------
-    testImplementation(libs.spring.boot.starter.web)
-    testImplementation(libs.spring.boot.starter.oauth2.client)
+    testImplementation(libs.spring.boot.starter.webmvc)
+    testImplementation(libs.spring.boot.starter.security.oauth2.client)
     testImplementation(libs.spring.boot.starter.test)
     // 139 — RealShippedTools passes the metadata jdbc the entry-point checks read through;
     // `compileOnly` above is not on the test classpath, so name it here too.

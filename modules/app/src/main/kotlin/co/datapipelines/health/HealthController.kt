@@ -3,11 +3,11 @@ package co.datapipelines.health
 import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.annotation.JsonProperty
 import org.springframework.beans.factory.ObjectProvider
-import org.springframework.boot.actuate.health.CompositeHealth
-import org.springframework.boot.actuate.health.HealthEndpoint
-import org.springframework.boot.actuate.health.Status
 import org.springframework.boot.availability.ApplicationAvailability
 import org.springframework.boot.availability.ReadinessState
+import org.springframework.boot.health.actuate.endpoint.CompositeHealthDescriptor
+import org.springframework.boot.health.actuate.endpoint.HealthEndpoint
+import org.springframework.boot.health.contributor.Status
 import org.springframework.boot.info.BuildProperties
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
@@ -86,7 +86,7 @@ class HealthController(
         val status =
             when (component) {
                 null -> Status.DOWN
-                is CompositeHealth -> component.status
+                is CompositeHealthDescriptor -> component.status
                 else -> component.status
             }
         return if (status == Status.UP) Status.UP.code else Status.DOWN.code

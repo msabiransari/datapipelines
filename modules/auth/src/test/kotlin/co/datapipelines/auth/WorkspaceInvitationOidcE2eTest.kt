@@ -157,7 +157,10 @@ class WorkspaceInvitationOidcE2eTest {
             .queryForList("SELECT id, email, provider FROM users WHERE email = '$email'")
             .firstOrNull()
 
-    private fun invitations(): List<String> = jdbc.jdbcTemplate.queryForList("SELECT email FROM workspace_invitations", String::class.java)
+    private fun invitations(): List<String> =
+        jdbc.jdbcTemplate.queryForList("SELECT email FROM workspace_invitations", String::class.java).map {
+            checkNotNull(it) { "workspace_invitations.email is NOT NULL" }
+        }
 
     private fun bobMembershipCount(): Int =
         jdbc
@@ -175,7 +178,10 @@ class WorkspaceInvitationOidcE2eTest {
                     " WHERE u.email = 'bob@datapipelines.co'",
             ).firstOrNull()
 
-    private fun events(): List<String> = jdbc.jdbcTemplate.queryForList("SELECT event FROM audit_log", String::class.java)
+    private fun events(): List<String> =
+        jdbc.jdbcTemplate.queryForList("SELECT event FROM audit_log", String::class.java).map {
+            checkNotNull(it) { "audit_log.event is NOT NULL" }
+        }
 
     // --- The OIDC code-flow driver (the OidcLoginIntegrationTest harness, reused).
 

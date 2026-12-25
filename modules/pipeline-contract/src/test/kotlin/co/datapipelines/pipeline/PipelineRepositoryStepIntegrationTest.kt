@@ -213,7 +213,9 @@ class PipelineRepositoryStepIntegrationTest {
     }
 
     private fun nameOf(id: UUID): String =
-        jdbc.queryForList("SELECT name FROM pipelines WHERE id = :id", mapOf("id" to id), String::class.java).single()
+        checkNotNull(
+            jdbc.queryForList("SELECT name FROM pipelines WHERE id = :id", mapOf("id" to id), String::class.java).single(),
+        ) { "pipelines.name is NOT NULL" }
 
     private fun pointerOf(id: UUID): Int? =
         jdbc.queryForList("SELECT current_version FROM pipelines WHERE id = :id", mapOf("id" to id), Int::class.javaObjectType).single()

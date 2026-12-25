@@ -177,7 +177,7 @@ class PipelineEditorJsonRenderTest {
         context.setVariable("activeWorkspace", "acme")
         context.setVariable("authenticated", true)
         context.setVariable("currentPath", "/pipelines")
-        model.asMap().forEach { (k, v) -> context.setVariable(k, v) }
+        context.setVariables(model.asMap())
         return context
     }
 

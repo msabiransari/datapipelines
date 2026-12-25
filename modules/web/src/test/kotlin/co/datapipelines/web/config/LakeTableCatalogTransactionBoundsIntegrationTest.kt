@@ -30,7 +30,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource
 import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.support.TransactionTemplate
 import org.testcontainers.DockerClientFactory
-import org.testcontainers.containers.PostgreSQLContainer
+import org.testcontainers.postgresql.PostgreSQLContainer
 import java.sql.Connection
 import java.sql.DriverManager
 import java.util.UUID
@@ -58,7 +58,7 @@ import java.util.concurrent.TimeoutException
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @Timeout(value = 5, unit = TimeUnit.MINUTES)
 class LakeTableCatalogTransactionBoundsIntegrationTest {
-    private val container: PostgreSQLContainer<*> =
+    private val container: PostgreSQLContainer =
         PostgreSQLContainer("postgres:16-alpine").withDatabaseName("p867").withUsername("dp").withPassword("dp")
     private lateinit var admin: NamedParameterJdbcTemplate
     private lateinit var pool: HikariDataSource

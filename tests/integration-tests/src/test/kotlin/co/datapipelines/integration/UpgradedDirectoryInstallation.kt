@@ -343,16 +343,18 @@ internal class UpgradedInstallation(
 
     /** The account each failed password sign-in was recorded against; a dash is nobody. */
     fun failedSignInUsers(): List<String> =
-        jdbc.queryForList(
-            "SELECT COALESCE(user_id::text, '-') FROM public.audit_log WHERE event = 'auth.login.bad_credentials' ORDER BY id",
-            String::class.java,
-        )
+        jdbc
+            .queryForList(
+                "SELECT COALESCE(user_id::text, '-') FROM public.audit_log WHERE event = 'auth.login.bad_credentials' ORDER BY id",
+                String::class.java,
+            ).map { checkNotNull(it) { "the query selects only non-null values" } }
 
     fun bindings(): List<String> =
-        jdbc.queryForList(
-            "SELECT concat_ws(':', side, local_account_id, namespace_value, subject, state) FROM public.auth_identity_bindings",
-            String::class.java,
-        )
+        jdbc
+            .queryForList(
+                "SELECT concat_ws(':', side, local_account_id, namespace_value, subject, state) FROM public.auth_identity_bindings",
+                String::class.java,
+            ).map { checkNotNull(it) { "the query selects only non-null values" } }
 
     /** The one binding that holds [subject], whole; a tombstone must stay byte for byte the same row through later starts. */
     fun bindingRow(subject: String): String? =
@@ -360,12 +362,14 @@ internal class UpgradedInstallation(
 
     /** Every login the installation knows: who holds which address and which credential, on both sides. */
     fun logins(): List<String> =
-        jdbc.queryForList(
-            "SELECT concat_ws(':', 'identity', side, local_account_id, normalized_email, state) FROM public.auth_identities " +
-                "UNION ALL SELECT concat_ws(':', 'binding', side, local_account_id, subject, state) FROM public.auth_identity_bindings " +
-                "UNION ALL SELECT concat_ws(':', 'user', id, email, provider, provider_subject) FROM public.users ORDER BY 1",
-            String::class.java,
-        )
+        jdbc
+            .queryForList(
+                "SELECT concat_ws(':', 'identity', side, local_account_id, normalized_email, state) FROM public.auth_identities " +
+                    "UNION ALL SELECT concat_ws(':', 'binding', side, local_account_id, subject, state) " +
+                    "FROM public.auth_identity_bindings " +
+                    "UNION ALL SELECT concat_ws(':', 'user', id, email, provider, provider_subject) FROM public.users ORDER BY 1",
+                String::class.java,
+            ).map { checkNotNull(it) { "the query selects only non-null values" } }
 
     /** Flyway reaches this module at run time only, so it is configured by name. */
     private fun migrate(
@@ -503,11 +507,12 @@ internal class DirectoryObserver(
         jdbc.queryForObject("SELECT count(*) FROM public.auth_directory_inventory WHERE source_kind = 'system_user'", Long::class.java)
 
     fun validatedChecks(): List<String> =
-        jdbc.queryForList(
-            "SELECT conname || ':' || convalidated FROM pg_catalog.pg_constraint WHERE conrelid = 'public.users'::regclass " +
-                "AND conname IN ('chk_users_human_auth_identity', 'chk_users_human_reserved_email') ORDER BY conname",
-            String::class.java,
-        )
+        jdbc
+            .queryForList(
+                "SELECT conname || ':' || convalidated FROM pg_catalog.pg_constraint WHERE conrelid = 'public.users'::regclass " +
+                    "AND conname IN ('chk_users_human_auth_identity', 'chk_users_human_reserved_email') ORDER BY conname",
+                String::class.java,
+            ).map { checkNotNull(it) { "the query selects only non-null values" } }
 }
 
 /** One more replica of the writer, under the runtime login, as a restarted application would run it. */

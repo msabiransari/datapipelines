@@ -15,9 +15,9 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.springframework.context.ConfigurableApplicationContext
 import org.testcontainers.containers.GenericContainer
-import org.testcontainers.containers.PostgreSQLContainer
 import org.testcontainers.junit.jupiter.Container
 import org.testcontainers.junit.jupiter.Testcontainers
+import org.testcontainers.postgresql.PostgreSQLContainer
 import java.security.SecureRandom
 import java.util.Base64
 
@@ -120,12 +120,12 @@ class DependencyTargetMarksE2eTest {
 
         @Container
         @JvmStatic
-        val postgresUat: PostgreSQLContainer<*> =
+        val postgresUat: PostgreSQLContainer =
             PostgreSQLContainer("postgres:16-alpine").withDatabaseName("dp_uat").withUsername("dp").withPassword("dp")
 
         @Container
         @JvmStatic
-        val postgresDev: PostgreSQLContainer<*> =
+        val postgresDev: PostgreSQLContainer =
             PostgreSQLContainer("postgres:16-alpine").withDatabaseName("dp_dev").withUsername("dp").withPassword("dp")
 
         @Container

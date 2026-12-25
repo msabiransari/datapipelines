@@ -461,7 +461,7 @@ class LakeApplyFaultIntegrationTest {
         @Volatile var armed = false
         val raised = AtomicInteger()
 
-        override fun <T : Any?> queryForObject(
+        override fun <T : Any> queryForObject(
             sql: String,
             requiredType: Class<T>,
             vararg args: Any?,

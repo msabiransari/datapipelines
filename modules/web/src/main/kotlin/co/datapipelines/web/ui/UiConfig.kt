@@ -4,8 +4,8 @@ import co.datapipelines.auth.UserRepository
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.web.ui.site.SiteDemoData
 import org.springframework.boot.autoconfigure.web.WebProperties
-import org.springframework.boot.autoconfigure.web.servlet.error.DefaultErrorViewResolver
 import org.springframework.boot.context.properties.EnableConfigurationProperties
+import org.springframework.boot.webmvc.autoconfigure.error.DefaultErrorViewResolver
 import org.springframework.context.ApplicationContext
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration

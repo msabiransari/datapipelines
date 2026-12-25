@@ -2,7 +2,7 @@ package co.datapipelines.auth
 
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
-import org.springframework.boot.web.servlet.context.AnnotationConfigServletWebServerApplicationContext
+import org.springframework.boot.web.server.servlet.context.AnnotationConfigServletWebServerApplicationContext
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockServletContext
 import org.springframework.web.context.WebApplicationContext

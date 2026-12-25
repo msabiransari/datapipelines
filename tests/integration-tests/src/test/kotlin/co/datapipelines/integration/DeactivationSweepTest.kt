@@ -133,7 +133,11 @@ class DeactivationSweepTest : SharedTwoProviderOidcE2eBase() {
         response.statusCode() shouldBe HTTP_FOUND
         response.header("Location") shouldBe "/login?error=inactive"
         withClue("the dead session cookie is cleared on the way out") {
-            response.headers().getValues("Set-Cookie").any { it.startsWith("$SESSION_COOKIE=") && it.contains("Max-Age=0") } shouldBe true
+            response
+                .headers()
+                .getValues("Set-Cookie")
+                .map(SetCookie::parse)
+                .any { it.name == SESSION_COOKIE && it.deletes } shouldBe true
         }
     }
 

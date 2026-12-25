@@ -287,7 +287,8 @@ class DatasourceGrantRepositoryIntegrationTest {
                 "SELECT workspace_id FROM datasource_workspaces WHERE datasource_name = :name",
                 mapOf("name" to datasource),
                 UUID::class.java,
-            ).toSet()
+            ).map { checkNotNull(it) { "datasource_workspaces.workspace_id is NOT NULL" } }
+            .toSet()
 
     private fun sqlStatesOf(failure: Throwable?): List<String> =
         generateSequence(failure) { it.cause }.filterIsInstance<SQLException>().mapNotNull { it.sqlState }.toList()

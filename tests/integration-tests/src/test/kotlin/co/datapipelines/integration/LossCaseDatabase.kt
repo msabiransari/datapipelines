@@ -200,7 +200,12 @@ internal class LossCaseDatabase(
         return refusal
     }
 
-    fun bindingIds(): Set<String> = reader.queryForList("SELECT id::text FROM public.auth_identity_bindings", String::class.java).toSet()
+    fun bindingIds(): Set<String> =
+        reader
+            .queryForList("SELECT id::text FROM public.auth_identity_bindings", String::class.java)
+            .map {
+                checkNotNull(it) { "the query selects only non-null values" }
+            }.toSet()
 
     /** Which staged row records which binding. */
     fun recordedBindings(): Set<String> =
@@ -208,7 +213,8 @@ internal class LossCaseDatabase(
             .queryForList(
                 "SELECT source_id || ':' || binding_id FROM public.auth_directory_inventory WHERE binding_id IS NOT NULL",
                 String::class.java,
-            ).toSet()
+            ).map { checkNotNull(it) { "the query selects only non-null values" } }
+            .toSet()
 
     fun disputes(): Long = count("public.auth_directory_inventory WHERE disposition LIKE 'CONFLICT%'")
 
@@ -329,5 +335,5 @@ private fun directoryState(jdbc: JdbcTemplate): List<String> {
                 "ARRAY['identity_id','binding_id','provider_id','provider_revision','namespace_kind','namespace_value'] " +
                 "ELSE to_jsonb(s) - $MOVING END)::text FROM public.auth_directory_inventory s",
         ) + if (links) listOf("SELECT 'link ' || (to_jsonb(l) - $MOVING)::text FROM business_auth.identity_links l") else emptyList()
-    return rows.flatMap { jdbc.queryForList(it, String::class.java) }
+    return rows.flatMap { jdbc.queryForList(it, String::class.java).map { checkNotNull(it) { "the query selects only non-null values" } } }
 }

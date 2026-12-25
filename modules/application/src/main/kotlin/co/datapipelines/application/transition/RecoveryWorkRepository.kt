@@ -74,19 +74,20 @@ internal class RecoveryWorkRepository(
         cursor: String?,
         limit: Int,
     ): List<String> =
-        jdbc.queryForList(
-            """
-            SELECT DISTINCT datasource_id
-              FROM write_recovery_work
-             WHERE next_attempt_at <= pg_catalog.clock_timestamp()
-               AND (lease_id IS NULL OR lease_until < pg_catalog.clock_timestamp())
-               AND (CAST(:cursor AS text) IS NULL OR datasource_id > CAST(:cursor AS text))
-             ORDER BY datasource_id
-             LIMIT :limit
-            """.trimIndent(),
-            MapSqlParameterSource().addValue("cursor", cursor, Types.VARCHAR).addValue("limit", limit),
-            String::class.java,
-        )
+        jdbc
+            .queryForList(
+                """
+                SELECT DISTINCT datasource_id
+                  FROM write_recovery_work
+                 WHERE next_attempt_at <= pg_catalog.clock_timestamp()
+                   AND (lease_id IS NULL OR lease_until < pg_catalog.clock_timestamp())
+                   AND (CAST(:cursor AS text) IS NULL OR datasource_id > CAST(:cursor AS text))
+                 ORDER BY datasource_id
+                 LIMIT :limit
+                """.trimIndent(),
+                MapSqlParameterSource().addValue("cursor", cursor, Types.VARCHAR).addValue("limit", limit),
+                String::class.java,
+            ).map { requireNotNull(it) { "write_recovery_work.datasource_id is NOT NULL" } }
 
     /** Claims up to [limit] of the oldest due rows of one datasource under a fresh lease, skipping rows another worker holds. */
     fun claim(

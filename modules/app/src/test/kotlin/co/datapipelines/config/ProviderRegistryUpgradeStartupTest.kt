@@ -612,13 +612,14 @@ internal class ProviderRegistryUpgradeStartupTest : ProviderUpgradeStartupBed() 
         owner: JdbcTemplate,
         table: String,
     ): List<String> =
-        owner.queryForList(
-            "SELECT privilege_type FROM information_schema.role_table_grants " +
-                "WHERE grantee = ? AND table_schema || '.' || table_name = ? ORDER BY 1",
-            String::class.java,
-            MetadataLogins.RUNTIME,
-            table,
-        )
+        owner
+            .queryForList(
+                "SELECT privilege_type FROM information_schema.role_table_grants " +
+                    "WHERE grantee = ? AND table_schema || '.' || table_name = ? ORDER BY 1",
+                String::class.java,
+                MetadataLogins.RUNTIME,
+                table,
+            ).map { checkNotNull(it) { "role_table_grants.privilege_type is NOT NULL" } }
 
     private companion object {
         const val RESTARTS = 2

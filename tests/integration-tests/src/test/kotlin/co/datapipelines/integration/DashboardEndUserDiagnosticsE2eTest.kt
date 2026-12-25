@@ -36,6 +36,7 @@ import org.springframework.boot.test.system.OutputCaptureExtension
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.test.context.TestPropertySource
 import java.sql.DriverManager
+import java.time.Duration
 import java.util.UUID
 import java.util.logging.Level as JulLevel
 import java.util.logging.Logger as JulLogger
@@ -1405,8 +1406,8 @@ class DashboardEndUserDiagnosticsE2eTest : SharedLocalAuthE2eBase() {
             RestAssuredConfig.config().httpClient(
                 HttpClientConfig
                     .httpClientConfig()
-                    .setParam("http.connection.timeout", STREAM_TIMEOUT_MS)
-                    .setParam("http.socket.timeout", STREAM_TIMEOUT_MS),
+                    .connectTimeout(Duration.ofMillis(STREAM_TIMEOUT_MS.toLong()))
+                    .readTimeout(Duration.ofMillis(STREAM_TIMEOUT_MS.toLong())),
             )
         return answerOf(admin().config(bounded).accept("text/event-stream").get("/api/v1/executions/$id/events"))
     }

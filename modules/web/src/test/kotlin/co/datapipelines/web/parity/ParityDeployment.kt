@@ -112,7 +112,10 @@ internal class ParityDeployment(
     fun rows(
         sql: String,
         parameters: Map<String, Any?> = emptyMap(),
-    ): List<String> = jdbc.queryForList("SELECT row_to_json(r)::text FROM ($sql) r", parameters, String::class.java)
+    ): List<String> =
+        jdbc
+            .queryForList("SELECT row_to_json(r)::text FROM ($sql) r", parameters, String::class.java)
+            .map { checkNotNull(it) { "row_to_json of a row is never NULL" } }
 
     override fun close() = context.close()
 

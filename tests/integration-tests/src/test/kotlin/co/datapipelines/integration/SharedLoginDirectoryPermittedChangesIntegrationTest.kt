@@ -259,24 +259,32 @@ class SharedLoginDirectoryPermittedChangesIntegrationTest {
             business.number("SELECT count(*) FROM business_auth.identity_link_attempts WHERE state LIKE '$state'")
 
         fun bindingStates(account: UUID): List<String> =
-            db.jdbc.queryForList(
-                "SELECT concat_ws(':', side, subject, state) FROM public.auth_identity_bindings WHERE local_account_id = ?",
-                String::class.java,
-                account,
-            )
+            db.jdbc
+                .queryForList(
+                    "SELECT concat_ws(':', side, subject, state) FROM public.auth_identity_bindings WHERE local_account_id = ?",
+                    String::class.java,
+                    account,
+                ).map { checkNotNull(it) { "the query selects only non-null values" } }
 
         fun linkStatus(id: UUID): String? = business.text("SELECT status FROM business_auth.identity_links WHERE id = ?", id)
 
         /** Every link and every binding, whole. */
         fun everyLinkAndBinding(): List<String> =
-            db.jdbc.queryForList(
-                "SELECT to_jsonb(l)::text FROM business_auth.identity_links l " +
-                    "UNION ALL SELECT to_jsonb(b)::text FROM public.auth_identity_bindings b ORDER BY 1",
-                String::class.java,
-            )
+            db.jdbc
+                .queryForList(
+                    "SELECT to_jsonb(l)::text FROM business_auth.identity_links l " +
+                        "UNION ALL SELECT to_jsonb(b)::text FROM public.auth_identity_bindings b ORDER BY 1",
+                    String::class.java,
+                ).map { checkNotNull(it) { "the query selects only non-null values" } }
 
         fun stagedRows(): List<String> =
-            db.jdbc.queryForList("SELECT to_jsonb(i)::text FROM public.auth_directory_inventory i ORDER BY source_id", String::class.java)
+            db.jdbc
+                .queryForList(
+                    "SELECT to_jsonb(i)::text FROM public.auth_directory_inventory i ORDER BY source_id",
+                    String::class.java,
+                ).map {
+                    checkNotNull(it) { "the query selects only non-null values" }
+                }
 
         override fun close() = replica.close()
     }

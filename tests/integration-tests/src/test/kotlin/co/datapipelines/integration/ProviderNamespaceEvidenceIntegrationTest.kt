@@ -359,28 +359,32 @@ class ProviderNamespaceEvidenceIntegrationTest {
     )
 
     private fun people(jdbc: JdbcTemplate): List<String> =
-        jdbc.queryForList(
-            "SELECT to_jsonb(i)::text FROM public.auth_identities i UNION ALL SELECT id::text FROM public.users ORDER BY 1",
-            String::class.java,
-        )
+        jdbc
+            .queryForList(
+                "SELECT to_jsonb(i)::text FROM public.auth_identities i UNION ALL SELECT id::text FROM public.users ORDER BY 1",
+                String::class.java,
+            ).map { checkNotNull(it) { "the query selects only non-null values" } }
 
     /** Everything a refused trust change must leave alone: the provider row, its versions, its mappings and every reservation. */
     private fun trustState(
         jdbc: JdbcTemplate,
         provider: UUID,
     ): List<String> =
-        jdbc.queryForList(
-            "SELECT to_jsonb(p)::text FROM public.auth_providers p WHERE id = ? " +
-                "UNION ALL SELECT to_jsonb(v)::text FROM public.auth_provider_versions v WHERE provider_id = ? " +
-                "UNION ALL SELECT to_jsonb(n)::text FROM public.auth_provider_namespaces n WHERE provider_id = ? ORDER BY 1",
-            String::class.java,
-            provider,
-            provider,
-            provider,
-        ) + bindings(jdbc)
+        jdbc
+            .queryForList(
+                "SELECT to_jsonb(p)::text FROM public.auth_providers p WHERE id = ? " +
+                    "UNION ALL SELECT to_jsonb(v)::text FROM public.auth_provider_versions v WHERE provider_id = ? " +
+                    "UNION ALL SELECT to_jsonb(n)::text FROM public.auth_provider_namespaces n WHERE provider_id = ? ORDER BY 1",
+                String::class.java,
+                provider,
+                provider,
+                provider,
+            ).map { checkNotNull(it) { "the query selects only non-null values" } } + bindings(jdbc)
 
     private fun bindings(jdbc: JdbcTemplate): List<String> =
-        jdbc.queryForList("SELECT to_jsonb(b)::text FROM public.auth_identity_bindings b ORDER BY id", String::class.java)
+        jdbc.queryForList("SELECT to_jsonb(b)::text FROM public.auth_identity_bindings b ORDER BY id", String::class.java).map {
+            checkNotNull(it) { "the query selects only non-null values" }
+        }
 
     // ---- the five providers and what each path must store ----------------------------------------------------------
 
@@ -476,15 +480,16 @@ class ProviderNamespaceEvidenceIntegrationTest {
         jdbc: JdbcTemplate,
         provider: UUID,
     ): List<String> =
-        jdbc.queryForList(
-            "SELECT 'provider:' || revision || ':' || client_id FROM public.auth_providers WHERE id = ? " +
-                "UNION ALL SELECT 'namespace:' || provider_revision || ':' || state || ':' || evidence_revision " +
-                "FROM public.auth_provider_namespaces WHERE provider_id = ? " +
-                "UNION ALL SELECT 'binding:' || id || ':' || state || ':' || revision FROM public.auth_identity_bindings ORDER BY 1",
-            String::class.java,
-            provider,
-            provider,
-        )
+        jdbc
+            .queryForList(
+                "SELECT 'provider:' || revision || ':' || client_id FROM public.auth_providers WHERE id = ? " +
+                    "UNION ALL SELECT 'namespace:' || provider_revision || ':' || state || ':' || evidence_revision " +
+                    "FROM public.auth_provider_namespaces WHERE provider_id = ? " +
+                    "UNION ALL SELECT 'binding:' || id || ':' || state || ':' || revision FROM public.auth_identity_bindings ORDER BY 1",
+                String::class.java,
+                provider,
+                provider,
+            ).map { checkNotNull(it) { "the query selects only non-null values" } }
 
     private fun providerIds(jdbc: JdbcTemplate): Map<String, UUID> =
         jdbc.queryForList("SELECT registration_id, id FROM public.auth_providers").associate {

@@ -72,7 +72,7 @@ class PromotionSourceReadsBoundTest {
 
     private val counting =
         object : TransactionOperations {
-            override fun <T> execute(action: org.springframework.transaction.support.TransactionCallback<T>): T? {
+            override fun <T> execute(action: org.springframework.transaction.support.TransactionCallback<T>): T {
                 transactions++
                 return action.doInTransaction(
                     org.springframework.transaction.support

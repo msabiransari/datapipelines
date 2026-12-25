@@ -32,7 +32,6 @@ internal class MetadataTransactions(
     override fun <T> read(block: () -> T): T = run { block() }
 
     /** Runs [block] in one transaction; a block that decides against its writes marks the status rollback-only. */
-    @Suppress("UNCHECKED_CAST")
     fun <T> run(block: (TransactionStatus) -> T): T {
         val template =
             TransactionTemplate(transactionManager).apply {
@@ -44,7 +43,7 @@ internal class MetadataTransactions(
             val spent = Duration.between(startedAt, clock.instant()).toMillis()
             admissionRepository.applyLocalBudget((statementBound.toMillis() - spent).coerceAtLeast(1L))
             if (joined == null) block(status) else joined.during { block(status) }
-        } as T
+        }
     }
 
     companion object {

@@ -1,6 +1,6 @@
 # Enumerations Reference
 
-**Status:** v1.91 (living document — updated as enums evolve)
+**Status:** v1.92 (living document — updated as enums evolve)
 **Owner:** datapipelines.co core
 **Purpose:** Single source of truth for every enum value used across the system. Prevents spelling drift across specs and across the codebase.
 
@@ -1356,7 +1356,7 @@ Returned by the planner's figures read method (`PlanFiguresReader.figures`, for 
 | `not measured` | Never measured, or the last measurement failed: no rewrite work |
 | `not measured (profile changed)` | The figures are stale (§56): compaction is not due until remeasured |
 | `not registered` | The operation's part is not registered with the worker: measured and reported, never a task |
-| `capacity` | Every unsorted file left is larger than the profile's cap: it fits no run |
+| `capacity` | Every unsorted file left is larger than the profile's cap: it fits no run; or the deployment's compaction declaration ceiling is zero (#1019: `max-delivery-bytes × staging-expansion-factor` equals `scratch-bytes`, so no run can be granted scratch), whatever the table's candidates — the score is kept and a table with no other work gets no task |
 | `capacity (waiting)` | The last rewrite attempt ended `capacity` with nothing committed and nothing left for a fresh run: not due again before `maintenance.cleanup_interval_hours`, unless the profile or the assignment changed since |
 | `rule silent` | No rule says whether the work is due: not due, counted in the plan row (`tables_rule_silent`) |
 
@@ -1518,11 +1518,12 @@ The caller, proof actor, and principal receiving the login or session cannot app
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-24 | v1.91 | 1338 round 4 (#1338, browser entry approval) | New `client_entries_must_be_ended` (409). Internal writer and closure: `repair_client_not_fresh` replaces `repair_application_exists`, `closure_unproven` replaces `closure_not_recorded`. `entry_approvals_must_be_withdrawn` is now listed. |
-| 2026-12-24 | v1.90 | 1337 r11 (#1337, shared login directory) | `auth.login.identity_mismatch` now covers every ownership refusal at sign-in and records its class in `details.reason` (`local_only_account`, `linked_to_another_credential`, `cross_registration` and the four directory ownership reasons). New `auth.session.login_identity_inactive`: a session ended because its directory login no longer maps the account. |
-| 2026-12-23 | v1.89 | 1338 round 2 (#1338, browser entry approval) | Internal writer reasons: a repair never reuses an application it does not name (`repair_application_exists`); `entry_parent_missing` also covers a retained application that does not exist. |
-| 2026-12-23 | v1.88 | 1338 (#1338, browser entry approval) | Application entry states, kinds and sides, and the reason codes of entry resolution, management and the internal writer; the four entry actions. |
-| 2026-12-22 | v1.87 | 1337 (#1337, shared login directory) | Reason codes of the shared login directory, provider subject spaces and verified Business enrollment; two `dp-admin` codes. `auth.login.email_verified_assumed` is no longer written. Round 3: the two link-intent reasons, the upgrade dispositions and hold reasons. Round 4: the dispositions and hold reason of values the directory can not hold and of a vanished source, the decision outcomes, and `stale_source_revision` for an enrollment. |
+| 2026-12-24 | v1.92 | 1338 round 4 (#1338, browser entry approval) | New `client_entries_must_be_ended` (409). Internal writer and closure: `repair_client_not_fresh` replaces `repair_application_exists`, `closure_unproven` replaces `closure_not_recorded`. `entry_approvals_must_be_withdrawn` is now listed. |
+| 2026-12-24 | v1.91 | 1337 r11 (#1337, shared login directory) | `auth.login.identity_mismatch` now covers every ownership refusal at sign-in and records its class in `details.reason` (`local_only_account`, `linked_to_another_credential`, `cross_registration` and the four directory ownership reasons). New `auth.session.login_identity_inactive`: a session ended because its directory login no longer maps the account. |
+| 2026-12-23 | v1.90 | 1338 round 2 (#1338, browser entry approval) | Internal writer reasons: a repair never reuses an application it does not name (`repair_application_exists`); `entry_parent_missing` also covers a retained application that does not exist. |
+| 2026-12-23 | v1.89 | 1338 (#1338, browser entry approval) | Application entry states, kinds and sides, and the reason codes of entry resolution, management and the internal writer; the four entry actions. |
+| 2026-12-22 | v1.88 | 1337 (#1337, shared login directory) — renumbered at merge after #1019's v1.87 | Reason codes of the shared login directory, provider subject spaces and verified Business enrollment; two `dp-admin` codes. `auth.login.email_verified_assumed` is no longer written. Round 3: the two link-intent reasons, the upgrade dispositions and hold reasons. Round 4: the dispositions and hold reason of values the directory can not hold and of a vanished source, the decision outcomes, and `stale_source_revision` for an enrollment. |
+| 2026-12-21 | v1.87 | 1019 (#1019) | §57 not-due reason `capacity` covers both causes: every unsorted file left larger than the profile's cap, and a zero deployment compaction declaration ceiling (`max-delivery-bytes × staging-expansion-factor` equals `scratch-bytes`), whatever the table's candidates. No new word. |
 | 2026-12-18 | v1.86 | 1293 (#1293, provider registry, round 5) | Reason codes: the credential and provider pin row — `invalid_public_key`, `invalid_managed_jwks_uri`, `managed_jwks_origin_not_approved`, `managed_jwks_kid_missing`, `native_redirect_not_approved`, `provider_version_missing`, and `provider_unavailable` for a refused provider pin at sign-in. |
 | 2026-12-17 | v1.85 | #1291 | The accepted promotion audit records whether the sender covered every resolved position and retains the count of differences from a partial comparison. |
 | 2026-12-17 | v1.84 | 1291 (#1291, P01b promotion transport) | `auth.promotion.accepted`: `details` is the envelope v1 step — `peer_key_id`, `operation_id`, `step_id`, the two digests, `family`, `format_version`, `counts`, and `objects` rows with `identity` and per-outcome `visibility`. The sender's `key_fingerprint`, the press's `run_id` and the per-arm counts are retired. |

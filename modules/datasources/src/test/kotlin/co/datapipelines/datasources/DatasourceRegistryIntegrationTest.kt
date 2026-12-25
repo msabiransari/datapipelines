@@ -2,7 +2,12 @@ package co.datapipelines.datasources
 
 import co.datapipelines.datasources.crypto.CredentialEncryptor
 import co.datapipelines.datasources.pooling.ConnectionPool
+import co.datapipelines.datasources.pooling.PoolRetirementCause
+import co.datapipelines.datasources.pooling.PoolRetirementObserver
+import co.datapipelines.datasources.pooling.ProjectionRepairReadResult
+import co.datapipelines.datasources.pooling.ProjectionRepairSnapshotProvider
 import co.datapipelines.datasources.pooling.ReapOutcome
+import co.datapipelines.logcapture.capturingLogs
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.Dialect
 import com.zaxxer.hikari.HikariDataSource
@@ -80,6 +85,7 @@ class DatasourceRegistryIntegrationTest {
         invalidation: PoolInvalidationPublisher = PoolInvalidationPublisher.NONE,
         lakeTables: LakeTableCatalog = LakeTableCatalog.NONE,
         lakeViewRecorder: LakeViewOutcomeRecorder = LakeViewOutcomeRecorder.NONE,
+        retirementObserver: PoolRetirementObserver = PoolRetirementObserver.NONE,
     ): DefaultDatasourceRegistry =
         DefaultDatasourceRegistry(
             DatasourceRepository(jdbc),
@@ -89,6 +95,7 @@ class DatasourceRegistryIntegrationTest {
             invalidation = invalidation,
             lakeTables = lakeTables,
             lakeViewRecorder = lakeViewRecorder,
+            retirementObserver = retirementObserver,
         )
 
     @Test
@@ -1070,6 +1077,166 @@ class DatasourceRegistryIntegrationTest {
         )
 
         checkNotNull(registry.get("mixed")).introspectionIncludeSchemas shouldBe listOf("apex_reporting", "sales")
+    }
+
+    @Test
+    fun `observer receives exact retirement cause across save, delete, reconcile and legacy call`() {
+        val observed = mutableListOf<Pair<String, PoolRetirementCause>>()
+        val published = mutableListOf<Pair<String, PoolRetirementCause>>()
+        val reg = registry(invalidation = recordingPublisher(published), retirementObserver = recordingObserver(observed))
+        val dbName = "retire_causes_${UUID.randomUUID().toString().replace("-", "")}"
+        val ds = Fixtures.h2(name = "causes_h2", jdbcUrl = "jdbc:h2:mem:$dbName;DB_CLOSE_DELAY=-1", username = "sa", secret = "sa")
+
+        val logs =
+            capturingLogs {
+                reg.save(ds, owner)
+                reg.poolFor(reg.get("causes_h2")!!).leaseConnection().use { }
+                reg.save(ds.copy(displayName = "Updated"), owner)
+
+                reg.poolFor(reg.get("causes_h2")!!).leaseConnection().use { }
+                val oneArg = DatasourceRegistry::class.java.getMethod("retirePool", String::class.java)
+                oneArg.invoke(reg, "causes_h2") shouldBe true
+
+                reg.poolFor(reg.get("causes_h2")!!).leaseConnection().use { }
+                jdbc.update(
+                    "UPDATE datasources SET updated_at = updated_at + interval '10 seconds' WHERE name = 'causes_h2'",
+                    emptyMap<String, Any>(),
+                )
+                reg.reconcilePools() shouldBe 1
+
+                reg.poolFor(reg.get("causes_h2")!!).leaseConnection().use { }
+                reg.delete("causes_h2").deleted shouldBe true
+            }
+
+        observed shouldBe
+            listOf(
+                "causes_h2" to PoolRetirementCause.POOL_PROPERTY_CHANGE,
+                "causes_h2" to PoolRetirementCause.UNKNOWN,
+                "causes_h2" to PoolRetirementCause.REGISTRY_RECONCILE,
+                "causes_h2" to PoolRetirementCause.DATASOURCE_DELETION,
+            )
+        published shouldBe
+            listOf(
+                "causes_h2" to PoolRetirementCause.POOL_PROPERTY_CHANGE,
+                "causes_h2" to PoolRetirementCause.DATASOURCE_DELETION,
+            )
+        logs.filter { it.contains("event=lake.generation_retired") }.shouldBeEmpty()
+    }
+
+    @Test
+    fun `observer receives exact retirement cause for H2 restricted auth failure and bootstrap credential resync`() {
+        val observed = mutableListOf<Pair<String, PoolRetirementCause>>()
+        val published = mutableListOf<Pair<String, PoolRetirementCause>>()
+        val reg = registry(invalidation = recordingPublisher(published), retirementObserver = recordingObserver(observed))
+        val authDb = "retire_auth_${UUID.randomUUID().toString().replace("-", "")}"
+        val resyncDb = "retire_resync_${UUID.randomUUID().toString().replace("-", "")}"
+
+        val logs =
+            capturingLogs {
+                val authDs =
+                    Fixtures.h2(
+                        name = "auth_h2",
+                        jdbcUrl = "jdbc:h2:mem:$authDb;DB_CLOSE_DELAY=-1",
+                        username = "sa",
+                        secret = "sa",
+                        properties =
+                            DatasourceProperties(
+                                hikari = mapOf("maximumPoolSize" to 2, "minimumIdle" to 0, "connectionTimeout" to 500),
+                            ),
+                    )
+                reg.save(authDs, owner)
+                val authPool = reg.poolFor(reg.get("auth_h2")!!)
+                authPool.leaseConnection().use { held ->
+                    DriverManager.getConnection("jdbc:h2:mem:$authDb;DB_CLOSE_DELAY=-1", "sa", "sa").use { admin ->
+                        admin.createStatement().use { st ->
+                            st.execute("ALTER USER DP_H2_RESTRICTED SET PASSWORD 'rotated-elsewhere'")
+                        }
+                    }
+                    shouldThrow<SQLException> { authPool.leaseConnection() }
+                    held.isClosed shouldBe false
+                }
+
+                DriverManager.getConnection("jdbc:h2:mem:$resyncDb;DB_CLOSE_DELAY=-1", "sa", "oldpw").use { conn ->
+                    val resyncDs =
+                        Fixtures.h2(
+                            name = "resync_h2",
+                            jdbcUrl = "jdbc:h2:mem:$resyncDb;DB_CLOSE_DELAY=-1",
+                            username = "sa",
+                            secret = "oldpw",
+                        )
+                    reg.save(resyncDs, owner)
+                    reg.poolFor(reg.get("resync_h2")!!).leaseConnection().use { }
+                    conn.createStatement().use { it.execute("ALTER USER SA SET PASSWORD 'newpw'") }
+                    reg.resyncBootstrapCredential("resync_h2", "newpw") shouldBe CredentialResync.RESYNCED
+                }
+            }
+
+        observed shouldBe
+            listOf(
+                "auth_h2" to PoolRetirementCause.RESTRICTED_AUTH_FAILURE,
+                "resync_h2" to PoolRetirementCause.CREDENTIAL_RESYNC,
+            )
+        published shouldBe listOf("resync_h2" to PoolRetirementCause.CREDENTIAL_RESYNC)
+        logs.filter { it.contains("event=lake.generation_retired") }.shouldBeEmpty()
+    }
+
+    private fun recordingObserver(sink: MutableList<Pair<String, PoolRetirementCause>>): PoolRetirementObserver =
+        object : PoolRetirementObserver {
+            override fun onRetired(
+                datasourceName: String,
+                generation: String?,
+                cause: PoolRetirementCause,
+            ) {
+                sink += datasourceName to cause
+            }
+        }
+
+    private fun recordingPublisher(sink: MutableList<Pair<String, PoolRetirementCause>>): PoolInvalidationPublisher =
+        object : PoolInvalidationPublisher {
+            override fun publish(datasourceName: String) = Unit
+
+            override fun publish(
+                datasourceName: String,
+                cause: PoolRetirementCause,
+            ) {
+                sink += datasourceName to cause
+            }
+        }
+
+    @Test
+    fun `projection repair comparison performs zero snapshot reads for absent or non-managed pools`() {
+        val observed = mutableListOf<PoolRetirementCause>()
+        val reg =
+            registry(
+                retirementObserver =
+                    object : PoolRetirementObserver {
+                        override fun onRetired(
+                            datasourceName: String,
+                            generation: String?,
+                            cause: PoolRetirementCause,
+                        ) {
+                            observed += cause
+                        }
+                    },
+            )
+        var snapshotCalls = 0
+        val provider =
+            ProjectionRepairSnapshotProvider {
+                snapshotCalls++
+                ProjectionRepairReadResult.Failed("must-not-be-called")
+            }
+
+        // Absent pool -> no-op, zero snapshot reads, zero retirements.
+        reg.retirePoolAfterProjectionRepair("absent", provider, PoolRetirementCause.PROJECTION_REPAIR) shouldBe false
+        snapshotCalls shouldBe 0
+        observed.shouldBeEmpty()
+
+        // Non-managed pool -> zero snapshot reads, ordinary invalidation with cause.
+        reg.save(Fixtures.h2(name = "plain_h2", secret = "pw"), owner)
+        reg.poolFor(reg.get("plain_h2")!!).leaseConnection().use { }
+        reg.retirePoolAfterProjectionRepair("plain_h2", provider, PoolRetirementCause.PROJECTION_REPAIR) shouldBe true
+        snapshotCalls shouldBe 0
+        observed shouldBe listOf(PoolRetirementCause.PROJECTION_REPAIR)
     }
 
     private fun insertUser(): UUID =

@@ -161,7 +161,10 @@ internal object ConfigurationReferenceInventory {
             }
         return constructor.parameters
             .flatMapIndexed { index, parameter ->
-                val name = names[index].replace(Regex("([a-z0-9])([A-Z])"), "$1-$2").lowercase()
+                val name =
+                    checkNotNull(names[index]) { "Configuration parameter name missing: ${type.name}#$index" }
+                        .replace(Regex("([a-z0-9])([A-Z])"), "$1-$2")
+                        .lowercase()
                 leaves(parameter.parameterizedType, "$path.$name")
             }.toSet()
     }

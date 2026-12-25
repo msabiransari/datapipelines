@@ -100,7 +100,8 @@ internal class EntryForeignKeys(
                     "WHERE contype = 'f' AND conname <> ? AND (conrelid IN $tables OR confrelid IN $tables)",
                 String::class.java,
                 key.name,
-            ).forEach(jdbc::execute)
+            ).map { checkNotNull(it) { "the query selects only non-null values" } }
+            .forEach(jdbc::execute)
     }
 
     /** The key a refusal names; another failure comes back as its whole message, and none as null. */

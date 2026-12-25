@@ -128,15 +128,16 @@ internal abstract class SettledLossStartupBed : ProviderUpgradeStartupBed() {
             } else {
                 ""
             }
-        return jdbc.queryForList(
-            "SELECT * FROM (SELECT concat_ws(':', 'person', id, auth_identity_id, email, provider, provider_subject) AS held " +
-                "FROM public.users WHERE kind = 'human' " +
-                "UNION ALL SELECT concat_ws(':', 'directory', id, side, local_account_id, normalized_email, state) " +
-                "FROM public.auth_identities " +
-                "UNION ALL SELECT concat_ws(':', 'binding', id, side, local_account_id, identity_id, subject, state) " +
-                "FROM public.auth_identity_bindings$links) rows ORDER BY held",
-            String::class.java,
-        )
+        return jdbc
+            .queryForList(
+                "SELECT * FROM (SELECT concat_ws(':', 'person', id, auth_identity_id, email, provider, provider_subject) AS held " +
+                    "FROM public.users WHERE kind = 'human' " +
+                    "UNION ALL SELECT concat_ws(':', 'directory', id, side, local_account_id, normalized_email, state) " +
+                    "FROM public.auth_identities " +
+                    "UNION ALL SELECT concat_ws(':', 'binding', id, side, local_account_id, identity_id, subject, state) " +
+                    "FROM public.auth_identity_bindings$links) rows ORDER BY held",
+                String::class.java,
+            ).map { checkNotNull(it) { "the query selects only non-null values" } }
     }
 
     private fun relationExists(

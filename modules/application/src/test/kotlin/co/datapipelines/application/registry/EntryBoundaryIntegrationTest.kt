@@ -430,15 +430,18 @@ class EntryBoundaryIntegrationTest {
     /** Every application and entry row, whole. */
     private fun rows(): List<String> =
         listOf("business_auth.applications", "business_auth.client_entries").flatMap { table ->
-            rig.bed.migrator.queryForList("SELECT t::text FROM $table t ORDER BY 1", String::class.java)
+            rig.bed.migrator.queryForList("SELECT t::text FROM $table t ORDER BY 1", String::class.java).map {
+                checkNotNull(it) { "the query selects only non-null values" }
+            }
         }
 
     private fun memberships(person: UUID): List<String> =
-        rig.bed.migrator.queryForList(
-            "SELECT t::text FROM business_auth.memberships t WHERE principal_id = ? ORDER BY 1",
-            String::class.java,
-            person,
-        )
+        rig.bed.migrator
+            .queryForList(
+                "SELECT t::text FROM business_auth.memberships t WHERE principal_id = ? ORDER BY 1",
+                String::class.java,
+                person,
+            ).map { checkNotNull(it) { "the query selects only non-null values" } }
 
     private companion object {
         const val AUDIENCE = EntryWorld.AUDIENCE

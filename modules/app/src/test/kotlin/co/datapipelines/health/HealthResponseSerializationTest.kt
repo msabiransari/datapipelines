@@ -10,11 +10,12 @@ import io.mockk.every
 import io.mockk.mockk
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.ObjectProvider
-import org.springframework.boot.actuate.health.Health
-import org.springframework.boot.actuate.health.HealthEndpoint
-import org.springframework.boot.actuate.health.Status
 import org.springframework.boot.availability.ApplicationAvailability
 import org.springframework.boot.availability.ReadinessState
+import org.springframework.boot.health.actuate.endpoint.HealthDescriptor
+import org.springframework.boot.health.actuate.endpoint.HealthEndpoint
+import org.springframework.boot.health.actuate.endpoint.IndicatedHealthDescriptor
+import org.springframework.boot.health.contributor.Status
 import org.springframework.boot.info.BuildProperties
 import java.time.Instant
 import java.util.Properties
@@ -110,9 +111,9 @@ class HealthResponseSerializationTest {
         val endpoint =
             mockk<HealthEndpoint> {
                 // Boot calls them `db` and `redis`; the contract says `database` and `redis`.
-                every { healthForPath("db") } returns Health.up().build()
-                every { healthForPath("redis") } returns Health.up().build()
-                every { healthForPath("h2_factory") } returns Health.up().build()
+                every { healthForPath("db") } returns descriptor(Status.UP)
+                every { healthForPath("redis") } returns descriptor(Status.UP)
+                every { healthForPath("h2_factory") } returns descriptor(Status.UP)
             }
 
         val response = controller(endpoint).health()
@@ -126,9 +127,9 @@ class HealthResponseSerializationTest {
     fun `a down component drives the overall status down`() {
         val endpoint =
             mockk<HealthEndpoint> {
-                every { healthForPath("db") } returns Health.up().build()
-                every { healthForPath("redis") } returns Health.down().build()
-                every { healthForPath("h2_factory") } returns Health.up().build()
+                every { healthForPath("db") } returns descriptor(Status.UP)
+                every { healthForPath("redis") } returns descriptor(Status.DOWN)
+                every { healthForPath("h2_factory") } returns descriptor(Status.UP)
             }
 
         val response = controller(endpoint).health()
@@ -159,7 +160,7 @@ class HealthResponseSerializationTest {
     fun `ready returns 503 while readiness is refusing traffic`() {
         val endpoint =
             mockk<HealthEndpoint> {
-                every { healthForPath(any()) } returns Health.up().build()
+                every { healthForPath(any()) } returns descriptor(Status.UP)
             }
         val notAccepting =
             mockk<ApplicationAvailability> {
@@ -192,10 +193,19 @@ class HealthResponseSerializationTest {
         controller(buildProperties = null).health().version shouldBe "unknown"
     }
 
+    /**
+     * Boot 4's endpoint answers one indicator as an [IndicatedHealthDescriptor]. [HealthDescriptor] is sealed and that
+     * subclass's constructor is package-private, so a mock of it carries the status.
+     */
+    private fun descriptor(status: Status): HealthDescriptor =
+        mockk<IndicatedHealthDescriptor> {
+            every { this@mockk.status } returns status
+        }
+
     private fun controller(
         endpoint: HealthEndpoint =
             mockk {
-                every { healthForPath(any()) } returns Health.up().build()
+                every { healthForPath(any()) } returns descriptor(Status.UP)
             },
         availability: ApplicationAvailability =
             mockk {

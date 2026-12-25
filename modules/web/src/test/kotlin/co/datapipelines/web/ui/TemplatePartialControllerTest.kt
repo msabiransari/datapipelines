@@ -335,7 +335,7 @@ class TemplatePartialControllerTest {
                             .MockHttpServletResponse(),
                     ),
             )
-        result.model.forEach { (k, v) -> context.setVariable(k, v) }
+        context.setVariables(result.model)
         return engine.process(result.viewName!!, context)
     }
 }

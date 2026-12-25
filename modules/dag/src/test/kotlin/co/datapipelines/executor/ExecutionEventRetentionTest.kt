@@ -217,10 +217,10 @@ class ExecutionEventRetentionTest {
             .queryForList(
                 "SELECT payload_json::TEXT FROM execution_events ORDER BY payload_json::TEXT",
                 String::class.java,
-            ).map { it.trim('"') }
+            ).map { checkNotNull(it) { "execution_events.payload_json is NOT NULL" }.trim('"') }
 
     /** The blast-radius assertion surface: the durable rows, verbatim. */
-    private fun executionRows(): List<Map<String, Any>> =
+    private fun executionRows(): List<Map<String, Any?>> =
         jdbc.jdbcTemplate.queryForList(
             "SELECT execution_id, status, completed_at::TEXT, error_json::TEXT FROM pipeline_executions ORDER BY execution_id",
         )

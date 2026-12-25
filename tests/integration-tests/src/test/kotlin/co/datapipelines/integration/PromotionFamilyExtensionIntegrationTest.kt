@@ -292,7 +292,7 @@ class PromotionFamilyExtensionIntegrationTest : SharedOneProviderNoSchedulerE2eB
         fun planned() = engine.plan(mapOf(family to listOf(key.encode(), other.encode())))
 
         /** Both tables' rows of the target, hash and payload included. */
-        fun storedRows(): List<String> =
+        fun storedRows(): List<String?> =
             jdbc.queryForList(
                 """SELECT row_to_json(v)::text || o.current_version FROM "${spec.versionsTableName}" v JOIN "${spec.tableName}" o""" +
                     " USING (workspace_id, encoded_key) WHERE workspace_id = ? ORDER BY encoded_key, version_number",

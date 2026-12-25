@@ -155,7 +155,10 @@ class SettlementWorkBoundIntegrationTest {
         val other = h.addTable("returns")
         h.backlog(2)
         h.backlog(2, table = other)
-        val (first, second) = h.jdbc.queryForList("SELECT id FROM lake_tables_managed ORDER BY id", UUID::class.java)
+        val (first, second) =
+            h.jdbc
+                .queryForList("SELECT id FROM lake_tables_managed ORDER BY id", UUID::class.java)
+                .map { checkNotNull(it) { "lake_tables_managed.id is the primary key" } }
         val sweep = h.sweep(budgets = { spentAfterSettled(1) })
 
         sweep.runOnce()

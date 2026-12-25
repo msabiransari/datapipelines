@@ -2,6 +2,9 @@ package co.datapipelines.lake.definitions
 
 import co.datapipelines.lake.definitions.LakeDefinitionFixtures.ORDERS_V1
 import co.datapipelines.lake.definitions.LakeDefinitionFixtures.ORDERS_V2
+import co.datapipelines.lake.definitions.LakeDefinitionFixtures.body
+import co.datapipelines.lake.definitions.LakeDefinitionFixtures.field
+import co.datapipelines.lake.definitions.LakeDefinitionFixtures.partition
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.WriteSurface
 import co.datapipelines.typesystem.DatapipelinesException
@@ -153,6 +156,42 @@ class LakeDefinitionAuditIntegrationTest {
         h.definitions.findTable(draft.tableId)?.namespace shouldBe "sales"
         h.jdbc.queryForObject("SELECT count(*) FROM lake_namespaces WHERE name = 'sales'", Int::class.java) shouldBe 1
         h.audit.events.map { it.event } shouldNotContain LakeAuditEvents.DRAFT_PURGED
+    }
+
+    @Test
+    fun `820 - writeDraft and release refused for unapplied_release write no audit rows`() {
+        val v1 = h.service.createDraft("sales", "orders", ORDERS_V1, h.actor, WriteSurface.SESSION)
+        val id = v1.tableId
+        h.service.release(id, 1, h.actor, WriteSurface.SESSION)
+        val v2 = h.service.writeDraft(id, ORDERS_V2, v1.bodyHash, h.actor, WriteSurface.SESSION)
+        h.landWithoutApply(id, v2.version)
+        val v2Hash = requireNotNull(h.definitions.findVersion(id, 2)).bodyHash
+        val incompatibleBody =
+            body(
+                listOf(
+                    field(1, "id", "BIGINTEGER", "required" to true, "doc" to "order id"),
+                    field(2, "customer", "STRING", "tags" to listOf("pii")),
+                    field(3, "amount", "DECIMAL", "precision" to 12, "scale" to 2),
+                    field(4, "ordered_at", "TIMESTAMP", "required" to true),
+                    field(6, "replacement", "STRING"),
+                ),
+                partition = listOf(partition(4, "day")),
+                identifiers = listOf(1),
+            )
+        val validDraft = h.service.writeDraft(id, ORDERS_V2, v2Hash, h.actor, WriteSurface.SESSION)
+        h.audit.events.clear()
+
+        shouldThrow<DatapipelinesException> {
+            h.service.writeDraft(id, incompatibleBody, validDraft.bodyHash, h.actor, WriteSurface.SESSION)
+        }.code shouldBe PipelineErrorCodes.Lake.DEFINITION_UNAPPLIED_RELEASE
+        h.audit.events.shouldBeEmpty()
+
+        h.overwriteUnvalidatedDraft(id, incompatibleBody)
+        val stagedHash = requireNotNull(h.definitions.findDraft(id)).bodyHash
+        shouldThrow<DatapipelinesException> {
+            h.service.release(id, validDraft.version, h.actor, WriteSurface.SESSION, expectedHash = stagedHash)
+        }.code shouldBe PipelineErrorCodes.Lake.DEFINITION_UNAPPLIED_RELEASE
+        h.audit.events.shouldBeEmpty()
     }
 
     /** `sales.orders` with v1 and v2 RELEASED at the repository level (current = 2, `pending`, nothing applied). */

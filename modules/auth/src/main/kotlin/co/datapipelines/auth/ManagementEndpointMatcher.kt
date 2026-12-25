@@ -1,7 +1,7 @@
 package co.datapipelines.auth
 
 import jakarta.servlet.http.HttpServletRequest
-import org.springframework.boot.web.context.WebServerApplicationContext
+import org.springframework.boot.web.server.context.WebServerApplicationContext
 import org.springframework.security.web.util.matcher.RequestMatcher
 import org.springframework.web.context.support.WebApplicationContextUtils
 

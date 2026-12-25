@@ -177,11 +177,12 @@ class SystemJobQueueIntegrationTest {
     }
 
     private fun instances(job: KeyedSystemJob): List<String> =
-        SchedulerTestDb.jdbc.queryForList(
-            "SELECT task_instance FROM scheduled_tasks WHERE task_name = :t ORDER BY task_instance",
-            mapOf("t" to job.name),
-            String::class.java,
-        )
+        SchedulerTestDb.jdbc
+            .queryForList(
+                "SELECT task_instance FROM scheduled_tasks WHERE task_name = :t ORDER BY task_instance",
+                mapOf("t" to job.name),
+                String::class.java,
+            ).map { checkNotNull(it) { "scheduled_tasks.task_instance is NOT NULL" } }
 
     private fun executionTime(
         job: KeyedSystemJob,

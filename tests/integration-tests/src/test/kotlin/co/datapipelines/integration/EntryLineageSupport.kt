@@ -175,11 +175,12 @@ internal fun RegistryDeployment.assertWithdrawnOnce(
 
 /** Provider and approval of every withdrawal the audit records as done; a repeat is recorded as `REPEATED`. */
 internal fun RegistryDeployment.successfulWithdrawals(): List<String> =
-    harness.migrator.queryForList(
-        "SELECT provider_id || '/' || approval_id FROM public.auth_registry_audit " +
-            "WHERE action = 'entry.withdraw' AND outcome IN ('ALLOWED', 'PENDING')",
-        String::class.java,
-    )
+    harness.migrator
+        .queryForList(
+            "SELECT provider_id || '/' || approval_id FROM public.auth_registry_audit " +
+                "WHERE action = 'entry.withdraw' AND outcome IN ('ALLOWED', 'PENDING')",
+            String::class.java,
+        ).map { checkNotNull(it) { "the query selects only non-null values" } }
 
 /** The one transition whose authority carries [authorityId]. */
 internal fun RegistryDeployment.transitionOf(authorityId: String): UUID =

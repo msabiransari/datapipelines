@@ -93,11 +93,12 @@ class NativeRedirectApprovalIntegrationTest {
     }
 
     private fun redirects(clientId: UUID): List<String> =
-        rig.bed.migrator.queryForList(
-            "SELECT exact_uri FROM business_auth.client_redirects WHERE client_id = ? ORDER BY exact_uri",
-            String::class.java,
-            clientId,
-        )
+        rig.bed.migrator
+            .queryForList(
+                "SELECT exact_uri FROM business_auth.client_redirects WHERE client_id = ? ORDER BY exact_uri",
+                String::class.java,
+                clientId,
+            ).map { checkNotNull(it) { "client_redirects.exact_uri is NOT NULL" } }
 
     private fun native(redirect: String) =
         ClientCreateCmd(

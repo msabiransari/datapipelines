@@ -114,7 +114,8 @@ class BusinessEntryRepository(
                 """,
                 String::class.java,
                 clientId,
-            ).toSet()
+            ).map { checkNotNull(it) { "auth_entry_approvals.redirect is NOT NULL" } }
+            .toSet()
 
     /**
      * Whether nothing of the installation has ever used the client: no entry of any status, no principal admission of any
@@ -200,11 +201,12 @@ class BusinessEntryRepository(
                 head.transitionId,
             )
         val decisions =
-            jdbc.queryForList(
-                "SELECT decision_id FROM public.write_transition_decisions WHERE transition_id = ? ORDER BY decision_id",
-                UUID::class.java,
-                head.transitionId,
-            )
+            jdbc
+                .queryForList(
+                    "SELECT decision_id FROM public.write_transition_decisions WHERE transition_id = ? ORDER BY decision_id",
+                    UUID::class.java,
+                    head.transitionId,
+                ).map { checkNotNull(it) { "write_transition_decisions.decision_id is NOT NULL" } }
         return head.copy(
             entryFenceClosed = closesFence(head.transitionId, key.fenceKey),
             closedFenceEpochs = epochs.toMap(),

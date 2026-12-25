@@ -60,7 +60,7 @@
         <!-- claim: docs/staging.md §3 -->
         <p>
           Both join across sources without a warehouse. Prep joins in memory on the machine running the flow; a
-          pipeline stages each source's rows into a scratch database created for the run and joins them there, with
+          pipeline stages each source's rows into a temporary staging database for the run and joins them there, with
           ordinary SQL any reviewer can read. When a source is slow, the difference gets loud: the pipeline's node
           carries a query timeout, and the SQL probe returns the plan, so the agent fixes the shape from evidence
           rather than from a spinner.

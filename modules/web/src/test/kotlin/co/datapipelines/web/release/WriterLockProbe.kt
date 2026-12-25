@@ -261,7 +261,10 @@ internal class GuardRows : AutoCloseable {
     }
 
     fun grantees(datasource: String): Set<UUID> =
-        jdbc.queryForList("SELECT workspace_id FROM datasource_workspaces WHERE datasource_name = ?", UUID::class.java, datasource).toSet()
+        jdbc
+            .queryForList("SELECT workspace_id FROM datasource_workspaces WHERE datasource_name = ?", UUID::class.java, datasource)
+            .map { checkNotNull(it) { "datasource_workspaces.workspace_id is NOT NULL" } }
+            .toSet()
 
     override fun close() {
         datasourceNames.forEach { name ->
