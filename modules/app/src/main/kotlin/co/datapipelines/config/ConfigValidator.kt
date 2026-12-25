@@ -1,6 +1,7 @@
 package co.datapipelines.config
 
 import co.datapipelines.web.config.DeploymentEnv
+import co.datapipelines.web.config.PagesProperties
 import jakarta.annotation.PostConstruct
 import org.slf4j.LoggerFactory
 import org.springframework.boot.context.properties.bind.Bindable
@@ -93,9 +94,9 @@ class ConfigValidator(
          * 58 since #1287 added `ResultRetentionRules.checkResultRetention` (§3.5 / §7).
          * 59 since #1292 added `BusinessRules.checkBusinessEnabled` (§3.37 / §7).
          * 60 since #1293 round 5 added `BusinessRules.checkBusinessTrustedOrigins` (§3.37 / §7, R5-D5).
-         * 61 since #1348 added Pages enrollment pin validation (§7).
+         * 62 since #1348 added Pages enrollment pin and independent limit validation (§7).
          */
-        internal const val CHECK_COUNT = 61
+        internal const val CHECK_COUNT = 62
 
         /**
          * `users.provider` values the system writes itself (`UserService.BOOTSTRAP_PROVIDER`,
@@ -193,7 +194,15 @@ class ConfigValidator(
             // §3.36 (#785/#804/#957/#819) & §3.37 (#1292) — lake, scheduler maintenance, memory admission, and Business switch.
             validateLakeAndBusiness(snapshot, violations, notices)
             snapshot.pagesAdmission.checkPagesAdmission(violations)
+            checkPagesLimits(snapshot, violations)
             return ValidationReport(violations, warnings, notices)
+        }
+
+        private fun checkPagesLimits(
+            snapshot: ConfigSnapshot,
+            violations: MutableList<String>,
+        ) {
+            violations += snapshot.pagesLimitViolations
         }
 
         private fun validateLakeAndBusiness(
@@ -958,6 +967,7 @@ class ConfigValidator(
                 mail = MailRules.snapshot(environment),
                 resultRetention = ResultRetentionRules.snapshot(environment),
                 pagesAdmission = PagesAdmissionRules.read(environment),
+                pagesLimitViolations = PagesProperties.violations(environment),
                 businessEnabledRaw = environment.getProperty(BusinessRules.ENABLED_KEY),
                 businessTrustedOrigins = businessTrustedOriginsOf(environment),
             ).withMetadataDatabase(environment)
@@ -1076,6 +1086,7 @@ class ConfigValidator(
 /** Everything §7 checks, lifted out of the `Environment` so the rules are testable as data. */
 internal data class ConfigSnapshot(
     val pagesAdmission: PagesAdmissionRules = PagesAdmissionRules(),
+    val pagesLimitViolations: List<String> = emptyList(),
     val datasourceUrl: String?,
     val datasourceUsername: String?,
     val datasourcePassword: String?,

@@ -16,7 +16,7 @@ class PagesAdmissionStartupTest {
     private val valid =
         mapOf(
             installation to "c95530e2-eaf1-4bc3-89b9-30e213997b5b",
-            witness to """{"target":"private-marker"}""",
+            witness to """{"kind":"directory","path":"/private-marker"}""",
             file to "/protected/marker",
         )
     private val malformed = mapOf(installation to "bad-id-marker", witness to "bad-target-marker", file to "relative-marker")

@@ -4,6 +4,7 @@ import co.datapipelines.pages.PolicyPort
 import co.datapipelines.pages.ProtectedSelectionPort
 import co.datapipelines.pages.RefusingPolicyPort
 import co.datapipelines.pages.RefusingProtectedSelectionPort
+import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 
@@ -16,6 +17,7 @@ import org.springframework.context.annotation.Configuration
  * Permissive bindings live in test sources only.
  */
 @Configuration(proxyBeanMethods = false)
+@EnableConfigurationProperties(PagesProperties::class)
 class PagesAuthorityConfiguration {
     @Bean
     fun policyPort(): PolicyPort = RefusingPolicyPort()
