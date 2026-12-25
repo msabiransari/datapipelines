@@ -783,6 +783,15 @@ datapipelines:
   business:
     enabled: ${DATAPIPELINES_BUSINESS_ENABLED:false}
 
+  pages:
+    max-components: ${DATAPIPELINES_PAGES_MAX_COMPONENTS:32}
+    max-bindings: ${DATAPIPELINES_PAGES_MAX_BINDINGS:4}
+    max-rows: ${DATAPIPELINES_PAGES_MAX_ROWS:100}
+    max-design-bytes: ${DATAPIPELINES_PAGES_MAX_DESIGN_BYTES:262144}
+    max-projected-bytes: ${DATAPIPELINES_PAGES_MAX_PROJECTED_BYTES:1048576}
+    max-response-bytes: ${DATAPIPELINES_PAGES_MAX_RESPONSE_BYTES:1048576}
+    deadline-ms: ${DATAPIPELINES_PAGES_DEADLINE_MS:3000}
+
 # db-scheduler's starter reads its OWN prefix; every value is a datapipelines.scheduler.* key above
 # (configuration.md §3.29 is the one definition — D8), so the library's defaults (10 threads, a
 # 30-minute shutdown wait — A19) never apply. The starter's start gate is replaced by the scheduler

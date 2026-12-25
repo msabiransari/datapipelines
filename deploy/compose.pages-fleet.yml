@@ -1,0 +1,10 @@
+# The operator verifies the admitted images and digest independently of this mount.
+services:
+  datapipelines:
+    volumes:
+      - type: bind
+        source: ${DP_PAGES_FLEET_CAPABILITIES_FILE:?provide the absolute inventory path}
+        target: ${DP_PAGES_FLEET_CAPABILITIES_FILE:?provide the absolute inventory path}
+        read_only: true
+        bind:
+          create_host_path: false

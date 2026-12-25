@@ -67,8 +67,58 @@ spec:
           {{- range $name := keys .Values.extraEnv }}{{ if eq (upper (replace "." "_" $name)) "LOADER_PATH" }}{{ fail "LOADER_PATH comes from the image, never from extraEnv.LOADER_PATH (deployment.md §9)" }}{{ end }}{{- end }}
           {{- range $name := keys .Values.extraEnv }}{{ if has (upper $name) (list "JAVA_TOOL_OPTIONS" "JDK_JAVA_OPTIONS" "_JAVA_OPTIONS") }}{{ fail (printf "extraEnv.%s is refused: a JVM option variable can override the image's launcher path (deployment.md §9)" $name) }}{{ end }}{{- end }}
           {{- if and (ne .Values.script.js.isolateDir nil) (ne (toString .Values.script.js.isolateDir) "") (not (has .Values.script.js.isolateDir (list "/opt/graaljs" "/app/lib"))) }}{{ fail "script.js.isolateDir must be one of the image's LOADER_PATH entries (/app/lib,/opt/graaljs) and contain js-isolate.jar (deployment.md §6.4)" }}{{- end }}
-          {{- if or .Values.extraEnv .Values.duckdb.extensionDirectory .Values.duckdb.memoryLimit (and (ne .Values.script.js.isolateDir nil) (ne (toString .Values.script.js.isolateDir) "")) (and (ne .Values.script.js.maxHeapMb nil) (ne (toString .Values.script.js.maxHeapMb) "")) (and (ne .Values.script.js.isolateMemoryMb nil) (ne (toString .Values.script.js.isolateMemoryMb) "")) (and (ne .Values.script.js.maxStatements nil) (ne (toString .Values.script.js.maxStatements) "")) (and (ne .Values.script.js.maxAstDepth nil) (ne (toString .Values.script.js.maxAstDepth) "")) (and (ne .Values.script.js.maxStackFrames nil) (ne (toString .Values.script.js.maxStackFrames) "")) (and (ne .Values.script.js.maxOutputBytes nil) (ne (toString .Values.script.js.maxOutputBytes) "")) (and (ne .Values.script.js.maxResultMb nil) (ne (toString .Values.script.js.maxResultMb) "")) (and (ne .Values.script.js.maxInputMb nil) (ne (toString .Values.script.js.maxInputMb) "")) .Values.management.expose .Values.lake.egressProxy.enabled (and (ne .Values.memoryAdmission.processReserve nil) (ne (toString .Values.memoryAdmission.processReserve) "")) (and (ne .Values.memoryAdmission.memoryHeadroom nil) (ne (toString .Values.memoryAdmission.memoryHeadroom) "")) (and (ne .Values.memoryAdmission.maxRetiredGenerations nil) (ne (toString .Values.memoryAdmission.maxRetiredGenerations) "")) }}
+          {{- range $name := keys .Values.extraEnv }}
+          {{- if or (hasPrefix "DP_PAGES_" (upper $name)) (hasPrefix "DATAPIPELINES_PAGES_" (upper $name)) }}
+          {{- fail "use the explicit pages settings instead of extraEnv for Pages" }}
+          {{- end }}
+          {{- end }}
+          {{- if or .Values.pages.fleetCapabilitiesFile .Values.pages.fleetCapabilitiesSha256 .Values.pages.fleetConfigMap }}
+          {{- if not (and .Values.pages.fleetCapabilitiesFile .Values.pages.fleetCapabilitiesSha256 .Values.pages.fleetConfigMap) }}
+          {{- fail "set pages.fleetCapabilitiesFile, pages.fleetCapabilitiesSha256 and pages.fleetConfigMap together" }}
+          {{- end }}
+          {{- end }}
+          {{- if or .Values.pages .Values.extraEnv .Values.duckdb.extensionDirectory .Values.duckdb.memoryLimit (and (ne .Values.script.js.isolateDir nil) (ne (toString .Values.script.js.isolateDir) "")) (and (ne .Values.script.js.maxHeapMb nil) (ne (toString .Values.script.js.maxHeapMb) "")) (and (ne .Values.script.js.isolateMemoryMb nil) (ne (toString .Values.script.js.isolateMemoryMb) "")) (and (ne .Values.script.js.maxStatements nil) (ne (toString .Values.script.js.maxStatements) "")) (and (ne .Values.script.js.maxAstDepth nil) (ne (toString .Values.script.js.maxAstDepth) "")) (and (ne .Values.script.js.maxStackFrames nil) (ne (toString .Values.script.js.maxStackFrames) "")) (and (ne .Values.script.js.maxOutputBytes nil) (ne (toString .Values.script.js.maxOutputBytes) "")) (and (ne .Values.script.js.maxResultMb nil) (ne (toString .Values.script.js.maxResultMb) "")) (and (ne .Values.script.js.maxInputMb nil) (ne (toString .Values.script.js.maxInputMb) "")) .Values.management.expose .Values.lake.egressProxy.enabled (and (ne .Values.memoryAdmission.processReserve nil) (ne (toString .Values.memoryAdmission.processReserve) "")) (and (ne .Values.memoryAdmission.memoryHeadroom nil) (ne (toString .Values.memoryAdmission.memoryHeadroom) "")) (and (ne .Values.memoryAdmission.maxRetiredGenerations nil) (ne (toString .Values.memoryAdmission.maxRetiredGenerations) "")) }}
           env:
+            {{- with .Values.pages.maxComponents }}
+            - name: DATAPIPELINES_PAGES_MAX_COMPONENTS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.pages.maxBindings }}
+            - name: DATAPIPELINES_PAGES_MAX_BINDINGS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.pages.maxRows }}
+            - name: DATAPIPELINES_PAGES_MAX_ROWS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.pages.maxDesignBytes }}
+            - name: DATAPIPELINES_PAGES_MAX_DESIGN_BYTES
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.pages.maxProjectedBytes }}
+            - name: DATAPIPELINES_PAGES_MAX_PROJECTED_BYTES
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.pages.maxResponseBytes }}
+            - name: DATAPIPELINES_PAGES_MAX_RESPONSE_BYTES
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.pages.deadlineMs }}
+            - name: DATAPIPELINES_PAGES_DEADLINE_MS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.admissionMode nil }}
+            - name: DP_PAGES_ADMISSION_MODE
+              value: {{ .Values.pages.admissionMode | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.fleetCapabilitiesFile nil }}
+            - name: DP_PAGES_FLEET_CAPABILITIES_FILE
+              value: {{ .Values.pages.fleetCapabilitiesFile | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.fleetCapabilitiesSha256 nil }}
+            - name: DP_PAGES_FLEET_CAPABILITIES_SHA256
+              value: {{ .Values.pages.fleetCapabilitiesSha256 | quote }}
+            {{- end }}
             {{- if .Values.duckdb.extensionDirectory }}
             - name: DATAPIPELINES_DUCKDB_EXTENSION_DIRECTORY
               value: {{ .Values.duckdb.extensionDirectory | quote }}
@@ -167,6 +217,12 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
+            {{- if .Values.pages.fleetCapabilitiesFile }}
+            - name: pages-fleet
+              mountPath: {{ .Values.pages.fleetCapabilitiesFile | quote }}
+              subPath: inventory.json
+              readOnly: true
+            {{- end }}
             - name: temporary-storage
               mountPath: /tmp
             {{- if .Values.libVolume.enabled }}
@@ -175,6 +231,14 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- if .Values.pages.fleetCapabilitiesFile }}
+        - name: pages-fleet
+          configMap:
+            name: {{ .Values.pages.fleetConfigMap | quote }}
+            items:
+              - key: inventory.json
+                path: inventory.json
+        {{- end }}
         - name: temporary-storage
           # Disk-backed: DuckDB spills must not consume the pod's memory budget.
           emptyDir:

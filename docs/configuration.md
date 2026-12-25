@@ -866,6 +866,18 @@ neither is a LAKE datasource other than the managed one; leave room for them in 
 
 ---
 
+### 3.38 Private Pages limits (#1348)
+
+| Property | Default | Description |
+|---|---|---|
+| `datapipelines.pages.max-components` | `32` | Component instances. Range 1 through 32 inclusive. Environment `DATAPIPELINES_PAGES_MAX_COMPONENTS`. |
+| `datapipelines.pages.max-bindings` | `4` | Design bindings. Range 1 through 4 inclusive. Environment `DATAPIPELINES_PAGES_MAX_BINDINGS`. |
+| `datapipelines.pages.max-rows` | `100` | Rows per binding. Range 1 through 100 inclusive. Environment `DATAPIPELINES_PAGES_MAX_ROWS`. |
+| `datapipelines.pages.max-design-bytes` | `262144` | UTF-8 bytes before decoding. Range 1 through 262144 inclusive. Environment `DATAPIPELINES_PAGES_MAX_DESIGN_BYTES`. |
+| `datapipelines.pages.max-projected-bytes` | `1048576` | Combined projected JSON bytes before formatting. Range 1 through 1048576 inclusive. Environment `DATAPIPELINES_PAGES_MAX_PROJECTED_BYTES`. |
+| `datapipelines.pages.max-response-bytes` | `1048576` | Escaped sample document bytes including CSS and images. Range 1 through 1048576 inclusive. Environment `DATAPIPELINES_PAGES_MAX_RESPONSE_BYTES`. |
+| `datapipelines.pages.deadline-ms` | `3000` | Milliseconds per private operation. Range 1 through 3000 inclusive. Environment `DATAPIPELINES_PAGES_DEADLINE_MS`. |
+
 ## 4. Precedence
 
 There are two separate resolution steps: the deployment loader constructs the process environment, then Spring resolves application properties.
@@ -1302,6 +1314,15 @@ datapipelines:
   business:
     enabled: ${DATAPIPELINES_BUSINESS_ENABLED:false}
 
+  pages:
+    max-components: ${DATAPIPELINES_PAGES_MAX_COMPONENTS:32}
+    max-bindings: ${DATAPIPELINES_PAGES_MAX_BINDINGS:4}
+    max-rows: ${DATAPIPELINES_PAGES_MAX_ROWS:100}
+    max-design-bytes: ${DATAPIPELINES_PAGES_MAX_DESIGN_BYTES:262144}
+    max-projected-bytes: ${DATAPIPELINES_PAGES_MAX_PROJECTED_BYTES:1048576}
+    max-response-bytes: ${DATAPIPELINES_PAGES_MAX_RESPONSE_BYTES:1048576}
+    deadline-ms: ${DATAPIPELINES_PAGES_DEADLINE_MS:3000}
+
 db-scheduler:
   threads: ${datapipelines.scheduler.threads}
   polling-interval: ${datapipelines.scheduler.polling-interval-seconds}s
@@ -1420,6 +1441,7 @@ On startup, the app validates:
 - **Managed lake boot check (§3.36, #785)** — after Flyway, when the lake is enabled, startup is REFUSED with the catalogued id leading the message: `lake.boot.catalog_shape` (the two Iceberg catalog tables are not V53's six- and four-column shape); `lake.boot.trigger_missing` (the fence trigger on either catalog table, or either revision trigger, is missing, disabled or calls another function — the catalog would be unfenced); `lake.boot.control_row` (`lake_control` does not hold exactly one row); `lake.boot.storage_unreachable` (HEAD on the bucket does not answer 200, a HEAD on the prefix answers other than 200 or 404, or the store does not answer); `lake.boot.conditional_put` (two PUTs of `<prefix>dp/conditional-put-probe` with `If-None-Match: *` — the second must answer 412); `lake.boot.datasource_name_taken` (#818: a datasource that is not the managed lake, live or soft-deleted, holds `datapipelines.lake.name`; raised by the managed-datasource registrar, which runs after the check); `lake.boot.egress_proxy` (#845, when `reads.egress-proxy` is set; raised by the same registrar before it writes anything: the proxy does not resolve or answer within 2 s connect / 5 s response, its `GET /dp-egress` does not answer `200 max-age=<reads.egress-max-age-seconds>` — the message names both values — or a `HEAD` of the bucket sent THROUGH the proxy answers 502–504 without the store's `x-amz-request-id`, the proxy's own failure to reach the store, or answers with the proxy's own allowlist refusal (#862: any status carrying `x-dp-egress-refused` — the proxy's allowlist names another store authority; a store's own 403 carries no such header, and the shipped proxy strips it from every store answer). With the key empty, boot logs one WARN `event=lake.egress_proxy_absent` and proceeds). Those HEADs and PUTs are the only requests the check sends; the marker is never deleted. The catalog itself runs with `jdbc.init-catalog-tables=false` and issues no DDL.
 - **Scheduler threads for lake maintenance (§3.29, §3.36, #957):** with `datapipelines.lake.enabled=true` and `datapipelines.scheduler.enabled=true`, `datapipelines.scheduler.threads` is a positive whole number and at least `datapipelines.lake.admission.max-concurrent-maintenance` + 2 — one thread per admitted maintenance run, one for the maintenance planner, one always free for the dispatcher, the reconciler and the notifier ([Lake §11](lake.md#11-maintenance-runs)). The refusal names both keys and both values. A disabled lake or scheduler is not judged; a malformed maintenance value is named by the managed-lake rule above, not twice. The shipped defaults (3 and 1) pass.
 - **Business approved origins (§3.37, #1293 round 5):** every entry of `datapipelines.business.auth.managed-jwks-origins` and `datapipelines.business.auth.native-redirect-origins` must be one exact `https` origin (scheme, host and optional port; no user info, path, query or fragment); a bad entry refuses startup naming the key and the entry. An empty list is valid and refuses every managed key set or native client.
+- **Private Pages (§3.38, #1348)** accepts each limit independently from 1 through its default. Startup rejects a non-integer or out-of-range value before migrations. A stock start, including a verified stock deployment omitting the mode, refuses any non-blank installation-id, witness-target or enrollment-file even if malformed. Enrolled starts require all three settings. A missing fleet-file half, invalid inventory, unsupported capability or digest mismatch stops migration. Enrolled startup requires the pair and is refused after migration until the participant verifier is available. An operator who loses the deployment record must independently re-establish enrollment history before choosing a mode.
 - **Optional Business switch (§3.37, #1292):** `datapipelines.business.enabled`, when set, must be strictly `true` or `false` (case-insensitive after trimming; blank or non-boolean text refuses startup naming the key and `DATAPIPELINES_BUSINESS_ENABLED`). `ConfigValidatorPrecedence` orders `BusinessProperties` and Flyway after `ConfigValidator`. After System Flyway, `MetadataLoginGuard` enforces `business_auth` ownership, default-privilege, and history-isolation rules on every deployment where `business_auth` exists, runs the isolated `business_auth` Flyway history only when enabled, and refuses disablement while unsettled Business write admissions, transitions, or pending command receipts exist.
 - **The boot line (§3.23):** `event=config.posture env=<env> posture=<posture> authoring=<on|off> demo=<families>` is logged once (the label's only consumer — no code branches on it, pinned by a guard test). When a promotion receiver key is configured AND `datapipelines.deployment.authoring-enabled=true`, log a structured WARN — a promotion receiver should not author (Versioning D7), though a one-box deployment may legitimately be both. And when authoring is DISABLED while draft pipeline/template versions still exist, startup FAILS naming them: someone authored on a receiver and version alignment may already be broken (Versioning §5.5/§9.3).
 
@@ -1526,6 +1548,7 @@ The following index records the bindings, wiring and effect-producing consumers 
 | §3.15: logging format | `modules/app/src/main/kotlin/co/datapipelines/logging/ObservabilityLoggingFormatPostProcessor.kt` validates the format before logging starts and sets structured-logging properties | `modules/app/src/main/resources/logback-spring.xml` selects `modules/app/src/main/kotlin/co/datapipelines/logging/FormatSwitchingEncoder.kt`; JSON uses redaction/customization and disables the startup banner. |
 | §3.15: reserved tracing controls | `tracing.enabled` is declared in packaged YAML; `tracing.endpoint` has no packaged binding | No runtime consumer, OpenTelemetry SDK/exporter dependency or tracing bridge is present in the shipped source/dependency graph. These declarations do not enable telemetry export; [Observability §9.1](observability.md#91-configuration-keys) also records the deferred wiring. |
 | §3.37: `datapipelines.business.enabled` | `modules/auth/src/main/kotlin/co/datapipelines/auth/business/BusinessProperties.kt`; validated by `modules/app/src/main/kotlin/co/datapipelines/config/BusinessRules.kt` and ordered by `ConfigValidatorPrecedence` | `modules/app/src/main/kotlin/co/datapipelines/config/MetadataLoginGuard.kt` gates the isolated `business_auth` Flyway migration and disable/re-enable lifecycle; `BusinessMetadataConfiguration` (`modules/auth`) and `BusinessWebConfiguration` (`modules/web`) load Business beans only when enabled, and `DpAdminMain` refuses Business setup commands when disabled. |
+| §3.38: `datapipelines.pages` (all seven settings) | `modules/web/src/main/kotlin/co/datapipelines/web/config/PagesProperties.kt` via `modules/app/src/main/kotlin/co/datapipelines/config/ConfigValidator.kt` | `modules/pages/src/main/kotlin/co/datapipelines/pages/DesignCompiler.kt` and `modules/pages/src/main/kotlin/co/datapipelines/pages/PageRenderer.kt` |
 
 ## 9. Keeping this reference current
 
@@ -1575,6 +1598,9 @@ The following launcher controls are read from the **invoking process environment
 
 | Input | Default | Use and effect |
 |---|---|---|
+| `DP_PAGES_ADMISSION_MODE` | omitted | Deployment configuration records enrollment and must be kept outside database backups and restores. Only a deployment independently known never to have enrolled may omit the mode and use the stock default. An absent mode is not evidence that the deployment never enrolled. Recover the history from your records before choosing a mode, since missing pins cannot undo enrollment. A stock start carrying an enrollment pin is refused. See §10.4. |
+| `DP_PAGES_FLEET_CAPABILITIES_FILE` | omitted | Absolute path of the read-only fleet intersection, required with its independent digest on every enrolled or multi-build replica. See §10.4. |
+| `DP_PAGES_FLEET_CAPABILITIES_SHA256` | omitted | SHA-256 of the exact checked file bytes as 64 lowercase hexadecimal characters, stored independently of the mount. See §10.4. |
 | `APP_COMPOSE_PROJECT` | `dp` | Passed as Compose `-p`; scopes containers, network and volumes. A non-default project requires an explicitly supplied `APP_HOST_PORT`. |
 | `APP_HOST_PORT` | `8080` | Host publication of the fixed container port `8080`; accepts a port or address-and-port such as `127.0.0.1:8080`. Also determines the launcher's health URL and the base URL written when scaffolding new secrets. It does not change `server.port`. |
 | `IMAGE_TAG` | `datapipelines:local` for `dp`; otherwise `datapipelines:local-<project>` | Local image built or reused by the launcher and selected by `compose.local-build.yml`. |
@@ -1613,6 +1639,7 @@ For direct use of `deploy/sample-data/load.sh`, the additional inputs are: requi
 
 | Input | Source and behavior |
 |---|---|
+| Pages launcher inputs (§10.2) | Web’s `PagesStartup` and App’s `PagesAdmissionRules` read the launcher inputs directly from the startup environment before Flyway. Supply exactly `stock` or `enrolled` when setting the mode. |
 | `DATAPIPELINES_SEED_PASSWORD` | Read only by `modules/auth/src/main/kotlin/co/datapipelines/auth/PasswordHashTool.kt`, invoked with `./gradlew :modules:auth:hashPassword`. A non-empty value is hashed with the production Argon2 hasher; otherwise the tool prompts without echo and fails if no console exists. This is a password-hashing utility input, not a server bootstrap-password alias. |
 | `loader.path` system property; environment `loader.path`, `loader_path`, `LOADER_PATH` | `ScriptRules.effectiveLoaderPath` in `modules/app/src/main/kotlin/co/datapipelines/config/ScriptRules.kt` reads these in that order; an empty higher-priority value still wins. They describe the launcher's classpath, not a Spring property. The image owns `LOADER_PATH=/app/lib,/opt/graaljs`; changing an application YAML value does not add jars. The configured JavaScript isolate directory must already be in the effective list and contain `js-isolate.jar`. See [Deployment §3.5](deployment.md#35-jdbc-driver-matrix-what-ships-in-the-image) for the trusted driver drop-in. |
 | `java.io.tmpdir` system property | `LakeDialectAdapter.limitStatements` in `modules/datasources/src/main/kotlin/co/datapipelines/datasources/DialectAdapters.kt` uses the JVM temporary-directory location for a generated `datapipelines-lake-<UUID>` spill directory on an anonymous in-memory LAKE engine, unless the datasource supplies `temp_directory` (§3.24). The app does not assign this system property's default. |
@@ -1633,6 +1660,7 @@ The Helm input reference already lives in the commented `deploy/helm/datapipelin
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-25 | v1.137 | 1348 (#1348) | Private Pages budgets, fleet inputs and startup checks in §§3.38, 5, 7, 8 and 10. |
 | 2026-12-24 | v1.136 | 834 (#834) | **§3.14** adds two framework wiring keys for Spring Boot 4.1: `spring.http.converters.preferred-json-mapper` (`jackson2`, keeps MVC on the configured Jackson 2 mapper so it enforces the request depth limit) and `management.endpoint.health.probes.enabled` (`false`, keeps management health status-only; the application's `/health` and `/ready` stay the probes). **§5** template: the matching `spring.http.converters` and `management.endpoint.health.probes` subtrees. No other key, default or Lake text changes. |
 | 2026-12-21 | v1.135 | 1021 (#1021) — renumbered at merge after #1019's v1.134 | **§3.36** `datapipelines.lake.admission.lease-wait-seconds` and **§8** `LakeWritebackRunner` consumer clause: `admission.lease-wait-seconds` continues to bound ingestion slot/scratch admission (`DeliveryAdmission`) and definition apply lease waits (`LakeApplyLeases`), but no longer caps staged append TABLE-lease waits in `LakeWritebackRunner`, which poll within the original admitted `admission.job-timeout` deadline, remaining node/execution wall clocks, or explicit caller cancellation while holding the slot and scratch with no FIFO guarantee. |
 | 2026-12-21 | v1.134 | 1019 (#1019) — renumbered at merge after #1013's v1.133 | **§3.36** `admission.max-delivery-bytes` and `maintenance.compaction-scratch-factor`: a zero declaration ceiling (`max-delivery-bytes × staging-expansion-factor` equal to `scratch-bytes`) stops compaction — the planner reports otherwise-due compaction `capacity` and queues no task for it alone, the part declares nothing, and startup logs one WARN `lake.maintenance.compaction_unavailable`; how to leave positive headroom and how a temporary refusal at a positive ceiling differs. **§7** managed-lake rule: the delivery/scratch equality is valid and is compaction's zero. No key, default or template change. |

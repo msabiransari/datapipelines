@@ -188,6 +188,9 @@ foreign_names = {name for name in names_in_block if not name.startswith("DATAPIP
 DENIED_NAMES = {"LOADER_PATH", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"}
 denied_in_block = {name for name in names_in_block if name.upper().replace(".", "_") in DENIED_NAMES}
 FOREIGN_ALLOWLIST: dict[str, str] = {
+    "DP_PAGES_ADMISSION_MODE": "Deployment choice kept outside restores. Omit only on independently verified virgin stock.",
+    "DP_PAGES_FLEET_CAPABILITIES_FILE": "Absolute path of the read-only intersection for the admitted builds.",
+    "DP_PAGES_FLEET_CAPABILITIES_SHA256": "Independent lowercase SHA-256 digest of the checked inventory bytes.",
     "SAMPLE_DB_USER": "App bootstrap datasource manifest username (datasources.md §8A.2)",
     "SAMPLE_PG_PASSWORD": "App bootstrap PostgreSQL datasource manifest credential (datasources.md §8A.2)",
     "SAMPLE_MYSQL_PASSWORD": "App bootstrap MySQL datasource manifest credential (datasources.md §8A.2)",
@@ -320,6 +323,10 @@ def commented(path):
     return re.findall(r"^#\s*([A-Z][A-Z0-9_]*)=(.*)$", open(path).read(), re.M)
 
 failures = []
+# Keep each launcher value independent. An empty literal is a supplied value, even on stock.
+for key in ("DP_PAGES_ADMISSION_MODE", "DP_PAGES_FLEET_CAPABILITIES_FILE", "DP_PAGES_FLEET_CAPABILITIES_SHA256"):
+    if len(re.findall(r"^      " + key + r":[ \t]*$", svc.group(1), re.M)) != 1:
+        failures.append(f"9 expected one unset-unless-supplied Pages launcher input {key}")
 for name in sorted(denied_in_block):
     failures.append(f"8 compose passes {name} to the app container — refused: it changes what code "
                     f"the JVM runs (deployment.md §9); remove the line")

@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "pages": {
+      "type": "object",
+      "properties": {
+        "maxComponents": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32,
+          "default": 32,
+          "description": "Component instances"
+        },
+        "maxBindings": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4,
+          "default": 4,
+          "description": "Design bindings"
+        },
+        "maxRows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 100,
+          "description": "Rows per binding"
+        },
+        "maxDesignBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 262144,
+          "default": 262144,
+          "description": "UTF-8 bytes before decoding"
+        },
+        "maxProjectedBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576,
+          "default": 1048576,
+          "description": "Combined projected JSON bytes before formatting"
+        },
+        "maxResponseBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576,
+          "default": 1048576,
+          "description": "Escaped sample document bytes including CSS and images"
+        },
+        "deadlineMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3000,
+          "default": 3000,
+          "description": "Milliseconds per private operation"
+        },
+        "admissionMode": {
+          "type": [
+            "null",
+            "string"
+          ],
+          "description": "Deployment choice kept outside restores. Omit only on independently verified virgin stock.",
+          "enum": [
+            null,
+            "stock",
+            "enrolled"
+          ]
+        },
+        "fleetCapabilitiesFile": {
+          "type": [
+            "null",
+            "string"
+          ],
+          "description": "Absolute path of the read-only intersection for the admitted builds.",
+          "pattern": "^/.+"
+        },
+        "fleetCapabilitiesSha256": {
+          "type": [
+            "null",
+            "string"
+          ],
+          "description": "Independent lowercase SHA-256 digest of the checked inventory bytes.",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "fleetConfigMap": {
+          "type": [
+            "null",
+            "string"
+          ],
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

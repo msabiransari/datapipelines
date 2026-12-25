@@ -231,6 +231,11 @@ assemble_compose() {
     -f deploy/compose.yml -f deploy/compose.local-build.yml
     --env-file "$DEFAULTS_ENV")
   [[ -f $SECRETS_ENV ]] && COMPOSE+=(--env-file "$SECRETS_ENV")
+  # DP_PAGES_ADMISSION_MODE comes from deployment records. Only verified virgin stock can use the default.
+  # Compose forwards DP_PAGES_FLEET_CAPABILITIES_SHA256 separately from the protected file.
+  if [[ -n ${DP_PAGES_FLEET_CAPABILITIES_FILE-$(from_files DP_PAGES_FLEET_CAPABILITIES_FILE)} ]]; then
+    COMPOSE+=(-f deploy/compose.pages-fleet.yml)
+  fi
   ((DEMO_NYC)) && COMPOSE+=(--profile demo-nyc)
   ((DEMO_TRADE)) && COMPOSE+=(--profile demo-trade)
   ((DEMO_LAKE)) && COMPOSE+=(--profile demo-lake)
@@ -679,7 +684,22 @@ EOM
 }
 
 # ---------------------------------------------------------------- verbs
+validate_pages_inputs() {
+  local mode path digest
+  mode="${DP_PAGES_ADMISSION_MODE-$(from_files DP_PAGES_ADMISSION_MODE)}"
+  path="${DP_PAGES_FLEET_CAPABILITIES_FILE-$(from_files DP_PAGES_FLEET_CAPABILITIES_FILE)}"
+  digest="${DP_PAGES_FLEET_CAPABILITIES_SHA256-$(from_files DP_PAGES_FLEET_CAPABILITIES_SHA256)}"
+  if [[ -v DP_PAGES_ADMISSION_MODE || -n $mode ]]; then
+    [[ $mode == stock || $mode == enrolled ]] || die "DP_PAGES_ADMISSION_MODE must be stock or enrolled"
+  fi
+  if [[ $mode == enrolled || -n $path || -n $digest ]]; then
+    [[ $path == /* && -f $path && -r $path && $digest =~ ^[0-9a-f]{64}$ ]] ||
+      die "DP_PAGES_FLEET_CAPABILITIES_FILE and DP_PAGES_FLEET_CAPABILITIES_SHA256 require a readable absolute path and independent digest"
+  fi
+}
+
 start() {
+  validate_pages_inputs
   local do_build=1
   [[ ${1:-} == --no-build ]] && do_build=0
   # Whether this start is also a first setup — asked BEFORE the scaffold runs, because
