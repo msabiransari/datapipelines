@@ -80,8 +80,11 @@ internal class FaultyRecovery(
     var fault = ProviderFault.NONE
 
     val open = AtomicInteger()
+    val scopeCalls = AtomicInteger()
+    val evidenceCalls = AtomicInteger()
 
     override fun observe(scope: BusinessAssignmentRecoveryScope): BusinessAssignmentScopeObservation {
+        scopeCalls.incrementAndGet()
         failOn(ProviderFault.OBSERVER_THROWS)
         if (fault == ProviderFault.OBSERVER_UNREACHABLE) throw IOException("Contract fixture fault: $fault")
         val answer = proof.observe(scope)
@@ -106,6 +109,7 @@ internal class FaultyRecovery(
         scope: BusinessAssignmentRecoveryScope,
         deadline: Instant,
     ): BusinessAssignmentEvidenceObservation? {
+        evidenceCalls.incrementAndGet()
         failOn(ProviderFault.EVIDENCE_THROWS)
         if (fault == ProviderFault.EVIDENCE_UNREACHABLE) throw IOException("Contract fixture fault: $fault")
         if (fault == ProviderFault.EVIDENCE_ABSENT) return null

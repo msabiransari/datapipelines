@@ -66,14 +66,25 @@ class BusinessAssignmentHoldRecoveryRepository internal constructor(
                 pair.tenantId,
             ).singleOrNull()
 
-    /** Nonlocking discovery. Competing peers recheck this identical generation after locking the pair. */
-    fun due(limit: Int): List<BusinessAssignmentHoldWork> =
+    /**
+     * Discovers due episodes for [installationId] in a short transaction, skipping rows locked by another transaction so
+     * contention on one episode cannot keep younger pairs out of the page. Competing peers recheck this identical
+     * generation under their own lock before mutating state.
+     */
+    fun due(
+        installationId: UUID,
+        limit: Int,
+    ): List<BusinessAssignmentHoldWork> =
         jdbc.query(
             """
             SELECT $COLUMNS FROM business_auth.assignment_hold_recovery
-             WHERE audit_id IS NULL AND due_at <= clock_timestamp() ORDER BY due_at, episode_id LIMIT ?
+             WHERE installation_id = ? AND audit_id IS NULL AND due_at <= clock_timestamp()
+             ORDER BY due_at, episode_id
+             LIMIT ?
+               FOR UPDATE SKIP LOCKED
             """,
             WORK_MAPPER,
+            installationId,
             limit,
         )
 

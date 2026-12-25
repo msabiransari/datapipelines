@@ -690,24 +690,36 @@ class BusinessSetupAndRepositoriesIntegrationTest {
             grantRepo.tenantAssignments.conflictsWithActiveOrHeld(holder, tenant, row.validFrom, null).shouldBeTrue()
 
             val episode = checkNotNull(work.stage(updated, pair, receipt.id))
-            work.hasPending(updated.installationId, pair).shouldBeTrue()
-            work.due(1).single().episodeId shouldBe episode
-            work.lock(episode)?.attempts shouldBe 0
-            work.defer(episode, attempts = 1, delaySeconds = 30)
-            work.due(1).shouldBeEmpty()
-
-            val activation = BusinessAssignmentHoldActivation(1, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "history-end")
-            work.stage(updated, pair, receipt.id, activation) shouldBe episode
-            work.lock(episode)?.activation shouldBe activation
-            work.recordLink(episode, receipt.id)
-            work.recordLink(episode, receipt.id)
-            verifyRestoreEvidenceStorage(checkNotNull(grantRepo.findAssignment(ended)), updated, receipt.id, activation)
-            grantRepo.tenantAssignments.releaseVerified(pair) shouldBe emptyList()
-            work.finish(episode, recordReleaseAudit(holder, tenant))
-            work.stage(updated, pair, receipt.id, activation).shouldBeNull()
-            work.hasPending(updated.installationId, pair).shouldBeFalse()
-            work.due(1).shouldBeEmpty()
+            verifyHoldWorkLifecycle(updated, pair, receipt.id, ended, episode)
         }
+    }
+
+    private fun verifyHoldWorkLifecycle(
+        updated: BusinessInstallationRow,
+        pair: BusinessAssignmentHeldPair,
+        receiptId: UUID,
+        ended: UUID,
+        episode: UUID,
+    ) {
+        val work = grantRepo.holdRecovery
+        work.hasPending(updated.installationId, pair).shouldBeTrue()
+        work.due(updated.installationId, 1).single().episodeId shouldBe episode
+        work.due(UUID.randomUUID(), 1).shouldBeEmpty()
+        work.lock(episode)?.attempts shouldBe 0
+        work.defer(episode, attempts = 1, delaySeconds = 30)
+        work.due(updated.installationId, 1).shouldBeEmpty()
+
+        val activation = BusinessAssignmentHoldActivation(1, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "history-end")
+        work.stage(updated, pair, receiptId, activation) shouldBe episode
+        work.lock(episode)?.activation shouldBe activation
+        work.recordLink(episode, receiptId)
+        work.recordLink(episode, receiptId)
+        verifyRestoreEvidenceStorage(checkNotNull(grantRepo.findAssignment(ended)), updated, receiptId, activation)
+        grantRepo.tenantAssignments.releaseVerified(pair) shouldBe emptyList()
+        work.finish(episode, recordReleaseAudit(pair.principalId, pair.tenantId))
+        work.stage(updated, pair, receiptId, activation).shouldBeNull()
+        work.hasPending(updated.installationId, pair).shouldBeFalse()
+        work.due(updated.installationId, 1).shouldBeEmpty()
     }
 
     private fun verifyRestoreEvidenceStorage(

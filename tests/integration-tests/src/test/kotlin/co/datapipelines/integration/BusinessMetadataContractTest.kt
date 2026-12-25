@@ -122,6 +122,17 @@ class BusinessMetadataContractTest {
         HeldCompletionFailureScenario(harness).failingPairDoesNotKeepTheHead(failure)
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `a locked older held episode does not keep a younger pair from its release`(concurrentReplicas: Boolean) {
+        HeldCompletionFailureScenario(harness).lockedHeadDoesNotBlockYoungerPair(concurrentReplicas)
+    }
+
+    @Test
+    fun `an older due episode of another installation does not block a ready pair`() {
+        HeldCompletionFailureScenario(harness).otherInstallationRowDoesNotBlockCurrentPair()
+    }
+
     @Test
     fun `a warm peer refuses the reduced role and its replacement until the old tenant grant fence settles`() {
         onDeployment {
