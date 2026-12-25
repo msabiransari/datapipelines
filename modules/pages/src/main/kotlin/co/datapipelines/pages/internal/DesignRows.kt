@@ -2,6 +2,7 @@ package co.datapipelines.pages.internal
 
 import co.datapipelines.pages.CompileResult
 import co.datapipelines.pages.DesignAddress
+import co.datapipelines.pages.DesignFormat
 import co.datapipelines.pages.DesignHead
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.DesignPin
@@ -170,7 +171,7 @@ internal object DesignStorage {
     fun content(candidate: CompileResult.Compiled): List<Any> {
         val design = candidate.design
         return listOf(
-            if (design.pageSummary?.hasDemo == true) 2 else 1,
+            DesignFormat.of(design),
             design.canonical.decodeToString(),
             design.digest,
             pins(candidate.pins),
