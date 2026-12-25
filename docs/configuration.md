@@ -2,7 +2,7 @@
 
 **Status:** v1.134 (operator reference; source-traced configuration authority)
 **Owner:** datapipelines.co core
-**Last updated:** 2026-12-24
+**Last updated:** 2026-12-25
 
 ---
 

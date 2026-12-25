@@ -180,6 +180,7 @@ internal class ConfigurationEditorCallerChecks(
         val keys =
             kinds.zip(minted).map { (kind, answer) ->
                 val (status, key) = answer as List<*>
+                println("1366-mint|browser|${kind.first}|${kind.second ?: "-"}|$status|key present: ${key is String}")
                 withClue("minting a key of kind $kind") {
                     status shouldBe 201
                     (key is String) shouldBe true

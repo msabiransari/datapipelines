@@ -204,6 +204,7 @@ class ConfigurationEditorBrowserTest {
         /** The probe as typed, in an address, and in stored markup. */
         val FORMS = listOf(CANDIDATE, ENCODED, "&lt;i&gt;q9")
         const val HOSTILE = "<img src=x onerror=window.induced=1>"
+
         /** Notes the receipt and the first report of the new revision in the order in which the page prints them. */
         const val RECORD_ORDER =
             """() => {

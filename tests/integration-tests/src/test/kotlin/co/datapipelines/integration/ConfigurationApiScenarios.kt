@@ -280,7 +280,7 @@ private fun checkDemotion(
     site.memberships(demoted) shouldBe seats
 }
 
-private fun FleetServer.checkDeniedKeys(
+private fun checkDeniedKeys(
     site: FleetInstallation,
     api: ConfigurationApiClient,
     sessionless: String,
@@ -289,11 +289,14 @@ private fun FleetServer.checkDeniedKeys(
         kind: String,
         role: String? = null,
     ): String {
-        val body = listOfNotNull("name" to "config-$kind-${role ?: "key"}", "kind" to kind, role?.let { "role" to it })
-        // [post] requires a success, so a kind that cannot be minted fails here and is never skipped.
-        val key = post("/api/v1/auth/api-keys", body.joinToString(",", "{", "}") { (name, value) -> "\"$name\":\"$value\"" })["key"]
-        withClue("a $kind key was minted") { (key != null && key.isTextual) shouldBe true }
-        return key.textValue()
+        val fields = listOfNotNull("name" to "config-$kind-${role ?: "key"}", "kind" to kind, role?.let { "role" to it })
+        val body = fields.joinToString(",", "{", "}") { (name, value) -> "\"$name\":\"$value\"" }
+        val answer = api.send(ConfigurationCall("POST", "/api/v1/auth/api-keys", body.encodeToByteArray()))
+        val key = answer.answerJson["data"]?.get("key")?.textValue()
+        println("1366-mint|http|$kind|${role ?: "-"}|${answer.statusCode()}|key present: ${key != null}")
+        // A kind that cannot be minted fails here and is never skipped.
+        withClue("minting a key of kind $kind") { (answer.statusCode() to (key != null)) shouldBe (201 to true) }
+        return requireNotNull(key)
     }
     val agents = listOf("author", "promoter", "workspace_admin").associateWith { mint("mcp", it) }
     val others = listOf("endpoint", "server", "dashboard").associateWith { mint(it) }
