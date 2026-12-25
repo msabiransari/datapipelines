@@ -1,11 +1,7 @@
 package co.datapipelines.browser
 
 import co.datapipelines.browser.ConfigurationEditorPage.Companion.ACTIVITY
-import co.datapipelines.browser.ConfigurationEditorPage.Companion.API
-import co.datapipelines.browser.ConfigurationEditorPage.Companion.LINK
-import co.datapipelines.browser.ConfigurationEditorPage.Companion.PATH
 import co.datapipelines.browser.ConfigurationEditorPage.Companion.WINDOW_METRIC
-import com.microsoft.playwright.Page
 import com.microsoft.playwright.assertions.LocatorAssertions.ContainsTextOptions
 import com.microsoft.playwright.assertions.LocatorAssertions.HasValueOptions
 import com.microsoft.playwright.assertions.PlaywrightAssertions.assertThat
@@ -14,7 +10,6 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
-import io.kotest.matchers.string.shouldNotContain
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.springframework.boot.test.system.CapturedOutput
@@ -27,33 +22,16 @@ import org.springframework.boot.test.system.OutputCaptureExtension
 @ExtendWith(OutputCaptureExtension::class)
 class ConfigurationEditorBrowserTest {
     @Test
-    fun pageAuthority() =
-        shipped { host, base ->
-            refuses(host.guest(), base)
-            for (role in listOf("workspace_admin", "viewer", "author", "promoter")) {
-                withClue(role) {
-                    val member = host.signedIn(base, superAdmin = false, role = role)
-                    assertThat(member.locator(LINK)).hasCount(0)
-                    refuses(member, base, 403)
-                    member.context().close()
+    fun pageAuthority() {
+        for (business in listOf(false, true)) {
+            withClue("Business enabled: $business") {
+                ConfigurationEditorHost().use { host ->
+                    val base = host.start().server(deployedDays = ConfigurationEditorCallerChecks.TARGET, business = business)
+                    ConfigurationEditorCallerChecks(host, base, business).run()
                 }
             }
-            for (inWorkspace in listOf(true, false)) {
-                val admin = host.signedIn(base, member = inWorkspace)
-                assertThat(admin.locator(LINK)).isVisible()
-                val answer = requireNotNull(admin.navigate(base + PATH))
-                answer.status() shouldBe 200
-                answer.headers()["cache-control"].orEmpty() shouldContain "no-store"
-                assertThat(admin.locator("#settings input").first()).isVisible()
-                val session = admin.context().cookies()
-                admin.context().clearCookies()
-                withClue("missing session") { refuses(admin, base) }
-                admin.context().addCookies(session)
-                requireNotNull(admin.navigate(base + PATH)).status() shouldBe 200
-                host.resetFactors()
-                withClue("factor reset") { refuses(admin, base) }
-            }
         }
+    }
 
     @Test
     fun genericControls() = injected { editor -> ConfigurationEditorControlChecks(editor).run() }
@@ -114,6 +92,8 @@ class ConfigurationEditorBrowserTest {
         shipped { host, base -> ConfigurationEditorFailureChecks.conflictThenLostReply(host, base) }
         shipped { host, base -> ConfigurationEditorFailureChecks.demotionBeforeSave(host, base) }
         shipped { host, base -> ConfigurationEditorFailureChecks.demotionBeforeReplay(host, base) }
+        shipped { host, base -> ConfigurationEditorFailureChecks.denialBehindATransientFailure(host, base) }
+        shipped { host, base -> ConfigurationEditorFailureChecks.denialBehindATransientFailureWhileUncertain(host, base) }
     }
 
     @Test
@@ -178,9 +158,11 @@ class ConfigurationEditorBrowserTest {
             requests.filter { "configuration/preview" in it || "configuration/values" in it }.size shouldNotBe 0
             val disclosed = page.evaluate("() => JSON.stringify([location.href, {...localStorage}, {...sessionStorage}])").toString()
             for (text in requests + console + disclosed + output.all) {
-                for (form in listOf(CANDIDATE, ENCODED)) (form in text) shouldBe false
+                for (form in FORMS) (form in text) shouldBe false
             }
             output.all shouldContain "Configuration validated ("
+            ConfigurationEditorHistoryChecks(host, base, editor, CANDIDATE, FORMS).run()
+            for (text in requests + console + output.all) for (form in FORMS) (form in text) shouldBe false
         }
     }
 
@@ -193,30 +175,6 @@ class ConfigurationEditorBrowserTest {
             checks.lateAnswer()
         }
         injected { editor -> ConfigurationEditorFailureChecks.refusalsKeepTheirRecovery(editor) }
-    }
-
-    /** No refusal may hand out the editor or a setting, whatever page the caller is sent to instead. */
-    private fun refuses(
-        page: Page,
-        base: String,
-        status: Int? = null,
-    ) {
-        val first = requireNotNull(page.context().request().get(base + PATH, NO_REDIRECT))
-        status?.let { first.status() shouldBe it }
-        first.status() shouldNotBe 200
-        first.headers()["cache-control"].orEmpty() shouldContain "no-store"
-        val answer = requireNotNull(page.navigate(base + PATH))
-        answer.headers()["cache-control"].orEmpty() shouldContain "no-store"
-        for (body in listOf(first.text(), page.content())) {
-            body shouldNotContain "configuration-editor"
-            body shouldNotContain ACTIVITY
-        }
-        for (path in listOf("catalog", "values", "status", "history")) {
-            val data = page.context().request().get("$base$API/$path", NO_REDIRECT)
-            data.status() shouldNotBe 200
-            data.headers()["cache-control"].orEmpty() shouldContain "no-store"
-            data.text() shouldNotContain ACTIVITY
-        }
     }
 
     private fun hostile(route: com.microsoft.playwright.Route) {
@@ -242,12 +200,10 @@ class ConfigurationEditorBrowserTest {
         const val FLEET_WAIT = 60_000.0
         const val CANDIDATE = "<i>q9"
         const val ENCODED = "%3Ci%3Eq9"
-        const val HOSTILE = "<img src=x onerror=window.induced=1>"
-        val NO_REDIRECT: com.microsoft.playwright.options.RequestOptions =
-            com.microsoft.playwright.options.RequestOptions
-                .create()
-                .setMaxRedirects(0)
 
+        /** The probe as typed, in an address, and in stored markup. */
+        val FORMS = listOf(CANDIDATE, ENCODED, "&lt;i&gt;q9")
+        const val HOSTILE = "<img src=x onerror=window.induced=1>"
         /** Notes the receipt and the first report of the new revision in the order in which the page prints them. */
         const val RECORD_ORDER =
             """() => {

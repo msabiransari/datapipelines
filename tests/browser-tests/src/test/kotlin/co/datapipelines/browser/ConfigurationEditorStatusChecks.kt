@@ -1,6 +1,8 @@
 package co.datapipelines.browser
 
 import co.datapipelines.browser.ConfigurationEditorPage.Companion.ACTIVITY
+import co.datapipelines.browser.ConfigurationEditorPage.Companion.SETTLE
+import co.datapipelines.browser.ConfigurationEditorPage.Companion.UNAVAILABLE
 import co.datapipelines.browser.ConfigurationEditorPage.Companion.json
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
@@ -110,9 +112,7 @@ internal class ConfigurationEditorStatusChecks(
 
     private companion object {
         const val DRAFT = "8"
-        const val SETTLE = 500.0
         const val RETIRED = "00000000-0000-4000-8000-0000000000ff"
-        const val UNAVAILABLE = """{"error":{"code":"configuration.unavailable","details":{}}}"""
         val REASONS =
             mapOf(
                 "pending" to listOf("awaiting_revision"),

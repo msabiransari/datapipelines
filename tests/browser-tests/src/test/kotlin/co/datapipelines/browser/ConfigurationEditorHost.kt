@@ -1,6 +1,7 @@
 package co.datapipelines.browser
 
 import co.datapipelines.integration.ConfigurationCachingProxy
+import com.google.gson.JsonParser
 import com.microsoft.playwright.Browser
 import com.microsoft.playwright.Page
 import com.microsoft.playwright.Playwright
@@ -18,6 +19,7 @@ import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
+import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
@@ -47,11 +49,13 @@ internal class ConfigurationEditorHost : AutoCloseable {
         fixture: Boolean = false,
         deployedDays: Int? = null,
         revised: Boolean = false,
+        business: Boolean = false,
     ): String {
         val port = ServerSocket(0, 0, java.net.InetAddress.getLoopbackAddress()).use { it.localPort }
         val proxy = ConfigurationCachingProxy(URI("http://127.0.0.1:$port"))
         proxies += proxy
-        if (fixture) startFixture(flags(port, proxy.uri), revised) else startJar(flags(port, proxy.uri), proxy.uri, deployedDays)
+        val flags = flags(port, proxy.uri) + "--datapipelines.business.enabled=$business"
+        if (fixture) startFixture(flags, revised) else startJar(flags, proxy.uri, deployedDays)
         return proxy.uri.toString()
     }
 
@@ -141,7 +145,15 @@ internal class ConfigurationEditorHost : AutoCloseable {
         superAdmin: Boolean = true,
         member: Boolean = true,
         role: String = "workspace_admin",
-    ): Page {
+    ): Page = person(base, superAdmin, member, role).page
+
+    /** Signs a new person in. Without [member] they hold no membership at all, which the database confirms after the sign-in. */
+    fun person(
+        base: String,
+        superAdmin: Boolean = true,
+        member: Boolean = true,
+        role: String = "workspace_admin",
+    ): ConfigurationEditorPerson {
         val email = "editor-${UUID.randomUUID()}@browser.test"
         val password = "Editor-${UUID.randomUUID()}!"
         val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
@@ -153,10 +165,52 @@ internal class ConfigurationEditorHost : AutoCloseable {
             connection.createStatement().use {
                 it.execute("UPDATE workspace_members SET role = '$role' WHERE user_id = '$id'")
                 if (!superAdmin) it.execute("UPDATE users SET is_admin = FALSE WHERE id = '$id'")
-                if (!member) it.execute("DELETE FROM workspace_members WHERE user_id = '$id'")
+                if (!member) {
+                    it.execute("DELETE FROM workspace_members WHERE user_id = '$id'")
+                    // A sign-in without a membership joins the demo workspace while that one is active.
+                    it.execute("UPDATE workspaces SET deactivated_at = now() WHERE name = 'demo' AND deactivated_at IS NULL")
+                }
             }
         }
-        return guest().also { loginAt(it, base, email, password, token) }
+        val page = guest().also { loginAt(it, base, email, password, token) }
+        check(memberships(id) == if (member) 1 else 0) { "The person holds ${memberships(id)} memberships after the sign-in" }
+        return ConfigurationEditorPerson(id, page)
+    }
+
+    fun memberships(person: UUID): Int = count("SELECT count(*) FROM workspace_members WHERE user_id = '$person'")
+
+    /** Only a boot with Business on creates this schema, so it tells the two settings of a host apart. */
+    fun holdsBusinessSchema(): Boolean =
+        count("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'business_auth' AND table_name = 'installation'") == 1
+
+    /** Leaves the instance without an active workspace, for good: whoever asks for this is the host's last check. */
+    fun emptyInstance() = update("UPDATE workspaces SET deactivated_at = now() WHERE deactivated_at IS NULL")
+
+    fun activeWorkspaces(): Int = count("SELECT count(*) FROM workspaces WHERE is_deleted = FALSE AND deactivated_at IS NULL")
+
+    fun systemIdentity(): UUID {
+        var id: UUID? = null
+        jdbc { db ->
+            db.createStatement().executeQuery("SELECT id FROM users WHERE kind = 'system'").use {
+                check(it.next())
+                id = it.getObject(1, UUID::class.java)
+            }
+        }
+        return requireNotNull(id)
+    }
+
+    /** The session [token] with other [claims], signed again with this host's own secret. */
+    fun signedAgain(
+        token: String,
+        claims: Map<String, Any>,
+    ): String {
+        val (header, payload) = token.split('.')
+        val body = JsonParser.parseString(String(Base64.getUrlDecoder().decode(payload), StandardCharsets.UTF_8)).asJsonObject
+        for ((name, value) in claims) if (value is Number) body.addProperty(name, value) else body.addProperty(name, value.toString())
+        val encoder = Base64.getUrlEncoder().withoutPadding()
+        val content = header + "." + encoder.encodeToString(body.toString().toByteArray(StandardCharsets.UTF_8))
+        val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(Base64.getDecoder().decode(key), "HmacSHA256")) }
+        return content + "." + encoder.encodeToString(mac.doFinal(content.toByteArray(StandardCharsets.UTF_8)))
     }
 
     fun editor(base: String): ConfigurationEditorPage = ConfigurationEditorPage(signedIn(base), base).open()
@@ -199,28 +253,28 @@ internal class ConfigurationEditorHost : AutoCloseable {
     }
 
     /** Ends every current second factor, as an administrator's reset does. */
-    fun resetFactors() {
-        jdbc { db -> db.createStatement().use { it.execute("UPDATE public.member_authenticators SET epoch = epoch + 1") } }
-    }
+    fun resetFactors() = update("UPDATE public.member_authenticators SET epoch = epoch + 1")
 
-    fun demote() {
-        jdbc { db -> db.createStatement().use { it.execute("UPDATE users SET is_admin = false WHERE is_admin") } }
-    }
+    fun demote() = update("UPDATE users SET is_admin = false WHERE is_admin")
 
-    fun changes(): List<Int> {
-        val counts = mutableListOf<Int>()
+    fun promote(person: UUID) = update("UPDATE users SET is_admin = true WHERE id = '$person'")
+
+    fun changes(): List<Int> =
+        listOf("system_config_revisions", "system_config_commands", "system_config_settings")
+            .map { count("SELECT count(*) FROM public.$it") }
+
+    private fun count(query: String): Int {
+        var number = 0
         jdbc { db ->
-            db.createStatement().use { statement ->
-                for (table in listOf("system_config_revisions", "system_config_commands", "system_config_settings")) {
-                    statement.executeQuery("SELECT count(*) FROM public.$table").use {
-                        check(it.next())
-                        counts += it.getInt(1)
-                    }
-                }
+            db.createStatement().executeQuery(query).use {
+                check(it.next())
+                number = it.getInt(1)
             }
         }
-        return counts
+        return number
     }
+
+    private fun update(statement: String) = jdbc { db -> db.createStatement().use { it.execute(statement) } }
 
     private fun jdbc(work: (java.sql.Connection) -> Unit) {
         DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use(work)

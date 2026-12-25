@@ -5,6 +5,7 @@ import com.microsoft.playwright.Page
 import com.microsoft.playwright.Response
 import com.microsoft.playwright.Route
 import com.microsoft.playwright.assertions.PlaywrightAssertions.assertThat
+import java.util.function.Consumer
 
 /** The Configuration page as one signed-in browser uses it, with the activity window as the edited setting. */
 internal class ConfigurationEditorPage(
@@ -51,6 +52,19 @@ internal class ConfigurationEditorPage(
         page.evaluate("() => document.dispatchEvent(new Event('visibilitychange'))")
     }
 
+    /** Runs one whole poll now, so that the next one of the page's own timer is seconds away. */
+    fun polled() {
+        val answered = mutableSetOf<String>()
+        val note = Consumer<Response> { if (API in it.url()) answered += it.url().substringAfterLast('/') }
+        page.onResponse(note)
+        refresh()
+        page.waitForCondition { answered.containsAll(READS) }
+        page.offResponse(note)
+    }
+
+    /** The addresses of the configuration API that this page asks for from now on. */
+    fun asked(): List<String> = mutableListOf<String>().also { seen -> page.onRequest { if (API in it.url()) seen += it.url() } }
+
     fun api(path: String): String =
         page
             .evaluate("async path => (await fetch('$API/' + path, {cache: 'no-store'})).text()", path)
@@ -73,6 +87,15 @@ internal class ConfigurationEditorPage(
         const val PATH = "/admin/configuration"
         const val LINK = "a[href='$PATH']"
         const val WINDOW_METRIC = "actively-developed"
+        const val EXPIRED = "Access expired. Sign in again."
+        const val STORES = "() => JSON.stringify([{...localStorage}, {...sessionStorage}])"
+
+        /** The time given to a late effect that must not happen. */
+        const val SETTLE = 500.0
+        const val UNAVAILABLE = """{"error":{"code":"configuration.unavailable","details":{}}}"""
+
+        /** The three reads of one poll. */
+        val READS = listOf("catalog", "values", "status")
         val FAMILIES = listOf("pipelines", "templates", "dashboards", "visualizations", "parameter-sets")
 
         private const val OVERVIEW =

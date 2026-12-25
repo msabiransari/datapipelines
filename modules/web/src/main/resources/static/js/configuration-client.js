@@ -66,7 +66,6 @@
     const ask = (path, proposal) => request({ check, deny }, path, proposal);
 
     async function refresh() {
-      if (ended()) return;
       const order = ++sequence;
       clearTimeout(timer);
       let delay = last?.status.poll_seconds ?? 5;

@@ -1,12 +1,19 @@
 package co.datapipelines.browser
 
+import co.datapipelines.browser.ConfigurationEditorPage.Companion.ACTIVITY
 import co.datapipelines.browser.ConfigurationEditorPage.Companion.API
+import co.datapipelines.browser.ConfigurationEditorPage.Companion.EXPIRED
+import co.datapipelines.browser.ConfigurationEditorPage.Companion.SETTLE
+import co.datapipelines.browser.ConfigurationEditorPage.Companion.UNAVAILABLE
 import co.datapipelines.browser.ConfigurationEditorPage.Companion.json
 import com.microsoft.playwright.Request
+import com.microsoft.playwright.Route
 import com.microsoft.playwright.assertions.PlaywrightAssertions.assertThat
 import io.kotest.assertions.withClue
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import java.util.UUID
 
@@ -75,6 +82,82 @@ internal object ConfigurationEditorFailureChecks {
         host.changes() shouldBe saved
     }
 
+    /** The server's denial arrives after another read of the same poll has already failed for a passing reason. */
+    fun denialBehindATransientFailure(
+        host: ConfigurationEditorHost,
+        base: String,
+    ) {
+        val person = host.person(base)
+        val editor = ConfigurationEditorPage(person.page, base).open()
+        editor.previews("7")
+        val before = host.changes()
+        deniedAfterAFailure(host, editor)
+        val asked = editor.asked()
+        host.changes() shouldBe before
+        editor.page.unroute(LATER)
+        editor.page.unroute(FIRST)
+        host.promote(person.id)
+        editor.refresh()
+        editor.page.waitForTimeout(SETTLE)
+        assertCleared(editor)
+        asked.shouldBeEmpty()
+        editor.page.reload()
+        editor.shows("14")
+        assertThat(editor.card).containsText("Saved target 14")
+        assertThat(editor.fleet).containsText("revision 1.")
+    }
+
+    /** The same order while a committed save still waits for its repeat. */
+    fun denialBehindATransientFailureWhileUncertain(
+        host: ConfigurationEditorHost,
+        base: String,
+    ) {
+        val editor = host.editor(base)
+        val (revisions, commands, settings) = host.changes()
+        editor.previews("7")
+        val sent = dropFirstReply(editor)
+        editor.save.click()
+        val retry = editor.page.locator("#retry")
+        assertThat(retry).isVisible()
+        val saved = host.changes()
+        saved shouldBe listOf(revisions + 1, commands + 1, settings)
+        deniedAfterAFailure(host, editor) { assertThat(retry).isVisible() }
+        assertThat(retry).hasCount(0)
+        sent shouldHaveSize 1
+        host.changes() shouldBe saved
+    }
+
+    /**
+     * Fails the catalog at once and holds the other two reads, so the page is at "Unknown" with its draft before the server
+     * says that the person is no longer an administrator. Any read of a later poll is held for good: a page that loses the
+     * denial is not rescued by asking again.
+     */
+    private fun deniedAfterAFailure(
+        host: ConfigurationEditorHost,
+        editor: ConfigurationEditorPage,
+        meanwhile: () -> Unit = {},
+    ) {
+        val held = mutableListOf<Route>()
+        editor.polled()
+        editor.page.route(LATER) { route -> if (route.request().method() == "GET") held += route else route.fallback() }
+        editor.page.route(FIRST) { route -> route.fulfill(json(UNAVAILABLE, status = 503)) }
+        host.demote()
+        editor.refresh()
+        editor.page.waitForCondition { held.map { it.request().url().substringAfterLast('/') }.containsAll(listOf("values", "status")) }
+        assertThat(editor.notice).hasText("Unknown. The server cannot reach the configuration store.")
+        editor.shows("7")
+        assertThat(editor.page.locator("#settings")).isVisible()
+        meanwhile()
+        val answer =
+            editor.page.waitForResponse({ API in it.url() && it.status() != 503 }) {
+                for (route in held.toList()) route.resume()
+            }
+        answer.status() shouldBe 403
+        answer.text() shouldContain "\"auth.role_required\""
+        assertCleared(editor)
+        editor.page.content() shouldNotContain ACTIVITY
+    }
+
     fun forgedControl(
         host: ConfigurationEditorHost,
         editor: ConfigurationEditorPage,
@@ -139,7 +222,7 @@ internal object ConfigurationEditorFailureChecks {
         listOf(request.headers().getValue("idempotency-key"), request.headers().getValue("if-match"), request.postData())
 
     private fun assertCleared(editor: ConfigurationEditorPage) {
-        assertThat(editor.page.locator("#configuration-editor")).hasText("Access expired. Sign in again.")
+        assertThat(editor.page.locator("#configuration-editor")).hasText(EXPIRED)
         assertThat(editor.page.locator("#settings")).hasCount(0)
     }
 
@@ -148,6 +231,9 @@ internal object ConfigurationEditorFailureChecks {
             .parseString(text)
             .asJsonObject
             .get("data")
+
+    private const val FIRST = "**/configuration/catalog"
+    private const val LATER = "**/configuration/{values,status}"
 
     private val RECOVERIES =
         listOf(
