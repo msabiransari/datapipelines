@@ -16,6 +16,20 @@ object DesignInventory {
             sql.executeQuery().use { it.next() }
         }
 
+    /** Discarded versions remain restorable. Never filter on the selected head or workspace liveness. */
+    fun scanHistory(
+        db: Connection,
+        kind: DesignKind,
+        visit: (Int, ByteArray) -> Unit,
+    ) {
+        val versions = DesignTables.of(kind).versions
+        db.prepareStatement("SELECT schema_format, body_json FROM $versions").use { sql ->
+            sql.executeQuery().use { rows ->
+                while (rows.next()) visit(rows.getInt("schema_format"), rows.getBytes("body_json"))
+            }
+        }
+    }
+
     fun names(
         db: Connection,
         workspaceId: UUID,

@@ -13,6 +13,7 @@ class PagesStartup(
     private val environment: Environment,
 ) {
     private val inventory by lazy { load() }
+    internal val enrolled = environment.getProperty(MODE) == "enrolled"
 
     internal fun verified(): PagesCapabilities = checkNotNull(inventory.value) { inventory.problem.orEmpty() }
 
@@ -24,7 +25,7 @@ class PagesStartup(
         val local = packaged.value ?: return packaged
         val path = environment.getProperty(FILE)
         val digest = environment.getProperty(SHA)
-        if (path == null && digest == null && environment.getProperty(MODE) != "enrolled") return Inventory(value = local)
+        if (path == null && digest == null && !enrolled) return Inventory(value = local)
         if (path.isNullOrBlank() || digest == null || !shaPattern.matches(digest)) {
             return Inventory(problem = "$FILE requires an absolute path and $SHA requires a lowercase SHA-256 digest.")
         }

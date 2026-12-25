@@ -16,14 +16,16 @@ class DesignWriter(
     private val writer: MetadataWriterGuard,
     private val transaction: TransactionOperations,
     private val jdbc: JdbcOperations,
+    private val fleet: DesignFleetFence,
 ) {
     fun <T : Any> locked(
         address: DesignAddress,
         block: (Connection) -> T,
     ): T =
-        writer.withinOneDeadline {
+        writer.withinOneDeadline(fleet.budget) {
             transaction.execute {
                 val code = if (address.kind == DesignKind.PAGE) PagesErrorCodes.PAGE_RELEASE_BUSY else PagesErrorCodes.SHAPE_RELEASE_BUSY
+                fleet.acquire(code, System.nanoTime())
                 writer.workspaces(listOf(address.workspaceId), code)
                 checkNotNull(
                     jdbc.execute(

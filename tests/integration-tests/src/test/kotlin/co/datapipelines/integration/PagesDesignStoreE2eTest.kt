@@ -1,5 +1,7 @@
 package co.datapipelines.integration
 
+import co.datapipelines.application.pages.DesignCompatibility
+import co.datapipelines.application.pages.DesignFleetFence
 import co.datapipelines.application.pages.DesignWriter
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
@@ -20,6 +22,7 @@ import co.datapipelines.pages.DesignTransition
 import co.datapipelines.pages.DesignVersion
 import co.datapipelines.pages.ExpectedDesign
 import co.datapipelines.pages.Pages
+import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.PostgresDesignRepository
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.guard.WriterBusy
@@ -370,6 +373,51 @@ class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
         reader.nonDeletedCounts(target.workspaceId) shouldBe mapOf("pages" to 1)
         val empty = newWorkspace()
         service.delete(actor, "design-${empty.workspaceId}")
+    }
+
+    @Test
+    fun `a fleet change excludes both writers until the operator transaction ends`() {
+        val target = newWorkspace()
+        val reader = context.getBean(WorkspaceContentCheck::class.java)
+        source.connection.use { peer ->
+            peer.autoCommit = false
+            try {
+                peer.createStatement().use { it.execute("SELECT pg_advisory_xact_lock(${DesignFleetFence.KEY})") }
+                assertBusy("page.release.busy") { firstSave(target) }
+                assertBusy("shape.release.busy") { writer.locked(target.copy(kind = DesignKind.SHAPE)) { error("entered") } }
+                reader.nonDeletedCounts(target.workspaceId) shouldBe emptyMap<String, Int>()
+            } finally {
+                peer.rollback()
+            }
+        }
+        firstSave(target)
+        reader.nonDeletedCounts(target.workspaceId) shouldBe mapOf("pages" to 1)
+    }
+
+    @Test
+    fun `the checked deployment admits a static draft and a narrower peer rejects its catalog before identity insertion`() {
+        val target = newWorkspace()
+        val candidate = compile(PagesAuthorityFixtures.staticPage("/compatible"), target.workspaceId)
+        val stock = context.getBean(DesignCompatibility::class.java)
+        val peer =
+            DesignCompatibility(
+                PagesCapabilities.decode(
+                    """{"catalogIds":["single-column@1"],"schemas":{"page":[1,1]},"writers":{"page":[1,1]}}""".toByteArray(),
+                ),
+            )
+        val refusal =
+            shouldThrow<DatapipelinesException> {
+                writer.locked(target) { db ->
+                    PostgresDesignRepository(db, peer, authoring = true).saveDraft(target, candidate, null, actor)
+                }
+            }
+        refusal.code shouldBe "page.incompatible"
+        refusal.message.orEmpty().contains("heading@1") shouldBe true
+        context.getBean(WorkspaceContentCheck::class.java).nonDeletedCounts(target.workspaceId) shouldBe emptyMap<String, Int>()
+        writer.locked(target) { db ->
+            PostgresDesignRepository(db, stock, authoring = true).saveDraft(target, candidate, null, actor)
+        }
+        context.getBean(WorkspaceContentCheck::class.java).nonDeletedCounts(target.workspaceId) shouldBe mapOf("pages" to 1)
     }
 
     private fun holdWorkspace(

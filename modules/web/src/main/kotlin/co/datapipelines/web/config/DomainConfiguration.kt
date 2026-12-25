@@ -5,6 +5,7 @@ import co.datapipelines.application.datasources.DatasourceUpdateService
 import co.datapipelines.application.dependencies.DatasourceReferencesAdapter
 import co.datapipelines.application.dependencies.RegistryIncomingRows
 import co.datapipelines.application.pages.ClosedDesignReader
+import co.datapipelines.application.pages.DesignFleetFence
 import co.datapipelines.application.pages.DesignWriter
 import co.datapipelines.application.promotion.DesignWorkspaceContent
 import co.datapipelines.application.promotion.PromotionStagedVersionRepository
@@ -49,6 +50,7 @@ import co.datapipelines.pipeline.PipelineValidator
 import co.datapipelines.pipeline.ResultReuseGraph
 import co.datapipelines.pipeline.TemplateDryRenderer
 import co.datapipelines.pipeline.VolatileTemplateReads
+import co.datapipelines.pipeline.release.ReleaseBounds
 import co.datapipelines.pipeline.release.StagedVersionReservation
 import co.datapipelines.staging.DuckDbStagingFactory
 import co.datapipelines.staging.DuckDbStagingProperties
@@ -555,12 +557,14 @@ class DomainConfiguration {
         metadataTransactionManager: org.springframework.transaction.PlatformTransactionManager,
         writer: co.datapipelines.typesystem.guard.MetadataWriterGuard,
         jdbc: NamedParameterJdbcTemplate,
+        bounds: ReleaseBounds,
     ): DesignWriter =
         DesignWriter(
             writer,
             org.springframework.transaction.support
                 .TransactionTemplate(metadataTransactionManager),
             jdbc.jdbcOperations,
+            DesignFleetFence(jdbc.jdbcOperations, bounds.lockWaitSeconds),
         )
 
     @Bean
