@@ -359,7 +359,8 @@ internal object SharedE2e {
      * that reserves `public.auth_identities` and populates `auth_identity_id`/`auth_identity_side` (#1337).
      *
      * Multi-statement SQL strings are supported; non-human (`'service'`/`'system'`) inserts and unrelated statements
-     * are returned verbatim.
+     * are returned verbatim. A test that deletes a person it seeded this way must delete the directory row too (person
+     * first, then `public.auth_identities`).
      */
     fun withHumanDirectory(sql: String): String =
         HUMAN_USERS_INSERT_REGEX.replace(sql) { match ->
