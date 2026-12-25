@@ -20,6 +20,7 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import java.net.HttpCookie
 import java.net.URI
 import java.time.Instant
 import java.util.UUID
@@ -285,7 +286,8 @@ internal class ConfigurationEditorCallerChecks(
         }
         val removals = plain.headersArray().filter { it.name.equals("set-cookie", ignoreCase = true) && it.value.startsWith("$SESSION=") }
         withClue("the session cookie is removed") {
-            removals.any { it.value.startsWith("$SESSION=;") && "Max-Age=0" in it.value } shouldBe refusal.sessionRemoved
+            val cookies = removals.map { HttpCookie.parse(it.value).single() }
+            cookies.any { it.value.isEmpty() && it.maxAge == 0L } shouldBe refusal.sessionRemoved
             removals.size shouldBe if (refusal.sessionRemoved) 1 else 0
             if (refusal.sessionRemoved) page.context().cookies().none { it.name == SESSION } shouldBe true
         }

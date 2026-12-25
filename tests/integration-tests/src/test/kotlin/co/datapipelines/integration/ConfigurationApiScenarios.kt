@@ -186,9 +186,9 @@ private fun ConfigurationAnswer.shouldRefuse(refusal: ConfigurationRefusal) {
 
 /** A session that is refused for itself is removed from the browser. Any other refusal leaves the cookie alone. */
 private fun ConfigurationAnswer.shouldTreatSession(refusal: ConfigurationRefusal) {
-    val named = headers().allValues("Set-Cookie").filter { it.startsWith(E2eSession.COOKIE + "=") }
+    val named = headers().allValues("Set-Cookie").map(SetCookie::parse).filter { it.name == E2eSession.COOKIE }
     withClue("the session cookie is removed") {
-        named.any { it.startsWith(E2eSession.COOKIE + "=;") && "Max-Age=0" in it } shouldBe refusal.sessionRemoved
+        named.any { it.value.isEmpty() && it.deletes } shouldBe refusal.sessionRemoved
         named.size shouldBe if (refusal.sessionRemoved) 1 else 0
     }
 }
