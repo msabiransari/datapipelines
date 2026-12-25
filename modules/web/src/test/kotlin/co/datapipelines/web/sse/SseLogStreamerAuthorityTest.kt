@@ -7,6 +7,7 @@ import co.datapipelines.logcapture.SnapshotListAppender
 import co.datapipelines.logcapture.capturingLogEvents
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.web.CapturingSseEmitter
+import co.datapipelines.web.TickScheduler
 import co.datapipelines.web.api.ApiException
 import com.fasterxml.jackson.databind.json.JsonMapper
 import io.kotest.matchers.shouldBe
@@ -16,6 +17,7 @@ import io.mockk.mockk
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.slf4j.LoggerFactory
+import org.springframework.dao.QueryTimeoutException
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -207,5 +209,144 @@ class SseLogStreamerAuthorityTest {
                 cut shouldContain "close_reason=$tag"
             }
         }
+    }
+
+    // ---------------------------------------------------------------- #1338 r7 V2: the follow's final writes
+
+    private val ticks = TickScheduler()
+
+    private fun tickedStreamer(
+        log: SseEventLog,
+        emitter: CapturingSseEmitter,
+        authority: ExecutionStreamAuthority,
+    ) = SseLogStreamer(log, JsonMapper.builder().build(), ticks, authority) { emitter }
+
+    private fun unavailable() = ReplayRead.Unavailable(QueryTimeoutException("Redis command timed out"))
+
+    /** The cut and nothing else: the `revoked` comment, a quiet completion, no error and none of the final answers. */
+    private fun CapturingSseEmitter.shouldBeCutOnly() {
+        completed.count shouldBe 0L
+        errorCompleted.count shouldBe 1L
+        error() shouldBe null
+        frames().last() shouldContain "revoked"
+        frames().none { it.contains("event_log_unavailable") } shouldBe true
+    }
+
+    /** Line 292: events were served, then the log read failed for the whole bound; the subscriber was reset meanwhile. */
+    @Test
+    fun `a refused subscriber gets the revoked cut, never the event_log_unavailable comment, after a served event`() {
+        val reads = AtomicInteger(0)
+        val log = mockk<SseEventLog>()
+        every { log.replay(executionId) } answers {
+            if (reads.incrementAndGet() == 1) ReplayRead.Log(listOf(event(1, "execution_started"))) else unavailable()
+        }
+        val emitter = CapturingSseEmitter()
+
+        tickedStreamer(log, emitter, authorityRefusingFrom(2)).follow(executionId, subscriber)
+        repeat(1 + UNAVAILABLE_TICKS_BEFORE_END) { ticks.tick() }
+
+        emitter.eventNames() shouldBe listOf("execution_started")
+        emitter.shouldBeCutOnly()
+    }
+
+    @Test
+    fun `an allowed subscriber still gets the event_log_unavailable comment after a served event`() {
+        val reads = AtomicInteger(0)
+        val log = mockk<SseEventLog>()
+        every { log.replay(executionId) } answers {
+            if (reads.incrementAndGet() == 1) ReplayRead.Log(listOf(event(1, "execution_started"))) else unavailable()
+        }
+        val emitter = CapturingSseEmitter()
+
+        tickedStreamer(log, emitter, authorityAlwaysAllowed()).follow(executionId, subscriber)
+        repeat(1 + UNAVAILABLE_TICKS_BEFORE_END) { ticks.tick() }
+
+        emitter.completed.count shouldBe 0L
+        emitter.eventNames() shouldBe listOf("execution_started")
+        emitter.frames().last() shouldContain "event_log_unavailable"
+        emitter.frames().none { it.contains("revoked") } shouldBe true
+    }
+
+    /** Line 290: nothing served and the log read failed for the whole bound. */
+    @Test
+    fun `a refused subscriber gets the revoked cut, never the storage-unavailable error, before any event`() {
+        val log = mockk<SseEventLog>()
+        every { log.replay(executionId) } answers { unavailable() }
+        val emitter = CapturingSseEmitter()
+
+        tickedStreamer(log, emitter, authorityRefusingFrom(1)).follow(executionId, subscriber)
+        repeat(UNAVAILABLE_TICKS_BEFORE_END) { ticks.tick() }
+
+        emitter.eventNames() shouldBe emptyList()
+        emitter.shouldBeCutOnly()
+    }
+
+    @Test
+    fun `an allowed subscriber still gets the storage-unavailable error before any event`() {
+        val log = mockk<SseEventLog>()
+        every { log.replay(executionId) } answers { unavailable() }
+        val emitter = CapturingSseEmitter()
+
+        tickedStreamer(log, emitter, authorityAlwaysAllowed()).follow(executionId, subscriber)
+        repeat(UNAVAILABLE_TICKS_BEFORE_END) { ticks.tick() }
+
+        emitter.errorCompleted.count shouldBe 0L
+        (emitter.error() as ApiException).code shouldBe PipelineErrorCodes.Result.STORAGE_UNAVAILABLE
+        emitter.frames() shouldBe emptyList()
+    }
+
+    /** Line 248: no log ever appeared, so the follow gives up with the never-started 410. */
+    @Test
+    fun `a refused subscriber gets the revoked cut, never the never-started 410, when the log never appears`() {
+        val log = mockk<SseEventLog>()
+        every { log.replay(executionId) } returns ReplayRead.Absent
+        val emitter = CapturingSseEmitter()
+
+        tickedStreamer(log, emitter, authorityRefusingFrom(1)).follow(executionId, subscriber)
+        repeat(GIVE_UP_AFTER_POLLS) { ticks.tick() }
+
+        emitter.eventNames() shouldBe emptyList()
+        emitter.shouldBeCutOnly()
+    }
+
+    @Test
+    fun `an allowed subscriber still gets the never-started 410 when the log never appears`() {
+        val log = mockk<SseEventLog>()
+        every { log.replay(executionId) } returns ReplayRead.Absent
+        val emitter = CapturingSseEmitter()
+
+        tickedStreamer(log, emitter, authorityAlwaysAllowed()).follow(executionId, subscriber)
+        repeat(GIVE_UP_AFTER_POLLS) { ticks.tick() }
+
+        emitter.errorCompleted.count shouldBe 0L
+        val error = emitter.error() as ApiException
+        error.code shouldBe PipelineErrorCodes.Result.EXPIRED
+        error.details shouldBe mapOf("reason" to "original_not_started")
+        emitter.frames() shouldBe emptyList()
+    }
+
+    /** Line 227: the admission would refuse too, but the subscriber is judged first and gets the cut, not that answer. */
+    @Test
+    fun `a refused subscriber whose admission would also refuse gets the revoked cut, not the admission's error`() {
+        val log = mockk<SseEventLog>()
+        every { log.replay(executionId) } returns ReplayRead.Log(listOf(event(1, "execution_started"), event(2, "pipeline_failed")))
+        val emitter = CapturingSseEmitter()
+        val admissions = AtomicInteger(0)
+
+        tickedStreamer(log, emitter, authorityRefusingFrom(1)).follow(executionId, subscriber) {
+            admissions.incrementAndGet()
+            throw ApiException(PipelineErrorCodes.Result.EXECUTION_NOT_FOUND, "refused")
+        }
+        ticks.tick()
+
+        emitter.eventNames() shouldBe emptyList()
+        emitter.shouldBeCutOnly()
+        admissions.get() shouldBe 0
+    }
+
+    private companion object {
+        /** SseLogStreamer's private bounds, restated as in [SseLogStreamerTest]: a change there must be read here. */
+        const val GIVE_UP_AFTER_POLLS = 60
+        const val UNAVAILABLE_TICKS_BEFORE_END = 8
     }
 }

@@ -18,11 +18,14 @@ import co.datapipelines.typesystem.LogicalType
 import co.datapipelines.web.api.ApiException
 import co.datapipelines.web.metrics.WebMetrics
 import co.datapipelines.web.ownedResults
+import co.datapipelines.web.sse.ExecutionStreamAuthority
+import co.datapipelines.web.sse.StreamVerdict
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayOutputStream
 import java.time.Instant
@@ -264,5 +267,134 @@ class ResultCursorTest {
         shouldThrow<ApiException> { cursor.formatOf("arrow") }.code shouldBe "result.format_unsupported"
         cursor.formatOf(null) shouldBe "json"
         cursor.formatOf("CSV") shouldBe "csv"
+    }
+
+    // ---------------------------------------------------------------- #1338 r7 V1: the download's session, judged per page
+
+    private val expires = Instant.parse("2026-08-05T14:35:02Z")
+    private val pagedSchema = listOf(ColumnSchema("n", LogicalType.INTEGER))
+
+    /** A provider session: the one the session route admitted and hands to the download. */
+    private val session =
+        AuthenticatedPrincipal(
+            owner,
+            "a@b.c",
+            "A",
+            AuthMethod.OIDC,
+            workspace = WorkspaceContext(workspaceId, "acme", WorkspaceRole.VIEWER),
+        )
+
+    /** An authority double answering [answers] in order, one per judgement; it records every judgement it was asked. */
+    private class ScriptedAuthority(
+        vararg answers: StreamVerdict,
+    ) {
+        private val queue = ArrayDeque(answers.toList())
+        val asked = mutableListOf<UUID>()
+        val authority =
+            mockk<ExecutionStreamAuthority> {
+                every { verdict(any(), any()) } answers {
+                    asked += secondArg<UUID>()
+                    queue.removeFirst()
+                }
+            }
+    }
+
+    /** Five rows in pages of two: offsets 0, 2 and 4. Every page is stubbed, so a read the guard should prevent is visible. */
+    private fun threePageCursor(authority: ExecutionStreamAuthority?): ResultCursor {
+        every { executions.findById(any(), executionId) } returns record(ExecutionStatus.SUCCESS)
+        every { resultStore.verifyComplete(key, null) } returns StoredResultView(key, pagedSchema, emptyList(), 5, 100, expires)
+        every { resultStore.page(key, 0L, 2) } returns ResultPage(pagedSchema, listOf(listOf(1), listOf(2)), 0L, 2, 5, expires)
+        every { resultStore.page(key, 2L, 2) } returns ResultPage(pagedSchema, listOf(listOf(3), listOf(4)), 2L, 2, 5, expires)
+        every { resultStore.page(key, 4L, 2) } returns ResultPage(pagedSchema, listOf(listOf(5)), 4L, 2, 5, expires)
+        return ResultCursor(
+            executions,
+            ownedResults(resultStore),
+            ResultConfig(pageSizeRows = 2, pageMaxRows = 2),
+            WebMetrics(SimpleMeterRegistry()),
+            sessionAuthority = authority,
+        )
+    }
+
+    private fun ResultCursor.sessionDownload(): CsvDownload = openCsv(readable(executionId, session).copy(session = session))
+
+    @Test
+    fun `a session refused before the second page stops the download with page one only and reads no later page`() {
+        listOf(StreamVerdict.REVOKED, StreamVerdict.EXPIRED).forEach { refusal ->
+            val judge = ScriptedAuthority(refusal)
+            val cursor = threePageCursor(judge.authority)
+            val out = ByteArrayOutputStream()
+
+            shouldThrow<DownloadSessionRefusedException> { cursor.sessionDownload().writeTo(out) }
+
+            out.toString(Charsets.UTF_8) shouldBe "n\n1\n2\n"
+            verify(exactly = 0) { resultStore.page(key, 2L, any()) }
+            verify(exactly = 0) { resultStore.page(key, 4L, any()) }
+            judge.asked shouldBe listOf(executionId)
+        }
+    }
+
+    @Test
+    fun `a session allowed before the second page and refused before the third writes two pages and never reads the third`() {
+        val judge = ScriptedAuthority(StreamVerdict.ALLOWED, StreamVerdict.REVOKED)
+        val cursor = threePageCursor(judge.authority)
+        val out = ByteArrayOutputStream()
+
+        shouldThrow<DownloadSessionRefusedException> { cursor.sessionDownload().writeTo(out) }
+
+        out.toString(Charsets.UTF_8) shouldBe "n\n1\n2\n3\n4\n"
+        verify(exactly = 0) { resultStore.page(key, 4L, any()) }
+        judge.asked shouldBe listOf(executionId, executionId)
+    }
+
+    @Test
+    fun `a session allowed throughout downloads every page, judged once before each page after the first`() {
+        val judge = ScriptedAuthority(StreamVerdict.ALLOWED, StreamVerdict.ALLOWED)
+        val out = ByteArrayOutputStream()
+
+        threePageCursor(judge.authority).sessionDownload().writeTo(out)
+
+        out.toString(Charsets.UTF_8) shouldBe "n\n1\n2\n3\n4\n5\n"
+        judge.asked shouldBe listOf(executionId, executionId)
+    }
+
+    @Test
+    fun `a session download with no authority to ask is refused before the second page (fail closed)`() {
+        val out = ByteArrayOutputStream()
+
+        shouldThrow<DownloadSessionRefusedException> { threePageCursor(authority = null).sessionDownload().writeTo(out) }
+
+        out.toString(Charsets.UTF_8) shouldBe "n\n1\n2\n"
+        verify(exactly = 0) { resultStore.page(key, 2L, any()) }
+    }
+
+    @Test
+    fun `a download that carries no session never asks the authority and writes the same bytes`() {
+        val judge = ScriptedAuthority()
+        val cursor = threePageCursor(judge.authority)
+        val out = ByteArrayOutputStream()
+
+        cursor.openCsv(cursor.readable(executionId, principal())).writeTo(out)
+
+        out.toString(Charsets.UTF_8) shouldBe "n\n1\n2\n3\n4\n5\n"
+        judge.asked shouldBe emptyList()
+    }
+
+    @Test
+    fun `a zero-caller result and a single-page result ask nothing and are unchanged`() {
+        val judge = ScriptedAuthority()
+        val cursor = threePageCursor(judge.authority)
+        every { executions.findById(any(), executionId) } returns record(ExecutionStatus.SUCCESS, rows = null)
+        val empty = ByteArrayOutputStream()
+        cursor.sessionDownload().writeTo(empty)
+        empty.size() shouldBe 0
+
+        every { executions.findById(any(), executionId) } returns record(ExecutionStatus.SUCCESS, rows = 2)
+        every { resultStore.verifyComplete(key, null) } returns StoredResultView(key, pagedSchema, emptyList(), 2, 100, expires)
+        every { resultStore.page(key, 0L, 2) } returns ResultPage(pagedSchema, listOf(listOf(1), listOf(2)), 0L, 2, 2, expires)
+        val single = ByteArrayOutputStream()
+        cursor.sessionDownload().writeTo(single)
+        single.toString(Charsets.UTF_8) shouldBe "n\n1\n2\n"
+
+        judge.asked shouldBe emptyList()
     }
 }

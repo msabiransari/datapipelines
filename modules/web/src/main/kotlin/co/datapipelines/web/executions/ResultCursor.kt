@@ -16,15 +16,25 @@ import co.datapipelines.web.api.ApiErrors
 import co.datapipelines.web.api.ApiException
 import co.datapipelines.web.api.visibleTo
 import co.datapipelines.web.metrics.WebMetrics
+import co.datapipelines.web.sse.ExecutionStreamAuthority
+import co.datapipelines.web.sse.StreamVerdict
 import java.io.OutputStream
 import java.io.OutputStreamWriter
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 
-/** A run whose result may be read, with the reader that was judged for it: the pages are read for that same reader. */
+/**
+ * A run whose result may be read, with the reader that was judged for it: the pages are read for that same reader.
+ *
+ * [session] is the session the request filter admitted, set by the session route's CSV download only (#1338 r7 V1): the
+ * download judges it again before every page after the first, so a session that stops being valid mid-download (an
+ * identity reset, an expiry, a deactivation, a removed membership) is cut there. The published route (API key) and the
+ * screen partial carry none.
+ */
 data class ReadableResult(
     val record: ExecutionRecord,
     val reader: ResultReader,
+    val session: AuthenticatedPrincipal? = null,
 )
 
 /**
@@ -57,6 +67,12 @@ class ResultCursor(
     private val metrics: WebMetrics,
     /** §7.2/§7.7 visibility — shared with the metadata read so the two cannot disagree. */
     private val visibility: ExecutionVisibility = ExecutionVisibility(),
+    /**
+     * #1338 r7 V1: the judgement an open execution stream makes of its subscriber, asked of a CSV download's
+     * [ReadableResult.session] before every page after the first. Null only in tests that carry no session; a session
+     * with no authority to ask is refused (fail closed).
+     */
+    private val sessionAuthority: ExecutionStreamAuthority? = null,
 ) {
     /**
      * The visibility + status gate every format passes through first (§7.6's row order). [reader] is who the result is
@@ -131,7 +147,9 @@ class ResultCursor(
      *
      * From then on the response streams chunk by chunk and its status is committed: a result whose TTL elapses
      * **mid-download** (fixed expiry, §7.4 — reads never extend it) surfaces as a broken stream, not a retroactive 410.
-     * Every chunk is authorized again and has to be whole, so a short file never ends like a complete one.
+     * Every chunk is authorized again and has to be whole, so a short file never ends like a complete one. A download that
+     * carries its [ReadableResult.session] also judges that session again before every page after the first (#1338 r7 V1):
+     * a refusal stops it before that page is read, as the same broken stream.
      */
     fun openCsv(readable: ReadableResult): CsvDownload {
         // Zero-caller: an empty 200 body.
@@ -165,10 +183,22 @@ class ResultCursor(
             writtenRows += page.rows.size
             writer.flush()
             if (!page.hasMore) break
+            requireSessionStillAdmitted(readable)
             page = csvPage(readable, writtenRows, resultConfig.pageMaxRows)
         }
         if (writtenRows != first.totalRows) throw ApiErrors.resultUnreadable(readable.record.executionId.toString())
         metrics.cursorRead(FORMAT_CSV, WebMetrics.OUTCOME_HIT)
+    }
+
+    /**
+     * #1338 r7 V1: the download's session must still be admitted, by the same verdict a new request with its cookie would
+     * meet, before the next page is read. Anything but [StreamVerdict.ALLOWED] stops the download here; the response is
+     * committed, so the converter turns it into a broken transfer that says nothing about why.
+     */
+    private fun requireSessionStillAdmitted(readable: ReadableResult) {
+        val session = readable.session ?: return
+        val verdict = sessionAuthority?.verdict(session, readable.record.executionId) ?: StreamVerdict.REVOKED
+        if (verdict != StreamVerdict.ALLOWED) throw DownloadSessionRefusedException()
     }
 
     private fun csvPage(

@@ -18,6 +18,7 @@ import co.datapipelines.executor.ResultAccessPins
 import co.datapipelines.executor.ResultAudience
 import co.datapipelines.executor.ResultBindings
 import co.datapipelines.executor.ResultConfig
+import co.datapipelines.executor.ResultReader
 import co.datapipelines.executor.ResultRetentionPolicy
 import co.datapipelines.executor.ResultSharingProvider
 import co.datapipelines.web.CapturingSseEmitter
@@ -33,6 +34,7 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.slot
 import io.mockk.verify
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
@@ -545,4 +547,47 @@ class ExecutionsControllerTest {
             timestamp = Instant.parse("2026-08-05T14:30:00Z").plusSeconds(id.toLong()),
             payloadJson = """{"node_id":"n$id"}""",
         )
+
+    /**
+     * #1338 r7 V1: the session route hands the admitted session to the CSV download, which judges it again before every
+     * page after the first; the JSON page path is handed the readable result exactly as the cursor returned it.
+     */
+    @Test
+    fun `a provider session's CSV download carries its principal to the cursor and the JSON page path is unchanged`() {
+        val cursor = mockk<ResultCursor>()
+        val resultController =
+            ExecutionsController(
+                executions = executions,
+                cancellation = cancellation,
+                cursor = cursor,
+                results = ownedResults(mockk()),
+                resultUrls = mockk(),
+                streamer = mockk(),
+                pipelines = pipelines,
+                eventRecords = events,
+            )
+        val readable = ReadableResult(record(ExecutionStatus.SUCCESS), ResultReader(owner, workspaceId, ResultReader.REST))
+        every { cursor.formatOf("csv") } returns ResultCursor.FORMAT_CSV
+        every { cursor.formatOf(null) } returns ResultCursor.FORMAT_JSON
+        every { cursor.readable(executionId, any(), any()) } returns readable
+        val opened = slot<ReadableResult>()
+        val download = CsvDownload { }
+        every { cursor.openCsv(capture(opened)) } returns download
+        val paged = slot<ReadableResult>()
+        every { cursor.jsonPage(capture(paged), 0L, null) } returns mapOf("rows" to emptyList<Any?>())
+        authenticate(owner, method = AuthMethod.OIDC)
+        val admitted = SecurityContextHolder.getContext().authentication?.principal as AuthenticatedPrincipal
+
+        val csv = resultController.result(executionId, null, null, "csv")
+
+        csv.body shouldBe download
+        opened.captured.session shouldBe admitted
+        opened.captured.session?.authMethod shouldBe AuthMethod.OIDC
+        opened.captured.copy(session = null) shouldBe readable
+
+        resultController.result(executionId, null, null, null)
+
+        paged.captured shouldBe readable
+        paged.captured.session shouldBe null
+    }
 }

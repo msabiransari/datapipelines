@@ -277,7 +277,8 @@ class ExecutionsController(
         val chosen = cursor.formatOf(format)
         val readable = cursor.readable(id, principal)
         if (chosen == ResultCursor.FORMAT_CSV) {
-            return ResponseEntity.ok().contentType(CsvDownloadConverter.TEXT_CSV).body(cursor.openCsv(readable))
+            // #1338 r7 V1: the download carries the admitted session, judged again before every page after the first.
+            return ResponseEntity.ok().contentType(CsvDownloadConverter.TEXT_CSV).body(cursor.openCsv(readable.copy(session = principal)))
         }
         val page = cursor.jsonPage(readable, offset ?: 0L, limit)
         return ResponseEntity.ok(ApiResponse.of(page))
