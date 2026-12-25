@@ -56,11 +56,15 @@ internal sealed interface DirectoryBoundaryState {
         fun describe(): String {
             val readinessText =
                 when (readiness) {
-                    DirectoryReadinessSnapshot.Missing -> "MISSING"
-                    is DirectoryReadinessSnapshot.Present ->
+                    DirectoryReadinessSnapshot.Missing -> {
+                        "MISSING"
+                    }
+
+                    is DirectoryReadinessSnapshot.Present -> {
                         "${readiness.wireText}(phase=${readiness.phase}, " +
                             "holdReason=${readiness.holdReason ?: "none"}, " +
                             "outstandingConflicts=${readiness.outstandingConflicts})"
+                    }
                 }
             return "orphanIdentities=$orphanIdentities unmatchedPeople=$unmatchedPeople readiness=$readinessText"
         }
@@ -113,9 +117,13 @@ internal object DirectoryBoundaryGuard {
         seq: Int,
     ): DirectoryBoundaryDecision =
         when (current) {
-            DirectoryBoundaryState.NotApplicable ->
+            DirectoryBoundaryState.NotApplicable -> {
                 DirectoryBoundaryDecision(nextRemembered = previous, failureMessage = null)
-            is DirectoryBoundaryState.Observed -> evaluateObserved(previous, current, className, pid, seq)
+            }
+
+            is DirectoryBoundaryState.Observed -> {
+                evaluateObserved(previous, current, className, pid, seq)
+            }
         }
 
     private fun evaluateObserved(
@@ -143,14 +151,17 @@ internal object DirectoryBoundaryGuard {
         state: DirectoryBoundaryState,
     ): String =
         when (state) {
-            DirectoryBoundaryState.NotApplicable ->
+            DirectoryBoundaryState.NotApplicable -> {
                 "[DIRECTORY-BOUNDARY] pid=$pid seq=$seq class=$className " +
                     "orphanIdentities=NA unmatchedPeople=NA readiness=NA"
-            is DirectoryBoundaryState.Observed ->
+            }
+
+            is DirectoryBoundaryState.Observed -> {
                 "[DIRECTORY-BOUNDARY] pid=$pid seq=$seq class=$className " +
                     "orphanIdentities=${state.orphanIdentities} " +
                     "unmatchedPeople=${state.unmatchedPeople} " +
                     "readiness=${state.readiness.wireText}"
+            }
         }
 
     internal fun readIfApplicable(): DirectoryBoundaryState {
