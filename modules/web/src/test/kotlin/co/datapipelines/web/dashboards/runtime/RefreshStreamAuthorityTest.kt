@@ -16,6 +16,7 @@ import co.datapipelines.auth.UserService
 import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.auth.WorkspaceRole
 import co.datapipelines.auth.WorkspaceService
+import co.datapipelines.web.sse.StreamBindingDirectory
 import co.datapipelines.web.sse.StreamVerdict
 import io.kotest.matchers.shouldBe
 import io.mockk.every
@@ -34,7 +35,8 @@ class RefreshStreamAuthorityTest {
     private val users = mockk<UserService>()
     private val apiKeys = mockk<ApiKeyRepository>()
     private val mfaRepository = mockk<MfaRepository>()
-    private val authority = RefreshStreamAuthority(liveness, workspaces, users, apiKeys, mfaRepository)
+    private val directory = StreamBindingDirectory(userId)
+    private val authority = RefreshStreamAuthority(liveness, workspaces, users, apiKeys, mfaRepository, directory.port)
     private val subscriber =
         AuthenticatedPrincipal(
             userId = userId,
@@ -186,5 +188,15 @@ class RefreshStreamAuthorityTest {
 
         authority.access(keySubscriber) shouldBe RefreshStreamAccess(StreamVerdict.ALLOWED, executionRead = false)
         verify(exactly = 0) { mfaRepository.readLiveSessionAuthority(any()) }
+        verify(exactly = 0) { directory.port.findBindingForSide(any(), any()) }
+    }
+
+    /** #1338 r6 S1 (C2S-2): a provider session's refresh stream needs its live binding; a password one reads none. */
+    @Test
+    fun `a provider session's refresh stream needs its live binding and a password session's stream reads no binding`() {
+        establishLiveSubscriber()
+        every { workspaces.contextFor(any(), opening.name) } returns opening
+
+        directory.assertEveryRow(subscriber, authority::verdict)
     }
 }

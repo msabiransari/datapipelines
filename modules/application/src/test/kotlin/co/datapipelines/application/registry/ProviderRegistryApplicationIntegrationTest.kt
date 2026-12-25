@@ -141,6 +141,7 @@ class ProviderRegistryApplicationIntegrationTest {
                 transactionManager = bed.transactionManager,
                 authority = bed.authority,
                 digester = digester,
+                sharedLoginDirectory = bed.sharedDirectory,
                 entryRepository = entryRepo,
             )
         businessService =

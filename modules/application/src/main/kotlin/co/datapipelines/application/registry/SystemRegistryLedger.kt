@@ -2,9 +2,11 @@ package co.datapipelines.application.registry
 
 import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.LiveBindingPin
 import co.datapipelines.auth.LiveSessionAssurance
 import co.datapipelines.auth.LiveSessionAuthorityOutcome
 import co.datapipelines.auth.MfaRepository
+import co.datapipelines.auth.SharedLoginDirectoryPort
 import co.datapipelines.auth.business.BusinessReductionPin
 import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.TransitionAudience
@@ -47,12 +49,13 @@ internal object SystemRegistryErrors : RegistryErrors {
 /**
  * The System registry's ledger for one super admin's command (#1293 round 2): the anchor is
  * `public.auth_registry_state FOR UPDATE`, the caller is re-read under it from `public.users` and the member's
- * authenticators in share mode, and receipts and audit rows go to `public.auth_registry_commands` and
- * `public.auth_registry_audit`.
+ * authenticators in share mode, a provider session's directory binding after them (#1338 r6 S1), and receipts and audit
+ * rows go to `public.auth_registry_commands` and `public.auth_registry_audit`.
  */
 internal class SystemRegistryLedger(
     private val repository: AuthProviderRepository,
     private val mfaRepository: MfaRepository,
+    private val sharedLoginDirectory: SharedLoginDirectoryPort?,
     private val actor: AuthenticatedPrincipal,
     private val correlationId: UUID,
 ) : RegistryLedger {
@@ -63,7 +66,7 @@ internal class SystemRegistryLedger(
     override fun lockAnchor(): Long = repository.lockRegistryStateForUpdate().registryRevision
 
     override fun callerRefusal(underAnchor: Boolean): RegistryCommandOutcome.Rejected? =
-        liveSuperAdminRefusal(mfaRepository, actor, forShare = underAnchor)
+        liveSuperAdminRefusal(mfaRepository, sharedLoginDirectory, actor, forShare = underAnchor)
 
     override fun identityKey(
         kind: String,
@@ -162,13 +165,20 @@ internal class SystemRegistryLedger(
         private const val SYSTEM_ADMIN_CLIENT = "system-admin"
         private const val ACTIVE_TARGET_REF = "system:administration"
         private const val PROOF_LABEL = "registry-admin:"
+        private const val SESSION_NOT_LIVE = "mfa_assurance_required"
 
         /**
          * Null when [actor] is a live super admin with a current MFA session; [forShare] holds the rows read until the
          * transaction ends, so a demotion or session end waits for the command or follows it.
+         *
+         * A provider session must also still hold the directory binding it was signed in with ([LiveBindingPin], #1338 r6
+         * S1): an identity reset ends it here exactly as at the request filter, with the answer a session that is no longer
+         * live gets. Under [forShare] the binding is read after the account's directory identity is held `FOR SHARE`;
+         * every writer of a System binding locks that identity first, so a reset in flight is waited for and then seen.
          */
         fun liveSuperAdminRefusal(
             mfaRepository: MfaRepository,
+            sharedLoginDirectory: SharedLoginDirectoryPort?,
             actor: AuthenticatedPrincipal,
             forShare: Boolean,
         ): RegistryCommandOutcome.Rejected? {
@@ -182,7 +192,8 @@ internal class SystemRegistryLedger(
                     LiveSessionAssurance.check(mfaRepository, actor.userId, actor.mfaEpoch)
                 }
             return when {
-                outcome !is LiveSessionAuthorityOutcome.Valid -> SystemRegistryErrors.mfaRequired("mfa_assurance_required")
+                outcome !is LiveSessionAuthorityOutcome.Valid -> SystemRegistryErrors.mfaRequired(SESSION_NOT_LIVE)
+                !LiveBindingPin.judge(actor, sharedLoginDirectory).admits -> SystemRegistryErrors.mfaRequired(SESSION_NOT_LIVE)
                 !outcome.authority.isAdmin -> SystemRegistryErrors.forbidden("super_admin_required")
                 else -> null
             }

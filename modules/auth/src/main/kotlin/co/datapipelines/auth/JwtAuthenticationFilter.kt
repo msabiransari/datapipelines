@@ -236,23 +236,21 @@ class JwtAuthenticationFilter(
     /**
      * #1337: a provider session is valid only while the shared login directory credential it came from is still ACTIVE for
      * this person at the pinned revision, read on primary PostgreSQL. An identity reset or a disable therefore ends it on
-     * every replica at once. A provider session without the pin (issued before it existed) signs in once more.
+     * every replica at once. A provider session without the pin (issued before it existed) signs in once more. The rule is
+     * [LiveBindingPin]'s, the one every later judgement of the same session asks (#1338 r6 S1).
      */
     private fun requireLiveBindingPin(
         userId: UUID,
         claims: SessionClaims,
     ): LoginBindingPin? {
-        val directory = sharedLoginDirectory ?: return null
-        if (LoginMethod.fromAmr(claims[JwtService.AMR_CLAIM] as String?) != LoginMethod.OIDC) return null
-        val pin =
-            LoginBindingPin.of(
-                (claims[JwtService.BINDING_ID_CLAIM] as? String)?.let { runCatching { UUID.fromString(it) }.getOrNull() },
-                claims[JwtService.BINDING_REV_CLAIM] as? Number,
-            ) ?: throw SessionInvalidException("Provider session carries no complete identity binding pin")
-        if (!pin.matches(directory.findBindingForSide(pin.id, LoginSide.SYSTEM), userId)) {
-            throw SessionInvalidException("Identity binding for this session is no longer active")
+        val pin = LiveBindingPin.fromClaims(claims)
+        val loginMethod = LoginMethod.fromAmr(claims[JwtService.AMR_CLAIM] as String?)
+        return when (LiveBindingPin.judge(userId, loginMethod, pin, sharedLoginDirectory)) {
+            BindingPinVerdict.NOT_CHECKED -> null
+            BindingPinVerdict.LIVE -> pin
+            BindingPinVerdict.PIN_MISSING -> throw SessionInvalidException("Provider session carries no complete identity binding pin")
+            BindingPinVerdict.BINDING_INACTIVE -> throw SessionInvalidException("Identity binding for this session is no longer active")
         }
-        return pin
     }
 
     private fun buildPrincipal(

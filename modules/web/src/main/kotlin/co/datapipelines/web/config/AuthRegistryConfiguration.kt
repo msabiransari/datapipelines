@@ -71,6 +71,7 @@ class AuthRegistryConfiguration {
         registryRequestDigester: RegistryRequestDigester,
         namespaceAdapter: ObjectProvider<ProviderNamespaceAdapter>,
         entryRepository: AuthEntryRepository,
+        sharedLoginDirectoryPort: SharedLoginDirectoryPort,
     ): SystemAuthProviderService =
         SystemAuthProviderService(
             repository = repository,
@@ -80,6 +81,7 @@ class AuthRegistryConfiguration {
             transactionManager = transactionManager,
             authority = authorityTransitionRuntime,
             digester = registryRequestDigester,
+            sharedLoginDirectory = sharedLoginDirectoryPort,
             namespaceAdapter = namespaceAdapter.getIfAvailable() ?: ProviderNamespaceAdapter.DEFAULT,
             entryRepository = entryRepository,
         )

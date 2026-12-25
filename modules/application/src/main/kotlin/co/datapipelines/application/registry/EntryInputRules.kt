@@ -28,7 +28,7 @@ internal object EntryInputRules {
         if (raw == null || raw.length > MAX_ORIGIN || FORBIDDEN.containsMatchIn(raw)) return null
         val uri = parse(EntryKind.BROWSER, raw) ?: return null
         val pathless = uri.rawPath.isNullOrEmpty() && uri.rawQuery == null && uri.rawFragment == null
-        return if (pathless) originOf(EntryKind.BROWSER, uri) else null
+        return if (pathless) originOf(uri) else null
     }
 
     /** Whether [raw] is one exact HTTPS return: an absolute URI with a host, no fragment, no wildcard, no surrounding space. */
@@ -43,7 +43,7 @@ internal object EntryInputRules {
         raw: String?,
     ): String? {
         if (raw.isNullOrEmpty() || raw.length > MAX_REDIRECT || FORBIDDEN.containsMatchIn(raw)) return null
-        return parse(kind, raw)?.let { originOf(kind, it) }
+        return parse(kind, raw)?.let(::originOf)
     }
 
     /** Null when the pair is a valid [kind] pair; otherwise the refusal reason. */
@@ -92,16 +92,14 @@ internal object EntryInputRules {
     ): Boolean = kind == EntryKind.NATIVE || STORABLE_HOST.matches(host.lowercase(Locale.ROOT))
 
     /**
-     * A native return is compared with the configured native origins, so port 0 reads as the default port here as it does
-     * in `ProviderMetadataHttpClient.canonicalizeOrigin`, which writes that list. A browser origin keeps the port it names.
+     * The origin of a return: its lower-case host plus the port it names (#1338 r6 E11, record §2.4 "a separately approved
+     * exact origin"). Only an omitted port and 443 are the HTTPS default, for browser and native entries alike; an explicit
+     * port, 0 included, is part of the origin the operator must list.
      */
-    private fun originOf(
-        kind: EntryKind,
-        uri: URI,
-    ): String {
+    private fun originOf(uri: URI): String {
         val host = uri.host.lowercase(Locale.ROOT)
         val port = uri.port
-        val defaultPort = port == -1 || port == DEFAULT_HTTPS_PORT || (kind == EntryKind.NATIVE && port == 0)
+        val defaultPort = port == -1 || port == DEFAULT_HTTPS_PORT
         return if (defaultPort) "$HTTPS://$host" else "$HTTPS://$host:$port"
     }
 }

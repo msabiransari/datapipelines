@@ -234,6 +234,97 @@ class JwtFilterLivenessTest {
         stashed.status shouldBe 503
     }
 
+    /**
+     * #1338 r6 S1: the filter asks [LiveBindingPin], the rule every later judgement of the session asks. Each row of its
+     * answer table, through the filter: a live provider binding authenticates and carries its pin; a reset or moved binding
+     * and a missing pin are `auth.session.invalid` with the cookie cleared; a failing read is 503 with the cookie kept; a
+     * password session reads no binding.
+     */
+    @Test
+    fun `the filter's binding answers follow the shared credential-pin rule`() {
+        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority()
+        val directory = mockk<SharedLoginDirectoryPort>()
+        val pinned =
+            JwtAuthenticationFilter(
+                jwtService,
+                mfaRepository,
+                authProperties,
+                ClientAddressResolver(emptyList()),
+                sharedLoginDirectory = directory,
+            )
+        val bindingId = UUID.randomUUID()
+        val provider = providerToken(bindingId)
+
+        every { directory.findBindingForSide(bindingId, LoginSide.SYSTEM) } returns binding(bindingId, DirectoryReservationState.ACTIVE, 3L)
+        run(provider, pinned)
+        (SecurityContextHolder.getContext().authentication?.principal as AuthenticatedPrincipal).bindingPin shouldBe
+            LoginBindingPin(bindingId, 3L)
+        SecurityContextHolder.clearContext()
+
+        listOf(
+            "reset" to binding(bindingId, DirectoryReservationState.REVOKED, 4L),
+            "revision moved" to binding(bindingId, DirectoryReservationState.ACTIVE, 4L),
+        ).forEach { (label, row) ->
+            withClue(label) {
+                every { directory.findBindingForSide(bindingId, LoginSide.SYSTEM) } returns row
+                assertSessionInvalid(run(provider, pinned))
+            }
+        }
+        withClue("no pin") { assertSessionInvalid(run(providerToken(null), pinned)) }
+
+        every { directory.findBindingForSide(bindingId, LoginSide.SYSTEM) } throws DataAccessResourceFailureException("db down")
+        val (failedRequest, failedResponse) = run(provider, pinned)
+        failedResponse.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldBeNull()
+        (failedRequest.getAttribute(AuthAttributes.AUTH_ERROR) as AuthException).code shouldBe AuthErrorCodes.AUTHORIZATION_UNAVAILABLE
+        SecurityContextHolder.clearContext()
+
+        run(token, pinned)
+        SecurityContextHolder.getContext().authentication.shouldNotBeNull()
+        verify(exactly = 4) { directory.findBindingForSide(any(), any()) }
+    }
+
+    private fun assertSessionInvalid(result: Pair<MockHttpServletRequest, MockHttpServletResponse>) {
+        val (request, response) = result
+        SecurityContextHolder.getContext().authentication.shouldBeNull()
+        response.getCookie(OidcSuccessHandler.SESSION_COOKIE)?.maxAge shouldBe 0
+        (request.getAttribute(AuthAttributes.AUTH_ERROR) as AuthException).code shouldBe AuthErrorCodes.SESSION_INVALID
+    }
+
+    private fun providerToken(bindingId: UUID?): String =
+        jwtService.issue(
+            User(userId, "u@c.com", "U", null, "kc", "s", true, false, now, now, null),
+            loginMethod = LoginMethod.OIDC,
+            mfaAtEpochSeconds = now.epochSecond,
+            mfaEpoch = 1,
+            primaryAtEpochSeconds = now.epochSecond,
+            bindingId = bindingId,
+            bindingRevision = bindingId?.let { 3L },
+        )
+
+    private fun binding(
+        id: UUID,
+        state: DirectoryReservationState,
+        revision: Long,
+    ) = AuthIdentityBindingRow(
+        id = id,
+        identityId = UUID.randomUUID(),
+        side = LoginSide.SYSTEM,
+        localAccountId = userId,
+        providerId = UUID.randomUUID(),
+        providerRevision = 1L,
+        namespaceKind = NamespaceKind.OIDC_ISSUER,
+        namespaceValue = "https://idp.example",
+        subject = "subject",
+        state = state,
+        everActive = true,
+        generation = 1L,
+        revision = revision,
+        intentId = null,
+        createdAt = Instant.EPOCH,
+        updatedAt = Instant.EPOCH,
+        revokedAt = null,
+    )
+
     @Test
     fun `a malformed token authenticates nobody and clears the cookie`() {
         val (_, response) = run("not-a-jwt")

@@ -82,6 +82,7 @@ internal class RegistryContractReplica(
             transactionManager = txManager,
             authority = baseReplica.authority,
             digester = digester,
+            sharedLoginDirectory = baseReplica.sharedDirectory,
             namespaceAdapter = namespaceAdapter,
             entryRepository = entryRepo,
         )

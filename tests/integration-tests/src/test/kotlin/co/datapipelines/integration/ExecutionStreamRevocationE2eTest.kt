@@ -7,13 +7,16 @@ import io.kotest.matchers.string.shouldNotContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.context.ApplicationContext
 import org.springframework.test.context.TestPropertySource
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.sql.DriverManager
+import java.util.UUID
 
 /**
  * #230 — an open SSE execution stream is cut at its next write after the subscriber's authority
@@ -43,6 +46,9 @@ import java.sql.DriverManager
 class ExecutionStreamRevocationE2eTest : SharedOneProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
+
+    @Autowired
+    private lateinit var context: ApplicationContext
 
     private val mapper = ObjectMapper()
 
@@ -100,6 +106,69 @@ class ExecutionStreamRevocationE2eTest : SharedOneProviderOidcE2eBase() {
                 ?.asText()
         check(executionId != null) { "the member's stream carried no execution_id: ${body.take(400)}" }
         awaitTerminalCompleted(executionId)
+    }
+
+    /**
+     * #1338 r6 S1 (C2S-2): a provider session's open stream is cut at its next write once a second super admin resets the
+     * subscriber's identity, which revokes the directory binding the session was signed in with and leaves the account,
+     * its membership and its factor as they were. The execution still completes, and a new request with the same cookie
+     * is refused at the filter.
+     */
+    @Test
+    fun `a provider session's open stream is cut at the next write after an identity reset and the execution still completes`() {
+        ensureSeeded()
+        val pipelineId = fixtures()
+        val subscriber = providerMember()
+        try {
+            val session = subscriber.session(SECRET, WS_NAME)
+            val reader = Thread { streamBody(pipelineId, session) }
+            val failure = arrayOfNulls<Throwable>(1)
+            reader.uncaughtExceptionHandler = Thread.UncaughtExceptionHandler { _, e -> failure[0] = e }
+            reader.start()
+
+            Thread.sleep(REVOCATION_DELAY_MILLIS)
+            subscriber.reset(context, ADMIN)
+
+            reader.join(STREAM_JOIN_TIMEOUT_MILLIS)
+            if (reader.isAlive) throw AssertionError("the provider session's stream never ended within ${STREAM_JOIN_TIMEOUT_MILLIS} ms")
+            failure[0]?.let { throw it }
+            val body = streamBodies.removeFirst()
+            body shouldContain ":revoked"
+            body shouldNotContain "event:pipeline_completed"
+            val executionId =
+                E2eSse
+                    .parseEvents(body, mapper)
+                    .firstOrNull()
+                    ?.second
+                    ?.get("execution_id")
+                    ?.asText()
+            check(executionId != null) { "the provider session's stream carried no execution_id: ${body.take(400)}" }
+            awaitTerminalCompleted(executionId)
+            subscriber.assertRefusedAtTheFilter(port, session)
+        } finally {
+            subscriber.cleanup()
+        }
+    }
+
+    /** A fresh author of the stream workspace signed in through a provider: its own account, so a reset touches no other case. */
+    private fun providerMember(): StreamProviderSession {
+        val id = UUID.randomUUID().toString()
+        val email = "sse230-provider-${id.take(8)}@datapipelines.test"
+        val pg = SharedE2e.postgres
+        DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { connection ->
+            connection.createStatement().use { statement ->
+                statement.execute(
+                    SharedE2e.withHumanDirectory(
+                        """
+                        INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
+                            ('$id', '$email', 'SSE230 Provider Member', 'google', 'sub-$id', TRUE, FALSE)
+                        """.trimIndent(),
+                    ),
+                )
+                statement.execute("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WS', '$id', 'author')")
+            }
+        }
+        return StreamProviderSession.create(id, email)
     }
 
     private fun awaitTerminalCompleted(executionId: String) {
