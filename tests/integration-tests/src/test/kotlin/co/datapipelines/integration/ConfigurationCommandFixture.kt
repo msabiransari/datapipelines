@@ -332,6 +332,7 @@ internal class CommandInstallation(
         listOf("state", "settings", "revisions", "commands", "audit").flatMap { table ->
             migrator
                 .queryForList("SELECT to_jsonb(t)::text FROM public.system_config_$table t ORDER BY 1", String::class.java)
+                .map { checkNotNull(it) }
                 .filterNot { table == "audit" && parsedJson(it)["outcome"].textValue() == "failure" }
         }
 
@@ -340,7 +341,7 @@ internal class CommandInstallation(
         migrator.queryForList(
             "SELECT reason_code FROM public.system_config_audit WHERE outcome = 'failure' ORDER BY recorded_at, event_id",
             String::class.java,
-        )
+        ).map { checkNotNull(it) }
 
     /** The database's own clock, read on a connection of its own. */
     fun databaseClock(): Instant = checkNotNull(migrator.queryForObject("SELECT clock_timestamp()", OffsetDateTime::class.java)).toInstant()
@@ -366,7 +367,7 @@ internal class CommandInstallation(
                 correlation,
             )
         withClue(events) { events.size shouldBe 1 }
-        val event = parsedJson(events.single())
+        val event = parsedJson(checkNotNull(events.single()))
         withClue(event) {
             listOf(
                 event["outcome"],
@@ -408,7 +409,7 @@ internal class CommandInstallation(
                         "WHERE position(? in field.value) > 0",
                     String::class.java,
                     text,
-                )
+                ).map { checkNotNull(it) }
             }.toSet()
 
     /** Edits [column] of the head revision by hand. [expression] is SQL over the row. */

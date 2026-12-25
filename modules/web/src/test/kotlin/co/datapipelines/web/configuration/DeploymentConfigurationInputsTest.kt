@@ -25,7 +25,7 @@ import org.springframework.boot.SpringApplication
 import org.springframework.boot.context.config.ConfigDataEnvironmentPostProcessor
 import org.springframework.boot.context.properties.bind.Binder
 import org.springframework.boot.context.properties.source.ConfigurationPropertySources
-import org.springframework.boot.env.SystemEnvironmentPropertySourceEnvironmentPostProcessor
+import org.springframework.boot.support.SystemEnvironmentPropertySourceEnvironmentPostProcessor
 import org.springframework.core.env.MapPropertySource
 import org.springframework.core.env.PropertySource
 import org.springframework.core.env.StandardEnvironment

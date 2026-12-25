@@ -8,8 +8,9 @@ import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.ints.shouldBeLessThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.mockk.mockk
 import org.junit.jupiter.api.Test
-import org.springframework.boot.web.context.WebServerGracefulShutdownLifecycle
+import org.springframework.boot.web.server.context.WebServerGracefulShutdownLifecycle
 
 class ConfigurationRefreshLifecycleTest {
     private val observations = AcceptingObservations()
@@ -60,7 +61,7 @@ class ConfigurationRefreshLifecycleTest {
 
     @Test
     fun `it starts before the port opens and stops after the drains and the graceful stop of the web server`() {
-        lifecycle.phase shouldBeLessThan WebServerGracefulShutdownLifecycle.SMART_LIFECYCLE_PHASE
+        lifecycle.phase shouldBeLessThan WebServerGracefulShutdownLifecycle(mockk()).phase
         lifecycle.phase shouldBeLessThan ExecutionDrainLifecycle.PHASE
         lifecycle.phase shouldBeGreaterThan 0
     }

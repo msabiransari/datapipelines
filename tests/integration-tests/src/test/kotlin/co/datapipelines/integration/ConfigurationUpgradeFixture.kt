@@ -232,6 +232,7 @@ internal class UpgradeInstallation(
     /** Every stored configuration row, the singleton with them. */
     fun stored(): List<String> =
         database.configurationDocuments() +
+                .map { checkNotNull(it) }
             database.migrator.queryForList("SELECT row_to_json(s)::text FROM public.system_config_state s", String::class.java)
 
     /** The parsed [column] of the one [table] row that satisfies [where]. */

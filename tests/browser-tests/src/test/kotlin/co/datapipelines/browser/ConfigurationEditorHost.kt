@@ -9,7 +9,7 @@ import de.mkammerer.argon2.Argon2Factory
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.context.ConfigurableApplicationContext
 import org.testcontainers.containers.GenericContainer
-import org.testcontainers.containers.PostgreSQLContainer
+import org.testcontainers.postgresql.PostgreSQLContainer
 import java.net.ServerSocket
 import java.net.URI
 import java.nio.charset.StandardCharsets
@@ -296,7 +296,7 @@ internal class ConfigurationEditorHost : AutoCloseable {
     }
 
     private fun seedStandaloneAdmin(
-        pg: PostgreSQLContainer<*>,
+        pg: PostgreSQLContainer,
         email: String,
         password: String,
         encryptionKey: String,

@@ -272,6 +272,7 @@ internal fun metadataFingerprint(database: ConfigurationBootDatabase): Map<Strin
     val tables =
         observer.queryForList("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = 'public' ORDER BY 1", String::class.java)
     check(tables.size >= FINGERPRINT_FLOOR) { "The fingerprint saw only ${tables.size} tables" }
+            .map { checkNotNull(it) }
     val contents =
         tables.associateWith { table ->
             observer.queryForObject(

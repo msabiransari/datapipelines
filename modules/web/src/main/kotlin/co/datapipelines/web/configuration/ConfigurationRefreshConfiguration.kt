@@ -141,6 +141,6 @@ class ConfigurationRefreshConfiguration {
             ManagedActivityWindow(coordinator, provider)
         } else {
             val days = Binder.get(environment).bind(ActivitySetting.KEY, Int::class.javaObjectType)
-            DeployedActivityWindow(days.orElse(ActivitySetting.DEFAULT_DAYS))
+            DeployedActivityWindow(days.orElseGet { ActivitySetting.DEFAULT_DAYS })
         }
 }

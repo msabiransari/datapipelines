@@ -6,7 +6,7 @@ import co.datapipelines.application.configuration.LockedConfiguration
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.context.ApplicationContextInitializer
 import org.springframework.context.support.GenericApplicationContext
-import org.testcontainers.containers.PostgreSQLContainer
+import org.testcontainers.postgresql.PostgreSQLContainer
 import java.io.File
 import java.net.URI
 import java.net.http.HttpClient
@@ -237,7 +237,7 @@ internal class ConfigurationBootProcess(
 }
 
 /** A disposable PostgreSQL server where tests can observe statement order without bind values. */
-internal class ConfigurationBootPostgres : PostgreSQLContainer<ConfigurationBootPostgres>("postgres:16-alpine") {
+internal class ConfigurationBootPostgres : PostgreSQLContainer("postgres:16-alpine") {
     init {
         withCommand("postgres", "-c", "log_statement=all", "-c", "log_parameter_max_length=0", "-c", "log_line_prefix=dp1360 [%p] %u@%d ")
     }
