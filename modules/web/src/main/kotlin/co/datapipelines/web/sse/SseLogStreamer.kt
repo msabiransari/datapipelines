@@ -37,6 +37,10 @@ import java.util.concurrent.TimeUnit
  * through [ExecutionStreamAuthority] before it goes out (ruling P4: an open stream is cut at
  * its next write after revocation). A refusal ends the stream at that write: nothing of the
  * event is served, a final `: revoked` comment (§6.6's comment form) names why.
+ *
+ * The follow's final messages pass the same judgement first (#1338 r7 V2): the admission's refusal, the never-started
+ * `410`, the storage `503` and the `event_log_unavailable` comment each go only to a subscriber who is still allowed; a
+ * subscriber who is not gets the `: revoked` cut and nothing else.
  */
 class SseLogStreamer(
     private val eventLog: SseEventLog,
@@ -188,8 +192,9 @@ class SseLogStreamer(
         val fresh = read.events.filter { it.eventId > state.lastSentEventId }
         for (event in fresh) {
             // The re-judge (#230, P4) runs before every served event; a refusal has already
-            // cancelled and completed the stream, so the follow simply ends.
-            if (!admitted(emitter, executionId, state) || !authorizedBeforeWrite(emitter, executionId, state.subscriber)) return
+            // cancelled and completed the stream, so the follow simply ends. #1338 r7 V2: it runs before the admission,
+            // whose refusal is itself a write, so a subscriber who is no longer allowed gets the cut and not that answer.
+            if (!authorizedBeforeWrite(emitter, executionId, state.subscriber) || !admitted(emitter, executionId, state)) return
             if (!send(emitter, event)) {
                 cancel(emitter)
                 return
@@ -237,6 +242,8 @@ class SseLogStreamer(
         state.unavailableTicks = 0
         // No log yet (or any more). Only a follow that has served nothing gives up on it.
         if (state.lastSentEventId == 0 && ++state.emptyPolls >= GIVE_UP_AFTER_POLLS) {
+            // #1338 r7 V2: the give-up's answer is a write; a subscriber who is no longer allowed gets the cut instead.
+            if (!authorizedBeforeWrite(emitter, executionId, state.subscriber)) return
             cancel(emitter)
             // #324 — a follow that never served an event was attached to an original that
             // never started: the id does not resolve (there is no row to GET), so the give-up
@@ -285,6 +292,8 @@ class SseLogStreamer(
             faults,
             state.lastSentEventId,
         )
+        // #1338 r7 V2: either final answer below is a write; a subscriber who is no longer allowed gets the cut instead.
+        if (!authorizedBeforeWrite(emitter, executionId, state.subscriber)) return
         cancel(emitter)
         if (state.lastSentEventId == 0) {
             completeWithErrorQuietly(emitter, executionId, ApiErrors.eventLogUnavailable(null, read.cause))

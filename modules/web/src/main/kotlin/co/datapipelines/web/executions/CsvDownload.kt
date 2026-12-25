@@ -23,6 +23,12 @@ class BrokenDownloadException(
 ) : RuntimeException("A result download stopped before its last row.", cause)
 
 /**
+ * A CSV download whose session is no longer admitted before its next page (#1338 r7 V1). It never reaches the client: the
+ * converter turns it into a [BrokenDownloadException], the same broken transfer as a mid-download expiry.
+ */
+class DownloadSessionRefusedException : RuntimeException("The session of this download is no longer admitted.")
+
+/**
  * Writes a [CsvDownload] onto the response (#1288). Both result routes answer `ResponseEntity<Any>` — JSON or CSV by
  * the `format` parameter — and Spring streams a `StreamingResponseBody` only where the handler DECLARES it, so under
  * that type the download was an unwritable body and a 500.

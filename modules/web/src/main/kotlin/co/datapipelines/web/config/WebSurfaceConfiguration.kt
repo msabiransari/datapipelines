@@ -238,7 +238,9 @@ class WebSurfaceConfiguration {
         resultConfig: ResultConfig,
         metrics: WebMetrics,
         visibility: ExecutionVisibility,
-    ): ResultCursor = ResultCursor(executions, results, resultConfig, metrics, visibility)
+        // #1338 r7 V1: a session CSV download is judged again before every page after the first.
+        authority: co.datapipelines.web.sse.ExecutionStreamAuthority,
+    ): ResultCursor = ResultCursor(executions, results, resultConfig, metrics, visibility, authority)
 
     /** Puts an opened CSV result on the wire, for both result routes (rest-api §7.5). */
     @Bean
