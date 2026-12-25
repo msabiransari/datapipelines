@@ -8,6 +8,7 @@ import co.datapipelines.authorization.EntryResolution
 import io.kotest.assertions.withClue
 import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeEach
@@ -322,6 +323,19 @@ class BusinessEntryRecheckIntegrationTest {
             .resolveEntry(world.request(one))
             .shouldBeInstanceOf<EntryResolution.Denied>()
             .reason shouldBe "entry_not_approved"
+
+        val revision = rig.entries.providerRevision(world.superAdmin, world.provider.id)
+        val duplicate = EntryApproveCommand(revision, "business", "browser", one.origin, one.redirect)
+        rig.system
+            .approveEntry(world.superAdmin, world.provider.id, duplicate)
+            .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+            .reason shouldBe "entry_approval_exists"
+        val fresh = rig.entries.bind(world.operator, one.client.id, one.approval, one.binding.id, EntryWorld.AUDIENCE)
+        fresh.entryId shouldNotBe one.entry.entryId
+        val current = world.resolved(one).pins
+        current.entryId shouldBe fresh.entryId
+        current.approvalId shouldBe pins.approvalId
+        world.recheck(pins) shouldBe ENTRY_ENDED
     }
 
     @Test

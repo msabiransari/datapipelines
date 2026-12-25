@@ -1,5 +1,6 @@
 package co.datapipelines.application.registry
 
+import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.auth.business.BusinessClientAdmissionRow
 import co.datapipelines.auth.business.BusinessProviderBindingRow
 import co.datapipelines.authorization.BusinessAdminCommand
@@ -8,6 +9,7 @@ import co.datapipelines.authorization.BusinessScope
 import co.datapipelines.authorization.BusinessSeedPins
 import co.datapipelines.authorization.ClientResolution
 import co.datapipelines.authorization.EntryKind
+import co.datapipelines.authorization.EntryResolution
 import co.datapipelines.authorization.EntryTenantConstraint
 import co.datapipelines.authorization.VerifiedEntryRequest
 import io.kotest.assertions.throwables.shouldThrow
@@ -19,6 +21,8 @@ import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.util.UUID
 
 /**
@@ -252,7 +256,7 @@ class EntryBoundaryIntegrationTest {
     }
 
     @Test
-    fun `an origin or a return the store cannot hold is refused before any row, and IPv4 and DNS hosts are stored`() {
+    fun `invalid browser hosts and excessive ports are refused before any row, and IPv4 and DNS hosts are stored`() {
         val world = EntryWorld(rig)
 
         fun approve(
@@ -279,7 +283,8 @@ class EntryBoundaryIntegrationTest {
                 approve("https://[2001:db8::1]", "$dns/cb") to "entry_origin_invalid",
                 approve("https://[2001:db8::1]", "https://[2001:db8::1]/cb") to "entry_origin_invalid",
                 approve(dns, "https://[2001:db8::1]/cb") to "entry_redirect_invalid",
-                approve(null, "https://[2001:db8::1]:8443/cb", kind = "native") to "entry_redirect_invalid",
+                approve(dns, "https://dns.example.test./cb") to "entry_redirect_invalid",
+                approve(null, "$dns:65536/cb", kind = "native") to "entry_redirect_invalid",
                 approve("https://dns.example.test.", "https://dns.example.test./cb") to "entry_origin_invalid",
                 approve("$dns:123456", "$dns:123456/cb") to "entry_origin_invalid",
             )
@@ -298,6 +303,67 @@ class EntryBoundaryIntegrationTest {
             }
         }
         rig.count("public.auth_entry_approvals", "state = 'ACTIVE'") shouldBe 3
+    }
+
+    @Test
+    fun `native approvals persist exact IPv6 and trailing dot returns without a browser origin`() {
+        val world = EntryWorld(rig)
+        listOf("https://[2001:db8::1]:8443/cb", "https://app.example.test./cb").forEach { redirect ->
+            val approval = rig.entries.approve(world.superAdmin, world.provider.id, origin = null, redirect = redirect, kind = "native")
+            rig.count(
+                "public.auth_entry_approvals",
+                "approval_id = ? AND kind = 'native' AND origin IS NULL AND redirect = ? AND state = 'ACTIVE'",
+                approval.approvalId,
+                redirect,
+            ) shouldBe 1
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["https://[2001:DB8::1]:8443", "https://App.example.test.:443"])
+    fun `native entries require the configured origin at bind and the exact approved return at resolution`(origin: String) {
+        val world = EntryWorld(rig)
+        val redirect = "$origin/cb"
+        val metadata = ProviderMetadataHttpClient(rig.mapper)
+        val trusted = BusinessTrustedOrigins(nativeRedirect = setOf(metadata.canonicalizeOrigin(origin)))
+        val listed = rig.businessOver(rig.bed.authority, trusted)
+        val entries = EntryFixture(rig.system, listed)
+        val command = ClientCreateCmd("native-exact", "Exact", "native", redirects = listOf(redirect), audiences = listOf(AUDIENCE))
+        val client =
+            listed
+                .createClient(world.operator, command)
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>()
+                .value.client
+        val binding = world.binding(client.id, "native")
+        val approval = entries.approve(world.superAdmin, world.provider.id, origin = null, redirect = redirect, kind = "native")
+        val request = EntryFixture.request(client.id, world.provider.id, AUDIENCE, origin = null, redirect = redirect)
+        val before = rows()
+        val bind = entries.bindCommand(world.operator, client.id, approval, binding.id, AUDIENCE)
+        rig.business
+            .bindClientEntry(world.operator, client.id, bind)
+            .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+            .reason shouldBe "entry_origin_mismatch"
+        rows() shouldBe before
+        world.registry
+            .resolveEntry(request)
+            .shouldBeInstanceOf<EntryResolution.Denied>()
+            .reason shouldBe NOT_APPROVED
+
+        val entry = entries.bind(world.operator, client.id, approval, binding.id, AUDIENCE)
+        val pins =
+            world.registry
+                .resolveEntry(request)
+                .shouldBeInstanceOf<EntryResolution.Resolved>()
+                .entry.pins
+        pins.entryId shouldBe entry.entryId
+        pins.approvalId shouldBe approval.approvalId
+        world.recheck(pins) shouldBe EntryWorld.RESOLVED
+        val other = if (origin.endsWith(".:443")) "${origin.removeSuffix(".:443")}:443/cb" else "$redirect/"
+        world.registry
+            .resolveEntry(request.copy(redirect = other))
+            .shouldBeInstanceOf<EntryResolution.Denied>()
+            .reason shouldBe
+            NOT_APPROVED
     }
 
     private data class Shared(
