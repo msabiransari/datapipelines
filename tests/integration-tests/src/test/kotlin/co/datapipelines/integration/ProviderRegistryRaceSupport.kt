@@ -37,6 +37,7 @@ import co.datapipelines.authorization.WriteFenceTargets
 import co.datapipelines.authorization.WriteScopeKind
 import co.datapipelines.authorization.WriteSubjectKind
 import co.datapipelines.logcapture.SnapshotListAppender
+import io.kotest.assertions.fail
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
@@ -124,12 +125,13 @@ internal class RegistryDeployment(
             }
         }
 
+    /** Creates a provider that the caller needs in place; a refusal or a failure names the outcome and what the stub saw. */
     fun createProvider(
         slug: String,
         on: RegistryContractReplica = r1,
-    ): ProviderView =
-        on.systemService
-            .createProvider(
+    ): ProviderView {
+        val outcome =
+            on.systemService.createProvider(
                 superAdmin,
                 ProviderCreateCommand(
                     registrationId = slug,
@@ -140,8 +142,12 @@ internal class RegistryDeployment(
                     clientId = "client-$slug",
                     clientSecret = "secret-$slug",
                 ),
-            ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ProviderView>>()
-            .value
+            )
+        if (outcome !is RegistryCommandOutcome.Applied) {
+            fail("createProvider($slug) did not apply, outcome was $outcome; ${idp.describe()}")
+        }
+        return outcome.value
+    }
 
     fun createBrowserClient(
         code: String,
