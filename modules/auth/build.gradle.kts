@@ -21,6 +21,9 @@ dependencies {
     implementation(libs.nimbus.jose.jwt)
     // Spring Security web/config + OAuth2 client + Jose (auth.md §12.2).
     implementation(libs.spring.boot.starter.security.oauth2.client)
+    // #1239 — the OAuth issuer's protocol endpoints: Spring Security's token, authorize, revocation, metadata and key-set
+    // filters with this module's own converters, providers and stores behind them (docs/auth.md §12.2).
+    implementation(libs.spring.security.oauth2.authorization.server)
     // No BouncyCastle (removed 2026-08-07, security review MEDIUM-6 — see §5.7).
     // Argon2id comes from argon2-jvm; session JWT signing from Nimbus over the JDK providers.
     implementation(libs.spring.boot.starter.jdbc) // user / key / audit repositories

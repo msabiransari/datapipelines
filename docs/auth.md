@@ -3,7 +3,7 @@
 **Status:** v3.125 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
-**Last updated:** 2026-12-25
+**Last updated:** 2026-12-26
 
 ---
 
@@ -1995,6 +1995,7 @@ The "nothing references" predicate is DERIVED from the live schema (`pg_constrai
 
 - Spring Security (OAuth2 client, CSRF, filter chain).
 - Spring Security OAuth2Jose (JWT validation for OIDC ID tokens).
+- Spring Security Authorization Server (#1239) — the authorization, token, revocation, metadata and key-set endpoint filters, their request converters, and the RS256 client-assertion decoder. The registered-client store, authorization store, token generator and signing keys are this repository's own; none of the library's in-memory defaults is wired.
 - `de.mkammerer:argon2-jvm` — API key hashing.
 - `com.nimbusds:nimbus-jose-jwt` — internal session JWT issue/validate (HS256).
 
@@ -2049,6 +2050,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-26 | v3.126 | 1239 (#1239, OAuth grants) | **§12.2:** Spring Security Authorization Server joins the dependencies; none of its in-memory defaults is wired. **§7.6: no row added or removed, no cell changed.** |
 | 2026-12-25 | v3.125 | configuration editor (#1366) — renumbered at merge after #834's v3.114 | **§7.6: no row added or removed, no role cell changed.** The Surfaces cell of `configuration.manage` gains the page `GET /admin/configuration`. |
 | 2026-12-24 | v3.124 | configuration administration (#1365) — renumbered at merge after #834's v3.114 | **§7.6** gains `configuration.manage` (117 permissions): super admin ✓, every other member role and every key role ✗, interactive sessions only (`RolePermissions.SESSION_ONLY`, `RolePermissions.INSTANCE`); its Surfaces cell names the seven `/api/system/v1/admin/configuration` routes. **§8.2** gains step 0, the configuration latch ahead of CORS. **§8.6.1** gains the `configurationAdmissionFilterRegistration` row at order -2147483637; `corsFilterRegistration` moves to -2147483636 and `requestBodyCapFilterRegistration` to -2147483635. F01's `system-baseline.json` carries the permission, the seven handler rows and the three filter rows. |
 | 2026-12-23 | v3.123 | configuration refresh (#1363) — renumbered at merge after #834's v3.114 | **§7.6: no row added or removed, no cell changed** (no action, no permission, no route, no tool). **§8.6.1** gains the internal `ConfigurationReconciliationJob#reconcile` row (`fixedDelay`, every PT10S, not reachable from a request); F01's `system-baseline.json` carries the same row. |
