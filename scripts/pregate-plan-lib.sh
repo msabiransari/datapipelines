@@ -218,6 +218,7 @@ GUARDS[":modules:auth"]+=" co.datapipelines.auth.SecurityConfigCsrfExemptionPari
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.SecurityHeadersTest"  # inventory 995: reads modules/web/src/main/resources/static/vendor/cytoscape/cytoscape.min.js
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.SecurityMutationAnchorsTest"  # inventory 995: reads .claude scripts/security-mutations
 GUARDS[":modules:calculators"]="co.datapipelines.calculators.CalculatorRegistrySpecDriftTest"  # inventory 995: reads docs/calculators.md
+GUARDS[":modules:components"]="co.datapipelines.components.PngImagesTest"  # #1347: reads modules/web/src/main/resources/static/site/brand/android-chrome-192.png
 GUARDS[":modules:datasources"]+=" co.datapipelines.datasources.DuckDbVersionTest"  # inventory 995: reads gradle/libs.versions.toml
 GUARDS[":modules:lake"]="co.datapipelines.lake.LakeConfigKeysSpecDriftTest"  # inventory 995: reads docs/configuration.md modules/app/src/main/resources/application.yml
 GUARDS[":modules:lake"]+=" co.datapipelines.lake.LakeDeletionArchitectureTest"  # inventory 995: reads .claude modules

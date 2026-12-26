@@ -608,6 +608,12 @@ class CommonConventionsPlugin : Plugin<Project> {
                 ":modules:calculators" to 93,
                 // #1247: measured baseline 100.0 (248/248 lines) on the module's first Kover run, minus 2.
                 ":modules:locale" to 98,
+                // #1347: measured 68/69 lines (98.55%) on the module's first Kover run, minus 2, floored.
+                ":modules:styles" to 96,
+                // #1347: measured 430/457 lines (94.09%) on the module's first Kover run, minus 2, floored.
+                ":modules:components" to 92,
+                // #1347: measured 1524/1791 lines (85.09%) on the module's first Kover run, minus 2, floored.
+                ":modules:pages" to 83,
                 // 7a: measured baseline 91.4 on the module's first Kover run, minus 2, floored.
                 ":modules:scripting" to 89,
                 ":modules:pipeline-contract" to 94,
