@@ -30,7 +30,7 @@ internal class PagesPromotionProbe(
     fun releaseSample(suffix: String = ""): PortableDesign = withShape(suffix, 1)
 
     fun seedPrior(name: String) {
-        val body = PagesAuthorityFixtures.staticPage("/before-$name").decodeToString().replace("About", name)
+        val body = PagesAuthorityFixtures.staticPage("/before-${name.lowercase()}").decodeToString().replace("About", name)
         install(DesignKind.PAGE, body, "[]", 1)
     }
 
@@ -65,7 +65,7 @@ internal class PagesPromotionProbe(
                 .decodeToString()
                 .replace("FaqEntry@1", "$shapeName@1")
                 .replace(""""name":"Faq"""", """"name":"Faq$suffix"""")
-                .replace("/questions", "/questions$suffix")
+                .replace("/questions", "/questions${suffix.lowercase()}")
         return install(DesignKind.PAGE, pageBody, "[$pin]", 2, version)
     }
 
