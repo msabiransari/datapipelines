@@ -1,0 +1,275 @@
+package co.datapipelines.auth.oauth
+
+import co.datapipelines.auth.LoginBindingPin
+import co.datapipelines.auth.LoginMethod
+import co.datapipelines.auth.ProviderPin
+import java.net.URI
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.UUID
+
+/** The OAuth error codes this issuer answers with; [status] is used when the error is not carried by a redirect. */
+enum class OauthError(
+    val code: String,
+    val status: Int,
+) {
+    INVALID_REQUEST("invalid_request", STATUS_BAD_REQUEST),
+    INVALID_CLIENT("invalid_client", STATUS_UNAUTHORIZED),
+    INVALID_GRANT("invalid_grant", STATUS_BAD_REQUEST),
+    INVALID_SCOPE("invalid_scope", STATUS_BAD_REQUEST),
+    INVALID_TARGET("invalid_target", STATUS_BAD_REQUEST),
+    UNAUTHORIZED_CLIENT("unauthorized_client", STATUS_BAD_REQUEST),
+    UNSUPPORTED_GRANT_TYPE("unsupported_grant_type", STATUS_BAD_REQUEST),
+    UNSUPPORTED_RESPONSE_TYPE("unsupported_response_type", STATUS_BAD_REQUEST),
+    UNSUPPORTED_TOKEN_TYPE("unsupported_token_type", STATUS_BAD_REQUEST),
+    ACCESS_DENIED("access_denied", STATUS_FORBIDDEN),
+    RATE_LIMITED("rate_limited", STATUS_TOO_MANY),
+    TEMPORARILY_UNAVAILABLE("temporarily_unavailable", STATUS_UNAVAILABLE),
+}
+
+private const val STATUS_BAD_REQUEST = 400
+private const val STATUS_UNAUTHORIZED = 401
+private const val STATUS_FORBIDDEN = 403
+private const val STATUS_TOO_MANY = 429
+private const val STATUS_UNAVAILABLE = 503
+
+/** The exact endpoints and audiences of one issuer, all derived from the configured origin and never from a request. */
+class IssuerEndpoints(
+    origin: String,
+) {
+    /** The canonical issuer: scheme, host and optional port, no path and no trailing slash. */
+    val issuer: String = origin.trimEnd('/')
+    val authorize: String = issuer + OauthPaths.AUTHORIZE
+    val token: String = issuer + OauthPaths.TOKEN
+    val revoke: String = issuer + OauthPaths.REVOKE
+
+    /** The System serving resource. */
+    val systemResource: String = issuer + OauthPaths.SYSTEM_RESOURCE
+
+    init {
+        val uri = URI(issuer)
+        require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.rawPath.isNullOrEmpty()) { "The issuer is an HTTPS origin" }
+        require(uri.rawQuery == null && uri.rawFragment == null && uri.rawUserInfo == null) { "The issuer is an HTTPS origin" }
+    }
+}
+
+/** The protocol routes (#1239 Roles). Each is mounted by its own conditional chain with an exact method. */
+object OauthPaths {
+    const val AUTHORIZE = "/oauth2/authorize"
+    const val TOKEN = "/oauth2/token"
+    const val REVOKE = "/oauth2/revoke"
+    const val ISSUER_METADATA = "/.well-known/oauth-authorization-server"
+    const val SYSTEM_RESOURCE = "/api/system/v1/"
+    const val SYSTEM_RESOURCE_METADATA = "/.well-known/oauth-protected-resource/api/system/v1/"
+    const val SYSTEM_KEYS = "/.well-known/system-jwks.json"
+}
+
+/** Opaque protocol secrets: 256 random bits, stored only as a digest that names what the secret is for. */
+object OpaqueSecrets {
+    private const val BYTES = 32
+    private val random = SecureRandom()
+
+    fun generate(): String = ByteArray(BYTES).also(random::nextBytes).let(Base64.getUrlEncoder().withoutPadding()::encodeToString)
+
+    fun locatorDigest(value: String): ByteArray = digest("oauth-attempt-locator", value)
+
+    fun codeDigest(value: String): ByteArray = digest("oauth-code", value)
+
+    fun assertionDigest(jti: String): ByteArray = digest("oauth-assertion-jti", jti)
+
+    private fun digest(
+        domain: String,
+        value: String,
+    ): ByteArray = MessageDigest.getInstance("SHA-256").digest("$domain\u0000$value".toByteArray(Charsets.UTF_8))
+}
+
+/** RFC 7636 S256, the only challenge method this issuer knows. */
+object Pkce {
+    private val CHALLENGE = Regex("[A-Za-z0-9_-]{43}")
+    private val VERIFIER = Regex("[A-Za-z0-9._~-]{43,128}")
+
+    fun isChallenge(value: String): Boolean = CHALLENGE.matches(value)
+
+    fun isVerifier(value: String): Boolean = VERIFIER.matches(value)
+
+    fun matches(
+        verifier: String,
+        challenge: String,
+    ): Boolean {
+        val computed = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII))
+        val expected = Base64.getUrlEncoder().withoutPadding().encodeToString(computed)
+        return MessageDigest.isEqual(expected.toByteArray(Charsets.US_ASCII), challenge.toByteArray(Charsets.US_ASCII))
+    }
+}
+
+/**
+ * The management session a browser presented, already verified by the management login path. The credential pins are the ones
+ * that session proved; a password session has neither.
+ */
+data class PresentedSignIn(
+    val pin: SignInPin,
+    val loginMethod: LoginMethod,
+    val providerPin: ProviderPin?,
+    val bindingPin: LoginBindingPin?,
+)
+
+/** A syntactically valid ordinary authorization request. Nothing in it is trusted yet. */
+data class AuthorizeRequest(
+    val clientId: UUID,
+    val redirectUri: String,
+    val state: String,
+    val codeChallenge: String,
+    val resource: String,
+    val scope: String?,
+    val workspaceId: UUID?,
+    val providerId: UUID?,
+) {
+    override fun toString(): String = "AuthorizeRequest(client=$clientId, resource=$resource)"
+}
+
+/** What `GET /oauth2/authorize` does next. Only [Return] leaves this server, and only to a verified registered return. */
+sealed interface AuthorizeOutcome {
+    /** A single-use code for the exact registered return. [toString] never prints it. */
+    class Code(
+        val redirectUri: String,
+        val code: String,
+        val state: String,
+    ) : AuthorizeOutcome {
+        override fun toString(): String = "Code(redirectUri=$redirectUri)"
+    }
+
+    /** An error the verified return is told about, with its own state. */
+    data class Return(
+        val redirectUri: String,
+        val error: OauthError,
+        val state: String,
+    ) : AuthorizeOutcome {
+        override fun toString(): String = "Return(redirectUri=$redirectUri, error=${error.code})"
+    }
+
+    /** The request waits for a management login; the browser keeps [locator] in its attempt cookie. */
+    class LoginRequired(
+        val locator: String,
+        val ttlSeconds: Long,
+    ) : AuthorizeOutcome {
+        override fun toString(): String = "LoginRequired(ttlSeconds=$ttlSeconds)"
+    }
+
+    /** Nothing about the request is verified enough to leave this server. */
+    data class Local(
+        val error: OauthError,
+    ) : AuthorizeOutcome
+
+    /** A resume with no attempt of this browser and sign-in: the ordinary dashboard, and nothing is minted. */
+    data object NothingToResume : AuthorizeOutcome
+}
+
+/** A syntactically valid token request of one closed form. No form prints its secrets. */
+sealed interface TokenRequest {
+    val resource: String
+
+    class Code(
+        val code: String,
+        val clientId: UUID,
+        val redirectUri: String,
+        override val resource: String,
+        val codeVerifier: String,
+        /** The request's `Origin`, which a browser client must present exactly as registered. */
+        val origin: String?,
+    ) : TokenRequest {
+        override fun toString(): String = "Code(client=$clientId, resource=$resource)"
+    }
+
+    class ClientCredentials(
+        val clientId: UUID?,
+        val assertion: String,
+        override val resource: String,
+        val scope: String?,
+        val workspaceId: UUID?,
+    ) : TokenRequest {
+        override fun toString(): String = "ClientCredentials(resource=$resource)"
+    }
+}
+
+/** The answer of `POST /oauth2/token`. */
+sealed interface TokenOutcome {
+    class Issued(
+        val clientId: UUID,
+        val accessToken: String,
+        val expiresInSeconds: Long,
+        val scope: String,
+    ) : TokenOutcome {
+        override fun toString(): String = "Issued(client=$clientId, scope=$scope, expiresInSeconds=$expiresInSeconds)"
+    }
+
+    data class Refused(
+        val error: OauthError,
+    ) : TokenOutcome
+}
+
+/** A syntactically valid RFC 7009 request. */
+class RevokeRequest(
+    val token: String,
+    val clientId: UUID?,
+    val assertion: String?,
+) {
+    override fun toString(): String = "RevokeRequest(client=$clientId, authenticated=${assertion != null})"
+}
+
+/** The answer of `POST /oauth2/revoke`. [Done] says nothing about whether the token was known. */
+sealed interface RevokeOutcome {
+    data object Done : RevokeOutcome
+
+    data class Refused(
+        val error: OauthError,
+    ) : RevokeOutcome
+}
+
+/** Who pays for a protocol request. An id that nothing verified never names a budget of its own. */
+sealed interface ClientBudget {
+    /** A registered client, whose own per-minute allowance applies; [origin] is a browser client's registered one. */
+    data class Registered(
+        val clientId: UUID,
+        val origin: String?,
+    ) : ClientBudget
+
+    /** Unknown here: the caller's address pays instead. */
+    data object Unknown : ClientBudget
+
+    data object Unavailable : ClientBudget
+}
+
+/** The two routes a client authenticates at; each is the only audience of an assertion presented to it. */
+enum class ClientEndpoint { TOKEN, REVOKE }
+
+/** The System half of the issuer behind the protocol routes; `application` implements it (#1239 §A.1 to §A.4). */
+interface SystemOauthBackend {
+    /** Names the payer before any work: a public client by its registration, a confidential one only by a valid [assertion]. */
+    fun clientBudget(
+        clientId: UUID?,
+        assertion: String?,
+        endpoint: ClientEndpoint,
+    ): ClientBudget
+
+    fun authorize(
+        request: AuthorizeRequest,
+        signIn: PresentedSignIn?,
+    ): AuthorizeOutcome
+
+    /** Continues the attempt whose [locator] this browser holds, for the sign-in that completed its login. */
+    fun resume(
+        locator: String?,
+        signIn: PresentedSignIn?,
+    ): AuthorizeOutcome
+
+    fun token(
+        request: TokenRequest,
+        correlationId: String,
+    ): TokenOutcome
+
+    fun revoke(
+        request: RevokeRequest,
+        correlationId: String,
+    ): RevokeOutcome
+}
