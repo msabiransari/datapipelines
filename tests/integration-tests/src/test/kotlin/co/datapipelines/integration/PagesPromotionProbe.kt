@@ -131,6 +131,7 @@ internal class PagesPromotionProbe(
         val staged = "SELECT count(*) FROM promotion_staged_version WHERE workspace_id = ? AND family IN ('page', 'shape')"
         sql.queryForObject(staged, Long::class.java, workspace) shouldBe 0L
         val id = UUID.fromString(stored.getValue("id").toString())
+        val before = liveCalls(receiver)
         val sample =
             given()
                 .port(requireNotNull(receiver.environment.getProperty("local.server.port")).toInt())
@@ -141,6 +142,18 @@ internal class PagesPromotionProbe(
                 .get("/pages-admin/$workspace/pages/$id/sample?version=${page.version}&hash=${page.digest}")
         sample.statusCode() shouldBe 200
         sample.asString() shouldContain "Synthetic question 1347"
+        liveCalls(receiver) shouldBe before
         return id
+    }
+
+    // Each boot has its own registry. Earlier promotion tests may already have run pipelines.
+    private fun liveCalls(receiver: ApplicationContext): List<Double> {
+        val registry = receiver.getBean(Class.forName("io.micrometer.core.instrument.MeterRegistry"))
+        val count = Class.forName("io.micrometer.core.instrument.Counter").getMethod("count")
+        return listOf("datapipelines.executions.total", "datapipelines.executions.aborted", "datapipelines.result.source_reads").map { name ->
+            val search = registry.javaClass.getMethod("find", String::class.java).invoke(registry, name)
+            val counters = search.javaClass.getMethod("counters").invoke(search) as Collection<*>
+            counters.sumOf { count.invoke(it) as Double }
+        }
     }
 }
