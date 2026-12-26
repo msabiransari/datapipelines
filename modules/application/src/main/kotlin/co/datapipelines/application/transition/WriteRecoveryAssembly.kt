@@ -8,6 +8,7 @@ import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
 import co.datapipelines.application.admission.WriteAdmissionStore
 import co.datapipelines.application.business.BusinessAssignmentHoldRecovery
 import co.datapipelines.auth.business.BusinessAssignmentHoldWork
+import co.datapipelines.auth.oauth.OauthRevocationRepository
 import co.datapipelines.authorization.CredentialIssuance
 import co.datapipelines.authorization.TransitionEligibility
 import co.datapipelines.authorization.TransitionService
@@ -83,7 +84,15 @@ class WriteRecoveryAssembly private constructor(
     val transitions: TransitionService,
     val runtime: WriteRecoveryRuntime,
     val holds: WriteRestoreHolds,
+    private val parts: TransitionParts,
 ) : AutoCloseable {
+    /**
+     * The private OAuth closure of one side (#1239 §A.4), over the same fences, transitions and recovery as [transitions].
+     * It never leaves this module: no route, port or caller credential reaches it.
+     */
+    internal fun oauthClosures(repository: OauthRevocationRepository): OauthClosureCoordinator =
+        OauthClosureCoordinator(parts, OauthClosureDigests(parts.admissionDigests), JdbcOauthClosureLedger(repository))
+
     override fun close() {
         runtime.close()
     }
@@ -99,24 +108,23 @@ class WriteRecoveryAssembly private constructor(
         fun create(spec: WriteRecoverySpec): WriteRecoveryAssembly {
             val factory = spec.runtimeFactory
             val digests = TransitionDigests(factory.digests)
-            val revalidator = TransitionRevalidator(spec.eligibility, spec.applier, factory.digests)
+            val eligibility = OauthClosureEligibility(spec.eligibility, spec.clock)
+            val revalidator = TransitionRevalidator(eligibility, OauthClosureApplier(spec.applier), factory.digests)
             val metadata = Pieces(factory.jdbc, spec.metadataTransactionManager, factory.repository, spec.clock)
             val worker = workerPieces(spec)
-            val finalizer = metadata.finalizer(digests, revalidator, spec)
-            val coordinator =
-                TransitionCoordinator(
-                    TransitionParts(
-                        transactions = metadata.transactions,
-                        repository = metadata.transitions,
-                        work = metadata.work,
-                        admissionFactory = factory,
-                        admissionStore = spec.admissionStore,
-                        digests = digests,
-                        finalizer = finalizer,
-                        adapters = TransitionAdapters(spec.eligibility, spec.targetResolver, spec.issuance),
-                        clock = spec.clock,
-                        proofTtl = spec.limits.proofTtl,
-                    ),
+            val finalizer = metadata.finalizer(digests, revalidator, eligibility, spec)
+            val parts =
+                TransitionParts(
+                    transactions = metadata.transactions,
+                    repository = metadata.transitions,
+                    work = metadata.work,
+                    admissionFactory = factory,
+                    admissionStore = spec.admissionStore,
+                    digests = digests,
+                    finalizer = finalizer,
+                    adapters = TransitionAdapters(eligibility, spec.targetResolver, spec.issuance),
+                    clock = spec.clock,
+                    proofTtl = spec.limits.proofTtl,
                 )
             val holdStore = RoutingRestoreHoldStore(requestStore = metadata.holds, workerStore = worker.holds)
             val holds =
@@ -134,14 +142,14 @@ class WriteRecoveryAssembly private constructor(
                 WriteRecoverySweep(
                     store = WriteRecoveryStore(worker.transactions, worker.work, worker.admissions),
                     settlement = spec.settlement,
-                    completions = worker.finalizer(digests, revalidator, spec),
+                    completions = worker.finalizer(digests, revalidator, eligibility, spec),
                     holds = holds,
                     lateAuditor = spec.lateAuditor,
                     limits = spec.limits,
                     clock = spec.clock,
                     heldCompletions = BusinessHoldCompletions(worker.transactions, spec.businessHoldRecovery, spec.limits),
                 )
-            return WriteRecoveryAssembly(coordinator, WriteRecoveryRuntime.active(sweep), holds)
+            return WriteRecoveryAssembly(TransitionCoordinator(parts), WriteRecoveryRuntime.active(sweep), holds, parts)
         }
 
         /**
@@ -175,6 +183,7 @@ class WriteRecoveryAssembly private constructor(
         fun finalizer(
             digests: TransitionDigests,
             revalidator: TransitionRevalidator,
+            eligibility: TransitionEligibility,
             spec: WriteRecoverySpec,
         ): TransitionFinalizer =
             TransitionFinalizer(
@@ -183,7 +192,7 @@ class WriteRecoveryAssembly private constructor(
                 admissions,
                 digests,
                 revalidator,
-                spec.eligibility,
+                eligibility,
                 clock,
                 spec.businessHoldRecovery,
             )

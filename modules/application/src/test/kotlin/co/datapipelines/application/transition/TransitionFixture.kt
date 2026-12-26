@@ -765,7 +765,8 @@ internal class TransitionFixture(
         fun truncateAll() {
             ensureTargetScopesTable()
             SharedPostgres.ownerJdbc.execute(
-                "TRUNCATE TABLE test_target_scopes, write_hold_permits, write_restore_holds, write_recovery_work, " +
+                "TRUNCATE TABLE test_target_scopes, oauth_revocation_targets, oauth_write_provenance, " +
+                    "write_hold_permits, write_restore_holds, write_recovery_work, " +
                     "write_transition_decisions, write_transition_fences, write_transitions, " +
                     "write_admission_fences, write_admissions, write_fences",
             )

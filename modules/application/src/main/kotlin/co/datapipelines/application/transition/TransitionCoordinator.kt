@@ -56,6 +56,7 @@ internal class TransitionParts(
     val issuance: CredentialIssuance get() = adapters.issuance
     val admissionRepository: WriteAdmissionRepository get() = admissionFactory.repository
     val admissionDigests: WriteAdmissionDigests get() = admissionFactory.digests
+    val recorder: TransitionRecorder = TransitionRecorder(repository, admissionFactory.repository, work)
 }
 
 /**
@@ -271,32 +272,24 @@ internal class TransitionCoordinator(
     ): Begun.Recorded {
         val request = recording.request
         val context = request.context
-        val view = viewOf(recording.transitionId, request)
         val kind = request.command.action.proofKind
         val proofDigest = parts.digests.proofDigest(kind, recording.transitionId, context.namespace, presenterOf(context), recording.secret)
-        parts.repository.insertTransition(
-            NewTransition(
-                view = view,
-                commandId = request.commandId,
-                commandDigest = request.commandDigest,
-                pinsJson = request.pinsJson,
-                originalProofDigest = parts.digests.originalProofDigest(context.verifiedProofDigest),
-                proofKind = kind,
-                proofDigest = proofDigest,
-                proofTtl = parts.proofTtl,
-            ),
-        )
-        val fences =
-            advanced.map { (key, epoch) -> TransitionFence(key, epoch) } +
-                recording.joined.map { TransitionFence(it.fenceKey, it.epoch) }
-        fences.sortedBy { it.fenceKey }.forEach { repository.insertFence(recording.transitionId, it) }
-        val joinedUnsettled = parts.admissionRepository.findAdmittedDecisionIdsForFences(recording.joined.map { it.fenceKey })
-        val unsettled = (closedUnsettled + joinedUnsettled).sorted()
-        repository.lockAdmissionStates(unsettled)
-        unsettled.forEach { repository.insertDecision(recording.transitionId, it) }
-        parts.work.expedite(unsettled)
-        val row = requireNotNull(repository.findById(recording.transitionId))
-        return Begun.Recorded(row, unsettled.toSet(), IssuedTransitionProof(kind, recording.secret, row.proofExpiresAt))
+        val recorded =
+            parts.recorder.record(
+                NewTransition(
+                    view = viewOf(recording.transitionId, request),
+                    commandId = request.commandId,
+                    commandDigest = request.commandDigest,
+                    pinsJson = request.pinsJson,
+                    originalProofDigest = parts.digests.originalProofDigest(context.verifiedProofDigest),
+                    proof = NewProof(kind, proofDigest, parts.proofTtl),
+                ),
+                advanced,
+                recording.joined,
+                closedUnsettled,
+            )
+        val stored = requireNotNull(recorded.row.proof) { "a public transition stores its proof" }
+        return Begun.Recorded(recorded.row, recorded.unsettled, IssuedTransitionProof(kind, recording.secret, stored.expiresAt))
     }
 
     private fun replay(
@@ -350,17 +343,21 @@ internal class TransitionCoordinator(
             }
         }
 
-    /** Opaque 404 for a proof that does not match; 401 only for a matching one expired on the primary's clock. */
+    /**
+     * Opaque 404 for a proof that does not match; 401 only for a matching one expired on the primary's clock. A private
+     * OAuth closure has no proof, so it answers 404 before any credential is compared.
+     */
     private fun proofRefusal(
         read: TimedTransition,
         proof: TransitionProof,
     ): TransitionOutcome? {
         val row = read.row
+        val stored = row.proof ?: return rejected(TransitionError.NOT_FOUND, REASON_NOT_FOUND)
         val presented = parts.digests.proofDigest(proof.kind, row.transitionId, row.view.namespace, proof.presenter, proof.secret())
-        val matches = proof.kind == row.proofKind && TransitionDigests.same(presented, row.proofDigest)
+        val matches = proof.kind == stored.kind && TransitionDigests.same(presented, stored.digest)
         return when {
             !matches -> rejected(TransitionError.NOT_FOUND, REASON_NOT_FOUND)
-            !read.databaseNow.isBefore(row.proofExpiresAt) -> rejected(TransitionError.INVALID_TOKEN, REASON_PROOF_EXPIRED)
+            !read.databaseNow.isBefore(stored.expiresAt) -> rejected(TransitionError.INVALID_TOKEN, REASON_PROOF_EXPIRED)
             else -> null
         }
     }
