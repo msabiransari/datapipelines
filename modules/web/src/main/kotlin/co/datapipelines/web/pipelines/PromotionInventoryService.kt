@@ -7,6 +7,7 @@ import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.auth.WorkspaceNotFoundException
 import co.datapipelines.auth.WorkspaceRepository
 import co.datapipelines.datasources.DatasourceRegistry
+import co.datapipelines.dependencies.DeadlineExceeded
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.pipeline.release.ReleaseRefusal
 import co.datapipelines.typesystem.DatapipelinesException
@@ -134,6 +135,8 @@ class PromotionInventoryService(
             } catch (_: IllegalArgumentException) {
                 null
             } catch (_: NoSuchElementException) {
+                null
+            } catch (_: DeadlineExceeded) {
                 null
             } catch (_: co.datapipelines.application.dependencies.StatementBoundReached) {
                 null

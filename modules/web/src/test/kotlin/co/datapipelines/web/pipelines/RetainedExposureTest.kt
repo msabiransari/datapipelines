@@ -1,6 +1,7 @@
 package co.datapipelines.web.pipelines
 
 import co.datapipelines.application.dependencies.StatementCeiling
+import co.datapipelines.dependencies.DeadlineExceeded
 import co.datapipelines.dependencies.DeclaredPin
 import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.dependencies.PromotableFamily
@@ -103,5 +104,35 @@ class RetainedExposureTest {
         verify(exactly = 1) { storage.readReleased(any(), any(), 5) }
         verify(exactly = 1) { registry.requirePortable(first.family) }
         verify(exactly = 0) { storage.resolvePinTarget(any(), any()) }
+    }
+
+    @Test
+    fun `an expired provider preserves inventory and explicitly withholds the exposure basis`() {
+        val registry = mockk<PromotableFamilyRegistry>()
+        val provider = mockk<PromotableFamily<String>>(relaxed = true)
+        every { registry.portable } returns listOf(provider)
+        every { provider.descriptor.key } returns page
+        every { provider.descriptor.supportedFormatVersions } returns setOf(1)
+        every { provider.descriptor.transportCapabilities } returns emptyMap()
+        val store = mockk<PromotionStoredReleases>()
+        every { store.registry } returns registry
+        every { store.stagedVersions } returns null
+        every { store.inventoryReleases(any(), page, emptyList()) } returns listOf(release)
+        val workspaces = mockk<co.datapipelines.auth.WorkspaceRepository>()
+        every { workspaces.findByName("acme") } returns mockk(relaxed = true)
+        val bound = PromotionExposureWalk.Bound(Duration.ofSeconds(1), StatementCeiling.NONE, clock)
+        val roots = RetainedPageRoots { _, _ -> throw DeadlineExceeded(page) }
+        val service =
+            PromotionInventoryService(
+                workspaces,
+                mockk(relaxed = true),
+                "green",
+                false,
+                store,
+                retained = RetainedPageInventory(roots, bound, 2),
+            )
+        val answer = service.inventoryOf("acme").families.getValue(page.wire)
+        answer.storedReleases shouldBe listOf(release)
+        answer.capabilities.getValue(RetainedExposure.CAPABILITY) shouldBe mapOf("available" to false)
     }
 }

@@ -1,7 +1,6 @@
 package co.datapipelines.web.pipelines
 
 import co.datapipelines.application.pages.DesignCommands
-import co.datapipelines.application.pages.DesignReleaseEntry
 import co.datapipelines.application.pages.PageReleaseService
 import co.datapipelines.application.pages.ShapeReleaseService
 import co.datapipelines.application.promotion.BuiltInPromotableFamilies
@@ -329,7 +328,7 @@ class PromotionFamilyCompletenessTest {
         }
     }
 
-    @OptIn(DesignReleaseEntry::class)
+    @OptIn(co.datapipelines.application.pages.DesignReleaseEntry::class)
     @Test
     fun `each design declares its assembled provider and its own release service`() {
         val sources = PromotionCompletenessScanner(SOURCES).scan().releaseSources
