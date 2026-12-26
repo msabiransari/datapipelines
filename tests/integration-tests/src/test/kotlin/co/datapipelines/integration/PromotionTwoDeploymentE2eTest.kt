@@ -2,8 +2,10 @@ package co.datapipelines.integration
 
 import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.application.pages.ClosedDesignReader
+import co.datapipelines.application.pages.DesignCommands
 import co.datapipelines.application.pages.DesignCompilation
 import co.datapipelines.application.promotion.DesignPromotableFamily
+import co.datapipelines.application.promotion.PromotionStagedVersionRepository
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.WorkspaceContentCheck
@@ -11,11 +13,15 @@ import co.datapipelines.auth.WorkspaceDeletionGuard
 import co.datapipelines.auth.WorkspaceInUseException
 import co.datapipelines.auth.WorkspaceService
 import co.datapipelines.dependencies.LogicalObjectKey
+import co.datapipelines.dependencies.OwnerScope
+import co.datapipelines.dependencies.PromotableStoragePort
+import co.datapipelines.dependencies.ScopedObjectKey
 import co.datapipelines.integration.E2eSession.asSession
 import co.datapipelines.pages.CallerKind
 import co.datapipelines.pages.ColumnFact
 import co.datapipelines.pages.DescribeOutcome
 import co.datapipelines.pages.DescribeRequest
+import co.datapipelines.pages.DesignAddress
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PagesType
@@ -31,6 +37,7 @@ import co.datapipelines.web.api.ApiErrorCatalog
 import co.datapipelines.web.pipelines.PromotionInventoryService
 import co.datapipelines.web.pipelines.PromotionStepOutcome
 import co.datapipelines.web.pipelines.RetainedExposure
+import co.datapipelines.web.pipelines.RetainedPageInventory
 import co.datapipelines.web.pipelines.RetainedPageRoots
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -50,6 +57,7 @@ import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.sql.DataSource
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
@@ -2375,6 +2383,33 @@ class PromotionTwoDeploymentE2eTest {
             """.trimIndent().toByteArray()
     }
 
+    private fun viewerSession(): String {
+        val reader = UUID.randomUUID()
+        val email = "$reader@private.test"
+        uatJdbc.execute(
+            "INSERT INTO users(id,email,display_name,provider,provider_subject,is_active) VALUES ('$reader','$email','Reader','test','$reader',true)",
+        )
+        uatJdbc.execute("INSERT INTO workspace_members(workspace_id,user_id,role) VALUES ('$WORKSPACE_ID','$reader','viewer')")
+        E2eSession.seedAuthenticator(postgresUat.jdbcUrl, postgresUat.username, postgresUat.password, reader.toString())
+        return E2eSession.jwt(SECRET, reader.toString(), email, WORKSPACE, seedAuthenticator = false)
+    }
+
+    private fun hiddenSample(
+        release: PortableDesign,
+        id: UUID,
+    ) {
+        val token = viewerSession()
+        val base = "/pages-admin/$WORKSPACE_ID/pages"
+        val selected = "$base/$id?version=${release.version}"
+        fun read(path: String) =
+            given().port(portUat).cookie(E2eSession.COOKIE, token).redirects().follow(false).accept("text/html").get(path)
+        val tree = read(base)
+        tree.statusCode() shouldBe 200
+        tree.asString().contains(release.name) shouldBe false
+        read(selected).statusCode() shouldBe 404
+        read("$base/$id/sample?version=${release.version}&hash=${release.digest}").statusCode() shouldBe 404
+    }
+
     private fun receiverDesignSnapshot(): List<String> =
         listOf("pages", "page_versions", "shapes", "shape_versions", "promotion_staged_version", "promotion_receive", "promotion_receipt")
             .map { table ->
@@ -2484,14 +2519,41 @@ class PromotionTwoDeploymentE2eTest {
         replay.statusCode() shouldBe 200
         mapper.readTree(replay.body()).path("data") shouldBe mapper.readTree(accepted.body()).path("data")
         assertHeldRows(1)
-        val retry = sample.promote(page.name, WORKSPACE)
-        assertEquals(null, retry.stopped, "the target resolves the staged shape after restart")
-        retry.applied.map { it.step.family.wire } shouldBe listOf("page")
+        // A fresh planner sees the staged child and correctly requests staging. Exercise
+        // the independent receiver by signing the otherwise identical offer with the hint clear.
+        val direct =
+            PromotionRecordingRelay(devTargetBaseUrl()).use { relay ->
+                relay.refusePush(1)
+                val retry = withDevTargetAt(relay.url) { sample.promote(page.name, WORKSPACE) }
+                (retry.stopped != null) shouldBe true
+                val wire = mapper.readTree(relay.pushes().single().body) as ObjectNode
+                wire.path("family").asText() shouldBe "page"
+                wire.path("stage_required").booleanValue() shouldBe true
+                PromotionEnvelopeV1Helper.signStep(wire.put("stage_required", false)).toString()
+            }
+        mapper.readTree(direct).path("stage_required").booleanValue() shouldBe false
+        val landed = pushTo(portUat, key = SERVER_KEY, body = direct)
+        assertEquals(200, landed.statusCode(), landed.body().take(BODY_CLUE_CHARS))
         assertHeldRows(2)
         restartDesignTarget()
         assertHeldRows(2)
         val version = "SELECT body_hash FROM promotion_staged_version WHERE workspace_id='$WORKSPACE_ID' AND logical_name='FaqHeld'"
         uatJdbc.scalar(version) shouldBe page.digest
+        val target = requireNotNull(uat)
+        val staged = target.getBean(PromotionStagedVersionRepository::class.java)
+        val entry = staged.listByWorkspace(WORKSPACE_ID).single { it.logicalName == page.name }
+        val bytes = entry.portableBytes
+        val offered = PortableDesign.decode(DesignKind.PAGE, bytes, entry.formatVersion, bytes.size, 64)
+        offered.digest shouldBe page.digest
+        offered.definition.contentEquals(page.definition) shouldBe true
+        offered.pins shouldBe page.pins
+        val installed = target.getBean("pagePromotableFamily", DesignPromotableFamily::class.java)
+        val owner = OwnerScope.Workspace(WORKSPACE_ID)
+        installed.storage.resolvePinTarget(owner, page.name) shouldBe null
+        installed.storage.listReleasedVersions(owner, installed.identity(owner, page)) shouldBe emptyList()
+        installed.storage.readReleased(owner, installed.identity(owner, page), 1) shouldBe null
+        val privateId = UUID.nameUUIDFromBytes(page.name.toByteArray())
+        hiddenSample(page, privateId)
     }
 
     private fun assertHeldRows(expected: Int) {
@@ -2509,12 +2571,14 @@ class PromotionTwoDeploymentE2eTest {
         transferPair("Ordinary", exposed = false)
         transferPair("Retained", exposed = true)
         transferPair("Interrupted", exposed = true, interrupt = true)
+        transferPair("Dormant", exposed = true, resumable = true)
     }
 
     private fun transferPair(
         suffix: String,
         exposed: Boolean,
         interrupt: Boolean = false,
+        resumable: Boolean = false,
     ) {
         val sender = PagesPromotionProbe(checkNotNull(dev), WORKSPACE_ID, UUID.fromString(ADMIN_USER_ID))
         val receiver = PagesPromotionProbe(checkNotNull(uat), WORKSPACE_ID, UUID.fromString(ADMIN_USER_ID))
@@ -2529,6 +2593,18 @@ class PromotionTwoDeploymentE2eTest {
         releases.last().pins.single() shouldBe pin
         val retained = names.first().takeIf { exposed }
         restartDesignTarget(retained)
+        val siteSelections = retainedLookups.get()
+        val prior = exposureFact()
+        prior.path("available").asBoolean() shouldBe true
+        for (release in releases) {
+            val root = prior.path("members").singleOrNull { it.path("identity").first().asText() == release.name }
+            (root != null) shouldBe (release.name == retained)
+            designPointer(release.name) shouldBe 1
+            eligibleRelease(release.name, 1).isNotBlank() shouldBe true
+            releaseCount(release.name, "page", 2, exposed) shouldBe 0
+        }
+        releaseCount(pin.name, "shape", 1, exposed) shouldBe 0
+        if (resumable) retainedRootsState = "disabled-resumable"
         val bodies =
             PromotionRecordingRelay(devTargetBaseUrl()).use { relay ->
                 if (interrupt) relay.refusePush(2)
@@ -2561,6 +2637,426 @@ class PromotionTwoDeploymentE2eTest {
             receiverVisibility(release.name, "page", release.version) shouldBe listOf(expected, release.digest)
             val current = "SELECT current_version FROM pages WHERE workspace_id='$WORKSPACE_ID' AND name='${release.name}'"
             uatJdbc.scalar(current) shouldBe "1"
+            releaseCount(release.name, "page", 2, exposed) shouldBe 1
+            releaseCount(release.name, "page", 2, !exposed) shouldBe 0
+            val web = checkNotNull(uat)
+            val storage = web.getBean("pagePromotableFamily", DesignPromotableFamily::class.java).storage
+            val scope = OwnerScope.Workspace(WORKSPACE_ID)
+            val key = checkNotNull(storage.resolvePinTarget(scope, release.name))
+            storage.readReleased(scope, key, 1)?.digest shouldBe eligibleRelease(release.name, 1)
+            storage.readReleased(scope, key, 2)?.digest shouldBe if (exposed) null else release.digest
+        }
+        releaseCount(pin.name, "shape", 1, exposed) shouldBe 1
+        releaseCount(pin.name, "shape", 1, !exposed) shouldBe 0
+        val final = exposureFact()
+        final.path("members") shouldBe prior.path("members")
+        retainedLookups.get() shouldBe siteSelections
+        if (resumable) retainedRootsState = "active"
+    }
+
+    private fun designPointer(name: String): Int =
+        uatJdbc.scalar("SELECT current_version FROM pages WHERE workspace_id='$WORKSPACE_ID' AND name='$name'").toInt()
+
+    private fun eligibleRelease(name: String, version: Int): String =
+        uatJdbc.scalar(
+            "SELECT v.body_hash FROM pages p JOIN page_versions v ON p.id=v.object_id AND p.workspace_id=v.workspace_id " +
+                "WHERE p.workspace_id='$WORKSPACE_ID' AND p.name='$name' AND v.version=$version AND v.status='RELEASED'",
+        )
+
+    private fun releaseCount(
+        name: String,
+        family: String,
+        version: Int,
+        held: Boolean,
+    ): Int {
+        val query =
+            if (held) {
+                "SELECT count(*) FROM promotion_staged_version WHERE workspace_id='$WORKSPACE_ID' " +
+                    "AND family='$family' AND logical_name='$name' AND version=$version"
+            } else {
+                "SELECT count(*) FROM ${family}s h JOIN ${family}_versions v ON h.workspace_id=v.workspace_id AND h.id=v.object_id " +
+                    "WHERE h.workspace_id='$WORKSPACE_ID' AND h.name='$name' AND v.version=$version"
+            }
+        return uatJdbc.scalar(query).toInt()
+    }
+
+    private fun exposureFact() =
+        uatInventoryData().path("families").path("page").path("capabilities").path(RetainedExposure.CAPABILITY)
+
+    @Test
+    @Order(101)
+    fun `receiver compares private wording to admitted current and takes that pointer again under its guard`() {
+        try {
+            val session = viewerSession()
+            for (scenario in listOf("Route", "Label", "Hint", "Incomplete", "Wait")) {
+                comparePage(scenario, session)
+            }
+        } finally {
+            retainedRootsState = "active"
+            restartDesignTarget()
+        }
+    }
+
+    private fun comparePage(
+        scenario: String,
+        session: String,
+    ) {
+        val name = "Compare$scenario"
+        val sender = PagesPromotionProbe(checkNotNull(dev), WORKSPACE_ID, UUID.fromString(ADMIN_USER_ID))
+        val receiver = PagesPromotionProbe(checkNotNull(uat), WORKSPACE_ID, UUID.fromString(ADMIN_USER_ID))
+        val route = "/compare-${scenario.lowercase()}"
+        sender.seedPrior(name)
+        receiver.seedPrior(name)
+        val prior = receiver.releaseNotice(name, 2, route, "before")
+        sender.releaseNotice(name, 2, route, "before").digest shouldBe prior.digest
+        val next = sender.releaseNotice(name, 3, if (scenario == "Route") "$route-next" else route, "after")
+        val head = "SELECT id FROM pages WHERE workspace_id='$WORKSPACE_ID' AND name='$name'"
+        val id = UUID.fromString(uatJdbc.scalar(head))
+        uatJdbc.execute("UPDATE pages SET current_version=2 WHERE id='$id'")
+        restartDesignTarget(name)
+        val opening = exposureFact()
+        currentOf(opening, name) shouldBe 2
+        val origin =
+            """{"definition":${next.definition.decodeToString()},"version":3,"pins":[]}"""
+        val item = PromotionEnvelopeV1Helper.buildEntry(listOf(name), 3, next.digest, mapper.readTree(origin) as ObjectNode)
+        val step = PromotionEnvelopeV1Helper.buildStep(WORKSPACE, "page", listOf(item), stageRequired = scenario == "Hint")
+        step.put("exposure_stamp", opening.path("stamp").asText())
+        // Deliberately omit the optional stamp only in the under-lock classification case.
+        if (scenario == "Wait") step.remove("exposure_stamp")
+        val signed = PromotionEnvelopeV1Helper.signStep(step).toString()
+        when (scenario) {
+            "Label" -> ordinaryWording(sender, name)
+            "Wait" -> afterPointerChange(id, signed)
+            "Incomplete" -> {
+                // The roots and member digest remain complete. Only the impact comparison
+                // cannot load its admitted version, without spending the inventory deadline.
+                val provider = checkNotNull(uat).getBean("pagePromotableFamily", DesignPromotableFamily::class.java)
+                val active = provider.storage
+                val lost = AtomicInteger()
+                val uncertain =
+                    object : PromotableStoragePort<PortableDesign> by active {
+                        override fun readReleased(
+                            scope: OwnerScope,
+                            key: ScopedObjectKey,
+                            version: Int,
+                        ): PortableDesign? {
+                            if (version == 2 && key.key.components == listOf(name)) {
+                                lost.incrementAndGet()
+                                return null
+                            }
+                            return active.readReleased(scope, key, version)
+                        }
+                    }
+                val field = DesignPromotableFamily::class.java.getDeclaredField("storage").apply { isAccessible = true }
+                try {
+                    field.set(provider, uncertain)
+                    val push = pushTo(portUat, key = SERVER_KEY, body = signed)
+                    assertEquals(200, push.statusCode(), push.body().take(BODY_CLUE_CHARS))
+                    lost.get() shouldBe 1
+                } finally {
+                    field.set(provider, active)
+                }
+            }
+            else -> {
+                val accepted = pushTo(portUat, key = SERVER_KEY, body = signed)
+                assertEquals(200, accepted.statusCode(), accepted.body().take(BODY_CLUE_CHARS))
+            }
+        }
+        val pointer = if (scenario == "Wait") 1 else 2
+        val held = scenario != "Label"
+        designPointer(name) shouldBe pointer
+        currentOf(exposureFact(), name) shouldBe pointer
+        releaseCount(name, "page", 3, held) shouldBe 1
+        releaseCount(name, "page", 3, !held) shouldBe 0
+        receiverVisibility(name, "page", 3).last() shouldBe next.digest
+        val current = checkNotNull(uat).getBean(DesignCommands::class.java)
+        current.portable(DesignAddress(WORKSPACE_ID, DesignKind.PAGE, id), pointer).digest shouldBe eligibleRelease(name, pointer)
+        val old = current.portable(DesignAddress(WORKSPACE_ID, DesignKind.PAGE, id), 1)
+        old.digest shouldBe eligibleRelease(name, 1)
+        val uri = "/pages-admin/$WORKSPACE_ID/pages/$id/sample?version=3&hash=${next.digest}"
+        val response = given().port(portUat).cookie(E2eSession.COOKIE, session).redirects().follow(false).accept("text/html").get(uri)
+        response.statusCode() shouldBe if (held) 404 else 200
+    }
+
+    private fun currentOf(
+        fact: com.fasterxml.jackson.databind.JsonNode,
+        name: String,
+    ): Int =
+        fact.path("members").single { it.path("identity").single().asText() == name }.path("current").path("version").intValue()
+
+    private fun ordinaryWording(
+        sender: PagesPromotionProbe,
+        name: String,
+    ) {
+        PromotionRecordingRelay(devTargetBaseUrl()).use { relay ->
+            val run = withDevTargetAt(relay.url) { sender.promote(name, WORKSPACE) }
+            run.stopped shouldBe null
+            val request = mapper.readTree(relay.pushes().single().body)
+            request.path("stage_required").booleanValue() shouldBe false
+            request.path("entries").single().path("version").asInt() shouldBe 3
+        }
+    }
+
+    private fun afterPointerChange(
+        id: UUID,
+        request: String,
+    ) {
+        DriverManager.getConnection(postgresUat.jdbcUrl, postgresUat.username, postgresUat.password).use { owner ->
+            owner.autoCommit = false
+            try {
+                val pid =
+                    owner.createStatement().use { query ->
+                        query.executeQuery("SELECT pg_backend_pid() FROM workspaces WHERE id='$WORKSPACE_ID' FOR NO KEY UPDATE").use {
+                            check(it.next())
+                            it.getInt(1)
+                        }
+                    }
+                val waiting = CompletableFuture.supplyAsync { pushTo(portUat, key = SERVER_KEY, body = request) }
+                val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(GUARD_PROBE_SECONDS)
+                val test = "SELECT count(*) FROM pg_stat_activity WHERE $pid = ANY(pg_blocking_pids(pid))"
+                while (uatJdbc.scalar(test) == "0") {
+                    check(!waiting.isDone && System.nanoTime() < end)
+                    Thread.sleep(GUARD_PROBE_INTERVAL_MS)
+                }
+                owner.createStatement().use { it.executeUpdate("UPDATE pages SET current_version=1, revision=revision+1 WHERE id='$id'") shouldBe 1 }
+                owner.commit()
+                val response = waiting.get(GUARD_WRITER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                response.statusCode() shouldBe 200
+            } finally {
+                owner.rollback()
+            }
+        }
+    }
+
+    @Test
+    @Order(103)
+    fun `two scope inventories classify invalid incomplete and over-budget walks before any affected write`() {
+        val sender = PagesPromotionProbe(checkNotNull(dev), WORKSPACE_ID, UUID.fromString(ADMIN_USER_ID))
+        val receiver = PagesPromotionProbe(checkNotNull(uat), WORKSPACE_ID, UUID.fromString(ADMIN_USER_ID))
+        val name = "AuditRoots"
+        receiver.seedPrior(name)
+        sender.seedPrior(name)
+        receiver.releaseNotice(name, 2, "/root-read", "second")
+        sender.releaseNotice(name, 2, "/root-read", "second")
+        sender.releaseNotice(name, 3, "/root-read", "third")
+        val isolated = "root/isolation"
+        registerDatasourceOn(portDev)
+        registerDatasourceOn(portUat)
+        createTemplateOn(portDev, "root/isolation-query", "SELECT 41 AS n")
+        createPipelineOn(portDev, isolated, dqlNode("read", DATASOURCE, "root/isolation-query"))
+        restartDesignTarget(name)
+        try {
+            val pageOnly = { sender.promote(name, WORKSPACE) }
+            val pipelinesOnly = { promote(isolated) }
+            exposureFact().path("members").size() shouldBe 1
+            refusedInventory("missing", pageOnly)
+            refusedInventory("duplicate", pageOnly)
+            refusedInventory("invalid", pageOnly)
+            refusedInventory("oversize", pageOnly)
+            checkScopeBoundary(name)
+            retainedRootsState = "expired"
+            exposureFact() shouldBe mapper.readTree("""{"available":false}""")
+            refusedInventory("unavailable", pageOnly)
+            refusedInventory("unavailable", pipelinesOnly)
+            retainedRootsState = "active"
+            exposureFact().path("available").asBoolean() shouldBe true
+            testLostReceipt(sender, name)
+            retainedRootsState = "active"
+            checkRootBudget(name)
+            PromotionRecordingRelay(devTargetBaseUrl()).use { bridge ->
+                bridge.mapInventory = { bytes -> amendInventory(bytes, "legacy") }
+                withDevTargetAt(bridge.url) { promote(isolated) }
+                bridge.pushes().map { it.status } shouldBe listOf(200, 200)
+                val steps = bridge.pushes().map { mapper.readTree(it.body) }
+                steps.last().path("family").asText() shouldBe "pipeline"
+                steps.none { it.has("exposure_stamp") } shouldBe true
+            }
+        } finally {
+            retainedRootsState = "active"
+            restartDesignTarget()
+        }
+    }
+
+    private fun checkScopeBoundary(name: String) {
+        val other = "scope-${UUID.randomUUID()}"
+        val id = UUID.randomUUID()
+        uatJdbc.execute("INSERT INTO workspaces(id,name,display_name) VALUES ('$id','$other','Other')")
+        val root = "http://localhost:$portUat/api/v1/promotion/inventory"
+        val session = viewerSession()
+        val user = seedServerKeyOnUat("scope inventory", kind = "mcp")
+        fun lookup(query: String, credentials: Map<String, String>) =
+            sendAs(HttpRequest.newBuilder(URI.create("$root?workspace=$query")).GET(), credentials)
+        val response = lookup(other, mapOf(PROMOTION_HEADER to SERVER_KEY))
+        response.statusCode() shouldBe 200
+        val fact = mapper.readTree(response.body()).path("data").path("families").path("page")
+            .path("capabilities").path(RetainedExposure.CAPABILITY)
+        fact.path("available").asBoolean() shouldBe true
+        fact.path("members").size() shouldBe 0
+        (fact.path("stamp").asText() != exposureFact().path("stamp").asText()) shouldBe true
+        exposureFact().path("members").single().path("identity").single().asText() shouldBe name
+        for (headers in listOf(mapOf("Cookie" to "${E2eSession.COOKIE}=$session"), mapOf(API_KEY_HEADER to user.plaintext))) {
+            val blocked = lookup(WORKSPACE, headers)
+            blocked.statusCode() shouldBe 401
+            blocked.body().contains(RetainedExposure.CAPABILITY) shouldBe false
+        }
+    }
+
+    private fun amendInventory(
+        response: String,
+        mutation: String,
+    ): String {
+        val answer = mapper.readTree(response) as ObjectNode
+        val families = answer.path("data").path("families") as ObjectNode
+        val enabled = families.path("page").path("capabilities") as ObjectNode
+        val field = enabled.path(RetainedExposure.CAPABILITY) as ObjectNode
+        when (mutation) {
+            "missing" -> enabled.remove(RetainedExposure.CAPABILITY)
+            "invalid" -> field.put("stamp", "broken")
+            "duplicate" -> {
+                val members = field.path("members") as com.fasterxml.jackson.databind.node.ArrayNode
+                members.add(members.single().deepCopy<ObjectNode>())
+            }
+            "legacy" -> families.remove(listOf("page", "shape"))
+            "oversize" -> return answer.toString() + " ".repeat(16_777_217)
+            else -> error(mutation)
+        }
+        return answer.toString()
+    }
+
+    private fun refusedInventory(
+        mode: String,
+        plan: () -> Any?,
+    ) {
+        val before = receiverDesignSnapshot()
+        PromotionRecordingRelay(devTargetBaseUrl()).use { relay ->
+            if (mode != "unavailable") relay.mapInventory = { raw -> amendInventory(raw, mode) }
+            val refusal = withDevTargetAt(relay.url) { shouldThrow<Throwable> { plan() } }
+            val problem = generateSequence(refusal) { it.cause }.first { it.javaClass.simpleName == "ApiException" }
+            val details = detailsOf(problem) as Map<*, *>
+            val status = ApiErrorCatalog.statusFor(codeOf(problem)).value()
+            when (mode) {
+                "missing" -> {
+                    codeOf(problem) shouldBe "pipeline.promotion.steps_unsupported"
+                    status shouldBe 409
+                    details["family"] shouldBe "page"
+                }
+                "unavailable" -> {
+                    codeOf(problem) shouldBe "page.release.metadata_unavailable"
+                    status shouldBe 503
+                    details shouldBe emptyMap<String, Any>()
+                }
+                else -> {
+                    codeOf(problem) shouldBe "pipeline.promotion.target_unreachable"
+                    status shouldBe 502
+                    details["target_status"] shouldBe 200
+                    details["reason"] shouldBe if (mode == "oversize") "answer_too_large" else "malformed_response"
+                    details["target"] shouldBe relay.url
+                }
+            }
+            relay.inventoryReads() shouldBe 1
+            relay.pushes().size shouldBe 0
+        }
+        receiverDesignSnapshot() shouldBe before
+    }
+
+    private fun checkRootBudget(name: String) {
+        val reader = requireNotNull(uat).getBean(RetainedPageInventory::class.java)
+        val setting = reader.javaClass.getDeclaredField("maxVersions").apply { isAccessible = true }
+        val normal = setting.getInt(reader)
+        try {
+            setting.setInt(reader, 1)
+            currentOf(exposureFact(), name) shouldBe 1
+            retainedRootsState = "extra"
+            exposureFact() shouldBe mapper.readTree("""{"available":false}""")
+            checkSavedReceipt()
+        } finally {
+            setting.setInt(reader, normal)
+            retainedRootsState = "active"
+        }
+    }
+
+    private lateinit var savedStep: ObjectNode
+    private lateinit var receipt: com.fasterxml.jackson.databind.JsonNode
+
+    private fun checkSavedReceipt() {
+        val base = "http://localhost:$portUat/api/v1/promotion/inventory?workspace=$WORKSPACE"
+        val uri = "$base&operation_id=${savedStep.path("operation_id").asText()}&step_id=${savedStep.path("step_id").asInt()}"
+        val response = sendAs(HttpRequest.newBuilder(URI.create(uri)).GET(), mapOf(PROMOTION_HEADER to SERVER_KEY))
+        response.statusCode() shouldBe 200
+        val model = mapper.readTree(response.body()).path("data")
+        model.path("receipt") shouldBe receipt
+        val fact = model.path("families").path("page").path("capabilities").path(RetainedExposure.CAPABILITY)
+        fact shouldBe mapper.readTree("""{"available":false}""")
+    }
+
+    private fun testLostReceipt(
+        sender: PagesPromotionProbe,
+        name: String,
+    ) {
+        PromotionRecordingRelay(devTargetBaseUrl()).use { relay ->
+            relay.dropNextPushAnswer = true
+            withDevTargetAt(relay.url) { sender.promote(name, WORKSPACE) }
+            val sent = relay.pushes().single()
+            sent.status shouldBe 200
+            savedStep = mapper.readTree(sent.body) as ObjectNode
+            receipt = mapper.readTree(checkNotNull(sent.answer)).path("data")
+            retainedRootsState = "expired"
+            checkSavedReceipt()
+            retainedRootsState = "unbound"
+            (exposureFact().path("stamp").asText() != savedStep.path("exposure_stamp").asText()) shouldBe true
+            val before = receiverDesignSnapshot()
+            val replay = pushTo(portUat, key = SERVER_KEY, body = sent.body)
+            replay.statusCode() shouldBe 200
+            mapper.readTree(replay.body()).path("data") shouldBe receipt
+            receiverDesignSnapshot() shouldBe before
+        }
+    }
+
+    @Test
+    @Order(104)
+    fun `exposure committed after planning rejects the first shape inside the real writer and the replan stages all arrivals`() {
+        val sender = PagesPromotionProbe(checkNotNull(dev), WORKSPACE_ID, UUID.fromString(ADMIN_USER_ID))
+        val target = PagesPromotionProbe(checkNotNull(uat), WORKSPACE_ID, UUID.fromString(ADMIN_USER_ID))
+        val names = listOf("FaqLate", "PeerLate")
+        names.forEach {
+            sender.seedPrior(it)
+            target.seedPrior(it)
+        }
+        val releases = sender.releasePair("Late")
+        val before = receiverDesignSnapshot()
+        restartDesignTarget(names.first())
+        try {
+            retainedRootsState = "unbound"
+            val open = exposureFact()
+            open.path("members").size() shouldBe 0
+            PromotionRecordingRelay(devTargetBaseUrl()).use { relay ->
+                relay.mapInventory = { body ->
+                    retainedRootsState = "active"
+                    body
+                }
+                val stopped = withDevTargetAt(relay.url) { sender.promotePages(names, WORKSPACE) }
+                (stopped.stopped != null) shouldBe true
+                val first = relay.pushes().single()
+                first.status shouldBe 409
+                val error = mapper.readTree(checkNotNull(first.answer)).path("error")
+                error.path("code").asText() shouldBe "pipeline.promotion.target_changed"
+                error.path("details") shouldBe mapper.readTree("""{"reason":"exposure_changed","family":"shape"}""")
+                receiverDesignSnapshot() shouldBe before
+                val mark = relay.mark()
+                relay.mapInventory = null
+                withDevTargetAt(relay.url) { sender.promotePages(names, WORKSPACE) }.stopped shouldBe null
+                val pushes = relay.pushes(mark).map { mapper.readTree(it.body) }
+                pushes.map { it.path("stage_required").booleanValue() } shouldBe listOf(true, true, true)
+                val shape = releases.first().pins.single()
+                releaseCount(shape.name, "shape", 1, true) shouldBe 1
+                for (name in names) {
+                    releaseCount(name, "page", 2, true) shouldBe 1
+                    designPointer(name) shouldBe 1
+                }
+            }
+        } finally {
+            retainedRootsState = "active"
+            restartDesignTarget()
         }
     }
 
@@ -4566,6 +5062,9 @@ class PromotionTwoDeploymentE2eTest {
         }
 
         /** Supply only the future site reader. The receiver still derives the closure, comparisons and visibility. */
+        private val retainedLookups = AtomicInteger()
+        private var retainedRootsState = "active"
+
         private fun installReader(
             context: ConfigurableApplicationContext,
             retainedName: String,
@@ -4573,8 +5072,24 @@ class PromotionTwoDeploymentE2eTest {
             context.addBeanFactoryPostProcessor { beans ->
                 val roots =
                     RetainedPageRoots { workspace, accept ->
-                        if (workspace == WORKSPACE_ID) accept(LogicalObjectKey.of(retainedName), 1)
-                        true
+                        if (workspace != WORKSPACE_ID) return@RetainedPageRoots true
+                        when (retainedRootsState) {
+                            "expired" -> false
+                            "extra" -> {
+                                accept(LogicalObjectKey.of(retainedName), 1)
+                                accept(LogicalObjectKey.of(retainedName), 2)
+                                true
+                            }
+                            "unbound" -> true
+                            "active", "disabled-resumable" -> {
+                                accept(LogicalObjectKey.of(retainedName), 1)
+                                true
+                            }
+                            else -> {
+                                retainedLookups.incrementAndGet()
+                                error("Private admission cannot select the site")
+                            }
+                        }
                     }
                 val definition = beans.getBeanDefinition("retainedPageRoots")
                 definition.isAutowireCandidate = false

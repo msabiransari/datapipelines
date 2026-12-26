@@ -34,6 +34,19 @@ internal class PagesPromotionProbe(
         install(DesignKind.PAGE, body, "[]", 1)
     }
 
+    fun releaseNotice(
+        name: String,
+        version: Int,
+        path: String,
+        wording: String,
+    ): PortableDesign {
+        val body =
+            PagesAuthorityFixtures.staticPage(path).decodeToString()
+                .replace("About", name)
+                .replace("Who we are", wording)
+        return install(DesignKind.PAGE, body, "[]", 1, version)
+    }
+
     fun releasePair(suffix: String): List<PortableDesign> {
         val exposed = withShape(suffix, 2)
         val other =

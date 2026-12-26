@@ -30,17 +30,17 @@ class DesignCompatibility(
             jdbc.execute(
                 ConnectionCallback { db ->
                     DesignInventory.scanHistory(db, kind) { format, body ->
-                        inspect("retained", kind, format) { body }
+                        inspect("retained", kind) { requireSupport(kind, format, body) }
                     }
                 },
             )
             for (row in staged.listAllForFamily(FamilyKey(kind.name.lowercase(Locale.ROOT)))) {
                 // The overlay stores a wire envelope. History stores the canonical definition alone.
-                inspect("promotion_staged_version", kind, row.formatVersion) {
+                inspect("promotion_staged_version", kind) {
                     val bytes = row.portableBytes
                     val design = PortableDesign.decode(kind, bytes, row.formatVersion, bytes.size, Int.MAX_VALUE)
                     require(design.version == row.version && design.name == row.logicalName && design.digest == row.bodyHash)
-                    design.definition
+                    requireSupport(kind, design.schemaFormat, design.definition)
                 }
             }
         }
@@ -49,11 +49,10 @@ class DesignCompatibility(
     private fun inspect(
         source: String,
         kind: DesignKind,
-        format: Int,
-        definition: () -> ByteArray,
+        validate: () -> Unit,
     ) {
         try {
-            requireSupport(kind, format, definition())
+            validate()
         } catch (problem: IllegalArgumentException) {
             throw IllegalStateException("Pages admission refused $source for ${kind.name}", problem)
         } catch (problem: DatapipelinesException) {
