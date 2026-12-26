@@ -19,6 +19,7 @@ import co.datapipelines.application.registry.TenantBindingCreateCmd
 import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRow
+import co.datapipelines.auth.OauthSystemClientRepository
 import co.datapipelines.auth.business.BusinessClientAdmissionRow
 import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.auth.business.BusinessProviderRegistryRepository
@@ -869,6 +870,7 @@ class ProviderRegistryContractTest {
                                     EntryRegistryRuntime.create(
                                         AuthEntryRepository(JdbcTemplate(counting)),
                                         BusinessEntryRepository(JdbcTemplate(counting)),
+                                        OauthSystemClientRepository(JdbcTemplate(counting)),
                                     ),
                                 ).clientRegistry
                         val t0 = System.nanoTime()

@@ -265,6 +265,10 @@ class AuthConfiguration {
     @Bean
     fun authEntryRepository(jdbcTemplate: JdbcTemplate): AuthEntryRepository = AuthEntryRepository(jdbcTemplate)
 
+    /** The System OAuth client registrations (#1239), readable in both deployment modes and with the issuer off. */
+    @Bean
+    fun oauthSystemClientRepository(jdbcTemplate: JdbcTemplate): OauthSystemClientRepository = OauthSystemClientRepository(jdbcTemplate)
+
     @Bean
     fun sharedLoginDirectoryRepository(
         jdbcTemplate: JdbcTemplate,
