@@ -400,6 +400,15 @@ KUBECONFORM="$WORK/kubeconform/kubeconform"
 KC_CACHE="$WORK/kubeconform-cache"
 
 # Opt in to the packaged deployment probe only after verifying the chart toolchain.
+if [[ ${1:-} == --pages-mode-guard ]]; then
+  if "$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" --set-string pages.admissionMode=unknown \
+    >"$WORK/mode.out" 2>"$WORK/mode.err"; then
+    echo "Chart accepted unknown admission mode" >&2
+    exit 1
+  fi
+  grep -F 'admissionMode' "$WORK/mode.err"
+  exit 0
+fi
 if [[ ${1:-} == --pages-stock-boot ]]; then
   bash scripts/compose-env-audit.sh --pages-stock-boot "$HELM" "$CHART_DIR"
   exit 0

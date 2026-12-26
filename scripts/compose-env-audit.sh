@@ -296,9 +296,12 @@ if actual != expected:
 pages_pending_controls() {
   python3 - "$1" "$2" "$3" "$4" <<'PY'
 import hashlib
+import io
 import json
+import os
 from pathlib import Path
 import subprocess
+import zipfile
 import sys
 import time
 import urllib.error
@@ -348,6 +351,9 @@ def probe(port):
 def observe(container, diagnostic):
     deadline = time.monotonic() + 150
     samples = 0
+    # Docker drops the published mapping on exit. Capture it once while starting
+    # so a refusal between the state and readiness probes still reaches the verdict.
+    port = docker("port", container, "8080/tcp").split(":")[-1]
     while time.monotonic() < deadline:
         state = json.loads(docker("inspect", container, "--format", "{{json .State}}"))
         if not state["Running"]:
@@ -357,7 +363,6 @@ def observe(container, diagnostic):
             if diagnostic not in logs or "Successfully applied" in logs:
                 sys.exit("Wrong startup refusal: expected " + diagnostic)
             return samples
-        port = docker("port", container, "8080/tcp").split(":")[-1]
         samples += 1
         if probe(port):
             if diagnostic:
@@ -384,7 +389,31 @@ if not before or "999982" in before:
     sys.exit("Missing private baseline or fixture already applied")
 
 
-def boot(case, diagnostic="", changes=None, content=baseline):
+def change_resource(case: str) -> Path:
+    """Keep every other entry, including the Spring Boot loader and stored library compression."""
+    replacement = directory / (case + ".jar")
+    with zipfile.ZipFile("build-0.jar") as source, zipfile.ZipFile(replacement, "w") as target:
+        pages, = [name for name in source.namelist() if name.startswith("BOOT-INF/lib/pages-") and name.endswith(".jar")]
+        for entry in source.infolist():
+            data = source.read(entry)
+            if entry.filename == pages:
+                modified = io.BytesIO()
+                with zipfile.ZipFile(io.BytesIO(data)) as module, zipfile.ZipFile(modified, "w") as out:
+                    if module.namelist().count(resource) != 1:
+                        sys.exit("No unique packaged declaration")
+                    for item in module.infolist():
+                        if item.filename != resource:
+                            out.writestr(item, module.read(item))
+                        elif case == "invalid":
+                            out.writestr(item, b"{}")
+                data = modified.getvalue()
+            target.writestr(entry, data)
+    replacement.chmod(0o444)
+    return replacement
+
+
+resource = "co/datapipelines/pages/build-capabilities.json"
+def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
     db = "admission_" + case
     # TEMPLATE copies schema ownership, but defaults the new database owner to the cloning login.
     query(f'CREATE DATABASE "{db}" OWNER "{owner}" TEMPLATE "{original}";', "postgres")
@@ -404,6 +433,8 @@ def boot(case, diagnostic="", changes=None, content=baseline):
             settings[key] = value
     args = ["create", "--name", project + "-" + case, "--label", "pages.fixture=" + project, "--network", network,
             "--publish", "127.0.0.1::8080", "--mount", f"type=bind,src={pending},dst=/pending,readonly"]
+    if packaged:
+        args.extend(["--mount", f"type=bind,src={packaged},dst=/app/datapipelines.jar,readonly"])
     if content is not None:
         mounted = directory / (case + ".json")
         mounted.write_bytes(content)
@@ -452,6 +483,8 @@ wide["writers"]["page"][1] += 1
 over = json.dumps(wide).encode()
 boot("overstated", "Invalid or unsupported " + file_key, {pin: hashlib.sha256(over).hexdigest()}, over)
 boot("absent", "Cannot read " + file_key, content=None)
+boot("missing", "Invalid classpath:/" + resource, packaged=change_resource("missing"))
+boot("invalid", "Invalid classpath:/" + resource, packaged=change_resource("invalid"))
 boot("restored")
 if history(original) != before:
     sys.exit("Reference history changed")
@@ -468,6 +501,21 @@ verify_pages_stock() {
     python3 -c 'import json, sys; sys.exit(json.load(sys.stdin).get("status") != "UP")'
   echo "$mode stock ready project=$APP_COMPOSE_PROJECT port=$port image=$expected migration=$migration"
 }
+if [[ ${1:-} == --pages-mode-guard ]]; then
+  # Even a broken validator must not be able to start a service from this check.
+  # shellcheck source=scripts/lib/docker-stub.sh
+  source scripts/lib/docker-stub.sh
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  write_docker_stub "$work/bin/docker" "$work/calls" </dev/null
+  if APP_COMPOSE_PROJECT=dp1348l APP_HOST_PORT=127.0.0.1:39152 PATH="$work/bin:$PATH" DP_PAGES_ADMISSION_MODE=unknown ./app.sh --start --no-build >"$work/result" 2>&1; then
+    echo "Launcher accepted unknown admission mode" >&2
+    exit 1
+  fi
+  grep -F 'DP_PAGES_ADMISSION_MODE must be stock or enrolled' "$work/result"
+  [[ ! -s $work/calls ]] || { echo "Launcher reached Docker before refusal" >&2; exit 1; }
+  exit 0
+fi
 if [[ ${1:-} == --pages-stock-boot ]]; then
   pages_stock_boot "${@:2}"
   exit 0
