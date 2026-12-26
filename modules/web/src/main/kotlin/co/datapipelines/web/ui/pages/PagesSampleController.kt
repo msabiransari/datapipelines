@@ -1,0 +1,62 @@
+package co.datapipelines.web.ui.pages
+
+import co.datapipelines.auth.Permission
+import co.datapipelines.auth.RequiredScope
+import co.datapipelines.pages.DesignAddress
+import co.datapipelines.pages.DesignKind
+import co.datapipelines.pages.SampleResult
+import jakarta.servlet.http.HttpServletRequest
+import jakarta.servlet.http.HttpServletResponse
+import org.springframework.stereotype.Controller
+import org.springframework.web.bind.annotation.ExceptionHandler
+import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.PathVariable
+import org.springframework.web.bind.annotation.ResponseBody
+import java.util.UUID
+
+@Controller
+class PagesSampleController(
+    private val saved: SavedPages,
+    private val documents: SampleDocuments,
+) {
+    @GetMapping("/pages-admin/{workspaceId}/pages/{id}/sample")
+    @ResponseBody
+    @RequiredScope(Permission.PAGE_READ)
+    fun sample(
+        @PathVariable workspaceId: UUID,
+        @PathVariable id: UUID,
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+    ) {
+        val started = System.nanoTime()
+        val address = DesignAddress(workspaceId, DesignKind.PAGE, id)
+        when (val result = saved.sample(address, SampleSelection.parse(request), started)) {
+            is SampleResult.Document -> {
+                documents.send(response, result)
+            }
+
+            SampleResult.Overflow -> {
+                documents.refuse(
+                    response,
+                    HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE,
+                    SampleResult.Overflow.setting,
+                )
+            }
+        }
+    }
+
+    @ExceptionHandler(SampleRefusal::class)
+    @ResponseBody
+    fun refusal(
+        failure: SampleRefusal,
+        response: HttpServletResponse,
+    ) = documents.refuse(response, failure.status, failure.setting)
+
+    @ExceptionHandler(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException::class)
+    @ResponseBody
+    fun malformed(response: HttpServletResponse) = documents.write(response, HttpServletResponse.SC_BAD_REQUEST)
+
+    @ExceptionHandler(Exception::class)
+    @ResponseBody
+    fun fault(response: HttpServletResponse) = documents.write(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR)
+}

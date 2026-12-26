@@ -111,7 +111,7 @@ class ShellPageGuardTest {
     ) {
         val lines = candidate.sourceLines
         when (candidate.name) {
-            "SkillController", "SitemapController", "LlmsTxtController", "ChartSchemaController" -> {
+            "SkillController", "SitemapController", "LlmsTxtController", "ChartSchemaController", "PagesSampleController" -> {
                 assertEveryHandlerIsResponseBody(candidate, lines, violations)
             }
 
@@ -268,6 +268,7 @@ class ShellPageGuardTest {
                 "LlmsTxtController" to "text-only: every handler @ResponseBody",
                 // #860: the chart document v1 schemas, served as bytes beside the skill manual's route.
                 "ChartSchemaController" to "text-only: every handler @ResponseBody",
+                "PagesSampleController" to "standalone sample HTML: every handler @ResponseBody, with no shell model",
                 "VisualizationPreviewController" to "standalone page: session-less, capability-authenticated, self-supplied activeTheme",
             )
     }

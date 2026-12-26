@@ -19,7 +19,9 @@ import org.springframework.core.Ordered
 import org.springframework.stereotype.Component
 
 @Component
-class SampleDocuments(org: OrgContext) : SampleStatusWriter {
+class SampleDocuments(
+    org: OrgContext,
+) : SampleStatusWriter {
     val presentation = PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String)
 
     override fun write(
@@ -34,13 +36,13 @@ class SampleDocuments(org: OrgContext) : SampleStatusWriter {
     ) {
         val title =
             when (status) {
-                400 -> PagesTextKey.STATUS_BAD_REQUEST
-                401 -> PagesTextKey.STATUS_UNAUTHORIZED
-                403 -> PagesTextKey.STATUS_FORBIDDEN
-                404 -> PagesTextKey.STATUS_NOT_FOUND
-                409 -> PagesTextKey.STATUS_CHANGED
-                413 -> PagesTextKey.STATUS_LIMIT_EXCEEDED
-                503 -> PagesTextKey.STATUS_UNAVAILABLE
+                HttpServletResponse.SC_BAD_REQUEST -> PagesTextKey.STATUS_BAD_REQUEST
+                HttpServletResponse.SC_UNAUTHORIZED -> PagesTextKey.STATUS_UNAUTHORIZED
+                HttpServletResponse.SC_FORBIDDEN -> PagesTextKey.STATUS_FORBIDDEN
+                HttpServletResponse.SC_NOT_FOUND -> PagesTextKey.STATUS_NOT_FOUND
+                HttpServletResponse.SC_CONFLICT -> PagesTextKey.STATUS_CHANGED
+                HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE -> PagesTextKey.STATUS_LIMIT_EXCEEDED
+                HttpServletResponse.SC_SERVICE_UNAVAILABLE -> PagesTextKey.STATUS_UNAVAILABLE
                 else -> PagesTextKey.STATUS_FAULT
             }
         send(response, Pages.statusDocuments().render(status, title, title, setting, presentation))
@@ -56,7 +58,7 @@ class SampleDocuments(org: OrgContext) : SampleStatusWriter {
         response.setHeader("Location", null)
         response.setHeader("HX-Redirect", null)
         response.setHeader("Content-Security-Policy", document.contentSecurityPolicy)
-        response.setHeader("Cache-Control", "no-store")
+        response.setHeader("Cache-Control", "private, no-store")
         response.setHeader("X-Frame-Options", "SAMEORIGIN")
         response.setHeader("Referrer-Policy", "no-referrer")
         response.setHeader("X-Content-Type-Options", "nosniff")
@@ -73,13 +75,14 @@ class SampleDocuments(org: OrgContext) : SampleStatusWriter {
 @Configuration(proxyBeanMethods = false)
 class SampleDispatchConfiguration {
     @Bean
-    fun sampleDispatch(documents: SampleDocuments): FilterRegistrationBean<Filter> {
-        return FilterRegistrationBean<Filter>(PagesSampleDispatchFilter(documents)).apply {
+    fun sampleDispatch(documents: SampleDocuments): FilterRegistrationBean<Filter> =
+        FilterRegistrationBean<Filter>(PagesSampleDispatchFilter(documents)).apply {
             order = Ordered.HIGHEST_PRECEDENCE + 1
             setDispatcherTypes(DispatcherType.REQUEST, DispatcherType.ERROR, DispatcherType.FORWARD)
         }
-    }
 }
+
+private const val LAST_ERROR_STATUS = 599
 
 class PagesSampleDispatchFilter(
     private val documents: SampleDocuments,
@@ -97,7 +100,8 @@ class PagesSampleDispatchFilter(
         } else {
             val error = request.getAttribute(RequestDispatcher.ERROR_STATUS_CODE) as? Int
             val status = if (http.dispatcherType == DispatcherType.ERROR) error else reply.status
-            documents.write(reply, status?.takeIf { it in 400..599 } ?: 500)
+            val refusal = status?.takeIf { it in HttpServletResponse.SC_BAD_REQUEST..LAST_ERROR_STATUS }
+            documents.write(reply, refusal ?: HttpServletResponse.SC_INTERNAL_SERVER_ERROR)
         }
     }
 }

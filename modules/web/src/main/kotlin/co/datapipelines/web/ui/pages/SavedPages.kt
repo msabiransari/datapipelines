@@ -17,6 +17,7 @@ import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.web.api.currentPrincipal
 import co.datapipelines.web.config.PagesProperties
 import jakarta.servlet.http.HttpServletRequest
+import jakarta.servlet.http.HttpServletResponse
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.stereotype.Service
@@ -24,6 +25,7 @@ import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
 import java.sql.Connection
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 data class SampleSelection(
     val version: Int,
@@ -32,12 +34,14 @@ data class SampleSelection(
     companion object {
         private val digest = Regex("[0-9a-f]{64}")
 
+        private fun invalidSelection(): Nothing = throw SampleRefusal(HttpServletResponse.SC_BAD_REQUEST)
+
         fun parse(request: HttpServletRequest): SampleSelection {
             val args = request.parameterMap
-            if (args.keys != setOf("version", "hash")) throw SampleRefusal(400)
+            if (args.keys != setOf("version", "hash")) invalidSelection()
             val number = args.getValue("version").singleOrNull()
-            val version = number?.toIntOrNull()?.takeIf { it > 0 && it.toString() == number } ?: throw SampleRefusal(400)
-            val hash = args.getValue("hash").singleOrNull()?.takeIf(digest::matches) ?: throw SampleRefusal(400)
+            val version = number?.toIntOrNull()?.takeIf { it > 0 && it.toString() == number } ?: invalidSelection()
+            val hash = args.getValue("hash").singleOrNull()?.takeIf(digest::matches) ?: invalidSelection()
             return SampleSelection(version, hash)
         }
     }
@@ -114,7 +118,7 @@ class SavedPages(
             jdbc.jdbcOperations.execute(
                 ConnectionCallback { db ->
                     val saved = visible(db, address, selection.version, admitted)
-                    if (selection.hash != saved.digest) throw SampleRefusal(409)
+                    if (selection.hash != saved.digest) throw SampleRefusal(HttpServletResponse.SC_CONFLICT)
                     checkTime(start)
                     val candidate = compile(db, saved)
                     checkTime(start)
@@ -135,10 +139,10 @@ class SavedPages(
 
     private fun authorized(workspace: UUID): ReadLens {
         val principal = currentPrincipal()
-        if (principal.workspace?.id != workspace) throw SampleRefusal(404)
+        if (principal.workspace?.id != workspace) throw SampleRefusal(HttpServletResponse.SC_NOT_FOUND)
         val view = lens.viewFor(principal)
         val admitted = view.pages
-        if (!view.pagesAvailable) throw SampleRefusal(503)
+        if (!view.pagesAvailable) throw SampleRefusal(HttpServletResponse.SC_SERVICE_UNAVAILABLE)
         return admitted
     }
 
@@ -148,9 +152,15 @@ class SavedPages(
         number: Int,
         admitted: ReadLens,
     ): DesignVersion {
-        val row = PostgresDesignRepository(db, compatibility, false).find(address, number) ?: throw SampleRefusal(404)
-        if (!admitted.admits(row.head.name) || row.status == DesignStatus.DISCARDED) throw SampleRefusal(404)
-        if (!admitted.isEverything && row.status != DesignStatus.RELEASED) throw SampleRefusal(404)
+        val row =
+            PostgresDesignRepository(db, compatibility, false).find(address, number)
+                ?: throw SampleRefusal(HttpServletResponse.SC_NOT_FOUND)
+        val readable = admitted.isEverything || row.status == DesignStatus.RELEASED
+        if (!readable || row.status == DesignStatus.DISCARDED ||
+            !admitted.admits(row.head.name)
+        ) {
+            throw SampleRefusal(HttpServletResponse.SC_NOT_FOUND)
+        }
         return row
     }
 
@@ -159,12 +169,14 @@ class SavedPages(
         saved: DesignVersion,
     ): CompileResult.Compiled {
         val result = compilation.compile(db, saved.head.address, DesignOperation.VALIDATE, BodyOrigin.STORED, saved.canonical)
-        if (result is CompileResult.LimitRefused) throw SampleRefusal(413, result.setting.key)
-        if (result !is CompileResult.Compiled || result.pins != saved.pins) throw SampleRefusal(409)
+        if (result is CompileResult.LimitRefused) throw SampleRefusal(HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE, result.setting.key)
+        if (result !is CompileResult.Compiled || result.pins != saved.pins) throw SampleRefusal(HttpServletResponse.SC_CONFLICT)
         return result
     }
 
     private fun checkTime(start: Long) {
-        if (System.nanoTime() - start >= properties.deadlineMs * 1_000_000L) throw SampleRefusal(503)
+        if (System.nanoTime() - start >= TimeUnit.MILLISECONDS.toNanos(properties.deadlineMs)) {
+            throw SampleRefusal(HttpServletResponse.SC_SERVICE_UNAVAILABLE)
+        }
     }
 }

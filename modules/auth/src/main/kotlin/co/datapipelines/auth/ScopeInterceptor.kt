@@ -164,13 +164,17 @@ class ScopeInterceptor(
         val variables = request.getAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE) as? Map<*, *>
         val selected = principal.workspace
         return when {
-            selected == null || selected.id.toString() != variables?.get("workspaceId") ->
+            selected == null || selected.id.toString() != variables?.get("workspaceId") -> {
                 ScopeMatrix.Decision.Refused(WorkspaceErrorCodes.NOT_FOUND, "Workspace not found", "Workspace not found.")
+            }
 
-            principal.authMethod != AuthMethod.OIDC ->
+            principal.authMethod != AuthMethod.OIDC -> {
                 ScopeMatrix.Decision.Refused(AuthErrorCodes.SESSION_REQUIRED, "Session required", "Sign in to continue.")
+            }
 
-            else -> null
+            else -> {
+                null
+            }
         }
     }
 
