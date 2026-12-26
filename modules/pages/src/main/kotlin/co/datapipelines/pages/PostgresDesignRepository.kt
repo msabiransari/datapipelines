@@ -76,6 +76,46 @@ class PostgresDesignRepository(
         return rows.advance(head.currentVersion)
     }
 
+    /** Ordinary transfer only. The receiver has already validated the candidate and classified its impact. */
+    fun importRelease(
+        address: DesignAddress,
+        version: Int,
+        candidate: CompileResult.Compiled,
+        actor: UUID,
+    ): DesignHead {
+        val rows = writer(address)
+        val design = candidate.design
+        if (address.kind != design.kind || version !in 1 until Int.MAX_VALUE) conflict(address.kind)
+        val previous = rows.head()
+        if (previous == null) rows.create(design.name)
+        val head = previous ?: rows.head() ?: conflict(address.kind)
+        if (head.name != design.name) conflict(address.kind)
+        val existing = rows.version(version)
+        if (existing != null) {
+            if (existing.status != DesignStatus.RELEASED || existing.digest != design.digest || existing.pins != candidate.pins) {
+                conflict(address.kind)
+            }
+            return head
+        }
+        rows.insertRelease(version, candidate, actor)
+        return rows.advance(head.currentVersion)
+    }
+
+    /** Apply the transfer engine's highest eligible version once, after all releases in this step have landed. */
+    fun selectIfAbsent(
+        address: DesignAddress,
+        version: Int,
+    ): Boolean {
+        val rows = writer(address)
+        val head = rows.head() ?: missing(address.kind)
+        if (head.currentVersion != null) return false
+        val target = rows.version(version) ?: missing(address.kind)
+        if (target.status != DesignStatus.RELEASED) conflict(address.kind)
+        admission.change(target, DesignTransition.SWITCH, version)
+        rows.advance(version)
+        return true
+    }
+
     override fun transition(
         address: DesignAddress,
         expected: ExpectedDesign,

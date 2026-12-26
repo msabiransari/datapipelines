@@ -134,6 +134,27 @@ internal class DesignRows(
         return version
     }
 
+    /** A peer supplies its exact number. Reserve the gap so a later local draft cannot reuse it. */
+    fun insertRelease(
+        version: Int,
+        candidate: CompileResult.Compiled,
+        actor: UUID,
+    ) {
+        execute(
+            """
+            INSERT INTO ${tables.versions}
+                (workspace_id, object_id, version, status, schema_format, body_json, body_hash, pins_json, requirements_json,
+                 created_by, released_by, released_at)
+            VALUES (?, ?, ?, 'RELEASED', ?, ?::jsonb, ?, ?::jsonb, ?::jsonb, ?, ?, now())
+            """.trimIndent(),
+            scope + version + DesignStorage.content(candidate) + actor + actor,
+        )
+        execute(
+            "UPDATE ${tables.heads} SET next_version = greatest(next_version, ?) WHERE workspace_id = ? AND id = ?",
+            listOf(version + 1) + scope,
+        )
+    }
+
     fun updateDraft(
         number: Int,
         candidate: CompileResult.Compiled,
