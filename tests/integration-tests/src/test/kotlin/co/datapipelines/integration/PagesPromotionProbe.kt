@@ -27,17 +27,42 @@ internal class PagesPromotionProbe(
 ) {
     private val scope = OwnerScope.Workspace(workspace)
 
-    fun releaseSample(): PortableDesign {
+    fun releaseSample(suffix: String = ""): PortableDesign = withShape(suffix, 1)
+
+    fun seedPrior(name: String) {
+        val body = PagesAuthorityFixtures.staticPage("/before-$name").decodeToString().replace("About", name)
+        install(DesignKind.PAGE, body, "[]", 1)
+    }
+
+    fun releasePair(suffix: String): List<PortableDesign> {
+        val exposed = withShape(suffix, 2)
+        val other = exposed.definition.decodeToString().replace(exposed.name, "Peer$suffix").replace("/questions", "/other")
+        val pin = exposed.pins.single()
+        val pins = """[{"family":"shape","name":"${pin.name}","version":1,"body_hash":"${pin.digest}"}]"""
+        return listOf(exposed, install(DesignKind.PAGE, other, pins, 2, 2))
+    }
+
+    private fun withShape(
+        suffix: String,
+        version: Int,
+    ): PortableDesign {
+        val shapeName = "FaqEntry$suffix"
         val shapeBody =
             """
-            {"name":"FaqEntry","fields":[
+            {"name":"$shapeName","fields":[
               {"id":"question","label":"Question","type":"STRING","nullable":false},
               {"id":"answer","label":"Answer","type":"STRING","nullable":false}],
              "projections":{"public":["question","answer"],"editor":["question","answer"]}}
             """.trimIndent()
         val shape = install(DesignKind.SHAPE, shapeBody, "[]", 1)
-        val pin = """{"family":"shape","name":"FaqEntry","version":1,"body_hash":"${shape.digest}"}"""
-        return install(DesignKind.PAGE, PagesAuthorityFixtures.FAQ_PAGE.decodeToString(), "[$pin]", 2)
+        val pin = """{"family":"shape","name":"$shapeName","version":1,"body_hash":"${shape.digest}"}"""
+        val pageBody =
+            PagesAuthorityFixtures.FAQ_PAGE
+                .decodeToString()
+                .replace("FaqEntry@1", "$shapeName@1")
+                .replace(""""name":"Faq"""", """"name":"Faq$suffix"""")
+                .replace("/questions", "/questions$suffix")
+        return install(DesignKind.PAGE, pageBody, "[$pin]", 2, version)
     }
 
     private fun install(
@@ -45,8 +70,9 @@ internal class PagesPromotionProbe(
         body: String,
         pins: String,
         format: Int,
+        version: Int = 1,
     ): PortableDesign {
-        val bytes = """{"definition":$body,"version":1,"pins":$pins}""".toByteArray()
+        val bytes = """{"definition":$body,"version":$version,"pins":$pins}""".toByteArray()
         val candidate = PortableDesign.decode(kind, bytes, format, bytes.size, 64)
         val port =
             DesignTransferStorage(
@@ -58,19 +84,24 @@ internal class PagesPromotionProbe(
             ).port
         (port.saveRelease(SaveContext(scope, actor), candidate, candidate.digest) is SaveOutcome.Added) shouldBe true
         val key = requireNotNull(port.resolvePinTarget(scope, candidate.name))
-        port.setPointerIfNone(scope, key, candidate.version) shouldBe true
+        port.setPointerIfNone(scope, key, candidate.version) shouldBe (version == 1)
         return candidate
     }
 
     fun promote(
         name: String,
         workspaceName: String,
+    ) = promotePages(listOf(name), workspaceName)
+
+    fun promotePages(
+        names: List<String>,
+        workspaceName: String,
     ) = author.getBean(PromotionService::class.java).promoteSelection(
         workspace,
         workspaceName,
         actor,
         false,
-        mapOf(FamilyKey("page") to listOf(name)),
+        mapOf(FamilyKey("page") to names),
     )
 
     fun verifyReceiver(
