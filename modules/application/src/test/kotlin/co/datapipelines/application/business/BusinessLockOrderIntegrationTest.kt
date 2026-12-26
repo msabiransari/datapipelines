@@ -114,7 +114,8 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
                 setOf(Rank.INSTALLATION, Rank.PRINCIPAL, Rank.ROLE) to { biz.customVersionOfNewRole() },
             )
         steps.forEach { (expected, command) -> checkOrder(expected, command(), Sender(admin)) }
-        checkOrder(Rank.entries.toSet() - Rank.FENCE - Rank.DIRECTORY - Rank.CREDENTIAL, privileged, Sender(admin, approvalId = approvalId()))
+        val privilegedRanks = setOf(Rank.INSTALLATION, Rank.PRINCIPAL, Rank.ROLE, Rank.GRANT)
+        checkOrder(privilegedRanks, privileged, Sender(admin, approvalId = approvalId()))
 
         val assignment = biz.granted(admin, biz.grant(biz.human(admin), roleId), approved = false)
         val reduction = BusinessAdminCommand.RevokeAssignment(assignment, BusinessScope.BUSINESS, 2L, "left")
