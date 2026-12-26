@@ -285,8 +285,178 @@ expected = {b"DP_PAGES_ADMISSION_MODE=stock",
 if actual != expected:
     sys.exit("Process differs from the operator stock inputs")' "$path" "$digest"
     verify_pages_stock "$database" "$port" "$expected" pinned
+    if [[ ${PAGES_PENDING_CONTROLS:-0} == 1 ]]; then
+      pages_pending_controls "$app" "$database" "$project" "$path"
+    fi
   fi
 )
+
+# Reboot the launcher's effective configuration from identical database copies.
+# Use private stdin for secrets, never argv, and verify the child's actual inputs.
+pages_pending_controls() {
+  python3 - "$1" "$2" "$3" "$4" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+app, database, project, checked = sys.argv[1:]
+mode = "DP_PAGES_ADMISSION_MODE"
+file_key = "DP_PAGES_FLEET_CAPABILITIES_FILE"
+pin = "DP_PAGES_FLEET_CAPABILITIES_SHA256"
+directory = Path.cwd()
+inventory = Path(checked)
+baseline = inventory.read_bytes()
+pending = directory / "pending"
+pending.mkdir(mode=0o755)
+(pending / "V999982__admission_control.sql").write_text("SELECT 1;\n")
+
+
+def docker(*args, data=None):
+    result = subprocess.run(["docker", *args], input=data, capture_output=True, timeout=90)
+    if result.returncode:
+        sys.exit(f"Failed fixture operation: {args[0]} ({result.returncode})")
+    return result.stdout.decode().strip()
+
+
+def query(statement, db=None):
+    command = 'psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "${1:-$POSTGRES_DB}"'
+    return docker("exec", "-i", database, "sh", "-c", command, "history", db or "", data=statement.encode())
+
+
+def history(db):
+    return query("SELECT row_to_json(h) FROM flyway_schema_history h ORDER BY installed_rank;", db)
+
+
+def environment(container):
+    return dict(entry.split("=", 1) for entry in json.loads(docker("inspect", container, "--format", "{{json .Config.Env}}"))
+                if "=" in entry)
+
+
+def probe(port):
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/ready", timeout=1) as result:
+            return result.status == 200 and json.load(result).get("status") == "UP"
+    except (urllib.error.URLError, TimeoutError, ConnectionError):
+        return False
+
+
+def observe(container, diagnostic):
+    deadline = time.monotonic() + 150
+    samples = 0
+    while time.monotonic() < deadline:
+        state = json.loads(docker("inspect", container, "--format", "{{json .State}}"))
+        if not state["Running"]:
+            if not diagnostic or not state["ExitCode"] or state["OOMKilled"]:
+                sys.exit("Unexpected process exit")
+            logs = docker("logs", container)
+            if diagnostic not in logs or "Successfully applied" in logs:
+                sys.exit("Wrong startup refusal: expected " + diagnostic)
+            return samples
+        port = docker("port", container, "8080/tcp").split(":")[-1]
+        samples += 1
+        if probe(port):
+            if diagnostic:
+                sys.exit("Refused process reached readiness")
+            return samples
+        time.sleep(0.4)
+    sys.exit("Startup outcome missing")
+
+
+base = environment(app)
+image = docker("inspect", app, "--format", "{{.Image}}")
+network, = json.loads(docker("inspect", app, "--format", "{{json .NetworkSettings.Networks}}"))
+if network != project + "_default" or base[mode] != "stock" or base[file_key] != checked:
+    sys.exit("Unverified parent")
+if hashlib.sha256(baseline).hexdigest() != base[pin]:
+    sys.exit("Parent digest mismatch")
+original = query("SELECT current_database();")
+owner = query("SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database();")
+if any(not name.isidentifier() or not name.isascii() for name in (original, owner)):
+    sys.exit("Unexpected fixture database or owner")
+docker("stop", app)
+before = history(original)
+if not before or "999982" in before:
+    sys.exit("Missing private baseline or fixture already applied")
+
+
+def boot(case, diagnostic="", changes=None, content=baseline):
+    db = "admission_" + case
+    # TEMPLATE copies schema ownership, but defaults the new database owner to the cloning login.
+    query(f'CREATE DATABASE "{db}" OWNER "{owner}" TEMPLATE "{original}";', "postgres")
+    if history(db) != before:
+        sys.exit("Database clone differs")
+    settings = base.copy()
+    url = "SPRING_DATASOURCE_URL"
+    prefix, separator, query_string = settings[url].partition("?")
+    if not prefix.endswith("/" + original):
+        sys.exit("Unexpected metadata URL")
+    settings[url] = prefix.rsplit("/", 1)[0] + "/" + db + separator + query_string
+    settings["SPRING_FLYWAY_LOCATIONS"] = "classpath:db/migration,classpath:db/downgrade-barrier,filesystem:/pending"
+    for key, value in (changes or {}).items():
+        if value is None:
+            del settings[key]
+        else:
+            settings[key] = value
+    args = ["create", "--name", project + "-" + case, "--label", "pages.fixture=" + project, "--network", network,
+            "--publish", "127.0.0.1::8080", "--mount", f"type=bind,src={pending},dst=/pending,readonly"]
+    if content is not None:
+        mounted = directory / (case + ".json")
+        mounted.write_bytes(content)
+        mounted.chmod(0o444)
+        args.extend(["--mount", f"type=bind,src={mounted},dst={checked},readonly"])
+    if any("\n" in value or "\r" in value for value in settings.values()):
+        sys.exit("Unsafe environment file")
+    env_file = directory / "child.env"
+    with env_file.open("xb") as stream:
+        stream.write("".join(key + "=" + value + "\n" for key, value in settings.items()).encode())
+    try:
+        child = docker(*args, "--env-file", str(env_file), image)
+    finally:
+        env_file.unlink()
+    if environment(child) != settings:
+        sys.exit("Effective child environment differs")
+    try:
+        docker("start", child)
+        samples = observe(child, diagnostic)
+        after = history(db)
+        if diagnostic:
+            if not samples or after != before:
+                sys.exit("Missing probes or changed migration history")
+        elif not query("SELECT success FROM flyway_schema_history WHERE version = '999982';", db) == "t":
+            sys.exit("Pending migration did not run")
+        print(case, child, "probes", samples, "history", hashlib.sha256(after.encode()).hexdigest(),
+              diagnostic or "V999982 applied and ready", flush=True)
+    finally:
+        if docker("inspect", child, "--format", "{{.State.Running}}") == "true":
+            docker("stop", child)
+
+
+boot("control")
+boot("unknown", mode + " must be stock or enrolled", {mode: "unknown"})
+boot("incomplete", mode + " requires missing enrollment settings", {mode: "enrolled"})
+narrow = json.loads(baseline)
+for section in ("schemas", "writers"):
+    narrow[section]["page"] = [1, 1]
+boot("substitution", pin + " does not match", content=json.dumps(narrow).encode())
+pair = file_key + " requires an absolute path"
+boot("malformed", pair, {pin: "wrong"})
+boot("unpaired_file", pair, {pin: None})
+boot("unpaired_digest", pair, {file_key: None})
+wide = json.loads(baseline)
+wide["writers"]["page"][1] += 1
+over = json.dumps(wide).encode()
+boot("overstated", "Invalid or unsupported " + file_key, {pin: hashlib.sha256(over).hexdigest()}, over)
+boot("absent", "Cannot read " + file_key, content=None)
+boot("restored")
+if history(original) != before:
+    sys.exit("Reference history changed")
+PY
+}
 
 verify_pages_stock() {
   local database=$1 port=$2 expected=$3 mode=$4
