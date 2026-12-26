@@ -259,7 +259,11 @@ class OAuth2IdentityUserServiceTest {
     private companion object {
         const val OK = 200
         const val SERVER_ERROR = 500
-        const val DELAY_MILLIS = 3000L
-        const val BUDGET_MILLIS = 2000L
+
+        /** The stub holds its answer this long: only the client's read timeout can end the request inside [BUDGET_MILLIS]. */
+        const val DELAY_MILLIS = 30_000L
+
+        /** Far above the one-second read timeout, so a loaded machine stays inside it; far below [DELAY_MILLIS] (#1393). */
+        const val BUDGET_MILLIS = 10_000L
     }
 }
