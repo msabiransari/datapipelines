@@ -54,7 +54,7 @@ if [ "$selftest" -eq 1 ]; then
 fi
 [ "$preview" -eq 0 ] || [ "$diagnostic" -eq 0 ] || { usage >&2; exit 2; }
 # A checkout may opt into an installed resource launcher for ordinary runs and previews.
-# The launcher sets the profile before re-entering this script; this script owns the slot.
+# The launcher sets the profile before re-entering this script; this script owns the checkout lock.
 if [[ -z ${DATAPIPELINES_PREGATE_PROFILE:-} ]]; then
   runner=$(git config --local --get datapipelines.pregateRunner) || {
     rc=$?; [[ $rc == 1 ]] || exit "$rc"
@@ -194,14 +194,13 @@ pregate_lint_findings() { # log
   [ "$n" -le 200 ] || printf '  … and %s more\n' "$((n - 200))"
 }
 source "$ROOT/scripts/lib/verification-lock.sh"
-# The relay suite binds the same port ranges in every worktree. Older checkouts
-# also take a verification slot, so taking both protects their runs as well.
 lock_kind=pregate
 [ -z "$lint" ] || lock_kind=lint
 if [[ -z $lint && -f modules/web/src/test/js/dashboard-relay-check.test.mjs && " ${PG_2[*]} " == *' :modules:web:check '* ]]; then
   lock_kind=pregate-relay
 fi
 verification::lock "$lock_kind" "$ROOT" || exit $?
+if [[ $lock_kind == pregate-relay ]]; then verification::isolate_relay || exit $?; fi
 # Lock precedes ALL evidence mutation and work. Children close its descriptor.
 LOGDIR="$ROOT/.pregate-logs"
 [ ! -L "$LOGDIR" ] && [ ! -L "$LOGDIR/runs" ] || { echo 'Refusing symlinked evidence root' >&2; exit 1; }
