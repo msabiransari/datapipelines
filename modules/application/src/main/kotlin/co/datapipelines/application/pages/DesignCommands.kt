@@ -20,6 +20,11 @@ import co.datapipelines.typesystem.DatapipelinesException
 import java.sql.Connection
 import java.util.UUID
 
+/** Only the two family services own the public release verb. */
+@RequiresOptIn(message = "Release through the family's release service", level = RequiresOptIn.Level.ERROR)
+@Target(AnnotationTarget.FUNCTION)
+annotation class DesignReleaseEntry
+
 /** Access to this command is private to the authenticated orchestration layer. No operator route in P2. */
 data class DesignEdit(
     val address: DesignAddress,
@@ -65,8 +70,25 @@ class DesignCommands(
             insert(db, candidate)
         }
 
-    /** Release, switch and recovery use the addressed bytes, never the last plan a client happened to view. */
+    /** Recheck the addressed bytes and revision under the same lock as the write. */
+    @DesignReleaseEntry
+    fun release(
+        address: DesignAddress,
+        expected: ExpectedDesign,
+        actor: UUID,
+    ): DesignHead = transition(address, expected, DesignTransition.RELEASE, actor)
+
     fun change(
+        address: DesignAddress,
+        expected: ExpectedDesign,
+        operation: DesignTransition,
+        actor: UUID,
+    ): DesignHead {
+        require(operation != DesignTransition.RELEASE) { "Release through the family's release service" }
+        return transition(address, expected, operation, actor)
+    }
+
+    private fun transition(
         address: DesignAddress,
         expected: ExpectedDesign,
         operation: DesignTransition,
@@ -75,7 +97,7 @@ class DesignCommands(
         writer.locked(address) { db ->
             val repository = store(db)
             val version = addressed(repository, address, expected)
-            if (operation == DesignTransition.RELEASE) {
+            if (operation == DesignTransition.RELEASE || operation == DesignTransition.RESTORE) {
                 val result = compilation.compile(db, address, DesignOperation.RELEASE, BodyOrigin.STORED, version.canonical)
                 val compiled = result.requireCandidate()
                 if (compiled.design.digest != version.digest) conflict(address.kind)

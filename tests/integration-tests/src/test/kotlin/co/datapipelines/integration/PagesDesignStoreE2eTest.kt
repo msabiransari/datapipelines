@@ -7,6 +7,7 @@ import co.datapipelines.application.pages.DesignEdit
 import co.datapipelines.application.pages.DesignFleetFence
 import co.datapipelines.application.pages.DesignPinLookup
 import co.datapipelines.application.pages.DesignWriter
+import co.datapipelines.application.pages.PageReleaseService
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.WorkspaceContentCheck
@@ -60,9 +61,9 @@ import javax.sql.DataSource
 class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
     @Autowired
     private lateinit var context: ApplicationContext
-    private val workspace = UUID.fromString("defa0000-0000-0000-0000-000000000001")
+    private val workspace by lazy { newWorkspace().workspaceId }
     private val actor = UUID.randomUUID()
-    private val address = DesignAddress(workspace, DesignKind.PAGE, UUID.randomUUID())
+    private val address by lazy { DesignAddress(workspace, DesignKind.PAGE, UUID.randomUUID()) }
     private val source get() = context.getBean("dataSource", DataSource::class.java)
 
     private fun admissionFor(expectedWorkspace: UUID) =
@@ -132,7 +133,7 @@ class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
                 it.executeUpdate() shouldBe 1
             }
         }
-        return address.copy(workspaceId = id)
+        return DesignAddress(id, DesignKind.PAGE, UUID.randomUUID())
     }
 
     private fun firstSave(target: DesignAddress) {
@@ -161,10 +162,12 @@ class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
         val first = commands.save(DesignEdit(target, actor, null), PagesAuthorityFixtures.staticPage("/old"))
         before shouldBe null
         val digest = requireNotNull(readSelected(target, 1)).digest
-        val old = commands.change(target, ExpectedDesign(1, digest, first.revision), DesignTransition.RELEASE, actor)
+        val old =
+            PageReleaseService(commands).release(target.workspaceId, target.id, ExpectedDesign(1, digest, first.revision), actor)
         val second = commands.save(DesignEdit(target, actor, null), PagesAuthorityFixtures.staticPage("/new"))
         val next = requireNotNull(readSelected(target, 2))
-        val live = commands.change(target, ExpectedDesign(2, next.digest, second.revision), DesignTransition.RELEASE, actor)
+        val live =
+            PageReleaseService(commands).release(target.workspaceId, target.id, ExpectedDesign(2, next.digest, second.revision), actor)
         live.currentVersion shouldBe 2
         val working = commands.save(DesignEdit(target, actor, null), PagesAuthorityFixtures.staticPage("/pending"))
         val expected = ExpectedDesign(1, digest, working.revision)

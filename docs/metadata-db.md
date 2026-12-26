@@ -3543,10 +3543,10 @@ table and the test's expected-table list in the same commit.
 | `visualizations` | promotable | Visualization | `current_version` (sticky; versioning §3.4) | `id` (UUID, portable — an import keeps it; C29 refuses a taken one) | The index over the current body; promotion order templates → parameter sets → pipelines → visualizations → dashboards (D61) |
 | `visualization_versions` | promotable | Visualization | per-visualization `version` — global identity, preserved on import (D5) | `(id, version)` | The artifacts; an import validates against the TARGET's templates (spec §12) and lands RELEASED |
 | `dashboards` | promotable | Dashboard | `current_version` (sticky) | `id` (UUID, portable) | The index over the current body; promoted last (D61) |
-| `shapes` | promotable | Shape | scoped permanent name | `(workspace_id, name)` | The receiver owns current selection and revision. |
-| `shape_versions` | promotable | Shape | exact released version | `(object_id, version)` | Transfer released bytes and pins only. |
-| `pages` | promotable | Page | scoped permanent name | `(workspace_id, name)` | The receiver owns current selection and revision. |
-| `page_versions` | promotable | Page | exact released version | `(object_id, version)` | Transfer released bytes and pins only. |
+| `shapes` | promotable | Shape | scoped permanent name | `(workspace_id, name)` | The receiver owns current selection and revision. Release through `ShapeReleaseService`. |
+| `shape_versions` | promotable | Shape | exact released version | `(object_id, version)` | Transfer released bytes and pins only. Release through `ShapeReleaseService`. |
+| `pages` | promotable | Page | scoped permanent name | `(workspace_id, name)` | The receiver owns current selection and revision. Release through `PageReleaseService`. |
+| `page_versions` | promotable | Page | exact released version | `(object_id, version)` | Transfer released bytes and pins only. Release through `PageReleaseService`. |
 | `dashboard_versions` | promotable | Dashboard | per-dashboard `version` — global identity, preserved on import (D5) | `(id, version)` | The artifacts; an export carries its pinned visualizations and REFERENCES its pipelines and set (spec §12) |
 | `visualization_test_runs` | environment-local | Visualization | — | — | Test evidence qualifies a release in the environment that ran it; the released version travels, its evidence does not |
 | `visualization_test_screenshots` | environment-local | Visualization | — | — | A run's image — the run's classification |

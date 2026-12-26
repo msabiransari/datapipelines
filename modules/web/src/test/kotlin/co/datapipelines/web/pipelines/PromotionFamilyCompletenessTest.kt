@@ -1,5 +1,9 @@
 package co.datapipelines.web.pipelines
 
+import co.datapipelines.application.pages.DesignCommands
+import co.datapipelines.application.pages.DesignReleaseEntry
+import co.datapipelines.application.pages.PageReleaseService
+import co.datapipelines.application.pages.ShapeReleaseService
 import co.datapipelines.application.promotion.BuiltInPromotableFamilies
 import co.datapipelines.application.promotion.StandardVersionedAdapter
 import co.datapipelines.dependencies.Deadline
@@ -9,6 +13,12 @@ import co.datapipelines.dependencies.PromotableExtensionTestSpi
 import co.datapipelines.dependencies.PromotableFamily
 import co.datapipelines.dependencies.PromotableFamilyDescriptor
 import co.datapipelines.dependencies.PromotableFamilyRegistry
+import co.datapipelines.pages.DesignAddress
+import co.datapipelines.pages.DesignHead
+import co.datapipelines.pages.DesignKind
+import co.datapipelines.pages.DesignTransition
+import co.datapipelines.pages.ExpectedDesign
+import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.web.api.ApiException
 import co.datapipelines.web.release.PromotionProductionWiring
 import co.datapipelines.web.release.PromotionProductionWiring.withExtension
@@ -22,6 +32,7 @@ import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.mockk.every
 import io.mockk.mockk
 import org.junit.jupiter.api.Test
 import java.io.File
@@ -290,6 +301,74 @@ class PromotionFamilyCompletenessTest {
     }
 
     @Test
+    fun `each portable family requires each of its release kinds independently`() {
+        val cascade = PORTABLE.filter { ReleaseFamily.fromWireOrNull(it.wire) != null }
+        cascade.size shouldBe 6
+        cascade.map { it.wire } shouldContainExactlyInAnyOrder ReleaseFamily.entries.map { it.wire }
+        val designs = PORTABLE - cascade.toSet()
+        designs shouldContainExactlyInAnyOrder listOf(FamilyKey("shape"), FamilyKey("page"))
+        val sources = PromotionCompletenessScanner(SOURCES).scan().releaseSources
+        for (family in PORTABLE) {
+            val required =
+                if (family in cascade) ReleaseSource.Kind.entries else listOf(ReleaseSource.Kind.PROVIDER, ReleaseSource.Kind.SERVICE)
+            for (kind in required) {
+                withClue("'$family' without its $kind sources") {
+                    val withheld = RELEASE_SOURCES.filter { (name, entry) -> entry.family == family && sources[name]?.kind == kind }.keys
+                    withheld.shouldNotBeEmpty()
+                    val findings = problems(classifications = CLASSIFICATIONS.copy(releaseSources = RELEASE_SOURCES - withheld))
+                    findings.filter { "has no release" in it } shouldBe
+                        listOf("active PORTABLE family '$family' has no release $kind in production sources")
+                }
+            }
+        }
+        for (family in designs) {
+            val planted = plant("Rogue.kt", "class Rogue : ReleaseParticipant")
+            val extra = RELEASE_SOURCES + serves(family, "Rogue")
+            problems(planted, CLASSIFICATIONS.copy(releaseSources = extra)) shouldHaveProblem
+                "family '$family' is outside the release cascade and declares a release PARTICIPANT"
+        }
+    }
+
+    @OptIn(DesignReleaseEntry::class)
+    @Test
+    fun `each design declares its assembled provider and its own release service`() {
+        val sources = PromotionCompletenessScanner(SOURCES).scan().releaseSources
+        val commands = mockk<DesignCommands>()
+        val workspace = UUID.randomUUID()
+        val id = UUID.randomUUID()
+        val expected = ExpectedDesign(1, "digest", 1L)
+        val actor = UUID.randomUUID()
+        every { commands.release(any(), expected, actor) } answers { DesignHead(firstArg(), "test", 2L, 1) }
+        for (kind in listOf(DesignKind.SHAPE, DesignKind.PAGE)) {
+            val key = FamilyKey(kind.name.lowercase())
+            withClue("'$key'") {
+                val result =
+                    when (kind) {
+                        DesignKind.PAGE -> PageReleaseService(commands).release(workspace, id, expected, actor)
+                        DesignKind.SHAPE -> ShapeReleaseService(commands).release(workspace, id, expected, actor)
+                    }
+                result.address shouldBe DesignAddress(workspace, kind, id)
+                val provider = requireNotNull(assembled.second[key]).provider.javaClass.simpleName
+                val service =
+                    if (kind ==
+                        DesignKind.PAGE
+                    ) {
+                        PageReleaseService::class.java.simpleName
+                    } else {
+                        ShapeReleaseService::class.java.simpleName
+                    }
+                sources[provider]?.kind shouldBe ReleaseSource.Kind.PROVIDER
+                sources[service]?.kind shouldBe ReleaseSource.Kind.SERVICE
+                RELEASE_SOURCES.filterValues { it.family == key }.keys shouldBe setOf(provider, service)
+            }
+        }
+        val guarded = DesignCommands(mockk(), mockk(), mockk(), true, mockk())
+        shouldThrow<IllegalArgumentException> {
+            guarded.change(DesignAddress(workspace, DesignKind.PAGE, id), expected, DesignTransition.RELEASE, actor)
+        }
+    }
+
+    @Test
     fun `each design has its own permanent version table and reserved production rank`() {
         for ((key, rank) in listOf(FamilyKey("shape") to 8, FamilyKey("page") to 9)) {
             val lost = CLASSIFICATIONS.copy(versionTables = ACTIVE_PRODUCTION_VERSION_TABLES - key)
@@ -493,8 +572,8 @@ class PromotionFamilyCompletenessTest {
 
         /** What each class the scan recognises as releasing, or reading a release of, an authored object serves. */
         private val RELEASE_SOURCES: Map<String, ReleaseSourceClassification> =
-            serves(FamilyKey("shape"), "ShapeDependencyProvider") +
-                serves(FamilyKey("page"), "PageDependencyProvider") +
+            serves(FamilyKey("shape"), "ShapeDependencyProvider", "ShapeReleaseService") +
+                serves(FamilyKey("page"), "PageDependencyProvider", "PageReleaseService") +
                 serves(
                     FamilyKey.TEMPLATE,
                     "TemplateReleaseParticipant",
@@ -527,6 +606,7 @@ class PromotionFamilyCompletenessTest {
                 ) +
                 serves(FamilyKey.SCHEDULE, "ScheduleDependencyProvider") +
                 serves(FamilyKey.DATASOURCE, "DatasourceDependencyProvider") +
+                everyFamily("DesignCommands", "the locked command both design release services call") +
                 everyFamily("ReleaseCoordinator", "runs the registered participants of whichever family is released") +
                 everyFamily("ReleaseSourceProvider", "adapts any family's dependency source to the graph") +
                 everyFamily("ReleaseReferences", "narrows any family's provider to its release references for a restore")

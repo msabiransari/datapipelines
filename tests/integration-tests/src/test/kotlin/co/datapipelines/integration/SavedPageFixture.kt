@@ -5,9 +5,9 @@ import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.pages.DesignCompilation
 import co.datapipelines.application.pages.DesignEdit
 import co.datapipelines.application.pages.DesignWriter
+import co.datapipelines.application.pages.PageReleaseService
 import co.datapipelines.pages.DesignAddress
 import co.datapipelines.pages.DesignKind
-import co.datapipelines.pages.DesignTransition
 import co.datapipelines.pages.ExpectedDesign
 import co.datapipelines.pages.PostgresDesignRepository
 import co.datapipelines.pages.ProtectedSelectionPort
@@ -52,7 +52,7 @@ internal class SavedPageFixture(
             dataSource.connection.use {
                 requireNotNull(PostgresDesignRepository(it, compatibility, false).find(address, 1)).digest
             }
-        commands.change(address, ExpectedDesign(1, digest, first.revision), DesignTransition.RELEASE, actor)
+        PageReleaseService(commands).release(address.workspaceId, address.id, ExpectedDesign(1, digest, first.revision), actor)
         return digest
     }
 }

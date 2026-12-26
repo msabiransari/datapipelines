@@ -4,6 +4,7 @@ import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.FamilyRegistry
 import co.datapipelines.dependencies.PromotableExtensionTestSpi
 import co.datapipelines.dependencies.PromotableFamilyRegistry
+import co.datapipelines.pipeline.release.ReleaseFamily
 
 /** A portable definition that is persisted and released today and whose transfer a later package owns (D1). */
 internal data class DeferredPortableDeclaration(
@@ -161,7 +162,7 @@ internal class PromotionCompletenessReconciler(
         return unclassified + stale + familiesWithoutLifecycle()
     }
 
-    /** Each active portable family is released through a participant, read through a graph provider and authored by a service. */
+    /** Only cascade families have a participant. Every portable family has a provider and service. */
     private fun familiesWithoutLifecycle(): List<String> =
         registry.portableKeys.filter { classifications.versionTables[it] != null }.flatMap { family ->
             val kinds =
@@ -169,7 +170,14 @@ internal class PromotionCompletenessReconciler(
                     .filter { classifications.releaseSources[it.name]?.family == family }
                     .map { it.kind }
                     .toSet()
-            (ReleaseSource.Kind.entries - kinds).map { "active PORTABLE family '$family' has no release $it in production sources" }
+            val cascade = ReleaseFamily.fromWireOrNull(family.wire) != null
+            val required = if (cascade) ReleaseSource.Kind.entries else ReleaseSource.Kind.entries - ReleaseSource.Kind.PARTICIPANT
+            buildList {
+                (required - kinds).forEach { add("active PORTABLE family '$family' has no release $it in production sources") }
+                if (!cascade && ReleaseSource.Kind.PARTICIPANT in kinds) {
+                    add("family '$family' is outside the release cascade and declares a release PARTICIPANT")
+                }
+            }
         }
 
     private fun deferralProblems(entry: DeferredPortableDeclaration): List<String> {

@@ -8,6 +8,8 @@ import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.pages.DesignCompilation
 import co.datapipelines.application.pages.DesignPinLookup
 import co.datapipelines.application.pages.DesignWriter
+import co.datapipelines.application.pages.PageReleaseService
+import co.datapipelines.application.pages.ShapeReleaseService
 import co.datapipelines.application.promotion.PromotionStagedVersionRepository
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
@@ -54,6 +56,12 @@ class PagesAdmissionConfiguration {
         guard: AuthoringGuard,
         selection: ProtectedSelectionPort,
     ): DesignCommands = DesignCommands(writer, compilation, compatibility, guard.developmentPosture, selection)
+
+    @Bean
+    fun pageReleaseService(commands: DesignCommands): PageReleaseService = PageReleaseService(commands)
+
+    @Bean
+    fun shapeReleaseService(commands: DesignCommands): ShapeReleaseService = ShapeReleaseService(commands)
 
     @Bean
     @org.springframework.context.annotation.DependsOn("designCompatibility")
