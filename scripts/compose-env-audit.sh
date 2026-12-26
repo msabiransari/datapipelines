@@ -95,6 +95,9 @@ if [[ "${1:-}" == "--self-test" ]]; then
 import sys, re
 p, defaults, secrets_example, local_build = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 t = open(p).read()
+origins = "${DATAPIPELINES_AUTH_GOOGLE_APPROVED_ORIGINS-https://oauth2.googleapis.com,https://www.googleapis.com,https://openidconnect.googleapis.com}"
+assert t.count(origins) == 1, "expected one unset-only Google origins expansion"
+t = t.replace(origins, origins.replace("-https", ":-https", 1))
 locale = "${DATAPIPELINES_ORG_LOCALE-en-US}"
 assert t.count(locale) == 1, "expected one unset-only locale expansion"
 t = t.replace(locale, "${DATAPIPELINES_ORG_LOCALE:-en-US}")
@@ -140,8 +143,9 @@ PY
   fi
   if ! grep -q '^  8 ' <<< "$output" || ! grep -q '^  9 ' <<< "$output" || ! grep -q '^  10 ' <<< "$output" \
      || ! grep -q '^  11 ' <<< "$output" || [[ $(grep -c '^  12 ' <<< "$output") -ne 2 ]] \
-     || ! grep -q '^  13 DATAPIPELINES_ORG_LOCALE ' <<< "$output"; then
-    echo "SELF-TEST FAILED: missing an expected diagnostic from checks 8 through 13" >&2; exit 1
+     || ! grep -q '^  13 DATAPIPELINES_ORG_LOCALE ' <<< "$output" \
+     || ! grep -q '^  14 DATAPIPELINES_AUTH_GOOGLE_APPROVED_ORIGINS ' <<< "$output"; then
+    echo "SELF-TEST FAILED: missing an expected diagnostic from checks 8 through 14" >&2; exit 1
   fi
   echo "self-test OK: doctored compose correctly fails the audit"; exit 0
 fi
@@ -230,6 +234,7 @@ DECLARED_OVERRIDES = {
     # resurrect the committed default and make the feature impossible to turn off under
     # compose. The default itself still mirrors application.yml's.
     "DATAPIPELINES_DEMO_API_KEY": "unset-fallback form (`-` not `:-`): an explicitly EMPTY value is the kill switch",
+    "DATAPIPELINES_AUTH_GOOGLE_APPROVED_ORIGINS": "unset-only fallback preserves an explicitly cleared origin list",
     "DATAPIPELINES_ORG_LOCALE": "unset-only fallback so an explicit empty locale reaches startup validation",
     # #845 — the managed reads' egress proxy is the compose-internal SERVICE (egress-proxy:3128), the Redis host's
     # precedent; application.yml ships it empty because a compose-less install has no proxy.
@@ -558,6 +563,14 @@ if passed.get(locale_name) != locale_expression or bound.get(locale_name) != "en
     failures.append(f"13 {locale_name} must use exactly {locale_expression} with application.yml default en-US "
                     "so an explicit empty locale reaches startup validation")
 
+# 14. Never restore origins the operator explicitly removed.
+origins_name = "DATAPIPELINES_AUTH_GOOGLE_APPROVED_ORIGINS"
+origins_default = "https://oauth2.googleapis.com,https://www.googleapis.com,https://openidconnect.googleapis.com"
+origins_expression = "${" + origins_name + "-" + origins_default + "}"
+if passed.get(origins_name) != origins_expression or bound.get(origins_name) != origins_default:
+    failures.append(f"14 {origins_name} must use exactly {origins_expression} and the same application.yml default "
+                    "so an explicit empty list trusts only the issuer origin")
+
 if failures:
     print(f"compose-env-audit: {len(failures)} failure(s)")
     for f in failures:
@@ -567,7 +580,7 @@ print(f"compose-env-audit: OK ({len(bound)} app env vars; {len(passed)} compose 
       f"+ {len(unset_unless_set)} posture keys passed only when set; {len(DECLARED_OVERRIDES)} "
       f"declared compose overrides; {len(FOREIGN_ALLOWLIST)} allowlisted foreign names; "
       f"{len(RENDERER_ENV)} renderer inputs anchored (check 11); renderer image = app image, non-root, "
-      f"in {renderer_checked} compose files (check 12); unset-only locale default (check 13); "
+      f"in {renderer_checked} compose files (check 12); unset-only locale and Google origin defaults (checks 13 and 14); "
       f"one authority each — {len(defaults_active)} active in "
       f"{defaults_env} ({len(DEFAULTS_ENV_OVERRIDES)} declared to differ from application.yml), "
       f"{len(secrets_active)} in {secrets_example}, {len(POSTURE_VARS)} owned by the posture "
