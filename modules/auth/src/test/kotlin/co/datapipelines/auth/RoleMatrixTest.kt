@@ -232,6 +232,7 @@ class RoleMatrixTest {
         val capture = setOf(Permission.EXECUTION_CAPTURE_MANAGE, Permission.EXECUTION_CAPTURE_READ)
         RolePermissions.SESSION_ONLY shouldBe
             setOf(
+                Permission.PAGE_READ,
                 Permission.EXECUTION_CAPTURE_MANAGE,
                 Permission.EXECUTION_CAPTURE_READ,
                 Permission.AUTH_FACTOR_OWN,

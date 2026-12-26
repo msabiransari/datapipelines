@@ -153,6 +153,12 @@ class ReadFloorTest {
         familyOf("/api/business/v1/admin/auth/services") shouldBeFamily Family.BUSINESS_AUTH_ADMIN
         familyOf("/api/business/v1/admin/auth/admissions") shouldBeFamily Family.BUSINESS_AUTH_ADMIN
         familyOf("/api/business/v1/admin/auth/tenant-bindings") shouldBeFamily Family.BUSINESS_AUTH_ADMIN
+        familyOf("/pages-admin/{workspaceId}/pages") shouldBeFamily Family.SAVED_PAGES
+        familyOf("/pages-admin/{workspaceId}/pages/{id}") shouldBeFamily Family.SAVED_PAGES
+        familyOf("/pages-admin/{workspaceId}/pages/{id}/sample") shouldBeFamily Family.SAVED_PAGES
+        familyOf("/api/system/v1/workspaces/{workspaceId}/pages/tree") shouldBeFamily Family.SAVED_PAGES
+        familyOf("/api/system/v1/workspaces/{workspaceId}/pages/tree/search") shouldBeFamily Family.SAVED_PAGES
+        familyOf("/pages-admin/{workspaceId}/pages/{id}/other") shouldBeFamily Family.RESOURCES
         familyOf("/api/v1/pipelines") shouldBeFamily Family.RESOURCES
         familyOf("/pipelines/{id}") shouldBeFamily Family.RESOURCES
         familyOf("/pipelines/{id}/editor") shouldBeFamily Family.PIPELINE_EDITOR
@@ -200,6 +206,21 @@ class ReadFloorTest {
                     Permission.DATASOURCE_READ,
                 ),
             matches = { path -> path.startsWith("/api/v1/dependencies/") },
+        ),
+
+        SAVED_PAGES(
+            floor = 5,
+            permissions = setOf(Permission.PAGE_READ),
+            matches = { path ->
+                path in
+                    setOf(
+                        "/pages-admin/{workspaceId}/pages",
+                        "/pages-admin/{workspaceId}/pages/{id}",
+                        "/pages-admin/{workspaceId}/pages/{id}/sample",
+                        "/api/system/v1/workspaces/{workspaceId}/pages/tree",
+                        "/api/system/v1/workspaces/{workspaceId}/pages/tree/search",
+                    )
+            },
         ),
 
         /**

@@ -8,10 +8,20 @@ class AppNavTest {
     @Test
     fun `every section owns its root descendants and overview`() {
         AppNav.ITEMS.forEach { item ->
-            listOf(item.section, "${item.section}/x", "/overview${item.section}", "/overview${item.section}/x").forEach { path ->
-                AppNav.matches(item.section, path) shouldBe true
-                AppNav.activeFor(path) shouldBe item
-                AppNav.crumbFor(path) shouldBe (item.group to item.label)
+            val workspace = "e8908910-06e3-423d-b541-99cc4b78692c"
+            val root = "/pages-admin/$workspace/pages"
+            val paths = listOf(item.section, "${item.section}/x", "/overview${item.section}", "/overview${item.section}/x")
+            val actual = if (item.section == "/pages") listOf(root, "$root/$workspace", "$root/$workspace?version=7") else paths
+            for (path in actual) {
+                AppNav.matches(item.section, path, workspace) shouldBe true
+                AppNav.activeFor(path, workspace) shouldBe item
+                AppNav.crumbFor(path, workspace) shouldBe (item.group to item.label)
+            }
+            if (item.section == "/pages") {
+                for (path in paths + listOf(root, "$root/no-id", "$root/$workspace/sample")) {
+                    AppNav.activeFor(path) shouldBe null
+                    AppNav.activeFor(path, "other") shouldBe null
+                }
             }
         }
     }

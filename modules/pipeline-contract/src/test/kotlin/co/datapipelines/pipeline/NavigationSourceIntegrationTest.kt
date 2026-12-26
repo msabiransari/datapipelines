@@ -28,7 +28,7 @@ class NavigationSourceIntegrationTest {
 
     @AfterEach
     fun cleanOwnRows() {
-        NavigationFamily.entries.forEach { family ->
+        (NavigationFamily.entries - NavigationFamily.PAGES).forEach { family ->
             jdbc.update(
                 "DELETE FROM ${family.table} WHERE workspace_id = :id",
                 mapOf("id" to workspace),
@@ -194,14 +194,17 @@ class NavigationSourceIntegrationTest {
     private fun pointer(id: UUID): Int? =
         jdbc.queryForObject("SELECT current_version FROM pipelines WHERE id = :id", mapOf("id" to id), Int::class.javaObjectType)
 
-    private fun discardedPointers(family: NavigationFamily): Int =
+    private fun discardedPointers(family: NavigationFamily): Int {
+        val key = if (family == NavigationFamily.PAGES) "object_id" else family.foreignKey
+        return
         jdbc.queryForObject(
             "SELECT count(*) FROM ${family.table} s JOIN ${versionsOf(family)} v" +
-                " ON v.${family.foreignKey} = s.id AND v.version = s.current_version" +
+                " ON v.$key = s.id AND v.version = s.current_version" +
                 " WHERE s.workspace_id = :workspace AND v.status = 'DISCARDED'",
             mapOf("workspace" to workspace),
             Int::class.java,
         ) ?: 0
+    }
 
     private fun page(
         family: NavigationFamily,

@@ -49,14 +49,14 @@ class DependencyFamilyRegistryWiringTest {
     private val key = spi.declaration().key
 
     @Test
-    fun `production registers six portable and two local-only families in one authority`() {
+    fun `production registers eight portable and two local-only families in one authority`() {
         production.run { context ->
             context.startupFailure.shouldBeNull()
             val promotable = context.getBean(PromotableFamilyRegistry::class.java)
             val dependencies = context.getBean(FamilyRegistry::class.java)
 
             promotable.portableKeys shouldContainExactly PORTABLE
-            promotable.portable.map { it.descriptor.rank } shouldContainExactly (1..6).toList()
+            promotable.portable.map { it.descriptor.rank } shouldContainExactly ((1..6).toList() + listOf(8, 9))
             promotable.localOnlyKeys shouldBe setOf(FamilyKey.SCHEDULE, FamilyKey.DATASOURCE)
             dependencies.keys shouldBe promotable.keys
             dependencies[LAKE].shouldBeNull()
@@ -73,7 +73,7 @@ class DependencyFamilyRegistryWiringTest {
         production.withExtension(spi).run { context ->
             context.startupFailure.shouldBeNull()
             val promotable = context.getBean(PromotableFamilyRegistry::class.java)
-            promotable.portableKeys shouldContainExactly PORTABLE + key
+            promotable.portableKeys shouldContainExactly PORTABLE.take(6) + key + PORTABLE.drop(6)
             promotable.rankOf(key) shouldBe 7
             context.getBean(FamilyRegistry::class.java).keys shouldBe promotable.keys
             context.getBean(PromotionStepFamilies::class.java).of(key).family shouldBe key
@@ -178,6 +178,8 @@ class DependencyFamilyRegistryWiringTest {
                 FamilyKey.VISUALIZATION,
                 FamilyKey.DASHBOARD,
                 FamilyKey.API_ENDPOINT,
+                FamilyKey("shape"),
+                FamilyKey("page"),
             )
     }
 }

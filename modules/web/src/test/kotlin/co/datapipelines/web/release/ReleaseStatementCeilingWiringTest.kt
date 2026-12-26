@@ -16,6 +16,7 @@ import co.datapipelines.visualization.DashboardReader
 import co.datapipelines.visualization.VisualizationReader
 import co.datapipelines.web.config.DomainConfiguration
 import co.datapipelines.web.config.EndpointsConfiguration
+import co.datapipelines.web.config.PagesStartup
 import co.datapipelines.web.config.ParametersConfiguration
 import co.datapipelines.web.config.PromotionConfiguration
 import co.datapipelines.web.config.PromotionExposureConfiguration
@@ -139,7 +140,14 @@ class ReleaseStatementCeilingWiringTest {
 
     @Test
     fun `promotion exposure uses the ceiling's template and the existing shared readers keep theirs`() {
-        context.withUserConfiguration(PromotionExposureConfiguration::class.java, SharedPromotionSchedules::class.java).run { context ->
+        val configured =
+            context.withBean(PagesStartup::class.java, {
+                PagesStartup(
+                    org.springframework.core.env
+                        .StandardEnvironment(),
+                )
+            })
+        configured.withUserConfiguration(PromotionExposureConfiguration::class.java, SharedPromotionSchedules::class.java).run { context ->
             val ceiling = context.getBean(PostgresStatementCeiling::class.java)
             val sharedJdbc = context.getBean(NamedParameterJdbcTemplate::class.java)
             val sharedBindings = DashboardRuntimeConfiguration().dashboardKeyBindingRepository(sharedJdbc)
