@@ -65,6 +65,7 @@ class RefreshStream(
     private val terminal = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     private val revoked = AtomicBoolean(false)
+    private val eventWritten = AtomicBoolean(false)
 
     /** The dashboard key behind the subscriber, or null for a member or session — the key budget's identity (#1136). */
     val keyId: String? get() = subscriber.keyId
@@ -113,6 +114,7 @@ class RefreshStream(
                     .id(nextId.getAndIncrement().toString())
                     .data(mapper.writeValueAsString(project(event, executionRead)), MediaType.APPLICATION_JSON),
             )
+            eventWritten.set(true)
             lastActivityAtMillis.set(nowMillis())
             true
         } catch (e: IOException) {
@@ -125,10 +127,13 @@ class RefreshStream(
             false
         }
 
-    /** The `: heartbeat` keepalive comment; false when the client is gone or the authority refused. */
+    /**
+     * The `: heartbeat` keepalive comment; false when no event has been written yet (#1338 r8 W3),
+     * the client is gone, or the authority refused.
+     */
     @Synchronized
     fun heartbeat(): Boolean {
-        if (!connected.get() || currentAccess() == null) return false
+        if (!connected.get() || !eventWritten.get() || currentAccess() == null) return false
         return try {
             emitter.send(SseEmitter.event().comment(HEARTBEAT))
             lastActivityAtMillis.set(nowMillis())

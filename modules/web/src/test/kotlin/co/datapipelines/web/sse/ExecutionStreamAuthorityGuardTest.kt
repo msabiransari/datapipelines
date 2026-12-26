@@ -62,14 +62,45 @@ class ExecutionStreamAuthorityGuardTest {
     fun `the heartbeat is judged like an event - a quiet stream cannot outlive a revocation`() {
         val emitter = CapturingSseEmitter()
         val stream =
-            ExecutionStream(executionId, userId, emitter, mapper, subscriber = subscriber, authority = authority(false))
+            ExecutionStream(executionId, userId, emitter, mapper, subscriber = subscriber, authority = authority(true, false))
 
+        stream.send("execution_started", 1, mapOf("execution_id" to executionId.toString())) shouldBe true
         stream.heartbeat() shouldBe false
         emitter.completed.await(5, TimeUnit.SECONDS) shouldBe true
         stream.isRevoked shouldBe true
-        // The keepalive itself was never served: the only comment in the frames is the cut, and
-        // no event name was ever written.
+        // The keepalive itself was never served: the only comment in the frames is the cut.
         emitter.frames().any { it.contains("revoked") } shouldBe true
+        emitter.frames().any { it.contains("heartbeat") } shouldBe false
+        emitter.eventNames() shouldBe listOf("execution_started")
+    }
+
+    @Test
+    fun `heartbeat before the first event writes nothing and does not cut the stream`() {
+        val emitter = CapturingSseEmitter()
+        val judge = authority(false)
+        val stream = ExecutionStream(executionId, userId, emitter, mapper, subscriber = subscriber, authority = judge)
+
+        stream.heartbeat() shouldBe false
+        stream.isRevoked shouldBe false
+        stream.isConnected shouldBe true
+        stream.hasWritten shouldBe false
+        emitter.frames() shouldBe emptyList()
+        verify(exactly = 0) { judge.verdict(any(), any()) }
+    }
+
+    @Test
+    fun `a refused first write ends the stream with the revoked comment alone`() {
+        val emitter = CapturingSseEmitter()
+        val judge = authority(false)
+        val stream = ExecutionStream(executionId, userId, emitter, mapper, subscriber = subscriber, authority = judge)
+
+        stream.send("execution_started", 1, mapOf("execution_id" to executionId.toString())) shouldBe false
+        emitter.completed.await(5, TimeUnit.SECONDS) shouldBe true
+        stream.isRevoked shouldBe true
+        stream.isConnected shouldBe false
+        stream.hasWritten shouldBe true
+        emitter.frames().size shouldBe 1
+        emitter.frames().single().trim() shouldBe ":revoked"
         emitter.eventNames() shouldBe emptyList()
     }
 
@@ -113,12 +144,13 @@ class ExecutionStreamAuthorityGuardTest {
             )
         val emitter = CapturingSseEmitter()
         val stream =
-            ExecutionStream(executionId, userId, emitter, mapper, clock::get, subscriber = subscriber, authority = authority(false))
+            ExecutionStream(executionId, userId, emitter, mapper, clock::get, subscriber = subscriber, authority = authority(true, false))
         registry.register(stream)
 
-        // The cut happens on the first write the stream attempts; the ticks that follow — with
-        // a grace of ZERO, so one misread would cancel immediately — must keep the revoked
-        // stream out of §6.8's disconnect path entirely.
+        // First event opens the stream; the cut happens on the heartbeat that follows. The ticks
+        // after — with a grace of ZERO, so one misread would cancel immediately — must keep the
+        // revoked stream out of §6.8's disconnect path entirely.
+        stream.send("execution_started", 1, emptyMap()) shouldBe true
         stream.heartbeat() shouldBe false
         manual.runNow()
         manual.runNow()

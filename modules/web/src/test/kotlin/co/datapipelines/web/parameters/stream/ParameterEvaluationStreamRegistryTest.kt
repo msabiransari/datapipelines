@@ -165,8 +165,18 @@ class ParameterEvaluationStreamRegistryTest {
     @Test
     fun `a quiet stream is kept alive - the tick writes a heartbeat only when nothing was written since the last one`() {
         val (stream, _) = open()
+        val atOpen = stream.lastActivityAtMillis.get()
+        clock.addAndGet(1_000)
+        registry.tick() // sets lastTickAtMillis past atOpen
+        clock.addAndGet(1_000)
+        registry.tick() // quiet and before the first event (#1338 r8 W3): still no heartbeat
+        stream.lastActivityAtMillis.get() shouldBe atOpen
+
+        stream.emit(ParameterEvaluationEvent.Started(listOf("a"), Instant.EPOCH)).shouldBeTrue()
+        clock.addAndGet(1_000)
         registry.tick()
         val afterFirst = stream.lastActivityAtMillis.get()
+        (afterFirst > atOpen).shouldBeTrue()
 
         clock.addAndGet(1_000)
         stream.emit(ParameterEvaluationEvent.ParameterAdmitted("a"))
