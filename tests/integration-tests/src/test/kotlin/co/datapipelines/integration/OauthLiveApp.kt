@@ -66,6 +66,10 @@ internal class OauthLiveScript :
 
     @Volatile
     var side: ClientSideVerdict = ClientSideVerdict.Open
+
+    /** Runs inside each issuing transaction, before the admission is read; a race holds one there. */
+    @Volatile
+    var duringMint: () -> Unit = {}
     private val installation = UUID.randomUUID()
 
     override fun resolveForMint(
@@ -74,6 +78,7 @@ internal class OauthLiveScript :
         resource: String,
         requestedWorkspace: UUID?,
     ): SystemMintDecision {
+        duringMint()
         val one =
             admissions[client.clientId to verifiedSubject.userId]
                 ?.takeIf { requestedWorkspace == null || requestedWorkspace == it.workspaceId }
