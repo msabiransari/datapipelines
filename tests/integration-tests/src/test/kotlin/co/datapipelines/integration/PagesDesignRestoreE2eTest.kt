@@ -1297,6 +1297,13 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
             val table = if (case.kind == DesignKind.PAGE) "page_versions" else "shape_versions"
             val ordinary = "SELECT body_hash FROM $table WHERE workspace_id=? ORDER BY version"
             val held = "SELECT count(*) FROM promotion_staged_version WHERE workspace_id=?"
+            fun checkTables() =
+                listOf("pages", "shapes", "page_versions", "shape_versions", "promotion_staged_version").map { relation ->
+                    val query = "SELECT to_jsonb(t)::text FROM $relation t WHERE workspace_id=? ORDER BY 1"
+                    jdbc.queryForList(query, String::class.java, target)
+                }
+
+            val baseline = checkTables()
             jdbc.queryForList(ordinary, String::class.java, target) shouldBe listOf(valid.digest)
             jdbc.queryForObject(held, Int::class.java, target) shouldBe 0
             val offer = ObjectMapper().readTree((control.read as PortableDesign).encode(1)) as ObjectNode
@@ -1305,7 +1312,9 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
             val raw = offer.toString().toByteArray()
             val step = incoming(PortableDesign.decode(case.kind, raw, 1, raw.size, 64))
             checkIssue(case) { family.validateForStaging(target, step, stagingValidation = staging) }
+            checkTables() shouldBe baseline
             checkIssue(case) { family.land(target, step, actor) }
+            checkTables() shouldBe baseline
             jdbc.queryForList(ordinary, String::class.java, target) shouldBe listOf(valid.digest)
             jdbc.queryForObject(held, Int::class.java, target) shouldBe 0
         }

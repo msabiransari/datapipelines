@@ -69,6 +69,8 @@ internal class PagesPromotionProbe(
         return install(DesignKind.PAGE, pageBody, "[$pin]", 2, version)
     }
 
+    fun seedShape(body: ByteArray): PortableDesign = install(DesignKind.SHAPE, body.decodeToString(), "[]", 1)
+
     private fun install(
         kind: DesignKind,
         body: String,

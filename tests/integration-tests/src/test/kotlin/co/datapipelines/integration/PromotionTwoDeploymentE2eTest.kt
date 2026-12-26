@@ -1,6 +1,8 @@
 package co.datapipelines.integration
 
 import co.datapipelines.DatapipelinesApplication
+import co.datapipelines.application.pages.ClosedDesignReader
+import co.datapipelines.application.pages.DesignCompilation
 import co.datapipelines.application.promotion.DesignPromotableFamily
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
@@ -10,9 +12,24 @@ import co.datapipelines.auth.WorkspaceInUseException
 import co.datapipelines.auth.WorkspaceService
 import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.integration.E2eSession.asSession
+import co.datapipelines.pages.CallerKind
+import co.datapipelines.pages.ColumnFact
+import co.datapipelines.pages.DescribeOutcome
+import co.datapipelines.pages.DescribeRequest
+import co.datapipelines.pages.DesignKind
+import co.datapipelines.pages.PagesErrorCodes
+import co.datapipelines.pages.PagesType
+import co.datapipelines.pages.PipelineParameter
+import co.datapipelines.pages.PortableDesign
+import co.datapipelines.pages.SourceReader
+import co.datapipelines.pipeline.CreateLifecycle
+import co.datapipelines.pipeline.NewPipeline
+import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.pipeline.WriteSurface
 import co.datapipelines.typesystem.guard.WriterBusy
-import co.datapipelines.web.pipelines.PromotionStepOutcome
+import co.datapipelines.web.api.ApiErrorCatalog
 import co.datapipelines.web.pipelines.PromotionInventoryService
+import co.datapipelines.web.pipelines.PromotionStepOutcome
 import co.datapipelines.web.pipelines.RetainedExposure
 import co.datapipelines.web.pipelines.RetainedPageRoots
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -2127,6 +2144,235 @@ class PromotionTwoDeploymentE2eTest {
             }
             staged(send())
         }
+    }
+
+    @Test
+    @Order(94)
+    fun `signed design controls and closed field mutations exercise ordinary and staged peer ingress`() {
+        val cases = DesignOffers()
+        for (staging in listOf(false, true)) {
+            for (kind in DesignKind.entries) {
+                val workspace = UUID.randomUUID()
+                val slug = "offer-$workspace"
+                uatJdbc.execute("INSERT INTO workspaces (id,name,display_name) VALUES ('$workspace','$slug','Incoming')")
+                val fixture = DirectOffer(workspace, slug, kind, staging)
+                val valid = cases.control(kind)
+                fixture.submit(valid, 1, null)
+                fixture.verify(valid)
+                for ((invalid, code) in cases.refusals(kind)) {
+                    val before = fixture.snapshot()
+                    fixture.submit(invalid, 2, code)
+                    fixture.snapshot() shouldBe before
+                }
+            }
+        }
+        for (hint in listOf(false, true)) cases.selectorOffer(hint)
+    }
+
+    private data class OfferPin(
+        val family: String,
+        val name: String,
+        val hash: String,
+        val identity: String,
+    )
+
+    private inner class DirectOffer(
+        private val workspace: UUID,
+        private val slug: String,
+        private val kind: DesignKind,
+        private val staging: Boolean,
+    ) {
+        private val family = kind.name.lowercase()
+        private val heads = "${family}s"
+        private val versions = "${family}_versions"
+
+        fun snapshot(): List<String> =
+            listOf(heads, versions, "promotion_staged_version", "promotion_receive", "promotion_receipt").map { table ->
+                val query = "SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text),'[]')::text FROM $table t WHERE workspace_id='$workspace'"
+                uatJdbc.scalar(query)
+            }
+
+        fun submit(
+            definition: String,
+            version: Int,
+            code: String?,
+            pins: List<OfferPin> = emptyList(),
+        ) {
+            val portable =
+                pins.map { pin ->
+                    mapper.createObjectNode().put("family", pin.family).put("name", pin.name).put("version", 1).put("body_hash", pin.hash)
+                }
+            val requirements = pins.map { PromotionEnvelopeV1Helper.buildPin(it.family, listOf(it.identity), 1, it.hash) }
+            val bytes = """{"definition":$definition,"version":$version,"pins":$portable}""".toByteArray()
+            val offer = PortableDesign.decode(kind, bytes, 1, bytes.size, 64)
+            val entry = PromotionEnvelopeV1Helper.buildEntry(listOf(offer.name), version, offer.digest, mapper.readTree(bytes) as ObjectNode, requirements)
+            val step = PromotionEnvelopeV1Helper.buildStep(slug, family, listOf(entry), stageRequired = staging)
+            val api = checkNotNull(uat).getBean(PromotionInventoryService::class.java)
+            val facts = api.inventoryOf(slug).families.getValue("page").capabilities
+            val stamp = (facts[RetainedExposure.CAPABILITY] as Map<*, *>)["stamp"] as String
+            val signed = PromotionEnvelopeV1Helper.signStep(step.put("exposure_stamp", stamp))
+            val response = pushTo(portUat, key = SERVER_KEY, body = signed.toString())
+            val status = code?.let { ApiErrorCatalog.statusFor(it).value() } ?: 200
+            assertEquals(status, response.statusCode(), response.body().take(BODY_CLUE_CHARS))
+            if (code != null) errorCodeOf(response) shouldBe code
+        }
+
+        fun verify(body: String) {
+            val rows = snapshot()
+            val accepted =
+                if (staging) {
+                    rows.take(2) shouldBe listOf("[]", "[]")
+                    val stage = mapper.readTree(rows[2]).single()
+                    stage.path("family").asText() shouldBe family
+                    val bytes = stage.path("portable_bytes").asText().removePrefix("\\x").chunked(2).map { it.toInt(16).toByte() }
+                    mapper.readTree(bytes.toByteArray()).path("definition")
+                } else {
+                    rows[2] shouldBe "[]"
+                    mapper.readTree(rows[0]).single().path("current_version").asInt() shouldBe 1
+                    mapper.readTree(rows[1]).single().path("body_json")
+                }
+            accepted shouldBe mapper.readTree(body)
+            mapper.readTree(rows.last()).size() shouldBe 1
+        }
+    }
+
+    private inner class DesignOffers {
+        fun control(kind: DesignKind): String = if (kind == DesignKind.SHAPE) staffShape.decodeToString() else content
+
+        fun refusals(kind: DesignKind): List<Pair<String, String>> {
+            if (kind == DesignKind.SHAPE) {
+                val extra = staffShape.decodeToString().replace(""""label":"Name"""", """"label":"Name","extra":true""")
+                return listOf(extra to PagesErrorCodes.SHAPE_INVALID_DESIGN)
+            }
+            // PagesValidationCasesTest: unknown property, active HTML, authored style and system selector.
+            return listOf(
+                content.replace(""""text":"Welcome"""", """"text":"Welcome","color":"red"""") to PagesErrorCodes.PAGE_INVALID_DESIGN,
+                content.replace(html, "<p>Hi</p><script>alert(1)</script>") to PagesErrorCodes.PAGE_UNSAFE_HTML,
+                content.replace(html, """<p style=\"color:red\">Hi</p>""") to PagesErrorCodes.PAGE_UNSAFE_HTML,
+            )
+        }
+
+        fun selectorOffer(hint: Boolean) {
+            val workspace = UUID.randomUUID()
+            val slug = "selector-$workspace"
+            uatJdbc.execute("INSERT INTO workspaces (id,name,display_name) VALUES ('$workspace','$slug','Diagnostic')")
+            val service = checkNotNull(uat)
+            val setup = PagesPromotionProbe(service, workspace, UUID.fromString(ADMIN_USER_ID))
+            val shape = setup.seedShape(staffShape)
+            val repository = service.getBean(PipelineRepository::class.java)
+            val pipeline = seedPipeline(workspace, "people/staff-directory")
+            val row = requireNotNull(repository.findVersionDetail(workspace, pipeline, 1))
+            val refs =
+                listOf(
+                    OfferPin("shape", shape.name, shape.digest, shape.name),
+                    OfferPin("pipeline", "people/staff-directory", row.bodyHash, pipeline.toString()),
+                )
+            // As in the command fixture, supply metadata only. The production compiler, canonical
+            // codec, peer parser, authenticated receive, writer and both admission paths stay live.
+            val compilation = service.getBean(DesignCompilation::class.java)
+            val provider = DesignCompilation::class.java.getDeclaredField("reader").apply { isAccessible = true }
+            val original = provider.get(compilation)
+            try {
+                provider.set(compilation, selectorMetadata())
+                val ingress = DirectOffer(workspace, slug, DesignKind.PAGE, hint)
+                ingress.submit(listing, 1, null, refs)
+                ingress.verify(listing)
+                val expected = ingress.snapshot()
+                val reserved = listing.replace(""""inputs":{"job":""", """"inputs":{"workspace_id":""")
+                ingress.submit(reserved, 2, PagesErrorCodes.PAGE_RESERVED_SELECTOR, refs)
+                ingress.snapshot() shouldBe expected
+            } finally {
+                provider.set(compilation, original)
+            }
+        }
+
+        private val actor = UUID.fromString(ADMIN_USER_ID)
+        private val jdbc get() = JdbcTemplate(checkNotNull(uat).getBean("dataSource", DataSource::class.java))
+        private val context get() = checkNotNull(uat)
+        private fun seedPipeline(
+            workspace: UUID,
+            name: String,
+            initial: CreateLifecycle = CreateLifecycle.RELEASED,
+        ): UUID {
+            val template = "$name.sql"
+            val id = UUID.randomUUID()
+            jdbc.update(
+                """
+                INSERT INTO templates (id, name, display_name, description, current_version, workspace_id, created_by)
+                VALUES (?, ?, 'Restore', '', 1, ?, ?)
+                """.trimIndent(),
+                id,
+                template,
+                workspace,
+                actor,
+            ) shouldBe 1
+            jdbc.update(
+                """
+                INSERT INTO template_versions (template_id, version, engine, dialect, is_library, imports_json,
+                    body, body_hash, status, created_by, released_by, released_at)
+                VALUES (?, 1, 'freemarker', 'POSTGRES', FALSE, '[]'::jsonb, 'SELECT 1', 'restore-hash', 'RELEASED', ?, ?, NOW())
+                """.trimIndent(),
+                id,
+                actor,
+                actor,
+            ) shouldBe 1
+            val pipeline = NewPipeline(UUID.randomUUID(), name, "Read", "", actor)
+            val body =
+                """
+                {"schema_version":1,"name":"$name","display_name":"Read","description":"",
+                 "nodes":[{"id":"n1","type":"DQL","source":"tempdb","template":{"id":"$template","version":1}}]}
+                """.trimIndent()
+            context
+                .getBean(
+                    PipelineRepository::class.java,
+                ).create(workspace, pipeline, body, actor, initial, WriteSurface.SESSION)
+            return pipeline.id
+        }
+        private fun selectorMetadata() =
+            object : SourceReader by ClosedDesignReader() {
+                override fun describe(request: DescribeRequest) =
+                    DescribeOutcome.Described(
+                        CallerKind.SQL,
+                        listOf(PipelineParameter("job", PagesType.STRING, true)),
+                        setOf("job"),
+                        listOf(ColumnFact("display_name", PagesType.STRING, false), ColumnFact("job_title", PagesType.STRING, false)),
+                    )
+            }
+
+        private val html = """<p>Read <a href=\"/faq\">the FAQ</a></p>"""
+        private val content =
+            """
+            {"name":"About","site":"community","route":"/about","title":"About us",
+             "metadata":{"description":"Who we are","index":true},"layout":"single-column@1",
+             "theme":{"preset":"light"},"access_policy":"public-directory",
+             "slots":{"main":[
+               {"id":"intro","component":"heading@1","props":{"text":"Welcome"}},
+               {"id":"body","component":"text@1","props":{"text":"Use {{ x }} and <b>literal</b>"}},
+               {"id":"block","component":"passive-html@1","props":{"html":"$html"}},
+               {"id":"nav","component":"navigation@1","props":{"links":[{"label":"Home","path":"/"}]}}]},
+             "parameters":{},"bindings":{}}
+            """.trimIndent()
+
+        private val listing =
+            """
+            {"name":"Directory","site":"community","route":"/directory","title":"Directory",
+             "metadata":{"description":"People","index":true},"layout":"single-column@1",
+             "theme":{"preset":"light"},"access_policy":"public-directory",
+             "slots":{"main":[{"id":"staff","component":"table@1","binding":"people",
+               "props":{"caption":"Staff","columns":[{"field":"name","label":"Name"},{"field":"title","label":"Title"}]}}]},
+             "parameters":{"title_filter":{"from":"query","type":"STRING","label":"Title","nullable":true}},
+             "bindings":{"people":{"pipeline":"people/staff-directory@1","shape":"StaffSummary@1/public",
+               "cardinality":"many","required":true,"inputs":{"job":{"parameter":"title_filter"}},
+               "fields":{"name":"display_name","title":"job_title"}}}}
+            """.trimIndent()
+
+        private val staffShape =
+            """
+            {"name":"StaffSummary","fields":[
+              {"id":"name","label":"Name","type":"STRING","nullable":false},
+              {"id":"title","label":"Title","type":"STRING","nullable":false}],
+             "projections":{"public":["name","title"],"editor":["name","title"]}}
+            """.trimIndent().toByteArray()
     }
 
     private fun receiverDesignSnapshot(): List<String> =

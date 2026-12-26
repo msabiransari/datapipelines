@@ -78,7 +78,10 @@ class PagesDestinationsTest {
         val result = Pages.sampleRenderer().render(compiled(body).design, englishSite, null, 1, RenderRequest.MAX_RESPONSE_BYTES)
         val doc = Jsoup.parse((result as SampleResult.Document).text)
         doc.select("[href]").size shouldBe 0
-        for (label in listOf("Home", "the FAQ", "out")) doc.text() shouldContain label
+        for (label in listOf("Home", "the FAQ", "out", "Read", "Use {{ x }} and <b>literal</b>")) {
+            doc.text() shouldContain label
+        }
+        doc.select("b,script,form,a[href],[hx-get],[hx-post]").size shouldBe 0
     }
 
     @Test
