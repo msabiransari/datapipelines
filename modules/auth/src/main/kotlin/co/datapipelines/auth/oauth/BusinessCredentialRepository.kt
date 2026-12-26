@@ -122,6 +122,22 @@ class BusinessCredentialRepository(
             mapOf("principal" to principalId, "limit" to limit),
         ) { rs, _ -> BusinessCandidateRow(rs.getObject("id", UUID::class.java), rs.getObject("tenant_id", UUID::class.java)) }
 
+    /**
+     * Every tenant [principalId] is named in: by an active assignment of any time, or by a hold. A tenant without a current
+     * assignment is still asked about, because a hold or an overlap there is a conflict and never an absence.
+     */
+    fun namedTenants(
+        principalId: UUID,
+        limit: Int,
+    ): List<UUID> =
+        jdbc.query(
+            "SELECT tenant_id FROM business_auth.assignments WHERE principal_id = :principal AND scope = 'tenant' " +
+                "AND (status = 'ACTIVE' OR hold_assignment_id IS NOT NULL) " +
+                "UNION SELECT tenant_id FROM business_auth.assignment_hold_members WHERE principal_id = :principal " +
+                "ORDER BY tenant_id LIMIT :limit",
+            mapOf("principal" to principalId, "limit" to limit),
+        ) { rs, _ -> rs.getObject("tenant_id", UUID::class.java) }
+
     /** The reserved code of a role; codes are never reused, so an id keeps the code it was created with. */
     fun roleCode(roleId: UUID): String? =
         jdbc

@@ -2,6 +2,7 @@ package co.datapipelines.auth.oauth.web
 
 import co.datapipelines.auth.oauth.AttemptCookie
 import co.datapipelines.auth.oauth.AuthorizeOutcome
+import co.datapipelines.auth.oauth.BusinessAttemptCookie
 import co.datapipelines.auth.oauth.OauthError
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
@@ -61,6 +62,11 @@ class OauthAnswers(
             is AuthorizeOutcome.LoginRequired -> {
                 response.addCookie(AttemptCookie.of(outcome.locator, outcome.ttlSeconds))
                 response.sendRedirect(request.contextPath + LOGIN)
+            }
+
+            is AuthorizeOutcome.UpstreamRequired -> {
+                response.addCookie(BusinessAttemptCookie.of(outcome.locator, outcome.ttlSeconds))
+                response.sendRedirect(outcome.location)
             }
 
             is AuthorizeOutcome.Local -> {

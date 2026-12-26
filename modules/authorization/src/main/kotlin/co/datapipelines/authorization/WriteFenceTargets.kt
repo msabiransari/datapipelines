@@ -15,6 +15,8 @@ object WriteFenceTargets {
 
     /** The operation and resource parts of an [entryBinding] fence (#1338). */
     const val ENTRY_BINDING_OPERATION = "entry_binding"
+    internal const val IDENTITY_LINK_OPERATION = "identity_link"
+    internal const val SIGN_IN_RESOURCE = "sign_in"
     const val ENTRY_RESOURCE = "entry"
 
     fun client(
@@ -103,6 +105,16 @@ object WriteFenceTargets {
         clientId: UUID,
         uriSha256Hex: String,
     ): FenceTarget = operationBinding(namespace, "client_redirect:$clientId", clientId.toString(), uriSha256Hex)
+
+    /**
+     * Narrow fence of one exact identity link at the provider that verified it (#1239, for #1254). Every session and grant
+     * signed in through the link carries it; those of the same person's other links do not.
+     */
+    fun identityLink(
+        namespace: String,
+        providerId: UUID,
+        linkId: UUID,
+    ): FenceTarget = operationBinding(namespace, "$IDENTITY_LINK_OPERATION:$providerId", linkId.toString(), SIGN_IN_RESOURCE)
 
     /** Narrow fence for one `(principal, tenant)` membership (#1293, #1325). */
     fun membership(

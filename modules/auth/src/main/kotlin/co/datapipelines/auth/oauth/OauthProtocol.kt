@@ -183,6 +183,15 @@ sealed interface AuthorizeOutcome {
         override fun toString(): String = "LoginRequired(ttlSeconds=$ttlSeconds)"
     }
 
+    /** A Business request that signs in at its provider first; the browser keeps [locator] in its Business attempt cookie. */
+    class UpstreamRequired(
+        val location: String,
+        val locator: String,
+        val ttlSeconds: Long,
+    ) : AuthorizeOutcome {
+        override fun toString(): String = "UpstreamRequired(ttlSeconds=$ttlSeconds)"
+    }
+
     /** Nothing about the request is verified enough to leave this server. */
     data class Local(
         val error: OauthError,

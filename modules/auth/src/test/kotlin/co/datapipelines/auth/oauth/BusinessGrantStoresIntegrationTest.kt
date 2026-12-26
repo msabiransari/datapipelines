@@ -36,12 +36,17 @@ class BusinessGrantStoresIntegrationTest {
 
     @BeforeAll
     fun seed() {
-        listOf("oauth_grants", "oauth_families").forEach { table ->
+        listOf(
+            "business_auth.oauth_grants",
+            "business_auth.oauth_families",
+            "business_auth.assignments",
+            "business_auth.assignment_hold_members",
+            "business_auth.client_entries",
+            "public.auth_entry_approvals",
+        ).forEach { table ->
             owner
-                .queryForList(
-                    "SELECT conname FROM pg_constraint WHERE conrelid = 'business_auth.$table'::regclass AND contype = 'f'",
-                    String::class.java,
-                ).forEach { owner.execute("ALTER TABLE business_auth.$table DROP CONSTRAINT $it") }
+                .queryForList("SELECT conname FROM pg_constraint WHERE conrelid = '$table'::regclass AND contype = 'f'", String::class.java)
+                .forEach { owner.execute("ALTER TABLE $table DROP CONSTRAINT $it") }
         }
         owner.update("INSERT INTO business_auth.principals (id, kind) VALUES (?, 'human')", human)
         owner.update(
@@ -82,6 +87,105 @@ class BusinessGrantStoresIntegrationTest {
         owner.update("UPDATE business_auth.client_audiences SET state = 'DISABLED', disabled_at = now() WHERE client_id = ?", client)
         credentials.approvesAudience(client, audience) shouldBe false
     }
+
+    @Test
+    fun `the entries of a return are only those approved for exactly it`() {
+        val origin = "https://app.example.test"
+        val tenant = UUID.randomUUID()
+        val open = entry(origin, "$origin/cb")
+        val fixed = entry(origin, "$origin/cb", tenant = tenant)
+        entry(origin, "$origin/cb", approval = "WITHDRAWN")
+        entry(origin, "$origin/cb", status = "ENDED")
+        entry(null, "$origin/cb")
+
+        fun choices(
+            kind: String = "browser",
+            from: String? = origin,
+            redirect: String = "$origin/cb",
+            audience: String = ENTRY_AUDIENCE,
+        ) = credentials.approvedEntries(client, audience, kind, from, redirect).toSet()
+        choices() shouldBe setOf(BusinessEntryChoice(open, null), BusinessEntryChoice(fixed, tenant))
+        choices(kind = "native", from = null).size shouldBe 1
+        listOf(
+            choices(from = "https://other.example.test"),
+            choices(redirect = "$origin/other"),
+            choices(audience = "https://x.example"),
+        ) shouldBe
+            List(3) { emptySet<BusinessEntryChoice>() }
+        credentials.approvedEntries(UUID.randomUUID(), ENTRY_AUDIENCE, "browser", origin, "$origin/cb") shouldBe emptyList()
+    }
+
+    /** One entry of the client with its approval; returns the provider it is approved for. */
+    private fun entry(
+        origin: String?,
+        redirect: String,
+        tenant: UUID? = null,
+        approval: String = "ACTIVE",
+        status: String = "ACTIVE",
+    ): UUID {
+        val provider = UUID.randomUUID()
+        val approvalId = UUID.randomUUID()
+        val kind = if (origin == null) "native" else "browser"
+        owner.update(
+            "INSERT INTO public.auth_entry_approvals (approval_id, side, provider_id, provider_revision, kind, origin, redirect, " +
+                "actor_user_id, state, ended_at) VALUES (?, 'business', ?, 1, ?, ?, ?, ?, ?, " +
+                "CASE WHEN ? = 'ACTIVE' THEN NULL ELSE now() END)",
+            approvalId,
+            provider,
+            kind,
+            origin,
+            redirect,
+            human,
+            approval,
+            approval,
+        )
+        owner.update(
+            "INSERT INTO business_auth.client_entries (entry_id, installation_id, app_key, client_id, client_kind, client_revision, " +
+                "provider_binding_id, provider_binding_revision, approval_id, approval_revision, provider_id, provider_revision, " +
+                "audience, fixed_tenant_id, status, ended_at) VALUES (gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), ?, ?, 1, " +
+                "gen_random_uuid(), 1, ?, 1, ?, 1, ?, ?, ?, CASE WHEN ? = 'ACTIVE' THEN NULL ELSE now() END)",
+            client,
+            kind,
+            approvalId,
+            provider,
+            ENTRY_AUDIENCE,
+            tenant,
+            status,
+            status,
+        )
+        return provider
+    }
+
+    @Test
+    fun `every tenant a person holds or is held in is named once`() {
+        val person = UUID.randomUUID()
+        val tenants = List(3) { UUID.randomUUID() }.sortedBy { it.toString() }
+        assignment(person, tenants[0], "ACTIVE")
+        assignment(person, tenants[0], "DISABLED")
+        assignment(person, tenants[1], "DISABLED")
+        owner.update(
+            "INSERT INTO business_auth.assignment_hold_members (assignment_id, principal_id, tenant_id, phase) " +
+                "VALUES (gen_random_uuid(), ?, ?, 'active')",
+            person,
+            tenants[2],
+        )
+        credentials.namedTenants(person, 10) shouldBe listOf(tenants[0], tenants[2])
+        credentials.namedTenants(person, 1) shouldBe listOf(tenants[0])
+        credentials.namedTenants(UUID.randomUUID(), 10) shouldBe emptyList()
+    }
+
+    private fun assignment(
+        person: UUID,
+        tenant: UUID,
+        status: String,
+    ) = owner.update(
+        "INSERT INTO business_auth.assignments (id, principal_id, principal_kind, role_namespace, role_id, standard_role_id, scope, " +
+            "tenant_id, provenance, valid_from, status) " +
+            "SELECT gen_random_uuid(), ?, 'human', 'standard', r, r, 'tenant', ?, 'test', now(), ? FROM gen_random_uuid() r",
+        person,
+        tenant,
+        status,
+    )
 
     @Test
     fun `only a stored public key inside its time is usable and a managed one is never found`() {
@@ -278,5 +382,6 @@ class BusinessGrantStoresIntegrationTest {
     private companion object {
         const val ADMIN_ROLE = "00000000-0000-4000-8000-00000000b100"
         const val LIFE = 900L
+        const val ENTRY_AUDIENCE = "https://api.example.test/entry"
     }
 }

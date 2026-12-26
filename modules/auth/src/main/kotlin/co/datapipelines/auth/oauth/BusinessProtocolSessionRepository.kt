@@ -1,5 +1,6 @@
 package co.datapipelines.auth.oauth
 
+import co.datapipelines.auth.business.BusinessSessionClosing
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
@@ -36,6 +37,8 @@ data class StoredProtocolSession(
     val row: ProtocolSessionRow,
     val live: Boolean,
     val lastActivityAt: Instant,
+    /** The tenant of the selected assignment; null at the Business scope and while nothing is selected. */
+    val selectedTenantId: UUID?,
 )
 
 /** A live bearer of one session, at the revisions it was issued for. */
@@ -125,6 +128,39 @@ class BusinessProtocolSessionRepository(
                 mapOf("key" to key, "idle" to SessionLimits.IDLE.toSeconds()),
                 MAPPER,
             ).singleOrNull()
+
+    /**
+     * Ends the session with its bearers, page proof, family and grants in one statement. Its fence is not closed here: the
+     * caller has already ended every write the session admitted. False when it was over before.
+     */
+    fun end(sid: UUID): Boolean = jdbc.jdbcTemplate.queryForObject(BusinessSessionClosing.closing("s.sid = ?"), Int::class.java, sid) == 1
+
+    /** Withholds a session whose end waits for its admitted writes. Its revisions stay, so the same end can be asked for again. */
+    fun markPending(sid: UUID): Boolean =
+        jdbc.update(
+            "UPDATE business_auth.sessions SET state = 'PENDING_TRANSITION', updated_at = pg_catalog.clock_timestamp() " +
+                "WHERE sid = :sid AND protocol AND state IN ('NO_ACCESS', 'CHOOSING', 'ACTIVE', 'ACTING')",
+            mapOf("sid" to sid),
+        ) == 1
+
+    /** The transition of [sid] that has not settled yet, whatever began it. */
+    fun pendingTransition(sid: UUID): UUID? =
+        jdbc
+            .query(
+                "SELECT transition_id FROM public.write_transitions WHERE sid = :sid AND namespace = 'business' AND state = 'pending' " +
+                    "ORDER BY created_at DESC, transition_id LIMIT 1",
+                mapOf("sid" to sid),
+            ) { rs, _ -> rs.getObject("transition_id", UUID::class.java) }
+            .singleOrNull()
+
+    /** The open family every credential of [sid] belongs to; without one the session gives nothing. */
+    fun openFamily(sid: UUID): UUID? =
+        jdbc
+            .query(
+                "SELECT id FROM business_auth.oauth_families WHERE session_id = :sid AND kind = 'code_child' AND state = 'OPEN'",
+                mapOf("sid" to sid),
+            ) { rs, _ -> rs.getObject("id", UUID::class.java) }
+            .singleOrNull()
 
     /**
      * Adds a bearer for the current revisions of a session whose row the caller holds, and closes the oldest beyond
@@ -228,7 +264,8 @@ class BusinessProtocolSessionRepository(
                 "identity_link_id, evidence_proof_id, pins_json::text AS pins, session_revision, context_revision, restore_epoch, " +
                 "created_at, expires_at, last_activity_at, (state NOT IN ('ENDED', 'EXPIRED', 'REVOKED') " +
                 "AND expires_at > pg_catalog.clock_timestamp() " +
-                "AND last_activity_at + make_interval(secs => :idle) > pg_catalog.clock_timestamp()) AS live"
+                "AND last_activity_at + make_interval(secs => :idle) > pg_catalog.clock_timestamp()) AS live, " +
+                "(SELECT a.tenant_id FROM business_auth.assignments a WHERE a.id = sessions.selected_assignment_id) AS selected_tenant_id"
 
         val MAPPER =
             RowMapper { rs: ResultSet, _: Int ->
@@ -254,6 +291,7 @@ class BusinessProtocolSessionRepository(
                         ),
                     live = rs.getBoolean("live"),
                     lastActivityAt = rs.getTimestamp("last_activity_at").toInstant(),
+                    selectedTenantId = rs.getObject("selected_tenant_id", UUID::class.java),
                 )
             }
     }

@@ -35,14 +35,22 @@ class BusinessSignInStoresIntegrationTest {
 
     @BeforeAll
     fun dropForeignKeys() {
-        listOf("oauth_attempts", "oauth_codes", "oauth_sign_in_proofs", "opening_grants", "sessions", "session_bearers", "page_proofs")
-            .forEach { table ->
-                owner
-                    .queryForList(
-                        "SELECT conname FROM pg_constraint WHERE conrelid = 'business_auth.$table'::regclass AND contype = 'f'",
-                        String::class.java,
-                    ).forEach { owner.execute("ALTER TABLE business_auth.$table DROP CONSTRAINT $it") }
-            }
+        listOf(
+            "oauth_attempts",
+            "oauth_codes",
+            "oauth_families",
+            "oauth_sign_in_proofs",
+            "opening_grants",
+            "sessions",
+            "session_bearers",
+            "page_proofs",
+        ).forEach { table ->
+            owner
+                .queryForList(
+                    "SELECT conname FROM pg_constraint WHERE conrelid = 'business_auth.$table'::regclass AND contype = 'f'",
+                    String::class.java,
+                ).forEach { owner.execute("ALTER TABLE business_auth.$table DROP CONSTRAINT $it") }
+        }
     }
 
     @Test
@@ -189,7 +197,7 @@ class BusinessSignInStoresIntegrationTest {
             val locator = digest()
             sessions.insert(row, locator)
             val stored = sessions.findByLocator(locator).shouldNotBeNull()
-            stored shouldBe StoredProtocolSession(row, live = true, lastActivityAt = row.createdAt)
+            stored shouldBe StoredProtocolSession(row, live = true, lastActivityAt = row.createdAt, selectedTenantId = null)
             transactions.execute { sessions.findForShare(row.sid) } shouldBe stored
             transactions.execute { sessions.findForUpdate(row.sid) } shouldBe stored
         }
@@ -269,6 +277,64 @@ class BusinessSignInStoresIntegrationTest {
             row.sid,
         ) shouldBe 1
     }
+
+    @Test
+    fun `an ended session takes its family and its credentials with it`() {
+        val row = active().also { sessions.insert(it, digest()) }
+        sessions.openFamily(row.sid).shouldBeNull()
+        val family = family(row.sid)
+        sessions.openFamily(row.sid) shouldBe family
+        val bearer = digest()
+        sessions.addBearer(SessionBearerRow(row.sid, row.clientId, 1, 1, 1), bearer, now(), now().plusSeconds(600))
+        listOf(sessions.end(row.sid), sessions.end(row.sid)) shouldBe listOf(true, false)
+        sessions.find(row.sid)?.live shouldBe false
+        sessions.findBearer(bearer).shouldBeNull()
+        sessions.openFamily(row.sid).shouldBeNull()
+        owner.queryForObject("SELECT close_cause FROM business_auth.oauth_families WHERE id = ?", String::class.java, family) shouldBe
+            "session_closed"
+    }
+
+    @Test
+    fun `a withheld session keeps its revisions and names the transition it waits for`() {
+        val row = active().also { sessions.insert(it, digest()) }
+        sessions.pendingTransition(row.sid).shouldBeNull()
+        listOf(sessions.markPending(row.sid), sessions.markPending(row.sid)) shouldBe listOf(true, false)
+        val held = sessions.find(row.sid).shouldNotBeNull()
+        held.row shouldBe row.copy(state = "PENDING_TRANSITION")
+        val transition = logout(row.sid)
+        sessions.pendingTransition(row.sid) shouldBe transition
+        sessions.pendingTransition(UUID.randomUUID()).shouldBeNull()
+    }
+
+    private fun family(sid: UUID): UUID =
+        UUID.randomUUID().also {
+            owner.update(
+                "INSERT INTO business_auth.oauth_families (id, kind, client_id, session_id, created_at, expires_at) " +
+                    "VALUES (?, 'code_child', ?, ?, now(), now() + INTERVAL '1 hour')",
+                it,
+                UUID.randomUUID(),
+                sid,
+            )
+        }
+
+    private fun logout(sid: UUID): UUID =
+        UUID.randomUUID().also {
+            owner.update(
+                """
+                INSERT INTO public.write_transitions (transition_id, command_id, command_digest, caller_kind, caller_id, client_id,
+                    subject_id, sid, action, namespace, scope, target_ref, target_pins_json, original_proof_digest, proof_digest,
+                    proof_expires_at, proof_kind, expected_revision, pending_revision, active_revision)
+                VALUES (?, ?, ?, 'human', 'person', 'client', 'person', ?, 'session.logout', 'business', 'business', 'session',
+                    '{"v": 1, "action": "session.logout"}', ?, ?, now() + INTERVAL '1 minute', 'browser', 1, 2, 1)
+                """.trimIndent(),
+                it,
+                digest(),
+                digest(),
+                sid,
+                digest(),
+                digest(),
+            )
+        }
 
     @Test
     fun `each kind of opaque value has its own digest`() {

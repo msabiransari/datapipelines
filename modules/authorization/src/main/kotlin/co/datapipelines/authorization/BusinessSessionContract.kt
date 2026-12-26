@@ -125,7 +125,10 @@ sealed interface SessionOpenOutcome {
     }
 }
 
-/** Opens a browser session from exactly one opening credential (#1239 §A.2). */
+/**
+ * Opens a browser session from exactly one opening credential (#1239 §A.2). The application's `OAuthBrowserSessionWriter`
+ * stores the session, its bearer and its page proof in the very transaction that spends the credential.
+ */
 fun interface SessionIssuer {
     fun open(request: SessionOpenRequest): SessionOpenOutcome
 }

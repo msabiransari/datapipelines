@@ -126,6 +126,9 @@ class BusinessResourceTokens(
     companion object {
         const val TENANT_SCOPE = "tenant"
         const val BUSINESS_SCOPE = "business"
+
+        /** What a person's sign-in asks for: a session. What the session may do is decided by its selection alone. */
+        const val SESSION_SCOPE = "business:session"
         private const val CLIENT_ID = "client_id"
         private const val PRINCIPAL_TYPE = "principal_type"
         private const val SCOPE = "scope"

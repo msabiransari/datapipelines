@@ -156,6 +156,19 @@ sealed interface ClosureScope {
                 audience: String,
             ): Authority = binding(namespace, "provider_binding:$providerId", clientId.toString(), audience)
 
+            /** The closure of one exact identity link; the counterpart of [WriteFenceTargets.identityLink]. */
+            fun identityLink(
+                namespace: String,
+                providerId: UUID,
+                linkId: UUID,
+            ): Authority =
+                binding(
+                    namespace,
+                    "${WriteFenceTargets.IDENTITY_LINK_OPERATION}:$providerId",
+                    linkId.toString(),
+                    WriteFenceTargets.SIGN_IN_RESOURCE,
+                )
+
             fun serviceKey(
                 namespace: String,
                 clientId: UUID,

@@ -156,6 +156,12 @@ interface SignInProofVerifier {
         binding: SignInProofBinding,
     ): SignInProofVerdict
 
+    /**
+     * Spends the sealed evidence behind an unbound [session], which has no proof value of its own: only the verified
+     * session reaches it. Joins the caller's transaction like [consume].
+     */
+    fun consumeEvidence(session: VerifiedBusinessSession): SignInProofVerdict
+
     /** Reads a status proof for exactly [transitionId]; it stays valid until it expires and changes nothing. */
     fun readStatus(
         proof: String,
