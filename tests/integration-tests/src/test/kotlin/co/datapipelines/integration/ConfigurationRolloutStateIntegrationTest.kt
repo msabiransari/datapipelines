@@ -242,7 +242,7 @@ class ConfigurationRolloutStateIntegrationTest {
             store.damage("values_json", "jsonb_set(values_json - '$BATCH', '{$WINDOW}', '\"mistyped\"')")
             val base = broken.head()
             val valid = mapOf("TEST_WINDOW_DAYS" to "21", "TEST_BATCH_SIZE" to "80")
-            val others = metadataFingerprint(broken.database).filterKeys { !it.startsWith("system_config") }
+            val beforeBoot = broken.unrelatedData()
 
             fun repair(
                 site: FleetInstallation,
@@ -250,12 +250,16 @@ class ConfigurationRolloutStateIntegrationTest {
             ) = command(ADDITIVE, site, "config-reset", *commandFlags(base, UUID.randomUUID()), stdin = Proposals.of(*changes))
             store.changesNothing {
                 launch(ADDITIVE, broken, environment = valid).shouldRefuseToStart("(missing_managed_value)")
+            }
+            val others = broken.unrelatedData()
+            others.withoutReconciliation() shouldBe beforeBoot.withoutReconciliation()
+            store.changesNothing {
                 command(ADDITIVE, broken, "config-export").shouldRefuse("missing_managed_value")
                 repair(broken, change(9)).shouldRefuse("missing_managed_value")
             }
             store.accepts { repair(broken, change(9), """{"key":"$BATCH","action":"reset"}""").payload() }
             broken.auditedEvents("repair") shouldBe 1
-            metadataFingerprint(broken.database).filterKeys { it in others } shouldBe others
+            broken.unrelatedData() shouldBe others
             val again = broken.copy("rollout_repaired_business")
             val boots =
                 listOf(broken to false, again to true).map { (site, business) ->
