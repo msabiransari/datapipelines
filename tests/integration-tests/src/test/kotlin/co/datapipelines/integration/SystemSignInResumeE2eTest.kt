@@ -1,11 +1,14 @@
 package co.datapipelines.integration
 
+import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeIn
 import io.kotest.matchers.maps.shouldContainKey
 import io.kotest.matchers.maps.shouldNotContainKey
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.restassured.RestAssured.given
+import io.restassured.http.ContentType
 import io.restassured.response.Response
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
@@ -166,7 +169,44 @@ class SystemSignInResumeE2eTest {
         codes(email) shouldBe 1
     }
 
+    /** Only the exact protocol forms are free of the page's token, and they gain nothing from the session that comes along. */
+    @Test
+    fun `beside the protocol forms a posted form needs the page's token, and a session cookie opens no protocol form`() {
+        val browser = OauthLiveBrowser(live.port, database)
+        val email = email()
+        browser.finish(email, primary(SignIn.PASSWORD, browser, email)).location shouldBe "/dashboard"
+
+        listOf(TOKEN, REVOKE).forEach { form ->
+            withClue(form) {
+                val answer = post(form, browser.cookies)
+                answer.statusCode shouldBe BAD_REQUEST
+                answer.jsonPath().getString("error") shouldBe "invalid_request"
+            }
+        }
+        listOf("$TOKEN/", "$REVOKE/", "/logout").forEach { neighbour ->
+            withClue(neighbour) { post(neighbour, browser.cookies).statusCode shouldBe FORBIDDEN }
+        }
+        // The refused sign-out ended nothing; the same browser's own form ends the session.
+        OauthLiveClient.returned(client().authorize(browser.cookies).header("Location")) shouldContainKey "code"
+        browser.signOut().statusCode shouldBe FOUND
+        client().authorize(browser.cookies).header("Location") shouldBe "/login"
+    }
+
     // ------------------------------------------------------------------ the browser
+
+    /** A form posted with the browser's cookies and without the page's token, from no page this application served. */
+    private fun post(
+        path: String,
+        cookies: Map<String, String>,
+    ): Response =
+        given()
+            .port(live.port)
+            .cookies(cookies)
+            .contentType(ContentType.URLENC)
+            .formParam("grant_type", "authorization_code")
+            .redirects()
+            .follow(false)
+            .post(path)
 
     private fun client() = OauthLiveClient(installation.browser, live.port)
 
@@ -211,6 +251,10 @@ class SystemSignInResumeE2eTest {
         const val NEW_PASSWORD = "Resume-Test-Passphrase-2"
         const val OK = 200
         const val FOUND = 302
+        const val BAD_REQUEST = 400
+        const val FORBIDDEN = 403
+        const val TOKEN = "/oauth2/token"
+        const val REVOKE = "/oauth2/revoke"
         const val EMAIL_CHARS = 12
         val REFRESH = Regex("""content="0;url=([^"]+)"""")
     }
