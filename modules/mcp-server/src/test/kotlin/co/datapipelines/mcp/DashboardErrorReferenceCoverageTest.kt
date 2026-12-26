@@ -255,6 +255,10 @@ class DashboardErrorReferenceCoverageTest {
 
     private val notTraced: Map<String, String> =
         mapOf(
+            "Authority" to
+                "Provider.kt names its own sealed interface. Pages' policy and selection ports declare no Authority type " +
+                "and no producer of the four routes calls them. " +
+                "DirectDesignSelection.kt raises activation_conflict on a direct design switch.",
             "ApiErrorCatalog" to "the status and person's-text dictionary — a lookup, never a thrower",
             "ApiErrors" to "the helper object — each CALLED function is resolved at its call site instead",
             "ArtifactHttp" to "the artifact helper — each CALLED ArtifactFamily function is resolved at its call site instead",
@@ -525,6 +529,16 @@ class DashboardErrorReferenceCoverageTest {
             }
         }
         return Trace(producers, passedThrough, unclassified, met)
+    }
+
+    @Test
+    fun `Provider declares its own Authority and the sole Authority file contains only unrelated Pages ports`() {
+        val declaration = Regex("""\b(?:class|interface|object)\s+Authority\b""")
+        val ports = File(root, "modules/pages/src/main/kotlin/co/datapipelines/pages/Authority.kt")
+        scan.sourcesByName["Authority"] shouldBe listOf(ports)
+        declaration.containsMatchIn(ProducerCodeScan.code(ports)) shouldBe false
+        val provider = File(root, "modules/dependency-contract/src/main/kotlin/co/datapipelines/dependencies/Provider.kt")
+        declaration.containsMatchIn(ProducerCodeScan.code(provider)) shouldBe true
     }
 
     @Test
