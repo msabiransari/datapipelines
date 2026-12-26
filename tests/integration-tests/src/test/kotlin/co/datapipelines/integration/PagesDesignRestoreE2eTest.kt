@@ -19,7 +19,10 @@ import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.LogicalObjectKey
+import co.datapipelines.dependencies.OwnerScope
 import co.datapipelines.dependencies.PromotableFamilyRegistry
+import co.datapipelines.dependencies.SaveContext
+import co.datapipelines.dependencies.SaveOutcome
 import co.datapipelines.pages.CallerKind
 import co.datapipelines.pages.ColumnFact
 import co.datapipelines.pages.DescribeOutcome
@@ -63,20 +66,25 @@ import co.datapipelines.web.pipelines.PromotionStepShape
 import co.datapipelines.web.pipelines.StepItem
 import co.datapipelines.web.pipelines.StepPinKey
 import co.datapipelines.web.ui.PipelineLifecycleDialogModel
+import co.datapipelines.web.ui.pages.SampleDocuments
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.mockk.spyk
 import io.mockk.verify
+import io.restassured.RestAssured.given
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.sql.DataSource
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
 import org.springframework.jdbc.core.JdbcTemplate
 
@@ -560,6 +568,172 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
         }
         error("Dependency edit did not wait for the first transaction")
     }
+
+    @LocalServerPort
+    private var moneyPort: Int = 0
+
+    @Test
+    fun `an empty domestic money sample survives authoring and direct ingress before presentation is configured`() {
+        val origin = workspace()
+        val destination = workspace()
+        val reader = MoneyReader()
+        val editor = commands(reader)
+        val gateway = commands(reader)
+        val pipeline = seedPipeline(origin, "shop/prices")
+        seedPipeline(destination, "shop/prices")
+        val shape = release(editor, origin, DesignKind.SHAPE, pricesShape)
+        val pinnedShape = editor.portable(shape, 1)
+        acceptDesign(gateway, destination, pinnedShape)
+        val page = DesignAddress(origin, DesignKind.PAGE, UUID.randomUUID())
+        val saved = editor.save(DesignEdit(page, actor, null), pricesPage)
+        val draft = read(page)
+        val expectedPins = mapOf("shape" to pinnedShape.digest, "pipeline" to pipelineDigest(origin, pipeline))
+        checkMoney(draft, expectedPins, DesignStatus.DRAFT)
+        PageReleaseService(editor).release(origin, page.id, ExpectedDesign(1, draft.digest, saved.revision), actor)
+        val portable = editor.portable(page, 1)
+        checkMoney(read(page), expectedPins, DesignStatus.RELEASED)
+        reader.descriptions.get().let { it > 0 } shouldBe true
+        reader.reads.get() shouldBe 0
+        reader.descriptions.set(0)
+        acceptDesign(gateway, destination, portable)
+        val id = jdbc.queryForObject("SELECT id FROM pages WHERE workspace_id=? AND name='PriceList'", UUID::class.java, destination)
+        val received = DesignAddress(destination, DesignKind.PAGE, requireNotNull(id))
+        val landed = read(received)
+        checkMoney(landed, expectedPins, DesignStatus.RELEASED)
+        landed.digest shouldBe draft.digest
+        landed.canonical.contentEquals(draft.canonical) shouldBe true
+        reader.descriptions.get().let { it > 0 } shouldBe true
+        reader.reads.get() shouldBe 0
+        sampleMoney(received, landed.digest, reader)
+    }
+
+    private fun pipelineDigest(
+        scope: UUID,
+        id: UUID,
+    ) = requireNotNull(context.getBean(PipelineRepository::class.java).findVersionDetail(scope, id, 1)).bodyHash
+
+    private fun checkMoney(
+        stored: DesignVersion,
+        digests: Map<String, String>,
+        status: DesignStatus,
+    ) {
+        stored.status shouldBe status
+        val mapper = ObjectMapper()
+        val body = mapper.readTree(stored.canonical)
+        body shouldBe mapper.readTree(pricesPage)
+        body.at("/demo/rows/prices").isArray shouldBe true
+        body.at("/demo/rows/prices").size() shouldBe 0
+        stored.pins.size shouldBe 2
+        stored.pins.associate { it.family to it.digest } shouldBe digests
+        stored.pins.map { it.version to it.released }.distinct() shouldBe listOf(1 to true)
+        stored.requirements.single().path shouldBe "/slots/main/0/props/columns/1/field"
+        stored.requirements.single().setting shouldBe "datapipelines.org.currency.code"
+    }
+
+    private fun acceptDesign(
+        receiver: DesignCommands,
+        scope: UUID,
+        release: PortableDesign,
+    ) {
+        val port =
+            DesignTransferStorage(
+                release.kind,
+                jdbc,
+                receiver,
+                context.getBean(DesignWriter::class.java),
+                admission,
+            ).port
+        val owner = OwnerScope.Workspace(scope)
+        val request = SaveContext(owner, actor)
+        val outcome = port.saveRelease(request, release, release.digest)
+        (outcome is SaveOutcome.Added) shouldBe true
+        port.setPointerIfNone(owner, requireNotNull(port.resolvePinTarget(owner, release.name)), release.version) shouldBe true
+    }
+
+    private class MoneyReader : SourceReader {
+        val descriptions = AtomicInteger()
+        val reads = AtomicInteger()
+
+        override fun describe(request: DescribeRequest): DescribeOutcome {
+            descriptions.incrementAndGet()
+            return DescribeOutcome.Described(CallerKind.SQL, emptyList(), emptySet(), columns = null)
+        }
+
+        override fun read(request: ReadRequest): ReadOutcome {
+            reads.incrementAndGet()
+            return ClosedDesignReader().read(request)
+        }
+    }
+
+    private fun sampleMoney(
+        address: DesignAddress,
+        digest: String,
+        reader: MoneyReader,
+    ) {
+        val scope = address.workspaceId
+        val viewer = UUID.randomUUID()
+        val email = "$viewer@private.test"
+        jdbc.update(
+            "INSERT INTO users (id,email,display_name,provider,provider_subject,is_active) VALUES (?,?,'Viewer','test',?,true)",
+            viewer, email, viewer.toString(),
+        )
+        jdbc.update("INSERT INTO workspace_members (workspace_id,user_id,role) VALUES (?,?,'viewer')", scope, viewer)
+        val token = E2eSession.jwt(SharedApp.jwtSecret, viewer.toString(), email, workspace = "restore-$scope")
+        val path = "/pages-admin/$scope/pages/${address.id}/sample?version=1&hash=$digest"
+        fun get() = given().port(moneyPort).cookie(E2eSession.COOKIE, token).redirects().follow(false).accept("text/html").get(path)
+        val documents = context.getBean(SampleDocuments::class.java)
+        val compilation = context.getBean(DesignCompilation::class.java)
+        // One HTTP session, store, authorization and deployment. Replace only the calibration
+        // reader and the display setting under test, restoring both before another case runs.
+        val live = DesignCompilation::class.java.getDeclaredField("reader").apply { isAccessible = true }
+        val setting = SampleDocuments::class.java.getDeclaredField("presentation").apply { isAccessible = true }
+        val original = live.get(compilation)
+        val saved = documents.presentation
+        try {
+            reader.descriptions.set(0)
+            reader.reads.set(0)
+            live.set(compilation, reader)
+            setting.set(documents, PagesPresentations.productionDefault(null))
+            val refused = get()
+            refused.statusCode() shouldBe 409
+            refused.asString() shouldContain "This page shows local amounts, and the deployment has no currency configured."
+            refused.getHeader("Location") shouldBe null
+            reader.reads.get() shouldBe 0
+            setting.set(documents, PagesPresentations.productionDefault("USD"))
+            val rendered = get()
+            rendered.statusCode() shouldBe 200
+            rendered.asString() shouldContain "Nothing to show yet."
+            rendered.asString() shouldContain "Prices"
+            // Validation describes the pinned output on each read and disclosure pass.
+            // Only SourceReader.read opens a row stream, including for a release probe.
+            (reader.descriptions.get() > 0) shouldBe true
+            reader.reads.get() shouldBe 0
+        } finally {
+            setting.set(documents, saved)
+            live.set(compilation, original)
+        }
+    }
+
+    private val pricesShape =
+        """
+        {"name":"Prices","fields":[
+          {"id":"item","label":"Item","type":"STRING","nullable":false},
+          {"id":"amount","label":"Amount","type":"BIGDECIMAL","nullable":true,"display":{"money":"local"},"display_scale":0},
+          {"id":"fee","label":"Fee","type":"BIGDECIMAL","nullable":true,"display":{"money":"local"},"display_scale":0},
+          {"id":"cur","label":"Currency","type":"STRING","nullable":true},
+          {"id":"hidden","label":"Hidden","type":"BIGDECIMAL","nullable":true,"display":{"money":"local"},"display_scale":0}],
+         "projections":{"public":["item","amount","fee","cur"],"editor":["item","amount","fee","cur","hidden"]}}
+        """.trimIndent().toByteArray()
+
+    private val pricesPage =
+        """
+            {"name":"PriceList","site":"shop","route":"/prices","title":"Prices",
+             "metadata":{"description":"Our prices","index":true},"layout":"single-column@1","theme":{"preset":"dark"},
+             "access_policy":"public-prices",
+             "slots":{"main":[{"id":"list","component":"table@1","binding":"prices","props":{"caption":"Prices","columns":[{"field":"item","label":"Item"},{"field":"amount","label":"Amount"}]}}]},
+             "parameters":{},
+             "bindings":{"prices":{"pipeline":"shop/prices@1","shape":"Prices@1/public","cardinality":"many","required":true,
+               "inputs":{},"fields":{"item":"item","amount":"amount","fee":"fee","cur":"cur"}}},"demo":{"inputs":{},"rows":{"prices":[]}}}""".trimIndent().toByteArray()
 
     private val lifecycle get() = context.getBean(PipelineService::class.java)
 

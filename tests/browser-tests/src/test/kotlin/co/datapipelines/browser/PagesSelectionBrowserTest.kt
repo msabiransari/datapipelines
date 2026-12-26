@@ -2,11 +2,15 @@ package co.datapipelines.browser
 
 import com.microsoft.playwright.Route
 import io.kotest.matchers.shouldBe
-import org.junit.jupiter.api.Test
+import java.lang.reflect.Proxy
 import java.security.MessageDigest
 import java.sql.Connection
 import java.sql.DriverManager
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.context.ApplicationContext
 
 class PagesSelectionBrowserTest : BrowserSuite() {
     @Test
@@ -32,7 +36,84 @@ class PagesSelectionBrowserTest : BrowserSuite() {
         page.evaluate("() => window.originalTree === document.querySelector('#nav-tree-pages')") shouldBe true
     }
 
-    private fun openSavedPages(): String {
+    @Autowired
+    private lateinit var server: ApplicationContext
+
+    @Test
+    fun `sample-only changes drive selection error recovery and reload without requesting live rows`() {
+        val detail = openSavedPages(samples = true)
+        val counts = SampleBoundaries()
+        val compiler = server.getBean("designCompilation")
+        val slot = compiler.javaClass.getDeclaredField("reader").apply { isAccessible = true }
+        val original = slot.get(compiler)
+        val observed =
+            Proxy.newProxyInstance(slot.type.classLoader, arrayOf(slot.type)) { _, method, args ->
+                if (method.name == "read") counts.read()
+                if (method.name == "describe") counts.descriptions.incrementAndGet()
+                method.invoke(original, *args.orEmpty())
+            }
+        try {
+            slot.set(compiler, observed)
+            counts.calibrate(observed)
+            page.click("#nav-tree-pages a[href='$detail']")
+            assertMarker(2)
+            counts.descriptions.get() shouldBe 0
+            counts.assertQuiet()
+            page.click("#app-main a[href='$detail?version=1']")
+            assertMarker(1)
+            counts.assertQuiet()
+            page.reload()
+            assertMarker(1)
+            counts.assertQuiet()
+            val refusal = page.request().get("$baseUrl$detail/sample?version=1&hash=${"0".repeat(64)}")
+            refusal.status() shouldBe 409
+            counts.assertQuiet()
+        } finally {
+            slot.set(compiler, original)
+        }
+    }
+
+    private fun assertMarker(version: Int) {
+        val child = "#app-main iframe"
+        page.waitForSelector("$child[src*='/sample?version=$version&hash=']")
+        page.frameLocator(child).getByText("Marker $version").waitFor()
+        page.frameLocator(child).getByText("Marker ${3 - version}").count() shouldBe 0
+    }
+
+    // P2 has only one executable port. Its calibrated fake fans out to each downstream
+    // boundary so a leaked call still fails even if its result is dropped by the caller.
+    private class SampleBoundaries {
+        val descriptions = AtomicInteger()
+        private val calls = listOf("pipeline", "nested", "probe", "recordRead", "recordWrite", "cache", "outbound")
+        private val counters = calls.associateWith { AtomicInteger() }
+
+        fun read() {
+            for (boundary in calls) counters.getValue(boundary).incrementAndGet()
+        }
+
+        fun calibrate(reader: Any) {
+            // Browser boots the whole app at runtime. Its compile classpath omits the Pages contracts.
+            val method = reader.javaClass.methods.single { it.name == "read" }
+            val ctor = method.parameterTypes.single().constructors.single()
+            val purpose = ctor.parameterTypes[1].enumConstants.first()
+            val callback = ctor.parameterTypes[10]
+            val cancel = Proxy.newProxyInstance(callback.classLoader, arrayOf(callback)) { _, _, _ -> false }
+            val request =
+                ctor.newInstance(
+                    UUID.randomUUID().toString(), purpose, emptyList<Any>(), emptyList<String>(),
+                    emptyMap<String, Any>(), emptyMap<String, String>(), emptyList<String>(),
+                    0L, 1, Long.MAX_VALUE, cancel, 1024L, 1024L,
+                )
+            method.invoke(reader, request)
+            counters.mapValues { it.value.getAndSet(0) } shouldBe calls.associateWith { 1 }
+        }
+
+        fun assertQuiet() {
+            counters.mapValues { it.value.get() } shouldBe calls.associateWith { 0 }
+        }
+    }
+
+    private fun openSavedPages(samples: Boolean = false): String {
         startTrace()
         page.setViewportSize(1440, 1000)
         val name = "saved" + UUID.randomUUID().toString().take(8)
@@ -41,7 +122,7 @@ class PagesSelectionBrowserTest : BrowserSuite() {
         landOnDashboard()
         createWorkspace(name)
         val id = UUID.randomUUID()
-        val workspace = seed(name, user.email, id)
+        val workspace = seed(name, user.email, id, samples)
         val detail = "/pages-admin/$workspace/pages/$id"
         page.navigate("$baseUrl/dashboard")
         page.evaluate("() => { window.originalTree = document.querySelector('#nav-tree-pages'); }")
@@ -198,17 +279,23 @@ class PagesSelectionBrowserTest : BrowserSuite() {
         workspace: String,
         email: String,
         id: UUID,
+        samples: Boolean,
     ): UUID =
         DriverManager.getConnection(SharedBrowserE2e.jdbcUrl, SharedBrowserE2e.username, SharedBrowserE2e.password).use { db ->
             db.autoCommit = false
             val owner = lookup(db, "SELECT id FROM users WHERE email = ?", email)
             val scope = lookup(db, "SELECT id FROM workspaces WHERE name = ?", workspace)
-            db.prepareStatement("INSERT INTO pages (id,workspace_id,name,next_version) VALUES (?,?,'Guide',5)").use {
+            db.prepareStatement("INSERT INTO pages (id,workspace_id,name,next_version) VALUES (?,?,'Guide',?)").use {
                 it.setObject(1, id)
                 it.setObject(2, scope)
+                it.setInt(3, if (samples) 3 else 5)
                 it.executeUpdate() shouldBe 1
             }
-            for (version in 1..4) insertVersion(db, scope, id, owner, version)
+            if (samples) {
+                seedSamples(db, scope, id, owner)
+            } else {
+                for (version in 1..4) insertVersion(db, scope, id, owner, version)
+            }
             db.prepareStatement("UPDATE pages SET current_version = 2 WHERE id = ?").use {
                 it.setObject(1, id)
                 it.executeUpdate() shouldBe 1
@@ -230,6 +317,48 @@ class PagesSelectionBrowserTest : BrowserSuite() {
             }
         }
 
+    private fun seedSamples(
+        db: Connection,
+        scope: UUID,
+        id: UUID,
+        owner: UUID,
+    ) {
+        val shape = UUID.randomUUID()
+        val fields =
+            """
+            {"fields":[{"id":"question","label":"Question","nullable":false,"type":"STRING"},{"id":"answer","label":"Ans
+            wer","nullable":false,"type":"STRING"}],"name":"SampleEntry","projections":{"editor":["question","answer"],"
+            public":["question","answer"]}}
+            """.trimIndent().replace("\n", "")
+        db.prepareStatement("INSERT INTO shapes(id,workspace_id,name,next_version) VALUES (?,?,'SampleEntry',2)").use {
+            it.setObject(1, shape)
+            it.setObject(2, scope)
+            it.executeUpdate() shouldBe 1
+        }
+        val digest = hash(fields)
+        insertVersion(db, scope, shape, owner, 1, fields, "shape", "[]", 1)
+        db.prepareStatement("UPDATE shapes SET current_version=1 WHERE id=?").use {
+            it.setObject(1, shape)
+            it.executeUpdate() shouldBe 1
+        }
+        val pins = """[{"family":"shape","name":"SampleEntry","version":1,"released":true,"digest":"$digest"}]"""
+        for (version in 1..2) {
+            val definition =
+                """
+                {"access_policy":"public-directory","bindings":{"faq":{"cardinality":"many","records":"SampleEntry@1/public"
+                ,"required":true,"type":"faq"}},"demo":{"inputs":{},"rows":{"faq":[{"answer":"Synthetic 
+                answer","question":"Marker $version"}]}},"layout":"single-column@1","metadata":{"description":"Synthetic que
+                stions","index":true},"name":"Guide","parameters":{},"route":"/questions","site":"community","slots":{"main"
+                :[{"binding":"faq","component":"table@1","id":"entries","props":{"caption":"Guide","columns":[{"field":"ques
+                tion","label":"Question"}]}}]},"theme":{"preset":"light"},"title":"Guide"}
+                """.trimIndent().replace("\n", "")
+            insertVersion(db, scope, id, owner, version, definition, "page", pins, 2)
+        }
+    }
+
+    private fun hash(body: String): String =
+        MessageDigest.getInstance("SHA-256").digest(body.toByteArray()).joinToString("") { "%02x".format(it) }
+
     private fun insertVersion(
         db: Connection,
         workspace: UUID,
@@ -245,20 +374,36 @@ class PagesSelectionBrowserTest : BrowserSuite() {
             "site":"community","slots":{"main":[{"component":"heading@1","id":"intro","props":{"text":"Welcome $version"}}]},
             "theme":{"accent":"$accent","preset":"$preset"},"title":"Guide"}
             """.trimIndent().replace("\n", "")
-        val digest = MessageDigest.getInstance("SHA-256").digest(body.toByteArray()).joinToString("") { "%02x".format(it) }
+        insertVersion(db, workspace, id, actor, version, body, "page", "[]", 1)
+    }
+
+    private fun insertVersion(
+        db: Connection,
+        workspace: UUID,
+        id: UUID,
+        actor: UUID,
+        version: Int,
+        body: String,
+        family: String,
+        pins: String,
+        format: Int,
+    ) {
+        val digest = hash(body)
         val sql = """
-            INSERT INTO page_versions (workspace_id, object_id, version, status, schema_format, body_json,
+            INSERT INTO ${family}_versions (workspace_id, object_id, version, status, schema_format, body_json,
                 body_hash, pins_json, requirements_json, created_by, released_at, released_by)
-            VALUES (?, ?, ?, 'RELEASED', 1, ?::jsonb, ?, '[]', '[]', ?, now(), ?)
+            VALUES (?, ?, ?, 'RELEASED', ?, ?::jsonb, ?, ?::jsonb, '[]', ?, now(), ?)
         """
         db.prepareStatement(sql).use {
             it.setObject(1, workspace)
             it.setObject(2, id)
             it.setInt(3, version)
-            it.setString(4, body)
-            it.setString(5, digest)
-            it.setObject(6, actor)
-            it.setObject(7, actor)
+            it.setInt(4, format)
+            it.setString(5, body)
+            it.setString(6, digest)
+            it.setString(7, pins)
+            it.setObject(8, actor)
+            it.setObject(9, actor)
             it.executeUpdate() shouldBe 1
         }
     }

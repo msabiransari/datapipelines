@@ -175,6 +175,40 @@ class DesignCommandsPostgresTest {
         checkGraph(parent, child)
     }
 
+    @Test
+    fun `both exact shape releases survive independently and each page resolves its own shape digest`() {
+        val initial = release(shape, shapeBody)
+        val changed = shapeBody.decodeToString().replace("Question", "Second label").toByteArray()
+        val draft = commands.save(DesignEdit(shape, actor, null), changed)
+        val stored =
+            source.connection.use { db ->
+                requireNotNull(PostgresDesignRepository(db, admission, true).find(shape, 2))
+            }
+        val expected = ExpectedDesign(2, stored.digest, draft.revision)
+        selection.commit(SelectionCommand(shape, DesignTransition.RELEASE, expected, actor)).currentVersion shouldBe 2
+        val second = commands.portable(shape, 2)
+        (initial.digest != second.digest) shouldBe true
+        for (child in listOf(initial, second)) {
+            val address = page.copy(id = UUID.randomUUID())
+            val body =
+                faq.decodeToString()
+                    .replace("FaqEntry@1", "FaqEntry@${child.version}")
+                    .replace(""""name":"Faq"""", """"name":"Faq${child.version}"""")
+                    .replace("/questions", "/questions${child.version}")
+            val parent = release(address, body.toByteArray())
+            parent.pins.single().version shouldBe child.version
+            parent.pins.single().digest shouldBe child.digest
+            source.connection.use { db ->
+                val rows = PostgresDesignRepository(db, admission, false)
+                val pin = checkNotNull(rows.find(address, 1)).pins.single()
+                val actual = checkNotNull(rows.find(shape, pin.version))
+                actual.digest shouldBe pin.digest
+                actual.status.name shouldBe "RELEASED"
+                actual.head.currentVersion shouldBe 2
+            }
+        }
+    }
+
     private fun provider(kind: DesignKind): DesignPromotableFamily {
         val storage = DesignTransferStorage(kind, jdbc, commands, writer, admission)
         val descriptor = if (kind == DesignKind.PAGE) BuiltInPromotableFamilies.PAGE else BuiltInPromotableFamilies.SHAPE
