@@ -31,7 +31,13 @@ internal class BusinessCredential(
     val clientKid: String? = null,
     val signIn: BusinessGrantSignInPin? = null,
     val delegation: BusinessGrantDelegationPin? = null,
-)
+    /** What the request behind a pickup asked for, for the audit record. */
+    val requestDigest: String? = null,
+) {
+    /** The client that holds the token: the backend for what it exchanged, otherwise the application or service itself. */
+    val issuedTo: UUID
+        get() = delegation?.takeIf { type == BusinessGrantType.TOKEN_EXCHANGE }?.delegationClientId ?: authority.admission.clientId
+}
 
 /** A minted Business token; [toString] never prints it. */
 internal class MintedBusinessToken(
@@ -70,7 +76,7 @@ internal class BusinessMint(
         val authority = credential.authority
         return BusinessTokenClaims(
             grantId = grantId,
-            clientId = authority.admission.clientId,
+            clientId = credential.issuedTo,
             subjectId = authority.grant.principal.id,
             audience = credential.audience,
             role = authority.roleCode,
@@ -121,7 +127,7 @@ internal class BusinessMint(
         val details =
             mapper
                 .createObjectNode()
-                .put("client_id", authority.admission.clientId.toString())
+                .put("client_id", credential.issuedTo.toString())
                 .put("grant_id", grantId.toString())
                 .put("grant_type", credential.type.wire)
                 .put(
@@ -129,6 +135,13 @@ internal class BusinessMint(
                     authority.grant.assignment.id
                         .toString(),
                 )
+        credential.pins.delegation?.let {
+            details
+                .put("authorization_id", it.authorizationId.toString())
+                .put("delegation_client_id", it.delegationClientId.toString())
+                .put("generation", it.generation)
+        }
+        credential.requestDigest?.let { details.put("request_digest", it) }
         parts.installation.appendAuditEvent(
             correlationId = uuidOrNull(credential.correlationId) ?: grantId,
             action = GRANT_ISSUED,

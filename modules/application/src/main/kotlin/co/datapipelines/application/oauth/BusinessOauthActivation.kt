@@ -1,8 +1,10 @@
 package co.datapipelines.application.oauth
 
+import co.datapipelines.authorization.BusinessDelegationConsents
 import co.datapipelines.authorization.ClientSideAccess
 import co.datapipelines.authorization.EligibilityHook
 import co.datapipelines.authorization.ManagedOnboardingRegistration
+import co.datapipelines.authorization.OwnerEpochReader
 import co.datapipelines.authorization.RegistrySide
 import co.datapipelines.authorization.SideClearance
 import co.datapipelines.authorization.SideClearanceSource
@@ -17,6 +19,14 @@ class BusinessHumanPolicies(
     val onboarding: ManagedOnboardingRegistration = ManagedOnboardingRegistration.NONE,
 )
 
+/** What a delegation to a backend additionally waits for, both delivered by #1296. Each default refuses. */
+class BusinessDelegationPolicies(
+    /** The live epoch of a backend's owner, which moves when the owner loses their active status. */
+    val ownerEpochs: OwnerEpochReader = OwnerEpochReader.ABSENT,
+    /** The confirmations people gave. */
+    val consents: BusinessDelegationConsents = BusinessDelegationConsents.ABSENT,
+)
+
 /**
  * What Business issuance needs beyond its own tables: Recovery's clearance of the Business side, the removed tenants of
  * #1254, the policies of people's sign-ins and the closure of what it issued (#1239 §A.4). #1327 builds one through
@@ -28,6 +38,7 @@ class BusinessOauthActivation internal constructor(
     clearance: SideClearanceSource,
     internal val tenantAccess: TenantAccessState,
     policies: BusinessHumanPolicies,
+    internal val delegation: BusinessDelegationPolicies,
     internal val closures: OauthGrantClosures,
     /** Ends a browser's earlier session with every write it admitted before a new one replaces it. */
     internal val transitions: TransitionService,

@@ -61,10 +61,25 @@ internal class OauthTransactions(
     private val template =
         TransactionTemplate(transactionManager).apply { isolationLevel = TransactionDefinition.ISOLATION_READ_COMMITTED }
 
-    fun <T : Any> run(block: () -> T): Step<T> =
+    /** The caller's own transaction. There must be one, and a step that stops in it can only be rolled back. */
+    private val joining =
+        TransactionTemplate(transactionManager).apply { propagationBehavior = TransactionDefinition.PROPAGATION_MANDATORY }
+
+    fun <T : Any> run(block: () -> T): Step<T> = within(template, block)
+
+    /**
+     * Runs [block] inside the caller's transaction, whose remaining statements get the same bounds. Without a transaction it
+     * is an outage; a refusal or outage marks the caller's transaction for rollback.
+     */
+    fun <T : Any> join(block: () -> T): Step<T> = within(joining, block)
+
+    private fun <T : Any> within(
+        transaction: TransactionTemplate,
+        block: () -> T,
+    ): Step<T> =
         guarded {
             val value =
-                template.execute {
+                transaction.execute {
                     jdbc.queryForObject(
                         "SELECT pg_catalog.set_config('lock_timeout', :bound, true) || " +
                             "pg_catalog.set_config('statement_timeout', :bound, true)",

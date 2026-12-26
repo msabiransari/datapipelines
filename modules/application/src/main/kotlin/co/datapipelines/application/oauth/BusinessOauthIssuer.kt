@@ -4,6 +4,8 @@ import co.datapipelines.auth.oauth.BusinessSignInBackend
 import co.datapipelines.auth.oauth.OauthBackend
 import co.datapipelines.authorization.BrowserSessionVerifier
 import co.datapipelines.authorization.BusinessBrowserCallerPort
+import co.datapipelines.authorization.BusinessDelegationSubjectIssuer
+import co.datapipelines.authorization.DelegationWithdrawals
 import co.datapipelines.authorization.GrantVerifier
 import co.datapipelines.authorization.ResourceGrantIssuer
 import co.datapipelines.authorization.SessionIssuer
@@ -26,6 +28,7 @@ class BusinessOauthIssuer internal constructor(
     private val browser = BrowserProofs(parts)
     private val writer = OAuthBrowserSessionWriter(parts)
     private val mint = BusinessMint(parts)
+    private val sessionAuthority = VerifiedSessionAuthority(parts, reader, selections)
     private val proofs = BusinessSignInProofs(parts, evidence, people, reader)
 
     internal val business: OauthBackend = BusinessOauthRuntime(parts, people, selections, BusinessNativeGrant(parts, writer, mint))
@@ -43,7 +46,17 @@ class BusinessOauthIssuer internal constructor(
     val sessionVerifier: BrowserSessionVerifier = BusinessSessionVerification(parts, reader, browser)
 
     /** Gives a verified session its resource grants (#1294). */
-    val resourceGrants: ResourceGrantIssuer = BusinessResourceGrants(parts, reader, selections, mint)
+    val resourceGrants: ResourceGrantIssuer = BusinessResourceGrants(parts, sessionAuthority, mint)
+
+    /** Issues the subject token of a confirmation inside the transaction that records the pickup (#1296). */
+    val delegationSubjects: BusinessDelegationSubjectIssuer =
+        BusinessDelegationSubjects(parts, sessionAuthority, BusinessDelegationStanding(parts), mint)
+
+    /** Ends a person's confirmation for the registry that recorded it (#1296). */
+    val delegationWithdrawals: DelegationWithdrawals =
+        ConsentWithdrawals(parts.transactions, OauthFamilyEnd(parts.transactions, parts.families, parts::closer)) { id ->
+            parts.confirmations.find(id)?.let { ConfirmedFamily(it.id, it.pins.authorizationRevision, it.pins.principalId) }
+        }
 
     /** Verifies a Business resource bearer (#1295, #1298). */
     val grantVerifier: GrantVerifier = BusinessGrantVerification(parts, BusinessGrantJudge(parts))

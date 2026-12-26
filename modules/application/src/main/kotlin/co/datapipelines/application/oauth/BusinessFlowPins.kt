@@ -1,6 +1,7 @@
 package co.datapipelines.application.oauth
 
 import co.datapipelines.authorization.EntryPins
+import co.datapipelines.authorization.LockedDelegationConsent
 import co.datapipelines.authorization.RegistrySide
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -40,6 +41,8 @@ internal data class BusinessFlowPins(
     val clientKeyRevision: Long? = null,
     /** Of a session, whose row has no column for it. */
     val authorizationEpoch: Long? = null,
+    /** The whole confirmation behind a subject token and what is exchanged from it. */
+    val delegation: LockedDelegationConsent? = null,
 )
 
 /** The closed v1 JSON form of [BusinessFlowPins]; an unknown version or field is refused on every read. */
@@ -57,6 +60,7 @@ internal object BusinessFlowPinsCodec {
             "service_mapping_revision",
             "client_key_revision",
             "authorization_epoch",
+            "delegation",
         )
 
     fun encode(pins: BusinessFlowPins): String {
@@ -68,6 +72,7 @@ internal object BusinessFlowPinsCodec {
         pins.serviceMappingRevision?.let { root.put("service_mapping_revision", it) }
         pins.clientKeyRevision?.let { root.put("client_key_revision", it) }
         pins.authorizationEpoch?.let { root.put("authorization_epoch", it) }
+        pins.delegation?.let { root.set<JsonNode>("delegation", BusinessConsentJson.node(it)) }
         return mapper.writeValueAsString(root)
     }
 
@@ -83,6 +88,7 @@ internal object BusinessFlowPinsCodec {
             serviceMappingRevision = root.revisionOrNull("service_mapping_revision"),
             clientKeyRevision = root.revisionOrNull("client_key_revision"),
             authorizationEpoch = root.revisionOrNull("authorization_epoch"),
+            delegation = root.get("delegation")?.let(BusinessConsentJson::of),
         )
     }
 

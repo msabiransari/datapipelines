@@ -70,13 +70,20 @@ class SystemConsentFamilyRepository(
     }
 
     /** The family held exclusively: pickup, exchange and withdrawal of one confirmation happen one after another. */
-    fun findForUpdate(id: UUID): SystemConsentFamily? =
+    fun findForUpdate(id: UUID): SystemConsentFamily? = query("id = :id AND kind = 'consent' FOR UPDATE", id)
+
+    fun findByAuthorization(authorizationId: UUID): SystemConsentFamily? =
+        query("authorization_id = :id AND kind = 'consent'", authorizationId)
+
+    private fun query(
+        where: String,
+        id: UUID,
+    ): SystemConsentFamily? =
         jdbc
             .query(
                 "SELECT id, authorization_id, authorization_revision, authority_id, client_id, backend_client_id, subject_user_id, " +
                     "ceremony_id, factor_epoch, generation, subject_token_id, expires_at, " +
-                    "(state = 'OPEN' AND expires_at > pg_catalog.clock_timestamp()) AS live " +
-                    "FROM public.oauth_families WHERE id = :id AND kind = 'consent' FOR UPDATE",
+                    "(state = 'OPEN' AND expires_at > pg_catalog.clock_timestamp()) AS live FROM public.oauth_families WHERE $where",
                 mapOf("id" to id),
                 MAPPER,
             ).singleOrNull()

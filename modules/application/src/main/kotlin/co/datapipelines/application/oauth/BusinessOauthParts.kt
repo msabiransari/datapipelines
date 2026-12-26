@@ -6,7 +6,9 @@ import co.datapipelines.auth.business.BusinessIdentityRepository
 import co.datapipelines.auth.business.BusinessInstallationRepository
 import co.datapipelines.auth.oauth.BusinessAttemptRepository
 import co.datapipelines.auth.oauth.BusinessCodeRepository
+import co.datapipelines.auth.oauth.BusinessConsentFamilyRepository
 import co.datapipelines.auth.oauth.BusinessCredentialRepository
+import co.datapipelines.auth.oauth.BusinessDelegationRepository
 import co.datapipelines.auth.oauth.BusinessOauthGrantRepository
 import co.datapipelines.auth.oauth.BusinessOpeningRepository
 import co.datapipelines.auth.oauth.BusinessProtocolSessionRepository
@@ -80,13 +82,29 @@ internal class BusinessOauthParts(
     val tokens: BusinessResourceTokens,
     val transactions: OauthTransactions,
     val signIn: BusinessSignInParts,
+    val delegations: BusinessDelegationRepository,
+    val confirmations: BusinessConsentFamilyRepository,
     val activation: BusinessOauthActivation?,
 ) {
     val assertions = ClientAssertions(OauthSide.BUSINESS, credentials::findServiceKey)
 
+    /** A delegation backend proves its own keys, which no service client has and which open no other grant. */
+    val backendAssertions = ClientAssertions(OauthSide.BUSINESS, delegations::findKey)
+
+    val stored = BusinessStoredGrants(tokens, grants)
+
+    /** The service or backend that signed [assertion] for [audience]. */
+    fun confidentialClient(
+        assertion: String,
+        audience: String,
+    ): VerifiedClientAssertion? {
+        val now = grants.primaryNow()
+        return assertions.verify(assertion, audience, now) ?: backendAssertions.verify(assertion, audience, now)
+    }
+
     val revocable =
         object : RevocableSide {
-            override fun prove(assertion: String) = assertions.verify(assertion, endpoints.revoke, grants.primaryNow())
+            override fun prove(assertion: String) = confidentialClient(assertion, endpoints.revoke)
 
             override fun spend(assertion: VerifiedClientAssertion) =
                 spentAssertions.consumeAssertion(assertion.clientId, assertion.jtiDigest, assertion.expiresAt)
@@ -95,7 +113,7 @@ internal class BusinessOauthParts(
 
             override fun grantOf(token: String): OwnedGrantRef? {
                 val claims = tokens.prove(token, grants.primaryNow())?.claims ?: return null
-                return grants.find(claims.grantId)?.row?.let { OwnedGrantRef(it.id, it.familyId, it.clientId) }
+                return grants.find(claims.grantId)?.row?.let { OwnedGrantRef(it.id, it.familyId, it.issuedTo, it.type.delegated) }
             }
         }
 

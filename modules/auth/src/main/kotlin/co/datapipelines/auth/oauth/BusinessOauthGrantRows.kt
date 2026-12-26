@@ -72,6 +72,9 @@ data class BusinessOauthGrantRow(
     val expiresAt: Instant,
 ) {
     val service: Boolean get() = type == BusinessGrantType.CLIENT_CREDENTIALS
+
+    /** The client the token was given to and that its `client_id` names: a backend for what it exchanged. */
+    val issuedTo: UUID get() = delegation?.takeIf { type == BusinessGrantType.TOKEN_EXCHANGE }?.delegationClientId ?: clientId
 }
 
 /** A stored grant as a verifier finds it; [usable] is on the primary's clock and [active] ignores the token's own end. */

@@ -62,6 +62,7 @@ internal class BusinessPeopleWorld(
     val rig: RegistryRig,
     onboarding: Boolean = false,
     active: Boolean = true,
+    delegation: BusinessDelegationPolicies = BusinessDelegationPolicies(),
 ) {
     val biz: BusinessScenario = rig.biz
     val side = ScriptedSide()
@@ -96,7 +97,15 @@ internal class BusinessPeopleWorld(
                 onboarding = if (onboarding) ManagedOnboardingRegistration { _, _ -> true } else ManagedOnboardingRegistration.NONE,
             )
         val replica = {
-            BusinessIssuerReplica(rig, side, { principal, tenant -> tenantAccess(principal, tenant) }, policies, upstream, active)
+            BusinessIssuerReplica(
+                rig,
+                side,
+                { principal, tenant -> tenantAccess(principal, tenant) },
+                policies,
+                upstream,
+                active,
+                delegation,
+            )
         }
         replicaA = replica()
         replicaB = replica()

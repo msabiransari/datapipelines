@@ -15,6 +15,7 @@ object WriteFenceTargets {
 
     /** The operation and resource parts of an [entryBinding] fence (#1338). */
     const val ENTRY_BINDING_OPERATION = "entry_binding"
+    internal const val DELEGATED_OPERATION = "delegated_operation"
     internal const val IDENTITY_LINK_OPERATION = "identity_link"
     internal const val SIGN_IN_RESOURCE = "sign_in"
     const val ENTRY_RESOURCE = "entry"
@@ -76,6 +77,13 @@ object WriteFenceTargets {
         clientId: UUID,
         kid: String,
     ): FenceTarget = operationBinding(namespace, "service_key", clientId.toString(), kid)
+
+    /** Narrow fence of one operation a delegation backend was approved for (#1239, closed by #1296). */
+    fun delegatedOperation(
+        namespace: String,
+        delegationClientId: UUID,
+        operationGrantId: UUID,
+    ): FenceTarget = operationBinding(namespace, DELEGATED_OPERATION, delegationClientId.toString(), operationGrantId.toString())
 
     /** Narrow fence for one `(client, principal, audience)` client admission (#1293, #1325). */
     fun clientAdmission(

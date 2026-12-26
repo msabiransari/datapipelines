@@ -175,6 +175,14 @@ sealed interface ClosureScope {
                 kid: String,
             ): Authority = binding(namespace, "service_key", clientId.toString(), kid)
 
+            /** The closure of one approved backend operation; the counterpart of [WriteFenceTargets.delegatedOperation]. */
+            fun delegatedOperation(
+                namespace: String,
+                delegationClientId: UUID,
+                operationGrantId: UUID,
+            ): Authority =
+                binding(namespace, WriteFenceTargets.DELEGATED_OPERATION, delegationClientId.toString(), operationGrantId.toString())
+
             fun clientAdmission(
                 namespace: String,
                 clientId: UUID,

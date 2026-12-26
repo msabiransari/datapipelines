@@ -12,7 +12,9 @@ import co.datapipelines.auth.business.BusinessInstallationRepository
 import co.datapipelines.auth.business.BusinessProviderRegistryRepository
 import co.datapipelines.auth.oauth.BusinessAttemptRepository
 import co.datapipelines.auth.oauth.BusinessCodeRepository
+import co.datapipelines.auth.oauth.BusinessConsentFamilyRepository
 import co.datapipelines.auth.oauth.BusinessCredentialRepository
+import co.datapipelines.auth.oauth.BusinessDelegationRepository
 import co.datapipelines.auth.oauth.BusinessOauthGrantRepository
 import co.datapipelines.auth.oauth.BusinessOpeningRepository
 import co.datapipelines.auth.oauth.BusinessProtocolSessionRepository
@@ -80,6 +82,8 @@ object BusinessOauthFacade {
             tokens = BusinessResourceTokens(spec.endpoints.issuer, spec.signingKeys),
             transactions = OauthTransactions(spec.transactionManager, spec.jdbc),
             signIn = signIn(spec, registry, entries),
+            delegations = BusinessDelegationRepository(spec.jdbc),
+            confirmations = BusinessConsentFamilyRepository(spec.jdbc),
             activation = spec.activation,
         )
     }

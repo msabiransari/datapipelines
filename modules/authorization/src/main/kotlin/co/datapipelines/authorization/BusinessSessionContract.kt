@@ -243,6 +243,7 @@ enum class BusinessBearerMode {
 @Suppress("LongParameterList") // one verified lineage, read whole
 class VerifiedBusinessGrant(
     val reference: OauthGrantReference,
+    /** The application the person signed in to, or the service itself; a delegated grant names its backend in [delegation]. */
     val clientId: UUID,
     val audience: String,
     val subjectPrincipalId: UUID,
@@ -274,6 +275,8 @@ data class BusinessGrantSession(
 
 /** The one confirmed operation a delegated grant is confined to, and the backend that holds it. */
 data class BusinessDelegationPin(
+    /** The person's confirmation, which outlives any one token. */
+    val authorizationId: UUID,
     val delegationClientId: UUID,
     val operationGrantId: UUID,
     val generation: Long,

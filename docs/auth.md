@@ -1,6 +1,6 @@
 # Auth & Security Specification
 
-**Status:** v3.129 (revised — see Change Log)
+**Status:** v3.130 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
 **Last updated:** 2026-12-26
@@ -1526,7 +1526,7 @@ Handler methods are not listed here: §7.6 is their reviewed table (B3 — one t
 | Operation | Route | Condition | Roles | CSRF | Answer | Minute budget | What it does |
 |---|---|---|---|---|---|---|---|
 | `oauth.authorize` | `GET /oauth2/authorize` | `datapipelines.auth.oauth.enabled=true` | none | safe method | 302 | address: `authorize-per-ip` | Authorizes a registered browser client with S256 PKCE for the person signed in to management; without a session it waits for the management login and continues once, in the same browser. Never returns to an unverified address. With `purpose=system_delegation_pickup` it hands over one operation the member already confirmed for one backend, named by its exact selectors; that form needs the live session it was confirmed in and never starts a login. |
-| `oauth.token` | `POST /oauth2/token` | `datapipelines.auth.oauth.enabled=true` | none | exempt: the code verifier or the signed assertion is the proof, no cookie is read | 400 | client: `token-per-client`; an unknown client is charged to the address | Redeems a one-use code or a service's signed assertion for an access token of at most 15 minutes. A redeemed pickup code answers a subject token that only this route accepts; a registered delegation backend exchanges it (RFC 8693) for its own token, good for the one confirmed operation. |
+| `oauth.token` | `POST /oauth2/token` | `datapipelines.auth.oauth.enabled=true` | none | exempt: the code verifier or the signed assertion is the proof, no cookie is read | 400 | client: `token-per-client`; an unknown client is charged to the address | Redeems a one-use code or a service's signed assertion for an access token of at most 15 minutes. A redeemed pickup code answers a subject token that only this route accepts; a registered delegation backend exchanges it (RFC 8693) for its own token, good for the one confirmed operation. A person's Business confirmation yields its subject token inside their Business session, not here; its exchange follows the same rules at the backend's own audience. |
 | `oauth.revoke` | `POST /oauth2/revoke` | `datapipelines.auth.oauth.enabled=true` | none | exempt: possession of the token or the signed assertion is the proof, no cookie is read | 400 | address: `authorize-per-ip`, and the client that owns the token | Withdraws a token and everything issued from the same authorization. A token of a member's confirmation is refused `unsupported_token_type`: the confirmation is the member's to withdraw. |
 | `oauth.discovery` | `GET /.well-known/oauth-authorization-server` | `datapipelines.auth.oauth.enabled=true` | none | safe method | 200 | none | The issuer's metadata document. |
 | `system.resource.metadata` | `GET /.well-known/oauth-protected-resource/api/system/v1/` | `datapipelines.auth.oauth.enabled=true` | none | safe method | 200 | none | The metadata of the System serving resource. |
@@ -2092,6 +2092,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-26 | v3.130 | delegated Business operations (#1239) | **§8.6.1:** the token row states that a Business backend's exchange follows the same rules. No route is added. **§7.6: no row added or removed, no cell changed.** |
 | 2026-12-26 | v3.129 | delegated System operations (#1239) | **§8.6.1:** the authorize, token and revoke rows state the pickup and exchange forms. No route is added. **§7.6: no row added or removed, no cell changed.** |
 | 2026-12-26 | v3.128 | Business issuer routes (#1239) | **§8.6.1:** five conditional rows for Business sign-in, present only when `datapipelines.auth.oauth.enabled=true` and `datapipelines.business.enabled=true`; only the opening of a session is exempt from CSRF. **§7.6: no row added or removed, no cell changed.** |
 | 2026-12-26 | v3.127 | System issuer routes (#1239) | **§8.6.1:** a table of the conditional System OAuth routes, present only when `datapipelines.auth.oauth.enabled=true`; all but token and revoke keep CSRF. **§10.1:** `auth.oauth_code.issued` and `auth.oauth_grant.issued`. **§7.6: no row added or removed.** |

@@ -34,6 +34,7 @@ internal class BusinessIssuerReplica(
     people: BusinessHumanPolicies = BusinessHumanPolicies(),
     upstream: BusinessUpstream = ScriptedUpstream(),
     active: Boolean = true,
+    delegation: BusinessDelegationPolicies = BusinessDelegationPolicies(),
 ) {
     private val bed = rig.bed
     private val jdbc = NamedParameterJdbcTemplate(bed.dataSource)
@@ -52,7 +53,7 @@ internal class BusinessIssuerReplica(
             activation =
                 if (active) {
                     bed.recovery.businessOauthActivation(
-                        BusinessOauthActivationSpec(side, side, TenantAccessState(tenantAccess), people),
+                        BusinessOauthActivationSpec(side, side, TenantAccessState(tenantAccess), people, delegation),
                     )
                 } else {
                     null
@@ -80,18 +81,21 @@ internal class BusinessIssuerReplica(
                 "oauth_assertion_ids",
                 "oauth_issuer_key_commands",
                 "oauth_signing_keys",
+                "oauth_delegation_operations",
+                "oauth_delegation_keys",
+                "oauth_delegation_clients",
             ).forEach { rig.bed.migrator.execute("TRUNCATE business_auth.$it CASCADE") }
         }
     }
 }
 
-/** Business flows never reach the System issuer; a request that does is answered in a way no test expects. */
+/** Business flows never reach the System issuer, which only ever says that it does not know their clients. */
 internal object NoSystemIssuer : OauthBackend {
     override fun clientBudget(
         clientId: UUID?,
         assertion: String?,
         endpoint: ClientEndpoint,
-    ): ClientBudget = error("the System issuer was asked")
+    ): ClientBudget = ClientBudget.Unknown
 
     override fun authorize(
         request: AuthorizeRequest,

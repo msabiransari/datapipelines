@@ -1,6 +1,8 @@
 package co.datapipelines.application.oauth
 
+import co.datapipelines.authorization.DelegatedOperation
 import co.datapipelines.authorization.EntryPins
+import co.datapipelines.authorization.LockedDelegationConsent
 import co.datapipelines.authorization.RegistrySide
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
@@ -23,6 +25,33 @@ class BusinessFlowPinsCodecTest {
             eligibleUntil = Instant.parse("2026-12-26T10:00:00Z"),
         )
 
+    private val delegated =
+        person.copy(
+            clientKeyRevision = 7,
+            delegation =
+                LockedDelegationConsent(
+                    authorizationId = id(),
+                    authorizationRevision = 1,
+                    principalId = id(),
+                    sid = id(),
+                    sessionRevision = 2,
+                    contextRevision = 3,
+                    clientId = id(),
+                    assignmentId = id(),
+                    assignmentRevision = 4,
+                    delegationClientId = id(),
+                    ownerEpoch = 5,
+                    enableEpoch = 6,
+                    delegationKeyId = id(),
+                    operationGrantId = id(),
+                    operationGrantRevision = 7,
+                    targetAudience = "https://backend.example.test",
+                    operation = DelegatedOperation("cards.void", 8, "rest", "cards.void", "card-1"),
+                    generation = 9,
+                    expiresAt = Instant.parse("2026-12-26T10:00:00.123456Z"),
+                ),
+        )
+
     @Test
     fun `every kind of pin reads back exactly as written`() {
         val service =
@@ -31,7 +60,9 @@ class BusinessFlowPinsCodecTest {
                 serviceMappingRevision = 3,
                 clientKeyRevision = 4,
             )
-        listOf(person, service, BusinessFlowPins()).forEach { BusinessFlowPinsCodec.decode(BusinessFlowPinsCodec.encode(it)) shouldBe it }
+        listOf(person, service, delegated, BusinessFlowPins()).forEach {
+            BusinessFlowPinsCodec.decode(BusinessFlowPinsCodec.encode(it)) shouldBe it
+        }
         BusinessFlowPinsCodec.encode(service) shouldNotContain "membership"
     }
 
@@ -45,6 +76,17 @@ class BusinessFlowPinsCodecTest {
             json.replace("\"link_revision\":6", "\"link_revision\":\"6\""),
             "[]",
         ).forEach {
+            (it == json) shouldBe false
+            shouldThrow<IllegalArgumentException> { BusinessFlowPinsCodec.decode(it) }
+        }
+    }
+
+    @Test
+    fun `a changed confirmation is another confirmation and an incomplete one is none`() {
+        val json = BusinessFlowPinsCodec.encode(delegated)
+        val revised = json.replace("\"generation\":9", "\"generation\":10")
+        (BusinessFlowPinsCodec.decode(revised) == delegated) shouldBe false
+        listOf(json.replace("\"generation\":9,", ""), json.replace("\"generation\":9", "\"generation\":0")).forEach {
             (it == json) shouldBe false
             shouldThrow<IllegalArgumentException> { BusinessFlowPinsCodec.decode(it) }
         }

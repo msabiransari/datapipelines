@@ -23,6 +23,7 @@ import co.datapipelines.auth.oauth.SystemConsentFamilyRepository
 import co.datapipelines.auth.oauth.SystemCredentialRepository
 import co.datapipelines.auth.oauth.SystemGrantRepository
 import co.datapipelines.auth.oauth.SystemResourceTokens
+import co.datapipelines.authorization.DelegationWithdrawals
 import co.datapipelines.authorization.LiveWriteAuthority
 import co.datapipelines.authorization.SystemGrantVerifier
 import co.datapipelines.authorization.SystemOriginalGrantVerifier
@@ -61,6 +62,16 @@ object SystemOauthFacade {
      * verifies the bearer presented for that read.
      */
     fun originalGrantVerifier(spec: SystemOauthSpec): SystemOriginalGrantVerifier = SystemGrantVerification(parts(spec))
+
+    /** Ends a member's confirmation for the registry that recorded it (#1333). */
+    fun withdrawals(spec: SystemOauthSpec): DelegationWithdrawals {
+        val parts = parts(spec)
+        return ConsentWithdrawals(parts.transactions, OauthFamilyEnd(parts.transactions, parts.families, parts::closer)) { id ->
+            parts.confirmations.findByAuthorization(id)?.let {
+                ConfirmedFamily(it.id, it.authorizationRevision, it.signIn.memberId)
+            }
+        }
+    }
 
     /**
      * The live authority of writes under these grants, for `AuthorityTransitionAdapters.bindSystemWrites`. It joins the

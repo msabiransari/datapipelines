@@ -37,16 +37,16 @@ internal class OauthSideGate(
 /** How far a client's own closure got. */
 internal enum class ClosureAnswer { SETTLED, PENDING, REFUSED, UNAVAILABLE }
 
-/** Closes one minted family for the two protocol causes a client can prove (#1239 §A.4). */
+/** Closes one minted family for a cause its client can prove or a person's withdrawal of it (#1239 §A.4). */
 internal class OauthGrantClosures(
     private val coordinator: OauthClosureCoordinator,
     private val digests: OauthClosureDigests,
     private val side: OauthSide,
 ) {
     /**
-     * Closes [family] because of [cause], the stable id of what the client presented: the grant it revoked, or the spent
-     * code it replayed. A retry carries the same cause and joins the first receipt. A family's revision moves only when it
-     * closes, so the retry still names the revision the family was open at.
+     * Closes [family] because of [cause], the stable id of what was presented: the grant a client revoked, the spent code it
+     * replayed, or the confirmation a person withdrew. A retry carries the same cause and joins the first receipt. A
+     * family's revision moves only when it closes, so the retry still names the revision the family was open at.
      */
     fun close(
         trigger: OauthTrigger,
@@ -54,7 +54,8 @@ internal class OauthGrantClosures(
         family: OauthFamilyRow,
         correlationId: String,
     ): ClosureAnswer {
-        val clientId = family.clientId.toString()
+        val origin = originOf(trigger, family)
+        val holders = listOf(family.clientId, family.subjectId).map { it.toString() }
         val target = OauthClosureTarget(family.kind, family.id.toString(), if (family.open) family.revision else family.revision - 1)
         val outcome =
             coordinator.begin(
@@ -63,8 +64,8 @@ internal class OauthGrantClosures(
                     namespace = side.namespace,
                     trigger = trigger,
                     commandKey = digests.receiptKey(side, trigger, listOf(cause.toString())),
-                    originDigest = digests.originDigest(listOf(CLIENT_ORIGIN, clientId, family.subjectId.toString(), target.id)),
-                    origin = OauthOrigin(kind = CLIENT_ORIGIN, clientId = family.clientId, subjectId = family.subjectId),
+                    originDigest = digests.originDigest(listOf(origin.kind) + holders + target.id),
+                    origin = origin,
                     correlationId = correlationId,
                     targets = listOf(target),
                 ),
@@ -76,9 +77,15 @@ internal class OauthGrantClosures(
         }
     }
 
-    private companion object {
-        const val CLIENT_ORIGIN = "client"
-    }
+    private fun originOf(
+        trigger: OauthTrigger,
+        family: OauthFamilyRow,
+    ): OauthOrigin =
+        if (trigger == OauthTrigger.CONSENT_WITHDRAWAL) {
+            OauthOrigin(kind = if (side == OauthSide.BUSINESS) "human" else "member", subjectId = family.subjectId)
+        } else {
+            OauthOrigin(kind = "client", clientId = family.clientId, subjectId = family.subjectId)
+        }
 }
 
 /**
@@ -111,17 +118,17 @@ internal class OauthFamilyEnd(
         val answer =
             transactions.read { closer().close(trigger, cause, family, correlationId) }
         return when {
-            answer !is Step.Done -> Step.Unavailable("closure_unavailable")
+            answer !is Step.Done || answer.value == ClosureAnswer.UNAVAILABLE -> Step.Unavailable("closure_unavailable")
             answer.value == ClosureAnswer.SETTLED -> Step.Done(Unit)
             answer.value == ClosureAnswer.REFUSED -> endedElsewhere(family.id)
-            else -> Step.Unavailable("closure_pending")
+            else -> Step.Unavailable(PENDING)
         }
     }
 
     /** Another cause closed the family between the two reads; it counts as ended only once that closure settled. */
     private fun endedElsewhere(familyId: UUID): Step<Unit> {
         val again = transactions.read { state(familyId) }
-        return if (again is Step.Done && again.value.over) Step.Done(Unit) else Step.Unavailable("closure_pending")
+        return if (again is Step.Done && again.value.over) Step.Done(Unit) else Step.Unavailable(PENDING)
     }
 
     private class State(
@@ -132,5 +139,10 @@ internal class OauthFamilyEnd(
     private fun state(familyId: UUID): State {
         val row = requireNotNull(families.findFamily(familyId)) { "a minted family is never deleted before its grants" }
         return State(row, !row.open && !families.hasUnsettledClosure(familyId))
+    }
+
+    companion object {
+        /** The family is closed, and writes it had admitted still settle. */
+        const val PENDING = "closure_pending"
     }
 }

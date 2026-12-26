@@ -2,7 +2,6 @@ package co.datapipelines.application.oauth
 
 import co.datapipelines.application.transition.OauthFences
 import co.datapipelines.auth.oauth.BusinessOauthGrantRow
-import co.datapipelines.auth.oauth.BusinessTokenClaims
 import co.datapipelines.auth.oauth.OauthError
 import co.datapipelines.auth.oauth.OauthSide
 import co.datapipelines.auth.oauth.OauthTargetKind
@@ -58,22 +57,9 @@ internal class BusinessGrantVerification(
         audience: String,
         mode: BusinessBearerMode,
     ): StoredBusinessGrant {
-        val dead = BusinessGrantJudge.DEAD
-        val proven = parts.tokens.prove(bearer, parts.grants.primaryNow()) ?: refuse(dead, "token_not_proven")
-        if (proven.claims.audience != audience) refuse(dead, "token_for_another_resource")
-        val stored = parts.grants.find(proven.claims.grantId) ?: refuse(dead, "grant_missing")
-        if (stored.row.signingKeyId != proven.signingKeyId || !proven.claims.describe(stored.row)) refuse(dead, "claims_mismatch")
-        if (stored.row.type.delegated != (mode == BusinessBearerMode.DELEGATED)) refuse(dead, "bearer_mode_mismatch")
+        val stored = parts.stored.requireStored(bearer, audience)
+        if (stored.row.type.delegated != (mode == BusinessBearerMode.DELEGATED)) refuse(BusinessGrantJudge.DEAD, "bearer_mode_mismatch")
         return stored
-    }
-
-    private fun BusinessTokenClaims.describe(grant: BusinessOauthGrantRow): Boolean {
-        val sameSession =
-            session?.sid == grant.signIn?.sid && session?.sessionRevision == grant.signIn?.sessionRevision &&
-                session?.contextRevision == grant.signIn?.contextRevision && session?.actorId == grant.actorPrincipalId
-        val sameSubject = clientId == grant.clientId && subjectId == grant.subjectPrincipalId && (session == null) == grant.service
-        val sameAuthority = audience == grant.audience && role == grant.roleCode && tenantId == grant.tenantId
-        return sameSession && sameSubject && sameAuthority && issuedAt == grant.issuedAt && expiresAt == grant.expiresAt
     }
 }
 
@@ -84,7 +70,8 @@ internal class BusinessGrantVerification(
  */
 internal class BusinessGrantJudge(
     private val parts: BusinessOauthParts,
-    private val people: BusinessPeople = BusinessPeople(parts),
+    private val holders: BusinessGrantHolders = BusinessGrantHolders(parts),
+    private val delegated: BusinessDelegatedUse = BusinessDelegatedUse(parts, BusinessDelegationStanding(parts)),
 ) {
     fun judge(
         operation: BusinessOperation,
@@ -94,9 +81,11 @@ internal class BusinessGrantJudge(
         val grant = stored.row
         val pins = BusinessFlowPinsCodec.decode(grant.pinsJson)
         operation.epochs.requireSame(grant.authorizationEpoch, grant.restoreEpoch, DEAD)
-        val person = if (grant.service) null else requirePerson(grant, pins)
+        val backend = if (grant.type.delegated) delegated.requireBackend(operation, grant, pins) else null
+        val person = if (grant.service) null else holders.requirePerson(grant, pins)
         if (person == null) requireService(grant, pins)
         val authority = requireAuthority(operation, grant, pins, person)
+        val delegation = backend?.let { delegated.judge(operation, grant, pins, it, authority.scope) }
         val signedBy = parts.keys.pinOf(grant.signingKeyId)?.takeIf { it.stands } ?: refuse(DEAD, "issuer_key_withdrawn")
         requireStillOpen(stored, basis)
         return VerifiedBusinessGrant(
@@ -109,32 +98,13 @@ internal class BusinessGrantJudge(
             selection = authority.selection,
             session = grant.signIn?.let { BusinessGrantSession(it.sid, it.sessionRevision, it.contextRevision) },
             lineage = person?.lineage,
-            delegation = null,
-            fenceTargets = authority.fenceTargets(grant.clientKid) + ownFences(grant, signedBy.kid) + signInFences(grant, person),
+            delegation = delegation?.pin,
+            fenceTargets =
+                authority.fenceTargets(grant.clientKid) + ownFences(grant, signedBy.kid) + signInFences(grant, person) +
+                    delegation?.fenceTargets.orEmpty(),
             expiresAt = grant.expiresAt,
             verifiedAt = parts.grants.primaryNow(),
         )
-    }
-
-    /**
-     * The person behind the exact link and entry the grant came through, on the session it was issued for at that very
-     * context. Another live link of the same person never stands in for it.
-     */
-    private fun requirePerson(
-        grant: BusinessOauthGrantRow,
-        pins: BusinessFlowPins,
-    ): BusinessPerson {
-        if (grant.type.delegated || grant.actorPrincipalId != null) refuse(DEAD, "grant_type_not_supported")
-        val signIn = requireNotNull(grant.signIn) { "a person's grant names its session" }
-        val session =
-            parts.signIn.sessions
-                .findForShare(signIn.sid)
-                ?.takeIf { it.live } ?: refuse(DEAD, "session_not_live")
-        val row = session.row
-        if (row.sessionRevision != signIn.sessionRevision || row.contextRevision != signIn.contextRevision) refuse(DEAD, SESSION_MOVED)
-        if (row.state == BusinessSessionState.PENDING_TRANSITION.wire) refuse(DEAD, SESSION_PENDING)
-        if (row.state != BusinessSessionState.ACTIVE.wire || row.selectedAssignmentId != grant.assignmentId) refuse(DEAD, SESSION_MOVED)
-        return people.require(pins, grant.subjectPrincipalId, signIn.identityLinkId, DEAD)
     }
 
     private fun signInFences(
@@ -148,7 +118,7 @@ internal class BusinessGrantJudge(
             setOf(
                 WriteFenceTargets.session(NAMESPACE, signIn.sid),
                 WriteFenceTargets.identityLink(NAMESPACE, providerId, signIn.identityLinkId),
-                WriteFenceTargets.providerBinding(NAMESPACE, providerId, grant.clientId, grant.audience),
+                WriteFenceTargets.providerBinding(NAMESPACE, providerId, grant.clientId, signedInBy.entry.audience),
             )
     }
 
@@ -196,6 +166,8 @@ internal class BusinessGrantJudge(
         val now = parts.grants.findForShare(stored.row.id) ?: refuse(DEAD, "grant_missing")
         val alive = if (basis == GrantBasis.PRESENTED) now.usable else now.active
         if (!alive || !now.familyOpen || now.revision != stored.revision) refuse(DEAD, "grant_ended")
+        val pinned = stored.row.delegation?.generation
+        if (pinned != null && now.familyGeneration != pinned) refuse(DEAD, "generation_replaced")
     }
 
     private fun ownFences(
@@ -211,7 +183,7 @@ internal class BusinessGrantJudge(
                 }
             addAll(family.fenceTargets(NAMESPACE))
             addAll(OauthFences.signingKey(NAMESPACE, OauthSide.BUSINESS.jwtType, issuerKid).fenceTargets(NAMESPACE))
-            grant.clientKid?.let { add(WriteFenceTargets.serviceKey(NAMESPACE, grant.clientId, it)) }
+            grant.clientKid?.let { add(WriteFenceTargets.serviceKey(NAMESPACE, grant.issuedTo, it)) }
         }
 
     companion object {
