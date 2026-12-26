@@ -45,6 +45,7 @@ internal class ReaderTrickleProxy(
     private val sockets = mutableListOf<Socket>()
     private val seenRequests = CopyOnWriteArrayList<SeenRequest>()
     private val armed = AtomicBoolean(false)
+
     @Volatile private var closed = false
     val arrived = CountDownLatch(1)
     val bytes = AtomicLong()

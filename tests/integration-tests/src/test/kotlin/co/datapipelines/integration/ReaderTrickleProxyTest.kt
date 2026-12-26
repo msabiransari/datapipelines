@@ -18,8 +18,8 @@ import java.lang.reflect.Proxy
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.net.URI
 import java.net.SocketException
+import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
@@ -192,7 +192,10 @@ class ReaderTrickleProxyTest {
     fun `a connection accepted just before close is closed and never served`() {
         val accepted = CountDownLatch(1)
         val releaseAccept = CountDownLatch(1)
-        val holdAfterAccept = { accepted.countDown(); releaseAccept.await() }
+        val holdAfterAccept = {
+            accepted.countDown()
+            releaseAccept.await()
+        }
         ReaderTrickleProxy("127.0.0.1", 1, chunkDelayMillis = 0L, afterAccept = holdAfterAccept).use { proxy ->
             proxy.arm()
             Socket("127.0.0.1", URI(proxy.endpoint).port).use { client ->
@@ -216,13 +219,23 @@ class ReaderTrickleProxyTest {
         val releaseAccept = CountDownLatch(1)
         val inArm = CountDownLatch(1)
         val releaseArm = CountDownLatch(1)
-        val holdAfterAccept = { accepted.countDown(); releaseAccept.await() }
-        val holdInsideArm = { inArm.countDown(); releaseArm.await() }
+        val holdAfterAccept = {
+            accepted.countDown()
+            releaseAccept.await()
+        }
+        val holdInsideArm = {
+            inArm.countDown()
+            releaseArm.await()
+        }
         ReaderTrickleProxy("127.0.0.1", 1, chunkDelayMillis = 0L, afterAccept = holdAfterAccept, insideArm = holdInsideArm).use { proxy ->
             Socket("127.0.0.1", URI(proxy.endpoint).port).use { client ->
                 client.soTimeout = READ_TIMEOUT_MILLIS
                 accepted.await(WAIT_SECONDS, TimeUnit.SECONDS) shouldBe true
-                val arming = Thread { proxy.arm() }.apply { isDaemon = true; start() }
+                val arming =
+                    Thread { proxy.arm() }.apply {
+                        isDaemon = true
+                        start()
+                    }
                 inArm.await(WAIT_SECONDS, TimeUnit.SECONDS) shouldBe true
                 releaseAccept.countDown()
                 awaitOpenSockets(proxy, 1)
@@ -258,7 +271,10 @@ class ReaderTrickleProxyTest {
         }
     }
 
-    private fun awaitOpenSockets(proxy: ReaderTrickleProxy, expected: Int) {
+    private fun awaitOpenSockets(
+        proxy: ReaderTrickleProxy,
+        expected: Int,
+    ) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS)
         while (proxy.openSockets != expected && System.nanoTime() < deadline) {
             Thread.sleep(10L)

@@ -195,15 +195,21 @@ class ManagedLakeReadsTrickleE2eTest {
      * that outlives the wait names whether a store socket was still feeding it. Request targets are reduced to
      * method and path: a query string may carry a credential and is never printed.
      */
-    private class StoreAfterClose(private val proxy: ReaderTrickleProxy) {
+    private class StoreAfterClose(
+        private val proxy: ReaderTrickleProxy,
+    ) {
         private val bytesAtClose = proxy.bytes.get()
         private val requestsAtClose = proxy.requests.size
 
         fun describe(): String {
             val since = proxy.requests.drop(requestsAtClose)
-            val seenSince = since.joinToString(prefix = "methods_paths=[", postfix = "]") { "${it.method} ${it.target.substringBefore('?')}" }
+            val methodsAndPaths =
+                since.joinToString(
+                    prefix = "methods_paths=[",
+                    postfix = "]",
+                ) { "${it.method} ${it.target.substringBefore('?')}" }
             return "store after close: open_sockets=${proxy.openSockets} " +
-                "bytes_written_since_close=${proxy.bytes.get() - bytesAtClose} requests_seen_since_close=${since.size} $seenSince"
+                "bytes_written_since_close=${proxy.bytes.get() - bytesAtClose} requests_seen_since_close=${since.size} $methodsAndPaths"
         }
     }
 
