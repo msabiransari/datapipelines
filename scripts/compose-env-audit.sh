@@ -182,7 +182,7 @@ pages_stock_boot() (
     { echo "Expected a fresh Pages lane project and loopback port" >&2; exit 2; }
   case ${PAGES_PENDING_CONTROLS:-0} in
     0) ;;
-    1|receiver|retained|upgrade|writer|races|budget|reverse)
+    1|receiver|retained|upgrade|writer|races|budget|reverse|deadline)
       [[ -n ${PAGES_PEER_IMAGE:-} ]] || { echo "Admission checks need a peer image" >&2; exit 2; }
       ;;
     *) echo "Unknown Pages boot group" >&2; exit 2 ;;
@@ -640,8 +640,8 @@ public final class PrivateSave {
                 if (refusal.getCode().equals("page.incompatible") && refusal.getMessage().contains("schemas.page@2")) {
                     System.out.println("PRIVATE_REFUSAL 409 page.incompatible schemas.page@2");
                 } else if (refusal.getCode().equals("page.release.busy") && WriterBusy.MESSAGE.equals(refusal.getMessage())
-                    && refusal.getDetails().equals(Map.of("lock_wait_seconds", 1))) {
-                    System.out.println("PRIVATE_REFUSAL 409 page.release.busy lock_wait_seconds=1");
+                    && refusal.getDetails().equals(Map.of("lock_wait_seconds", Integer.parseInt(args[4])))) {
+                    System.out.println("PRIVATE_REFUSAL 409 page.release.busy lock_wait_seconds=" + args[4]);
                 } else {
                     throw refusal;
                 }
@@ -764,7 +764,7 @@ def writer_controls() -> None:
                            "--network", network, "--env-file", str(env), "--mount", f"type=bind,src={location},dst=/command,readonly",
                            "--mount", f"type=bind,src={save},dst=/body.json,readonly",
                            "--mount", f"type=bind,src={mounted},dst={checked},readonly", "--entrypoint", "java", image, "-cp",
-                           "/command:/command/classes:/command/lib/*", "PrivateSave", str(workspace), str(actor), str(address), digest, *(["wait"] if seconds else []))
+                           "/command:/command/classes:/command/lib/*", "PrivateSave", str(workspace), str(actor), str(address), digest, *([str(seconds)] if seconds else []))
         finally:
             env.unlink()
         if environment(child) != inputs:
@@ -858,6 +858,39 @@ def writer_controls() -> None:
             check_fence()
             print("Retired, rollback independently visible with operator still fenced", pid, preserved, flush=True)
 
+        if order == "deadline":
+            # The first wait consumes most of the three-second bound. A fresh allowance
+            # at the workspace would keep this process waiting well beyond four seconds.
+            with DeploymentSession(db) as fence, DeploymentSession(db) as row:
+                peer = launch("cumulative", page, sampled, baseline, old, 3)
+                row.execute(f"BEGIN; SELECT id FROM workspaces WHERE id='{workspace}' FOR NO KEY UPDATE")
+                fence.execute(f"SELECT pg_advisory_lock({key})")
+                begin = time.monotonic()
+                signal(peer)
+                backend = await_blocker(db, fence.pid, "pg_advisory_xact_lock_shared")
+                target = time.monotonic() + 1.7
+                while time.monotonic() < target:
+                    check_fence()
+                    time.sleep(0.08)
+                if fence.execute(f"SELECT pg_advisory_unlock({key})") != "t":
+                    sys.exit("Original deployment operator lost the fence")
+                if await_blocker(db, row.pid, "FOR NO KEY UPDATE") != backend:
+                    sys.exit("Writer changed backend between guard points")
+                second = time.monotonic()
+                bound = begin + 6
+                while query(f"SELECT count(*) FROM pg_locks WHERE pid={backend} AND NOT granted;", db) != "0":
+                    if time.monotonic() >= bound:
+                        sys.exit("Second wait exceeded its independent fixture cap")
+                    time.sleep(0.05)
+                elapsed = time.monotonic() - begin
+                if not 2.8 <= elapsed < 4.25 or time.monotonic() - second >= 2.3:
+                    sys.exit("The second guard did not inherit the original deadline")
+                print("One deadline", backend, "both waits", elapsed, "second wait", time.monotonic() - second, flush=True)
+                complete(peer, "cumulative", "PRIVATE_REFUSAL 409 page.release.busy lock_wait_seconds=3")
+                assert_unchanged()
+                row.execute("ROLLBACK; SELECT 1")
+            return
+
         if order == "budget":
             busy = "PRIVATE_REFUSAL 409 page.release.busy lock_wait_seconds=1"
             with DeploymentSession(db) as authority:
@@ -949,7 +982,7 @@ def writer_controls() -> None:
                 sys.exit("Old-process save escaped shutdown")
 
     try:
-        if os.environ.get("PAGES_PENDING_CONTROLS") in ("races", "budget", "reverse"):
+        if os.environ.get("PAGES_PENDING_CONTROLS") in ("races", "budget", "reverse", "deadline"):
             races(os.environ["PAGES_PENDING_CONTROLS"])
             return
         command("initial", static, narrow, "new", "PRIVATE_COMMIT 1")
@@ -1069,7 +1102,7 @@ def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
             docker("stop", child)
 
 
-if os.environ.get("PAGES_PENDING_CONTROLS") in ("writer", "races", "budget", "reverse"):
+if os.environ.get("PAGES_PENDING_CONTROLS") in ("writer", "races", "budget", "reverse", "deadline"):
     writer_controls()
 elif os.environ.get("PAGES_PENDING_CONTROLS") == "upgrade":
     boot("upgrade", content=None)
