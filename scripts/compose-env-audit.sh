@@ -182,7 +182,7 @@ pages_stock_boot() (
     { echo "Expected a fresh Pages lane project and loopback port" >&2; exit 2; }
   case ${PAGES_PENDING_CONTROLS:-0} in
     0) ;;
-    1|receiver|retained|upgrade)
+    1|receiver|retained|upgrade|writer)
       [[ -n ${PAGES_PEER_IMAGE:-} ]] || { echo "Admission checks need a peer image" >&2; exit 2; }
       ;;
     *) echo "Unknown Pages boot group" >&2; exit 2 ;;
@@ -556,6 +556,147 @@ public final class Stock {
     print("Verified stock through V77", len(rows), hashlib.sha256("|".join(rows).encode()).hexdigest(), flush=True)
 
 
+def command_fixture() -> Path:
+    """Compile a private client against image bytes. The production application has no write route."""
+    local = directory / "command"
+    local.mkdir(mode=0o755)
+    with zipfile.ZipFile("build-0.jar") as archive:
+        for path in archive.namelist():
+            if path.endswith("/") or not path.startswith(("BOOT-INF/classes/", "BOOT-INF/lib/")):
+                continue
+            relative = Path(path).relative_to("BOOT-INF")
+            if ".." in relative.parts:
+                sys.exit("Unexpected class path")
+            target = local / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as stream:
+                stream.write(archive.read(path))
+            target.chmod(0o444)
+    client = local / "PrivateSave.java"
+    client.write_text("""
+import co.datapipelines.DatapipelinesApplication;
+import co.datapipelines.application.pages.DesignCommands;
+import co.datapipelines.application.pages.DesignEdit;
+import co.datapipelines.pages.DesignAddress;
+import co.datapipelines.pages.DesignKind;
+import co.datapipelines.pages.PagesErrorCodes;
+import co.datapipelines.typesystem.DatapipelinesException;
+import co.datapipelines.typesystem.guard.WriterBusy;
+import org.springframework.boot.SpringApplication;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.UUID;
+
+/** Isolated writer peer. Nothing here is part of a shipped classpath or a servlet. */
+public final class PrivateSave {
+    public static void main(String[] args) throws Exception {
+        try (var context = SpringApplication.run(DatapipelinesApplication.class, "--server.port=0")) {
+            var real = context.getBean(DesignCommands.class);
+            var workspace = UUID.fromString(args[0]);
+            var actor = UUID.fromString(args[1]);
+            var page = new DesignAddress(workspace, DesignKind.PAGE, UUID.fromString(args[2]));
+            var edit = new DesignEdit(page, actor, args[3].equals("new") ? null : args[3]);
+            var body = Files.readAllBytes(Path.of("/command/body.json"));
+            try {
+                var saved = real.save(edit, body);
+                System.out.println("PRIVATE_COMMIT " + saved.getRevision());
+            } catch (DatapipelinesException refusal) {
+                if (PagesErrorCodes.INSTANCE.status(refusal.getCode()) != 409) throw refusal;
+                if (refusal.getCode().equals("page.incompatible") && refusal.getMessage().contains("schemas.page@2")) {
+                    System.out.println("PRIVATE_REFUSAL 409 page.incompatible schemas.page@2");
+                } else if (refusal.getCode().equals("page.release.busy") && WriterBusy.MESSAGE.equals(refusal.getMessage())
+                    && refusal.getDetails().equals(Map.of("lock_wait_seconds", 1))) {
+                    System.out.println("PRIVATE_REFUSAL 409 page.release.busy lock_wait_seconds=1");
+                } else {
+                    throw refusal;
+                }
+            }
+        }
+    }
+}
+""")
+    subprocess.run(["javac", "-proc:none", "-cp", f"{local}/classes:{local}/lib/*", str(client)], check=True, timeout=60)
+    return local
+
+
+def writer_controls() -> None:
+    location = command_fixture()
+    db = "admission_writes"
+    query(f'CREATE DATABASE "{db}" OWNER "{owner}" TEMPLATE "{original}";', "postgres")
+    workspace, actor, page = (uuid.uuid4() for _ in range(3))
+    query(f"""
+        INSERT INTO workspaces(id,name,display_name) VALUES ('{workspace}','private-{workspace}','Private');
+        INSERT INTO users(id,email,display_name,provider,provider_subject,is_active,is_admin)
+        VALUES ('{actor}','{actor}@example.invalid','Fixture','test','{actor}',true,true);
+    """, db)
+    fleet = json.loads(baseline)
+    for group in ("schemas", "writers"):
+        if fleet[group]["page"] != [1, 2]:
+            sys.exit("Expected a format-2-capable local writer")
+        fleet[group]["page"] = [1, 1]
+    narrow = json.dumps(fleet, separators=(",", ":")).encode()
+    static = {"name": "Fixture", "site": "community", "route": "/fixture", "title": "Fixture",
+              "metadata": {"description": "Private", "index": True}, "layout": "single-column@1",
+              "theme": {"preset": "light"}, "access_policy": "public-directory",
+              "slots": {"main": [{"id": "intro", "component": "heading@1", "props": {"text": "Welcome"}}]},
+              "parameters": {}, "bindings": {}}
+    sampled = dict(static, demo={"inputs": {}, "rows": {}})
+    save = location / "body.json"
+    mounted = directory / "admitted.json"
+
+    def command(case, body, fleet_bytes, digest, verdict):
+        save.write_bytes(json.dumps(body).encode())
+        mounted.write_bytes(fleet_bytes)
+        inputs = base.copy()
+        inputs["SPRING_DATASOURCE_URL"] = inputs["SPRING_DATASOURCE_URL"].replace("/" + original, "/" + db)
+        inputs[pin] = hashlib.sha256(fleet_bytes).hexdigest()
+        env = directory / "command.env"
+        with env.open("xb") as stream:
+            stream.write("".join(k + "=" + v + "\n" for k, v in inputs.items()).encode())
+        try:
+            child = docker("create", "--name", project + "-" + case, "--label", "pages.fixture=" + project,
+                           "--network", network, "--env-file", str(env), "--mount", f"type=bind,src={location},dst=/command,readonly",
+                           "--mount", f"type=bind,src={mounted},dst={checked},readonly", "--entrypoint", "java", image, "-cp",
+                           "/command:/command/classes:/command/lib/*", "PrivateSave", str(workspace), str(actor), str(page), digest)
+        finally:
+            env.unlink()
+        if environment(child) != inputs:
+            sys.exit("Unexpected writer inputs")
+        try:
+            docker("start", child)
+            if docker("wait", child) != "0":
+                import re
+                failures = re.findall(r"(?:Caused by: |Exception in thread .main. )([\w.]+)", docker("logs", child))
+                sys.exit("Writer process failed: " + case + " " + str(failures[-4:]))
+            results = [line for line in docker("logs", child).splitlines() if line.startswith("PRIVATE_")]
+            if results != [verdict]:
+                sys.exit("Unexpected command result for " + case + ": " + str(results))
+            print(case, child, inputs[pin], verdict, flush=True)
+        finally:
+            if docker("inspect", child, "--format", "{{.State.Running}}") == "true":
+                docker("stop", child)
+
+    def read_back(expected, version):
+        row = query(f"SELECT schema_format,body_hash,body_json FROM page_versions WHERE object_id='{page}';", db)
+        schema, digest, body = row.split("|", 2)
+        if schema != str(version) or json.loads(body) != expected:
+            sys.exit("Ordinary version differs")
+        if digest != hashlib.sha256(json.dumps(expected, sort_keys=True, separators=(",", ":")).encode()).hexdigest():
+            sys.exit("Stored digest differs from independent digest")
+        return digest
+
+    command("initial", static, narrow, "new", "PRIVATE_COMMIT 1")
+    old = read_back(static, 1)
+    snapshot = private_snapshot(db)
+    command("incompatible", sampled, narrow, old, "PRIVATE_REFUSAL 409 page.incompatible schemas.page@2")
+    if private_snapshot(db) != snapshot:
+        sys.exit("Incompatible edit changed the saved state")
+    print("Refusal preserved snapshot", snapshot, flush=True)
+    command("retry", sampled, baseline, old, "PRIVATE_COMMIT 2")
+    print("Format 2 saved", read_back(sampled, 2), flush=True)
+
+
 resource = "co/datapipelines/pages/build-capabilities.json"
 def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
     db = "admission_" + case
@@ -659,7 +800,9 @@ def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
             docker("stop", child)
 
 
-if os.environ.get("PAGES_PENDING_CONTROLS") == "upgrade":
+if os.environ.get("PAGES_PENDING_CONTROLS") == "writer":
+    writer_controls()
+elif os.environ.get("PAGES_PENDING_CONTROLS") == "upgrade":
     boot("upgrade", content=None)
 elif os.environ.get("PAGES_PENDING_CONTROLS") == "retained":
     boot("stock_peer")
