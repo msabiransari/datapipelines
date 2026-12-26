@@ -13,6 +13,7 @@ import org.springframework.boot.test.system.CapturedOutput
 import org.springframework.context.ApplicationContextInitializer
 import org.springframework.context.support.GenericApplicationContext
 import org.springframework.core.env.MapPropertySource
+import org.springframework.jdbc.core.JdbcOperations
 import java.io.IOException
 import java.io.OutputStream
 import java.io.PrintStream
@@ -309,16 +310,19 @@ private val SCHEMA_INVENTORY =
             """,
     )
 
+/** The released schema of `preModule` predates the shared login directory (V78, #1337); a migrated one requires its row. */
+internal fun JdbcOperations.insertPerson(sql: String): Int {
+    val hasDirectory = queryForObject("SELECT to_regclass('public.auth_identities') IS NOT NULL", Boolean::class.java) == true
+    return update(if (hasDirectory) SharedE2e.withHumanDirectory(sql) else sql)
+}
+
 /** Both outcomes of an MFA bootstrap, neither of which may depend on the configuration tables. */
 internal fun UpgradeInstallation.shouldStillBootstrapMfa() {
     val member = UUID.randomUUID()
     val person =
         "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
             "VALUES ('$member', 'preflight@cli.test', 'CLI User', 'local', 'preflight@cli.test', true, true, 'human')"
-    // The released schema of `preModule` predates the shared login directory (V78, #1337); a migrated one requires its row.
-    val hasDirectory =
-        database.migrator.queryForObject("SELECT to_regclass('public.auth_identities') IS NOT NULL", Boolean::class.java) == true
-    database.migrator.update(if (hasDirectory) SharedE2e.withHumanDirectory(person) else person) shouldBe 1
+    database.migrator.insertPerson(person) shouldBe 1
     val key = mapOf("datapipelines.db.encryption-key" to E2eSession.newSecret())
     val issued = DpAdminCli.run(arrayOf("mfa-bootstrap", "--member", member.toString()), database.database, key)
     issued.exitCode shouldBe 0

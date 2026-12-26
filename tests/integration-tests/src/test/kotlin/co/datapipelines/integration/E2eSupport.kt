@@ -183,7 +183,7 @@ object E2eSession {
      * A provider session ([loginMethod] `oidc`) needs [providerPin], the provider's row id and revision (#1293), and
      * [bindingPin], the row id and revision of the sign-in credential it was made with (#1337).
      * The session names a live server-side sign-in recorded in every known metadata DB (#1239); [recordSignIn] false mints the
-     * cookie of a release that recorded none, which every protected route refuses.
+     * cookie of a release that recorded none, which every protected route refuses. [signIn] names one the caller recorded itself.
      */
     fun jwt(
         secret: String,
@@ -199,6 +199,7 @@ object E2eSession {
         providerPin: Pair<String, Long>? = null,
         bindingPin: Pair<String, Long>? = null,
         recordSignIn: Boolean = includeMfaClaims,
+        signIn: UUID? = null,
         expiresAt: Instant = Instant.now().plusSeconds(TOKEN_TTL_SECONDS),
     ): String {
         val now = Instant.now()
@@ -207,8 +208,8 @@ object E2eSession {
         if (seedAuthenticator && includeMfaClaims) {
             seedInKnownMetadataDbs(userId, mfaEpoch)
         }
-        val signIn =
-            if (recordSignIn) ""","sign_in":"${openSignIn(userId, mfaEpoch, loginMethod, expiresAt)}"""" else ""
+        val recorded = signIn ?: if (recordSignIn) openSignIn(userId, mfaEpoch, loginMethod, expiresAt) else null
+        val signInClaim = recorded?.let { ""","sign_in":"$it"""" }.orEmpty()
         val header = b64("""{"alg":"HS256","typ":"JWT"}""")
         val active = workspace?.let { ""","active_workspace":"$it"""" }.orEmpty()
         val amr = loginMethod?.let { ""","amr":"$it"""" }.orEmpty()
@@ -224,7 +225,7 @@ object E2eSession {
             b64(
                 """{"sub":"$userId","email":"$email","name":"E2E User","iss":"datapipelines",""" +
                     """"iat":${expiresAt.epochSecond - TOKEN_TTL_SECONDS},"exp":${expiresAt.epochSecond}""" +
-                    """$active$amr$pin$binding$mfaClaims$signIn}""",
+                    """$active$amr$pin$binding$mfaClaims$signInClaim}""",
             )
         val signature =
             Mac.getInstance("HmacSHA256").run {

@@ -171,14 +171,9 @@ internal fun FleetInstallation.seatPerson(
 ): Pair<UUID, String> {
     val id = UUID.randomUUID()
     val email = "$name@e2e.test"
-    migrator.update(
+    migrator.insertPerson(
         "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-            "VALUES (?, ?, ?, 'test', ?, TRUE, ?)",
-        id,
-        email,
-        name,
-        name,
-        admin,
+            "VALUES ('$id', '$email', '$name', 'test', '$name', TRUE, $admin)",
     )
     role?.let {
         migrator.update(

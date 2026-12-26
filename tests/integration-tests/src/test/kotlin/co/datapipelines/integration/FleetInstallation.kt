@@ -86,6 +86,18 @@ internal class FleetInstallation(
 
     fun head() = requireNotNull(database.head()) { "the installation has no head" }
 
+    /** Records the sign-in that [FleetServer.session] names, once this database has the tables of V81 (#1239). */
+    fun recordSession() {
+        val installed = "SELECT to_regclass('public.oauth_system_ceremonies') IS NOT NULL"
+        if (migrator.queryForObject(installed, Boolean::class.java) != true) return
+        migrator.update(
+            "INSERT INTO public.oauth_system_ceremonies (id, member_id, origin, login_method, factor_epoch, created_at, expires_at) " +
+                "VALUES (?, ?, 'https://e2e.example', 'pwd', 1, NOW(), NOW() + INTERVAL '8 hours') ON CONFLICT (id) DO NOTHING",
+            SIGN_IN,
+            FleetControls.ADMIN,
+        )
+    }
+
     fun execute(statement: String) = migrator.execute(statement)
 
     /** The clock that every deadline of a report is measured on. */
@@ -103,6 +115,9 @@ internal class FleetInstallation(
         const val WORKSPACE = "fleet"
         const val EMAIL = "fleet-admin@e2e.test"
         val AGES = listOf(2, 10, 20)
+
+        /** The one sign-in of [FleetServer.session]. Every copy of a database carries it. */
+        val SIGN_IN: UUID = UUID.fromString("00000000-0000-4000-8000-0000000013c0")
         private val COPIES = Any()
         private val HOME = UUID.fromString("00000000-0000-4000-8000-0000000013a0")
         private val FOREIGN = UUID.fromString("00000000-0000-4000-8000-0000000013b0")
@@ -140,11 +155,9 @@ internal class FleetInstallation(
             listOf(HOME to WORKSPACE, FOREIGN to "fleet-foreign").forEach { (id, name) ->
                 jdbc.update("INSERT INTO public.workspaces (id, name, display_name) VALUES (?, ?, ?)", id, name, name)
             }
-            jdbc.update(
+            jdbc.insertPerson(
                 "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                    "VALUES (?, ?, 'Fleet Admin', 'test', 'fleet-admin', TRUE, TRUE)",
-                FleetControls.ADMIN,
-                EMAIL,
+                    "VALUES ('${FleetControls.ADMIN}', '$EMAIL', 'Fleet Admin', 'test', 'fleet-admin', TRUE, TRUE)",
             )
             jdbc.update(
                 "INSERT INTO public.workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_admin')",
@@ -152,6 +165,7 @@ internal class FleetInstallation(
                 FleetControls.ADMIN,
             )
             E2eSession.seedAuthenticator(target.jdbcUrl, target.username, target.password, FleetControls.ADMIN.toString())
+            installation.recordSession()
             FleetFamily.entries.forEach { family ->
                 AGES.forEach { family.seedDraft(jdbc, HOME, it) }
                 // Another workspace's fresh draft, which no count of this one may include.
