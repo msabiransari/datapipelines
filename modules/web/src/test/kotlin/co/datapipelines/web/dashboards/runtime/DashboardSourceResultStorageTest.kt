@@ -33,10 +33,10 @@ import co.datapipelines.pipeline.ResultRetentionProfile
 import co.datapipelines.pipeline.ResultSettings
 import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.staging.H2StagingFactory
-import co.datapipelines.staging.H2StagingProperties
 import co.datapipelines.templates.TemplateEngine
 import co.datapipelines.templates.WorkspaceTemplateEngines
 import co.datapipelines.web.TestRedis
+import co.datapipelines.web.UnreachableStagingBudget
 import co.datapipelines.web.pipelines.RecordingExecutionRunner
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
@@ -60,7 +60,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class DashboardSourceResultStorageTest {
     private val redis = TestRedis.template().also(TestRedis::flush)
-    private val config = ExecutorConfig()
+    private val config = ExecutorConfig(stagingMaxMemoryMb = UnreachableStagingBudget.MEGABYTES)
     private val redisTracker = RedisResultBudgetTracker(redis)
     private val reservations = AtomicInteger()
 
@@ -113,7 +113,7 @@ class DashboardSourceResultStorageTest {
                         mockk<TemplateEngine> { every { render(any(), any(), any()) } returns "SELECT 7 AS n" }
                 },
             datasourceRegistry = mockk(),
-            stagingFactory = H2StagingFactory(H2StagingProperties()),
+            stagingFactory = H2StagingFactory(UnreachableStagingBudget.properties()),
             writebackRunner = mockk(),
             resultStore = RedisResultStore(redis, config.result, budgetTracker = tracker),
             cancellationRegistry = InMemoryCancellationRegistry(),

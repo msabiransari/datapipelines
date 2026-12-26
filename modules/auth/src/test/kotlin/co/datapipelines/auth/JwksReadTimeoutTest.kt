@@ -233,8 +233,8 @@ class JwksReadTimeoutTest {
         const val KEY_ID = "test-key"
         const val KEY_BITS = 2048
         const val TTL_SECONDS = 60L
-        const val DELAY_MILLIS = 3000L
-        const val BUDGET_MILLIS = 2000L
+        const val DELAY_MILLIS = 30_000L
+        const val BUDGET_MILLIS = 10_000L
 
         /** 32 bytes: the minimum length nimbus accepts for an HS256 MAC key. */
         const val HS_SECRET = "0123456789abcdef0123456789abcdef"

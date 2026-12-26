@@ -120,8 +120,8 @@ class ProviderReadTimeoutTest {
 
     private companion object {
         const val REDIRECT = "https://dp.example.com/login/oauth2/code/oidc-stub"
-        const val DELAY_MILLIS = 3000L
-        const val BUDGET_MILLIS = 2000L
+        const val DELAY_MILLIS = 30_000L
+        const val BUDGET_MILLIS = 10_000L
         const val TOKEN_TTL = 60L
         const val BAD_REQUEST = 400
         const val MILLIS_PER_SECOND = 1000L

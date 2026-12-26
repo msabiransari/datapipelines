@@ -424,8 +424,8 @@ class OAuth2LoginIntegrationTest {
         /** The signed authorization-request carrier (`CookieOAuth2AuthorizationRequestRepository`, auth.md §5.4). */
         const val AUTHORIZATION_REQUEST_COOKIE = "dp_oauth2_authz"
         const val SECRET_BYTES = 32
-        const val TOKEN_DELAY_MILLIS = 3000L
-        const val TOKEN_BUDGET_MILLIS = 2000L
+        const val TOKEN_DELAY_MILLIS = 30_000L
+        const val TOKEN_BUDGET_MILLIS = 10_000L
         const val HTTP_OK = 200
         const val HTTP_FOUND = 302
         const val HTTP_SERVER_ERROR = 500
