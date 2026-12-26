@@ -116,6 +116,8 @@ data class SystemUseTarget(
     val resourceId: String,
     val resourceVersion: Int?,
     val channel: WriteChannel,
+    /** The operation performed. A delegated credential covers exactly one, so it is refused on a target that names none. */
+    val operationId: String? = null,
 )
 
 /** Typed outcome of [SystemClientAccess.resolveForMint]. Only [Allowed] can lead to a credential. */

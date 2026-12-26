@@ -5,10 +5,11 @@ import org.springframework.jdbc.core.namedparam.MapSqlParameterSource
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.sql.ResultSet
 import java.sql.Timestamp
+import java.sql.Types
 import java.time.Instant
 import java.util.UUID
 
-/** An ordinary authorization code to store; the code itself never reaches the database. */
+/** An authorization code to store; the code itself never reaches the database. */
 class NewSystemCode(
     val id: UUID,
     val codeDigest: ByteArray,
@@ -19,7 +20,15 @@ class NewSystemCode(
     val pinsJson: String,
     val createdAt: Instant,
     val expiresAt: Instant,
+    /** The confirmation's family, exactly for the code of a pickup attempt. */
+    val consentFamilyId: UUID? = null,
 ) {
+    init {
+        require((attempt.purpose == OauthPurpose.SYSTEM_DELEGATION_PICKUP) == (consentFamilyId != null)) {
+            "Only a pickup code belongs to a confirmation"
+        }
+    }
+
     override fun toString(): String = "NewSystemCode(id=$id, client=${attempt.clientId})"
 }
 
@@ -45,6 +54,7 @@ class SystemCode(
     val authorizationEpoch: Long,
     val state: OauthCodeState,
     val mintedFamilyId: UUID?,
+    val consentFamilyId: UUID?,
     val current: Boolean,
 ) {
     override fun toString(): String = "SystemCode(id=$id, client=$clientId, state=$state)"
@@ -54,22 +64,25 @@ class SystemCode(
 class SystemCodeRepository(
     private val jdbc: NamedParameterJdbcTemplate,
 ) {
-    fun insertOrdinary(code: NewSystemCode) {
+    /** The code keeps the purpose of its attempt. */
+    fun insert(code: NewSystemCode) {
         val attempt = code.attempt
         jdbc.update(
             """
             INSERT INTO public.oauth_codes (
                 id, code_digest, purpose, attempt_id, client_id, client_incarnation, resource, redirect_uri, code_challenge,
                 provider_id, entry_id, member_id, ceremony_id, factor_epoch, workspace_id, admission_id, pins_json,
-                authorization_epoch, created_at, expires_at)
+                family_id, authorization_epoch, created_at, expires_at)
             VALUES (
-                :id, :digest, 'ordinary', :attempt, :client, :incarnation, :resource, :redirect, :challenge,
+                :id, :digest, :purpose, :attempt, :client, :incarnation, :resource, :redirect, :challenge,
                 :provider, :entry, :member, :ceremony, :epoch, :workspace, :admission, CAST(:pins AS jsonb),
-                :authorizationEpoch, :createdAt, :expiresAt)
+                :family, :authorizationEpoch, :createdAt, :expiresAt)
             """.trimIndent(),
             MapSqlParameterSource()
                 .addValue("id", code.id)
                 .addValue("digest", code.codeDigest)
+                .addValue("purpose", attempt.purpose.wire)
+                .addValue("family", code.consentFamilyId, Types.OTHER)
                 .addValue("attempt", attempt.id)
                 .addValue("client", attempt.clientId)
                 .addValue("incarnation", attempt.clientIncarnation)
@@ -100,12 +113,24 @@ class SystemCodeRepository(
     fun consume(
         id: UUID,
         mintedFamilyId: UUID,
+    ): Boolean = consume(id, OauthPurpose.ORDINARY, mintedFamilyId)
+
+    /** Spends a pickup code; it mints no family, since the confirmation already has its own. */
+    fun consumePickup(id: UUID): Boolean = consume(id, OauthPurpose.SYSTEM_DELEGATION_PICKUP, null)
+
+    private fun consume(
+        id: UUID,
+        purpose: OauthPurpose,
+        mintedFamilyId: UUID?,
     ): Boolean =
         jdbc.update(
             "UPDATE public.oauth_codes SET state = 'CONSUMED', minted_family_id = :family, revision = revision + 1, " +
-                "consumed_at = pg_catalog.clock_timestamp() WHERE id = :id AND state = 'ISSUED' " +
+                "consumed_at = pg_catalog.clock_timestamp() WHERE id = :id AND purpose = :purpose AND state = 'ISSUED' " +
                 "AND expires_at > pg_catalog.clock_timestamp()",
-            mapOf("id" to id, "family" to mintedFamilyId),
+            MapSqlParameterSource()
+                .addValue("id", id)
+                .addValue("purpose", purpose.wire)
+                .addValue("family", mintedFamilyId, Types.OTHER),
         ) == 1
 
     private fun query(
@@ -118,7 +143,7 @@ class SystemCodeRepository(
         const val COLUMNS =
             "id, purpose, client_id, client_incarnation, resource, redirect_uri, code_challenge, provider_id, entry_id, member_id, " +
                 "ceremony_id, factor_epoch, workspace_id, admission_id, pins_json::text AS pins, authorization_epoch, state, " +
-                "minted_family_id, (expires_at > pg_catalog.clock_timestamp()) AS current"
+                "minted_family_id, family_id, (expires_at > pg_catalog.clock_timestamp()) AS current"
 
         val MAPPER =
             RowMapper { rs: ResultSet, _: Int ->
@@ -144,6 +169,7 @@ class SystemCodeRepository(
                     authorizationEpoch = rs.getLong("authorization_epoch"),
                     state = OauthCodeState.valueOf(rs.getString("state")),
                     mintedFamilyId = rs.getObject("minted_family_id", UUID::class.java),
+                    consentFamilyId = rs.getObject("family_id", UUID::class.java),
                     current = rs.getBoolean("current"),
                 )
             }

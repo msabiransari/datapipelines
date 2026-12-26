@@ -591,3 +591,6 @@ waived-for-cost co.datapipelines.application.oauth.BusinessSessionIntegrationTes
 waived-for-cost co.datapipelines.application.oauth.BusinessSessionReplacementIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.oauth.BusinessSignInEvidenceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.oauth.BusinessOauthRetentionIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.oauth.SystemDelegationIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.oauth.SystemDelegationEndingsIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.oauth.SystemConsentStoresIntegrationTest  starts a container or context: PostgreSQLContainer

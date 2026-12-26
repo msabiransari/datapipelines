@@ -10,17 +10,24 @@ import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.UUID
 
-/** The two ways a System resource grant is minted without a delegated backend; [wire] is `oauth_grants.grant_type`. */
+/** How a System grant is minted; [wire] is `oauth_grants.grant_type`. */
 enum class SystemGrantType(
     val wire: String,
     val familyKind: OauthTargetKind,
 ) {
     AUTHORIZATION_CODE("authorization_code", OauthTargetKind.CODE_CHILD),
     CLIENT_CREDENTIALS("client_credentials", OauthTargetKind.SERVICE),
+
+    /** The exchange-only token of a confirmed delegation; it opens no resource. */
+    DELEGATION_SUBJECT("delegation_subject", OauthTargetKind.CONSENT),
+
+    /** What a delegated backend got for one. */
+    TOKEN_EXCHANGE("token_exchange", OauthTargetKind.CONSENT),
     ;
 
     companion object {
-        fun fromWireOrNull(value: String): SystemGrantType? = entries.singleOrNull { it.wire == value }
+        fun fromWire(value: String): SystemGrantType =
+            requireNotNull(entries.singleOrNull { it.wire == value }) { "Unsupported System grant type: $value" }
     }
 }
 
@@ -55,6 +62,13 @@ data class SystemGrantRow(
     val authorizationEpoch: Long,
     val issuedAt: Instant,
     val expiresAt: Instant,
+    val delegation: GrantDelegationPin? = null,
+)
+
+/** The generation of a confirmation a delegated grant belongs to, and for an exchanged one the subject token it came from. */
+data class GrantDelegationPin(
+    val generation: Long,
+    val subjectTokenId: UUID?,
 )
 
 /**
@@ -68,6 +82,8 @@ data class StoredSystemGrant(
     val usable: Boolean,
     val familyOpen: Boolean,
     val familyRevision: Long,
+    /** The current generation of a confirmation's family; zero for every other family. */
+    val familyGeneration: Long = 0,
 )
 
 /** One originating action authority of a sign-in (#1239 D13). [live] is false once it ended or expired. */
@@ -104,6 +120,7 @@ class SystemGrantRepository(
         createdAt: Instant,
         expiresAt: Instant,
     ) {
+        require(type.familyKind != OauthTargetKind.CONSENT) { "A confirmation opens its own family" }
         jdbc.update(
             "INSERT INTO public.oauth_families (id, kind, client_id, subject_user_id, ceremony_id, factor_epoch, created_at, expires_at) " +
                 "VALUES (:id, :kind, :client, :subject, :ceremony, :epoch, :createdAt, :expiresAt)",
@@ -231,6 +248,8 @@ class SystemGrantRepository(
             .addValue("provider", grant.entry?.providerId, Types.OTHER)
             .addValue("kid", grant.clientKid)
             .addValue("signingKey", grant.signingKeyId)
+            .addValue("generation", grant.delegation?.generation, Types.BIGINT)
+            .addValue("parent", grant.delegation?.subjectTokenId, Types.OTHER)
             .addValue("pins", grant.pinsJson)
             .addValue("authorizationEpoch", grant.authorizationEpoch)
             .addValue("issuedAt", Timestamp.from(grant.issuedAt))
@@ -242,11 +261,13 @@ class SystemGrantRepository(
             INSERT INTO public.oauth_grants (
                 id, grant_type, family_id, code_id, client_id, client_incarnation, owner_user_id, owner_epoch, subject_user_id,
                 principal_type, audience, scope, workspace_id, role, admission_id, admission_revision, ceremony_id, factor_epoch,
-                entry_id, provider_id, client_kid, signing_key_id, pins_json, authorization_epoch, issued_at, expires_at)
+                entry_id, provider_id, client_kid, signing_key_id, generation, parent_grant_id, pins_json, authorization_epoch,
+                issued_at, expires_at)
             VALUES (
                 :id, :type, :family, :code, :client, :incarnation, :owner, :ownerEpoch, :subject,
                 :principal, :audience, :scope, :workspace, :role, :admission, :admissionRevision, :ceremony, :epoch,
-                :entry, :provider, :kid, :signingKey, CAST(:pins AS jsonb), :authorizationEpoch, :issuedAt, :expiresAt)
+                :entry, :provider, :kid, :signingKey, :generation, :parent, CAST(:pins AS jsonb), :authorizationEpoch,
+                :issuedAt, :expiresAt)
             """.trimIndent()
 
         val SELECT_GRANT =
@@ -254,9 +275,10 @@ class SystemGrantRepository(
             SELECT g.id, g.grant_type, g.family_id, g.code_id, g.client_id, g.client_incarnation, g.owner_user_id, g.owner_epoch,
                    g.subject_user_id, g.audience, g.scope, g.workspace_id, g.role, g.admission_id, g.admission_revision,
                    g.ceremony_id, g.factor_epoch, g.entry_id, g.provider_id, g.client_kid, g.signing_key_id,
-                   g.pins_json::text AS pins, g.authorization_epoch, g.issued_at, g.expires_at, g.revision,
+                   g.pins_json::text AS pins, g.authorization_epoch, g.issued_at, g.expires_at, g.revision, g.generation, g.parent_grant_id,
                    (g.state = 'ACTIVE') AS active, (g.state = 'ACTIVE' AND g.expires_at > pg_catalog.clock_timestamp()) AS usable,
-                   (f.state = 'OPEN') AS family_open, f.revision AS family_revision
+                   (f.state = 'OPEN') AS family_open, f.revision AS family_revision,
+                   f.generation AS family_generation
               FROM public.oauth_grants g JOIN public.oauth_families f ON f.id = g.family_id
             """.trimIndent()
 
@@ -271,19 +293,17 @@ class SystemGrantRepository(
                 )
             }
 
-        /** A grant of a type this repository does not mint maps to null and so reads as absent. */
         val GRANT_MAPPER =
-            RowMapper<StoredSystemGrant?> { rs: ResultSet, _: Int ->
-                SystemGrantType.fromWireOrNull(rs.getString("grant_type"))?.let { type ->
-                    StoredSystemGrant(
-                        row = grantOf(rs, type),
-                        revision = rs.getLong("revision"),
-                        active = rs.getBoolean("active"),
-                        usable = rs.getBoolean("usable"),
-                        familyOpen = rs.getBoolean("family_open"),
-                        familyRevision = rs.getLong("family_revision"),
-                    )
-                }
+            RowMapper { rs: ResultSet, _: Int ->
+                StoredSystemGrant(
+                    row = grantOf(rs, SystemGrantType.fromWire(rs.getString("grant_type"))),
+                    revision = rs.getLong("revision"),
+                    active = rs.getBoolean("active"),
+                    usable = rs.getBoolean("usable"),
+                    familyOpen = rs.getBoolean("family_open"),
+                    familyRevision = rs.getLong("family_revision"),
+                    familyGeneration = rs.getLong("family_generation"),
+                )
             }
 
         private fun grantOf(
@@ -312,6 +332,10 @@ class SystemGrantRepository(
             authorizationEpoch = rs.getLong("authorization_epoch"),
             issuedAt = rs.getObject("issued_at", OffsetDateTime::class.java).toInstant(),
             expiresAt = rs.getObject("expires_at", OffsetDateTime::class.java).toInstant(),
+            delegation =
+                rs.getObject("generation", Long::class.javaObjectType)?.let {
+                    GrantDelegationPin(it, rs.getObject("parent_grant_id", UUID::class.java))
+                },
         )
 
         private fun entryOf(rs: ResultSet): GrantEntryPin? {

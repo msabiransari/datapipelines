@@ -7,6 +7,7 @@ import co.datapipelines.authorization.RegistrySide
 import co.datapipelines.authorization.SideClearance
 import co.datapipelines.authorization.SideClearanceSource
 import co.datapipelines.authorization.SystemClientAccess
+import co.datapipelines.authorization.SystemDelegationConsents
 import co.datapipelines.authorization.SystemMintDecision
 
 /**
@@ -20,6 +21,8 @@ class SystemOauthActivation internal constructor(
     clearance: SideClearanceSource,
     internal val ownerEpochs: OwnerEpochReader,
     internal val closures: OauthGrantClosures,
+    /** Members' confirmations (#1333). Until they are installed nothing is delegated and every other grant works. */
+    internal val consents: SystemDelegationConsents = SystemDelegationConsents.Refusing,
 ) {
     private val gate = OauthSideGate(RegistrySide.SYSTEM, sideAccess, clearance)
 

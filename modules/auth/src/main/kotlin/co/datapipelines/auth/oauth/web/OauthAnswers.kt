@@ -4,6 +4,7 @@ import co.datapipelines.auth.oauth.AttemptCookie
 import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.BusinessAttemptCookie
 import co.datapipelines.auth.oauth.OauthError
+import co.datapipelines.auth.oauth.TokenOutcome
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.springframework.http.HttpHeaders
@@ -23,6 +24,16 @@ class OauthAnswers(
         if (response.isCommitted) return
         retryAfterSeconds?.let { response.setHeader(HttpHeaders.RETRY_AFTER, it.toString()) }
         json(response, error.status, "{\"error\":\"${error.code}\"}")
+    }
+
+    /** The redemption of a pickup. It is not an OAuth access token answer: nothing but an exchange takes this token. */
+    fun subject(
+        response: HttpServletResponse,
+        outcome: TokenOutcome.Subject,
+    ) {
+        val end = outcome.expiresAt.epochSecond
+        val body = "{\"subject_token\":\"${outcome.subjectToken}\",\"expires_at\":$end,\"generation\":${outcome.generation}}"
+        json(response, HttpServletResponse.SC_OK, body)
     }
 
     fun empty(response: HttpServletResponse) = json(response, HttpServletResponse.SC_OK, "{}")

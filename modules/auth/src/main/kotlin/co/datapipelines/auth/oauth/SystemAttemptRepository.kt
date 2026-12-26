@@ -31,6 +31,12 @@ data class SignInPin(
     val factorEpoch: Int,
 )
 
+/** What a pickup attempt is bound to beside its request: the member's sign-in and the public selectors it asked for. */
+class PickupBinding(
+    val signIn: SignInPin,
+    val selectorsJson: String,
+)
+
 /** The verified request an attempt carries through the login. [toString] keeps the sealed state out of logs. */
 @Suppress("LongParameterList") // one stored row, read whole
 class NewSystemAttempt(
@@ -52,7 +58,13 @@ class NewSystemAttempt(
     val authorizationEpoch: Long,
     val createdAt: Instant,
     val expiresAt: Instant,
+    /** A pickup is bound to the live sign-in that asks for it from its first moment; an ordinary attempt waits for one. */
+    val pickup: PickupBinding? = null,
 ) {
+    init {
+        require((purpose == OauthPurpose.SYSTEM_DELEGATION_PICKUP) == (pickup != null)) { "Only a pickup names a confirmation" }
+    }
+
     override fun toString(): String = "NewSystemAttempt(id=$id, purpose=${purpose.wire}, client=$clientId)"
 }
 
@@ -98,11 +110,11 @@ class SystemAttemptRepository(
             INSERT INTO public.oauth_attempts (
                 id, purpose, locator_digest, client_id, client_incarnation, resource, redirect_uri, origin, state_sealed,
                 encryption_key_version, code_challenge, provider_id, entry_id, workspace_id, pins_json,
-                authorization_epoch, created_at, expires_at)
+                selectors_json, member_id, ceremony_id, factor_epoch, authorization_epoch, created_at, expires_at)
             VALUES (
                 :id, :purpose, :locator, :client, :incarnation, :resource, :redirect, :origin, :stateSealed,
                 :keyVersion, :challenge, :provider, :entry, :workspace, CAST(:pins AS jsonb),
-                :authorizationEpoch, :createdAt, :expiresAt)
+                CAST(:selectors AS jsonb), :member, :ceremony, :epoch, :authorizationEpoch, :createdAt, :expiresAt)
             """.trimIndent(),
             MapSqlParameterSource()
                 .addValue("id", attempt.id)
@@ -120,6 +132,10 @@ class SystemAttemptRepository(
                 .addValue("entry", attempt.entryId)
                 .addValue("workspace", attempt.workspaceId, Types.OTHER)
                 .addValue("pins", attempt.pinsJson)
+                .addValue("selectors", attempt.pickup?.selectorsJson, Types.VARCHAR)
+                .addValue("member", attempt.pickup?.signIn?.memberId, Types.OTHER)
+                .addValue("ceremony", attempt.pickup?.signIn?.ceremonyId, Types.OTHER)
+                .addValue("epoch", attempt.pickup?.signIn?.factorEpoch, Types.INTEGER)
                 .addValue("authorizationEpoch", attempt.authorizationEpoch)
                 .addValue("createdAt", Timestamp.from(attempt.createdAt))
                 .addValue("expiresAt", Timestamp.from(attempt.expiresAt)),

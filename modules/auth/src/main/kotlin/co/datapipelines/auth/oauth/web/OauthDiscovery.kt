@@ -46,7 +46,7 @@ class OauthDiscovery(
             OAuth2AuthorizationServerMetadataClaimNames.REVOCATION_ENDPOINT to endpoints.revoke,
             OAuth2AuthorizationServerMetadataClaimNames.JWKS_URI to endpoints.issuer + OauthPaths.SYSTEM_KEYS,
             OAuth2AuthorizationServerMetadataClaimNames.RESPONSE_TYPES_SUPPORTED to listOf("code"),
-            OAuth2AuthorizationServerMetadataClaimNames.GRANT_TYPES_SUPPORTED to listOf("authorization_code", "client_credentials"),
+            OAuth2AuthorizationServerMetadataClaimNames.GRANT_TYPES_SUPPORTED to OauthForms.GRANT_TYPES,
             OAuth2AuthorizationServerMetadataClaimNames.CODE_CHALLENGE_METHODS_SUPPORTED to listOf("S256"),
             OAuth2AuthorizationServerMetadataClaimNames.TOKEN_ENDPOINT_AUTH_METHODS_SUPPORTED to clientProofs,
             TOKEN_ALGORITHMS to ClientAssertions.algorithmNames(sides),

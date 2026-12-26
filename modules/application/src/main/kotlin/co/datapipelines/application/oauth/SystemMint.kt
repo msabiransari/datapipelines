@@ -1,5 +1,6 @@
 package co.datapipelines.application.oauth
 
+import co.datapipelines.auth.oauth.GrantDelegationPin
 import co.datapipelines.auth.oauth.GrantEntryPin
 import co.datapipelines.auth.oauth.OauthError
 import co.datapipelines.auth.oauth.OriginAuthorityKey
@@ -30,7 +31,20 @@ internal class SystemCredential(
     val codeId: UUID? = null,
     val entry: GrantEntryPin? = null,
     val origins: List<OriginAuthorityRow> = emptyList(),
+    /** The client's own resource, except for a subject token, which only this issuer's token endpoint reads. */
+    val audience: String = authority.client.resource,
+    val delegation: GrantDelegationPin? = null,
+    /** The key that proved a confidential client. */
+    val clientKid: String? = (authority.subject as? SystemSubject.Service)?.kid,
 )
+
+/** A signed token with the grant row that stands for it. */
+internal class MintedSystemToken(
+    val grantId: UUID,
+    val value: String,
+) {
+    override fun toString(): String = "MintedSystemToken(grant=$grantId)"
+}
 
 /**
  * The last part of every mint, inside its transaction: the token, its grant row and the audit record exist together or not
@@ -40,6 +54,14 @@ internal class SystemMint(
     private val parts: SystemOauthParts,
 ) {
     fun write(credential: SystemCredential): TokenOutcome.Issued {
+        val token = sign(credential)
+        val seconds = Duration.between(credential.issuedAt, credential.expiresAt).seconds
+        val authority = credential.authority
+        val exchanged = credential.type == SystemGrantType.TOKEN_EXCHANGE
+        return TokenOutcome.Issued(authority.client.clientId, token.value, seconds, authority.scope.wire, exchanged)
+    }
+
+    fun sign(credential: SystemCredential): MintedSystemToken {
         val authority = credential.authority
         val grantId = UUID.randomUUID()
         val workspace = authority.workspaceId?.let { WorkspaceClaim(it, requireNotNull(authority.role) { "a workspace has a role" }) }
@@ -50,7 +72,7 @@ internal class SystemMint(
                     clientId = authority.client.clientId,
                     subjectId = authority.subject.userId,
                     service = credential.type == SystemGrantType.CLIENT_CREDENTIALS,
-                    audience = authority.client.resource,
+                    audience = credential.audience,
                     scope = authority.scope.wire,
                     workspace = workspace,
                     issuedAt = credential.issuedAt,
@@ -72,8 +94,7 @@ internal class SystemMint(
                 "workspace_id" to authority.workspaceId,
             ),
         )
-        val seconds = Duration.between(credential.issuedAt, credential.expiresAt).seconds
-        return TokenOutcome.Issued(authority.client.clientId, token.value, seconds, authority.scope.wire)
+        return MintedSystemToken(grantId, token.value)
     }
 
     private fun row(
@@ -92,19 +113,20 @@ internal class SystemMint(
             ownerUserId = authority.client.ownerUserId,
             ownerEpoch = authority.client.ownerEpoch,
             subjectUserId = authority.subject.userId,
-            audience = authority.client.resource,
+            audience = credential.audience,
             scope = authority.scope.wire,
             workspaceId = authority.workspaceId,
             role = authority.role,
             admissionId = authority.admissionId,
             admissionRevision = authority.admissionRevision,
             entry = credential.entry,
-            clientKid = (authority.subject as? SystemSubject.Service)?.kid,
+            clientKid = credential.clientKid,
             signingKeyId = signingKeyId,
             pinsJson = SystemFlowPinsCodec.encode(credential.pins),
             authorizationEpoch = credential.authorizationEpoch,
             issuedAt = credential.issuedAt,
             expiresAt = credential.expiresAt,
+            delegation = credential.delegation,
         )
     }
 

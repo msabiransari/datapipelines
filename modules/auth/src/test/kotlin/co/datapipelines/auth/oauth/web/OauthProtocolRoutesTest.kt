@@ -50,6 +50,7 @@ import java.net.URLEncoder
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.time.Instant
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
@@ -88,7 +89,8 @@ class OauthProtocolRoutesTest {
                 "revocation_endpoint" to "$ISSUER/oauth2/revoke",
                 "jwks_uri" to "$ISSUER/.well-known/system-jwks.json",
                 "response_types_supported" to listOf("code"),
-                "grant_types_supported" to listOf("authorization_code", "client_credentials"),
+                "grant_types_supported" to
+                    listOf("authorization_code", "client_credentials", "urn:ietf:params:oauth:grant-type:token-exchange"),
                 "code_challenge_methods_supported" to listOf("S256"),
                 "token_endpoint_auth_methods_supported" to listOf("none", "private_key_jwt"),
                 "token_endpoint_auth_signing_alg_values_supported" to listOf("RS256"),
@@ -230,7 +232,9 @@ class OauthProtocolRoutesTest {
     @ParameterizedTest
     @CsvSource(
         "grant_type, refresh_token, unsupported_grant_type",
-        "grant_type, urn:ietf:params:oauth:grant-type:token-exchange, unsupported_grant_type",
+        "grant_type, urn:ietf:params:oauth:grant-type:jwt-bearer, unsupported_grant_type",
+        "purpose, system_delegation, invalid_request",
+        "purpose, '', invalid_request",
         "grant_type, '', invalid_request",
         "client_id, not-a-uuid, invalid_client",
         "code_verifier, short, invalid_request",
@@ -276,6 +280,69 @@ class OauthProtocolRoutesTest {
         json(post("/oauth2/token", service + proof + ("client_assertion_type" to "urn:other"))) shouldContainExactly
             mapOf("error" to "invalid_client")
         json(post("/oauth2/token", service + ("client_assertion" to "a.b.c"))) shouldContainExactly mapOf("error" to "invalid_request")
+    }
+
+    @Test
+    fun `a pickup is asked with every selector, once, and reaches the backend whole`() {
+        backend.onAuthorize = { _, _ -> AuthorizeOutcome.Code(RETURN, "the-code", "s1") }
+        get("/oauth2/authorize?" + form(pickupForm())).statusCode() shouldBe 302
+        val asked = requireNotNull((backend.calls.single() as AuthorizeRequest).pickup)
+        asked.version shouldBe 3
+        asked.kid shouldBe "backend-key-1"
+        asked.channel shouldBe "REST"
+        backend.reset()
+
+        val wrong =
+            SELECTORS.map { pickupForm() - it } +
+                listOf("version" to "0", "version" to "03", "version" to "9999999999", "purpose" to "other", "backend_id" to "x").map {
+                    pickupForm() + it
+                } + listOf("scope" to "workspace", "provider_id" to CLIENT.toString()).map { pickupForm() + it }
+        (wrong.map(::form) + (form(pickupForm()) + "&kid=again")).forEach { query ->
+            json(get("/oauth2/authorize?$query")) shouldContainExactly mapOf("error" to "invalid_request")
+        }
+        backend.calls.shouldBeEmpty()
+    }
+
+    @Test
+    fun `a redeemed pickup answers its subject token and nothing a resource would take`() {
+        backend.payer = ClientBudget.Registered(CLIENT, ORIGIN)
+        backend.onToken = { TokenOutcome.Subject("subject.token.value", Instant.ofEpochSecond(1_800_000_000), 2) }
+        val answer = post("/oauth2/token", codeForm() + ("purpose" to "system_delegation_pickup"), "Origin" to ORIGIN)
+        answer.statusCode() shouldBe 200
+        json(answer) shouldContainExactly
+            mapOf("subject_token" to "subject.token.value", "expires_at" to 1_800_000_000, "generation" to 2)
+        answer.header("Cache-Control").orEmpty() shouldContain "no-store"
+        answer.header("Access-Control-Allow-Origin") shouldBe ORIGIN
+        (backend.calls.single() is TokenRequest.Pickup) shouldBe true
+        limiter.charged shouldContainExactly listOf("oauth-client" to 60)
+    }
+
+    @Test
+    fun `an exchange states the kind of token it takes and returns`() {
+        backend.payer = ClientBudget.Registered(CLIENT, null)
+        backend.onToken = { TokenOutcome.Issued(CLIENT, "header.claims.signature", 900, "workspace", exchanged = true) }
+        val answer = post("/oauth2/token", exchangeForm())
+        answer.statusCode() shouldBe 200
+        json(answer) - "expires_in" shouldContainExactly
+            mapOf(
+                "access_token" to "header.claims.signature",
+                "token_type" to "Bearer",
+                "scope" to "workspace",
+                "issued_token_type" to TOKEN_TYPE,
+            )
+        (backend.calls.single() as TokenRequest.Exchange).subjectToken shouldBe "s.s.s"
+        limiter.charged shouldContainExactly listOf("oauth-client" to 60)
+
+        backend.reset()
+        mapOf(
+            "subject_token_type" to "urn:ietf:params:oauth:token-type:id_token",
+            "subject_token" to "",
+            "actor_token" to "a.a.a",
+            "audience" to "x",
+        ).forEach { json(post("/oauth2/token", exchangeForm() + it.toPair())) shouldContainExactly mapOf("error" to "invalid_request") }
+        json(post("/oauth2/token", exchangeForm() - setOf("client_assertion", "client_assertion_type"))) shouldContainExactly
+            mapOf("error" to "invalid_client")
+        backend.calls.shouldBeEmpty()
     }
 
     @Test
@@ -422,6 +489,30 @@ class OauthProtocolRoutesTest {
             "code_verifier" to "V".repeat(43),
         )
 
+    private fun pickupForm() =
+        authorizeForm() +
+            mapOf(
+                "purpose" to "system_delegation_pickup",
+                "workspace_id" to CLIENT.toString(),
+                "backend_id" to CLIENT.toString(),
+                "kid" to "backend-key-1",
+                "resource_id" to CLIENT.toString(),
+                "operation_id" to "dashboard.op",
+                "version" to "3",
+                "channel" to "REST",
+                "action" to "dashboard.execute",
+            )
+
+    private fun exchangeForm() =
+        mapOf(
+            "grant_type" to "urn:ietf:params:oauth:grant-type:token-exchange",
+            "client_assertion_type" to ASSERTION_TYPE,
+            "client_assertion" to "a.b.c",
+            "subject_token" to "s.s.s",
+            "subject_token_type" to TOKEN_TYPE,
+            "resource" to "$ISSUER/api/system/v1/",
+        )
+
     private fun revokeForm() = mapOf("token" to "a.b.c", "client_id" to CLIENT.toString())
 
     /** Records what reaches it and answers as scripted. */
@@ -530,6 +621,8 @@ class OauthProtocolRoutesTest {
         const val RETURN = "https://app.example.test/callback"
         const val ORIGIN = "https://app.example.test"
         const val ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+        const val TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token"
+        val SELECTORS = listOf("workspace_id", "backend_id", "kid", "resource_id", "operation_id", "version", "channel", "action")
         val LOCATOR = "L".repeat(43)
         val CLIENT: UUID = UUID.fromString("5f0c1c1e-52a5-4c0f-9a51-0c6d2f6b7a11")
         val MAPPER = ObjectMapper()

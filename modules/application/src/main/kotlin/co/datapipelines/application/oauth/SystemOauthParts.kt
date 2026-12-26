@@ -13,6 +13,7 @@ import co.datapipelines.auth.oauth.OauthFamilyRepository
 import co.datapipelines.auth.oauth.OauthSide
 import co.datapipelines.auth.oauth.SystemAttemptRepository
 import co.datapipelines.auth.oauth.SystemCodeRepository
+import co.datapipelines.auth.oauth.SystemConsentFamilyRepository
 import co.datapipelines.auth.oauth.SystemCredentialRepository
 import co.datapipelines.auth.oauth.SystemGrantRepository
 import co.datapipelines.auth.oauth.SystemResourceTokens
@@ -44,6 +45,7 @@ internal class SystemOauthParts(
     val credentials: SystemCredentialRepository,
     val grants: SystemGrantRepository,
     val families: OauthFamilyRepository,
+    val confirmations: SystemConsentFamilyRepository,
     val spentAssertions: OauthAssertionRepository,
     val keys: IssuerSigningKeys,
     val tokens: SystemResourceTokens,
@@ -53,11 +55,25 @@ internal class SystemOauthParts(
     val activation: SystemOauthActivation?,
     val limits: OauthFlowLimits,
 ) {
+    /** A service proves itself with its service key. */
     val assertions = ClientAssertions(OauthSide.SYSTEM, credentials::findServiceKey)
+
+    /** A delegation backend has keys of its own; neither kind of key ever proves the other. */
+    val backendAssertions = ClientAssertions(OauthSide.SYSTEM, credentials::findDelegationKey)
+    val stored = SystemStoredGrants(tokens, grants, attempts)
+
+    /** The confidential client that signed [assertion], whichever kind it is registered as. */
+    fun confidentialClient(
+        assertion: String,
+        audience: String,
+    ): VerifiedClientAssertion? {
+        val now = attempts.primaryNow()
+        return assertions.verify(assertion, audience, now) ?: backendAssertions.verify(assertion, audience, now)
+    }
 
     val revocable =
         object : RevocableSide {
-            override fun prove(assertion: String) = assertions.verify(assertion, endpoints.revoke, attempts.primaryNow())
+            override fun prove(assertion: String) = confidentialClient(assertion, endpoints.revoke)
 
             override fun spend(assertion: VerifiedClientAssertion) =
                 spentAssertions.consumeAssertion(assertion.clientId, assertion.jtiDigest, assertion.expiresAt)
@@ -66,7 +82,7 @@ internal class SystemOauthParts(
 
             override fun grantOf(token: String): OwnedGrantRef? {
                 val claims = tokens.prove(token, attempts.primaryNow())?.claims ?: return null
-                return grants.find(claims.grantId)?.row?.let { OwnedGrantRef(it.id, it.familyId, it.clientId) }
+                return grants.find(claims.grantId)?.row?.let { OwnedGrantRef(it.id, it.familyId, it.clientId, it.delegation != null) }
             }
         }
 

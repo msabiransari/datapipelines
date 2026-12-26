@@ -315,18 +315,38 @@ class OauthRevocationRepository(
         familyId: UUID,
         cause: String,
     ): Int {
+        val confirmedUnder = if (side == OauthSide.SYSTEM) originOf(familyId) else null
         val closed =
             jdbc.update(
                 "UPDATE ${side.table("oauth_families")} SET state = 'CLOSED', close_cause = :cause, revision = revision + 1, " +
                     "closed_at = pg_catalog.clock_timestamp() WHERE id = :id AND state = 'OPEN'",
                 mapOf("id" to familyId, "cause" to cause),
             )
+        if (closed == 1 && confirmedUnder != null) confirmationEnded(confirmedUnder)
         jdbc.update(
             "UPDATE ${side.table("oauth_grants")} SET state = 'REVOKED', revision = revision + 1, " +
                 "revoked_at = pg_catalog.clock_timestamp() WHERE family_id = :id AND state = 'ACTIVE'",
             mapOf("id" to familyId),
         )
         return closed
+    }
+
+    /** The authority a confirmation's family hangs from, held first: an authority is always locked before its families. */
+    private fun originOf(familyId: UUID): UUID? =
+        jdbc
+            .query(
+                "SELECT id FROM public.oauth_system_origin_authorities " +
+                    "WHERE id = (SELECT authority_id FROM public.oauth_families WHERE id = :id AND kind = 'consent') FOR UPDATE",
+                mapOf("id" to familyId),
+            ) { rs, _ -> rs.getObject("id", UUID::class.java) }
+            .singleOrNull()
+
+    /** A member who ends an application's access saw a list of confirmations; one that closed since changes that list. */
+    private fun confirmationEnded(authorityId: UUID) {
+        jdbc.update(
+            "UPDATE public.oauth_system_origin_authorities SET withdrawal_view_revision = withdrawal_view_revision + 1 WHERE id = :id",
+            mapOf("id" to authorityId),
+        )
     }
 
     /** Ends a live originating authority (System only) and closes nothing else: its consent families are targets of their own. */

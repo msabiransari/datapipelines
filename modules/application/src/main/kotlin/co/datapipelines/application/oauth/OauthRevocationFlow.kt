@@ -34,6 +34,7 @@ internal class OauthRevocationFlow(
 
                 is Step.Done -> {
                     val grant = owned.value.grant ?: return RevokeOutcome.Done
+                    if (grant.delegated) return RevokeOutcome.Refused(OauthError.UNSUPPORTED_TOKEN_TYPE)
                     ending.end(OauthTrigger.TOKEN_REVOKE, grant.id, grant.familyId, correlationId)
                 }
             }
@@ -86,6 +87,8 @@ internal class OwnedGrantRef(
     val id: UUID,
     val familyId: UUID,
     val clientId: UUID,
+    /** A token of a member's confirmation. The confirmation is the member's to withdraw, never a client's. */
+    val delegated: Boolean = false,
 )
 
 /** What a revocation asks its own side; nothing here reads the other one. */

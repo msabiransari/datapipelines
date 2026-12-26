@@ -48,15 +48,27 @@ class SystemCredentialRepository(
         kid: String,
     ): ClientKeyRow? = findKey(clientId, kid, " FOR SHARE")
 
+    /** The exact key [kid] of the delegation backend [clientId]; a service key is never one. */
+    fun findDelegationKey(
+        clientId: UUID,
+        kid: String,
+    ): ClientKeyRow? = findKey(clientId, kid, "", DELEGATION_KEYS)
+
+    fun findDelegationKeyForShare(
+        clientId: UUID,
+        kid: String,
+    ): ClientKeyRow? = findKey(clientId, kid, " FOR SHARE", DELEGATION_KEYS)
+
     private fun findKey(
         clientId: UUID,
         kid: String,
         lock: String,
+        table: String = SERVICE_KEYS,
     ): ClientKeyRow? =
         jdbc
             .query(
                 "SELECT kid, public_jwk_json::text AS jwk, revision, (state = 'ACTIVE' AND $VALID_NOW) AS usable " +
-                    "FROM public.oauth_system_service_keys WHERE client_id = :client AND kid = :kid$lock",
+                    "FROM $table WHERE client_id = :client AND kid = :kid$lock",
                 mapOf("client" to clientId, "kid" to kid),
             ) { rs, _ -> ClientKeyRow(rs.getString("kid"), rs.getString("jwk"), rs.getLong("revision"), rs.getBoolean("usable")) }
             .singleOrNull()
@@ -130,6 +142,8 @@ class SystemCredentialRepository(
             .singleOrNull() == true
 
     private companion object {
+        const val SERVICE_KEYS = "public.oauth_system_service_keys"
+        const val DELEGATION_KEYS = "public.oauth_system_delegation_keys"
         const val VALID_NOW = "valid_from <= pg_catalog.clock_timestamp() AND valid_until > pg_catalog.clock_timestamp()"
     }
 }

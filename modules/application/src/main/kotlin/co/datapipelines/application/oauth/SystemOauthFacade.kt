@@ -19,11 +19,13 @@ import co.datapipelines.auth.oauth.OauthWriteProvenanceRepository
 import co.datapipelines.auth.oauth.SystemAttemptRepository
 import co.datapipelines.auth.oauth.SystemCeremonyRepository
 import co.datapipelines.auth.oauth.SystemCodeRepository
+import co.datapipelines.auth.oauth.SystemConsentFamilyRepository
 import co.datapipelines.auth.oauth.SystemCredentialRepository
 import co.datapipelines.auth.oauth.SystemGrantRepository
 import co.datapipelines.auth.oauth.SystemResourceTokens
 import co.datapipelines.authorization.LiveWriteAuthority
 import co.datapipelines.authorization.SystemGrantVerifier
+import co.datapipelines.authorization.SystemOriginalGrantVerifier
 import co.datapipelines.authorization.SystemWriteTargetResolver
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
@@ -53,6 +55,12 @@ object SystemOauthFacade {
 
     /** Verifies the bearers this issuer signs, for a resource route of the same application (#1240). */
     fun grantVerifier(spec: SystemOauthSpec): SystemGrantVerifier = SystemGrantVerification(parts(spec))
+
+    /**
+     * Judges the grant a run or write was admitted under when its status or result is read later (#1240). The caller also
+     * verifies the bearer presented for that read.
+     */
+    fun originalGrantVerifier(spec: SystemOauthSpec): SystemOriginalGrantVerifier = SystemGrantVerification(parts(spec))
 
     /**
      * The live authority of writes under these grants, for `AuthorityTransitionAdapters.bindSystemWrites`. It joins the
@@ -88,6 +96,7 @@ object SystemOauthFacade {
             credentials = credentials,
             grants = SystemGrantRepository(spec.jdbc),
             families = OauthFamilyRepository(spec.jdbc, OauthSide.SYSTEM),
+            confirmations = SystemConsentFamilyRepository(spec.jdbc),
             spentAssertions = OauthAssertionRepository(spec.jdbc, OauthSide.SYSTEM),
             keys = spec.signingKeys,
             tokens = SystemResourceTokens(spec.endpoints.issuer, spec.signingKeys),

@@ -25,7 +25,7 @@ data class SystemOperation(
     val policyId: String,
     val policyVersion: Int,
 ) {
-    val target: SystemUseTarget get() = SystemUseTarget(resourceWorkspaceId, resourceId, resourceVersion, channel)
+    val target: SystemUseTarget get() = SystemUseTarget(resourceWorkspaceId, resourceId, resourceVersion, channel, operationId)
 }
 
 /** The sign-in half of a member's grant: its session, and the one originating authority of the action performed. */
@@ -34,6 +34,12 @@ data class SystemGrantSession(
     val revision: Long,
     val originAuthorityId: UUID,
     val originRevision: Long,
+)
+
+/** The confirmation behind a delegated grant, at the generation the grant was exchanged from. */
+data class SystemGrantDelegation(
+    val consent: LockedSystemConsent,
+    val generation: Long,
 )
 
 /**
@@ -50,8 +56,11 @@ class VerifiedSystemGrant(
     val session: SystemGrantSession?,
     private val fenceTargets: Set<FenceTarget>,
     val verifiedAt: Instant,
+    /** The confirmation a backend's exchanged grant stands on; null for every grant that acts for itself. */
+    val delegation: SystemGrantDelegation? = null,
 ) {
     init {
+        require(delegation == null || lineage.subject is SystemSubject.Member) { "Only a member delegates" }
         require(reference.side == RegistrySide.SYSTEM && reference.grantId == lineage.grantId) { "A grant is its own reference" }
         require((session == null) == (lineage.subject is SystemSubject.Service)) { "A member's grant has a sign-in, a service's has none" }
         require(fenceTargets.isNotEmpty()) { "A verified grant links fences" }
@@ -64,8 +73,8 @@ class VerifiedSystemGrant(
         val subjectId = lineage.subject.userId.toString()
         val human = lineage.subject is SystemSubject.Member
         return WriteAuthorityContext(
-            callerKind = if (human) WriteCallerKind.HUMAN else WriteCallerKind.SERVICE,
-            callerId = subjectId,
+            callerKind = callerKind(human),
+            callerId = if (delegation == null) subjectId else lineage.client.clientId.toString(),
             clientId = lineage.client.clientId.toString(),
             subjectId = subjectId,
             subjectKind = if (human) WriteSubjectKind.HUMAN else WriteSubjectKind.SERVICE,
@@ -94,6 +103,14 @@ class VerifiedSystemGrant(
             oauthGrant = reference,
         )
     }
+
+    /** A backend authenticates as itself and never as the member it works for. */
+    private fun callerKind(human: Boolean): WriteCallerKind =
+        when {
+            delegation != null -> WriteCallerKind.DELEGATED
+            human -> WriteCallerKind.HUMAN
+            else -> WriteCallerKind.SERVICE
+        }
 
     /** Every fence a write under [context] links: the ones F02 derives from the context and the ones of this lineage. */
     fun fencesFor(context: WriteAuthorityContext): Set<FenceTarget> =
@@ -135,6 +152,19 @@ fun interface SystemGrantVerifier {
     fun verify(
         bearer: String,
         audience: String,
+        target: SystemUseTarget,
+        action: String,
+    ): SystemGrantVerdict
+}
+
+/**
+ * Judges the grant an admitted run or write started under when its status or result is asked for again (#1239 §A.4). The end
+ * of its short token alone does not matter; everything else about it must still hold. It never replaces verifying the
+ * bearer presented now: a caller needs both.
+ */
+fun interface SystemOriginalGrantVerifier {
+    fun verifyOriginal(
+        reference: OauthGrantReference,
         target: SystemUseTarget,
         action: String,
     ): SystemGrantVerdict

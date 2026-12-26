@@ -2,8 +2,11 @@ package co.datapipelines.application.oauth
 
 import co.datapipelines.auth.oauth.StoredSystemGrant
 import co.datapipelines.auth.oauth.SystemTokenClaims
+import co.datapipelines.authorization.OauthGrantReference
+import co.datapipelines.authorization.RegistrySide
 import co.datapipelines.authorization.SystemGrantVerdict
 import co.datapipelines.authorization.SystemGrantVerifier
+import co.datapipelines.authorization.SystemOriginalGrantVerifier
 import co.datapipelines.authorization.SystemUseTarget
 
 /**
@@ -13,19 +16,36 @@ import co.datapipelines.authorization.SystemUseTarget
 internal class SystemGrantVerification(
     private val parts: SystemOauthParts,
     private val judge: SystemGrantJudge = SystemGrantJudge(parts),
-) : SystemGrantVerifier {
+) : SystemGrantVerifier,
+    SystemOriginalGrantVerifier {
     override fun verify(
         bearer: String,
         audience: String,
         target: SystemUseTarget,
         action: String,
+    ): SystemGrantVerdict = judged(target, action, GrantBasis.PRESENTED) { parts.stored.requireStored(bearer, audience) }
+
+    override fun verifyOriginal(
+        reference: OauthGrantReference,
+        target: SystemUseTarget,
+        action: String,
+    ): SystemGrantVerdict =
+        judged(target, action, GrantBasis.ORIGINAL) {
+            if (reference.side != RegistrySide.SYSTEM) refuse(SystemGrantJudge.DEAD, "grant_of_another_side")
+            parts.grants.find(reference.grantId) ?: refuse(SystemGrantJudge.DEAD, "grant_missing")
+        }
+
+    private fun judged(
+        target: SystemUseTarget,
+        action: String,
+        basis: GrantBasis,
+        find: () -> StoredSystemGrant,
     ): SystemGrantVerdict {
         val step =
             parts.transactions.run {
-                val stored = requireStored(bearer, audience)
+                val stored = find()
                 val active = parts.activation ?: unavailable(SystemOauthParts.INACTIVE)
-                val clearance = active.requireOpen()
-                judge.judge(active, clearance, GrantUse(stored, target, action, GrantBasis.PRESENTED))
+                judge.judge(active, active.requireOpen(), GrantUse(stored, target, action, basis))
             }
         return when (step) {
             is Step.Done -> {
@@ -45,24 +65,5 @@ internal class SystemGrantVerification(
                 SystemGrantVerdict.Unavailable(step.reason)
             }
         }
-    }
-
-    private fun requireStored(
-        bearer: String,
-        audience: String,
-    ): StoredSystemGrant {
-        val dead = SystemGrantJudge.DEAD
-        val proven = parts.tokens.prove(bearer, parts.attempts.primaryNow()) ?: refuse(dead, "token_not_proven")
-        if (proven.claims.audience != audience) refuse(dead, "token_for_another_resource")
-        val stored = parts.grants.find(proven.claims.grantId) ?: refuse(dead, "grant_missing")
-        if (stored.row.signingKeyId != proven.signingKeyId || !proven.claims.describe(stored)) refuse(dead, "claims_mismatch")
-        return stored
-    }
-
-    private fun SystemTokenClaims.describe(stored: StoredSystemGrant): Boolean {
-        val grant = stored.row
-        return clientId == grant.clientId && subjectId == grant.subjectUserId && service == (grant.entry == null) &&
-            audience == grant.audience && scope == grant.scope && workspace?.workspaceId == grant.workspaceId &&
-            workspace?.role == grant.role && issuedAt == grant.issuedAt && expiresAt == grant.expiresAt
     }
 }

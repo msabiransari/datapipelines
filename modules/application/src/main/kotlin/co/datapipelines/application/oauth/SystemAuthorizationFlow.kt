@@ -39,7 +39,7 @@ internal class SystemAuthorizationFlow(
         signIn: PresentedSignIn?,
     ): AuthorizeOutcome {
         val client =
-            when (val read = verifiedClient(request.clientId, request.resource, request.redirectUri)) {
+            when (val read = clientOf(request.clientId, request.resource, request.redirectUri)) {
                 is Step.Done -> read.value
                 is Step.Refused -> return local(read)
                 is Step.Unavailable -> return AuthorizeOutcome.Local(OauthError.TEMPORARILY_UNAVAILABLE)
@@ -86,7 +86,7 @@ internal class SystemAuthorizationFlow(
         attempt: SystemAttempt,
         signIn: PresentedSignIn,
     ): AuthorizeOutcome {
-        when (val read = verifiedClient(attempt.clientId, attempt.resource, attempt.redirectUri)) {
+        when (val read = clientOf(attempt.clientId, attempt.resource, attempt.redirectUri)) {
             is Step.Done -> Unit
             is Step.Refused -> return local(read)
             is Step.Unavailable -> return AuthorizeOutcome.Local(OauthError.TEMPORARILY_UNAVAILABLE)
@@ -107,35 +107,11 @@ internal class SystemAuthorizationFlow(
         return answer(step, attempt.redirectUri, state)
     }
 
-    private fun verifiedClient(
+    private fun clientOf(
         clientId: UUID,
         resource: String,
         redirectUri: String,
-    ): Step<InteractiveClient> =
-        parts.transactions.read {
-            when (val read = interactive.read(clientId, resource)) {
-                is InteractiveClientResolution.Resolved -> {
-                    read.client.takeIf { redirectUri in it.redirects } ?: refuse(OauthError.INVALID_REQUEST, "redirect_not_registered")
-                }
-
-                is InteractiveClientResolution.Denied -> {
-                    refuse(
-                        if (read.reason ==
-                            SystemInteractiveClients.RESOURCE_MISMATCH
-                        ) {
-                            OauthError.INVALID_TARGET
-                        } else {
-                            OauthError.INVALID_REQUEST
-                        },
-                        read.reason,
-                    )
-                }
-
-                is InteractiveClientResolution.Unavailable -> {
-                    unavailable(read.reason)
-                }
-            }
-        }
+    ): Step<InteractiveClient> = parts.transactions.read { interactive.requireReturn(clientId, resource, redirectUri) }
 
     private fun requireShape(
         request: AuthorizeRequest,
@@ -291,7 +267,7 @@ internal class SystemAuthorizationFlow(
         val code = OpaqueSecrets.generate()
         val id = UUID.randomUUID()
         val pins = SystemFlowPins(admitted.entry, LoginEvidence.of(signIn), authority.admissionRevision, authority.actions)
-        parts.codes.insertOrdinary(
+        parts.codes.insert(
             NewSystemCode(
                 id = id,
                 codeDigest = OpaqueSecrets.codeDigest(code),
@@ -340,10 +316,12 @@ internal class SystemAuthorizationFlow(
         return AuthorizeOutcome.Local(step.error)
     }
 
-    private fun attemptContext(id: UUID): String = "oauth-attempt-state:$id"
-
     companion object {
         const val CODE_ISSUED = "auth.oauth_code.issued"
+
+        /** What an attempt's sealed state is bound to. */
+        fun attemptContext(id: UUID): String = "oauth-attempt-state:$id"
+
         private const val OPERATION = "authorize"
     }
 }

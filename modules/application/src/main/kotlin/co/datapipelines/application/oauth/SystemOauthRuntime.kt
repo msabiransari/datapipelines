@@ -24,6 +24,10 @@ internal class SystemOauthRuntime(
     private val mint = SystemMint(parts)
     private val codes = SystemCodeExchange(parts, interactive, mint, SystemOrigins(parts), ending)
     private val services = SystemServiceExchange(parts, mint)
+    private val standing = SystemDelegationStanding(parts)
+    private val pickups = SystemPickupFlow(parts, interactive, standing)
+    private val redemptions = SystemPickupRedemption(parts, interactive, mint, standing)
+    private val exchanges = SystemTokenExchange(parts, mint, standing)
     private val revocation = OauthRevocationFlow(parts.transactions, parts.revocable, ending)
 
     override fun clientBudget(
@@ -43,7 +47,7 @@ internal class SystemOauthRuntime(
         val client: OauthSystemClientRow?,
     )
 
-    private fun registered(clientId: UUID?): OauthSystemClientRow? = clientId?.let(parts.clients::find)?.takeIf { it.kind != CONFIDENTIAL }
+    private fun registered(clientId: UUID?): OauthSystemClientRow? = clientId?.let(parts.clients::find)?.takeIf { it.kind in PUBLIC_KINDS }
 
     private fun proved(
         assertion: String,
@@ -54,13 +58,13 @@ internal class SystemOauthRuntime(
                 ClientEndpoint.TOKEN -> parts.endpoints.token
                 ClientEndpoint.REVOKE -> parts.endpoints.revoke
             }
-        return parts.assertions.verify(assertion, audience, parts.attempts.primaryNow())?.let { parts.clients.find(it.clientId) }
+        return parts.confidentialClient(assertion, audience)?.let { parts.clients.find(it.clientId) }
     }
 
     override fun authorize(
         request: AuthorizeRequest,
         signIn: PresentedSignIn?,
-    ): AuthorizeOutcome = authorization.authorize(request, signIn)
+    ): AuthorizeOutcome = request.pickup?.let { pickups.authorize(request, it, signIn) } ?: authorization.authorize(request, signIn)
 
     override fun resume(
         locator: String?,
@@ -75,6 +79,8 @@ internal class SystemOauthRuntime(
             when (request) {
                 is TokenRequest.Code -> codes.exchange(request, correlationId)
                 is TokenRequest.ClientCredentials -> services.exchange(request)
+                is TokenRequest.Pickup -> redemptions.redeem(request)
+                is TokenRequest.Exchange -> exchanges.exchange(request)
             }
         return when (step) {
             is Step.Done -> {
@@ -98,6 +104,6 @@ internal class SystemOauthRuntime(
     ): RevokeOutcome = revocation.revoke(request, correlationId)
 
     private companion object {
-        const val CONFIDENTIAL = "confidential"
+        val PUBLIC_KINDS = setOf("browser", "native")
     }
 }

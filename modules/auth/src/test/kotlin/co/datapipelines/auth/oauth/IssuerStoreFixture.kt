@@ -92,7 +92,7 @@ internal class IssuerStoreFixture(
         }
     }
 
-    private fun client(
+    fun client(
         profile: String,
         kind: String,
         origin: String?,
@@ -206,7 +206,7 @@ internal class IssuerStoreFixture(
         val stored = requireNotNull(attempts.findByLocator(OpaqueSecrets.locatorDigest(locator)))
         val id = UUID.randomUUID()
         val now = attempts.primaryNow()
-        codes.insertOrdinary(
+        codes.insert(
             NewSystemCode(
                 id,
                 OpaqueSecrets.codeDigest("$id"),

@@ -26,6 +26,7 @@ import co.datapipelines.authorization.CredentialIssuance
 import co.datapipelines.authorization.OwnerEpochReader
 import co.datapipelines.authorization.SideClearanceSource
 import co.datapipelines.authorization.SystemClientAccess
+import co.datapipelines.authorization.SystemDelegationConsents
 import co.datapipelines.authorization.TenantAccessState
 import co.datapipelines.authorization.TransitionEligibility
 import co.datapipelines.authorization.TransitionService
@@ -112,6 +113,7 @@ class SystemOauthActivationSpec(
     val sideAccess: ClientSideAccess,
     val clearance: SideClearanceSource,
     val ownerEpochs: OwnerEpochReader,
+    val consents: SystemDelegationConsents = SystemDelegationConsents.Refusing,
 )
 
 /** The delivered parts Business issuance waits for; none has a permissive default. */
@@ -158,7 +160,7 @@ class WriteRecoveryAssembly private constructor(
         // The receipts share this assembly's connection: a closure writes them and its transition in one transaction.
         val receipts = OauthRevocationRepository(parts.admissionFactory.jdbc, OauthSide.SYSTEM)
         val closures = OauthGrantClosures(oauthClosures(receipts), OauthClosureDigests(parts.admissionDigests), OauthSide.SYSTEM)
-        return SystemOauthActivation(spec.access, spec.sideAccess, spec.clearance, spec.ownerEpochs, closures)
+        return SystemOauthActivation(spec.access, spec.sideAccess, spec.clearance, spec.ownerEpochs, closures, spec.consents)
     }
 
     /** Business issuance over this assembly (#1239 §A.4), under the same rules as [systemOauthActivation]. */

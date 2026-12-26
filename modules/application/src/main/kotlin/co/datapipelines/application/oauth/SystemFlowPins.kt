@@ -5,6 +5,7 @@ import co.datapipelines.auth.LoginMethod
 import co.datapipelines.auth.ProviderPin
 import co.datapipelines.auth.oauth.PresentedSignIn
 import co.datapipelines.authorization.EntryPins
+import co.datapipelines.authorization.LockedSystemConsent
 import co.datapipelines.authorization.RegistrySide
 import co.datapipelines.authorization.SystemActionPin
 import com.fasterxml.jackson.databind.JsonNode
@@ -37,6 +38,8 @@ internal data class SystemFlowPins(
     val actions: List<SystemActionPin> = emptyList(),
     val clientKeyRevision: Long? = null,
     val serviceRevision: Long? = null,
+    /** The whole confirmation, for a pickup and everything that comes from it. */
+    val delegation: LockedSystemConsent? = null,
 )
 
 /** The closed v1 JSON form of [SystemFlowPins]; an unknown version or field is refused on every read. */
@@ -44,7 +47,17 @@ internal object SystemFlowPinsCodec {
     private const val VERSION = 1
     private val mapper = ObjectMapper()
     private val nodes = JsonNodeFactory.instance
-    private val KEYS = setOf("v", "entry", "login", "admission_revision", "actions", "client_key_revision", "service_revision")
+    private val KEYS =
+        setOf(
+            "v",
+            "entry",
+            "login",
+            "admission_revision",
+            "actions",
+            "client_key_revision",
+            "service_revision",
+            "delegation",
+        )
 
     fun encode(pins: SystemFlowPins): String {
         val root = nodes.objectNode().put("v", VERSION)
@@ -53,6 +66,7 @@ internal object SystemFlowPinsCodec {
         pins.admissionRevision?.let { root.put("admission_revision", it) }
         pins.clientKeyRevision?.let { root.put("client_key_revision", it) }
         pins.serviceRevision?.let { root.put("service_revision", it) }
+        pins.delegation?.let { root.set<JsonNode>("delegation", SystemConsentJson.node(it)) }
         if (pins.actions.isNotEmpty()) {
             val array = root.putArray("actions")
             pins.actions.sortedWith(ACTION_ORDER).forEach { array.add(actionNode(it)) }
@@ -71,6 +85,7 @@ internal object SystemFlowPinsCodec {
             actions = root.get("actions")?.map(::actionOf).orEmpty(),
             clientKeyRevision = root.get("client_key_revision")?.longValue(),
             serviceRevision = root.get("service_revision")?.longValue(),
+            delegation = root.get("delegation")?.let(SystemConsentJson::of),
         )
     }
 
@@ -88,7 +103,7 @@ internal object SystemFlowPinsCodec {
             bindingPin = if (node.has("binding_id")) LoginBindingPin(node.uuid("binding_id"), node.revision("binding_revision")) else null,
         )
 
-    private fun actionNode(pin: SystemActionPin): ObjectNode {
+    fun actionNode(pin: SystemActionPin): ObjectNode {
         val node =
             nodes
                 .objectNode()
@@ -100,7 +115,7 @@ internal object SystemFlowPinsCodec {
         return node
     }
 
-    private fun actionOf(node: JsonNode) =
+    fun actionOf(node: JsonNode) =
         SystemActionPin(
             action = node.text("action"),
             grantId = node.uuid("grant_id"),

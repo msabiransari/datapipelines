@@ -165,6 +165,7 @@ internal class SystemOauthWorld(
     val fixture = TransitionFixture()
     val access = ScriptedSystemAccess()
     val side = ScriptedSide()
+    val consents = ScriptedConsents()
 
     @Volatile var ownerEpoch: Long? = 1
     val member: UUID
@@ -239,6 +240,7 @@ internal class SystemOauthWorld(
                 sideAccess = side,
                 clearance = side,
                 ownerEpochs = OwnerEpochReader { _, _ -> ownerEpoch },
+                consents = consents,
             ),
         )
 

@@ -6,6 +6,7 @@ import co.datapipelines.auth.ProviderPin
 import java.net.URI
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.time.Instant
 import java.util.Base64
 import java.util.UUID
 
@@ -141,7 +142,7 @@ data class PresentedSignIn(
     val bindingPin: LoginBindingPin?,
 )
 
-/** A syntactically valid ordinary authorization request. Nothing in it is trusted yet. */
+/** A syntactically valid authorization request. Nothing in it is trusted yet. */
 data class AuthorizeRequest(
     val clientId: UUID,
     val redirectUri: String,
@@ -151,8 +152,10 @@ data class AuthorizeRequest(
     val scope: String?,
     val workspaceId: UUID?,
     val providerId: UUID?,
+    /** Present exactly for a System delegation pickup, which then has no scope, provider or optional workspace. */
+    val pickup: DelegationSelectors? = null,
 ) {
-    override fun toString(): String = "AuthorizeRequest(client=$clientId, resource=$resource)"
+    override fun toString(): String = "AuthorizeRequest(client=$clientId, resource=$resource, pickup=${pickup != null})"
 }
 
 /** What `GET /oauth2/authorize` does next. Only [Return] leaves this server, and only to a verified registered return. */
@@ -226,6 +229,31 @@ sealed interface TokenRequest {
     ) : TokenRequest {
         override fun toString(): String = "ClientCredentials(resource=$resource)"
     }
+
+    /** The redemption of a delegation pickup code. It is a form of its own, so an ordinary code never passes for one. */
+    class Pickup(
+        val code: String,
+        val clientId: UUID,
+        val redirectUri: String,
+        override val resource: String,
+        val codeVerifier: String,
+        val origin: String?,
+    ) : TokenRequest {
+        override fun toString(): String = "Pickup(client=$clientId, resource=$resource)"
+    }
+
+    /** RFC 8693 by a confidential delegation backend, for the member whose [subjectToken] it was handed. */
+    @Suppress("LongParameterList") // one closed form, read whole
+    class Exchange(
+        val clientId: UUID?,
+        val assertion: String,
+        val subjectToken: String,
+        override val resource: String,
+        val scope: String?,
+        val workspaceId: UUID?,
+    ) : TokenRequest {
+        override fun toString(): String = "Exchange(resource=$resource)"
+    }
 }
 
 /** The answer of `POST /oauth2/token`. */
@@ -235,8 +263,19 @@ sealed interface TokenOutcome {
         val accessToken: String,
         val expiresInSeconds: Long,
         val scope: String,
+        /** RFC 8693 §2.2.1: an exchange also states which kind of token it returned. */
+        val exchanged: Boolean = false,
     ) : TokenOutcome {
         override fun toString(): String = "Issued(client=$clientId, scope=$scope, expiresInSeconds=$expiresInSeconds)"
+    }
+
+    /** The exchange-only subject token of a redeemed pickup. It opens no resource, here or anywhere. */
+    class Subject(
+        val subjectToken: String,
+        val expiresAt: Instant,
+        val generation: Long,
+    ) : TokenOutcome {
+        override fun toString(): String = "Subject(generation=$generation, expiresAt=$expiresAt)"
     }
 
     data class Refused(

@@ -59,7 +59,7 @@ internal class SystemCodeExchange(
 
     /** Everything about the request that needs no lock. A wrong value never says which one it was. */
     private fun verifiedCode(request: TokenRequest.Code): SystemCode {
-        val client = verifiedClient(request)
+        val client = interactive.requireRedeemer(request.clientId, request.resource, request.origin)
         val code = parts.codes.findByDigest(OpaqueSecrets.codeDigest(request.code)) ?: refuse(OauthError.INVALID_GRANT, "code_unknown")
         val bound =
             code.purpose == OauthPurpose.ORDINARY && code.clientId == client.clientId && code.redirectUri == request.redirectUri &&
@@ -69,24 +69,6 @@ internal class SystemCodeExchange(
         if (!spent && (code.state != OauthCodeState.ISSUED || !code.current)) refuse(OauthError.INVALID_GRANT, "code_not_usable")
         return code
     }
-
-    private fun verifiedClient(request: TokenRequest.Code): InteractiveClient =
-        when (val read = interactive.read(request.clientId, request.resource)) {
-            is InteractiveClientResolution.Resolved -> {
-                read.client.takeIf { it.origin == request.origin } ?: refuse(OauthError.INVALID_REQUEST, "origin_mismatch")
-            }
-
-            is InteractiveClientResolution.Denied -> {
-                refuse(
-                    if (read.reason == SystemInteractiveClients.RESOURCE_MISMATCH) OauthError.INVALID_TARGET else OauthError.INVALID_CLIENT,
-                    read.reason,
-                )
-            }
-
-            is InteractiveClientResolution.Unavailable -> {
-                unavailable(read.reason)
-            }
-        }
 
     private fun redeem(
         active: SystemOauthActivation,

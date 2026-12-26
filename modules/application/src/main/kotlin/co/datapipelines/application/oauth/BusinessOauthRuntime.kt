@@ -64,7 +64,8 @@ internal class BusinessOauthRuntime(
     override fun authorize(
         request: AuthorizeRequest,
         signIn: PresentedSignIn?,
-    ): AuthorizeOutcome = authorization.authorize(request)
+    ): AuthorizeOutcome =
+        if (request.pickup == null) authorization.authorize(request) else AuthorizeOutcome.Local(OauthError.INVALID_TARGET)
 
     /** Business never continues a management login. */
     override fun resume(
@@ -79,7 +80,13 @@ internal class BusinessOauthRuntime(
         val step =
             when (request) {
                 is TokenRequest.Code -> codes.exchange(request, correlationId)
+
                 is TokenRequest.ClientCredentials -> services.exchange(request, correlationId)
+
+                // A Business pickup is a request of the signed-in application, never a code (client-administration R4).
+                is TokenRequest.Pickup -> Step.Refused(OauthError.INVALID_TARGET, "not_a_business_form")
+
+                is TokenRequest.Exchange -> Step.Refused(OauthError.UNSUPPORTED_GRANT_TYPE, "business_delegation_not_installed")
             }
         return when (step) {
             is Step.Done -> {

@@ -58,6 +58,28 @@ internal class OauthExchange<out T>(
     override fun hashCode(): Int = System.identityHashCode(this)
 }
 
+/** The library's answer types name a registration. This one only labels the answer; no decision reads it. */
+private fun label(id: String): RegisteredClient =
+    RegisteredClient
+        .withId(id)
+        .clientId(id)
+        .authorizationGrantType(AuthorizationGrantType.CLIENT_CREDENTIALS)
+        .build()
+
+/** A subject token on its way through the library's token endpoint, which insists on its own answer type. */
+private class SubjectAnswer(
+    exchange: OauthExchange<*>,
+    val outcome: TokenOutcome.Subject,
+) : OAuth2AccessTokenAuthenticationToken(
+        label("system-delegation"),
+        exchange,
+        OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER, outcome.subjectToken, null, outcome.expiresAt),
+    ) {
+    override fun equals(other: Any?): Boolean = this === other
+
+    override fun hashCode(): Int = System.identityHashCode(this)
+}
+
 /**
  * The library's authorize, token and revocation endpoints over [backend] (#1239 §A.1, §A.2, §A.4). The library owns the HTTP
  * mechanics; the closed forms, the budgets, every decision and the shape of each answer are this issuer's.
@@ -124,6 +146,7 @@ class OauthEndpoints(
                 when (val outcome = backend.token(request, correlationId())) {
                     is TokenOutcome.Refused -> throw OauthRefusal(outcome.error)
                     is TokenOutcome.Issued -> issued(exchange, outcome)
+                    is TokenOutcome.Subject -> SubjectAnswer(exchange, outcome)
                 }
             },
             OauthPaths.TOKEN,
@@ -132,7 +155,11 @@ class OauthEndpoints(
             val written = OAuth2AccessTokenResponseAuthenticationSuccessHandler()
             setAuthenticationSuccessHandler { request, response, answer ->
                 OauthBrowserOrigin.write(request, response)
-                written.onAuthenticationSuccess(request, response, answer)
+                if (answer is SubjectAnswer) {
+                    answers.subject(response, answer.outcome)
+                } else {
+                    written.onAuthenticationSuccess(request, response, answer)
+                }
             }
             setAuthenticationFailureHandler(failure())
         }
@@ -144,6 +171,8 @@ class OauthEndpoints(
         val payer =
             when (request) {
                 is TokenRequest.Code -> backend.clientBudget(request.clientId, null, ClientEndpoint.TOKEN)
+                is TokenRequest.Pickup -> backend.clientBudget(request.clientId, null, ClientEndpoint.TOKEN)
+                is TokenRequest.Exchange -> backend.clientBudget(request.clientId, request.assertion, ClientEndpoint.TOKEN)
                 is TokenRequest.ClientCredentials -> backend.clientBudget(request.clientId, request.assertion, ClientEndpoint.TOKEN)
             }
         when (payer) {
@@ -168,14 +197,8 @@ class OauthEndpoints(
         val now = Instant.now()
         val end = now.plusSeconds(outcome.expiresInSeconds)
         val token = OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER, outcome.accessToken, now, end, setOf(outcome.scope))
-        // The library's answer type names a registration. This one only labels the answer; no decision reads it.
-        val label =
-            RegisteredClient
-                .withId(outcome.clientId.toString())
-                .clientId(outcome.clientId.toString())
-                .authorizationGrantType(AuthorizationGrantType.CLIENT_CREDENTIALS)
-                .build()
-        return OAuth2AccessTokenAuthenticationToken(label, exchange, token)
+        val extra: Map<String, Any> = if (outcome.exchanged) mapOf(ISSUED_TYPE to OauthForms.ACCESS_TOKEN_TYPE) else emptyMap()
+        return OAuth2AccessTokenAuthenticationToken(label(outcome.clientId.toString()), exchange, token, null, extra)
     }
 
     fun revoke(): Filter =
@@ -238,6 +261,7 @@ class OauthEndpoints(
     private fun correlationId(): String = MDC.get(MDC_CORRELATION)?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
 
     private companion object {
+        const val ISSUED_TYPE = "issued_token_type"
         const val MDC_CORRELATION = AuthErrorWriter.MDC_KEY
     }
 }

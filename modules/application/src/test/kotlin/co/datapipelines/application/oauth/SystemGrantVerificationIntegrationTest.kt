@@ -140,7 +140,7 @@ class SystemGrantVerificationIntegrationTest {
     private fun grantIdOf(bearer: String): UUID = UUID.fromString(SignedJWT.parse(bearer).jwtClaimsSet.jwtid)
 
     private companion object {
-        fun SystemOauthWorld.target(workspaceId: UUID) = SystemUseTarget(workspaceId, "dashboard-1", 1, WriteChannel.REST)
+        fun SystemOauthWorld.target(workspaceId: UUID) = SystemUseTarget(workspaceId, "dashboard-1", 1, WriteChannel.REST, "dashboard.op")
 
         fun SystemOauthWorld.verifier() = SystemGrantVerification(replicaB.parts)
 

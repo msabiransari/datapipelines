@@ -240,7 +240,7 @@ class SystemGrantStoresIntegrationTest {
     fun `purposes and grant types have one wire form each`() {
         OauthPurpose.entries.map { OauthPurpose.fromWire(it.wire) } shouldContainExactly OauthPurpose.entries
         shouldThrow<IllegalArgumentException> { OauthPurpose.fromWire("pickup") }
-        SystemGrantType.fromWireOrNull("token_exchange").shouldBeNull()
-        SystemGrantType.entries.map { SystemGrantType.fromWireOrNull(it.wire) } shouldContainExactly SystemGrantType.entries
+        shouldThrow<IllegalArgumentException> { SystemGrantType.fromWire("implicit") }
+        SystemGrantType.entries.map { SystemGrantType.fromWire(it.wire) } shouldContainExactly SystemGrantType.entries
     }
 }

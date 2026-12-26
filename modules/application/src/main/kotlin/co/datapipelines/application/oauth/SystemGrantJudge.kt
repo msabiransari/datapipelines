@@ -53,6 +53,7 @@ internal class GrantUse(
  */
 internal class SystemGrantJudge(
     private val parts: SystemOauthParts,
+    private val delegated: SystemDelegatedUse = SystemDelegatedUse(parts, SystemDelegationStanding(parts)),
 ) {
     fun judge(
         active: SystemOauthActivation,
@@ -60,6 +61,7 @@ internal class SystemGrantJudge(
         use: GrantUse,
     ): VerifiedSystemGrant {
         val grant = use.stored.row
+        if (grant.type == SystemGrantType.DELEGATION_SUBJECT) refuse(DEAD, "subject_token_opens_no_resource")
         val pins = SystemFlowPinsCodec.decode(grant.pinsJson)
         SystemOauthParts.requireEpoch(clearance, grant.authorizationEpoch, DEAD)
         val holder = requireHolder(grant, pins)
@@ -68,10 +70,11 @@ internal class SystemGrantJudge(
         val entryFences = pins.entry?.let { parts.checks.requireEntry(it, DEAD).fenceTargets }.orEmpty()
         parts.checks.requireStoredAdmission(grant, holder.subject, DEAD)
         if (grant.workspaceId != null && grant.workspaceId != use.target.workspaceId) refuse(UNCOVERED, "target_outside_workspace")
-        val lineage = lineageOf(grant, client, holder.subject, pins)
+        val lineage = lineageOf(grant, client, holder.subject, pins.actions)
         val now = parts.attempts.primaryNow()
-        val decision = active.access.authorizeUse(lineage, use.target, use.action).orStop(lineage, use.action, now)
-        val origin = holder.ceremony?.let { requireOrigin(grant, decision.action) }
+        val decision = allowed(active.access.authorizeUse(lineage, use.target, use.action), lineage, use.action, now)
+        val behind = grant.delegation?.let { delegated.judge(active, use, holder.subject, now) }
+        val origin = holder.ceremony?.let { requireOrigin(grant, behind?.originAction ?: decision.action) }
         val signedBy = parts.keys.pinOf(grant.signingKeyId)?.takeIf { it.stands } ?: refuse(DEAD, "issuer_key_withdrawn")
         requireStillOpen(use)
         if (active.requireOpen() != clearance) unavailable("side_clearance_moved")
@@ -82,8 +85,10 @@ internal class SystemGrantJudge(
             target = use.target,
             grantRevision = use.stored.revision,
             session = sessionOf(holder.ceremony, origin),
-            fenceTargets = decision.fenceTargets + entryFences + ownFences(grant, origin, signedBy.kid),
+            fenceTargets =
+                decision.fenceTargets + entryFences + ownFences(grant, origin, signedBy.kid) + behind?.fenceTargets.orEmpty(),
             verifiedAt = now,
+            delegation = behind?.delegation,
         )
     }
 
@@ -122,24 +127,6 @@ internal class SystemGrantJudge(
         if (!same) refuse(DEAD, "client_registration_replaced")
     }
 
-    private fun lineageOf(
-        grant: SystemGrantRow,
-        client: SystemClientPins,
-        subject: SystemSubject,
-        pins: SystemFlowPins,
-    ) = SystemGrantLineage(
-        grantId = grant.id,
-        client = client,
-        subject = subject,
-        scope = SystemGrantScope.fromWire(grant.scope),
-        workspaceId = grant.workspaceId,
-        role = grant.role,
-        admissionId = grant.admissionId,
-        admissionRevision = grant.admissionRevision,
-        actions = pins.actions,
-        expiresAt = grant.expiresAt,
-    )
-
     /** The one originating authority the performed action was minted from; another action's end does not matter here. */
     private fun requireOrigin(
         grant: SystemGrantRow,
@@ -156,6 +143,7 @@ internal class SystemGrantJudge(
         val now = parts.grants.findForShare(use.stored.row.id) ?: refuse(DEAD, "grant_missing")
         val alive = if (use.basis == GrantBasis.PRESENTED) now.usable else now.active
         if (!alive || !now.familyOpen || now.revision != use.stored.revision) refuse(DEAD, "grant_ended")
+        if (now.familyGeneration != use.stored.familyGeneration) refuse(DEAD, "generation_replaced")
     }
 
     private fun sessionOf(
@@ -177,6 +165,7 @@ internal class SystemGrantJudge(
                 when (grant.type) {
                     SystemGrantType.AUTHORIZATION_CODE -> OauthFences.codeChild(NAMESPACE, grant.familyId)
                     SystemGrantType.CLIENT_CREDENTIALS -> OauthFences.service(NAMESPACE, grant.familyId)
+                    SystemGrantType.DELEGATION_SUBJECT, SystemGrantType.TOKEN_EXCHANGE -> OauthFences.consent(NAMESPACE, grant.familyId)
                 }
             addAll(family.fenceTargets(NAMESPACE))
             origin?.let { addAll(OauthFences.originatingAction(NAMESPACE, it.id).fenceTargets(NAMESPACE)) }
@@ -192,30 +181,49 @@ internal class SystemGrantJudge(
         val UNCOVERED = OauthError.ACCESS_DENIED
         private val NAMESPACE = OauthSide.SYSTEM.namespace
 
+        fun lineageOf(
+            grant: SystemGrantRow,
+            client: SystemClientPins,
+            subject: SystemSubject,
+            actions: List<SystemActionPin>,
+        ) = SystemGrantLineage(
+            grantId = grant.id,
+            client = client,
+            subject = subject,
+            scope = SystemGrantScope.fromWire(grant.scope),
+            workspaceId = grant.workspaceId,
+            role = grant.role,
+            admissionId = grant.admissionId,
+            admissionRevision = grant.admissionRevision,
+            actions = actions,
+            expiresAt = grant.expiresAt,
+        )
+
         /** The projection's answer, which must name one of the actions the grant pinned, inside its own deadline. */
-        private fun SystemUseDecision.orStop(
+        fun allowed(
+            decision: SystemUseDecision,
             lineage: SystemGrantLineage,
             action: String,
             now: Instant,
         ): SystemUseDecision.Allowed =
-            when (this) {
+            when (decision) {
                 is SystemUseDecision.Allowed -> {
-                    val pinned = this.action.action == action && this.action in lineage.actions
+                    val pinned = decision.action.action == action && decision.action in lineage.actions
                     if (!pinned) refuse(UNCOVERED, "projection_answered_another_action")
-                    if (this.action.expiresAt?.isAfter(now) == false) refuse(UNCOVERED, "action_expired")
-                    this
+                    if (decision.action.expiresAt?.isAfter(now) == false) refuse(UNCOVERED, "action_expired")
+                    decision
                 }
 
                 is SystemUseDecision.Denied -> {
-                    refuse(UNCOVERED, reason)
+                    refuse(UNCOVERED, decision.reason)
                 }
 
                 is SystemUseDecision.Stale -> {
-                    refuse(UNCOVERED, reason)
+                    refuse(UNCOVERED, decision.reason)
                 }
 
                 is SystemUseDecision.Unavailable -> {
-                    unavailable(reason)
+                    unavailable(decision.reason)
                 }
             }
     }
