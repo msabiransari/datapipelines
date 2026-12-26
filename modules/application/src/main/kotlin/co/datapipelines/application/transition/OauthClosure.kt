@@ -82,7 +82,8 @@ internal data class OauthClosureTarget(
 /**
  * A private closure command. It exists only inside DP: no route, port or public transition carries it, and its caller
  * already authenticated the client, member or host [origin] names. [commandKey] identifies the command: the same key with
- * another [originDigest] conflicts, and an exact retry joins the same receipt.
+ * another [originDigest] conflicts, and an exact retry joins the same receipt. A set larger than [MAX_TARGETS] is closed in
+ * batches under one key; only the batch with [finalBatch] completes the receipt, which cannot settle before.
  */
 internal data class OauthClosureCommand(
     val side: OauthSide,
@@ -93,6 +94,7 @@ internal data class OauthClosureCommand(
     val origin: OauthOrigin,
     val correlationId: String,
     val targets: List<OauthClosureTarget>,
+    val finalBatch: Boolean = true,
 ) {
     init {
         require(targets.isNotEmpty() && targets.size <= MAX_TARGETS) { "a closure names 1 to $MAX_TARGETS targets" }
@@ -167,6 +169,9 @@ internal interface OauthClosureLedger {
         target: OauthClosureTarget,
         transitionId: UUID,
     )
+
+    /** Records that every target of the receipt is attached; it may settle from here on. */
+    fun seal(command: OauthClosureCommand)
 
     /** Settles what is terminal; true once the whole receipt is settled. */
     fun reconcile(command: OauthClosureCommand): Boolean

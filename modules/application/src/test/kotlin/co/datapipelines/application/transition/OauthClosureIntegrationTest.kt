@@ -123,6 +123,26 @@ class OauthClosureIntegrationTest {
     }
 
     @Test
+    fun `a receipt closed in batches stays pending until its last batch and then accepts no other target`() {
+        onCleanFixture { f ->
+            val seed = OauthClosureSeed()
+            val second = seed.anotherFamily()
+            val first = closures(f).begin(seed.revoke("batched", finalBatch = false)).shouldBeInstanceOf<OauthClosureOutcome.Closed>()
+            first.settled shouldBe false
+            seed.receiptState(first.receiptId) shouldBe "PENDING"
+            f.count("oauth_revocation_targets", "revocation_id = '${first.receiptId}' AND settled_at IS NOT NULL") shouldBe 1
+
+            val last = closures(f).begin(seed.revoke("batched", familyId = second)).shouldBeInstanceOf<OauthClosureOutcome.Closed>()
+            last.receiptId shouldBe first.receiptId
+            last.settled shouldBe true
+            f.count("oauth_families", "id = '$second' AND state = 'CLOSED'") shouldBe 1
+            closures(f).begin(seed.revoke("batched", familyId = seed.anotherFamily())) shouldBe
+                OauthClosureOutcome.Refused(JdbcOauthClosureLedger.REASON_RECEIPT_FINISHED)
+            closures(f).begin(seed.revoke("batched", finalBatch = false)).shouldBeInstanceOf<OauthClosureOutcome.Closed>()
+        }
+    }
+
+    @Test
     fun `the same command key from another origin is refused and changes nothing`() {
         onCleanFixture { f ->
             val seed = OauthClosureSeed()

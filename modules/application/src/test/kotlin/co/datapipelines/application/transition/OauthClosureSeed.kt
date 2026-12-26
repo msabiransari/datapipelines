@@ -89,6 +89,18 @@ internal class OauthClosureSeed {
         )
     }
 
+    /** Another open service family of the same client and subject, with no grant. */
+    fun anotherFamily(): UUID =
+        UUID.randomUUID().also { id ->
+            jdbc.update(
+                "INSERT INTO public.oauth_families (id, kind, client_id, subject_user_id, created_at, expires_at) " +
+                    "VALUES (?, 'service', ?, ?, now(), now() + INTERVAL '15 minutes')",
+                id,
+                clientId,
+                subjectId,
+            )
+        }
+
     /** The authenticated client's own revocation of its family; [cause] separates one command from another. */
     fun revoke(
         cause: String,
@@ -97,6 +109,7 @@ internal class OauthClosureSeed {
         clientId: UUID = this.clientId,
         familyId: UUID = this.familyId,
         revision: Long = 1,
+        finalBatch: Boolean = true,
     ) = OauthClosureCommand(
         side = OauthSide.SYSTEM,
         namespace = "system",
@@ -106,6 +119,7 @@ internal class OauthClosureSeed {
         origin = OauthOrigin("client", clientId = clientId, subjectId = subjectId),
         correlationId = "corr-$cause",
         targets = listOf(OauthClosureTarget(OauthTargetKind.SERVICE, familyId.toString(), revision)),
+        finalBatch = finalBatch,
     )
 
     fun retireKey(cause: String) =

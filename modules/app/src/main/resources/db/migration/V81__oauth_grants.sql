@@ -794,6 +794,8 @@ CREATE TABLE public.oauth_revocations (
     lease_id             UUID        NULL,
     lease_until          TIMESTAMPTZ NULL,
     created_at           TIMESTAMPTZ NOT NULL,
+    -- Set with the last batch of targets: an unsealed receipt may still gain targets and never settles.
+    sealed_at            TIMESTAMPTZ NULL,
     settled_at           TIMESTAMPTZ NULL,
 
     CONSTRAINT pk_oauth_revocations PRIMARY KEY (id),
@@ -833,7 +835,8 @@ CREATE TABLE public.oauth_revocations (
     ),
     CONSTRAINT chk_oauth_revocations_state CHECK (
         (state = 'PENDING' AND settled_at IS NULL)
-        OR (state IN ('SETTLED', 'CONFLICT') AND settled_at IS NOT NULL AND lease_id IS NULL)
+        OR (state = 'SETTLED' AND settled_at IS NOT NULL AND lease_id IS NULL AND sealed_at IS NOT NULL)
+        OR (state = 'CONFLICT' AND settled_at IS NOT NULL AND lease_id IS NULL)
     ),
     CONSTRAINT chk_oauth_revocations_lease CHECK ((lease_id IS NULL) = (lease_until IS NULL)),
     CONSTRAINT chk_oauth_revocations_attempts CHECK (attempts BETWEEN 0 AND 1000000)

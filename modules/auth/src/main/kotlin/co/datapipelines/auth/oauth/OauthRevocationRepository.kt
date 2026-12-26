@@ -80,8 +80,8 @@ class OauthRevocationRepository(
     }
 
     /**
-     * Settles the targets whose transition is terminal, then the receipt once every target is settled. A transition is
-     * terminal only after each decision it recorded is, and no OAuth closure ever reopens a fence, so a superseded
+     * Settles the targets whose transition is terminal, then a sealed receipt once every target is settled; a receipt
+     * still waiting for a batch stays open even when each batch so far has settled. A transition is terminal only after each decision it recorded is, and no OAuth closure ever reopens a fence, so a superseded
      * (failed) one settles too. Returns whether the receipt is settled.
      */
     fun reconcile(receiptId: UUID): Boolean {
@@ -104,6 +104,7 @@ class OauthRevocationRepository(
                SET state = 'SETTLED', settled_at = pg_catalog.clock_timestamp(), lease_id = NULL, lease_until = NULL
              WHERE receipt.id = :id
                AND receipt.state = 'PENDING'
+               AND receipt.sealed_at IS NOT NULL
                AND EXISTS (SELECT 1 FROM $targets t WHERE t.revocation_id = receipt.id)
                AND NOT EXISTS (SELECT 1 FROM $targets t WHERE t.revocation_id = receipt.id AND t.settled_at IS NULL)
             """.trimIndent(),
@@ -112,12 +113,20 @@ class OauthRevocationRepository(
         return find(receiptId)?.state == STATE_SETTLED
     }
 
-    /** Settles an intent that names nothing: the factor, sign-in or key it retires had no live family to close. */
+    /** Records that the receipt names its complete target set. Called with the fences and rows of its last batch. */
+    fun seal(receiptId: UUID): Int =
+        jdbc.update(
+            "UPDATE $receipts SET sealed_at = pg_catalog.clock_timestamp() WHERE id = :id AND state = 'PENDING' AND sealed_at IS NULL",
+            mapOf("id" to receiptId),
+        )
+
+    /** Seals and settles an intent that names nothing: what it retires had no live family to close. */
     fun settleEmpty(receiptId: UUID): Int =
         jdbc.update(
             """
             UPDATE $receipts AS receipt
-               SET state = 'SETTLED', settled_at = pg_catalog.clock_timestamp(), lease_id = NULL, lease_until = NULL
+               SET state = 'SETTLED', settled_at = pg_catalog.clock_timestamp(),
+                   sealed_at = COALESCE(receipt.sealed_at, pg_catalog.clock_timestamp()), lease_id = NULL, lease_until = NULL
              WHERE receipt.id = :id
                AND receipt.state = 'PENDING'
                AND NOT EXISTS (SELECT 1 FROM $targets t WHERE t.revocation_id = receipt.id)
@@ -297,7 +306,7 @@ class OauthRevocationRepository(
     private fun columns(): String {
         val system = if (side == OauthSide.SYSTEM) ", retired_factor_epoch, ceremony_id, authority_id" else ""
         return "id, trigger_kind, command_digest, origin_kind, origin_client_id, origin_operator_ref, " +
-            "${side.subjectColumn} AS subject, correlation_id, state$system"
+            "${side.subjectColumn} AS subject, correlation_id, state, sealed_at IS NOT NULL AS sealed$system"
     }
 
     private val receiptMapper =
@@ -318,6 +327,7 @@ class OauthRevocationRepository(
                         authorityId = if (system) rs.getObject("authority_id", UUID::class.java) else null,
                     ),
                 state = rs.getString("state"),
+                sealed = rs.getBoolean("sealed"),
                 correlationId = rs.getString("correlation_id"),
             )
         }

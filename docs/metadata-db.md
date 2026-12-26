@@ -3323,7 +3323,7 @@ stock production assembly writes none of these tables until its activation.
 | `oauth_grants` | One issued access grant (`id` is the token's `jti`) | Fifteen minutes at most; `ACTIVE` or `REVOKED`. No token is stored. |
 | `oauth_grant_authorities` | One write authority a grant depends on, with the epoch it was issued under | One row per grant and authority. |
 | `oauth_assertion_ids` | One consumed client assertion `jti` until its expiry | A second use of the same assertion is a primary key conflict. |
-| `oauth_revocations` | One durable closure command: a token revocation, code replay, factor reset, key retirement, consent or action withdrawal, or sign-in closure | `PENDING`, `SETTLED` or `CONFLICT`; the receipt a retry reads. |
+| `oauth_revocations` | One durable closure command: a token revocation, code replay, factor reset, key retirement, consent or action withdrawal, or sign-in closure | `PENDING`, `SETTLED` or `CONFLICT`; the receipt a retry reads. `sealed_at` marks that its last batch of targets is attached: an unsealed receipt never settles. |
 | `oauth_revocation_targets` | One authority that command closes, with the F02 transition that closes it | One row per command and target. |
 | `oauth_issuer_key_commands` | One issuer key lifecycle command and its progress | A command that closes authorities names its one closure (`uq_oauth_issuer_key_commands_revocation`). |
 | `oauth_write_provenance` | The immutable actor, subject, client and grant of one admitted write | Append-only: runtime holds `SELECT, INSERT`. |

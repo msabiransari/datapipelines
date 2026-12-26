@@ -61,7 +61,7 @@ internal class OauthClosureCoordinator(
         val refusal = refusalOf(ledger.verify(command, fresh.map { it.target }))
         return when {
             refusal != null -> stop(status, refusal)
-            fresh.isEmpty() -> Begun.Committed(replayed, emptyList())
+            fresh.isEmpty() -> Begun.Committed(replayed, emptyList()).also { if (command.finalBatch) ledger.seal(command) }
             else -> closeFresh(status, command, fresh, replayed)
         }
     }
@@ -82,6 +82,7 @@ internal class OauthClosureCoordinator(
         val refusal = refusalOf(ledger.verify(command, targets)) ?: refusalOf(ledger.open(command, targets))
         if (refusal != null) return stop(status, refusal)
         val recorded = fresh.map { plan -> closeOne(command, plan, locked) ?: return stop(status, COMPETING) }
+        if (command.finalBatch) ledger.seal(command)
         return Begun.Committed(
             transitionIds = replayed + recorded.map { it.row.transitionId },
             ready = recorded.filter { it.unsettled.isEmpty() }.map { it.row.transitionId },

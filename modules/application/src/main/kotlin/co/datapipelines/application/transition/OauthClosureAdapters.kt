@@ -56,9 +56,13 @@ internal class JdbcOauthClosureLedger(
         transitionId: UUID,
     ) = repository.attachTarget(command.receiptId, target.kind, target.id, target.revision, transitionId)
 
+    override fun seal(command: OauthClosureCommand) {
+        repository.seal(command.receiptId)
+    }
+
     override fun reconcile(command: OauthClosureCommand): Boolean = repository.reconcile(command.receiptId)
 
-    /** One key means one command: another digest conflicts, and a settled receipt accepts no further target. */
+    /** One key means one command: another digest conflicts, and a sealed receipt accepts no further target. */
     private fun contradiction(
         stored: OauthReceiptRow,
         command: OauthClosureCommand,
@@ -67,7 +71,7 @@ internal class JdbcOauthClosureLedger(
         when {
             stored.trigger != command.trigger -> REASON_RECEIPT_CONFLICT
             !TransitionDigests.same(Digest32.of(stored.commandDigest), command.originDigest) -> REASON_RECEIPT_CONFLICT
-            stored.state != OauthRevocationRepository.STATE_PENDING && fresh.isNotEmpty() -> REASON_RECEIPT_FINISHED
+            (stored.sealed || stored.state != OauthRevocationRepository.STATE_PENDING) && fresh.isNotEmpty() -> REASON_RECEIPT_FINISHED
             else -> null
         }
 

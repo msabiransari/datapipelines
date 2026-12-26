@@ -67,12 +67,14 @@ class NewOauthReceipt(
     val correlationId: String,
 )
 
+/** A stored receipt; a [sealed] one names its complete target set and accepts no further target. */
 class OauthReceiptRow(
     val id: UUID,
     val trigger: OauthTrigger,
     val commandDigest: ByteArray,
     val origin: OauthOrigin,
     val state: String,
+    val sealed: Boolean,
     val correlationId: String,
 )
 
