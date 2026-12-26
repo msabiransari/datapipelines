@@ -53,6 +53,19 @@ class IssuerSigningKeyBusinessIntegrationTest {
     }
 
     @Test
+    fun `a rotated verifier whose last token expired proves nothing before any purge has run`() {
+        onBusiness { replica ->
+            val kid = SignedJWT.parse(replica.mint(seconds = 900).shouldNotBeNull()).header.keyID
+            replica.tx { replica.repository.rotateOut(kid) } shouldBe 1
+            replica.keys.verificationKey(kid).shouldNotBeNull()
+            migrator.update("UPDATE business_auth.oauth_signing_keys SET last_issued_expires_at = clock_timestamp()")
+
+            replica.keys.verificationKey(kid).shouldBeNull()
+            migrator.queryForObject("SELECT state FROM business_auth.oauth_signing_keys", String::class.java) shouldBe "VERIFYING"
+        }
+    }
+
+    @Test
     fun `after a restore the old Business key neither signs nor verifies nor is published`() {
         onBusiness { replica ->
             val kid = SignedJWT.parse(replica.mint().shouldNotBeNull()).header.keyID

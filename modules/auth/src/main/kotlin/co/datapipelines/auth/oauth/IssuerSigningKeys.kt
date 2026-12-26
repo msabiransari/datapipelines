@@ -103,9 +103,8 @@ class IssuerSigningKeys(
 
     /** The key that may still prove a token naming [kid], or null once it is retired, spent, quarantined or unknown. */
     fun verificationKey(kid: String): IssuerVerificationKey? {
-        val row = repository.find(kid) ?: return null
-        val usable = row.currentRestore && (row.state == IssuerKeyState.SIGNING || row.state == IssuerKeyState.VERIFYING)
-        return if (usable) IssuerVerificationKey(row.id, row.revision, RSAKey.parse(row.publicJwkJson)) else null
+        val row = repository.find(kid)?.takeIf { it.provesTokens } ?: return null
+        return IssuerVerificationKey(row.id, row.revision, RSAKey.parse(row.publicJwkJson))
     }
 
     /** The public key set. Reading it never creates a key: a side that issued nothing publishes an empty set. */

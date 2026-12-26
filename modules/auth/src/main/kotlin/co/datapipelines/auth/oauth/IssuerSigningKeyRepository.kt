@@ -31,6 +31,8 @@ data class IssuerKeyRow(
     val lastIssuedExpiresAt: Instant?,
     /** False when the key belongs to a state of the installation that a restore replaced. */
     val currentRestore: Boolean,
+    /** Whether the key may still prove a token now, on the primary's clock and whether or not a purge has run. */
+    val provesTokens: Boolean,
 )
 
 /** The signer with its sealed material. Not a data class: nothing may print or compare the ciphertext by accident. */
@@ -57,6 +59,8 @@ class IssuerSigningKeyRepository(
     val side: OauthSide,
 ) {
     private val keys = side.table("oauth_signing_keys")
+    private val proves =
+        "(k.state = 'SIGNING' OR (k.state = 'VERIFYING' AND k.last_issued_expires_at > pg_catalog.clock_timestamp()))"
     private val issuer = if (side == OauthSide.SYSTEM) "public.auth_registry_state" else "business_auth.installation"
     private val currentRestore =
         if (side == OauthSide.SYSTEM) {
@@ -99,8 +103,7 @@ class IssuerSigningKeyRepository(
     /** The public keys a client may still need: the signer, and each verifier until its last token expired. */
     fun published(): List<IssuerKeyRow> =
         jdbc.query(
-            "SELECT ${columns()} FROM $keys k WHERE $currentRestore AND (k.state = 'SIGNING' " +
-                "OR (k.state = 'VERIFYING' AND k.last_issued_expires_at > pg_catalog.clock_timestamp())) " +
+            "SELECT ${columns()} FROM $keys k WHERE $currentRestore AND $proves " +
                 "ORDER BY k.created_at DESC, k.kid LIMIT $MAX_PUBLISHED",
             emptyMap<String, Any>(),
             mapper,
@@ -166,7 +169,7 @@ class IssuerSigningKeyRepository(
 
     private fun columns(): String =
         "k.id, k.kid, k.state, k.revision, k.public_jwk_json::text AS public_jwk, k.last_issued_expires_at, " +
-            "$currentRestore AS current_restore"
+            "$currentRestore AS current_restore, ($currentRestore AND $proves) AS proves_tokens"
 
     private val mapper =
         RowMapper { rs: ResultSet, _: Int ->
@@ -178,6 +181,7 @@ class IssuerSigningKeyRepository(
                 publicJwkJson = rs.getString("public_jwk"),
                 lastIssuedExpiresAt = rs.getObject("last_issued_expires_at", OffsetDateTime::class.java)?.toInstant(),
                 currentRestore = rs.getBoolean("current_restore"),
+                provesTokens = rs.getBoolean("proves_tokens"),
             )
         }
 
