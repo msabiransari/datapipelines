@@ -23,7 +23,7 @@ java -cp "$CP" co.datapipelines.authorization.CatalogValidator --catalog "$CATAL
 
 For a consumer projection, replace `CATALOG` with its absolute JSON path. The prepared classpath is absolute and machine-local. The Java command can run from a different directory without a server, database, network or Gradle daemon.
 
-- Acceptance exits `0` and prints `OK schema_version=1 writer_contract_version=1 operations=N` to stdout. `standalone.json` has 12 operations and `business.json` has 48.
+- Acceptance exits `0` and prints `OK schema_version=1 writer_contract_version=1 operations=N` to stdout. `standalone.json` has 27 operations and `business.json` has 88.
 - Invalid content exits `1` with empty stdout and `INVALID <json-pointer> <code>` on stderr. The root pointer is `/`. Diagnostics use lexical pointer and code order. `invalid/` supplies the refusal cases.
 - Bad arguments or an unreadable file exit `2` with empty stdout and `USAGE --catalog <file>` on stderr.
 
