@@ -54,6 +54,9 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
             "business_auth.command_receipts",
             "business_auth.sessions",
         ),
+
+        /** #1239 §A.4: what a sign-in still holds in hand, after the session it belongs to. */
+        CREDENTIAL("business_auth.opening_grants", "business_auth.session_bearers", "business_auth.page_proofs"),
     }
 
     /** The ranks locked by [command], one list for each of its transactions that locked anything. */
@@ -111,14 +114,15 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
                 setOf(Rank.INSTALLATION, Rank.PRINCIPAL, Rank.ROLE) to { biz.customVersionOfNewRole() },
             )
         steps.forEach { (expected, command) -> checkOrder(expected, command(), Sender(admin)) }
-        checkOrder(Rank.entries.toSet() - Rank.FENCE - Rank.DIRECTORY, privileged, Sender(admin, approvalId = approvalId()))
+        checkOrder(Rank.entries.toSet() - Rank.FENCE - Rank.DIRECTORY - Rank.CREDENTIAL, privileged, Sender(admin, approvalId = approvalId()))
 
         val assignment = biz.granted(admin, biz.grant(biz.human(admin), roleId), approved = false)
         val reduction = BusinessAdminCommand.RevokeAssignment(assignment, BusinessScope.BUSINESS, 2L, "left")
         checkOrder(setOf(Rank.FENCE, Rank.INSTALLATION, Rank.PRINCIPAL, Rank.GRANT), reduction, Sender(admin))
-        checkOrder(setOf(Rank.INSTALLATION, Rank.PRINCIPAL), BusinessAdminCommand.RestoreQuarantine(reason = "drill"), Sender(admin))
+        val everySession = setOf(Rank.INSTALLATION, Rank.PRINCIPAL, Rank.GRANT, Rank.CREDENTIAL)
+        checkOrder(everySession, BusinessAdminCommand.RestoreQuarantine(reason = "drill"), Sender(admin))
         val restore = BusinessAdminCommand.RestoreQuarantine(twoLinks().map { it.linkId }.toSet(), setOf(assignment), "drill")
-        checkOrder(setOf(Rank.INSTALLATION, Rank.DIRECTORY, Rank.PRINCIPAL, Rank.GRANT), restore, Sender(admin))
+        checkOrder(everySession + Rank.DIRECTORY, restore, Sender(admin))
     }
 
     @Test
@@ -129,7 +133,7 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
         val directoryFirst = setOf(Rank.INSTALLATION, Rank.DIRECTORY, Rank.PRINCIPAL, Rank.GRANT)
 
         val revokeIntent = BusinessAdminCommand.RevokeIdentityLink(intentId, 1L, "withdrawn")
-        checkOrder(setOf(Rank.FENCE, Rank.INSTALLATION, Rank.PRINCIPAL, Rank.GRANT), revokeIntent, Sender(admin))
+        checkOrder(setOf(Rank.FENCE, Rank.INSTALLATION, Rank.PRINCIPAL, Rank.GRANT, Rank.CREDENTIAL), revokeIntent, Sender(admin))
 
         val attempt = enrollmentAttempt(person, "sub-order", "order@example.test")
         val reserved = recorded("reservePending", directoryFirst) { bed.enrollment.reservePending(attempt) }
@@ -140,7 +144,8 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
         recorded("confirmPending repeated", directoryFirst) {
             bed.enrollment.confirmPending(attempt.attemptId, reserved.generation, "receipt-order")
         }
-        checkOrder(directoryFirst + Rank.FENCE, BusinessAdminCommand.RevokeIdentityLink(attempt.linkId, 1L, "removed"), Sender(admin))
+        val removal = BusinessAdminCommand.RevokeIdentityLink(attempt.linkId, 1L, "removed")
+        checkOrder(directoryFirst + Rank.FENCE + Rank.CREDENTIAL, removal, Sender(admin))
 
         val aborted = bed.enrollment.reservePending(enrollmentAttempt(person, "sub-abort", "abort@example.test"))
         recorded("abortPending", setOf(Rank.INSTALLATION, Rank.DIRECTORY, Rank.GRANT)) {
@@ -148,7 +153,7 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
         }
 
         val disable = BusinessAdminCommand.SetPrincipalStatus(person, BusinessPrincipalStatus.DISABLED, "suspended")
-        checkOrder(setOf(Rank.FENCE, Rank.INSTALLATION, Rank.DIRECTORY, Rank.PRINCIPAL, Rank.GRANT), disable, Sender(admin))
+        checkOrder(directoryFirst + Rank.FENCE + Rank.CREDENTIAL, disable, Sender(admin))
 
         val restored = twoLinks()
         restoreLockSequence(restored) shouldBe
@@ -156,7 +161,8 @@ internal class BusinessLockOrderIntegrationTest : BusinessPortSuite() {
             restored.map { "auth_identities ${it.identityId}" }.sorted() +
             restored.map { "auth_identity_bindings ${it.bindingId}" }.sorted() +
             listOf("principals") +
-            restored.map { "identity_links ${it.linkId}" }.sorted()
+            restored.map { "identity_links ${it.linkId}" }.sorted() +
+            listOf("sessions", "opening_grants")
     }
 
     @Test

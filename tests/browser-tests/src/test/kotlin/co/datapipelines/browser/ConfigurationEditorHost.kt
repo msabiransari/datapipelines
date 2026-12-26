@@ -141,8 +141,8 @@ internal class ConfigurationEditorHost : AutoCloseable {
         val output = directory.resolve("server-${processes.size}.log")
         val temp = directory.resolve("tmp-${processes.size}").also { it.mkdirs() }
         val java = System.getProperty("java.home") + "/bin/java"
-        val options = listOf("-Djava.io.tmpdir=$temp", "-Xmx1g")
-        val command = listOf(java) + ConfigurationReleaseLaunch.server(release, directory.toPath(), flags, environment, options)
+        val launch = ConfigurationReleaseLaunch.server(release, directory.toPath(), flags, environment, listOf("-Xmx1g"))
+        val command = listOf(java, "-Djava.io.tmpdir=$temp") + launch
         val builder = ProcessBuilder(command).directory(directory).redirectErrorStream(true).redirectOutput(output)
         builder.environment().putAll(
             mapOf(
