@@ -14,6 +14,9 @@ import co.datapipelines.application.pages.ShapeReleaseService
 import co.datapipelines.application.promotion.BuiltInPromotableFamilies
 import co.datapipelines.application.promotion.DesignPromotableFamily
 import co.datapipelines.application.promotion.DesignTransferStorage
+import co.datapipelines.auth.AuthMethod
+import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.dependencies.PromotableFamilyRegistry
@@ -45,6 +48,7 @@ import co.datapipelines.pages.SelectionDecision
 import co.datapipelines.pages.SourceReader
 import co.datapipelines.pipeline.CreateLifecycle
 import co.datapipelines.pipeline.NewPipeline
+import co.datapipelines.pipeline.PipelineReleaseService
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineService
 import co.datapipelines.pipeline.WriteSurface
@@ -58,6 +62,7 @@ import co.datapipelines.web.pipelines.PromotionStepPort
 import co.datapipelines.web.pipelines.PromotionStepShape
 import co.datapipelines.web.pipelines.StepItem
 import co.datapipelines.web.pipelines.StepPinKey
+import co.datapipelines.web.ui.PipelineLifecycleDialogModel
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import io.kotest.assertions.throwables.shouldThrow
@@ -65,13 +70,15 @@ import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.mockk.spyk
 import io.mockk.verify
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import javax.sql.DataSource
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.context.ApplicationContext
 import org.springframework.jdbc.core.JdbcTemplate
-import java.util.UUID
-import javax.sql.DataSource
 
 /** Every verification reads committed versions on a separate connection from the command. */
 class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
@@ -267,6 +274,7 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
     private fun seedPipeline(
         workspace: UUID,
         name: String,
+        initial: CreateLifecycle = CreateLifecycle.RELEASED,
     ): UUID {
         val template = "$name.sql"
         val id = UUID.randomUUID()
@@ -299,8 +307,258 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
         context
             .getBean(
                 PipelineRepository::class.java,
-            ).create(workspace, pipeline, body, actor, CreateLifecycle.RELEASED, WriteSurface.SESSION)
+            ).create(workspace, pipeline, body, actor, initial, WriteSurface.SESSION)
         return pipeline.id
+    }
+
+    private enum class Removal { DISCARD, VERSION, ENTITY, BY_HASH, DIRECT_HASH }
+
+    private fun remove(
+        mode: Removal,
+        scope: UUID,
+        id: UUID,
+    ) {
+        val draft = context.getBean(PipelineRepository::class.java).findDraftDetail(scope, id)
+        when (mode) {
+            Removal.DISCARD -> lifecycle.discardVersion(scope, id, 1, actor)
+            Removal.VERSION -> lifecycle.purgeVersion(scope, id, 1)
+            Removal.ENTITY -> lifecycle.purgeEntity(scope, id)
+            Removal.BY_HASH -> lifecycle.purge(scope, id, checkNotNull(draft).bodyHash)
+            Removal.DIRECT_HASH -> context.getBean(PipelineReleaseService::class.java).purge(scope, id, checkNotNull(draft).bodyHash)
+        }
+    }
+
+    private fun dialogBlocked(
+        mode: Removal,
+        scope: UUID,
+        id: UUID,
+    ): Boolean {
+        val model = context.getBean(PipelineLifecycleDialogModel::class.java)
+        return when (mode) {
+            Removal.DISCARD -> {
+                val method = model.javaClass.methods.single { it.name == "discard" }
+                val viewer = method.parameterTypes.last()
+                val companion = viewer.getField("Companion").get(null)
+                val all = companion.javaClass.getMethod("getEVERYONE").invoke(companion)
+                (method.invoke(model, scope, id, 1, all) as PipelineLifecycleDialogModel.DiscardDialog).blocked
+            }
+            Removal.ENTITY -> model.purgeEntity(scope, id).blocked
+            else -> model.purge(scope, id, 1).blocked
+        }
+    }
+
+    private fun asAuthor(
+        scope: UUID,
+        block: () -> Unit,
+    ) {
+        // Security and scheduler types are runtime dependencies of the assembled web peer.
+        val holder = Class.forName("org.springframework.security.core.context.SecurityContextHolder")
+        val security = Class.forName("org.springframework.security.core.context.SecurityContext")
+        val token = Class.forName("org.springframework.security.authentication.UsernamePasswordAuthenticationToken")
+        val previous = holder.getMethod("getContext").invoke(null)
+        val principal =
+            AuthenticatedPrincipal(
+                actor, "$actor@example.invalid", "Restore", AuthMethod.OIDC,
+                workspace = WorkspaceContext(scope, "restore-$scope", superAdmin = true),
+                superAdmin = true,
+            )
+        val active = holder.getMethod("createEmptyContext").invoke(null)
+        val auth = token.getConstructor(Any::class.java, Any::class.java, Collection::class.java).newInstance(principal, null, emptyList<Any>())
+        security.getMethod("setAuthentication", Class.forName("org.springframework.security.core.Authentication")).invoke(active, auth)
+        val setContext = holder.getMethod("setContext", security)
+        try {
+            setContext.invoke(null, active)
+            block()
+        } finally {
+            setContext.invoke(null, previous)
+        }
+    }
+
+    @Test
+    fun `both lifecycle services recheck private page pins after a clear dialog and hide concealed addresses`() {
+        for (mode in Removal.entries) {
+            val scope = workspace()
+            val initial = if (mode == Removal.DISCARD) CreateLifecycle.RELEASED else CreateLifecycle.DRAFT
+            val id = seedPipeline(scope, "protected", initial)
+            val repository = context.getBean(PipelineRepository::class.java)
+            val baseline = requireNotNull(repository.findVersionDetail(scope, id, 1))
+            asAuthor(scope) { dialogBlocked(mode, scope, id) shouldBe false }
+            val page = DesignAddress(scope, DesignKind.PAGE, UUID.randomUUID())
+            val editor = commands()
+            editor.save(DesignEdit(page, actor, null), PagesAuthorityFixtures.staticPage("/control"))
+            // A working draft can outlive the admission rule that originally supplied its pins.
+            val pins = """[{"family":"pipeline","name":"protected","version":1}]"""
+            jdbc.update("UPDATE page_versions SET pins_json=?::jsonb WHERE object_id=?", pins, page.id) shouldBe 1
+            val original = snapshot(page)
+            asAuthor(scope) {
+                dialogBlocked(mode, scope, id) shouldBe true
+                val refusal = shouldThrow<DatapipelinesException> { remove(mode, scope, id) }
+                refusal.code shouldBe "pipeline.version.pinned"
+                refusal.details["referencing_pages"] shouldBe listOf(mapOf("page_id" to page.id.toString(), "version" to 1))
+            }
+            val opaque = shouldThrow<DatapipelinesException> { remove(mode, scope, id) }
+            opaque.code shouldBe "pipeline.version.pinned"
+            opaque.details.containsKey("referencing_pages") shouldBe false
+            opaque.message?.contains("a protected reference") shouldBe true
+            snapshot(page) shouldBe original
+            repository.findVersionDetail(scope, id, 1) shouldBe baseline
+            jdbc.update("UPDATE page_versions SET pins_json='[]' WHERE object_id=?", page.id) shouldBe 1
+            remove(mode, scope, id)
+            val after = repository.findVersionDetail(scope, id, 1)
+            if (mode == Removal.DISCARD) after?.status?.name shouldBe "DISCARDED" else after shouldBe null
+        }
+    }
+
+    @Test
+    fun `a staged page protects the entire entity without disclosing its address`() {
+        val scope = workspace()
+        val id = seedPipeline(scope, "private", CreateLifecycle.DRAFT)
+        stage(jdbc, scope, "page", "Restricted", 1)
+        val pins = """[{"family":"pipeline","name":"private","version":7}]"""
+        jdbc.update("UPDATE promotion_staged_version SET pins_json=?::jsonb WHERE workspace_id=?", pins, scope) shouldBe 1
+        asAuthor(scope) {
+            val dialog = context.getBean(PipelineLifecycleDialogModel::class.java).purgeEntity(scope, id)
+            dialog.blocked shouldBe true
+            dialog.pageBlockers.visible shouldBe emptyList()
+            dialog.toString().contains("Restricted") shouldBe false
+            val refusal = shouldThrow<DatapipelinesException> { lifecycle.purgeEntity(scope, id) }
+            refusal.code shouldBe "pipeline.version.pinned"
+            refusal.details.containsKey("referencing_pages") shouldBe false
+            refusal.toString().contains("Restricted") shouldBe false
+        }
+        jdbc.update("DELETE FROM promotion_staged_version WHERE workspace_id=?", scope) shouldBe 1
+        lifecycle.purgeEntity(scope, id)
+    }
+
+    private fun stage(
+        jdbc: JdbcTemplate,
+        workspace: UUID,
+        family: String,
+        name: String,
+        version: Int,
+    ) {
+        val operation = UUID.randomUUID()
+        val digest = "a".repeat(64)
+        jdbc.update(
+            """
+            INSERT INTO promotion_receive(workspace_id, operation_id, peer_actor_id, peer_key_id, target_deployment, plan_sha256)
+            VALUES (?, ?, ?, 'synthetic-peer', 'local-test', ?)
+            """.trimIndent(),
+            workspace,
+            operation,
+            actor,
+            digest,
+        )
+        jdbc.update(
+            """
+            INSERT INTO promotion_receipt(workspace_id, operation_id, step_id, family, format_version, payload_sha256, receipt_bytes)
+            VALUES (?, ?, 1, ?, 1, ?, ?)
+            """.trimIndent(),
+            workspace,
+            operation,
+            family,
+            digest,
+            byteArrayOf(1),
+        )
+        jdbc.update(
+            """
+            INSERT INTO promotion_staged_version(
+                workspace_id, family, canonical_identity, logical_name, display_name, version, portable_bytes, body_hash,
+                format_version, pins_json, local_requirements_json, impact_facts_json, source_operation_id, source_step_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, '[]', '[]', '{}', ?, 1)
+            """.trimIndent(),
+            workspace,
+            family,
+            LogicalObjectKey(listOf(name)).encode(),
+            name,
+            name,
+            version,
+            byteArrayOf(1),
+            digest,
+            operation,
+        )
+    }
+
+    @Test
+    fun `draft shape purge sees private page pins and the exact same command succeeds after unpinning`() {
+        val scope = workspace()
+        val editor = commands()
+        val shape = DesignAddress(scope, DesignKind.SHAPE, UUID.randomUUID())
+        editor.save(DesignEdit(shape, actor, null), shapeBody)
+        val page = DesignAddress(scope, DesignKind.PAGE, UUID.randomUUID())
+        editor.save(DesignEdit(page, actor, null), PagesAuthorityFixtures.staticPage("/retained"))
+        val command = SelectionCommand(shape, DesignTransition.PURGE, expected(shape), actor)
+        val operations = selection(editor)
+        operations.plan(command)
+        val pins = """[{"family":"shape","name":"FaqEntry","version":1}]"""
+        jdbc.update("UPDATE page_versions SET pins_json=?::jsonb WHERE object_id=?", pins, page.id) shouldBe 1
+        val before = snapshot(shape)
+        val owner = snapshot(page)
+        shouldThrow<DatapipelinesException> { operations.commit(command) }.code shouldBe "shape.conflict"
+        snapshot(shape) shouldBe before
+        snapshot(page) shouldBe owner
+        jdbc.update("UPDATE page_versions SET pins_json='[]' WHERE object_id=?", page.id) shouldBe 1
+        operations.commit(command)
+        source.connection.use { PostgresDesignRepository(it, admission, true).find(shape, 1) } shouldBe null
+    }
+
+    @Test
+    fun `dependency removal and new private pins resolve in both commit orders for shapes and pipelines`() {
+        for (kind in listOf("shape", "pipeline")) {
+            for (pinFirst in listOf(true, false)) {
+                val scope = workspace()
+                val pipeline = seedPipeline(scope, "restore/one")
+                val editor = commands(ObservedReader(false, preparing = true))
+                val shape = release(editor, scope, DesignKind.SHAPE, shapeBody)
+                val page = DesignAddress(scope, DesignKind.PAGE, UUID.randomUUID())
+                val body = directory(mapOf("aa" to ("restore/one" to "FaqEntry")), false)
+                val request = SelectionCommand(shape, DesignTransition.DISCARD, expected(shape), actor)
+                fun remove() {
+                    if (kind == "pipeline") lifecycle.discardVersion(scope, pipeline, 1, actor) else selection(editor).commit(request)
+                }
+                val pending =
+                    context.getBean(DesignWriter::class.java).locked(page) { db ->
+                        if (pinFirst) editor.save(DesignEdit(page, actor, null), body) else remove()
+                        val owner = db.createStatement().use { it.executeQuery("SELECT pg_backend_pid()").use { row ->
+                            check(row.next())
+                            row.getInt(1)
+                        } }
+                        val peer = CompletableFuture.supplyAsync {
+                            shouldThrow<DatapipelinesException> {
+                                if (pinFirst) remove() else editor.save(DesignEdit(page, actor, null), body)
+                            }
+                        }
+                        awaitDependencyWait(owner)
+                        peer
+                    }
+                val refusal = pending.get(15, TimeUnit.SECONDS)
+                if (pinFirst) {
+                    refusal.code shouldBe if (kind == "shape") "shape.conflict" else "pipeline.version.pinned"
+                    read(page).pins.map { it.family }.toSet() shouldBe setOf("shape", "pipeline")
+                    read(shape).status shouldBe DesignStatus.RELEASED
+                    context.getBean(PipelineRepository::class.java).findVersionDetail(scope, pipeline, 1)?.status?.name shouldBe "RELEASED"
+                } else {
+                    refusal.code shouldBe "page.invalid_design"
+                    if (kind == "pipeline") {
+                        val version = context.getBean(PipelineRepository::class.java).findVersionDetail(scope, pipeline, 1)
+                        version?.status?.name shouldBe "DISCARDED"
+                    } else {
+                        read(shape).status shouldBe DesignStatus.DISCARDED
+                    }
+                    jdbc.queryForObject("SELECT count(*) FROM page_versions WHERE workspace_id=?", Int::class.java, scope) shouldBe 0
+                }
+            }
+        }
+    }
+
+    private fun awaitDependencyWait(owner: Int) {
+        val limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
+        val query = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))"
+        while (System.nanoTime() < limit) {
+            if (jdbc.queryForObject(query, Boolean::class.java, owner) == true) return
+            Thread.sleep(20)
+        }
+        error("Dependency edit did not wait for the first transaction")
     }
 
     private val lifecycle get() = context.getBean(PipelineService::class.java)
