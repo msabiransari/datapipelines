@@ -374,11 +374,30 @@ class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
 
     @Test
     fun `only one competing editor can replace a committed working hash`() {
+        competingSave(DesignKind.PAGE) { route -> PagesAuthorityFixtures.staticPage("/$route") }
+    }
+
+    @Test
+    fun `a competing shape edit cannot replace the winning draft or advance its revision`() {
+        competingSave(DesignKind.SHAPE) { label ->
+            """
+            {"name":"Entry","fields":[{"id":"question","label":"$label","type":"STRING","nullable":false}],
+             "projections":{"public":["question"],"editor":["question"]}}
+            """.trimIndent().toByteArray()
+        }
+    }
+
+    private fun competingSave(
+        kind: DesignKind,
+        body: (String) -> ByteArray,
+    ) {
         val id = UUID.randomUUID()
-        val first = compile(PagesAuthorityFixtures.staticPage("/before"), id)
-        val winner = compile(PagesAuthorityFixtures.staticPage("/one"), id)
-        val stale = compile(PagesAuthorityFixtures.staticPage("/two"), id)
-        val target = address.copy(workspaceId = id)
+        val target = address.copy(workspaceId = id, kind = kind)
+        val ctx = PagesAuthorityFixtures.context(DesignOperation.SAVE, BodyOrigin.SUBMITTED).copy(workspaceId = id.toString(), kind = kind)
+        fun candidate(value: String) = Pages.compiler().compile(body(value), ctx) as CompileResult.Compiled
+        val first = candidate("before")
+        val winner = candidate("one")
+        val stale = candidate("two")
         val peer = source.connection
         try {
             peer.autoCommit = false
@@ -411,7 +430,7 @@ class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
             } finally {
                 peer.commit()
             }
-            competing.get(15, TimeUnit.SECONDS) shouldBe "page.conflict"
+            competing.get(15, TimeUnit.SECONDS) shouldBe if (kind == DesignKind.PAGE) "page.conflict" else "shape.conflict"
             checkWinner(target, winner)
         } finally {
             peer.rollback()
@@ -428,7 +447,8 @@ class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
             val after = requireNotNull(store.find(target, 1))
             after.digest shouldBe winner.design.digest
             after.head.revision shouldBe 2L
-            context.getBean(WorkspaceContentCheck::class.java).nonDeletedCounts(target.workspaceId)["pages"] shouldBe 1
+            val family = if (target.kind == DesignKind.PAGE) "pages" else "shapes"
+            context.getBean(WorkspaceContentCheck::class.java).nonDeletedCounts(target.workspaceId)[family] shouldBe 1
         }
     }
 
