@@ -23,9 +23,9 @@ import co.datapipelines.visualization.VisualizationErrorCodes
 import co.datapipelines.visualization.VisualizationRepository
 
 /**
- * The eight built-in System family declarations (design record §8, P01a #1290 A1):
- * six `PORTABLE` families at ranks 1..6 and two `LOCAL_ONLY` graph families (`schedule`, `datasource`) at ranks
- * 901..902 (leaving ranks 7..900 free for test extensions and future Business families 101..104).
+ * The ten built-in System family declarations (design record §8, P01a #1290 A1):
+ * eight `PORTABLE` families at ranks 1..6 and 8..9 and two `LOCAL_ONLY` graph families (`schedule`, `datasource`) at ranks
+ * 901..902 (reserving rank 7 and leaving 10..900 free for test extensions and future Business families 101..104).
  */
 object BuiltInPromotableFamilies {
     private val PORTABLE_CAPS = Capabilities(ReleaseCapability.ARTIFACT_RELEASE, PromotionCapability.VERSIONED_ARTIFACT)
@@ -216,8 +216,11 @@ object BuiltInPromotableFamilies {
     /** The two built-in `LOCAL_ONLY` System graph family declarations. */
     val LOCAL_ONLY: List<PromotableFamilyDescriptor> = listOf(SCHEDULE, DATASOURCE)
 
-    /** All eight built-in System family declarations in rank order. */
+    /** All ten built-in System family declarations in rank order. */
     val ALL: List<PromotableFamilyDescriptor> = PORTABLE + LOCAL_ONLY
+
+    /** The exact declaration set of the pre-Pages peer, also used by read-only repository clients. */
+    val BEFORE_PAGES: List<PromotableFamilyDescriptor> = ORIGINAL + LOCAL_ONLY
 
     /** Standard non-transferable providers for `schedule` and `datasource`. */
     fun localOnlyProviders(): List<LocalOnlyPromotableFamily> = LOCAL_ONLY.map(::LocalOnlyPromotableFamily)
@@ -236,7 +239,7 @@ object BuiltInPromotableFamilies {
         endpoints: PublishedEndpointVersionRepository,
     ): PromotableFamilyRegistry =
         PromotableFamilyRegistry.assemble(
-            ORIGINAL + LOCAL_ONLY,
+            BEFORE_PAGES,
             listOf(
                 TemplatePromotableFamily(templates, FamilySaveHooks.readOnlyForUnitTest()),
                 ParameterSetPromotableFamily(parameterSets, templates, FamilySaveHooks.readOnlyForUnitTest()),

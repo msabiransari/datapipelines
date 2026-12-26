@@ -57,7 +57,7 @@ class PromotionReceiveSetsOrderTest {
                 mockk(relaxed = true),
             ).let { base ->
                 PromotableFamilyRegistry.assemble(
-                    BuiltInPromotableFamilies.ALL,
+                    BuiltInPromotableFamilies.BEFORE_PAGES,
                     base.all.map { fam ->
                         if (fam.descriptor.key == FamilyKey.PARAMETER_SET) {
                             StepPortSaveHooks.family({ setPort }) { ParameterSetPromotableFamily(repository, mockk(), it) }

@@ -56,7 +56,7 @@ class ApplicationPromotableFamiliesTest {
                 EndpointPromotableFamily(endpoints, pipelines, FamilySaveHooks.readOnlyForUnitTest()),
             ) + BuiltInPromotableFamilies.localOnlyProviders()
 
-        val registry = PromotableFamilyRegistry.assemble(BuiltInPromotableFamilies.ALL, providers, requireBuiltIns = true)
+        val registry = PromotableFamilyRegistry.assemble(BuiltInPromotableFamilies.BEFORE_PAGES, providers, requireBuiltIns = true)
         registry.portableKeys shouldContainExactly
             listOf(
                 FamilyKey.TEMPLATE,

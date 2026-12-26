@@ -34,7 +34,7 @@ import java.util.UUID
  * and every declared state has a source. The registries compared are the ones the application's own configurations assemble
  * ([PromotionProductionWiring]); the discovery consults none of them.
  *
- * States: active `PORTABLE` (the six System families), `LOCAL_ONLY` (schedule and datasource), and an evidenced
+ * States: active `PORTABLE` (the eight System families), `LOCAL_ONLY` (schedule and datasource), and an evidenced
  * `DEFERRED_PORTABLE` whose evidence must still be true ([DEFERRED_PORTABLE]).
  */
 class PromotionFamilyCompletenessTest {
@@ -65,7 +65,7 @@ class PromotionFamilyCompletenessTest {
         withClue(problems.joinToString("\n")) { problems.shouldBeEmpty() }
 
         registry.portableKeys shouldContainExactly PORTABLE
-        registry.portable.map { it.descriptor.rank } shouldContainExactly (1..6).toList()
+        registry.portable.map { it.descriptor.rank } shouldContainExactly ((1..6).toList() + listOf(8, 9))
         registry.localOnlyKeys shouldBe setOf(FamilyKey.SCHEDULE, FamilyKey.DATASOURCE)
     }
 
@@ -79,9 +79,12 @@ class PromotionFamilyCompletenessTest {
         loaded.fold(PromotionProductionWiring.context()) { runner, spi -> runner.withExtension(spi) }.run { context ->
             context.startupFailure.shouldBeNull()
             val extended = context.getBean(PromotableFamilyRegistry::class.java)
-            extended.portableKeys.size shouldBe 6 + loaded.size
-            extended.portableKeys.size shouldBe 7
-            extended.rankOf(extended.portableKeys.last()) shouldBe 7
+            extended.portableKeys.size shouldBe PORTABLE.size + loaded.size
+            extended.portableKeys.size shouldBe 9
+            val expected = PORTABLE.take(6) + FamilyKey("composite_rule") + PORTABLE.drop(6)
+            extended.portableKeys shouldContainExactly expected
+            extended.rankOf(FamilyKey("composite_rule")) shouldBe 7
+            extended.portable.map { it.descriptor.rank } shouldContainExactly (1..9).toList()
             fixtureProblems(discovered, loaded, extended).shouldBeEmpty()
 
             // Plant 3 — a service file that lost its line, and a family class that never had one.
@@ -287,6 +290,19 @@ class PromotionFamilyCompletenessTest {
     }
 
     @Test
+    fun `each design has its own permanent version table and reserved production rank`() {
+        for ((key, rank) in listOf(FamilyKey("shape") to 8, FamilyKey("page") to 9)) {
+            val lost = CLASSIFICATIONS.copy(versionTables = ACTIVE_PRODUCTION_VERSION_TABLES - key)
+            problems(classifications = lost) shouldHaveProblem "authored version table '${key.wire}_versions'"
+            registry.rankOf(key) shouldBe rank
+            val collision = BuiltInPromotableFamilies.ALL.map { if (it.key == key) it.copy(rank = 1) else it }
+            shouldThrow<IllegalArgumentException> {
+                PromotableFamilyRegistry.assemble(collision, registry.families())
+            }.message shouldContain "duplicate family rank 1"
+        }
+    }
+
+    @Test
     fun `falsification guards catch invalid registry contracts`() {
         val spi = ServiceLoader.load(PromotableExtensionTestSpi::class.java).single()
         val family = spi.createFamily(StandardVersionedAdapter.factoryForBridge(InMemoryExtensionBridge(spi.declaration().key)))
@@ -388,6 +404,8 @@ class PromotionFamilyCompletenessTest {
                 FamilyKey.VISUALIZATION,
                 FamilyKey.DASHBOARD,
                 FamilyKey.API_ENDPOINT,
+                FamilyKey("shape"),
+                FamilyKey("page"),
             )
 
         /** Read once: the sources do not change while the tests run. */
@@ -402,6 +420,8 @@ class PromotionFamilyCompletenessTest {
                 FamilyKey.VISUALIZATION to "visualization_versions",
                 FamilyKey.DASHBOARD to "dashboard_versions",
                 FamilyKey.API_ENDPOINT to "published_endpoint_versions",
+                FamilyKey("shape") to "shape_versions",
+                FamilyKey("page") to "page_versions",
             )
 
         /**
@@ -473,13 +493,15 @@ class PromotionFamilyCompletenessTest {
 
         /** What each class the scan recognises as releasing, or reading a release of, an authored object serves. */
         private val RELEASE_SOURCES: Map<String, ReleaseSourceClassification> =
-            serves(
-                FamilyKey.TEMPLATE,
-                "TemplateReleaseParticipant",
-                "TemplateReleaseProvider",
-                "TemplateReleaseService",
-                "TemplateDependencySource",
-            ) +
+            serves(FamilyKey("shape"), "ShapeDependencyProvider") +
+                serves(FamilyKey("page"), "PageDependencyProvider") +
+                serves(
+                    FamilyKey.TEMPLATE,
+                    "TemplateReleaseParticipant",
+                    "TemplateReleaseProvider",
+                    "TemplateReleaseService",
+                    "TemplateDependencySource",
+                ) +
                 serves(FamilyKey.PARAMETER_SET, "ParameterSetReleaseParticipant", "ParameterSetReleaseProvider", "ParameterSetService") +
                 serves(
                     FamilyKey.PIPELINE,
