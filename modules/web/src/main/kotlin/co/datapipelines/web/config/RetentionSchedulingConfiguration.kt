@@ -4,9 +4,12 @@ import co.datapipelines.application.endpoints.ExecutionCaptureStore
 import co.datapipelines.application.transition.OauthClosureMaintenance
 import co.datapipelines.auth.AuditLogRetention
 import co.datapipelines.auth.AuditProperties
+import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.KeyRetentionPurge
 import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.MfaRetentionPurge
+import co.datapipelines.auth.ProviderMetadataHttpClient
+import co.datapipelines.auth.ProviderMetadataRenewal
 import co.datapipelines.auth.business.BusinessProperties
 import co.datapipelines.auth.oauth.OauthRetentionPurge
 import co.datapipelines.auth.oauth.OauthSide
@@ -26,15 +29,19 @@ import co.datapipelines.web.dashboards.runtime.DashboardRefreshRetention
 import co.datapipelines.web.endpoints.ExecutionCaptureRetention
 import co.datapipelines.web.parameters.ParameterEvaluationRetention
 import co.datapipelines.web.parameters.ParameterEvaluationSweeper
+import com.fasterxml.jackson.databind.ObjectMapper
 import io.micrometer.core.instrument.Counter
 import io.micrometer.core.instrument.MeterRegistry
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.ObjectProvider
+import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.scheduling.annotation.Scheduled
+import org.springframework.transaction.PlatformTransactionManager
 import java.time.Duration
 
 /**
@@ -156,6 +163,25 @@ class RetentionSchedulingConfiguration {
         meterRegistry: MeterRegistry,
     ): MfaRetentionPurge = MfaRetentionPurge(MfaRepository(retentionStatements(jdbc)), meterRegistry)
 
+    /** #1411: bounded renewal of OIDC provider metadata before expiry (first step of the hourly tick). */
+    @Bean
+    fun providerMetadataRenewal(
+        jdbc: NamedParameterJdbcTemplate,
+        objectMapper: ObjectProvider<ObjectMapper>,
+        metadataHttpClient: ObjectProvider<ProviderMetadataHttpClient>,
+        @Qualifier("metadataTransactionManager") transactionManager: ObjectProvider<PlatformTransactionManager>,
+        meterRegistry: MeterRegistry,
+    ): ProviderMetadataRenewal {
+        val mapper = objectMapper.getIfAvailable(::ObjectMapper)
+        val boundedRepo = AuthProviderRepository(retentionStatements(jdbc).jdbcTemplate, mapper)
+        val client = metadataHttpClient.getIfAvailable { ProviderMetadataHttpClient(mapper) }
+        val txManager =
+            transactionManager.getIfAvailable {
+                DataSourceTransactionManager(requireNotNull(jdbc.jdbcTemplate.dataSource) { "metadata DataSource required" })
+            }
+        return ProviderMetadataRenewal(boundedRepo, client, txManager, meterRegistry)
+    }
+
     /** #1239: expired System OAuth evidence, children before parents, in bounded batches (metadata-db §8.8). */
     @Bean
     fun oauthRetentionPurge(jdbc: NamedParameterJdbcTemplate): OauthRetentionPurge = OauthRetentionPurge(retentionStatements(jdbc))
@@ -191,6 +217,7 @@ class RetentionSchedulingConfiguration {
         waiterRecovery: ObjectProvider<ResultWaiterRecovery>,
         oauthClosures: ObjectProvider<OauthClosureMaintenance>,
         oauthRetention: List<OauthRetentionPurge>,
+        providerMetadataRenewal: ProviderMetadataRenewal,
     ): ExecutionEventRetentionScheduler =
         ExecutionEventRetentionScheduler(
             retention,
@@ -207,6 +234,7 @@ class RetentionSchedulingConfiguration {
             waiterRecovery.ifAvailable,
             oauthClosures.ifAvailable,
             oauthRetention,
+            providerMetadataRenewal,
         )
 
     /**
@@ -281,6 +309,8 @@ class ExecutionEventRetentionScheduler(
     private val oauthClosures: OauthClosureMaintenance? = null,
     /** #1239: expired OAuth evidence of each installed side; empty in direct constructions of tests. */
     private val oauthRetention: List<OauthRetentionPurge> = emptyList(),
+    /** #1411: bounded OIDC provider metadata renewal; null (direct constructions in tests) skips the step. */
+    private val providerMetadataRenewal: ProviderMetadataRenewal? = null,
 ) {
     private val failedTicks: Map<ScheduledJob, Counter> =
         metrics?.let { registry ->
@@ -295,6 +325,8 @@ class ExecutionEventRetentionScheduler(
 
     @Scheduled(fixedDelay = RETENTION_INTERVAL_MILLIS)
     fun retain() {
+        // #1411: keep OIDC provider metadata fresh before expiry, first on the hourly tick.
+        providerMetadataRenewal?.let { step("provider_metadata", ScheduledJob.PROVIDER_METADATA_RENEWAL) { it.renewOnce() } }
         step("execution_events", ScheduledJob.EVENT_RETENTION) { retention.retainOnce() }
         // #10 L2: finished dashboard refreshes go with the events that describe them (metadata-db §8.1).
         step("dashboard_refreshes", ScheduledJob.DASHBOARD_REFRESH_RETENTION) { dashboardRefreshRetention.retainOnce() }
@@ -351,6 +383,7 @@ class ExecutionEventRetentionScheduler(
                 ScheduledJob.PARAMETER_EVALUATION_RETENTION,
                 ScheduledJob.CAPTURE_RETENTION,
                 ScheduledJob.MFA_RETENTION,
+                ScheduledJob.PROVIDER_METADATA_RENEWAL,
                 ScheduledJob.RESULT_RETENTION,
                 ScheduledJob.OAUTH_RETENTION,
                 ScheduledJob.KEYS_PURGE,

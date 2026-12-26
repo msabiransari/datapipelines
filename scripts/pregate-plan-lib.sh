@@ -214,6 +214,7 @@ GUARDS[":modules:app"]+=" co.datapipelines.config.ChartLibraryRemnantGuardTest" 
 GUARDS[":modules:app"]+=" co.datapipelines.config.ChildJvmTempDirectoryGuardTest"  # walks the tree (git ls-files)
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.AuthErrorSpecDriftTest"  # inventory 995: reads docs/pipeline-contract.md
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.AuthPropertiesSpecDriftTest"  # inventory 995: reads docs/configuration.md
+GUARDS[":modules:auth"]+=" co.datapipelines.auth.ShippedGoogleProviderOriginsTest"  # inventory 995: reads modules/app/src/main/resources/application.yml
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.MailAuditEventsSpecDriftTest"  # inventory 995: reads docs/enums.md
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.MfaAuditEventsSpecDriftTest"  # inventory 995: reads docs/auth.md docs/enums.md
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.SecurityConfigCsrfExemptionParityTest"  # inventory 995: reads docs/auth.md

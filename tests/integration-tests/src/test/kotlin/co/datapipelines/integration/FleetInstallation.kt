@@ -86,18 +86,6 @@ internal class FleetInstallation(
 
     fun head() = requireNotNull(database.head()) { "the installation has no head" }
 
-    /** Records the sign-in that [FleetServer.session] names, once this database has the tables of V81 (#1239). */
-    fun recordSession() {
-        val installed = "SELECT to_regclass('public.oauth_system_ceremonies') IS NOT NULL"
-        if (migrator.queryForObject(installed, Boolean::class.java) != true) return
-        migrator.update(
-            "INSERT INTO public.oauth_system_ceremonies (id, member_id, origin, login_method, factor_epoch, created_at, expires_at) " +
-                "VALUES (?, ?, 'https://e2e.example', 'pwd', 1, NOW(), NOW() + INTERVAL '8 hours') ON CONFLICT (id) DO NOTHING",
-            SIGN_IN,
-            FleetControls.ADMIN,
-        )
-    }
-
     fun execute(statement: String) = migrator.execute(statement)
 
     /** The clock that every deadline of a report is measured on. */
@@ -110,6 +98,18 @@ internal class FleetInstallation(
 
     /** The stored rows of the servers, by boot. */
     fun reports(): Map<String, JsonNode> = database.reports().map(::parsedJson).associateBy { it["boot_id"].textValue() }
+
+    /** Records the sign-in that [FleetServer.session] names, once this database has the tables of V81 (#1239). */
+    fun recordSession() {
+        val installed = "SELECT to_regclass('public.oauth_system_ceremonies') IS NOT NULL"
+        if (migrator.queryForObject(installed, Boolean::class.java) != true) return
+        migrator.update(
+            "INSERT INTO public.oauth_system_ceremonies (id, member_id, origin, login_method, factor_epoch, created_at, expires_at) " +
+                "VALUES (?, ?, 'https://e2e.example', 'pwd', 1, NOW(), NOW() + INTERVAL '8 hours') ON CONFLICT (id) DO NOTHING",
+            SIGN_IN,
+            FleetControls.ADMIN,
+        )
+    }
 
     companion object {
         const val WORKSPACE = "fleet"
@@ -125,13 +125,13 @@ internal class FleetInstallation(
         /** The migrated schema and the drafts, before any server has started on it. */
         val pristine: FleetInstallation by lazy {
             val database = ConfigurationBootDatabase("fleet_pristine").also { it.migrateThrough("81") }
-            FleetInstallation(database).also { seed(it) }
+            FleetInstallation(database).also { seed(it, loginDirectory = true) }
         }
 
         /** The schema of the last release before managed configuration, with the same drafts. No server has started on it. */
         val preModule: FleetInstallation by lazy {
             val database = ConfigurationBootDatabase("fleet_pre_module").also { it.migrateThrough("77") }
-            FleetInstallation(database).also { seed(it) }
+            FleetInstallation(database).also { seed(it, loginDirectory = false) }
         }
 
         /** [pristine] after the first start of the editable build and its clean end: revision 1 with a window of 14. */
@@ -149,23 +149,41 @@ internal class FleetInstallation(
         }
         const val REVISED_WINDOW = 9
 
-        private fun seed(installation: FleetInstallation) {
+        /** Whether the schema holds the login directory (V78) is [loginDirectory], which the fixture that migrated it says. */
+        private fun seed(
+            installation: FleetInstallation,
+            loginDirectory: Boolean,
+        ) {
             val target = installation.database.database
             val jdbc = JdbcTemplate(DriverManagerDataSource(target.jdbcUrl, target.username, target.password))
             listOf(HOME to WORKSPACE, FOREIGN to "fleet-foreign").forEach { (id, name) ->
                 jdbc.update("INSERT INTO public.workspaces (id, name, display_name) VALUES (?, ?, ?)", id, name, name)
             }
-            jdbc.insertPerson(
-                "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                    "VALUES ('${FleetControls.ADMIN}', '$EMAIL', 'Fleet Admin', 'test', 'fleet-admin', TRUE, TRUE)",
-            )
+            if (loginDirectory) {
+                SharedE2e.insertHumanUser(
+                    jdbc = jdbc,
+                    id = FleetControls.ADMIN,
+                    email = EMAIL,
+                    displayName = "Fleet Admin",
+                    provider = "test",
+                    providerSubject = "fleet-admin",
+                    isAdmin = true,
+                )
+            } else {
+                jdbc.update(
+                    "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                        "VALUES (?, ?, 'Fleet Admin', 'test', 'fleet-admin', TRUE, TRUE)",
+                    FleetControls.ADMIN,
+                    EMAIL,
+                )
+            }
             jdbc.update(
                 "INSERT INTO public.workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_admin')",
                 HOME,
                 FleetControls.ADMIN,
             )
-            E2eSession.seedAuthenticator(target.jdbcUrl, target.username, target.password, FleetControls.ADMIN.toString())
             installation.recordSession()
+            E2eSession.seedAuthenticator(target.jdbcUrl, target.username, target.password, FleetControls.ADMIN.toString())
             FleetFamily.entries.forEach { family ->
                 AGES.forEach { family.seedDraft(jdbc, HOME, it) }
                 // Another workspace's fresh draft, which no count of this one may include.

@@ -206,6 +206,7 @@ datapipelines:
           client-id: ${GOOGLE_CLIENT_ID:}
           client-secret: ${GOOGLE_CLIENT_SECRET:}
           issuer-uri: https://accounts.google.com
+          approved-origins: ${DATAPIPELINES_AUTH_GOOGLE_APPROVED_ORIGINS:https://oauth2.googleapis.com,https://www.googleapis.com,https://openidconnect.googleapis.com}
           display-name: "Sign in with Google"
           # §3.4 (#197) — hosts the avatar proxy may fetch the stored picture URL from.
           # NOT derivable from the issuer: Google serves pictures from lh3 (measured).
@@ -237,6 +238,7 @@ datapipelines:
         #   client-id: ${MICROSOFT_CLIENT_ID}
         #   client-secret: ${MICROSOFT_CLIENT_SECRET}
         #   issuer-uri: https://login.microsoftonline.com/{tenant-id}/v2.0
+        #   approved-origins: https://graph.microsoft.com
         #   display-name: "Sign in with Microsoft"
         # Add more providers as needed (Okta, Auth0, Keycloak, etc.)
     jwt:

@@ -1,6 +1,6 @@
 # Deployment & Packaging Specification
 
-**Status:** v1.109
+**Status:** v1.110
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
 **Last updated:** 2026-12-26
@@ -2029,8 +2029,14 @@ datapipelines:
           client-id: ${GOOGLE_CLIENT_ID}
           client-secret: ${GOOGLE_CLIENT_SECRET}
           issuer-uri: https://accounts.google.com
+          approved-origins: ${DATAPIPELINES_AUTH_GOOGLE_APPROVED_ORIGINS:https://oauth2.googleapis.com,https://www.googleapis.com,https://openidconnect.googleapis.com}
           display-name: "Sign in with Google"
 ```
+
+The shipped Google entry approves the token, signing-key and user-info origins shown above.
+To trust only the issuer, put `DATAPIPELINES_AUTH_GOOGLE_APPROVED_ORIGINS=` in `deploy/secrets.env` before first import.
+A comma-separated list replaces all three defaults. An omitted variable keeps them.
+Restarting reports changes to an imported entry. Use the identity provider administration to change its stored approvals.
 
 Format and further provider examples: [Auth §5.1](auth.md#51-provider-configuration-generic) and [§11.1](auth.md#111-oidc-provider-configuration). Full key template: [Configuration §5](configuration.md#5-full-applicationyml-template).
 
@@ -2392,7 +2398,8 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-26 | v1.109 | V81 / Business V7 (#1239, OAuth grants) | **§5.1, Business bullets, and §8.4:** V81 and Business V7 in the start-up order, their empty upgrade and the rollback limit. |
+| 2026-12-26 | v1.110 | V81 / Business V7 (#1239, OAuth grants) | **§5.1, Business bullets, and §8.4:** V81 and Business V7 in the start-up order, their empty upgrade and the rollback limit. |
+| 2026-12-26 | v1.109 | Google startup (#1410) | The Google example lists the additional origins used during discovery. |
 | 2026-12-23 | v1.108 | 1338 (#1338, browser entry approval) | **§5.1, Business bullets:** V79 and Business V4 in the start-up order, the zero-entry upgrade and the entry review it needs, and the rollback pointer. |
 | 2026-12-22 | v1.107 | 1337 (#1337, shared login directory) — renumbered at merge after #1329's v1.98 | **§5.1, Business bullets:** the start-up order gains V78, Business V3 and the final reconciliation; earlier versions must be stopped before the first V78 instance starts. |
 | 2026-12-25 | v1.106 | configuration acceptance (#1367) | **§8.5** (new): the order of the steps when a release installs managed settings on every deployment, and when a metadata database is restored. **§8.2** names the one managed setting that this build ships. |

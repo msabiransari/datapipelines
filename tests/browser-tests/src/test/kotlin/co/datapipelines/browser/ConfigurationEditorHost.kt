@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import java.security.SecureRandom
 import java.sql.DriverManager
+import java.sql.Statement
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -141,6 +142,7 @@ internal class ConfigurationEditorHost : AutoCloseable {
         val output = directory.resolve("server-${processes.size}.log")
         val temp = directory.resolve("tmp-${processes.size}").also { it.mkdirs() }
         val java = System.getProperty("java.home") + "/bin/java"
+        // The temp flag stands in the in-place list so the child JVM guard (DEVELOPMENT.md §9.7) can read it first.
         val launch = ConfigurationReleaseLaunch.server(release, directory.toPath(), flags, environment, listOf("-Xmx1g"))
         val command = listOf(java, "-Djava.io.tmpdir=$temp") + launch
         val builder = ProcessBuilder(command).directory(directory).redirectErrorStream(true).redirectOutput(output)
@@ -382,13 +384,16 @@ internal class ConfigurationEditorHost : AutoCloseable {
             }
         DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
             conn.createStatement().use { st ->
+                val identityId = reserveLogin(st, userId, email)
                 st.execute(
                     """
                     INSERT INTO users (
                         id, email, display_name, provider, provider_subject,
-                        password_hash, must_change_password, is_active, is_admin
+                        password_hash, must_change_password, is_active, is_admin,
+                        kind, auth_identity_id, auth_identity_side
                     )
-                    VALUES ('$userId', '$email', 'Pair Admin', 'local', '$email', '$hash', FALSE, TRUE, TRUE)
+                    VALUES ('$userId', '$email', 'Pair Admin', 'local', '$email', '$hash', FALSE, TRUE, TRUE,
+                        'human', '$identityId', 'system')
                     """.trimIndent(),
                 )
                 st.execute(
@@ -412,6 +417,25 @@ internal class ConfigurationEditorHost : AutoCloseable {
                 }
         }
         return userId
+    }
+
+    /** The login-directory row that the schema requires of every person. */
+    private fun reserveLogin(
+        statement: Statement,
+        userId: String,
+        email: String,
+    ): UUID {
+        val identityId = UUID.randomUUID()
+        statement.execute(
+            """
+            INSERT INTO public.auth_identities (
+                id, normalized_email, side, local_account_id, state, ever_active, generation, revision
+            )
+            VALUES ('$identityId', '$email', 'system', '$userId', 'ACTIVE', TRUE,
+                nextval('public.auth_directory_generation_seq'), 1)
+            """.trimIndent(),
+        )
+        return identityId
     }
 
     private fun loginAt(

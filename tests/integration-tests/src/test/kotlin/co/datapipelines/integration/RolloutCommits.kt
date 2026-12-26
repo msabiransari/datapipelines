@@ -2,11 +2,16 @@ package co.datapipelines.integration
 
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.datasource.DriverManagerDataSource
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
+import java.nio.ByteBuffer
 import java.sql.Connection
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
@@ -103,7 +108,7 @@ internal class LostCommitReply(
         )
     private val listener = ServerSocket(0, BACKLOG, InetAddress.getLoopbackAddress())
     private val sockets: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
-    private val withheld = CountDownLatch(1)
+    val replies = CommitReplies()
 
     /** What the child connects to. */
     val url: String = "jdbc:" + URI(address.scheme, null, "127.0.0.1", listener.localPort, address.path, null, null)
@@ -115,7 +120,7 @@ internal class LostCommitReply(
     }
 
     /** True once a reply to such a COMMIT arrived here and was kept. */
-    val holds: Boolean get() = withheld.count == 0L
+    val holds: Boolean get() = replies.holds
 
     fun awaitHeld() = FleetServer.awaitTrue("a withheld commit reply", seconds = 120) { holds }
 
@@ -127,47 +132,17 @@ internal class LostCommitReply(
     private fun relay(client: Socket) {
         val server = Socket(address.host, address.port)
         sockets += listOf(client, server)
-        val session = Session()
-        thread(isDaemon = true, name = "lost-commit-questions") { pump(client, server, session::ask) }
-        thread(isDaemon = true, name = "lost-commit-answers") { pump(server, client, session::answers) }
-    }
-
-    /** [pass] sees each chunk first and decides whether it goes on. */
-    private fun pump(
-        from: Socket,
-        to: Socket,
-        pass: (String) -> Boolean,
-    ) = quietly {
-        val buffer = ByteArray(BUFFER_BYTES)
-        while (true) {
-            val read = from.getInputStream().read(buffer)
-            if (read < 0) break
-            if (pass(String(buffer, 0, read, Charsets.ISO_8859_1))) to.getOutputStream().write(buffer, 0, read)
+        thread(isDaemon = true, name = "lost-commit-questions") {
+            quietly { client.getInputStream().copyTo(server.getOutputStream()) }
+            quietly { server.close() }
         }
-        from.close()
-        to.close()
-    }
-
-    /**
-     * The answer names the COMMIT and the question may not: a connection that committed before sends its prepared statement alone,
-     * and a starting server commits on its pool before it touches the configuration.
-     */
-    private inner class Session {
-        @Volatile private var recorded = false
-
-        @Volatile private var held = false
-
-        fun ask(chunk: String): Boolean {
-            if (EVENT in chunk) recorded = true
-            return true
-        }
-
-        fun answers(chunk: String): Boolean {
-            if (recorded && COMMIT in chunk) {
-                held = true
-                withheld.countDown()
+        thread(isDaemon = true, name = "lost-commit-answers") {
+            quietly {
+                replies.forward(server.getInputStream(), client.getOutputStream())
+                // Keep the client waiting until its process dies and the frontend pump closes the server.
+                server.getInputStream().copyTo(OutputStream.nullOutputStream())
             }
-            return !held
+            quietly { client.close() }
         }
     }
 
@@ -181,10 +156,52 @@ internal class LostCommitReply(
 
     private companion object {
         const val BACKLOG = 50
-        const val BUFFER_BYTES = 8192
-        const val EVENT = "INSERT INTO public.system_config_audit"
-        const val COMMIT = "COMMIT"
     }
+}
+
+/** Each backend stream supplies its own PID. Only the writer stopped at the deferred trigger can lose its reply. */
+internal class CommitReplies {
+    @Volatile private var writer: Int? = null
+    private val withheld = CountDownLatch(1)
+    val holds: Boolean get() = withheld.count == 0L
+
+    fun arm(backend: Int) {
+        writer = backend
+    }
+
+    fun forward(
+        source: InputStream,
+        destination: OutputStream,
+    ) {
+        val input = DataInputStream(source.buffered())
+        val output = DataOutputStream(destination)
+        var backend: Int? = null
+        var negotiating = true
+        while (true) {
+            val type = input.read()
+            if (type < 0) return
+            // The loopback server refuses SSL and GSS with a single N before authentication.
+            if (type == 'N'.code && negotiating) {
+                output.write(type)
+                continue
+            }
+            negotiating = false
+            val size = input.readInt()
+            val body = ByteArray(size - Int.SIZE_BYTES)
+            input.readFully(body)
+            if (type == 'K'.code) backend = ByteBuffer.wrap(body).int
+            val committed = type == 'C'.code && body.contentEquals(commit)
+            if (committed && backend != null && backend == writer) {
+                withheld.countDown()
+                return
+            }
+            output.write(type)
+            output.writeInt(size)
+            output.write(body)
+        }
+    }
+
+    private val commit = "COMMIT\u0000".toByteArray()
 }
 
 /**
@@ -252,6 +269,7 @@ internal fun <T> FleetInstallation.endAtCommit(
                         child.kill()
                         barrier.awaitGone(backend)
                     }
+                    if (edge == CommitEdge.AFTER) reply.replies.arm(backend)
                     barrier.open()
                     if (edge == CommitEdge.AFTER) reply.awaitHeld()
                     gate.awaitTaken()

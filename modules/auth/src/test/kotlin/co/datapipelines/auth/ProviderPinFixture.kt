@@ -46,10 +46,12 @@ internal class ProviderPinFixture(
     name: String,
     poolSize: Int = 1,
     spyRepositories: Boolean = false,
+    private val clock: () -> Instant = Instant::now,
 ) : AutoCloseable {
     private val ref = SharedPostgres.scratchDatabase(name)
     val owner: JdbcTemplate
     val pool: HikariDataSource
+    val transactionManager: DataSourceTransactionManager
     val transactions: TransactionTemplate
     val providers: AuthProviderRepository
     val mfaRepository: MfaRepository
@@ -84,6 +86,7 @@ internal class ProviderPinFixture(
             )
         val jdbc = NamedParameterJdbcTemplate(pool)
         val txManager = DataSourceTransactionManager(pool)
+        transactionManager = txManager
         transactions = TransactionTemplate(txManager)
         val props = AuthProperties()
         val audit = AuditLogger(jdbc, ObjectMapper())
@@ -95,7 +98,7 @@ internal class ProviderPinFixture(
         mfaRepository = MfaRepository(jdbc).let { if (spyRepositories) spyk(it) else it }
         users = UserRepository(jdbc).let { if (spyRepositories) spyk(it) else it }
         jwt = JwtService(JwtProperties(Base64.getEncoder().encodeToString(ByteArray(32).also(SecureRandom()::nextBytes))), props)
-        val gate = ProviderSignInGate(providers, txManager)
+        val gate = ProviderSignInGate(providers, txManager, clock = clock)
         val directoryPort = SharedPostgres.testDirectoryPort(pool)
         userService = UserService(users, authCache, props, audit, sharedLoginDirectory = directoryPort, mfaRepository = mfaRepository)
         val completion =
@@ -134,6 +137,7 @@ internal class ProviderPinFixture(
                 mfaRepository,
                 props,
                 addresses,
+                clock = clock,
                 providerRepository = providers,
                 sharedLoginDirectory = directoryPort,
             )

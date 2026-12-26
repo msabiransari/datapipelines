@@ -146,6 +146,8 @@ data class AuthProperties(
          * entries are bare hostnames and are validated where the allowlist is built.
          */
         val pictureHosts: List<String> = emptyList(),
+        /** Extra exact origins trusted alongside the issuer for OIDC discovery endpoints at first import. */
+        val approvedOrigins: List<String> = emptyList(),
     ) {
         /** A provider may appear inside its parent configuration's diagnostic string. */
         override fun toString(): String = "Provider(name=$name, protocol=$protocol, clientSecret=[REDACTED])"

@@ -7,6 +7,7 @@ import co.datapipelines.application.transition.OauthClosureMaintenance
 import co.datapipelines.auth.AuditLogRetention
 import co.datapipelines.auth.KeyRetentionPurge
 import co.datapipelines.auth.MfaRetentionPurge
+import co.datapipelines.auth.ProviderMetadataRenewal
 import co.datapipelines.auth.oauth.OauthRetentionPurge
 import co.datapipelines.executor.ExecutionEventRetention
 import co.datapipelines.executor.ResultReferenceRetention
@@ -53,6 +54,7 @@ class ExecutionEventRetentionSchedulerTest {
     private val mfa = mockk<MfaRetentionPurge>(relaxed = true)
     private val oauthClosures = mockk<OauthClosureMaintenance>(relaxed = true)
     private val oauthEvidence = mockk<OauthRetentionPurge>(relaxed = true)
+    private val providerMetadata = mockk<ProviderMetadataRenewal>(relaxed = true)
     private val scheduler =
         ExecutionEventRetentionScheduler(
             events,
@@ -65,13 +67,15 @@ class ExecutionEventRetentionSchedulerTest {
             mfaRetention = mfa,
             oauthClosures = oauthClosures,
             oauthRetention = listOf(oauthEvidence),
+            providerMetadataRenewal = providerMetadata,
         )
 
     @Test
-    fun `a tick runs its steps in order - events, dashboards, evaluations, capture, mfa, OAuth closures and evidence, keys, audit`() {
+    fun `provider renewal runs first and OAuth closures and evidence run between MFA and key purge`() {
         val lines = captured { scheduler.retain() }
 
         verifyOrder {
+            providerMetadata.renewOnce()
             events.retainOnce()
             dashboards.retainOnce()
             evaluationSweeper.sweepOnce()
@@ -84,6 +88,34 @@ class ExecutionEventRetentionSchedulerTest {
             audit.purgeOnce()
         }
         lines.filter { it.level == Level.ERROR }.shouldBeEmpty()
+    }
+
+    @Test
+    fun `a failing provider metadata renewal does not stop the later steps and counts provider_metadata_renewal`() {
+        val registry = SimpleMeterRegistry()
+        val counted =
+            ExecutionEventRetentionScheduler(
+                events,
+                keys,
+                audit,
+                dashboards,
+                evaluationSweeper,
+                evaluations,
+                registry,
+                capture,
+                mfa,
+                providerMetadataRenewal = providerMetadata,
+            )
+        every { providerMetadata.renewOnce() } throws IllegalStateException("unexpected")
+
+        val lines = captured { counted.retain() }
+
+        verify(exactly = 1) { events.retainOnce() }
+        verify(exactly = 1) { keys.purgeOnce() }
+        verify(exactly = 1) { audit.purgeOnce() }
+        lines.single { it.level == Level.ERROR }.formattedMessage shouldContain
+            "event=retention.step_failed step=provider_metadata"
+        failedTicks(registry) shouldBe COUNTED.associateWith { if (it == "provider_metadata_renewal") 1.0 else 0.0 }
     }
 
     @Test
@@ -206,6 +238,7 @@ class ExecutionEventRetentionSchedulerTest {
 
     @Test
     fun `every step failing still ends the tick normally, one ERROR line per step`() {
+        every { providerMetadata.renewOnce() } throws IllegalStateException("p")
         every { events.retainOnce() } throws IllegalStateException("a")
         every { dashboards.retainOnce() } throws IllegalStateException("b")
         every { evaluationSweeper.sweepOnce() } throws IllegalStateException("c")
@@ -221,6 +254,7 @@ class ExecutionEventRetentionSchedulerTest {
 
         lines.filter { it.level == Level.ERROR }.map { it.formattedMessage.substringAfter("step=").substringBefore(' ') } shouldBe
             listOf(
+                "provider_metadata",
                 "execution_events",
                 "dashboard_refreshes",
                 "parameter_evaluation_sweep",
@@ -272,6 +306,7 @@ class ExecutionEventRetentionSchedulerTest {
                 mfa,
                 resultRetention,
                 oauthRetention = listOf(oauthEvidence),
+                providerMetadataRenewal = providerMetadata,
             )
         // Read before anything below registers a counter by reading it: the closed tag set, as built.
         registry
@@ -284,6 +319,7 @@ class ExecutionEventRetentionSchedulerTest {
         counted.retain()
         failedTicks(registry).values.sum() shouldBe 0.0
 
+        every { providerMetadata.renewOnce() } throws IllegalStateException("p")
         every { events.retainOnce() } throws IllegalStateException("a")
         every { dashboards.retainOnce() } throws IllegalStateException("b")
         every { evaluationSweeper.sweepOnce() } throws IllegalStateException("c")
@@ -326,6 +362,7 @@ class ExecutionEventRetentionSchedulerTest {
                 "parameter_evaluation_retention",
                 "capture_retention",
                 "mfa_retention",
+                "provider_metadata_renewal",
                 "result_retention",
                 "oauth_retention",
                 "keys_purge",

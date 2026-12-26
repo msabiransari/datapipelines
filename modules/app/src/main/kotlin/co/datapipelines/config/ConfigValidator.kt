@@ -1398,6 +1398,7 @@ internal data class MailSnapshot(
  * the §7-checked keys only; `AuthProperties.Provider` is the full binding.
  */
 internal data class OidcProviderSnapshot(
+    val approvedOrigins: List<String> = emptyList(),
     val name: String = "",
     val clientId: String = "",
     val clientSecret: String = "",
