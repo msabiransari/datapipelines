@@ -2,7 +2,9 @@ package co.datapipelines.integration
 
 import co.datapipelines.DatapipelinesApplication
 import org.springframework.boot.builder.SpringApplicationBuilder
+import org.springframework.context.ApplicationContextInitializer
 import org.springframework.context.ConfigurableApplicationContext
+import org.springframework.context.support.GenericApplicationContext
 import java.net.ServerSocket
 
 /**
@@ -16,7 +18,15 @@ internal class LiveRegistryApp(
     private val providers: List<Provider>,
     /** The port, and so the base URL; a restart that must not change the configuration passes the same one. */
     val port: Int = ServerSocket(0).use { it.localPort },
+    private val shape: Shape = Shape(),
 ) {
+    /** What a suite adds to the shipped application: its public origin, further settings, and beans later lanes own (#1239). */
+    class Shape(
+        val baseUrl: String? = null,
+        val settings: Map<String, String> = emptyMap(),
+        val beans: (GenericApplicationContext) -> Unit = {},
+    )
+
     /** One `datapipelines.auth.oidc.providers` entry. */
     data class Provider(
         val name: String,
@@ -29,6 +39,7 @@ internal class LiveRegistryApp(
     fun started(): ConfigurableApplicationContext =
         SpringApplicationBuilder(DatapipelinesApplication::class.java)
             .registerShutdownHook(false)
+            .initializers(ApplicationContextInitializer<GenericApplicationContext> { shape.beans(it) })
             .run(*settings().map { (k, v) -> "--$k=$v" }.toTypedArray())
 
     private fun settings(): Map<String, String> =
@@ -52,7 +63,7 @@ internal class LiveRegistryApp(
             "datapipelines.jwt.secret" to SharedApp.jwtSecret,
             "datapipelines.db.encryption-key" to encryptionKey,
             "datapipelines.auth.local.enabled" to "true",
-            "datapipelines.auth.base-url" to "http://localhost:$port",
+            "datapipelines.auth.base-url" to (shape.baseUrl ?: "http://localhost:$port"),
             "datapipelines.scheduler.enabled" to "false",
         ) +
             providers
@@ -65,7 +76,7 @@ internal class LiveRegistryApp(
                         "$key.issuer-uri" to p.issuer,
                         "$key.display-name" to p.displayName,
                     )
-                }.toMap()
+                }.toMap() + shape.settings
 
     companion object {
         /** Empties the provider registry so the next start-up imports its configuration once, as a first boot does. */

@@ -212,6 +212,8 @@ class DashboardErrorReferenceCoverageTest {
         mapOf(
             "OidcSignedInBounceFilter" to "only the OIDC authorization prefix (shouldNotFilter)",
             "LoginRateLimitFilter" to "only the sign-in prefixes (METERED_PREFIXES)",
+            "SystemSignOutFilter" to "only POST /logout (isLogout)",
+            "OauthProtocolFilter" to "only the issuer's own conditional chain (OauthRoutes); it answers in OAuth terms",
             "PromotionServerKeyFilter" to "only the promotion prefix (isPromotionRoute)",
             "McpAuthFilter" to "only the MCP servlet — another surface",
             "FontErrorCacheFilter" to "only font files (SecurityHeaders.isFontFile); it adds headers, refuses nothing",

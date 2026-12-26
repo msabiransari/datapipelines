@@ -570,3 +570,12 @@ waived-for-cost co.datapipelines.templates.TemplateServiceIntegrationTest  start
 waived-for-cost co.datapipelines.templates.TemplateTransferRoundTripIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.templates.TemplateTreeQueryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.templates.TypedTemplatesMigrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.oauth.SystemAuthorizeIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.oauth.SystemCodeExchangeIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.oauth.SystemGrantVerificationIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.oauth.SystemRevocationIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.oauth.SystemServiceExchangeIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.oauth.SystemWriteAuthorityIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.oauth.web.OauthProtocolRoutesTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.OauthPublicContractE2eTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.SystemSignInResumeE2eTest  starts a container or context: PostgreSQLContainer
