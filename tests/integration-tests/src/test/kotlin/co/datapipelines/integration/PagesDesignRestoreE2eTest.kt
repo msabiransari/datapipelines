@@ -5,12 +5,14 @@ import co.datapipelines.application.pages.DesignCommands
 import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.pages.DesignCompilation
 import co.datapipelines.application.pages.DesignEdit
+import co.datapipelines.application.pages.DesignRefusal
 import co.datapipelines.application.pages.DesignWriter
 import co.datapipelines.application.pages.PageReleaseService
 import co.datapipelines.application.pages.SelectionCommand
 import co.datapipelines.application.pages.SelectionService
 import co.datapipelines.application.pages.ShapeReleaseService
 import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.pages.CallerKind
 import co.datapipelines.pages.ColumnFact
@@ -28,6 +30,7 @@ import co.datapipelines.pages.PagesPresentations
 import co.datapipelines.pages.PagesType
 import co.datapipelines.pages.PagesValue
 import co.datapipelines.pages.PipelineParameter
+import co.datapipelines.pages.PortableDesign
 import co.datapipelines.pages.PostgresDesignRepository
 import co.datapipelines.pages.ProjectedRows
 import co.datapipelines.pages.ProtectedSelectionPort
@@ -43,7 +46,13 @@ import co.datapipelines.pipeline.PipelineService
 import co.datapipelines.pipeline.WriteSurface
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.pipelines.PlannedRelease
+import co.datapipelines.web.pipelines.PromotionStagingValidation
+import co.datapipelines.web.pipelines.PromotionStepFamilies
 import co.datapipelines.web.pipelines.PromotionStepPayloads
+import co.datapipelines.web.pipelines.PromotionStepShape
+import co.datapipelines.web.pipelines.StepItem
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.node.ObjectNode
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
@@ -709,6 +718,193 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
         val current = PlannedRelease(control.head.name, 1, control.digest, control.head.name, emptyList())
         payloads.stepEntryOf(scope, family, current, 1).bodyHash shouldBe control.digest
     }
+
+    private data class Mutation(
+        val kind: DesignKind,
+        val before: String,
+        val after: String,
+        val pointer: String,
+        val expectedCode: String,
+    )
+
+    // P1 PagesValidationCasesTest: one independent mutation per control, plus the shape's closed field dictionary.
+    private fun variations() =
+        listOf(
+            Mutation(
+                DesignKind.PAGE,
+                """"text":"Welcome"""",
+                """"text":"Welcome","color":"red"""",
+                "/slots/main/0/props/color",
+                PagesErrorCodes.PAGE_INVALID_DESIGN,
+            ),
+            Mutation(
+                DesignKind.PAGE,
+                html,
+                "<p>Hi</p><script>alert(1)</script>",
+                "/slots/main/2/props/html",
+                PagesErrorCodes.PAGE_UNSAFE_HTML,
+            ),
+            Mutation(
+                DesignKind.PAGE,
+                html,
+                """<p style=\"color:red\">Hi</p>""",
+                "/slots/main/2/props/html",
+                PagesErrorCodes.PAGE_UNSAFE_HTML,
+            ),
+            Mutation(
+                DesignKind.PAGE,
+                """"inputs":{"job":""",
+                """"inputs":{"workspace_id":""",
+                "/bindings/people/inputs/workspace_id",
+                PagesErrorCodes.PAGE_RESERVED_SELECTOR,
+            ),
+            Mutation(
+                DesignKind.SHAPE,
+                """"label":"Question"""",
+                """"label":"Question","extra":true"""",
+                "/fields/0/extra",
+                PagesErrorCodes.SHAPE_INVALID_DESIGN,
+            ),
+        )
+
+    @Test
+    fun `saved and received bytes retain the exact diagnostic and release cannot rewrite an invalid stored candidate`() {
+        val editor = commands()
+        for (case in variations()) {
+            withClue(case) {
+                val address = DesignAddress(workspace(), case.kind, UUID.randomUUID())
+                val valid =
+                    when {
+                        case.kind == DesignKind.SHAPE -> shapeBody.decodeToString()
+                        case.expectedCode == PagesErrorCodes.PAGE_RESERVED_SELECTOR -> listing
+                        else -> content
+                    }
+                valid.indexOf(case.before) shouldBe valid.lastIndexOf(case.before)
+                val changed = valid.replace(case.before, case.after)
+                (changed != valid) shouldBe true
+                val edit = DesignEdit(address, actor, null)
+                val draft = editor.save(edit, valid.toByteArray())
+                draft.address shouldBe address
+                val held = snapshot(address)
+                val revised = edit.copy(expectedDigest = read(address).digest)
+                checkIssue(case) { editor.save(revised, changed.toByteArray()) }
+                snapshot(address) shouldBe held
+                checkIssue(case) { editor.receive(address, changed.toByteArray()) { _, _ -> error("Inserted an invalid design") } }
+                snapshot(address) shouldBe held
+                checkRelease(editor, address, case, changed)
+                receiveCase(case, changed)
+            }
+        }
+    }
+
+    private fun receiveCase(
+        case: Mutation,
+        changed: String,
+    ) {
+        val family = context.getBean(PromotionStepFamilies::class.java).of(FamilyKey(case.kind.name.lowercase()))
+        val staging = context.getBean(PromotionStagingValidation::class.java)
+        val target = workspace()
+        val input = """{"definition":$changed,"pins":[],"version":1}""".toByteArray()
+        val parsed = PortableDesign.decode(case.kind, input, 1, input.size, 64)
+        val key = LogicalObjectKey.of(parsed.name)
+        val body = ObjectMapper().readTree(input) as ObjectNode
+        val entry = PromotionStepShape.Entry(0, key, key.encode(), parsed.version, parsed.digest, emptyList(), body)
+        val step = StepItem(entry, parsed.digest, parsed.name, emptySet(), parsed)
+        checkIssue(case) { family.validateForStaging(target, step, stagingValidation = staging) }
+        checkIssue(case) { family.land(target, step, actor) }
+        val table = if (case.kind == DesignKind.PAGE) "pages" else "shapes"
+        for (dest in listOf(table, "promotion_staged_version")) {
+            jdbc.queryForObject("SELECT count(*) FROM $dest WHERE workspace_id=?", Int::class.java, target) shouldBe 0
+        }
+    }
+
+    private fun checkRelease(
+        editor: DesignCommands,
+        address: DesignAddress,
+        case: Mutation,
+        changed: String,
+    ) {
+        val original = read(address)
+        val kind = address.kind
+        val table = if (kind == DesignKind.PAGE) "page_versions" else "shape_versions"
+        val raw = """{"definition":$changed,"pins":[],"version":1}""".toByteArray()
+        val offered = PortableDesign.decode(kind, raw, 1, raw.size, 64)
+        fun install(body: String, digest: String) {
+            jdbc.update(
+                "UPDATE $table SET body_json=?::jsonb, body_hash=? WHERE workspace_id=? AND object_id=? AND version=1 AND status='DRAFT'",
+                body,
+                digest,
+                address.workspaceId,
+                address.id,
+            ) shouldBe 1
+        }
+        install(changed, offered.digest)
+        val before = snapshot(address)
+        val corrupted = expected(address)
+        checkIssue(case, stored = true) { releaseDraft(editor, address, corrupted) }
+        snapshot(address) shouldBe before
+        install(original.canonical.decodeToString(), original.digest)
+        releaseDraft(editor, address, expected(address))
+        val landed = read(address)
+        landed.status shouldBe DesignStatus.RELEASED
+        landed.digest shouldBe original.digest
+        landed.head.currentVersion shouldBe 1
+    }
+
+    private fun releaseDraft(
+        commands: DesignCommands,
+        address: DesignAddress,
+        revision: ExpectedDesign,
+    ) {
+        when (address.kind) {
+            DesignKind.PAGE -> PageReleaseService(commands).release(address.workspaceId, address.id, revision, actor)
+            DesignKind.SHAPE -> ShapeReleaseService(commands).release(address.workspaceId, address.id, revision, actor)
+        }
+    }
+
+    private fun checkIssue(
+        case: Mutation,
+        stored: Boolean = false,
+        operation: () -> Unit,
+    ) {
+        val problem = shouldThrow<DesignRefusal> { operation() }
+        val wrapper =
+            if (stored && case.expectedCode != PagesErrorCodes.PAGE_RESERVED_SELECTOR) {
+                PagesErrorCodes.PAGE_INCOMPATIBLE
+            } else {
+                case.expectedCode
+            }
+        problem.code shouldBe wrapper
+        problem.issues.map { it.path to it.code } shouldBe listOf(case.pointer to case.expectedCode)
+        problem.details.isEmpty() shouldBe true
+    }
+
+    private val html = """<p>Read <a href=\"/faq\">the FAQ</a></p>"""
+    private val content =
+        """
+        {"name":"About","site":"community","route":"/about","title":"About us",
+         "metadata":{"description":"Who we are","index":true},"layout":"single-column@1",
+         "theme":{"preset":"light"},"access_policy":"public-directory",
+         "slots":{"main":[
+           {"id":"intro","component":"heading@1","props":{"text":"Welcome"}},
+           {"id":"body","component":"text@1","props":{"text":"Use {{ x }} and <b>literal</b>"}},
+           {"id":"block","component":"passive-html@1","props":{"html":"$html"}},
+           {"id":"nav","component":"navigation@1","props":{"links":[{"label":"Home","path":"/"}]}}]},
+         "parameters":{},"bindings":{}}
+        """.trimIndent()
+
+    private val listing =
+        """
+        {"name":"Directory","site":"community","route":"/directory","title":"Directory",
+         "metadata":{"description":"People","index":true},"layout":"single-column@1",
+         "theme":{"preset":"light"},"access_policy":"public-directory",
+         "slots":{"main":[{"id":"staff","component":"table@1","binding":"people",
+           "props":{"caption":"Staff","columns":[{"field":"name","label":"Name"},{"field":"title","label":"Title"}]}}]},
+         "parameters":{"title_filter":{"from":"query","type":"STRING","label":"Title","nullable":true}},
+         "bindings":{"people":{"pipeline":"people/staff-directory@3","shape":"StaffSummary@1/public",
+           "cardinality":"many","required":true,"inputs":{"job":{"parameter":"title_filter"}},"fields":{"name":"display_name","title":"job_title"},
+           "paging":{"size":20,"offset_input":"start_row","limit_input":"fetch_rows","order":["staff_id"]}}}}
+        """.trimIndent()
 
     private val shapeBody =
         """

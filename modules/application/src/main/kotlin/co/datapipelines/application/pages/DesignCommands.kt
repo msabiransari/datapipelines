@@ -209,6 +209,12 @@ class DesignCommands(
 
 private val REMOVALS = setOf(DesignTransition.DISCARD, DesignTransition.PURGE)
 
+/** Keep the compiler's ordered field diagnostics for a trusted caller. Only the wrapper code crosses the boundary. */
+class DesignRefusal(
+    code: String,
+    val issues: List<co.datapipelines.pages.DesignIssue>,
+) : DatapipelinesException(code, "Design refused")
+
 private fun CompileResult.requireCandidate(): CompileResult.Compiled =
     when (this) {
         is CompileResult.Compiled -> {
@@ -219,7 +225,8 @@ private fun CompileResult.requireCandidate(): CompileResult.Compiled =
             throw DatapipelinesException(code, "Design limit exceeded", mapOf("setting" to setting.key, "limit" to limit))
         }
 
-        else -> {
-            throw DatapipelinesException(checkNotNull(code), "Design refused")
-        }
+        is CompileResult.Invalid -> throw DesignRefusal(code, issues)
+        is CompileResult.Conflict -> throw DesignRefusal(code, issues)
+        is CompileResult.Incompatible -> throw DesignRefusal(code, issues)
+        else -> throw DatapipelinesException(checkNotNull(code), "Design refused")
     }
