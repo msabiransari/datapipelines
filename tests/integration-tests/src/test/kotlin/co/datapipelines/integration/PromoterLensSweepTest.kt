@@ -109,6 +109,11 @@ class PromoterLensSweepTest {
     fun `as the promoter every reachable GET answers a hidden id exactly as an absent one, and no body leaks a hidden name`() {
         ensureSeeded()
         val walk = reachableGetRoutes()
+        val privateGets = walk.filter { hiddenPage.path(it.pattern) != null }
+        privateGets.size shouldBe 5
+        privateGets.forEach { route ->
+            withClue(route.pattern) { call(route.path, sessionFor(VIEWER)).status shouldBe HTTP_OK }
+        }
         println("event=lens.sweep.inventory routes=${walk.size}")
         walk.size shouldBeGreaterThanOrEqual MINIMUM_ROUTES
 
@@ -1132,12 +1137,16 @@ class PromoterLensSweepTest {
      * minus the routes the interceptor refuses the role (a 403 for every id tells the lens
      * nothing). Read once; the refusal probe is the role walk's job, not this suite's.
      */
+    private val hiddenPage by lazy { SavedPageFixture(context).seed(WS_ID, USERS.getValue(AUTHOR)) }
+    private val absentPage by lazy { hiddenPage.absent() }
+
     private fun reachableGetRoutes(): List<Route> =
         handlerPatterns()
             .filterNot { isPublic(it.first) }
             .filterNot { it.first.startsWith(PROMOTION_RECEIVER_PREFIX) }
-            .map { (pattern, handler) -> Route(pattern, substitute(pattern, ABSENT_UUID, ABSENT_NAME), handler) }
-            .distinct()
+            .map { (pattern, handler) ->
+                Route(pattern, hiddenPage.path(pattern) ?: substitute(pattern, ABSENT_UUID, ABSENT_NAME), handler)
+            }.distinct()
             .filter { call(it.path, sessionFor(PROMOTER)).status != HTTP_FORBIDDEN }
             .sortedBy { it.pattern }
 
@@ -1149,6 +1158,10 @@ class PromoterLensSweepTest {
      */
     private fun identifierPairs(route: Route): List<Pair<String, String>> =
         when {
+            "{id}" in route.pattern && hiddenPage.path(route.pattern) != null -> {
+                listOf(route.path to requireNotNull(absentPage.path(route.pattern)))
+            }
+
             // #875: a tree route names its root in the query; each hidden root of its family against an absent one.
             DependencyTreeQueries.familyOf(route.pattern) != null -> {
                 val family = requireNotNull(DependencyTreeQueries.familyOf(route.pattern))
@@ -1223,6 +1236,7 @@ class PromoterLensSweepTest {
                     "version" -> "1"
                     "nodeId" -> "n1"
                     "name", "templateName" -> name
+                    "workspaceId" -> WS_ID
                     "workspace" -> "no-such-workspace"
                     else -> if (variable.lowercase().endsWith("id")) id else "nobody-owns-this"
                 }

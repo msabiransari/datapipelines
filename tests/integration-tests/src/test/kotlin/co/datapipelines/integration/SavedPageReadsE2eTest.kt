@@ -1,20 +1,8 @@
 package co.datapipelines.integration
 
-import co.datapipelines.application.pages.DesignCommands
-import co.datapipelines.application.pages.DesignCompatibility
-import co.datapipelines.application.pages.DesignCompilation
-import co.datapipelines.application.pages.DesignEdit
-import co.datapipelines.application.pages.DesignWriter
-import co.datapipelines.pages.DesignAddress
-import co.datapipelines.pages.DesignKind
-import co.datapipelines.pages.DesignTransition
-import co.datapipelines.pages.ExpectedDesign
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesPresentations
 import co.datapipelines.pages.PagesTextKey
-import co.datapipelines.pages.PostgresDesignRepository
-import co.datapipelines.pages.ProtectedSelectionPort
-import co.datapipelines.pages.SelectionDecision
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
@@ -36,13 +24,7 @@ class SavedPageReadsE2eTest : SharedOneProviderOidcE2eBase() {
     private lateinit var dataSource: DataSource
 
     @Autowired
-    private lateinit var writer: DesignWriter
-
-    @Autowired
-    private lateinit var compilation: DesignCompilation
-
-    @Autowired
-    private lateinit var compatibility: DesignCompatibility
+    private lateinit var context: org.springframework.context.ApplicationContext
 
     @Test
     fun `the real private sample refuses authentication before parsing and isolates its error document`() {
@@ -81,10 +63,10 @@ class SavedPageReadsE2eTest : SharedOneProviderOidcE2eBase() {
         )
         sql.update("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'viewer')", workspace, actor)
         val session = E2eSession.jwt(SharedApp.jwtSecret, actor.toString(), email, workspace = "w-$workspace")
-        val address = DesignAddress(workspace, DesignKind.PAGE, UUID.randomUUID())
-        val digest = release(address, actor)
-        val route = "/pages-admin/$workspace/pages/${address.id}"
-        val query = "?version=1&hash=$digest"
+        val seed = SavedPageFixture(context).seed(workspace.toString(), actor.toString())
+        val route = seed.detail
+        val query = seed.query
+        val digest = seed.digest
 
         fun read(url: String) =
             given()
@@ -108,21 +90,6 @@ class SavedPageReadsE2eTest : SharedOneProviderOidcE2eBase() {
         val lost = read("$route/sample$query")
         standalone(lost, 404)
         lost.asString() shouldNotContain "Welcome"
-    }
-
-    /** P2 release is a fixture boundary. Everything from the HTTP read on uses the stock beans. */
-    private fun release(
-        address: DesignAddress,
-        actor: UUID,
-    ): String {
-        val commands = DesignCommands(writer, compilation, compatibility, true, ProtectedSelectionPort { SelectionDecision.Allowed })
-        val first = commands.save(DesignEdit(address, actor, null), PagesAuthorityFixtures.staticPage("/welcome"))
-        val digest =
-            dataSource.connection.use {
-                requireNotNull(PostgresDesignRepository(it, compatibility, false).find(address, 1)).digest
-            }
-        commands.change(address, ExpectedDesign(1, digest, first.revision), DesignTransition.RELEASE, actor)
-        return digest
     }
 
     private fun standalone(

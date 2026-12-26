@@ -14,7 +14,9 @@ import io.restassured.http.ContentType
 import io.restassured.specification.RequestSpecification
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
+import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.context.ApplicationContext
 import java.sql.DriverManager
 import java.util.UUID
 
@@ -68,6 +70,29 @@ import java.util.UUID
  * normalisation, which these routes do not use.
  */
 class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
+    @Autowired
+    private lateinit var context: ApplicationContext
+
+    private val foreignPage by lazy {
+        SavedPageFixture(context).seed(WorkspaceIsolationIntegrationTest.WS_GLOBEX, WorkspaceIsolationIntegrationTest.BOB)
+    }
+
+    private val absentPage by lazy { foreignPage.absent() }
+
+    private fun privateRoutes(
+        pattern: String,
+        handler: String,
+    ): List<Route> {
+        val visible = requireNotNull(foreignPage.path(pattern))
+        val foreign = WorkspaceIsolationIntegrationTest.WS_GLOBEX
+        val selected = WorkspaceIsolationIntegrationTest.WS_ACME
+        val wrongWorkspace = Route("GET", visible, handler, visible.replace(foreign, ABSENT_VALUES.getValue("id")))
+        if ("{id}" !in pattern) return listOf(wrongWorkspace)
+        val local = visible.replace(foreign, selected)
+        val missing = checkNotNull(absentPage.path(pattern)).replace(foreign, selected)
+        return listOf(wrongWorkspace, Route("GET", local, handler, missing))
+    }
+
     @LocalServerPort
     private var port: Int = 0
 
@@ -75,6 +100,7 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
     fun `no REST route hands an ACME session a GLOBEX row`() {
         WorkspaceIsolationIntegrationTest.ensureSeeded(WorkspaceIsolationSweepTest::class.java)
 
+        pagesControls()
         val leaks = sweep { spec -> spec.cookie(SESSION_COOKIE, WorkspaceIsolationIntegrationTest.acmeSession()) }
 
         // Joined into ONE string rather than asserted empty as a list: a collection assertion
@@ -287,7 +313,8 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
             swept.any { it.path.startsWith("/api/v1/executions/" + WorkspaceIsolationIntegrationTest.EXEC_GLOBEX) } shouldBe true
         }
         withClue("every swept route actually carries a foreign identifier") {
-            swept.none { route -> FOREIGN_VALUES.values.none { it in route.path } } shouldBe true
+            val identifiers = FOREIGN_VALUES.values + WorkspaceIsolationIntegrationTest.WS_GLOBEX + foreignPage.address.id.toString()
+            swept.none { route -> identifiers.none { it in route.path } } shouldBe true
         }
         MCP_TOOL_ARGUMENTS.size shouldBeGreaterThanOrEqual MINIMUM_SWEPT_TOOLS
     }
@@ -394,11 +421,34 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
                     methods.map { method -> Triple(method, pattern, handler) }
                 }
             }.filterNot { (_, pattern, _) -> isPublic(pattern) }
-            .mapNotNull { (method, pattern, handler) ->
-                val foreign = substitute(pattern, FOREIGN_VALUES) ?: return@mapNotNull null
-                val control = substitute(pattern, ABSENT_VALUES) ?: return@mapNotNull null
-                Route(method, foreign, handler, control)
+            .flatMap { (method, pattern, handler) ->
+                if (method == "GET" && foreignPage.path(pattern) != null) return@flatMap privateRoutes(pattern, handler)
+                val foreign = substitute(pattern, FOREIGN_VALUES) ?: return@flatMap emptyList()
+                val absent = substitute(pattern, ABSENT_VALUES) ?: return@flatMap emptyList()
+                listOf(Route(method, foreign, handler, absent))
             }.distinct()
+
+    private fun pagesControls() {
+        val admitted = { spec: RequestSpecification -> spec.cookie(SESSION_COOKIE, WorkspaceIsolationIntegrationTest.globexSession()) }
+        val outsider = { spec: RequestSpecification -> spec.cookie(SESSION_COOKIE, WorkspaceIsolationIntegrationTest.acmeSession()) }
+        val probes = sweepableRoutes().filter { it.path.startsWith(foreignPage.root) || it.path.startsWith(foreignPage.tree) }
+        probes.size shouldBe 5
+        val scoped = sweepableRoutes().filter { it.path.startsWith("/pages-admin/${WorkspaceIsolationIntegrationTest.WS_ACME}/pages/") }
+        scoped.size shouldBe 2
+        scoped.forEach { route ->
+            val hidden = call(route, outsider)
+            val absent = call(route.copy(path = route.controlPath), outsider)
+            hidden.status shouldBe HTTP_NOT_FOUND
+            absent.status shouldBe HTTP_NOT_FOUND
+        }
+        probes.forEach { route ->
+            withClue(route.path) {
+                call(route, admitted).status shouldBe HTTP_OK
+                call(route, outsider).status shouldBe HTTP_NOT_FOUND
+                call(route.copy(path = route.controlPath), outsider).status shouldBe HTTP_NOT_FOUND
+            }
+        }
+    }
 
     /** The leaking routes: `method path handler -> foreign vs control`, empty when D-R5 holds. */
     private fun sweep(authenticate: (RequestSpecification) -> RequestSpecification): List<String> =
@@ -475,6 +525,8 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
         route: Route,
         authenticate: (RequestSpecification) -> RequestSpecification,
     ): Answer {
+        val denial = if (route.path.contains("/sample?version=")) SampleDenial(context) else null
+        val after = denial?.snapshot()
         val csrf = "sweep-csrf-token"
         val spec =
             authenticate(given().port(port))
@@ -492,7 +544,14 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
                 "DELETE" -> request.delete(route.path)
                 else -> request.get(route.path)
             }.then().extract()
-        return Answer(response.statusCode(), fingerprint(response.asString(), route.path))
+        val refusal =
+            if (denial != null && response.statusCode() == HTTP_FORBIDDEN) {
+                val actor = WorkspaceIsolationIntegrationTest.acmeKeyId()
+                denial.reason(response.response(), checkNotNull(after), actor, route.path.substringBefore('?'))
+            } else {
+                response.asString()
+            }
+        return Answer(response.statusCode(), fingerprint(refusal, route.path))
     }
 
     private fun runtimeBody(route: Route): String =
