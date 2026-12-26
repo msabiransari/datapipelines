@@ -364,12 +364,7 @@ class PromotionFamilyExtensionIntegrationTest : SharedOneProviderNoSchedulerE2eB
     /** The six captured releases and two independently hashed design bodies, in the registry’s rank order. */
     private fun builtInEntries(): List<Pair<FamilyKey, ObjectNode>> {
         val entries: JsonNode = mapper.readTree(checkNotNull(javaClass.getResource("/promotion-step/six-families.json")).readBytes())
-        val originals =
-            entries
-                .fields()
-                .asSequence()
-                .map { (name, row) -> FamilyKey(name) to row as ObjectNode }
-                .toMap()
+        val originals = entries.properties().associate { (name, row) -> FamilyKey(name) to row as ObjectNode }
         val byKey = originals + designEntries()
         byKey.keys shouldBe registry.portableKeys.toSet()
         return registry.portableKeys.map { it to byKey.getValue(it) }

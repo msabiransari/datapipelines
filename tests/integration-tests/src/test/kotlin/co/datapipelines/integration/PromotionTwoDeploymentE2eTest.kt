@@ -1937,6 +1937,9 @@ class PromotionTwoDeploymentE2eTest {
                     ),
             )
         portUat = portOf(uat)
+        // A restarted embedded server binds a fresh port. The sender and its recording relay live across boots.
+        org.springframework.test.util.ReflectionTestUtils
+            .setField(devPromotionTarget(), "baseUrl", "http://localhost:$portUat")
     }
 
     @Test

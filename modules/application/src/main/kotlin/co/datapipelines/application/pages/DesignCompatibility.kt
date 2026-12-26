@@ -12,6 +12,7 @@ import co.datapipelines.pages.DesignTransition
 import co.datapipelines.pages.DesignVersion
 import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.PagesErrorCodes
+import co.datapipelines.pages.PortableDesign
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
@@ -29,12 +30,18 @@ class DesignCompatibility(
             jdbc.execute(
                 ConnectionCallback { db ->
                     DesignInventory.scanHistory(db, kind) { format, body ->
-                        inspect("retained", kind, format, body)
+                        inspect("retained", kind, format) { body }
                     }
                 },
             )
             for (row in staged.listAllForFamily(FamilyKey(kind.name.lowercase(Locale.ROOT)))) {
-                inspect("promotion_staged_version", kind, row.formatVersion, row.portableBytes)
+                // The overlay stores a wire envelope. History stores the canonical definition alone.
+                inspect("promotion_staged_version", kind, row.formatVersion) {
+                    val bytes = row.portableBytes
+                    val design = PortableDesign.decode(kind, bytes, row.formatVersion, bytes.size, Int.MAX_VALUE)
+                    require(design.version == row.version && design.name == row.logicalName && design.digest == row.bodyHash)
+                    design.definition
+                }
             }
         }
     }
@@ -43,10 +50,10 @@ class DesignCompatibility(
         source: String,
         kind: DesignKind,
         format: Int,
-        body: ByteArray,
+        definition: () -> ByteArray,
     ) {
         try {
-            requireSupport(kind, format, body)
+            requireSupport(kind, format, definition())
         } catch (problem: IllegalArgumentException) {
             throw IllegalStateException("Pages admission refused $source for ${kind.name}", problem)
         } catch (problem: DatapipelinesException) {
