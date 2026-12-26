@@ -312,11 +312,8 @@ private val SCHEMA_INVENTORY =
 /** Both outcomes of an MFA bootstrap, neither of which may depend on the configuration tables. */
 internal fun UpgradeInstallation.shouldStillBootstrapMfa() {
     val member = UUID.randomUUID()
-    database.migrator.update(
-        "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
-            "VALUES (?, 'preflight@cli.test', 'CLI User', 'local', 'preflight@cli.test', true, true, 'human')",
-        member,
-    ) shouldBe 1
+    insertCliUser(member)
+    database.migrator.queryForObject("SELECT count(*) FROM public.users WHERE id = ?", Int::class.java, member) shouldBe 1
     val key = mapOf("datapipelines.db.encryption-key" to E2eSession.newSecret())
     val issued = DpAdminCli.run(arrayOf("mfa-bootstrap", "--member", member.toString()), database.database, key)
     issued.exitCode shouldBe 0
@@ -324,6 +321,30 @@ internal fun UpgradeInstallation.shouldStillBootstrapMfa() {
     val refused = DpAdminCli.run(arrayOf("mfa-bootstrap", "--member", UUID.randomUUID().toString()), database.database, key)
     refused.exitCode shouldBe 1
     E2eMfa.assertRedactedEmpty(refused.stdout, "refused bootstrap stdout")
+}
+
+/** The person as the schema requires them: with a login-directory row, or without on a database stopped before V78 made the table. */
+private fun UpgradeInstallation.insertCliUser(member: UUID) {
+    val email = "preflight@cli.test"
+    if (database.migrator.queryForObject("SELECT to_regclass('public.auth_identities') IS NOT NULL", Boolean::class.java) == true) {
+        SharedE2e.insertHumanUser(
+            jdbc = database.migrator,
+            id = member,
+            email = email,
+            displayName = "CLI User",
+            provider = "local",
+            providerSubject = email,
+            isAdmin = true,
+        )
+    } else {
+        database.migrator.update(
+            "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
+                "VALUES (?, ?, 'CLI User', 'local', ?, true, true, 'human')",
+            member,
+            email,
+            email,
+        )
+    }
 }
 
 /** A stdout on a full disk. */
