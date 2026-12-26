@@ -11,8 +11,6 @@ import co.datapipelines.web.ui.ReleaseDialogFixtures.root
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
-import java.time.Instant
-import java.util.UUID
 import org.junit.jupiter.api.Test
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpServletResponse
@@ -21,6 +19,8 @@ import org.thymeleaf.context.WebContext
 import org.thymeleaf.spring6.SpringTemplateEngine
 import org.thymeleaf.templateresolver.ClassLoaderTemplateResolver
 import org.thymeleaf.web.servlet.JakartaServletWebApplication
+import java.time.Instant
+import java.util.UUID
 
 /**
  * The lifecycle DIALOGS' render contract (ui-screens §4.3d, 102) — Thymeleaf, no Spring
@@ -815,7 +815,13 @@ class PipelineLifecycleDialogRenderTest {
                 "purge" to { pins: PageBlockers -> purgeDialog(0).copy(pageBlockers = pins) },
                 "purge-entity" to { pins: PageBlockers ->
                     PipelineLifecycleDialogModel.PurgeEntityDialog(
-                        LEAF_ID, "nyc/mobility/probe", "probe", 1, emptyList(), "nyc/mobility/probe", null,
+                        LEAF_ID,
+                        "nyc/mobility/probe",
+                        "probe",
+                        1,
+                        emptyList(),
+                        "nyc/mobility/probe",
+                        null,
                         pageBlockers = pins,
                     )
                 },

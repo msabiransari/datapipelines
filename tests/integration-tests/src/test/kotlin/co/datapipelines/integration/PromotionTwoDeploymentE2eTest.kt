@@ -47,18 +47,6 @@ import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.response.Response
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
-import java.security.SecureRandom
-import java.sql.DriverManager
-import java.util.Base64
-import java.util.UUID
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import javax.sql.DataSource
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.MethodOrderer
@@ -74,6 +62,18 @@ import org.testcontainers.containers.GenericContainer
 import org.testcontainers.junit.jupiter.Container
 import org.testcontainers.junit.jupiter.Testcontainers
 import org.testcontainers.postgresql.PostgreSQLContainer
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.security.SecureRandom
+import java.sql.DriverManager
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.sql.DataSource
 
 /**
  * Promotion, end to end, across TWO real deployments (versioning §10; round 055 gates 3–5).
@@ -1999,7 +1999,14 @@ class PromotionTwoDeploymentE2eTest {
         val sender = PagesPromotionProbe(checkNotNull(dev), WORKSPACE_ID, UUID.fromString(ADMIN_USER_ID))
         sender.seedPrior("RaceArticle")
         val sample = sender.releaseSample("Race")
-        val admin = AuthenticatedPrincipal(UUID.fromString(ADMIN_USER_ID), "e2e-promotion@datapipelines.test", "Race", AuthMethod.OIDC, superAdmin = true)
+        val admin =
+            AuthenticatedPrincipal(
+                UUID.fromString(ADMIN_USER_ID),
+                "e2e-promotion@datapipelines.test",
+                "Race",
+                AuthMethod.OIDC,
+                superAdmin = true,
+            )
         for ((family, name) in listOf("page" to "RaceArticle", "shape" to sample.name)) {
             val raw =
                 PromotionRecordingRelay(devTargetBaseUrl()).use { relay ->
@@ -2033,20 +2040,39 @@ class PromotionTwoDeploymentE2eTest {
 
         init {
             uatJdbc.execute("INSERT INTO workspaces (id,name,display_name) VALUES ('$workspace','$slug','Staging')")
-            val facts = target.getBean(PromotionInventoryService::class.java).inventoryOf(slug).families.getValue("page").capabilities
+            val facts =
+                target
+                    .getBean(PromotionInventoryService::class.java)
+                    .inventoryOf(slug)
+                    .families
+                    .getValue("page")
+                    .capabilities
             val stamp = (facts[RetainedExposure.CAPABILITY] as Map<*, *>)["stamp"] as String
-            val push = step.deepCopy().put("workspace", slug).put("operation_id", operation).put("exposure_stamp", stamp)
+            val push =
+                step
+                    .deepCopy()
+                    .put("workspace", slug)
+                    .put("operation_id", operation)
+                    .put("exposure_stamp", stamp)
             request = PromotionEnvelopeV1Helper.signStep(push).toString()
         }
 
         private fun send() = pushTo(portUat, key = SERVER_KEY, body = request)
 
         private fun snapshot() =
-            listOf("workspaces", "pages", "shapes", "page_versions", "shape_versions", "promotion_staged_version", "promotion_receive", "promotion_receipt")
-                .map { table ->
-                    val column = if (table == "workspaces") "id" else "workspace_id"
-                    uatJdbc.scalar("SELECT coalesce(jsonb_agg(to_jsonb(t)),'[]')::text FROM $table t WHERE $column='$workspace'")
-                }
+            listOf(
+                "workspaces",
+                "pages",
+                "shapes",
+                "page_versions",
+                "shape_versions",
+                "promotion_staged_version",
+                "promotion_receive",
+                "promotion_receipt",
+            ).map { table ->
+                val column = if (table == "workspaces") "id" else "workspace_id"
+                uatJdbc.scalar("SELECT coalesce(jsonb_agg(to_jsonb(t)),'[]')::text FROM $table t WHERE $column='$workspace'")
+            }
 
         private fun absent(response: HttpResponse<String>) {
             assertEquals(404, response.statusCode(), response.body())
@@ -2066,7 +2092,11 @@ class PromotionTwoDeploymentE2eTest {
             val entry = step.path("entries").single()
             stored.path("body_hash") shouldBe entry.path("body_hash")
             stored.path("logical_name") shouldBe entry.path("identity").single()
-            mapper.readTree(rows.last()).single().path("operation_id").asText() shouldBe operation
+            mapper
+                .readTree(rows.last())
+                .single()
+                .path("operation_id")
+                .asText() shouldBe operation
         }
 
         private fun awaitBlocker(query: String): Int {
@@ -2094,18 +2124,20 @@ class PromotionTwoDeploymentE2eTest {
 
         fun arrivalFirst() {
             holder { db ->
-                val pid = db.createStatement().use { statement ->
-                    statement.execute("LOCK TABLE promotion_receipt IN SHARE MODE")
-                    statement.executeQuery("SELECT pg_backend_pid()").use {
-                        check(it.next())
-                        it.getInt(1)
+                val pid =
+                    db.createStatement().use { statement ->
+                        statement.execute("LOCK TABLE promotion_receipt IN SHARE MODE")
+                        statement.executeQuery("SELECT pg_backend_pid()").use {
+                            check(it.next())
+                            it.getInt(1)
+                        }
                     }
-                }
                 val pending = CompletableFuture.supplyAsync { send() }
                 val writer = awaitBlocker("SELECT pid FROM pg_stat_activity WHERE $pid = ANY(pg_blocking_pids(pid))")
-                val deletion = CompletableFuture.supplyAsync {
-                    shouldThrow<WorkspaceInUseException> { service.delete(principal, slug) }
-                }
+                val deletion =
+                    CompletableFuture.supplyAsync {
+                        shouldThrow<WorkspaceInUseException> { service.delete(principal, slug) }
+                    }
                 awaitBlocker("SELECT pid FROM pg_stat_activity WHERE $writer = ANY(pg_blocking_pids(pid))")
                 db.commit()
                 staged(pending.get(GUARD_WRITER_TIMEOUT_SECONDS, TimeUnit.SECONDS))
@@ -2208,15 +2240,32 @@ class PromotionTwoDeploymentE2eTest {
         ) {
             val portable =
                 pins.map { pin ->
-                    mapper.createObjectNode().put("family", pin.family).put("name", pin.name).put("version", 1).put("body_hash", pin.hash)
+                    mapper
+                        .createObjectNode()
+                        .put("family", pin.family)
+                        .put("name", pin.name)
+                        .put("version", 1)
+                        .put("body_hash", pin.hash)
                 }
             val requirements = pins.map { PromotionEnvelopeV1Helper.buildPin(it.family, listOf(it.identity), 1, it.hash) }
             val bytes = """{"definition":$definition,"version":$version,"pins":$portable}""".toByteArray()
             val offer = PortableDesign.decode(kind, bytes, 1, bytes.size, 64)
-            val entry = PromotionEnvelopeV1Helper.buildEntry(listOf(offer.name), version, offer.digest, mapper.readTree(bytes) as ObjectNode, requirements)
+            val entry =
+                PromotionEnvelopeV1Helper.buildEntry(
+                    listOf(offer.name),
+                    version,
+                    offer.digest,
+                    mapper.readTree(bytes) as ObjectNode,
+                    requirements,
+                )
             val step = PromotionEnvelopeV1Helper.buildStep(slug, family, listOf(entry), stageRequired = staging)
             val api = checkNotNull(uat).getBean(PromotionInventoryService::class.java)
-            val facts = api.inventoryOf(slug).families.getValue("page").capabilities
+            val facts =
+                api
+                    .inventoryOf(slug)
+                    .families
+                    .getValue("page")
+                    .capabilities
             val stamp = (facts[RetainedExposure.CAPABILITY] as Map<*, *>)["stamp"] as String
             val signed = PromotionEnvelopeV1Helper.signStep(step.put("exposure_stamp", stamp))
             val response = pushTo(portUat, key = SERVER_KEY, body = signed.toString())
@@ -2232,11 +2281,21 @@ class PromotionTwoDeploymentE2eTest {
                     rows.take(2) shouldBe listOf("[]", "[]")
                     val stage = mapper.readTree(rows[2]).single()
                     stage.path("family").asText() shouldBe family
-                    val bytes = stage.path("portable_bytes").asText().removePrefix("\\x").chunked(2).map { it.toInt(16).toByte() }
+                    val bytes =
+                        stage
+                            .path("portable_bytes")
+                            .asText()
+                            .removePrefix("\\x")
+                            .chunked(2)
+                            .map { it.toInt(16).toByte() }
                     mapper.readTree(bytes.toByteArray()).path("definition")
                 } else {
                     rows[2] shouldBe "[]"
-                    mapper.readTree(rows[0]).single().path("current_version").asInt() shouldBe 1
+                    mapper
+                        .readTree(rows[0])
+                        .single()
+                        .path("current_version")
+                        .asInt() shouldBe 1
                     mapper.readTree(rows[1]).single().path("body_json")
                 }
             accepted shouldBe mapper.readTree(body)
@@ -2297,6 +2356,7 @@ class PromotionTwoDeploymentE2eTest {
         private val actor = UUID.fromString(ADMIN_USER_ID)
         private val jdbc get() = JdbcTemplate(checkNotNull(uat).getBean("dataSource", DataSource::class.java))
         private val context get() = checkNotNull(uat)
+
         private fun seedPipeline(
             workspace: UUID,
             name: String,
@@ -2336,6 +2396,7 @@ class PromotionTwoDeploymentE2eTest {
                 ).create(workspace, pipeline, body, actor, initial, WriteSurface.SESSION)
             return pipeline.id
         }
+
         private fun selectorMetadata() =
             object : SourceReader by ClosedDesignReader() {
                 override fun describe(request: DescribeRequest) =
@@ -2401,8 +2462,15 @@ class PromotionTwoDeploymentE2eTest {
         val token = viewerSession()
         val base = "/pages-admin/$WORKSPACE_ID/pages"
         val selected = "$base/$id?version=${release.version}"
+
         fun read(path: String) =
-            given().port(portUat).cookie(E2eSession.COOKIE, token).redirects().follow(false).accept("text/html").get(path)
+            given()
+                .port(portUat)
+                .cookie(E2eSession.COOKIE, token)
+                .redirects()
+                .follow(false)
+                .accept("text/html")
+                .get(path)
         val tree = read(base)
         tree.statusCode() shouldBe 200
         tree.asString().contains(release.name) shouldBe false
@@ -2657,7 +2725,10 @@ class PromotionTwoDeploymentE2eTest {
     private fun designPointer(name: String): Int =
         uatJdbc.scalar("SELECT current_version FROM pages WHERE workspace_id='$WORKSPACE_ID' AND name='$name'").toInt()
 
-    private fun eligibleRelease(name: String, version: Int): String =
+    private fun eligibleRelease(
+        name: String,
+        version: Int,
+    ): String =
         uatJdbc.scalar(
             "SELECT v.body_hash FROM pages p JOIN page_versions v ON p.id=v.object_id AND p.workspace_id=v.workspace_id " +
                 "WHERE p.workspace_id='$WORKSPACE_ID' AND p.name='$name' AND v.version=$version AND v.status='RELEASED'",
@@ -2681,7 +2752,11 @@ class PromotionTwoDeploymentE2eTest {
     }
 
     private fun exposureFact() =
-        uatInventoryData().path("families").path("page").path("capabilities").path(RetainedExposure.CAPABILITY)
+        uatInventoryData()
+            .path("families")
+            .path("page")
+            .path("capabilities")
+            .path(RetainedExposure.CAPABILITY)
 
     @Test
     @Order(101)
@@ -2725,8 +2800,14 @@ class PromotionTwoDeploymentE2eTest {
         if (scenario == "Wait") step.remove("exposure_stamp")
         val signed = PromotionEnvelopeV1Helper.signStep(step).toString()
         when (scenario) {
-            "Label" -> ordinaryWording(sender, name)
-            "Wait" -> afterPointerChange(id, signed)
+            "Label" -> {
+                ordinaryWording(sender, name)
+            }
+
+            "Wait" -> {
+                afterPointerChange(id, signed)
+            }
+
             "Incomplete" -> {
                 // The roots and member digest remain complete. Only the impact comparison
                 // cannot load its admitted version, without spending the inventory deadline.
@@ -2757,6 +2838,7 @@ class PromotionTwoDeploymentE2eTest {
                     field.set(provider, active)
                 }
             }
+
             else -> {
                 val accepted = pushTo(portUat, key = SERVER_KEY, body = signed)
                 assertEquals(200, accepted.statusCode(), accepted.body().take(BODY_CLUE_CHARS))
@@ -2774,7 +2856,14 @@ class PromotionTwoDeploymentE2eTest {
         val old = current.portable(DesignAddress(WORKSPACE_ID, DesignKind.PAGE, id), 1)
         old.digest shouldBe eligibleRelease(name, 1)
         val uri = "/pages-admin/$WORKSPACE_ID/pages/$id/sample?version=3&hash=${next.digest}"
-        val response = given().port(portUat).cookie(E2eSession.COOKIE, session).redirects().follow(false).accept("text/html").get(uri)
+        val response =
+            given()
+                .port(portUat)
+                .cookie(E2eSession.COOKIE, session)
+                .redirects()
+                .follow(false)
+                .accept("text/html")
+                .get(uri)
         response.statusCode() shouldBe if (held) 404 else 200
     }
 
@@ -2782,7 +2871,12 @@ class PromotionTwoDeploymentE2eTest {
         fact: com.fasterxml.jackson.databind.JsonNode,
         name: String,
     ): Int =
-        fact.path("members").single { it.path("identity").single().asText() == name }.path("current").path("version").intValue()
+        fact
+            .path("members")
+            .single { it.path("identity").single().asText() == name }
+            .path("current")
+            .path("version")
+            .intValue()
 
     private fun ordinaryWording(
         sender: PagesPromotionProbe,
@@ -2793,7 +2887,11 @@ class PromotionTwoDeploymentE2eTest {
             run.stopped shouldBe null
             val request = mapper.readTree(relay.pushes().single().body)
             request.path("stage_required").booleanValue() shouldBe false
-            request.path("entries").single().path("version").asInt() shouldBe 3
+            request
+                .path("entries")
+                .single()
+                .path("version")
+                .asInt() shouldBe 3
         }
     }
 
@@ -2818,7 +2916,10 @@ class PromotionTwoDeploymentE2eTest {
                     check(!waiting.isDone && System.nanoTime() < end)
                     Thread.sleep(GUARD_PROBE_INTERVAL_MS)
                 }
-                owner.createStatement().use { it.executeUpdate("UPDATE pages SET current_version=1, revision=revision+1 WHERE id='$id'") shouldBe 1 }
+                owner.createStatement().use {
+                    it.executeUpdate("UPDATE pages SET current_version=1, revision=revision+1 WHERE id='$id'") shouldBe
+                        1
+                }
                 owner.commit()
                 val response = waiting.get(GUARD_WRITER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 response.statusCode() shouldBe 200
@@ -2884,16 +2985,30 @@ class PromotionTwoDeploymentE2eTest {
         val root = "http://localhost:$portUat/api/v1/promotion/inventory"
         val session = viewerSession()
         val user = seedServerKeyOnUat("scope inventory", kind = "mcp")
-        fun lookup(query: String, credentials: Map<String, String>) =
-            sendAs(HttpRequest.newBuilder(URI.create("$root?workspace=$query")).GET(), credentials)
+
+        fun lookup(
+            query: String,
+            credentials: Map<String, String>,
+        ) = sendAs(HttpRequest.newBuilder(URI.create("$root?workspace=$query")).GET(), credentials)
         val response = lookup(other, mapOf(PROMOTION_HEADER to SERVER_KEY))
         response.statusCode() shouldBe 200
-        val fact = mapper.readTree(response.body()).path("data").path("families").path("page")
-            .path("capabilities").path(RetainedExposure.CAPABILITY)
+        val fact =
+            mapper
+                .readTree(response.body())
+                .path("data")
+                .path("families")
+                .path("page")
+                .path("capabilities")
+                .path(RetainedExposure.CAPABILITY)
         fact.path("available").asBoolean() shouldBe true
         fact.path("members").size() shouldBe 0
         (fact.path("stamp").asText() != exposureFact().path("stamp").asText()) shouldBe true
-        exposureFact().path("members").single().path("identity").single().asText() shouldBe name
+        exposureFact()
+            .path("members")
+            .single()
+            .path("identity")
+            .single()
+            .asText() shouldBe name
         for (headers in listOf(mapOf("Cookie" to "${E2eSession.COOKIE}=$session"), mapOf(API_KEY_HEADER to user.plaintext))) {
             val blocked = lookup(WORKSPACE, headers)
             blocked.statusCode() shouldBe 401
@@ -2910,15 +3025,30 @@ class PromotionTwoDeploymentE2eTest {
         val enabled = families.path("page").path("capabilities") as ObjectNode
         val field = enabled.path(RetainedExposure.CAPABILITY) as ObjectNode
         when (mutation) {
-            "missing" -> enabled.remove(RetainedExposure.CAPABILITY)
-            "invalid" -> field.put("stamp", "broken")
+            "missing" -> {
+                enabled.remove(RetainedExposure.CAPABILITY)
+            }
+
+            "invalid" -> {
+                field.put("stamp", "broken")
+            }
+
             "duplicate" -> {
                 val members = field.path("members") as com.fasterxml.jackson.databind.node.ArrayNode
                 members.add(members.single().deepCopy<ObjectNode>())
             }
-            "legacy" -> families.remove(listOf("page", "shape"))
-            "oversize" -> return answer.toString() + " ".repeat(16_777_217)
-            else -> error(mutation)
+
+            "legacy" -> {
+                families.remove(listOf("page", "shape"))
+            }
+
+            "oversize" -> {
+                return answer.toString() + " ".repeat(16_777_217)
+            }
+
+            else -> {
+                error(mutation)
+            }
         }
         return answer.toString()
     }
@@ -2940,11 +3070,13 @@ class PromotionTwoDeploymentE2eTest {
                     status shouldBe 409
                     details["family"] shouldBe "page"
                 }
+
                 "unavailable" -> {
                     codeOf(problem) shouldBe "page.release.metadata_unavailable"
                     status shouldBe 503
                     details shouldBe emptyMap<String, Any>()
                 }
+
                 else -> {
                     codeOf(problem) shouldBe "pipeline.promotion.target_unreachable"
                     status shouldBe 502
@@ -2985,7 +3117,12 @@ class PromotionTwoDeploymentE2eTest {
         response.statusCode() shouldBe 200
         val model = mapper.readTree(response.body()).path("data")
         model.path("receipt") shouldBe receipt
-        val fact = model.path("families").path("page").path("capabilities").path(RetainedExposure.CAPABILITY)
+        val fact =
+            model
+                .path("families")
+                .path("page")
+                .path("capabilities")
+                .path(RetainedExposure.CAPABILITY)
         fact shouldBe mapper.readTree("""{"available":false}""")
     }
 
@@ -3090,9 +3227,18 @@ class PromotionTwoDeploymentE2eTest {
             val flags =
                 relay.pushes().associate { record ->
                     val wire = mapper.readTree(record.body)
-                    wire.path("entries").single().path("identity").first().asText() to wire.path("stage_required").booleanValue()
+                    wire
+                        .path("entries")
+                        .single()
+                        .path("identity")
+                        .first()
+                        .asText() to wire.path("stage_required").booleanValue()
                 }
-            fun key(table: String, name: String) = devJdbc.scalar("SELECT id::text FROM $table WHERE name='$name'")
+
+            fun key(
+                table: String,
+                name: String,
+            ) = devJdbc.scalar("SELECT id::text FROM $table WHERE name='$name'")
             flags[key("pipelines", first)] shouldBe true
             flags[key("pipelines", second)] shouldBe true
             flags[key("dashboards", dashboard)] shouldBe true
@@ -5124,17 +5270,25 @@ class PromotionTwoDeploymentE2eTest {
                     RetainedPageRoots { workspace, accept ->
                         if (workspace != WORKSPACE_ID) return@RetainedPageRoots true
                         when (retainedRootsState) {
-                            "expired" -> false
+                            "expired" -> {
+                                false
+                            }
+
                             "extra" -> {
                                 accept(LogicalObjectKey.of(retainedName), 1)
                                 accept(LogicalObjectKey.of(retainedName), 2)
                                 true
                             }
-                            "unbound" -> true
+
+                            "unbound" -> {
+                                true
+                            }
+
                             "active", "disabled-resumable" -> {
                                 accept(LogicalObjectKey.of(retainedName), 1)
                                 true
                             }
+
                             else -> {
                                 retainedLookups.incrementAndGet()
                                 error("Private admission cannot select the site")

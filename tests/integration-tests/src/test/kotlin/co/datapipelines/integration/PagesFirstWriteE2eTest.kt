@@ -22,14 +22,14 @@ import co.datapipelines.typesystem.guard.WriterBusy
 import co.datapipelines.web.api.ApiErrorCatalog
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
-import java.util.UUID
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.TimeUnit
-import javax.sql.DataSource
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.context.ApplicationContext
 import org.springframework.jdbc.core.JdbcTemplate
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import javax.sql.DataSource
 
 /** Each contender goes through the stock service. The surrounding transaction controls only the commit boundary. */
 class PagesFirstWriteE2eTest : SharedOneProviderOidcE2eBase() {
@@ -214,6 +214,7 @@ class PagesFirstWriteE2eTest : SharedOneProviderOidcE2eBase() {
             for (received in listOf(true, false)) {
                 val target = fresh(kind)
                 val before = snapshot(target)
+
                 fun write() = if (received) receive(target) else save(target)
                 context.getBean("dataSource", DataSource::class.java).connection.use { holder ->
                     holder.autoCommit = false

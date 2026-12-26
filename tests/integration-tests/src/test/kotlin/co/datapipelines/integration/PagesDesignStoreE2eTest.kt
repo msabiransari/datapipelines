@@ -395,6 +395,7 @@ class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
         val id = UUID.randomUUID()
         val target = address.copy(workspaceId = id, kind = kind)
         val ctx = PagesAuthorityFixtures.context(DesignOperation.SAVE, BodyOrigin.SUBMITTED).copy(workspaceId = id.toString(), kind = kind)
+
         fun candidate(value: String) = Pages.compiler().compile(body(value), ctx) as CompileResult.Compiled
         val first = candidate("before")
         val winner = candidate("one")
@@ -698,11 +699,13 @@ class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
                     """.trimIndent().toByteArray()
                 }
             val draft = editor.save(DesignEdit(target, actor, null), body)
+
             fun version() =
                 source.connection.use { db ->
                     requireNotNull(PostgresDesignRepository(db, admissionFor(target.workspaceId), true).find(target, 1))
                 }
             val expected = ExpectedDesign(1, version().digest, draft.revision)
+
             fun release() =
                 if (kind == DesignKind.PAGE) {
                     PageReleaseService(editor).release(target.workspaceId, target.id, expected, actor)

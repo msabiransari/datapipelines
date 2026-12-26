@@ -307,7 +307,12 @@ class PipelineLifecycleDialogControllerTest {
             if (action != "purge-entity") form.param("version", "1")
             if (action == "purge") form.param("confirm", "v1")
             if (action == "purge-entity") form.param("confirm", "nyc/mobility/probe")
-            val body = mvc.perform(form).andExpect(status().isConflict).andReturn().response.contentAsString
+            val body =
+                mvc
+                    .perform(form)
+                    .andExpect(status().isConflict)
+                    .andReturn()
+                    .response.contentAsString
             body shouldContain "pipeline.version.pinned"
             body.contains("referencing_pages") shouldBe false
             body.contains("page_id") shouldBe false

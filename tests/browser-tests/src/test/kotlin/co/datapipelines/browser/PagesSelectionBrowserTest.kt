@@ -2,15 +2,15 @@ package co.datapipelines.browser
 
 import com.microsoft.playwright.Route
 import io.kotest.matchers.shouldBe
+import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.context.ApplicationContext
 import java.lang.reflect.Proxy
 import java.security.MessageDigest
 import java.sql.Connection
 import java.sql.DriverManager
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
-import org.junit.jupiter.api.Test
-import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.context.ApplicationContext
 
 class PagesSelectionBrowserTest : BrowserSuite() {
     @Test
@@ -94,15 +94,29 @@ class PagesSelectionBrowserTest : BrowserSuite() {
         fun calibrate(reader: Any) {
             // Browser boots the whole app at runtime. Its compile classpath omits the Pages contracts.
             val method = reader.javaClass.methods.single { it.name == "read" }
-            val ctor = method.parameterTypes.single().constructors.single()
+            val ctor =
+                method.parameterTypes
+                    .single()
+                    .constructors
+                    .single()
             val purpose = ctor.parameterTypes[1].enumConstants.first()
             val callback = ctor.parameterTypes[10]
             val cancel = Proxy.newProxyInstance(callback.classLoader, arrayOf(callback)) { _, _, _ -> false }
             val request =
                 ctor.newInstance(
-                    UUID.randomUUID().toString(), purpose, emptyList<Any>(), emptyList<String>(),
-                    emptyMap<String, Any>(), emptyMap<String, String>(), emptyList<String>(),
-                    0L, 1, Long.MAX_VALUE, cancel, 1024L, 1024L,
+                    UUID.randomUUID().toString(),
+                    purpose,
+                    emptyList<Any>(),
+                    emptyList<String>(),
+                    emptyMap<String, Any>(),
+                    emptyMap<String, String>(),
+                    emptyList<String>(),
+                    0L,
+                    1,
+                    Long.MAX_VALUE,
+                    cancel,
+                    1024L,
+                    1024L,
                 )
             method.invoke(reader, request)
             counters.mapValues { it.value.getAndSet(0) } shouldBe calls.associateWith { 1 }

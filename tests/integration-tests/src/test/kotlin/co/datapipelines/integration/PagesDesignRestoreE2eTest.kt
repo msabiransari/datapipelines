@@ -76,17 +76,17 @@ import io.kotest.matchers.string.shouldContain
 import io.mockk.spyk
 import io.mockk.verify
 import io.restassured.RestAssured.given
-import java.util.UUID
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import javax.sql.DataSource
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
 import org.springframework.jdbc.core.JdbcTemplate
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.sql.DataSource
 
 /** Every verification reads committed versions on a separate connection from the command. */
 class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
@@ -350,8 +350,14 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
                 val all = companion.javaClass.getMethod("getEVERYONE").invoke(companion)
                 (method.invoke(model, scope, id, 1, all) as PipelineLifecycleDialogModel.DiscardDialog).blocked
             }
-            Removal.ENTITY -> model.purgeEntity(scope, id).blocked
-            else -> model.purge(scope, id, 1).blocked
+
+            Removal.ENTITY -> {
+                model.purgeEntity(scope, id).blocked
+            }
+
+            else -> {
+                model.purge(scope, id, 1).blocked
+            }
         }
     }
 
@@ -366,12 +372,21 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
         val previous = holder.getMethod("getContext").invoke(null)
         val principal =
             AuthenticatedPrincipal(
-                actor, "$actor@example.invalid", "Restore", AuthMethod.OIDC,
+                actor,
+                "$actor@example.invalid",
+                "Restore",
+                AuthMethod.OIDC,
                 workspace = WorkspaceContext(scope, "restore-$scope", superAdmin = true),
                 superAdmin = true,
             )
         val active = holder.getMethod("createEmptyContext").invoke(null)
-        val auth = token.getConstructor(Any::class.java, Any::class.java, Collection::class.java).newInstance(principal, null, emptyList<Any>())
+        val auth =
+            token
+                .getConstructor(
+                    Any::class.java,
+                    Any::class.java,
+                    Collection::class.java,
+                ).newInstance(principal, null, emptyList<Any>())
         security.getMethod("setAuthentication", Class.forName("org.springframework.security.core.Authentication")).invoke(active, auth)
         val setContext = holder.getMethod("setContext", security)
         try {
@@ -521,21 +536,26 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
                 val page = DesignAddress(scope, DesignKind.PAGE, UUID.randomUUID())
                 val body = directory(mapOf("aa" to ("restore/one" to "FaqEntry")), false)
                 val request = SelectionCommand(shape, DesignTransition.DISCARD, expected(shape), actor)
+
                 fun remove() {
                     if (kind == "pipeline") lifecycle.discardVersion(scope, pipeline, 1, actor) else selection(editor).commit(request)
                 }
                 val pending =
                     context.getBean(DesignWriter::class.java).locked(page) { db ->
                         if (pinFirst) editor.save(DesignEdit(page, actor, null), body) else remove()
-                        val owner = db.createStatement().use { it.executeQuery("SELECT pg_backend_pid()").use { row ->
-                            check(row.next())
-                            row.getInt(1)
-                        } }
-                        val peer = CompletableFuture.supplyAsync {
-                            shouldThrow<DatapipelinesException> {
-                                if (pinFirst) remove() else editor.save(DesignEdit(page, actor, null), body)
+                        val owner =
+                            db.createStatement().use {
+                                it.executeQuery("SELECT pg_backend_pid()").use { row ->
+                                    check(row.next())
+                                    row.getInt(1)
+                                }
                             }
-                        }
+                        val peer =
+                            CompletableFuture.supplyAsync {
+                                shouldThrow<DatapipelinesException> {
+                                    if (pinFirst) remove() else editor.save(DesignEdit(page, actor, null), body)
+                                }
+                            }
                         awaitDependencyWait(owner)
                         peer
                     }
@@ -544,7 +564,11 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
                     refusal.code shouldBe if (kind == "shape") "shape.conflict" else "pipeline.version.pinned"
                     read(page).pins.map { it.family }.toSet() shouldBe setOf("shape", "pipeline")
                     read(shape).status shouldBe DesignStatus.RELEASED
-                    context.getBean(PipelineRepository::class.java).findVersionDetail(scope, pipeline, 1)?.status?.name shouldBe "RELEASED"
+                    context
+                        .getBean(PipelineRepository::class.java)
+                        .findVersionDetail(scope, pipeline, 1)
+                        ?.status
+                        ?.name shouldBe "RELEASED"
                 } else {
                     refusal.code shouldBe "page.invalid_design"
                     if (kind == "pipeline") {
@@ -675,12 +699,22 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
         val email = "$viewer@private.test"
         jdbc.update(
             "INSERT INTO users (id,email,display_name,provider,provider_subject,is_active) VALUES (?,?,'Viewer','test',?,true)",
-            viewer, email, viewer.toString(),
+            viewer,
+            email,
+            viewer.toString(),
         )
         jdbc.update("INSERT INTO workspace_members (workspace_id,user_id,role) VALUES (?,?,'viewer')", scope, viewer)
         val token = E2eSession.jwt(SharedApp.jwtSecret, viewer.toString(), email, workspace = "restore-$scope")
         val path = "/pages-admin/$scope/pages/${address.id}/sample?version=1&hash=$digest"
-        fun get() = given().port(moneyPort).cookie(E2eSession.COOKIE, token).redirects().follow(false).accept("text/html").get(path)
+
+        fun get() =
+            given()
+                .port(moneyPort)
+                .cookie(E2eSession.COOKIE, token)
+                .redirects()
+                .follow(false)
+                .accept("text/html")
+                .get(path)
         val documents = context.getBean(SampleDocuments::class.java)
         val compilation = context.getBean(DesignCompilation::class.java)
         // One HTTP session, store, authorization and deployment. Replace only the calibration
@@ -727,13 +761,14 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
 
     private val pricesPage =
         """
-            {"name":"PriceList","site":"shop","route":"/prices","title":"Prices",
-             "metadata":{"description":"Our prices","index":true},"layout":"single-column@1","theme":{"preset":"dark"},
-             "access_policy":"public-prices",
-             "slots":{"main":[{"id":"list","component":"table@1","binding":"prices","props":{"caption":"Prices","columns":[{"field":"item","label":"Item"},{"field":"amount","label":"Amount"}]}}]},
-             "parameters":{},
-             "bindings":{"prices":{"pipeline":"shop/prices@1","shape":"Prices@1/public","cardinality":"many","required":true,
-               "inputs":{},"fields":{"item":"item","amount":"amount","fee":"fee","cur":"cur"}}},"demo":{"inputs":{},"rows":{"prices":[]}}}""".trimIndent().toByteArray()
+        {"name":"PriceList","site":"shop","route":"/prices","title":"Prices",
+         "metadata":{"description":"Our prices","index":true},"layout":"single-column@1","theme":{"preset":"dark"},
+         "access_policy":"public-prices",
+         "slots":{"main":[{"id":"list","component":"table@1","binding":"prices","props":{"caption":"Prices","columns":[{"field":"item","label":"Item"},{"field":"amount","label":"Amount"}]}}]},
+         "parameters":{},
+         "bindings":{"prices":{"pipeline":"shop/prices@1","shape":"Prices@1/public","cardinality":"many","required":true,
+           "inputs":{},"fields":{"item":"item","amount":"amount","fee":"fee","cur":"cur"}}},"demo":{"inputs":{},"rows":{"prices":[]}}}
+        """.trimIndent().toByteArray()
 
     private val lifecycle get() = context.getBean(PipelineService::class.java)
 
@@ -1297,6 +1332,7 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
             val table = if (case.kind == DesignKind.PAGE) "page_versions" else "shape_versions"
             val ordinary = "SELECT body_hash FROM $table WHERE workspace_id=? ORDER BY version"
             val held = "SELECT count(*) FROM promotion_staged_version WHERE workspace_id=?"
+
             fun checkTables() =
                 listOf("pages", "shapes", "page_versions", "shape_versions", "promotion_staged_version").map { relation ->
                     val query = "SELECT to_jsonb(t)::text FROM $relation t WHERE workspace_id=? ORDER BY 1"

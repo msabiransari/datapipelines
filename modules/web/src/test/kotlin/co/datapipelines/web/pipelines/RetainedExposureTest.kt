@@ -22,12 +22,12 @@ import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import org.junit.jupiter.api.Test
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.UUID
-import org.junit.jupiter.api.Test
 
 class RetainedExposureTest {
     private val clock = Clock.fixed(Instant.EPOCH, ZoneOffset.UTC)
@@ -69,7 +69,13 @@ class RetainedExposureTest {
         every { storage.registry } returns registry
         every { registry.descriptor(page) } returns null
         every { registry.descriptor(shape) } returns null
-        val source = PromotionSourceReads(storage, mockk(), ceiling, statementLimit = Duration.ofSeconds(1)).forPress(workspaceId, UUID.randomUUID())
+        val source =
+            PromotionSourceReads(
+                storage,
+                mockk(),
+                ceiling,
+                statementLimit = Duration.ofSeconds(1),
+            ).forPress(workspaceId, UUID.randomUUID())
         for (family in listOf(page, shape)) {
             val deadline = Deadline.after(Duration.ofSeconds(10), clock)
             val refusal = shouldThrow<DatapipelinesException> { source.snapshot(family, pageName, 1, deadline) }

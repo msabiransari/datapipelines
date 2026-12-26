@@ -191,7 +191,8 @@ class DesignCommandsPostgresTest {
         for (child in listOf(initial, second)) {
             val address = page.copy(id = UUID.randomUUID())
             val body =
-                faq.decodeToString()
+                faq
+                    .decodeToString()
                     .replace("FaqEntry@1", "FaqEntry@${child.version}")
                     .replace(""""name":"Faq"""", """"name":"Faq${child.version}"""")
                     .replace("/questions", "/questions${child.version}")

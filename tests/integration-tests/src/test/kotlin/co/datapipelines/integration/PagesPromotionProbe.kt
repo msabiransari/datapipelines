@@ -41,7 +41,9 @@ internal class PagesPromotionProbe(
         wording: String,
     ): PortableDesign {
         val body =
-            PagesAuthorityFixtures.staticPage(path).decodeToString()
+            PagesAuthorityFixtures
+                .staticPage(path)
+                .decodeToString()
                 .replace("About", name)
                 .replace("Who we are", wording)
         return install(DesignKind.PAGE, body, "[]", 1, version)
