@@ -208,8 +208,7 @@ object E2eSession {
         val payload =
             b64(
                 """{"sub":"$userId","email":"$email","name":"E2E User","iss":"datapipelines",""" +
-                    """"iat":${expiresAt.epochSecond - TOKEN_TTL_SECONDS},"exp":${expiresAt.epochSecond}""" +
-                    """$active$amr$pin$binding$mfaClaims}""",
+                    """"iat":${expiresAt.epochSecond - TOKEN_TTL_SECONDS},"exp":${expiresAt.epochSecond}$active$amr$pin$binding$mfaClaims}""",
             )
         val signature =
             Mac.getInstance("HmacSHA256").run {
