@@ -103,8 +103,10 @@ internal class OauthClosureCoordinator(
             recorded = parts.recorder.record(transition, emptyMap(), joined, emptySet())
         } else {
             val closed =
-                parts.admissionStore.closeJoining(transitionId, open.associate { it.fenceKey to it.epoch }) { done ->
-                    recorded = parts.recorder.record(transition, done.advancedEpochs, joined, done.unsettledDecisionIds)
+                OauthClosing.of(command.side) {
+                    parts.admissionStore.closeJoining(transitionId, open.associate { it.fenceKey to it.epoch }) { done ->
+                        recorded = parts.recorder.record(transition, done.advancedEpochs, joined, done.unsettledDecisionIds)
+                    }
                 }
             if (closed !is WriteCloseOutcome.Closed) return null
         }

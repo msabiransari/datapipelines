@@ -14,6 +14,7 @@ import co.datapipelines.auth.oauth.SystemAdmissionRow
 import co.datapipelines.auth.oauth.SystemCeremony
 import co.datapipelines.auth.oauth.SystemCeremonyRepository
 import co.datapipelines.auth.oauth.SystemCredentialRepository
+import co.datapipelines.auth.oauth.SystemGrantRow
 import co.datapipelines.authorization.EntryPins
 import co.datapipelines.authorization.EntryRegistry
 import co.datapipelines.authorization.EntryResolution
@@ -39,6 +40,9 @@ internal class SystemMintRequest(
  * lock of its own: the caller holds the whole System registry first, with `AuthEntryRepository.holdSystemRegistry` or, to
  * mint, with `IssuerSigningKeys.openForMint`, which may have to take the same row exclusively. The order is registry,
  * member, then client and owner, then admission; no caller may change it.
+ *
+ * A read under a grant does not take the registry first: it repeats these checks before each disclosure, and holding that
+ * one row for every request would serialize the whole installation with a registry command. A write does take it.
  */
 internal class SystemMintChecks(
     private val clients: OauthSystemClientRepository,
@@ -118,8 +122,47 @@ internal class SystemMintChecks(
         if (authority.actions.isEmpty()) refuse(denied, "no_eligible_action")
         val row = credentials.findAdmissionForShare(authority.admissionId) ?: refuse(denied, "admission_missing")
         if (!row.backs(authority)) refuse(denied, "admission_mismatch")
-        val workspace = authority.workspaceId
-        if (workspace != null && !credentials.isActiveWorkspaceForShare(workspace)) refuse(denied, "workspace_not_active")
+        requireWorkspace(authority.workspaceId, authority.subject, denied)
+    }
+
+    /** The admission a stored grant was minted under: still active, unmoved and about the same subject, scope and role. */
+    fun requireStoredAdmission(
+        grant: SystemGrantRow,
+        subject: SystemSubject,
+        denied: OauthError,
+    ) {
+        val row = credentials.findAdmissionForShare(grant.admissionId) ?: refuse(denied, "admission_missing")
+        val same =
+            row.active && row.revision == grant.admissionRevision && row.clientId == grant.clientId &&
+                row.subjectUserId == grant.subjectUserId && row.scope == grant.scope &&
+                row.workspaceId == grant.workspaceId && row.roleCeiling == grant.role
+        if (!same) refuse(denied, "admission_moved")
+        requireWorkspace(grant.workspaceId, subject, denied)
+    }
+
+    /** The one workspace of a credential is open, and a member still belongs to it; a service has no membership. */
+    private fun requireWorkspace(
+        workspaceId: UUID?,
+        subject: SystemSubject,
+        denied: OauthError,
+    ) {
+        if (workspaceId == null) return
+        if (!credentials.isActiveWorkspaceForShare(workspaceId)) refuse(denied, "workspace_not_active")
+        if (subject is SystemSubject.Member && !credentials.isMemberForShare(workspaceId, subject.userId)) {
+            refuse(denied, "workspace_membership_ended")
+        }
+    }
+
+    /** The service identity and the exact key a service credential was minted with, unmoved since. */
+    fun requireService(
+        clientId: UUID,
+        pinned: SystemSubject.Service,
+        denied: OauthError,
+    ) {
+        val service = credentials.findServiceForShare(clientId)?.takeIf { it.active } ?: refuse(denied, "service_not_active")
+        if (service.userId != pinned.userId || service.revision != pinned.serviceRevision) refuse(denied, "service_not_active")
+        val key = credentials.findServiceKeyForShare(clientId, pinned.kid)
+        if (key == null || !key.usable || key.revision != pinned.keyRevision) refuse(denied, "client_key_retired")
     }
 
     companion object {

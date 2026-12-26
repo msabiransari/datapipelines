@@ -35,6 +35,12 @@ data class IssuerKeyRow(
     val provesTokens: Boolean,
 )
 
+/** The key a stored grant names. A [revoked] key proves nothing any more, whatever it signed. */
+data class IssuerKeyPin(
+    val kid: String,
+    val revoked: Boolean,
+)
+
 /** The signer with its sealed material. Not a data class: nothing may print or compare the ciphertext by accident. */
 class IssuerSignerRow(
     val key: IssuerKeyRow,
@@ -99,6 +105,16 @@ class IssuerSigningKeyRepository(
                 mapOf("kid" to kid),
                 mapper,
             ).singleOrNull()
+
+    /** Which key a stored grant was signed with, and whether that key was withdrawn rather than merely rotated out. */
+    fun pinOf(id: UUID): IssuerKeyPin? =
+        jdbc
+            .query(
+                "SELECT k.kid, (k.state = 'RETIRED' AND k.retire_cause = '${IssuerKeyRetirement.REVOKED.wire}') AS revoked " +
+                    "FROM $keys k WHERE k.id = :id AND $currentRestore",
+                mapOf("id" to id),
+            ) { rs, _ -> IssuerKeyPin(rs.getString("kid"), rs.getBoolean("revoked")) }
+            .singleOrNull()
 
     /** The public keys a client may still need: the signer, and each verifier until its last token expired. */
     fun published(): List<IssuerKeyRow> =

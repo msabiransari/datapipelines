@@ -30,6 +30,7 @@ data class SystemCeremony(
     val expiresAt: Instant,
     val closeCause: String?,
     val receiptId: UUID?,
+    val revision: Long,
 )
 
 /** A sign-in to record. The factor epoch must still be the member's ACTIVE one when the row is written. */
@@ -163,7 +164,8 @@ class SystemCeremonyRepository(
 
     private companion object {
         const val SELECT =
-            "SELECT id, member_id, factor_epoch, state, expires_at, close_cause, receipt_id FROM public.oauth_system_ceremonies"
+            "SELECT id, member_id, factor_epoch, state, expires_at, close_cause, receipt_id, revision " +
+                "FROM public.oauth_system_ceremonies"
 
         val MAPPER =
             RowMapper { rs: ResultSet, _: Int ->
@@ -175,6 +177,7 @@ class SystemCeremonyRepository(
                     expiresAt = rs.getObject("expires_at", OffsetDateTime::class.java).toInstant(),
                     closeCause = rs.getString("close_cause"),
                     receiptId = rs.getObject("receipt_id", UUID::class.java),
+                    revision = rs.getLong("revision"),
                 )
             }
     }

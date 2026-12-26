@@ -99,6 +99,18 @@ class SystemCredentialRepository(
                 )
             }.singleOrNull()
 
+    /** Whether [userId] belongs to [workspaceId] now. Being a super admin is no membership. */
+    fun isMemberForShare(
+        workspaceId: UUID,
+        userId: UUID,
+    ): Boolean =
+        jdbc
+            .query(
+                "SELECT 1 FROM public.workspace_members WHERE workspace_id = :workspace AND user_id = :user FOR SHARE",
+                mapOf("workspace" to workspaceId, "user" to userId),
+            ) { _, _ -> true }
+            .isNotEmpty()
+
     /** Whether [workspaceId] can be worked in now. A closed or missing workspace admits nothing. */
     fun isActiveWorkspaceForShare(workspaceId: UUID): Boolean =
         jdbc

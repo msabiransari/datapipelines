@@ -276,6 +276,11 @@ data class WriteAuthorityContext(
     val sid: UUID?,
     val sessionRevision: Long?,
     val contextRevision: Long?,
+    /**
+     * The OAuth grant this context was built from (#1239 §A.4); null for every other caller and on a context read back from
+     * its row. It is excluded from the command identity, so an equivalent fresh credential replays the same command.
+     */
+    val oauthGrant: OauthGrantReference? = null,
 ) {
     init {
         validateRequiredFields()

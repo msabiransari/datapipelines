@@ -1,5 +1,7 @@
 package co.datapipelines.application.oauth
 
+import co.datapipelines.application.admission.WriteAdmissionHook
+import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
 import co.datapipelines.application.registry.EntryRegistryRuntime
 import co.datapipelines.auth.AuditEventSink
 import co.datapipelines.auth.AuthEntryRepository
@@ -9,6 +11,8 @@ import co.datapipelines.auth.SecretSealer
 import co.datapipelines.auth.SharedLoginDirectoryPort
 import co.datapipelines.auth.oauth.IssuerEndpoints
 import co.datapipelines.auth.oauth.IssuerSigningKeys
+import co.datapipelines.auth.oauth.OauthSide
+import co.datapipelines.auth.oauth.OauthWriteProvenanceRepository
 import co.datapipelines.auth.oauth.SystemAttemptRepository
 import co.datapipelines.auth.oauth.SystemCeremonyRepository
 import co.datapipelines.auth.oauth.SystemCodeRepository
@@ -16,6 +20,9 @@ import co.datapipelines.auth.oauth.SystemCredentialRepository
 import co.datapipelines.auth.oauth.SystemGrantRepository
 import co.datapipelines.auth.oauth.SystemOauthBackend
 import co.datapipelines.auth.oauth.SystemResourceTokens
+import co.datapipelines.authorization.LiveWriteAuthority
+import co.datapipelines.authorization.SystemGrantVerifier
+import co.datapipelines.authorization.SystemWriteTargetResolver
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
 import java.time.Duration
@@ -41,6 +48,28 @@ class SystemOauthSpec(
 /** Façade so `modules/web` mounts the System issuer without a module edge to `modules/authorization` (#1239 §A.1). */
 object SystemOauthFacade {
     fun create(spec: SystemOauthSpec): SystemOauthBackend = SystemOauthRuntime(parts(spec))
+
+    /** Verifies the bearers this issuer signs, for a resource route of the same application (#1240). */
+    fun grantVerifier(spec: SystemOauthSpec): SystemGrantVerifier = SystemGrantVerification(parts(spec))
+
+    /**
+     * The live authority of writes under these grants, for `AuthorityTransitionAdapters.bindSystemWrites`. It joins the
+     * admission's transaction, so [spec] must read through the same DataSource as [factory].
+     */
+    fun writeAuthority(
+        spec: SystemOauthSpec,
+        factory: WriteAdmissionRuntimeFactory,
+        targets: SystemWriteTargetResolver = SystemWriteTargetResolver.FAIL_CLOSED,
+    ): LiveWriteAuthority {
+        require(spec.jdbc.jdbcTemplate.dataSource === factory.jdbc.jdbcTemplate.dataSource) {
+            "The System write authority reads inside the admission's own transaction"
+        }
+        return SystemLiveWriteAuthority.over(parts(spec), factory, targets)
+    }
+
+    /** Stores which grant admitted a write; the admission store of [factory] needs it before it admits an OAuth write. */
+    fun provenanceHook(factory: WriteAdmissionRuntimeFactory): WriteAdmissionHook =
+        SystemWriteProvenanceHook(SystemGrantRepository(factory.jdbc), OauthWriteProvenanceRepository(factory.jdbc, OauthSide.SYSTEM))
 
     internal fun parts(spec: SystemOauthSpec): SystemOauthParts {
         val clients = OauthSystemClientRepository(spec.jdbc.jdbcTemplate)

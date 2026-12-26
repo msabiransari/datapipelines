@@ -57,10 +57,14 @@ data class SystemGrantRow(
     val expiresAt: Instant,
 )
 
-/** A stored grant as a verifier finds it. [usable] and [familyOpen] are read on the primary's clock in one statement. */
+/**
+ * A stored grant as a verifier finds it. [usable] and [familyOpen] are read on the primary's clock in one statement; a grant
+ * that is [active] but not usable only reached the end of its token.
+ */
 data class StoredSystemGrant(
     val row: SystemGrantRow,
     val revision: Long,
+    val active: Boolean,
     val usable: Boolean,
     val familyOpen: Boolean,
     val familyRevision: Long,
@@ -80,6 +84,7 @@ data class SystemFamilyRow(
 data class OriginAuthorityRow(
     val id: UUID,
     val action: String,
+    val actionGrantId: UUID,
     val revision: Long,
     val live: Boolean,
 )
@@ -169,13 +174,16 @@ class SystemGrantRepository(
             Boolean::class.java,
         ) == true
 
-    /** The originating authorities grant [id] pinned, each judged now against the revision it was pinned at. */
+    /**
+     * The originating authorities grant [id] pinned, held in share mode and each judged now against the revision it was
+     * pinned at.
+     */
     fun authoritiesOf(id: UUID): List<OriginAuthorityRow> =
         jdbc.query(
-            "SELECT a.id, a.action, ga.authority_revision AS revision, " +
+            "SELECT a.id, a.action, a.action_grant_id, ga.authority_revision AS revision, " +
                 "(a.state = 'LIVE' AND a.revision = ga.authority_revision AND a.expires_at > pg_catalog.clock_timestamp()) AS live " +
                 "FROM public.oauth_grant_authorities ga JOIN public.oauth_system_origin_authorities a ON a.id = ga.authority_id " +
-                "WHERE ga.grant_id = :id ORDER BY a.id",
+                "WHERE ga.grant_id = :id ORDER BY a.id FOR SHARE OF a",
             mapOf("id" to id),
             AUTHORITY_MAPPER,
         )
@@ -210,7 +218,8 @@ class SystemGrantRepository(
         return requireNotNull(
             jdbc
                 .query(
-                    "SELECT id, action, revision, (state = 'LIVE' AND expires_at > pg_catalog.clock_timestamp()) AS live " +
+                    "SELECT id, action, action_grant_id, revision, " +
+                        "(state = 'LIVE' AND expires_at > pg_catalog.clock_timestamp()) AS live " +
                         "FROM public.oauth_system_origin_authorities WHERE ceremony_id = :ceremony AND client_id = :client " +
                         "AND entry_id = :entry AND workspace_id = :workspace AND action = :action AND pins_digest = :digest FOR UPDATE",
                     authorityParameters(key),
@@ -281,7 +290,7 @@ class SystemGrantRepository(
                    g.subject_user_id, g.audience, g.scope, g.workspace_id, g.role, g.admission_id, g.admission_revision,
                    g.ceremony_id, g.factor_epoch, g.entry_id, g.provider_id, g.client_kid, g.signing_key_id,
                    g.pins_json::text AS pins, g.authorization_epoch, g.issued_at, g.expires_at, g.revision,
-                   (g.state = 'ACTIVE' AND g.expires_at > pg_catalog.clock_timestamp()) AS usable,
+                   (g.state = 'ACTIVE') AS active, (g.state = 'ACTIVE' AND g.expires_at > pg_catalog.clock_timestamp()) AS usable,
                    (f.state = 'OPEN') AS family_open, f.revision AS family_revision
               FROM public.oauth_grants g JOIN public.oauth_families f ON f.id = g.family_id
             """.trimIndent()
@@ -291,6 +300,7 @@ class SystemGrantRepository(
                 OriginAuthorityRow(
                     id = rs.getObject("id", UUID::class.java),
                     action = rs.getString("action"),
+                    actionGrantId = rs.getObject("action_grant_id", UUID::class.java),
                     revision = rs.getLong("revision"),
                     live = rs.getBoolean("live"),
                 )
@@ -303,6 +313,7 @@ class SystemGrantRepository(
                     StoredSystemGrant(
                         row = grantOf(rs, type),
                         revision = rs.getLong("revision"),
+                        active = rs.getBoolean("active"),
                         usable = rs.getBoolean("usable"),
                         familyOpen = rs.getBoolean("family_open"),
                         familyRevision = rs.getLong("family_revision"),

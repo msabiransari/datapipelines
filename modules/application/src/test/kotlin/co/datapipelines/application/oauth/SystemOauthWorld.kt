@@ -19,6 +19,7 @@ import co.datapipelines.auth.oauth.PresentedSignIn
 import co.datapipelines.auth.oauth.SignInPin
 import co.datapipelines.auth.oauth.SystemCeremonyRepository
 import co.datapipelines.auth.oauth.SystemSignInClosing
+import co.datapipelines.auth.oauth.TokenOutcome
 import co.datapipelines.auth.oauth.TokenRequest
 import co.datapipelines.authorization.ClientSideAccess
 import co.datapipelines.authorization.ClientSideVerdict
@@ -50,6 +51,7 @@ import com.nimbusds.jwt.SignedJWT
 import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 import java.security.MessageDigest
 import java.sql.SQLException
@@ -178,6 +180,7 @@ internal class SystemOauthWorld(
         enroll(member)
         workspace = workspace()
         otherWorkspace = workspace()
+        listOf(workspace, otherWorkspace).forEach { join(it) }
         browser = client("serving_browser", "browser", ORIGIN, listOf(REDIRECT))
         service = client("serving_service", "confidential", null, emptyList())
         approve(browser)
@@ -197,35 +200,43 @@ internal class SystemOauthWorld(
 
         private fun spec(active: Boolean): SystemOauthSpec {
             val dataSource = SharedPostgres.dataSource()
-            val jdbc = NamedParameterJdbcTemplate(dataSource)
-            val clients = OauthSystemClientRepository(jdbc.jdbcTemplate)
-            val issuer = IssuerKeyReplica(jdbc, DataSourceTransactionManager(dataSource), OauthSide.SYSTEM)
-            return SystemOauthSpec(
-                endpoints = ENDPOINTS,
-                jdbc = jdbc,
-                transactionManager = issuer.transactions,
-                signingKeys = issuer.keys,
-                sealer = issuer.sealer,
-                audit = AuditLogger(jdbc, ObjectMapper()),
-                mfa = MfaRepository(jdbc),
-                directory = null,
-                entries = EntryRegistryRuntime.create(AuthEntryRepository(jdbc.jdbcTemplate), null, clients),
-                attemptTtl = Duration.ofMinutes(10),
-                codeTtl = Duration.ofMinutes(5),
-                activation = if (active) activation() else null,
-            )
+            return specOver(NamedParameterJdbcTemplate(dataSource), DataSourceTransactionManager(dataSource), active)
         }
-
-        private fun activation() =
-            fixture.assembly.systemOauthActivation(
-                SystemOauthActivationSpec(
-                    access = access,
-                    sideAccess = side,
-                    clearance = side,
-                    ownerEpochs = OwnerEpochReader { _, _ -> ownerEpoch },
-                ),
-            )
     }
+
+    /** What an application assembles the issuer from, over exactly the given connection. */
+    fun specOver(
+        jdbc: NamedParameterJdbcTemplate,
+        transactions: PlatformTransactionManager,
+        active: Boolean = true,
+    ): SystemOauthSpec {
+        val clients = OauthSystemClientRepository(jdbc.jdbcTemplate)
+        val issuer = IssuerKeyReplica(jdbc, transactions, OauthSide.SYSTEM)
+        return SystemOauthSpec(
+            endpoints = ENDPOINTS,
+            jdbc = jdbc,
+            transactionManager = transactions,
+            signingKeys = issuer.keys,
+            sealer = issuer.sealer,
+            audit = AuditLogger(jdbc, ObjectMapper()),
+            mfa = MfaRepository(jdbc),
+            directory = null,
+            entries = EntryRegistryRuntime.create(AuthEntryRepository(jdbc.jdbcTemplate), null, clients),
+            attemptTtl = Duration.ofMinutes(10),
+            codeTtl = Duration.ofMinutes(5),
+            activation = if (active) activation() else null,
+        )
+    }
+
+    private fun activation() =
+        fixture.assembly.systemOauthActivation(
+            SystemOauthActivationSpec(
+                access = access,
+                sideAccess = side,
+                clearance = side,
+                ownerEpochs = OwnerEpochReader { _, _ -> ownerEpoch },
+            ),
+        )
 
     /** The newest sign-in this world opened. */
     lateinit var last: PresentedSignIn
@@ -269,6 +280,18 @@ internal class SystemOauthWorld(
         verifier: String = VERIFIER,
         origin: String? = ORIGIN,
     ) = TokenRequest.Code(code, clientId, redirect, resource, verifier, origin)
+
+    /** The bearer of [outcome], which must have issued one. */
+    fun bearer(outcome: TokenOutcome): String {
+        check(outcome is TokenOutcome.Issued) { "expected a token, got $outcome" }
+        return outcome.accessToken
+    }
+
+    /** A member's bearer minted by replica A. */
+    fun memberBearer(signIn: PresentedSignIn = signIn()): String = bearer(replicaA.backend.token(codeRequest(code(signIn)), "test"))
+
+    /** The service's bearer minted by replica A. */
+    fun serviceBearer(): String = bearer(replicaA.backend.token(serviceRequest(), "test"))
 
     fun serviceRequest(
         assertion: String = assertion(),
@@ -372,6 +395,11 @@ internal class SystemOauthWorld(
                 member,
             )
         }
+
+    /** The member belongs to [workspaceId]. */
+    private fun join(workspaceId: UUID) {
+        owner.update("INSERT INTO public.workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'author')", workspaceId, member)
+    }
 
     fun client(
         profile: String,

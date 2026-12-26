@@ -101,6 +101,9 @@ class IssuerSigningKeys(
         return IssuedToken(token, signer.key.id, signer.key.kid)
     }
 
+    /** The key [signingKeyId] of a stored grant, for its fence and for the question whether it was withdrawn. */
+    fun pinOf(signingKeyId: UUID): IssuerKeyPin? = repository.pinOf(signingKeyId)
+
     /** The key that may still prove a token naming [kid], or null once it is retired, spent, quarantined or unknown. */
     fun verificationKey(kid: String): IssuerVerificationKey? {
         val row = repository.find(kid)?.takeIf { it.provesTokens } ?: return null
