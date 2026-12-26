@@ -2016,6 +2016,8 @@ class FlywayMigrationIntegrationTest {
                 // #1337 (V78) — the login identity binding a provider challenge carries through MFA.
                 "auth_binding_id",
                 "auth_binding_revision",
+                // #1239 (V81) — the sign-in that asked for a step-up.
+                "ceremony_id",
             )
 
         val runtime = DriverManagerDataSource(postgres.jdbcUrl, MetadataLogins.RUNTIME, postgres.password)
@@ -3625,6 +3627,8 @@ class FlywayMigrationIntegrationTest {
                 "chk_member_mfa_challenges_authorized_epoch",
                 // #1337 (V78) — the binding pin: both columns null, or both set.
                 "chk_member_mfa_challenges_binding_pin",
+                // #1239 (V81) — only a step-up names a sign-in.
+                "chk_member_mfa_challenges_ceremony",
                 "chk_member_mfa_challenges_expiry",
                 "chk_member_mfa_challenges_login_method",
                 "chk_member_mfa_challenges_pending_seed",

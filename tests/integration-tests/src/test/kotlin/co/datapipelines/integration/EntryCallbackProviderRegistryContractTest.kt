@@ -126,7 +126,7 @@ class EntryCallbackProviderRegistryContractTest {
 
     /**
      * [command] waits for the System registry lock while the caller's second factor is replaced under it: 401 and no row
-     * changed. The same command under the new epoch is the control: only the epoch refused it.
+     * changed. The same command after a sign-in under the new epoch is the control.
      */
     private fun RegistryDeployment.staleMfa(command: (AuthenticatedPrincipal) -> RegistryCommandOutcome<*>) {
         val before = authorityRows()
@@ -136,7 +136,9 @@ class EntryCallbackProviderRegistryContractTest {
         (rejected.status to rejected.code) shouldBe (HTTP_UNAUTHORIZED to "auth.mfa_required")
         authorityRows() shouldBe before
 
-        val current = superAdmin.copy(mfaEpoch = requireNotNull(superAdmin.mfaEpoch) + 1)
+        val epoch = requireNotNull(superAdmin.mfaEpoch) + 1
+        val signIn = E2eSession.openSignIn(harness.migrator, superAdmin.userId, epoch)
+        val current = superAdmin.copy(mfaEpoch = epoch, ceremonyId = signIn)
         command(current).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
     }
 

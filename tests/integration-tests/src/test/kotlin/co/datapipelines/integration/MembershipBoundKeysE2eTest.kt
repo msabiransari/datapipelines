@@ -865,6 +865,7 @@ class MembershipBoundKeysE2eTest : SharedLocalAuthE2eBase() {
             statement.execute("DELETE FROM member_mfa_challenges WHERE member_id IN $kboundUsers")
             statement.execute("DELETE FROM member_mfa_enrollment_authorizations WHERE member_id IN $kboundUsers")
             statement.execute("DELETE FROM member_authenticators WHERE member_id IN $kboundUsers")
+            statement.execute("DELETE FROM oauth_system_ceremonies WHERE member_id IN $kboundUsers")
         }
 
         private const val API_KEY_HEADER = "DP-API-Key"

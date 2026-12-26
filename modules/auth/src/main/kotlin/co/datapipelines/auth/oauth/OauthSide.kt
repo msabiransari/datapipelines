@@ -9,9 +9,11 @@ enum class OauthSide(
     internal val subjectColumn: String,
     val jwtType: String,
     val kidPrefix: String,
+    /** The write-fence namespace of this side's facts. */
+    val namespace: String,
 ) {
-    SYSTEM("public", "subject_user_id", "dp-system+jwt", "system-"),
-    BUSINESS("business_auth", "subject_principal_id", "dp-business+jwt", "business-"),
+    SYSTEM("public", "subject_user_id", "dp-system+jwt", "system-", "system"),
+    BUSINESS("business_auth", "subject_principal_id", "dp-business+jwt", "business-", "business"),
     ;
 
     /** The schema-qualified name of a table both sides have. */

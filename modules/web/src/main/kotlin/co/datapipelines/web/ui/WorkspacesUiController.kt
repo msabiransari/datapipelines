@@ -377,6 +377,7 @@ class WorkspacesUiController(
                     providerRevision = principal.providerPin?.revision,
                     bindingId = principal.bindingPin?.id,
                     bindingRevision = principal.bindingPin?.revision,
+                    ceremonyId = principal.ceremonyId,
                 )
             val cookie =
                 if (expMillis != null) {

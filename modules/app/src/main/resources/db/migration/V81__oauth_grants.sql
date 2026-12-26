@@ -253,11 +253,10 @@ CREATE TABLE public.oauth_system_ceremonies (
     expires_at        TIMESTAMPTZ NOT NULL,
     closed_at         TIMESTAMPTZ NULL,
     close_cause       TEXT        NULL,
-    -- The closure receipt a repeated logout joins; one per closed sign-in.
+    -- The closure receipt: a repeated logout joins its own, one factor change names one receipt for every sign-in it ends.
     receipt_id        UUID        NULL,
 
     CONSTRAINT pk_oauth_system_ceremonies PRIMARY KEY (id),
-    CONSTRAINT uq_oauth_system_ceremonies_receipt UNIQUE (receipt_id),
     CONSTRAINT fk_oauth_system_ceremonies_member FOREIGN KEY (member_id)
         REFERENCES public.users (id) ON DELETE RESTRICT,
     CONSTRAINT fk_oauth_system_ceremonies_provider FOREIGN KEY (provider_id)
@@ -279,11 +278,19 @@ CREATE TABLE public.oauth_system_ceremonies (
     CONSTRAINT chk_oauth_system_ceremonies_expiry CHECK (expires_at > created_at)
 );
 
+CREATE UNIQUE INDEX uq_oauth_system_ceremonies_receipt
+    ON public.oauth_system_ceremonies (receipt_id) WHERE close_cause = 'logout';
+
 CREATE INDEX idx_oauth_system_ceremonies_member
     ON public.oauth_system_ceremonies (member_id, factor_epoch, state);
 
 CREATE INDEX idx_oauth_system_ceremonies_expiry
     ON public.oauth_system_ceremonies (expires_at);
+
+-- A step-up is bound to the sign-in that asked for it: another sign-in of the same member cannot complete it.
+ALTER TABLE public.member_mfa_challenges
+    ADD COLUMN ceremony_id UUID NULL,
+    ADD CONSTRAINT chk_member_mfa_challenges_ceremony CHECK (ceremony_id IS NULL OR purpose = 'STEP_UP');
 
 -- One authority per exact sign-in, client, entry, workspace, action and validity pins. An ended row stays until the
 -- sign-in ends, so an outstanding code can never recreate the action it lost.

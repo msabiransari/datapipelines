@@ -1,5 +1,6 @@
 package co.datapipelines.auth
 
+import co.datapipelines.auth.oauth.FactorChangeOrigin
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionStatus
 import org.springframework.transaction.support.TransactionTemplate
@@ -192,6 +193,7 @@ class MfaService(
             now = now,
             providerPin = principal.providerPin,
             bindingPin = principal.bindingPin,
+            ceremonyId = principal.ceremonyId,
         )
     }
 
@@ -200,9 +202,10 @@ class MfaService(
         rawTxToken: String?,
         expectedPurpose: MfaChallengePurpose,
         authenticatedUserId: UUID? = null,
+        ceremonyId: UUID? = null,
     ): PreSessionState {
         val challenge = loadOpenChallenge(rawTxToken) ?: return PreSessionState.MissingOrExpired
-        if (!purposeMatches(challenge, expectedPurpose, authenticatedUserId)) return PreSessionState.MissingOrExpired
+        if (!purposeMatches(challenge, expectedPurpose, Verifier(authenticatedUserId, ceremonyId))) return PreSessionState.MissingOrExpired
         val user = userRepository.findById(challenge.memberId) ?: return PreSessionState.MissingOrExpired
         if (!user.isHuman || !user.isActive) return PreSessionState.UserInactive
         if (requiresPasswordFirst(challenge, user) && expectedPurpose != MfaChallengePurpose.LOGIN_PASSWORD) {
@@ -362,12 +365,12 @@ class MfaService(
         val peek = loadOpenChallenge(rawTxToken)
         enforceRateLimit(peek?.memberId ?: authenticatedPrincipal?.userId, clientIp)
         if (peek == null) return VerifyResult.MissingOrExpired
-        if (!isChallengeVerifiableBy(peek, authenticatedPrincipal?.userId)) return VerifyResult.MissingOrExpired
+        if (!isChallengeVerifiableBy(peek, Verifier.of(authenticatedPrincipal))) return VerifyResult.MissingOrExpired
         val txDigest = MfaTokens.sha256Hex(rawTxToken!!)
         val now = clock()
         val outcome =
             tx.execute {
-                verifyChallengeTx(txDigest, submittedCode, authenticatedPrincipal?.userId, now)
+                verifyChallengeTx(txDigest, submittedCode, Verifier.of(authenticatedPrincipal), now)
             }
         return finishChallenge(outcome, authenticatedPrincipal, now, sourceIp, userAgent)
     }
@@ -430,22 +433,24 @@ class MfaService(
         val now = clock()
         val outcome =
             tx.execute {
-                verifyReplacementTx(principal.userId, txDigest, submittedCode, now)
+                verifyReplacementTx(principal, txDigest, submittedCode, now)
             }
         return when (outcome) {
             is ReplaceVerifyTxOutcome.Replaced -> {
                 val primaryAt = principal.primaryAtEpochSeconds?.let(Instant::ofEpochSecond) ?: now
+                val loginMethod = principal.loginMethod ?: LoginMethod.PWD
                 val session =
                     loginCompletion.rotateAssuredSession(
                         user = outcome.user,
                         activeWorkspace = principal.workspace?.name ?: principal.workspaceName,
-                        loginMethod = principal.loginMethod ?: LoginMethod.PWD,
+                        loginMethod = loginMethod,
                         factorEpoch = outcome.newEpoch,
                         primaryAuthenticatedAt = primaryAt,
                         now = now,
                         returnTo = MfaLoginCompletion.DASHBOARD_PATH,
                         providerPin = principal.providerPin,
                         bindingPin = principal.bindingPin,
+                        signIn = outcome.signIn,
                     )
                 VerifyResult.Verified(session)
             }
@@ -575,6 +580,7 @@ class MfaService(
         now: Instant,
         providerPin: ProviderPin? = null,
         bindingPin: LoginBindingPin? = null,
+        ceremonyId: UUID? = null,
     ): PreSessionStarted {
         val rawToken = MfaTokens.generateOpaqueToken()
         val digest = MfaTokens.sha256Hex(rawToken)
@@ -596,6 +602,7 @@ class MfaService(
             expiresAt = now.plusSeconds(MfaTokens.CHALLENGE_TTL_SECONDS),
             providerPin = providerPin,
             bindingPin = bindingPin,
+            ceremonyId = ceremonyId,
         )
         return PreSessionStarted(rawToken, purpose, pathFor(purpose))
     }
@@ -622,23 +629,34 @@ class MfaService(
             challenge.expiresAt.isAfter(now) &&
             challenge.failedAttempts < challenge.maxAttempts
 
+    /** Who answers a challenge: the signed-in member and the sign-in their cookie names, both null before sign-in. */
+    private data class Verifier(
+        val userId: UUID?,
+        val ceremonyId: UUID?,
+    ) {
+        companion object {
+            fun of(principal: AuthenticatedPrincipal?) = Verifier(principal?.userId, principal?.ceremonyId)
+        }
+    }
+
     private fun purposeMatches(
         challenge: MfaChallenge,
         expected: MfaChallengePurpose,
-        authenticatedUserId: UUID?,
+        verifier: Verifier,
     ): Boolean =
         when (expected) {
-            MfaChallengePurpose.LOGIN_CHALLENGE -> isChallengeVerifiableBy(challenge, authenticatedUserId)
+            MfaChallengePurpose.LOGIN_CHALLENGE -> isChallengeVerifiableBy(challenge, verifier)
             else -> challenge.purpose == expected
         }
 
+    /** A step-up belongs to the one sign-in that started it (#1239): another sign-in of the same member cannot answer it. */
     private fun isChallengeVerifiableBy(
         challenge: MfaChallenge,
-        authenticatedUserId: UUID?,
+        verifier: Verifier,
     ): Boolean =
         when (challenge.purpose) {
             MfaChallengePurpose.LOGIN_CHALLENGE -> true
-            MfaChallengePurpose.STEP_UP -> authenticatedUserId != null && authenticatedUserId == challenge.memberId
+            MfaChallengePurpose.STEP_UP -> verifier.userId == challenge.memberId && verifier.ceremonyId == challenge.ceremonyId
             else -> false
         }
 
@@ -823,12 +841,12 @@ class MfaService(
     private fun verifyChallengeTx(
         txDigest: String,
         submittedCode: String,
-        authenticatedUserId: UUID?,
+        verifier: Verifier,
         now: Instant,
     ): ChallengeTxOutcome {
         // Lock order (C6): challenge row, then the authenticator row (activeFactorOrNull's FOR UPDATE).
         val challenge = repository.findChallengeForUpdate(txDigest) ?: return ChallengeTxOutcome.MissingOrExpired
-        if (!isOpen(challenge, now) || !isChallengeVerifiableBy(challenge, authenticatedUserId)) {
+        if (!isOpen(challenge, now) || !isChallengeVerifiableBy(challenge, verifier)) {
             return ChallengeTxOutcome.MissingOrExpired
         }
         val user = userRepository.findById(challenge.memberId) ?: return ChallengeTxOutcome.MissingOrExpired
@@ -838,6 +856,7 @@ class MfaService(
             return ChallengeTxOutcome.PasswordChangeRequired
         }
         val factor = activeFactorOrNull(user.id) ?: return ChallengeTxOutcome.MissingOrExpired
+        if (!holdsLiveSignIn(challenge)) return ChallengeTxOutcome.MissingOrExpired
         val seed = sealer.open(user.id, factor.secretSealed!!, factor.encryptionKeyVersion!!)
         val step = TotpEngine.verify(seed, submittedCode, now, lastAcceptedStep = factor.lastAcceptedStep)
         if (step == null || !repository.advanceAcceptedStep(user.id, step, now)) {
@@ -851,6 +870,12 @@ class MfaService(
             details = mapOf("purpose" to challenge.purpose.wire),
         )
         return ChallengeTxOutcome.Accepted(user, challenge, factor.epoch)
+    }
+
+    /** A bound step-up needs its sign-in live under the locked authenticator; an unbound or login challenge names none. */
+    private fun holdsLiveSignIn(challenge: MfaChallenge): Boolean {
+        val ceremonyId = challenge.ceremonyId ?: return true
+        return repository.readLiveSessionAuthority(challenge.memberId, ceremonyId)?.holdsSignIn == true
     }
 
     private fun activeFactorOrNull(userId: UUID): MemberAuthenticator? {
@@ -880,6 +905,7 @@ class MfaService(
                             returnTo = outcome.challenge.returnTo,
                             providerPin = authenticatedPrincipal?.providerPin ?: outcome.challenge.providerPin,
                             bindingPin = authenticatedPrincipal?.bindingPin ?: outcome.challenge.bindingPin,
+                            signIn = SessionSignIn.of(authenticatedPrincipal),
                         )
                     } else {
                         loginCompletion.completeLogin(outcome.user, outcome.challenge, outcome.epoch, now, sourceIp, userAgent)
@@ -998,6 +1024,7 @@ class MfaService(
         data class Replaced(
             val user: User,
             val newEpoch: Int,
+            val signIn: SessionSignIn?,
         ) : ReplaceVerifyTxOutcome
 
         data object MissingOrExpired : ReplaceVerifyTxOutcome
@@ -1010,11 +1037,12 @@ class MfaService(
     }
 
     private fun verifyReplacementTx(
-        memberId: UUID,
+        principal: AuthenticatedPrincipal,
         txDigest: String,
         submittedCode: String,
         now: Instant,
     ): ReplaceVerifyTxOutcome {
+        val memberId = principal.userId
         // Lock order (C6): challenge row, then the authenticator row (the replacing update).
         val challenge = repository.findChallengeForUpdate(txDigest) ?: return ReplaceVerifyTxOutcome.MissingOrExpired
         if (!isOpen(challenge, now) || challenge.purpose != MfaChallengePurpose.REPLACE || challenge.memberId != memberId) {
@@ -1030,24 +1058,34 @@ class MfaService(
             val attempts = repository.incrementChallengeFailures(challenge.id)
             return ReplaceVerifyTxOutcome.Rejected(exhausted = attempts >= challenge.maxAttempts)
         }
-        val expectedEpoch = challenge.authorizedFactorEpoch
         val newEpoch =
-            if (expectedEpoch != null) {
-                repository.replaceActiveAuthenticator(memberId, expectedEpoch, pendingSealed, pendingVersion, step, now)
-            } else {
-                null
+            challenge.authorizedFactorEpoch?.let {
+                repository.replaceActiveAuthenticator(memberId, it, pendingSealed, pendingVersion, step, now)
             }
         if (newEpoch == null) {
             repository.consumeChallenge(challenge.id, now)
             return ReplaceVerifyTxOutcome.MissingOrExpired
         }
         if (!repository.consumeChallenge(challenge.id, now)) return ReplaceVerifyTxOutcome.MissingOrExpired
+        return replaced(principal, user, newEpoch, now)
+    }
+
+    private fun replaced(
+        principal: AuthenticatedPrincipal,
+        user: User,
+        newEpoch: Int,
+        now: Instant,
+    ): ReplaceVerifyTxOutcome {
         auditLogger.log(
             event = MfaAuditEvents.FACTOR_ENROLLED,
-            userId = memberId,
+            userId = user.id,
             details = mapOf("stage" to "verified", "reason" to "replacement", "epoch" to newEpoch),
         )
-        return ReplaceVerifyTxOutcome.Replaced(user, newEpoch)
+        // #1239: the replaced epoch's sign-ins end with the epoch change itself, and this session gets a new one under it.
+        resetHooks.forEach { it.onFactorReset(user.id, newEpoch, FactorChangeOrigin.MEMBER) }
+        val method = principal.loginMethod ?: LoginMethod.PWD
+        val signIn = loginCompletion.signInAfterReplacement(user, method, principal.providerPin, newEpoch, now)
+        return ReplaceVerifyTxOutcome.Replaced(user, newEpoch, signIn)
     }
 
     private fun enforceRateLimit(

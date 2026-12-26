@@ -71,6 +71,7 @@ class NewOauthReceipt(
 class OauthReceiptRow(
     val id: UUID,
     val trigger: OauthTrigger,
+    val commandKey: ByteArray,
     val commandDigest: ByteArray,
     val origin: OauthOrigin,
     val state: String,
@@ -84,6 +85,13 @@ data class OauthReceiptTargetRow(
     val revision: Long,
     val transitionId: UUID?,
     val settled: Boolean,
+)
+
+/** One row a receipt still has to close, at the revision it was read. */
+data class OauthPendingTarget(
+    val kind: OauthTargetKind,
+    val id: String,
+    val revision: Long,
 )
 
 /** A family, originating authority or signing key as a closure reads it: its live revision and whether it is still open. */

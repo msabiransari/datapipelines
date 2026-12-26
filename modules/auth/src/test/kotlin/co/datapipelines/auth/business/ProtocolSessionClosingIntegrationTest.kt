@@ -92,12 +92,15 @@ class ProtocolSessionClosingIntegrationTest {
         )
         run(
             "INSERT INTO business_auth.page_proofs (id, session_id, client_id, context_revision, proof_digest, proof_sealed, " +
-                "encryption_key_version, created_at) VALUES (gen_random_uuid(), ?, ?, 1, sha256(?::text::bytea), 'sealed'::bytea, 1, now())",
+                "encryption_key_version, created_at) VALUES (gen_random_uuid(), ?, ?, 1, sha256(?::text::bytea), " +
+                "'sealed'::bytea, 1, now())",
             listOf(sid, owner, sid),
         )
         run(
-            "INSERT INTO business_auth.opening_grants (id, grant_digest, code_id, family_id, browser_digest, client_id, origin, audience, " +
-                "principal_id, restore_epoch, created_at, expires_at) VALUES (gen_random_uuid(), sha256(?::text::bytea), gen_random_uuid(), " +
+            "INSERT INTO business_auth.opening_grants (id, grant_digest, code_id, family_id, browser_digest, client_id, origin, " +
+                "audience, " +
+                "principal_id, restore_epoch, created_at, expires_at) VALUES (gen_random_uuid(), " +
+                "sha256(?::text::bytea), gen_random_uuid(), " +
                 "?, sha256('b'), ?, 'https://client.example', 'https://dp.example', ?, 1, now(), now() + INTERVAL '60 seconds')",
             listOf(sid, family, owner, subject),
         )

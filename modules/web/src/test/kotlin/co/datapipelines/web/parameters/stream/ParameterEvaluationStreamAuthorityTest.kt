@@ -30,6 +30,7 @@ import java.util.UUID
  */
 class ParameterEvaluationStreamAuthorityTest {
     private val userId = UUID.randomUUID()
+    private val signIn = UUID.randomUUID()
     private val opening = WorkspaceContext(UUID.randomUUID(), "alpha", WorkspaceRole.VIEWER)
     private val liveness = mockk<PrincipalLiveness>()
     private val workspaces = mockk<WorkspaceService>()
@@ -46,6 +47,7 @@ class ParameterEvaluationStreamAuthorityTest {
             authMethod = AuthMethod.OIDC,
             workspace = opening,
             mfaEpoch = 1,
+            ceremonyId = signIn,
         )
 
     private fun establishLiveSubscriber(
@@ -53,7 +55,7 @@ class ParameterEvaluationStreamAuthorityTest {
         factorEpoch: Int? = 1,
     ) {
         every { liveness.check(userId, null) } returns null
-        every { mfaRepository.readLiveSessionAuthority(userId) } returns
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns
             LiveSessionAuthority(
                 userId = userId,
                 isActive = true,
@@ -62,6 +64,7 @@ class ParameterEvaluationStreamAuthorityTest {
                 factorStatus = factorStatus,
                 factorEpoch = factorEpoch,
                 holdsDirectoryLogin = true,
+                holdsSignIn = true,
             )
         every { users.snapshot(userId) } returns
             User(
@@ -186,7 +189,7 @@ class ParameterEvaluationStreamAuthorityTest {
         establishLiveSubscriber(factorStatus = MfaFactorStatus.ACTIVE, factorEpoch = 1)
         authority.verdict(subscriber.copy(mfaEpoch = null)) shouldBe StreamVerdict.REVOKED
 
-        every { mfaRepository.readLiveSessionAuthority(userId) } throws DataAccessResourceFailureException("primary down")
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } throws DataAccessResourceFailureException("primary down")
         authority.verdict(subscriber) shouldBe StreamVerdict.REVOKED
     }
 }

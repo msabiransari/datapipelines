@@ -3304,8 +3304,10 @@ creation, truncation or history-rewrite grants on these objects.
 
 The System side of the OAuth authorization server. Every table is local to one deployment and is never promoted. No column
 holds a readable code, state, nonce, verifier, assertion, token or private key: those values are kept as SHA-256 digests, and a
-private signing key only as sealed bytes under the application's encryption key. V81 creates no client, key or grant, and the
-stock production assembly writes none of these tables until its activation.
+private signing key only as sealed bytes under the application's encryption key. V81 creates no client, key or grant. The stock
+production assembly writes two of these tables: every completed System sign-in records one `oauth_system_ceremonies` row, and
+every sign-out or factor change records its `oauth_revocations` receipt ([Authentication §6.5](auth.md#65-logout)). It writes
+none of the others until its activation.
 
 | Table | One row is | Rules the schema enforces |
 |---|---|---|
@@ -3314,7 +3316,7 @@ stock production assembly writes none of these tables until its activation.
 | `oauth_system_service_keys` | One pinned RSA public key of a confidential registration | One row per client and `kid`; a public key only. |
 | `oauth_system_delegation_keys` | One pinned RSA public key of a delegation registration | As the row above, for the delegation profile. |
 | `oauth_system_admissions` | What one person or service may reach through a client: one workspace under a role ceiling, or the System scope | One live admission per client, subject and scope. |
-| `oauth_system_ceremonies` | One completed System sign-in with its management factor, by login method and time | `LIVE` until logout, a factor replacement or reset, or its expiry closes it with the cause. |
+| `oauth_system_ceremonies` | One completed System sign-in with its management factor, by login method and time | `LIVE` until logout, a factor replacement or reset, or its expiry closes it with the cause. Its `expires_at` is the session cookie's `exp` and is never extended. A logout has a receipt of its own (`uq_oauth_system_ceremonies_receipt`, only for the `logout` cause); one factor change names one receipt for every sign-in it ends. |
 | `oauth_system_origin_authorities` | One originating action authority: the member, client, scope and ceremony a grant came from | `LIVE` until a member withdrawal, a sign-in closure, a factor change or a pin change ends it. |
 | `oauth_signing_keys` | One issuer signing key of the System side (`kid` `system-<uuid>`) | At most one `SIGNING` key per token type. Only a `SIGNING` row holds sealed private bytes. |
 | `oauth_attempts` | One authorization attempt between its request and its code | Digests of locator and state only, the exact request pins, one bounded expiry. |
@@ -3704,7 +3706,7 @@ Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1
 | `oauth_system_ceremonies` | `pk_oauth_system_ceremonies` | via PK | V81 (#1239): `id` |
 | `oauth_system_ceremonies` | `idx_oauth_system_ceremonies_expiry` | explicit | V81 (#1239): `expires_at` |
 | `oauth_system_ceremonies` | `idx_oauth_system_ceremonies_member` | explicit | V81 (#1239): `member_id, factor_epoch, state` |
-| `oauth_system_ceremonies` | `uq_oauth_system_ceremonies_receipt` | via UNIQUE | V81 (#1239): `receipt_id` |
+| `oauth_system_ceremonies` | `uq_oauth_system_ceremonies_receipt` | explicit (partial unique) | V81 (#1239): `receipt_id` where the cause is `logout` |
 | `oauth_system_clients` | `pk_oauth_system_clients` | via PK | V81 (#1239): `id` |
 | `oauth_system_clients` | `idx_oauth_system_clients_owner` | explicit | V81 (#1239): `owner_user_id, state` |
 | `oauth_system_clients` | `uq_oauth_system_clients_id_kind` | via UNIQUE | V81 (#1239): `id, kind` |
@@ -5032,7 +5034,9 @@ COMMIT;
 ```
 <!-- v7-business-rollback:end -->
 
-**Rolling back V81 to V80** (after the block above, with every application instance stopped):
+**Rolling back V81 to V80** (after the block above, with every application instance stopped). Every completed sign-in after the
+upgrade records a row this block counts, so it refuses from the first sign-in on; from then the way back is the checkpoint taken
+before V81:
 
 <!-- v81-rollback:start -->
 ```sql
@@ -5092,6 +5096,10 @@ ALTER TABLE public.write_transitions
         CHECK (proof_expires_at > created_at AND proof_expires_at <= created_at + INTERVAL '5 minutes');
 
 ALTER TABLE public.auth_system_entries DROP CONSTRAINT fk_auth_system_entries_client;
+
+ALTER TABLE public.member_mfa_challenges
+    DROP CONSTRAINT chk_member_mfa_challenges_ceremony,
+    DROP COLUMN ceremony_id;
 
 DROP TABLE
     public.oauth_assertion_ids,
@@ -5285,9 +5293,31 @@ The hourly retention tick's `mfa` step (`MfaRetentionPurge`, #1237) reclaims exp
 
 **Credential pin (#1337, V78).** `member_mfa_challenges.auth_binding_id UUID NULL` and `auth_binding_revision BIGINT NULL` carry the directory binding of a provider sign-in; `chk_member_mfa_challenges_binding_pin` requires both null or both set with a revision of at least 1. Completion refuses unless that binding is still `ACTIVE` at that revision. There is no foreign key: a reset revokes the binding and the comparison ends the ceremony.
 
+**Sign-in binding (#1239, V81).** `member_mfa_challenges.ceremony_id UUID NULL` names the recorded sign-in (`oauth_system_ceremonies`, §4.104) of the session that asked for a step-up; `chk_member_mfa_challenges_ceremony` allows it on `STEP_UP` rows only. Another sign-in of the same member cannot answer that challenge, and completion refuses once the sign-in has ended. There is no foreign key: a challenge is purged on its own expiry.
+
 **Provider pin (#1293 round 5, V77, R5-D3).** `member_mfa_challenges.provider_id UUID NULL` and `provider_revision BIGINT NULL` carry the provider pin of a provider sign-in from the callback to MFA completion. `chk_member_mfa_challenges_provider_pin` requires both null (a local password challenge) or both set with a revision of at least 1. There is no foreign key and no index: completion reads the provider row by this id `FOR SHARE` and refuses unless it is usable for System at exactly this revision. A provider challenge without a pin is refused. The `provider` column stays, for audit text only.
 
 Challenges carry only the current ceremony's state; `REPLACE` rows also carry `authorized_factor_epoch` (`INTEGER NULL`, constrained `>= 1` on `REPLACE` and `NULL` otherwise by `chk_member_mfa_challenges_authorized_epoch`) so completion atomically checks the authorizing authenticator's `epoch`. The member's pending first-sign-in notice lives on `public.users` (§4.1) and survives expiry or deletion of a challenge.
+
+### 8.8 OAuth closure receipts and expired evidence (#1239)
+
+Two steps of the hourly retention tick, after `mfa`, both counted as `datapipelines.scheduled_jobs.tick_failed{job=oauth_retention}`.
+
+**`oauth_closures`** completes `public.oauth_revocations` rows in state `PENDING`: a logout, a factor change or the end of an originating action leaves one when credentials derived from it are still open. The step leases up to 50 due receipts for two minutes (`lease_id`, `lease_until`), so two instances never repeat one another's work and a lost instance is replaced when its lease ends. Each receipt closes its open families and live originating actions through the write fences, at most 50 targets a transaction and 20 transactions a turn. It is `SETTLED` only once every write admitted before the close has ended; until then it is due again after 5 s, doubling to at most 1 h. A row that an earlier receipt closed and still waits for is waited for by the later receipt too. Without an installed write-recovery runtime the step does nothing and receipts stay `PENDING`.
+
+**`oauth_evidence`** deletes expired rows in batches of 500, at most 20 per table and tick, children before parents, by the primary's clock:
+
+| Table | Kept after `expires_at` | Not deleted while |
+|---|---|---|
+| `oauth_assertion_ids` | 0 | — |
+| `oauth_grants` (its `oauth_grant_authorities` cascade) | 30 days | a child grant or an `oauth_write_provenance` row names it, or an unsettled receipt waits for its family |
+| `oauth_codes` | 30 days | a grant names it |
+| `oauth_attempts` | 1 day | a code names it |
+| `oauth_families` | 30 days | a grant or code names it, or an unsettled receipt waits for it |
+| `oauth_system_origin_authorities` | 30 days | a family or grant names it, or an unsettled receipt waits for it |
+| `oauth_system_ceremonies` | 30 days | an attempt, code, family, grant or originating action names it, or its receipt is `PENDING` |
+
+A grant that admitted a write therefore keeps its whole lineage. Receipts, their targets, write provenance and signing keys are never deleted; the runtime login holds no `DELETE` on them. The horizons are code constants beside the job.
 
 ---
 
@@ -5317,7 +5347,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-26 | v1.112 | V81 / Business V7 (#1239, OAuth grants) | **§4.104, §4B, §5, §5A, §5A.1 and §7.22** add the eighteen System and seventeen Business tables of the OAuth authorization server, the protocol columns of `business_auth.sessions`, the restrictive client reference of [§4.97](#497-auth_system_entries-1338-v79), `uq_users_id_kind`, the stored-only `oauth_internal` transition proof kind and the tested rollback blocks. No existing row changes. |
+| 2026-12-26 | v1.112 | V81 / Business V7 (#1239, OAuth grants) | **§4.104, §4B, §5, §5A, §5A.1 and §7.22** add the eighteen System and seventeen Business tables of the OAuth authorization server, the protocol columns of `business_auth.sessions`, the restrictive client reference of [§4.97](#497-auth_system_entries-1338-v79), `uq_users_id_kind`, the stored-only `oauth_internal` transition proof kind and the tested rollback blocks. **§8.7** adds `member_mfa_challenges.ceremony_id`, the recorded sign-in a step-up belongs to. No existing row changes. |
 | 2026-12-24 | v1.111 | Configuration API (#1365) — renumbered at merge after #1020's v1.93 | §4.102 permits preview failures in the unreleased V80 audit table. |
 | 2026-12-23 | v1.110 | configuration refresh (#1363) — renumbered at merge after #1020's v1.93 | **§4.103** states what each time of an instance row means and which write moves it. `chk_system_config_instance_times` compares `expires_at` with `sampled_at` instead of `observed_at`, so an instance can record a failed attempt after its last sample expired. A reading that disagrees with its target is such an attempt: `observations_json` keeps it under `attempt`, apart from the last successful sample. V80 is edited in place: it has not been released. |
 | 2026-12-23 | v1.109 | configuration commands (#1362, round 3) — renumbered at merge after #1020's v1.93 | **§4.101** says a replay compares each `set` value within its JSON number kind and reads the kind from the receipt's result revision, because JSONB respells `command_json`. **§4.102** states that a refused mutation attempts one failure row where storage permits: none on a database that never started and holds no history, one with NULL target columns on an initialized copy whose completion marker is missing or reset, and none for a read or a usage error. No DDL change. |

@@ -127,9 +127,8 @@ class ExecutionStreamAuthority(
         // is, the same cut a fresh request would meet at the credential filter. What reaches
         // here is the standing itself.
         if (liveness.check(subscriber.userId, pin = null) != null) return false
-        if (LiveSessionAssurance.check(mfaRepository, subscriber.userId, subscriber.mfaEpoch) !is LiveSessionAuthorityOutcome.Valid) {
-            return false
-        }
+        val session = LiveSessionAssurance.check(mfaRepository, subscriber.userId, subscriber.mfaEpoch, subscriber.ceremonyId)
+        if (session !is LiveSessionAuthorityOutcome.Valid) return false
         if (!LiveBindingPin.judge(subscriber, sharedLoginDirectory).admits) return false
         val user = users.snapshot(subscriber.userId) ?: return false
         // The identity refresh FIRST: `is_admin` is a per-request read on the request path

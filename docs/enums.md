@@ -1518,6 +1518,7 @@ The caller, proof actor, and principal receiving the login or session cannot app
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-26 | v1.93 | 1239 (#1239, OAuth grants) | The states, causes, triggers and origins of the OAuth tables, the protocol session states, and the stored-only `oauth_internal` proof kind. |
 | 2026-12-24 | v1.92 | 1338 round 4 (#1338, browser entry approval) | New `client_entries_must_be_ended` (409). Internal writer and closure: `repair_client_not_fresh` replaces `repair_application_exists`, `closure_unproven` replaces `closure_not_recorded`. `entry_approvals_must_be_withdrawn` is now listed. |
 | 2026-12-24 | v1.91 | 1337 r11 (#1337, shared login directory) | `auth.login.identity_mismatch` now covers every ownership refusal at sign-in and records its class in `details.reason` (`local_only_account`, `linked_to_another_credential`, `cross_registration` and the four directory ownership reasons). New `auth.session.login_identity_inactive`: a session ended because its directory login no longer maps the account. |
 | 2026-12-23 | v1.90 | 1338 round 2 (#1338, browser entry approval) | Internal writer reasons: a repair never reuses an application it does not name (`repair_application_exists`); `entry_parent_missing` also covers a retained application that does not exist. |

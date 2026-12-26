@@ -135,10 +135,14 @@ class OauthRevocationRepository(
             mapOf("id" to receiptId),
         )
 
-    /** Leases up to [limit] due receipts; a receipt whose holder died is due again when its lease ends. */
+    /**
+     * Leases up to [limit] due receipts, or only the pending receipt [only]; a receipt whose holder died is due again when
+     * its lease ends.
+     */
     fun lease(
         limit: Int,
         lease: Duration,
+        only: UUID? = null,
     ): List<OauthReceiptLease> {
         val leaseId = UUID.randomUUID()
         return jdbc.query(
@@ -151,14 +155,14 @@ class OauthRevocationRepository(
                    SELECT due.id
                      FROM $receipts AS due
                     WHERE due.state = 'PENDING'
-                      AND due.next_attempt_at <= pg_catalog.clock_timestamp()
+                      AND ${if (only == null) "due.next_attempt_at <= pg_catalog.clock_timestamp()" else "due.id = :only"}
                       AND (due.lease_id IS NULL OR due.lease_until < pg_catalog.clock_timestamp())
                     ORDER BY due.next_attempt_at, due.id
                     LIMIT :limit
                       FOR UPDATE SKIP LOCKED)
             RETURNING receipt.id, receipt.lease_until
             """.trimIndent(),
-            mapOf("lease" to leaseId, "leaseMs" to lease.toMillis(), "limit" to limit),
+            mapOf("lease" to leaseId, "leaseMs" to lease.toMillis(), "limit" to limit, "only" to only),
         ) { rs, _ ->
             OauthReceiptLease(
                 rs.getObject("id", UUID::class.java),
@@ -191,6 +195,72 @@ class OauthRevocationRepository(
                 "maximum" to maximum.toMillis(),
             ),
         )
+
+    /**
+     * Up to [limit] targets a sign-in receipt still has to close, in a stable order: every open family and live authority
+     * derived from its sign-ins, and every closed one an earlier receipt still waits for, so this receipt waits as well.
+     * A receipt of another trigger names its targets when it is opened and has none here.
+     */
+    fun unattachedTargets(
+        receipt: OauthReceiptRow,
+        limit: Int,
+    ): List<OauthPendingTarget> {
+        val scope = derivedScope(receipt) ?: return emptyList()
+        return jdbc.query(
+            """
+            SELECT found.kind, found.id, found.revision
+              FROM (SELECT f.kind, f.id::text AS id, f.revision, f.state = 'OPEN' AS open
+                      FROM public.oauth_families f WHERE ${scope.families}
+                    UNION ALL
+                    SELECT 'origin_authority', a.id::text, a.revision, a.state = 'LIVE'
+                      FROM public.oauth_system_origin_authorities a WHERE ${scope.authorities}) AS found
+             WHERE NOT EXISTS (SELECT 1 FROM $targets own
+                                WHERE own.revocation_id = :receipt AND own.target_kind = found.kind AND own.target_id = found.id)
+               AND (found.open OR EXISTS (SELECT 1 FROM $targets other
+                                           WHERE other.target_kind = found.kind AND other.target_id = found.id
+                                             AND other.settled_at IS NULL))
+             ORDER BY found.kind, found.id
+             LIMIT :limit
+            """.trimIndent(),
+            scope.params + mapOf("receipt" to receipt.id, "limit" to limit),
+        ) { rs, _ -> OauthPendingTarget(OauthTargetKind.fromWire(rs.getString("kind")), rs.getString("id"), rs.getLong("revision")) }
+    }
+
+    private class DerivedScope(
+        val families: String,
+        val authorities: String,
+        val params: Map<String, Any?>,
+    )
+
+    private fun derivedScope(receipt: OauthReceiptRow): DerivedScope? {
+        val origin = receipt.origin
+        return when (receipt.trigger) {
+            OauthTrigger.SIGN_IN_CLOSURE -> {
+                DerivedScope("f.ceremony_id = :ceremony", "a.ceremony_id = :ceremony", mapOf("ceremony" to origin.ceremonyId))
+            }
+
+            OauthTrigger.FACTOR_RESET -> {
+                DerivedScope(
+                    "f.subject_user_id = :member AND f.factor_epoch <= :epoch",
+                    "a.ceremony_id IN (SELECT c.id FROM public.oauth_system_ceremonies c " +
+                        "WHERE c.member_id = :member AND c.factor_epoch <= :epoch)",
+                    mapOf("member" to origin.subjectId, "epoch" to origin.retiredFactorEpoch),
+                )
+            }
+
+            OauthTrigger.ACTION_WITHDRAWAL -> {
+                DerivedScope("f.authority_id = :authority", "a.id = :authority", mapOf("authority" to origin.authorityId))
+            }
+
+            OauthTrigger.TOKEN_REVOKE,
+            OauthTrigger.CODE_REPLAY,
+            OauthTrigger.SIGNING_KEY_RETIREMENT,
+            OauthTrigger.CONSENT_WITHDRAWAL,
+            -> {
+                null
+            }
+        }
+    }
 
     /** Reads the row [kind] and [targetId] name, or null. */
     fun closable(
@@ -306,7 +376,7 @@ class OauthRevocationRepository(
 
     private fun columns(): String {
         val system = if (side == OauthSide.SYSTEM) ", retired_factor_epoch, ceremony_id, authority_id" else ""
-        return "id, trigger_kind, command_digest, origin_kind, origin_client_id, origin_operator_ref, " +
+        return "id, trigger_kind, command_key, command_digest, origin_kind, origin_client_id, origin_operator_ref, " +
             "${side.subjectColumn} AS subject, correlation_id, state, sealed_at IS NOT NULL AS sealed$system"
     }
 
@@ -316,6 +386,7 @@ class OauthRevocationRepository(
             OauthReceiptRow(
                 id = rs.getObject("id", UUID::class.java),
                 trigger = OauthTrigger.fromWire(rs.getString("trigger_kind")),
+                commandKey = rs.getBytes("command_key"),
                 commandDigest = rs.getBytes("command_digest"),
                 origin =
                     OauthOrigin(

@@ -142,6 +142,11 @@ data class AuthenticatedPrincipal(
     val providerPin: ProviderPin? = null,
     /** #1337: the shared login directory credential a provider session came from; checked and copied like [providerPin]. */
     val bindingPin: LoginBindingPin? = null,
+    /**
+     * #1239: the server-side sign-in (`sign_in`) this session belongs to, live on every request. Null for a session issued
+     * before sign-ins were recorded: it keeps ordinary management, and no OAuth credential can be derived from it.
+     */
+    val ceremonyId: UUID? = null,
 ) {
     /**
      * True when this principal is an `endpoint` key (§7.7): its authority is [KeyRole.API_CALLER]

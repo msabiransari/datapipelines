@@ -41,13 +41,16 @@ class MfaLoginCompletionTest {
         val users = mockk<UserService>(relaxUnitFun = true)
         val repository = mockk<MfaRepository>()
         every { repository.takeNewUserNotice(user.id) } returns taken
+        val signIn = UUID.randomUUID()
         val jwt = mockk<JwtService>()
-        every { jwt.issue(any(), any(), any(), any(), any(), any(), any()) } returns "test-session"
+        every { jwt.issue(any(), any(), any(), any(), any(), any(), 1_000L, any(), any(), any(), any(), signIn) } returns "test-session"
         val txManager = mockk<PlatformTransactionManager>(relaxUnitFun = true)
         every { txManager.getTransaction(any()) } returns SimpleTransactionStatus()
+        val signIns = mockk<SystemSignInOpener>()
+        every { signIns.open(user.id, LoginMethod.OIDC, any(), 1, Instant.EPOCH) } returns SessionSignIn(signIn, 1_000L)
         val notices = RecordingNotices()
 
-        MfaLoginCompletion(repository, workspaces, users, jwt, mockk(relaxUnitFun = true), txManager, notices)
+        MfaLoginCompletion(repository, workspaces, users, jwt, mockk(relaxUnitFun = true), txManager, signIns, notices)
             .completeLogin(user, challenge, factorEpoch = 1, now = Instant.EPOCH, sourceIp = null, userAgent = null)
 
         notices.calls shouldBe if (taken) listOf(Notice(user.id, "self-service via member-provider", "resolved")) else emptyList()

@@ -205,6 +205,7 @@ internal object RegistryContractFixtures {
             authMethod = AuthMethod.OIDC,
             superAdmin = true,
             mfaEpoch = mfaEpoch,
+            ceremonyId = E2eSession.openSignIn(harness.migrator, id, mfaEpoch),
         )
     }
 

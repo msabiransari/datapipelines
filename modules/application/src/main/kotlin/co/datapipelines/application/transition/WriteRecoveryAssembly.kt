@@ -93,6 +93,17 @@ class WriteRecoveryAssembly private constructor(
     internal fun oauthClosures(repository: OauthRevocationRepository): OauthClosureCoordinator =
         OauthClosureCoordinator(parts, OauthClosureDigests(parts.admissionDigests), JdbcOauthClosureLedger(repository))
 
+    /** The worker that completes the durable receipts of [repositories], one per installed side (#1239 §A.4). */
+    fun oauthMaintenance(
+        repositories: List<OauthRevocationRepository>,
+        limits: OauthClosureLimits = OauthClosureLimits(),
+    ): OauthClosureMaintenance {
+        require(repositories.distinctBy { it.side }.size == repositories.size) { "each side has one receipt store" }
+        return OauthClosureMaintenance(
+            repositories.map { OauthClosureWorker(oauthClosures(it), it, parts.transactions, limits) },
+        )
+    }
+
     override fun close() {
         runtime.close()
     }

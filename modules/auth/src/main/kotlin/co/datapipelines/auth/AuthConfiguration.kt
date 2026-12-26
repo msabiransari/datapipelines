@@ -1,5 +1,9 @@
 package co.datapipelines.auth
 
+import co.datapipelines.auth.oauth.SignInClosureNudge
+import co.datapipelines.auth.oauth.SystemCeremonyRepository
+import co.datapipelines.auth.oauth.SystemSignInClosing
+import co.datapipelines.auth.oauth.SystemSignOut
 import co.datapipelines.persistence.BatchingWriter
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.micrometer.core.instrument.MeterRegistry
@@ -255,6 +259,19 @@ class AuthConfiguration {
         clientAddressResolver: ClientAddressResolver,
     ): AuditLogoutHandler = AuditLogoutHandler(auditLogger, clientAddressResolver)
 
+    /** #1239 — the sign-out transaction; the closure worker, when the application has one, is told to run at once. */
+    @Bean
+    fun systemSignOut(
+        jdbc: NamedParameterJdbcTemplate,
+        systemSignInClosing: SystemSignInClosing,
+        auditLogger: AuditLogger,
+        @Qualifier("metadataTransactionManager") transactionManager: PlatformTransactionManager,
+        nudge: ObjectProvider<SignInClosureNudge>,
+    ): SystemSignOut =
+        SystemSignOut(SystemCeremonyRepository(jdbc), systemSignInClosing, auditLogger, transactionManager) {
+            nudge.getIfAvailable { SignInClosureNudge.NONE }
+        }
+
     @Bean
     fun authProviderRepository(
         jdbcTemplate: JdbcTemplate,
@@ -401,6 +418,8 @@ class AuthConfiguration {
         providerRepository: ObjectProvider<AuthProviderRepository>,
         businessRequestAuthorizer: ObjectProvider<BusinessRequestAuthorizer>,
         sharedLoginDirectory: ObjectProvider<SharedLoginDirectoryPort>,
+        systemSignOut: SystemSignOut,
+        authEntryPoint: AuthEntryPoint,
     ): AuthFilters =
         AuthFilters(
             apiKey = ApiKeyFilter(apiKeyService, apiKeyRepository, auditLogger, clientAddressResolver, authErrorWriter),
@@ -422,6 +441,7 @@ class AuthConfiguration {
                     authProperties = authProperties,
                     sharedLoginDirectory = sharedLoginDirectory.getIfAvailable(),
                 ),
+            signOut = SystemSignOutFilter(systemSignOut, clientAddressResolver, authEntryPoint),
             loginRateLimit =
                 LoginRateLimitFilter(
                     clientAddressResolver,

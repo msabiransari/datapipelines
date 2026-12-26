@@ -1,5 +1,6 @@
 package co.datapipelines.auth
 
+import co.datapipelines.auth.oauth.SignOutEvidence
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.nulls.shouldBeNull
@@ -44,6 +45,7 @@ class JwtFilterLivenessTest {
         )
 
     private val userId = UUID.randomUUID()
+    private val signIn = UUID.randomUUID()
     private val now = Instant.now()
     private val token =
         jwtService.issue(
@@ -51,6 +53,7 @@ class JwtFilterLivenessTest {
             mfaAtEpochSeconds = now.epochSecond,
             mfaEpoch = 1,
             primaryAtEpochSeconds = now.epochSecond,
+            ceremonyId = signIn,
         )
 
     private fun authority(
@@ -58,6 +61,7 @@ class JwtFilterLivenessTest {
         factorStatus: MfaFactorStatus? = MfaFactorStatus.ACTIVE,
         factorEpoch: Int? = 1,
         holdsDirectoryLogin: Boolean = true,
+        holdsSignIn: Boolean = true,
     ) = LiveSessionAuthority(
         userId = userId,
         isActive = isActive,
@@ -66,6 +70,7 @@ class JwtFilterLivenessTest {
         factorStatus = factorStatus,
         factorEpoch = factorEpoch,
         holdsDirectoryLogin = holdsDirectoryLogin,
+        holdsSignIn = holdsSignIn,
     )
 
     @AfterEach
@@ -84,11 +89,13 @@ class JwtFilterLivenessTest {
 
     /**
      * #834: every committed pre-upgrade session that carries MFA claims ([PreUpgradeSessions]: the old issuer's own
-     * signatures, 32- and 64-byte keys, password and provider sessions) authenticates through the upgraded filter under
-     * a clock pinned inside its window. The SAME signed principal is refused, cookie cleared, once revoked.
+     * signatures, 32- and 64-byte keys, password and provider sessions) still verifies through the upgraded filter under
+     * a clock pinned inside its window. Since #1239 a session must name a recorded sign-in and none of these does, so
+     * the answer is a fresh proof (`auth.mfa_required`), never `auth.session.invalid`: the signature and the claims were
+     * accepted. The SAME signed principal is refused as deactivated once its member is.
      */
     @Test
-    fun `a pre-upgrade session authenticates through the filter, and the same token is refused once its authority is revoked`() {
+    fun `a pre-upgrade session is asked for a fresh proof, and the same token is refused as deactivated once its member is`() {
         val subject = UUID.fromString(PreUpgradeSessions.USER_ID)
         PreUpgradeSessions.all.filter { it.member(JwtService.MFA_EPOCH_CLAIM) != null }.forEach { fixture ->
             withClue(fixture.name) {
@@ -97,18 +104,25 @@ class JwtFilterLivenessTest {
                 val pinnedService = JwtService(JwtProperties(secret), authProperties, Clock.fixed(at, ZoneOffset.UTC))
                 val repository = mockk<MfaRepository>()
                 val pinned = JwtAuthenticationFilter(pinnedService, repository, authProperties, ClientAddressResolver(emptyList()), { at })
-                val live = LiveSessionAuthority(subject, true, false, UserKind.HUMAN, MfaFactorStatus.ACTIVE, 3, holdsDirectoryLogin = true)
-                every { repository.readLiveSessionAuthority(subject) } returns live
+                val live =
+                    LiveSessionAuthority(
+                        subject,
+                        true,
+                        false,
+                        UserKind.HUMAN,
+                        MfaFactorStatus.ACTIVE,
+                        3,
+                        holdsDirectoryLogin = true,
+                        holdsSignIn = false,
+                    )
+                every { repository.readLiveSessionAuthority(subject, null) } returns live
 
-                run(fixture.token, pinned)
+                val (unbound, _) = run(fixture.token, pinned)
 
-                val principal = SecurityContextHolder.getContext().authentication?.principal as AuthenticatedPrincipal
-                principal.userId shouldBe subject
-                principal.email shouldBe "alice@company.example"
-                principal.mfaEpoch shouldBe 3
-                SecurityContextHolder.clearContext()
+                SecurityContextHolder.getContext().authentication.shouldBeNull()
+                (unbound.getAttribute(AuthAttributes.AUTH_ERROR) as AuthException).code shouldBe AuthErrorCodes.MFA_REQUIRED
 
-                every { repository.readLiveSessionAuthority(subject) } returns live.copy(isActive = false)
+                every { repository.readLiveSessionAuthority(subject, null) } returns live.copy(isActive = false)
                 val (request, response) = run(fixture.token, pinned)
 
                 SecurityContextHolder.getContext().authentication.shouldBeNull()
@@ -120,7 +134,7 @@ class JwtFilterLivenessTest {
 
     @Test
     fun `an active user's MFA-assured session authenticates, carrying NO scopes (D-R1)`() {
-        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority()
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority()
 
         run(token)
 
@@ -134,7 +148,7 @@ class JwtFilterLivenessTest {
 
     @Test
     fun `a deactivated user's valid session is rejected with auth principal_deactivated and the cookie is cleared`() {
-        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority(isActive = false)
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority(isActive = false)
 
         val (request, response) = run(token)
 
@@ -149,7 +163,7 @@ class JwtFilterLivenessTest {
 
     @Test
     fun `a password session whose directory login is no longer active is auth session_invalid and the cookie is cleared`() {
-        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority(holdsDirectoryLogin = false)
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority(holdsDirectoryLogin = false)
 
         val (request, response) = run(token)
 
@@ -172,7 +186,7 @@ class JwtFilterLivenessTest {
 
     @Test
     fun `a live session with its directory login writes no session audit row`() {
-        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority()
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority()
 
         run(token)
 
@@ -182,7 +196,7 @@ class JwtFilterLivenessTest {
 
     @Test
     fun `a session whose person no longer exists is auth principal_deactivated, as before MFA, and the cookie is cleared`() {
-        every { mfaRepository.readLiveSessionAuthority(userId) } returns null
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns null
 
         val (request, response) = run(token)
 
@@ -209,8 +223,24 @@ class JwtFilterLivenessTest {
     }
 
     @Test
+    fun `a session whose sign-in ended is session_invalid, and only a logout of it keeps the cookie for the sign-out filter`() {
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority(holdsSignIn = false)
+
+        assertSessionInvalid(run(token))
+
+        val logout =
+            MockHttpServletRequest("POST", "/logout").apply { setCookies(Cookie(OidcSuccessHandler.SESSION_COOKIE, token)) }
+        val response = MockHttpServletResponse()
+        filter.doFilter(logout, response, MockFilterChain())
+
+        SecurityContextHolder.getContext().authentication.shouldBeNull()
+        response.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldBeNull()
+        logout.getAttribute(SystemSignOutFilter.EVIDENCE_ATTR) shouldBe SignOutEvidence(signIn, userId)
+    }
+
+    @Test
     fun `a session whose factor epoch moved on is auth mfa_required and writes no session audit row`() {
-        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority(factorEpoch = 2)
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority(factorEpoch = 2)
 
         val (request, _) = run(token)
 
@@ -223,7 +253,7 @@ class JwtFilterLivenessTest {
 
     @Test
     fun `primary database unavailability fails closed with 503 without clearing dp_session`() {
-        every { mfaRepository.readLiveSessionAuthority(userId) } throws DataAccessResourceFailureException("db down")
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } throws DataAccessResourceFailureException("db down")
 
         val (request, response) = run(token)
 
@@ -242,7 +272,7 @@ class JwtFilterLivenessTest {
      */
     @Test
     fun `the filter's binding answers follow the shared credential-pin rule`() {
-        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority()
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority()
         val directory = mockk<SharedLoginDirectoryPort>()
         val pinned =
             JwtAuthenticationFilter(
@@ -297,6 +327,7 @@ class JwtFilterLivenessTest {
             mfaAtEpochSeconds = now.epochSecond,
             mfaEpoch = 1,
             primaryAtEpochSeconds = now.epochSecond,
+            ceremonyId = signIn,
             bindingId = bindingId,
             bindingRevision = bindingId?.let { 3L },
         )

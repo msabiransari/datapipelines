@@ -3,9 +3,11 @@ package co.datapipelines.web.config
 import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
+import co.datapipelines.application.transition.OauthClosureMaintenance
 import co.datapipelines.auth.AuditLogRetention
 import co.datapipelines.auth.KeyRetentionPurge
 import co.datapipelines.auth.MfaRetentionPurge
+import co.datapipelines.auth.oauth.OauthRetentionPurge
 import co.datapipelines.executor.ExecutionEventRetention
 import co.datapipelines.executor.ResultReferenceRetention
 import co.datapipelines.executor.ResultRetentionCleanup
@@ -49,6 +51,8 @@ class ExecutionEventRetentionSchedulerTest {
     private val evaluations = mockk<ParameterEvaluationRetention>(relaxed = true)
     private val capture = mockk<ExecutionCaptureRetention>(relaxed = true)
     private val mfa = mockk<MfaRetentionPurge>(relaxed = true)
+    private val oauthClosures = mockk<OauthClosureMaintenance>(relaxed = true)
+    private val oauthEvidence = mockk<OauthRetentionPurge>(relaxed = true)
     private val scheduler =
         ExecutionEventRetentionScheduler(
             events,
@@ -59,10 +63,12 @@ class ExecutionEventRetentionSchedulerTest {
             evaluations,
             captureRetention = capture,
             mfaRetention = mfa,
+            oauthClosures = oauthClosures,
+            oauthRetention = oauthEvidence,
         )
 
     @Test
-    fun `a tick runs the seven steps in order - events, dashboard refreshes, the evaluation sweep and retention, capture, keys, audit`() {
+    fun `a tick runs its steps in order - events, dashboards, evaluations, capture, mfa, OAuth closures and evidence, keys, audit`() {
         val lines = captured { scheduler.retain() }
 
         verifyOrder {
@@ -72,6 +78,8 @@ class ExecutionEventRetentionSchedulerTest {
             evaluations.retainOnce()
             capture.retainOnce()
             mfa.purgeOnce()
+            oauthClosures.runOnce()
+            oauthEvidence.purgeOnce()
             keys.purgeOnce()
             audit.purgeOnce()
         }
@@ -204,6 +212,8 @@ class ExecutionEventRetentionSchedulerTest {
         every { evaluations.retainOnce() } throws IllegalStateException("d")
         every { capture.retainOnce() } throws IllegalStateException("g")
         every { mfa.purgeOnce() } throws IllegalStateException("h")
+        every { oauthClosures.runOnce() } throws IllegalStateException("i")
+        every { oauthEvidence.purgeOnce() } throws IllegalStateException("j")
         every { keys.purgeOnce() } throws IllegalStateException("e")
         every { audit.purgeOnce() } throws IllegalStateException("f")
 
@@ -217,6 +227,8 @@ class ExecutionEventRetentionSchedulerTest {
                 "parameter_evaluations",
                 "capture_detail",
                 "mfa",
+                "oauth_closures",
+                "oauth_evidence",
                 "keys",
                 "audit_log",
             )
@@ -259,6 +271,7 @@ class ExecutionEventRetentionSchedulerTest {
                 capture,
                 mfa,
                 resultRetention,
+                oauthRetention = oauthEvidence,
             )
         // Read before anything below registers a counter by reading it: the closed tag set, as built.
         registry
@@ -278,6 +291,7 @@ class ExecutionEventRetentionSchedulerTest {
         every { capture.retainOnce() } throws IllegalStateException("g")
         every { mfa.purgeOnce() } throws IllegalStateException("h")
         every { resultRetention.sweepOnce() } throws IllegalStateException("r")
+        every { oauthEvidence.purgeOnce() } throws IllegalStateException("j")
         every { audit.purgeOnce() } throws IllegalStateException("f")
         counted.retain()
 
@@ -313,6 +327,7 @@ class ExecutionEventRetentionSchedulerTest {
                 "capture_retention",
                 "mfa_retention",
                 "result_retention",
+                "oauth_retention",
                 "keys_purge",
                 "audit_retention",
             )

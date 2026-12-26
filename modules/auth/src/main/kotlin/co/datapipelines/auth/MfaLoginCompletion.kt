@@ -20,6 +20,7 @@ class MfaLoginCompletion(
     private val jwtService: JwtService,
     private val auditLogger: AuditLogger,
     transactionManager: PlatformTransactionManager,
+    private val signIns: SystemSignInOpener,
     private val mailNotices: MailNotices = MailNotices.NONE,
     private val consentReturnEnabled: Boolean = false,
     private val signInGate: ProviderSignInGate? = null,
@@ -159,6 +160,7 @@ class MfaLoginCompletion(
                     "active_workspace" to activeWorkspace,
                 ),
         )
+        val signIn = signIns.open(user.id, challenge.loginMethod, challenge.providerPin, factorEpoch, now)
         val jwt =
             jwtService.issue(
                 user = user,
@@ -171,6 +173,8 @@ class MfaLoginCompletion(
                 providerRevision = challenge.providerPin?.revision,
                 bindingId = challenge.bindingPin?.id,
                 bindingRevision = challenge.bindingPin?.revision,
+                expiresAtMillis = signIn.expiresAtMillis,
+                ceremonyId = signIn.id,
             )
         return CompletedSession(
             jwt = jwt,
@@ -191,6 +195,23 @@ class MfaLoginCompletion(
         }
     }
 
+    /**
+     * The sign-in of a session whose member just replaced their factor: the replaced factor's sign-ins are closed, so the
+     * session continues under a new one at [factorEpoch] (#1239 §A.4).
+     */
+    fun signInAfterReplacement(
+        user: User,
+        loginMethod: LoginMethod,
+        providerPin: ProviderPin?,
+        factorEpoch: Int,
+        now: Instant,
+    ): SessionSignIn =
+        requireNotNull(tx.execute { signIns.open(user.id, loginMethod, providerPin, factorEpoch, now) }) { "an opened sign-in is returned" }
+
+    /**
+     * Reissues the session after a verified code. [signIn] is the sign-in it stays under: a same-factor step-up passes the
+     * one it already has, so neither the sign-in nor its absolute expiry changes (#1239).
+     */
     @Suppress("LongParameterList")
     fun rotateAssuredSession(
         user: User,
@@ -202,6 +223,7 @@ class MfaLoginCompletion(
         returnTo: String,
         providerPin: ProviderPin? = null,
         bindingPin: LoginBindingPin? = null,
+        signIn: SessionSignIn? = null,
     ): CompletedSession {
         val jwt =
             jwtService.issue(
@@ -215,6 +237,8 @@ class MfaLoginCompletion(
                 providerRevision = providerPin?.revision,
                 bindingId = bindingPin?.id,
                 bindingRevision = bindingPin?.revision,
+                expiresAtMillis = signIn?.expiresAtMillis,
+                ceremonyId = signIn?.id,
             )
         return CompletedSession(
             jwt = jwt,

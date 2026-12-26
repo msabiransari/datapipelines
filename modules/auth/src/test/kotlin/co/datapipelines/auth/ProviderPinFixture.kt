@@ -1,5 +1,10 @@
 package co.datapipelines.auth
 
+import co.datapipelines.auth.oauth.OauthRevocationRepository
+import co.datapipelines.auth.oauth.OauthSide
+import co.datapipelines.auth.oauth.SystemCeremonyRepository
+import co.datapipelines.auth.oauth.SystemSignInClosing
+import co.datapipelines.auth.oauth.SystemSignOut
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
@@ -53,6 +58,9 @@ internal class ProviderPinFixture(
     val authCache = AuthCache(AuthProperties())
     val workspaces = mockk<WorkspaceService> { every { workspaceForLogin(any(), any(), any()) } returns null }
     val jwt: JwtService
+    val ceremonies: SystemCeremonyRepository
+    val signIns: SystemSignInOpener
+    val signOut: SystemSignOut
     val mfa: MfaService
     val handler: OidcSuccessHandler
     val filter: JwtAuthenticationFilter
@@ -79,6 +87,10 @@ internal class ProviderPinFixture(
         transactions = TransactionTemplate(txManager)
         val props = AuthProperties()
         val audit = AuditLogger(jdbc, ObjectMapper())
+        ceremonies = SystemCeremonyRepository(jdbc)
+        signIns = SystemSignInOpener(ceremonies, "https://dp.example", Duration.ofHours(props.jwt.ttlHours))
+        val closing = SystemSignInClosing(ceremonies, OauthRevocationRepository(jdbc, OauthSide.SYSTEM))
+        signOut = SystemSignOut(ceremonies, closing, audit, txManager)
         providers = AuthProviderRepository(JdbcTemplate(pool), ObjectMapper()).let { if (spyRepositories) spyk(it) else it }
         mfaRepository = MfaRepository(jdbc).let { if (spyRepositories) spyk(it) else it }
         users = UserRepository(jdbc).let { if (spyRepositories) spyk(it) else it }
@@ -97,6 +109,7 @@ internal class ProviderPinFixture(
                 signInGate = gate,
                 sharedLoginDirectory = directoryPort,
                 userRepository = users,
+                signIns = signIns,
             )
         mfa =
             MfaService(
@@ -111,6 +124,7 @@ internal class ProviderPinFixture(
                 auditLogger = audit,
                 authProperties = props,
                 transactionManager = txManager,
+                resetHooks = listOf(OauthFactorResetHook(closing)),
             )
         val addresses = ClientAddressResolver(emptyList())
         handler = OidcSuccessHandler(userService, audit, props, addresses, mfa, providers, gate, sharedLoginDirectory = directoryPort)
@@ -251,16 +265,29 @@ internal class ProviderPinFixture(
         return user
     }
 
-    /** A session minted directly for [user] at its live factor epoch, with whatever provider claims the case needs. */
+    /** A session minted directly for [user] at its live factor epoch under a sign-in of its own, with any provider claims. */
     fun session(
         user: User,
         method: LoginMethod,
         providerId: UUID? = null,
         providerRevision: Long? = null,
     ): String {
-        val now = Instant.now().epochSecond
+        val instant = Instant.now()
+        val now = instant.epochSecond
         val epoch = checkNotNull(mfaRepository.findAuthenticator(user.id)).epoch
-        return jwt.issue(user, null, method, now, epoch, now, providerId = providerId, providerRevision = providerRevision)
+        val signIn = signIns.open(user.id, method, null, epoch, instant)
+        return jwt.issue(
+            user,
+            null,
+            method,
+            now,
+            epoch,
+            now,
+            expiresAtMillis = signIn.expiresAtMillis,
+            providerId = providerId,
+            providerRevision = providerRevision,
+            ceremonyId = signIn.id,
+        )
     }
 
     /** The provider callback for [email] carrying the cookie repository's request attributes [pinId] and [pinRevision]. */

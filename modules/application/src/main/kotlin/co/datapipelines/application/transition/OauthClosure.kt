@@ -1,6 +1,7 @@
 package co.datapipelines.application.transition
 
 import co.datapipelines.auth.oauth.OauthOrigin
+import co.datapipelines.auth.oauth.OauthReceiptIds
 import co.datapipelines.auth.oauth.OauthSide
 import co.datapipelines.auth.oauth.OauthTargetKind
 import co.datapipelines.auth.oauth.OauthTrigger
@@ -112,10 +113,7 @@ internal data class OauthClosureCommand(
         /** One transaction closes at most this many targets; a larger set is closed in batches under one receipt. */
         const val MAX_TARGETS = 50
 
-        fun receiptId(commandKey: Digest32): UUID {
-            val bytes = java.nio.ByteBuffer.wrap(commandKey.bytes())
-            return UUID(bytes.long, bytes.long)
-        }
+        fun receiptId(commandKey: Digest32): UUID = OauthReceiptIds.of(commandKey.bytes())
     }
 }
 

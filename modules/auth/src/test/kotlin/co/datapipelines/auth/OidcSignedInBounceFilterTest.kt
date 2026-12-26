@@ -27,6 +27,7 @@ class OidcSignedInBounceFilterTest {
     private val chain = mockk<FilterChain>(relaxed = true)
 
     private val userId = UUID.randomUUID()
+    private val signIn = UUID.randomUUID()
 
     @AfterEach
     fun clearContext() = SecurityContextHolder.clearContext()
@@ -43,19 +44,28 @@ class OidcSignedInBounceFilterTest {
         subject: String,
         mfaAt: Long? = Instant.now().epochSecond,
         mfaEpoch: Int? = 1,
-    ): SessionClaims = SessionClaims(mapOf("sub" to subject, JwtService.MFA_AT_CLAIM to mfaAt, JwtService.MFA_EPOCH_CLAIM to mfaEpoch))
+    ): SessionClaims =
+        SessionClaims(
+            mapOf(
+                "sub" to subject,
+                JwtService.MFA_AT_CLAIM to mfaAt,
+                JwtService.MFA_EPOCH_CLAIM to mfaEpoch,
+                JwtService.SIGN_IN_CLAIM to signIn.toString(),
+            ),
+        )
 
     private fun authority(
         active: Boolean = true,
         factorStatus: MfaFactorStatus? = MfaFactorStatus.ACTIVE,
         epoch: Int? = 1,
         holdsDirectoryLogin: Boolean = true,
-    ) = LiveSessionAuthority(userId, active, false, UserKind.HUMAN, factorStatus, epoch, holdsDirectoryLogin)
+        holdsSignIn: Boolean = true,
+    ) = LiveSessionAuthority(userId, active, false, UserKind.HUMAN, factorStatus, epoch, holdsDirectoryLogin, holdsSignIn)
 
     @Test
     fun `a valid MFA-assured session on the authorization endpoint is bounced to the dashboard`() {
         every { jwtService.validate("live") } returns claimsFor(userId.toString())
-        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority()
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority()
         val response = MockHttpServletResponse()
 
         filter.doFilter(request(cookie = "live"), response, chain)
@@ -63,6 +73,19 @@ class OidcSignedInBounceFilterTest {
         response.status shouldBe 302
         response.getHeader("Location") shouldBe "/dashboard"
         verify(exactly = 0) { chain.doFilter(any(), any()) }
+    }
+
+    @Test
+    fun `a session whose sign-in ended starts a new provider sign-in`() {
+        every { jwtService.validate("signed-out") } returns claimsFor(userId.toString())
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority(holdsSignIn = false)
+        val request = request(cookie = "signed-out")
+        val response = MockHttpServletResponse()
+
+        filter.doFilter(request, response, chain)
+
+        response.getHeader("Location") shouldBe null
+        verify(exactly = 1) { chain.doFilter(request, response) }
     }
 
     @Test
@@ -94,7 +117,7 @@ class OidcSignedInBounceFilterTest {
         legacyResp.status shouldBe 200
 
         every { jwtService.validate("stale-epoch") } returns claimsFor(userId.toString(), mfaEpoch = 1)
-        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority(epoch = 2)
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority(epoch = 2)
         val staleResp = MockHttpServletResponse()
         filter.doFilter(request(cookie = "stale-epoch"), staleResp, chain)
         staleResp.status shouldBe 200
@@ -143,7 +166,7 @@ class OidcSignedInBounceFilterTest {
     @Test
     fun `a deactivated owner proceeds to the provider rather than bouncing`() {
         every { jwtService.validate("live") } returns claimsFor(userId.toString())
-        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority(active = false)
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority(active = false)
         val response = MockHttpServletResponse()
 
         filter.doFilter(request(cookie = "live"), response, chain)
@@ -155,7 +178,7 @@ class OidcSignedInBounceFilterTest {
     @Test
     fun `an owner whose directory login is no longer active proceeds to the provider rather than bouncing`() {
         every { jwtService.validate("live") } returns claimsFor(userId.toString())
-        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority(holdsDirectoryLogin = false)
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority(holdsDirectoryLogin = false)
         val response = MockHttpServletResponse()
 
         filter.doFilter(request(cookie = "live"), response, chain)
@@ -175,7 +198,7 @@ class OidcSignedInBounceFilterTest {
         val pinned = OidcSignedInBounceFilter(jwtService, mfaRepository, AuthProperties(), sharedLoginDirectory = directory)
         val bindingId = UUID.randomUUID()
         every { jwtService.validate("provider") } returns providerClaims(bindingId)
-        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority()
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority()
 
         every { directory.findBindingForSide(bindingId, LoginSide.SYSTEM) } returns binding(bindingId, DirectoryReservationState.ACTIVE)
         val live = MockHttpServletResponse()
@@ -205,6 +228,7 @@ class OidcSignedInBounceFilterTest {
                 JwtService.AMR_CLAIM to LoginMethod.OIDC.amr,
                 JwtService.BINDING_ID_CLAIM to bindingId.toString(),
                 JwtService.BINDING_REV_CLAIM to BINDING_REVISION,
+                JwtService.SIGN_IN_CLAIM to signIn.toString(),
             ),
         )
 
@@ -234,7 +258,7 @@ class OidcSignedInBounceFilterTest {
     @Test
     fun `every route but the authorization endpoint passes straight through`() {
         every { jwtService.validate(any()) } returns claimsFor(userId.toString())
-        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority()
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority()
 
         for (uri in listOf("/login", "/dashboard", "/oauth2/authorization", "/login/oauth2/code/google", "/templates")) {
             val response = MockHttpServletResponse()

@@ -179,7 +179,17 @@ class ProviderPinProviderRegistryContractTest {
         pin: ProviderPin,
     ): String {
         val now = Instant.now().epochSecond
-        return jwt.issue(user, null, LoginMethod.OIDC, now, 1, now, providerId = pin.id, providerRevision = pin.revision)
+        return jwt.issue(
+            user,
+            null,
+            LoginMethod.OIDC,
+            now,
+            1,
+            now,
+            providerId = pin.id,
+            providerRevision = pin.revision,
+            ceremonyId = E2eSession.openSignIn(harness.migrator, user.id),
+        )
     }
 
     /** Replica 2's real filter; these sessions name a provider and no credential, so no login directory is wired (#1337). */

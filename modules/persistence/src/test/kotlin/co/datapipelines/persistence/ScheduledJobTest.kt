@@ -12,7 +12,7 @@ import org.junit.jupiter.api.Timeout
 @Timeout(5)
 class ScheduledJobTest {
     @Test
-    fun `the job tags are the nine documented in observability 4_1 - in declaration order`() {
+    fun `the job tags are the twelve documented in observability 4_1 - in declaration order`() {
         ScheduledJob.entries.map { it.tag } shouldBe
             listOf(
                 "stale_sweep",
@@ -26,6 +26,7 @@ class ScheduledJobTest {
                 "capture_retention",
                 "mfa_retention",
                 "result_retention",
+                "oauth_retention",
             )
     }
 

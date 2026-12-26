@@ -88,6 +88,8 @@ data class MfaChallenge(
     val providerPin: ProviderPin? = null,
     /** The shared directory binding pin of a provider sign-in (#1337, V78); null for local password challenges. */
     val bindingPin: LoginBindingPin? = null,
+    /** The sign-in that asked for a step-up (#1239, V81); null for every other purpose and for a session without one. */
+    val ceremonyId: UUID? = null,
 ) {
     override fun toString(): String =
         "MfaChallenge(id=$id, memberId=$memberId, purpose=$purpose, attempts=$failedAttempts/$maxAttempts, expiresAt=$expiresAt)"
@@ -119,6 +121,8 @@ data class LiveSessionAuthority(
     val factorEpoch: Int?,
     /** The account's System directory identity is ACTIVE at exactly its stored email, read with the row (#1337 D5). */
     val holdsDirectoryLogin: Boolean,
+    /** Whether the session named a sign-in that is live, unexpired and of this member and factor epoch (#1239). */
+    val holdsSignIn: Boolean,
 ) {
     val isHuman: Boolean get() = kind == UserKind.HUMAN
     val hasActiveFactor: Boolean get() = factorStatus == MfaFactorStatus.ACTIVE && factorEpoch != null

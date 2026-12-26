@@ -1,5 +1,6 @@
 package co.datapipelines.auth
 
+import co.datapipelines.auth.oauth.SystemCeremonyRepository
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.context.annotation.Bean
@@ -7,6 +8,7 @@ import org.springframework.context.annotation.Configuration
 import org.springframework.context.annotation.Import
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
+import java.time.Duration
 
 /**
  * Bean wiring for management member MFA (#1237, dp-auth-spec §§3–8) — a sibling of
@@ -46,6 +48,8 @@ class MfaConfiguration {
         sharedLoginDirectory: ObjectProvider<SharedLoginDirectoryPort>,
         invitationRepository: WorkspaceInvitationRepository,
         authCache: AuthCache,
+        jdbc: NamedParameterJdbcTemplate,
+        authProperties: AuthProperties,
     ): MfaLoginCompletion =
         MfaLoginCompletion(
             repository = mfaRepository,
@@ -59,6 +63,12 @@ class MfaConfiguration {
             sharedLoginDirectory = sharedLoginDirectory.getIfAvailable(),
             userRepository = userRepository,
             invitations = LoginInvitationConsumer(invitationRepository, authCache, auditLogger),
+            signIns =
+                SystemSignInOpener(
+                    SystemCeremonyRepository(jdbc),
+                    authProperties.baseUrl?.takeIf { it.isNotBlank() } ?: SystemSignInOpener.NO_ORIGIN,
+                    Duration.ofHours(authProperties.jwt.ttlHours),
+                ),
         )
 
     @Suppress("LongParameterList") // wiring bean: every parameter is a declared @Bean reference

@@ -289,7 +289,7 @@ class MfaFactorResetIntegrationTest {
 
     private fun cleanupMember(memberId: UUID) {
         tx.executeWithoutResult {
-            listOf("member_mfa_challenges", "member_mfa_enrollment_authorizations", "member_authenticators").forEach {
+            TestMfaSupport.MEMBER_TABLES.forEach {
                 jdbc.jdbcTemplate.update("DELETE FROM public.$it WHERE member_id = ?", memberId)
             }
             jdbc.jdbcTemplate.update("DELETE FROM public.audit_log WHERE user_id = ?", memberId)
