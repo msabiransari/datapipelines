@@ -23,6 +23,7 @@ import org.springframework.transaction.support.TransactionTemplate
 import java.security.SecureRandom
 import java.sql.Connection
 import java.sql.DriverManager
+import java.time.Duration
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
@@ -296,13 +297,19 @@ internal class ProviderPinFixture(
 
     fun challenge(rawTx: String): MfaChallenge = checkNotNull(mfaRepository.findChallengeByDigest(MfaTokens.sha256Hex(rawTx)))
 
-    /** The next TOTP code the member's active factor accepts. */
+    /**
+     * The next TOTP code the member's active factor accepts. It stays valid for at least [TotpStepChoice.GUARD] from now
+     * on: when the oldest valid step is due and about to expire, this waits for the clock to pass it (#1394).
+     */
     fun nextCode(userId: UUID): String {
         val factor = checkNotNull(mfaRepository.findAuthenticator(userId))
         val seed = sealer.open(userId, checkNotNull(factor.secretSealed), checkNotNull(factor.encryptionKeyVersion))
-        val step = Instant.now().epochSecond / TotpEngine.PERIOD_SECONDS
-        val next = maxOf(step - 1L, (factor.lastAcceptedStep ?: (step - 2L)) + 1L).coerceAtMost(step + 1L)
-        return TotpEngine.codeAt(seed, next)
+        var choice = TotpStepChoice.of(Instant.now(), factor.lastAcceptedStep)
+        while (choice.wait > Duration.ZERO) {
+            Thread.sleep(choice.wait)
+            choice = TotpStepChoice.of(Instant.now(), factor.lastAcceptedStep)
+        }
+        return TotpEngine.codeAt(seed, choice.step)
     }
 
     fun completeChallenge(
