@@ -5,6 +5,7 @@ import co.datapipelines.auth.business.BusinessReductionTarget
 import com.fasterxml.jackson.core.type.TypeReference
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.core.PreparedStatementSetter
 import org.springframework.jdbc.core.RowMapper
 import java.sql.ResultSet
 import java.sql.Timestamp
@@ -194,7 +195,7 @@ class AuthProviderRepository(
         return if (afterId == null) {
             jdbc.query(
                 "$baseWhere\n ORDER BY id ASC\n LIMIT ?",
-                { ps ->
+                PreparedStatementSetter { ps ->
                     var idx = 1
                     ps.setTimestamp(idx++, Timestamp.from(dueBy))
                     reserved.forEach { ps.setString(idx++, it) }
@@ -205,7 +206,7 @@ class AuthProviderRepository(
         } else {
             jdbc.query(
                 "$baseWhere\n ORDER BY (id > ?) DESC, id ASC\n LIMIT ?",
-                { ps ->
+                PreparedStatementSetter { ps ->
                     var idx = 1
                     ps.setTimestamp(idx++, Timestamp.from(dueBy))
                     reserved.forEach { ps.setString(idx++, it) }
