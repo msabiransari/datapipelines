@@ -116,12 +116,32 @@ class SharedLoginDirectoryRowsIntegrationTest {
             directory.isWitnessedCredentialUnbound(claimCorp2) shouldBe true
             directory.isWitnessedCredentialUnbound(claimOther2) shouldBe false
 
-            // Local/bootstrap witnesses reserve nothing, and source_removed frees an unknown witness.
+            // #1337 r17 X3 rules 2 and 3: a `local` witness whose subject is not the row's own address is an external credential
+            // under an unknown registration, so it reserves its subject under every namespace like any other.
             schema.migrator.update(
-                "UPDATE public.auth_directory_inventory SET witnessed_issuer = 'local', witnessed_subject = 'sub-w' WHERE source_id = ?",
+                "UPDATE public.auth_directory_inventory SET witnessed_issuer = 'local', witnessed_subject = 'sub-w', " +
+                    "normalized_email = 'w@example.test' WHERE source_id = ?",
                 source,
             )
-            directory.isWitnessedCredentialUnbound(claimOther) shouldBe false
+            directory.isWitnessedCredentialUnbound(claimOther) shouldBe true
+            directory.isWitnessedCredentialUnbound(claimOauth) shouldBe true
+            // A placeholder (subject = own address, no provider named `local`) reserves nothing.
+            val claimAddress = VerifiedCredentialInput(otherProvider, 1L, NamespaceKind.OIDC_ISSUER, "https://other.example", "w@example.test")
+            schema.migrator.update(
+                "UPDATE public.auth_directory_inventory SET witnessed_subject = 'w@example.test' WHERE source_id = ?",
+                source,
+            )
+            directory.isWitnessedCredentialUnbound(claimAddress) shouldBe false
+            // The same placeholder-shaped bootstrap witness, and source_removed frees an unknown witness.
+            schema.migrator.update(
+                "UPDATE public.auth_directory_inventory SET witnessed_issuer = 'bootstrap' WHERE source_id = ?",
+                source,
+            )
+            directory.isWitnessedCredentialUnbound(claimAddress) shouldBe false
+            schema.migrator.update(
+                "UPDATE public.auth_directory_inventory SET witnessed_subject = 'sub-w' WHERE source_id = ?",
+                source,
+            )
             schema.migrator.update(
                 "UPDATE public.auth_directory_inventory SET witnessed_issuer = 'gone-reg', decision_audit_id = gen_random_uuid(), " +
                     "decision_revision = 2, decision_previous_disposition = 'CONFLICT_UNMAPPED_NAMESPACE', " +

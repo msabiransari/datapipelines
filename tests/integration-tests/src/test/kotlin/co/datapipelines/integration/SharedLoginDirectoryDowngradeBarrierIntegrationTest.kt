@@ -104,6 +104,10 @@ class SharedLoginDirectoryDowngradeBarrierIntegrationTest {
         query("SELECT to_regclass('public.auth_identities')::text") shouldBe listOf(null)
         query("SELECT to_regclass('public.auth_directory_legacy_registrations')::text") shouldBe listOf(null)
         query("SELECT to_regprocedure('public.auth_directory_subject_reserved_by_unknown_witness(text)')::text") shouldBe listOf(null)
+        query("SELECT to_regprocedure('public.auth_directory_placeholder_login(text,text,text)')::text") shouldBe listOf(null)
+        query("SELECT to_regprocedure('public.auth_providers_refuse_reserved_registration_id()')::text") shouldBe listOf(null)
+        query("SELECT count(*)::text FROM pg_catalog.pg_trigger WHERE tgname = 'trg_auth_providers_reserved_registration_id'") shouldBe
+            listOf("0")
         query("SELECT count(*)::text FROM public.users WHERE email = 'legacy-v77@example.test'") shouldBe listOf("1")
         validate(db, previousBinary, previousBarriers) shouldBe null
     }

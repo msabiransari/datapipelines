@@ -329,6 +329,8 @@ class MetadataPrivilegeSplitIntegrationTest {
             "CREATE TEMPORARY TABLE planted (id INT)",
             "SELECT nextval('public.audit_log_id_seq')",
             "SELECT public.auth_directory_subject_reserved_by_unknown_witness('probe')",
+            "SELECT public.auth_directory_placeholder_login('local', 'probe@example.test', 'probe@example.test')",
+            "SELECT public.auth_legacy_login_email_key('probe@example.test')",
         ],
     )
     @ParameterizedTest
@@ -348,6 +350,11 @@ class MetadataPrivilegeSplitIntegrationTest {
                     "SELECT public.auth_directory_subject_reserved_by_unknown_witness('probe')",
                     Boolean::class.java,
                 ) shouldBe false
+                // #1337 r17 X3 rule 2: the one placeholder definition and the key it compares under are the runtime's to call.
+                runtime(installation.url).queryForObject(
+                    "SELECT public.auth_directory_placeholder_login('local', 'Probe@Example.test', 'probe@example.test')",
+                    Boolean::class.java,
+                ) shouldBe true
             }
         }
     }

@@ -16,9 +16,9 @@
 --      revision is `VERIFIED`, never `bootstrap` or `local`) in exactly one
 --      situation: `checkpoint = 'v78_staged'` (which only V78 writes; the guard
 --      keeps it) and nothing in the database shows that a pass ever committed
---      (`cutover_contradicted`: a `directory.reconciliation` or runtime audit row,
---      a `cutover` record row, any binding, a Business identity, a staged row with
---      a binding, namespace or judged provider, Business V3's columns). Nothing
+--      (`cutover_contradicted`: a `directory.reconciliation` audit row, a
+--      `cutover` record row, any binding, or a staged row with a binding,
+--      namespace or judged provider). Nothing
 --      absent ever permits the copy. `v78_staged` with any such trace is a
 --      contradiction: this pass copies nothing, classifies and binds nothing,
 --      leaves the checkpoint at `v78_staged` and holds

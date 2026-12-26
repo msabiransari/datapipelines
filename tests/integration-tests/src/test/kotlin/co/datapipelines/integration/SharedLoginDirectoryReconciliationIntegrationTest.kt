@@ -353,7 +353,8 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         }
         db.reconcile()
         second.counts() shouldBe "READY:-:expected=6:observed=6:conflicts=0"
-        second.storedLogin(legacy.innerSpace) shouldBe "inner.space@example.test|local|inner"
+        // r17 X3: the fixture's local subject is its own raw address now; block A rewrites the address, never the subject.
+        second.storedLogin(legacy.innerSpace) shouldBe "inner.space@example.test|local|Inner Space@example.test"
         second.storedLogin(legacy.blankSubject) shouldBe "blank.subject@example.test|corp|subject-proved"
         second.storedLogin(legacy.longSubject) shouldBe "long.subject@example.test|bootstrap|long.subject@example.test"
         db.bindings() shouldBe listOf("system:${legacy.blankSubject}:https://corp.example:subject-proved:ACTIVE")
@@ -704,7 +705,10 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
     fun `a workspace add never picks a disputed person by stored spelling and only a mapped person is added`() {
         val db = v77("reconcile_workspace_add_1337")
         val twins =
-            listOf(db.legacyUser("twin@example.test", "local", "twin@example.testlegacyUser("Twin@Example.test", "local", "Twin@Example.test"-upper"))
+            listOf(
+                db.legacyUser("twin@example.test", "local", "twin@example.test"),
+                db.legacyUser("Twin@Example.test", "local", "Twin@Example.test"),
+            )
         val mapped = db.legacyUser("mapped@example.test", "local", "mapped@example.test")
         val admin = db.legacyUser("ws-admin@example.test", "local", "ws-admin@example.test")
         db.migratePublic("78")
@@ -1578,7 +1582,10 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         }
     }
 
-    /** #1337 r16 H10: block H returns 0 and writes nothing for unknown, unverified, reserved or already-recorded inputs. */
+    /**
+     * #1337 r16 H10: block H returns 0 and writes nothing for unknown, unverified or already-recorded inputs. Since r17 X3 rule 3
+     * a reserved name is recorded only here, so `local` and `bootstrap` are no longer refused (SharedLoginDirectoryReservedName).
+     */
     @Test
     fun `H10 - block H returns 0 and writes nothing when refused`() {
         val db = v77("reconcile_h10_block_h_refused_1337")
@@ -1607,8 +1614,6 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
             tryRecordLegacyRegistration("no-ns-target", noNs) shouldBe 0
             tryRecordLegacyRegistration("cutover-reg", verified) shouldBe 0
             tryRecordLegacyRegistration("op-reg", verified) shouldBe 0
-            tryRecordLegacyRegistration("local", verified) shouldBe 0
-            tryRecordLegacyRegistration("bootstrap", verified) shouldBe 0
         }
         db.legacyRegistrations() shouldBe beforeRegs
         db.jdbc.queryForObject("SELECT COUNT(*) FROM public.auth_directory_audit", Long::class.java) shouldBe beforeAudits

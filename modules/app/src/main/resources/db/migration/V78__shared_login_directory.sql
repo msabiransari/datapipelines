@@ -890,26 +890,17 @@ BEGIN
     -- (`cutover_state_contradicted`) until the complete installation is restored. Nothing absent ever permits the copy.
     -- V78 itself writes none of these; the provider import, the namespace backfill and the repair blocks write none either.
     cutover_contradicted := readiness.checkpoint = 'v78_staged' AND (
-        -- every pass appends one; the runtime audits on either side only after a pass
-        EXISTS (
-            SELECT 1 FROM public.auth_directory_audit a
-             WHERE a.action = 'directory.reconciliation' OR a.actor_side <> 'migration'
-        )
+        -- every pass appends one
+        EXISTS (SELECT 1 FROM public.auth_directory_audit a WHERE a.action = 'directory.reconciliation')
         -- the first pass's copy
         OR EXISTS (SELECT 1 FROM public.auth_directory_legacy_registrations lr WHERE lr.source = 'cutover')
         -- a pass binds or tombstones; the runtime binds only after READY; Business V3 binds only after a pass
         OR EXISTS (SELECT 1 FROM public.auth_identity_bindings)
-        OR EXISTS (SELECT 1 FROM public.auth_identities ai WHERE ai.side = 'business')
         -- a pass records a binding, a resolved namespace or the provider it judged on a staged row
         OR EXISTS (
             SELECT 1 FROM public.auth_directory_inventory inv
              WHERE inv.inventory_generation = readiness.inventory_generation
                AND (inv.binding_id IS NOT NULL OR inv.namespace_kind IS NOT NULL OR inv.provider_id IS NOT NULL)
-        )
-        -- Business V3 runs only after a pass
-        OR EXISTS (
-            SELECT 1 FROM information_schema.columns
-             WHERE table_schema = 'business_auth' AND table_name = 'identity_links' AND column_name = 'auth_binding_id'
         )
     );
 

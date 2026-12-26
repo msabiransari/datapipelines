@@ -382,6 +382,28 @@ class ProviderRegistryRepositoriesIntegrationTest {
         )
     }
 
+    /** #1337 r17 X3 rule 1 (U5): the importer is a writer of `auth_providers`, so it refuses the four reserved names too. */
+    @Test
+    fun `config importer inserts nothing under a reserved registration ID`() {
+        OidcDiscoveryStub().use { stub ->
+            val reserved = UserService.RESERVED_PROVIDER_NAMES.sorted()
+            val providers =
+                (reserved + "corp").map { name ->
+                    AuthProperties.Provider(name = name, clientId = "c-$name", clientSecret = "s-$name", issuerUri = stub.issuer)
+                }
+            val props = AuthProperties(baseUrl = "https://dp.example.com", oidc = AuthProperties.Oidc(providers = providers))
+            val httpClient = ProviderMetadataHttpClient(objectMapper = mapper, allowLoopbackHttp = true)
+
+            val summary =
+                AuthProviderConfigImporter(providerRepo, props, httpClient, sealer, mapper, DataSourceTransactionManager(runtimeDs))
+                    .importOnceOrCheckDrift()
+
+            summary.importedCount shouldBe 1
+            reserved.forEach { name -> providerRepo.findProviderByRegistrationId(name) shouldBe null }
+            migratorJdbc.queryForList("SELECT registration_id FROM public.auth_providers", String::class.java) shouldBe listOf("corp")
+        }
+    }
+
     @Test
     @Suppress("LongMethod")
     fun `config importer imports once, reports drift without resurrection, and supports oauth2`() {
