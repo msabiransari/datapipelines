@@ -6,6 +6,7 @@ import co.datapipelines.application.registry.RegistryCommandOutcome
 import co.datapipelines.application.registry.RegistryRig
 import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.BusinessOpenOutcome
+import co.datapipelines.auth.oauth.OauthError
 import co.datapipelines.auth.oauth.TokenOutcome
 import co.datapipelines.authorization.BrowserSessionVerdict
 import co.datapipelines.authorization.BusinessAdminCommand
@@ -74,6 +75,18 @@ class BusinessSignInEvidenceIntegrationTest {
             transactions.execute { proofs.consumeEvidence(session) }.shouldBeInstanceOf<SignInProofVerdict.Denied>()
             world.verify(opened).shouldBeInstanceOf<BrowserSessionVerdict.Denied>()
         }
+    }
+
+    @Test
+    fun `a replayed code of somebody without a link yet ends their onboarding session`() {
+        val world = BusinessPeopleWorld(rig, onboarding = true)
+        val answer = world.upstream.signsIn(world.issuer, "newcomer")
+        val code = world.callback(world.begin(), answer).shouldBeInstanceOf<AuthorizeOutcome.Code>().code
+        val opening = world.exchange(world.codeRequest(code)).shouldBeInstanceOf<TokenOutcome.Issued>().accessToken
+        val opened = world.open(opening).shouldBeInstanceOf<BusinessOpenOutcome.Opened>()
+        world.exchange(world.codeRequest(code)) shouldBe TokenOutcome.Refused(OauthError.INVALID_GRANT)
+        world.verify(opened) shouldBe BrowserSessionVerdict.Denied("session_family_ended")
+        world.count("oauth_families", "close_cause = 'code_replayed'") shouldBe 1
     }
 
     @Test

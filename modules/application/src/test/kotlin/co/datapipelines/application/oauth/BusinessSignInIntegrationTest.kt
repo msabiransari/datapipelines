@@ -88,6 +88,12 @@ class BusinessSignInIntegrationTest {
         world.callback(browser, code, locator = null) shouldBe refused
         world.callback(browser, code, locator = stranger.attempt) shouldBe refused
         world.callback(browser, code, registrationId = "another") shouldBe refused
+        rig.bed.migrator.update(
+            "INSERT INTO public.auth_providers SELECT (jsonb_populate_record(p, jsonb_build_object('id', gen_random_uuid(), " +
+                "'registration_id', 'second', 'issuer_uri', p.issuer_uri || '/second'))).* FROM public.auth_providers p WHERE id = ?",
+            world.entries.provider.id,
+        ) shouldBe 1
+        world.callback(browser, code, registrationId = "second") shouldBe refused
         world.callback(Browser(browser.attempt, "unknown-state"), code) shouldBe refused
         withClue("none of those touched the attempt") {
             world.callback(browser, code).shouldBeInstanceOf<AuthorizeOutcome.Code>()
@@ -179,6 +185,17 @@ class BusinessSignInIntegrationTest {
         world.exchange(world.codeRequest(code)) shouldBe TokenOutcome.Refused(OauthError.INVALID_GRANT)
         world.open(opening) shouldBe BusinessOpenOutcome.Refused
         world.signInSessions() shouldBe 0
+    }
+
+    @Test
+    fun `an opening credential opens nothing from another origin and is not lost by the attempt`() {
+        val world = BusinessPeopleWorld(rig)
+        val opening = world.opening(world.member())
+        world.open(opening, origin = "https://evil.example.test") shouldBe BusinessOpenOutcome.Refused
+        world.signInSessions() shouldBe 0
+        world.open(opening).shouldBeInstanceOf<BusinessOpenOutcome.Opened>()
+        world.open(opening) shouldBe BusinessOpenOutcome.Refused
+        world.signInSessions() shouldBe 1
     }
 
     @Test

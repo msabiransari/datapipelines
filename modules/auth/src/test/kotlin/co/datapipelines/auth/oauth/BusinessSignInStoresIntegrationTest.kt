@@ -306,6 +306,27 @@ class BusinessSignInStoresIntegrationTest {
         sessions.pendingTransition(UUID.randomUUID()).shouldBeNull()
     }
 
+    @Test
+    fun `the purge takes what is over for a day and leaves what still counts`() {
+        val row = active().also { sessions.insert(it, digest()) }
+        val bearer = SessionBearerRow(row.sid, row.clientId, 1, 1, 1)
+        val day = Duration.ofHours(25)
+        val old = digest()
+        sessions.addBearer(bearer, old, now().minus(day).minusSeconds(60), now().minus(day))
+        val live = digest()
+        sessions.addBearer(bearer, live, now(), now().plusSeconds(60))
+        val attempt = attempt()
+        owner.update(
+            "UPDATE business_auth.oauth_attempts SET created_at = created_at - INTERVAL '26 hours', " +
+                "expires_at = expires_at - INTERVAL '26 hours' WHERE id = ?",
+            attempt.id,
+        )
+        val removed = OauthRetentionPurge(jdbc, OauthSide.BUSINESS).purgeOnce()
+        listOf(removed["session_bearers"], removed["attempts"]) shouldBe listOf(1, 1)
+        attempts.find(attempt.id).shouldBeNull()
+        sessions.findBearer(live) shouldBe bearer
+    }
+
     private fun family(sid: UUID): UUID =
         UUID.randomUUID().also {
             owner.update(

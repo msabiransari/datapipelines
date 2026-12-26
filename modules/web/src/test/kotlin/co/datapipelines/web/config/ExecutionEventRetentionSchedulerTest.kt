@@ -64,7 +64,7 @@ class ExecutionEventRetentionSchedulerTest {
             captureRetention = capture,
             mfaRetention = mfa,
             oauthClosures = oauthClosures,
-            oauthRetention = oauthEvidence,
+            oauthRetention = listOf(oauthEvidence),
         )
 
     @Test
@@ -271,7 +271,7 @@ class ExecutionEventRetentionSchedulerTest {
                 capture,
                 mfa,
                 resultRetention,
-                oauthRetention = oauthEvidence,
+                oauthRetention = listOf(oauthEvidence),
             )
         // Read before anything below registers a counter by reading it: the closed tag set, as built.
         registry

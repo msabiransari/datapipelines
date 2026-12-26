@@ -5317,6 +5317,21 @@ Two steps of the hourly retention tick, after `mfa`, both counted as `datapipeli
 | `oauth_system_origin_authorities` | 30 days | a family or grant names it, or an unsettled receipt waits for it |
 | `oauth_system_ceremonies` | 30 days | an attempt, code, family, grant or originating action names it, or its receipt is `PENDING` |
 
+Where Business is installed, the same step runs once more over `business_auth`:
+
+| Table | Kept after its end | Not deleted while |
+|---|---|---|
+| `oauth_assertion_ids` | 0 | — |
+| `session_bearers`, `opening_grants` | 1 day | — |
+| `page_proofs` | 1 day after it closed, or after its session's `expires_at` | — |
+| `oauth_grants` | 30 days | a child grant, an open consent family's current generation or an `oauth_write_provenance` row names it, or an unsettled receipt waits for its family |
+| `oauth_codes` | 30 days | a grant or opening grant names it |
+| `oauth_sign_in_proofs` | 1 day | a code or session names it |
+| `oauth_attempts` | 1 day | a code or proof names it |
+| `oauth_families` | 30 days | a grant, code or opening grant names it, or an unsettled receipt waits for it |
+
+`business_auth.sessions` rows are kept, and with an onboarding session the sealed evidence it was opened with.
+
 A grant that admitted a write therefore keeps its whole lineage. Receipts, their targets, write provenance and signing keys are never deleted; the runtime login holds no `DELETE` on them. The horizons are code constants beside the job.
 
 ### 8.9 Issuer signing keys (#1239)

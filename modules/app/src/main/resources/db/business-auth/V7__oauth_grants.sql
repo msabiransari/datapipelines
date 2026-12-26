@@ -881,8 +881,11 @@ CREATE TABLE business_auth.oauth_revocations (
         octet_length(command_key) = 32 AND octet_length(command_digest) = 32
     ),
     CONSTRAINT chk_business_oauth_revocations_trigger CHECK (
-        (trigger_kind IN ('token_revoke', 'code_replay') AND origin_kind = 'client'
+        (trigger_kind = 'token_revoke' AND origin_kind = 'client'
             AND origin_client_id IS NOT NULL AND subject_principal_id IS NOT NULL AND origin_operator_ref IS NULL)
+        -- The code of a verified identity without a link names nobody, and its replay still ends what it opened.
+        OR (trigger_kind = 'code_replay' AND origin_kind = 'client'
+            AND origin_client_id IS NOT NULL AND origin_operator_ref IS NULL)
         OR (trigger_kind = 'signing_key_retirement' AND origin_kind = 'host'
             AND origin_client_id IS NULL AND subject_principal_id IS NULL AND origin_operator_ref IS NOT NULL)
         OR (trigger_kind = 'consent_withdrawal' AND origin_kind = 'human'
