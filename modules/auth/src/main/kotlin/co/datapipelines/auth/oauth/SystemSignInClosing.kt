@@ -45,12 +45,16 @@ class SystemSignInClosing(
         return receipt
     }
 
-    /** Ends every sign-in of [memberId] at an epoch before [newEpoch] under one receipt, and returns it. */
+    /**
+     * Ends every sign-in of [memberId] at an epoch before [newEpoch] under one receipt, and returns it. A database without the
+     * sign-in tables never recorded one, so there is nothing to end and no receipt.
+     */
     fun factorChanged(
         memberId: UUID,
         newEpoch: Int,
         origin: FactorChangeOrigin,
-    ): UUID {
+    ): UUID? {
+        if (!ceremonies.isInstalled()) return null
         val superseded = ceremonies.lockSupersededOf(memberId, newEpoch)
         val command =
             SignInCommand(

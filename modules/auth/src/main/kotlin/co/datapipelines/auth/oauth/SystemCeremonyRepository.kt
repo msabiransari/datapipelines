@@ -76,6 +76,13 @@ class SystemCeremonyRepository(
                 .addValue("expiresAt", Timestamp.from(ceremony.expiresAt)),
         ) == 1
 
+    /** Whether this database records sign-ins at all: the host CLI may run against one that V81 has not reached yet. */
+    fun isInstalled(): Boolean =
+        jdbc.jdbcOperations.queryForObject(
+            "SELECT pg_catalog.to_regclass('public.oauth_system_ceremonies') IS NOT NULL",
+            Boolean::class.java,
+        ) == true
+
     fun find(id: UUID): SystemCeremony? = query("$SELECT WHERE id = :id", id)
 
     fun findForUpdate(id: UUID): SystemCeremony? = query("$SELECT WHERE id = :id FOR UPDATE", id)
