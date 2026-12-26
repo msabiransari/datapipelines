@@ -350,7 +350,7 @@ class PagesSelectionBrowserTest : BrowserSuite() {
             it.executeUpdate() shouldBe 1
         }
         val digest = hash(fields)
-        insertVersion(db, scope, shape, owner, 1, fields, "shape", "[]", 1)
+        insertVersion(db, scope, shape, owner, 1, StoredBody(fields, "shape", "[]", 1))
         db.prepareStatement("UPDATE shapes SET current_version=1 WHERE id=?").use {
             it.setObject(1, shape)
             it.executeUpdate() shouldBe 1
@@ -366,7 +366,7 @@ class PagesSelectionBrowserTest : BrowserSuite() {
                 :[{"binding":"faq","component":"table@1","id":"entries","props":{"caption":"Guide","columns":[{"field":"ques
                 tion","label":"Question"}]}}]},"theme":{"preset":"light"},"title":"Guide"}
                 """.trimIndent().replace("\n", "")
-            insertVersion(db, scope, id, owner, version, definition, "page", pins, 2)
+            insertVersion(db, scope, id, owner, version, StoredBody(definition, "page", pins, 2))
         }
     }
 
@@ -388,8 +388,15 @@ class PagesSelectionBrowserTest : BrowserSuite() {
             "site":"community","slots":{"main":[{"component":"heading@1","id":"intro","props":{"text":"Welcome $version"}}]},
             "theme":{"accent":"$accent","preset":"$preset"},"title":"Guide"}
             """.trimIndent().replace("\n", "")
-        insertVersion(db, workspace, id, actor, version, body, "page", "[]", 1)
+        insertVersion(db, workspace, id, actor, version, StoredBody(body, "page", "[]", 1))
     }
+
+    private data class StoredBody(
+        val body: String,
+        val family: String,
+        val pins: String,
+        val format: Int,
+    )
 
     private fun insertVersion(
         db: Connection,
@@ -397,14 +404,12 @@ class PagesSelectionBrowserTest : BrowserSuite() {
         id: UUID,
         actor: UUID,
         version: Int,
-        body: String,
-        family: String,
-        pins: String,
-        format: Int,
+        stored: StoredBody,
     ) {
+        val body = stored.body
         val digest = hash(body)
         val sql = """
-            INSERT INTO ${family}_versions (workspace_id, object_id, version, status, schema_format, body_json,
+            INSERT INTO ${stored.family}_versions (workspace_id, object_id, version, status, schema_format, body_json,
                 body_hash, pins_json, requirements_json, created_by, released_at, released_by)
             VALUES (?, ?, ?, 'RELEASED', ?, ?::jsonb, ?, ?::jsonb, '[]', ?, now(), ?)
         """
@@ -412,10 +417,10 @@ class PagesSelectionBrowserTest : BrowserSuite() {
             it.setObject(1, workspace)
             it.setObject(2, id)
             it.setInt(3, version)
-            it.setInt(4, format)
+            it.setInt(4, stored.format)
             it.setString(5, body)
             it.setString(6, digest)
-            it.setString(7, pins)
+            it.setString(7, stored.pins)
             it.setObject(8, actor)
             it.setObject(9, actor)
             it.executeUpdate() shouldBe 1

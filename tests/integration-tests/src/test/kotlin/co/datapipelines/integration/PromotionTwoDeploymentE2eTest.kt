@@ -2228,7 +2228,9 @@ class PromotionTwoDeploymentE2eTest {
 
         fun snapshot(): List<String> =
             listOf(heads, versions, "promotion_staged_version", "promotion_receive", "promotion_receipt").map { table ->
-                val query = "SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text),'[]')::text FROM $table t WHERE workspace_id='$workspace'"
+                val query =
+                    "SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text),'[]')::text FROM $table t " +
+                        "WHERE workspace_id='$workspace'"
                 uatJdbc.scalar(query)
             }
 
@@ -2448,7 +2450,8 @@ class PromotionTwoDeploymentE2eTest {
         val reader = UUID.randomUUID()
         val email = "$reader@private.test"
         uatJdbc.execute(
-            "INSERT INTO users(id,email,display_name,provider,provider_subject,is_active) VALUES ('$reader','$email','Reader','test','$reader',true)",
+            "INSERT INTO users(id,email,display_name,provider,provider_subject,is_active) " +
+                "VALUES ('$reader','$email','Reader','test','$reader',true)",
         )
         uatJdbc.execute("INSERT INTO workspace_members(workspace_id,user_id,role) VALUES ('$WORKSPACE_ID','$reader','viewer')")
         E2eSession.seedAuthenticator(postgresUat.jdbcUrl, postgresUat.username, postgresUat.password, reader.toString())
@@ -2560,17 +2563,7 @@ class PromotionTwoDeploymentE2eTest {
         child.path("stage_required").asBoolean() shouldBe false
         val stamp = child.path("exposure_stamp").asText()
         stamp.length shouldBe 64
-        val unsupported = child.deepCopy().put("format_version", 2)
-        val rejected = pushTo(portUat, key = SERVER_KEY, body = PromotionEnvelopeV1Helper.signStep(unsupported).toString())
-        rejected.statusCode() shouldBe 409
-        errorCodeOf(rejected) shouldBe "pipeline.promotion.steps_unsupported"
-        mapper
-            .readTree(rejected.body())
-            .path("error")
-            .path("details")
-            .path("family")
-            .asText() shouldBe "shape"
-        assertHeldRows(0)
+        refuseUnsupportedShape(child)
         val stale = child.deepCopy().put("exposure_stamp", if (stamp.startsWith('0')) "1".repeat(64) else "0".repeat(64))
         val refused = pushTo(portUat, key = SERVER_KEY, body = PromotionEnvelopeV1Helper.signStep(stale).toString())
         refused.statusCode() shouldBe 409
@@ -2605,6 +2598,24 @@ class PromotionTwoDeploymentE2eTest {
         assertHeldRows(2)
         restartDesignTarget()
         assertHeldRows(2)
+        checkStagedSample(page)
+    }
+
+    private fun refuseUnsupportedShape(child: ObjectNode) {
+        val unsupported = child.deepCopy().put("format_version", 2)
+        val rejected = pushTo(portUat, key = SERVER_KEY, body = PromotionEnvelopeV1Helper.signStep(unsupported).toString())
+        rejected.statusCode() shouldBe 409
+        errorCodeOf(rejected) shouldBe "pipeline.promotion.steps_unsupported"
+        mapper
+            .readTree(rejected.body())
+            .path("error")
+            .path("details")
+            .path("family")
+            .asText() shouldBe "shape"
+        assertHeldRows(0)
+    }
+
+    private fun checkStagedSample(page: PortableDesign) {
         val version = "SELECT body_hash FROM promotion_staged_version WHERE workspace_id='$WORKSPACE_ID' AND logical_name='FaqHeld'"
         uatJdbc.scalar(version) shouldBe page.digest
         val target = requireNotNull(uat)
@@ -2664,13 +2675,7 @@ class PromotionTwoDeploymentE2eTest {
         val siteSelections = retainedLookups.get()
         val prior = exposureFact()
         prior.path("available").asBoolean() shouldBe true
-        for (release in releases) {
-            val root = prior.path("members").singleOrNull { it.path("identity").first().asText() == release.name }
-            (root != null) shouldBe (release.name == retained)
-            designPointer(release.name) shouldBe 1
-            eligibleRelease(release.name, 1).isNotBlank() shouldBe true
-            releaseCount(release.name, "page", 2, exposed) shouldBe 0
-        }
+        checkPairRoots(releases, prior, retained, exposed)
         releaseCount(pin.name, "shape", 1, exposed) shouldBe 0
         if (resumable) retainedRootsState = "disabled-resumable"
         val bodies =
@@ -2701,6 +2706,35 @@ class PromotionTwoDeploymentE2eTest {
         val childPointer = "SELECT count(*) FROM shapes WHERE workspace_id='$WORKSPACE_ID' AND name='${pin.name}' AND current_version=1"
         uatJdbc.scalar(childPointer) shouldBe if (exposed) "0" else "1"
         receiverVisibility(pin.name, "shape", 1) shouldBe listOf(expected, pin.digest)
+        verifyReceiverHistory(releases, expected, exposed)
+        releaseCount(pin.name, "shape", 1, exposed) shouldBe 1
+        releaseCount(pin.name, "shape", 1, !exposed) shouldBe 0
+        val final = exposureFact()
+        final.path("members") shouldBe prior.path("members")
+        retainedLookups.get() shouldBe siteSelections
+        if (resumable) retainedRootsState = "active"
+    }
+
+    private fun checkPairRoots(
+        releases: List<PortableDesign>,
+        prior: com.fasterxml.jackson.databind.JsonNode,
+        retained: String?,
+        exposed: Boolean,
+    ) {
+        for (release in releases) {
+            val root = prior.path("members").singleOrNull { it.path("identity").first().asText() == release.name }
+            (root != null) shouldBe (release.name == retained)
+            designPointer(release.name) shouldBe 1
+            eligibleRelease(release.name, 1).isNotBlank() shouldBe true
+            releaseCount(release.name, "page", 2, exposed) shouldBe 0
+        }
+    }
+
+    private fun verifyReceiverHistory(
+        releases: List<PortableDesign>,
+        expected: String,
+        exposed: Boolean,
+    ) {
         for (release in releases) {
             receiverVisibility(release.name, "page", release.version) shouldBe listOf(expected, release.digest)
             val current = "SELECT current_version FROM pages WHERE workspace_id='$WORKSPACE_ID' AND name='${release.name}'"
@@ -2714,12 +2748,6 @@ class PromotionTwoDeploymentE2eTest {
             storage.readReleased(scope, key, 1)?.digest shouldBe eligibleRelease(release.name, 1)
             storage.readReleased(scope, key, 2)?.digest shouldBe if (exposed) null else release.digest
         }
-        releaseCount(pin.name, "shape", 1, exposed) shouldBe 1
-        releaseCount(pin.name, "shape", 1, !exposed) shouldBe 0
-        val final = exposureFact()
-        final.path("members") shouldBe prior.path("members")
-        retainedLookups.get() shouldBe siteSelections
-        if (resumable) retainedRootsState = "active"
     }
 
     private fun designPointer(name: String): Int =
@@ -2772,6 +2800,40 @@ class PromotionTwoDeploymentE2eTest {
         }
     }
 
+    private fun verifyIncompleteImpact(
+        name: String,
+        signed: String,
+    ) {
+        // The roots and member digest remain complete. Only the impact comparison
+        // cannot load its admitted version, without spending the inventory deadline.
+        val provider = checkNotNull(uat).getBean("pagePromotableFamily", DesignPromotableFamily::class.java)
+        val active = provider.storage
+        val lost = AtomicInteger()
+        val uncertain =
+            object : PromotableStoragePort<PortableDesign> by active {
+                override fun readReleased(
+                    scope: OwnerScope,
+                    key: ScopedObjectKey,
+                    version: Int,
+                ): PortableDesign? {
+                    if (version == 2 && key.key.components == listOf(name)) {
+                        lost.incrementAndGet()
+                        return null
+                    }
+                    return active.readReleased(scope, key, version)
+                }
+            }
+        val field = DesignPromotableFamily::class.java.getDeclaredField("storage").apply { isAccessible = true }
+        try {
+            field.set(provider, uncertain)
+            val push = pushTo(portUat, key = SERVER_KEY, body = signed)
+            assertEquals(200, push.statusCode(), push.body().take(BODY_CLUE_CHARS))
+            lost.get() shouldBe 1
+        } finally {
+            field.set(provider, active)
+        }
+    }
+
     private fun comparePage(
         scenario: String,
         session: String,
@@ -2809,34 +2871,7 @@ class PromotionTwoDeploymentE2eTest {
             }
 
             "Incomplete" -> {
-                // The roots and member digest remain complete. Only the impact comparison
-                // cannot load its admitted version, without spending the inventory deadline.
-                val provider = checkNotNull(uat).getBean("pagePromotableFamily", DesignPromotableFamily::class.java)
-                val active = provider.storage
-                val lost = AtomicInteger()
-                val uncertain =
-                    object : PromotableStoragePort<PortableDesign> by active {
-                        override fun readReleased(
-                            scope: OwnerScope,
-                            key: ScopedObjectKey,
-                            version: Int,
-                        ): PortableDesign? {
-                            if (version == 2 && key.key.components == listOf(name)) {
-                                lost.incrementAndGet()
-                                return null
-                            }
-                            return active.readReleased(scope, key, version)
-                        }
-                    }
-                val field = DesignPromotableFamily::class.java.getDeclaredField("storage").apply { isAccessible = true }
-                try {
-                    field.set(provider, uncertain)
-                    val push = pushTo(portUat, key = SERVER_KEY, body = signed)
-                    assertEquals(200, push.statusCode(), push.body().take(BODY_CLUE_CHARS))
-                    lost.get() shouldBe 1
-                } finally {
-                    field.set(provider, active)
-                }
+                verifyIncompleteImpact(name, signed)
             }
 
             else -> {
@@ -2855,16 +2890,23 @@ class PromotionTwoDeploymentE2eTest {
         current.portable(DesignAddress(WORKSPACE_ID, DesignKind.PAGE, id), pointer).digest shouldBe eligibleRelease(name, pointer)
         val old = current.portable(DesignAddress(WORKSPACE_ID, DesignKind.PAGE, id), 1)
         old.digest shouldBe eligibleRelease(name, 1)
-        val uri = "/pages-admin/$WORKSPACE_ID/pages/$id/sample?version=3&hash=${next.digest}"
-        val response =
-            given()
-                .port(portUat)
-                .cookie(E2eSession.COOKIE, session)
-                .redirects()
-                .follow(false)
-                .accept("text/html")
-                .get(uri)
+        val response = compareSample(id, next.digest, session)
         response.statusCode() shouldBe if (held) 404 else 200
+    }
+
+    private fun compareSample(
+        id: UUID,
+        digest: String,
+        session: String,
+    ): io.restassured.response.Response {
+        val uri = "/pages-admin/$WORKSPACE_ID/pages/$id/sample?version=3&hash=$digest"
+        return given()
+            .port(portUat)
+            .cookie(E2eSession.COOKIE, session)
+            .redirects()
+            .follow(false)
+            .accept("text/html")
+            .get(uri)
     }
 
     private fun currentOf(
@@ -2895,6 +2937,26 @@ class PromotionTwoDeploymentE2eTest {
         }
     }
 
+    private fun lockReceiver(owner: java.sql.Connection): Int =
+        owner.createStatement().use { query ->
+            query.executeQuery("SELECT pg_backend_pid() FROM workspaces WHERE id='$WORKSPACE_ID' FOR NO KEY UPDATE").use {
+                check(it.next())
+                it.getInt(1)
+            }
+        }
+
+    private fun awaitReceiverLock(
+        pid: Int,
+        waiting: CompletableFuture<*>,
+    ) {
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(GUARD_PROBE_SECONDS)
+        val test = "SELECT count(*) FROM pg_stat_activity WHERE $pid = ANY(pg_blocking_pids(pid))"
+        while (uatJdbc.scalar(test) == "0") {
+            check(!waiting.isDone && System.nanoTime() < end)
+            Thread.sleep(GUARD_PROBE_INTERVAL_MS)
+        }
+    }
+
     private fun afterPointerChange(
         id: UUID,
         request: String,
@@ -2902,20 +2964,9 @@ class PromotionTwoDeploymentE2eTest {
         DriverManager.getConnection(postgresUat.jdbcUrl, postgresUat.username, postgresUat.password).use { owner ->
             owner.autoCommit = false
             try {
-                val pid =
-                    owner.createStatement().use { query ->
-                        query.executeQuery("SELECT pg_backend_pid() FROM workspaces WHERE id='$WORKSPACE_ID' FOR NO KEY UPDATE").use {
-                            check(it.next())
-                            it.getInt(1)
-                        }
-                    }
+                val pid = lockReceiver(owner)
                 val waiting = CompletableFuture.supplyAsync { pushTo(portUat, key = SERVER_KEY, body = request) }
-                val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(GUARD_PROBE_SECONDS)
-                val test = "SELECT count(*) FROM pg_stat_activity WHERE $pid = ANY(pg_blocking_pids(pid))"
-                while (uatJdbc.scalar(test) == "0") {
-                    check(!waiting.isDone && System.nanoTime() < end)
-                    Thread.sleep(GUARD_PROBE_INTERVAL_MS)
-                }
+                awaitReceiverLock(pid, waiting)
                 owner.createStatement().use {
                     it.executeUpdate("UPDATE pages SET current_version=1, revision=revision+1 WHERE id='$id'") shouldBe
                         1

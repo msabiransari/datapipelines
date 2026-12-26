@@ -167,7 +167,8 @@ internal class PagesPromotionProbe(
     private fun liveCalls(receiver: ApplicationContext): List<Double> {
         val registry = receiver.getBean(Class.forName("io.micrometer.core.instrument.MeterRegistry"))
         val count = Class.forName("io.micrometer.core.instrument.Counter").getMethod("count")
-        return listOf("datapipelines.executions.total", "datapipelines.executions.aborted", "datapipelines.result.source_reads").map { name ->
+        val names = listOf("datapipelines.executions.total", "datapipelines.executions.aborted", "datapipelines.result.source_reads")
+        return names.map { name ->
             val search = registry.javaClass.getMethod("find", String::class.java).invoke(registry, name)
             val counters = search.javaClass.getMethod("counters").invoke(search) as Collection<*>
             counters.sumOf { count.invoke(it) as Double }

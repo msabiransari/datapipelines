@@ -321,357 +321,286 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
 
     private enum class Removal { DISCARD, VERSION, ENTITY, BY_HASH, DIRECT_HASH }
 
-    private fun remove(
-        mode: Removal,
-        scope: UUID,
-        id: UUID,
-    ) {
-        val draft = context.getBean(PipelineRepository::class.java).findDraftDetail(scope, id)
-        when (mode) {
-            Removal.DISCARD -> lifecycle.discardVersion(scope, id, 1, actor)
-            Removal.VERSION -> lifecycle.purgeVersion(scope, id, 1)
-            Removal.ENTITY -> lifecycle.purgeEntity(scope, id)
-            Removal.BY_HASH -> lifecycle.purge(scope, id, checkNotNull(draft).bodyHash)
-            Removal.DIRECT_HASH -> context.getBean(PipelineReleaseService::class.java).purge(scope, id, checkNotNull(draft).bodyHash)
-        }
-    }
-
-    private fun dialogBlocked(
-        mode: Removal,
-        scope: UUID,
-        id: UUID,
-    ): Boolean {
-        val model = context.getBean(PipelineLifecycleDialogModel::class.java)
-        return when (mode) {
-            Removal.DISCARD -> {
-                val method = model.javaClass.methods.single { it.name == "discard" }
-                val viewer = method.parameterTypes.last()
-                val companion = viewer.getField("Companion").get(null)
-                val all = companion.javaClass.getMethod("getEVERYONE").invoke(companion)
-                (method.invoke(model, scope, id, 1, all) as PipelineLifecycleDialogModel.DiscardDialog).blocked
-            }
-
-            Removal.ENTITY -> {
-                model.purgeEntity(scope, id).blocked
-            }
-
-            else -> {
-                model.purge(scope, id, 1).blocked
+    @Nested
+    inner class PrivateLifecycle {
+        private fun remove(
+            mode: Removal,
+            scope: UUID,
+            id: UUID,
+        ) {
+            val draft = context.getBean(PipelineRepository::class.java).findDraftDetail(scope, id)
+            when (mode) {
+                Removal.DISCARD -> lifecycle.discardVersion(scope, id, 1, actor)
+                Removal.VERSION -> lifecycle.purgeVersion(scope, id, 1)
+                Removal.ENTITY -> lifecycle.purgeEntity(scope, id)
+                Removal.BY_HASH -> lifecycle.purge(scope, id, checkNotNull(draft).bodyHash)
+                Removal.DIRECT_HASH -> context.getBean(PipelineReleaseService::class.java).purge(scope, id, checkNotNull(draft).bodyHash)
             }
         }
-    }
 
-    private fun asAuthor(
-        scope: UUID,
-        block: () -> Unit,
-    ) {
-        // Security and scheduler types are runtime dependencies of the assembled web peer.
-        val holder = Class.forName("org.springframework.security.core.context.SecurityContextHolder")
-        val security = Class.forName("org.springframework.security.core.context.SecurityContext")
-        val token = Class.forName("org.springframework.security.authentication.UsernamePasswordAuthenticationToken")
-        val previous = holder.getMethod("getContext").invoke(null)
-        val principal =
-            AuthenticatedPrincipal(
-                actor,
-                "$actor@example.invalid",
-                "Restore",
-                AuthMethod.OIDC,
-                workspace = WorkspaceContext(scope, "restore-$scope", superAdmin = true),
-                superAdmin = true,
-            )
-        val active = holder.getMethod("createEmptyContext").invoke(null)
-        val auth =
-            token
-                .getConstructor(
-                    Any::class.java,
-                    Any::class.java,
-                    Collection::class.java,
-                ).newInstance(principal, null, emptyList<Any>())
-        security.getMethod("setAuthentication", Class.forName("org.springframework.security.core.Authentication")).invoke(active, auth)
-        val setContext = holder.getMethod("setContext", security)
-        try {
-            setContext.invoke(null, active)
-            block()
-        } finally {
-            setContext.invoke(null, previous)
-        }
-    }
+        private fun dialogBlocked(
+            mode: Removal,
+            scope: UUID,
+            id: UUID,
+        ): Boolean {
+            val model = context.getBean(PipelineLifecycleDialogModel::class.java)
+            return when (mode) {
+                Removal.DISCARD -> {
+                    val method = model.javaClass.methods.single { it.name == "discard" }
+                    val viewer = method.parameterTypes.last()
+                    val companion = viewer.getField("Companion").get(null)
+                    val all = companion.javaClass.getMethod("getEVERYONE").invoke(companion)
+                    (method.invoke(model, scope, id, 1, all) as PipelineLifecycleDialogModel.DiscardDialog).blocked
+                }
 
-    @Test
-    fun `both lifecycle services recheck private page pins after a clear dialog and hide concealed addresses`() {
-        for (mode in Removal.entries) {
-            val scope = workspace()
-            val initial = if (mode == Removal.DISCARD) CreateLifecycle.RELEASED else CreateLifecycle.DRAFT
-            val id = seedPipeline(scope, "protected", initial)
-            val repository = context.getBean(PipelineRepository::class.java)
-            val baseline = requireNotNull(repository.findVersionDetail(scope, id, 1))
-            asAuthor(scope) { dialogBlocked(mode, scope, id) shouldBe false }
-            val page = DesignAddress(scope, DesignKind.PAGE, UUID.randomUUID())
-            val editor = commands()
-            editor.save(DesignEdit(page, actor, null), PagesAuthorityFixtures.staticPage("/control"))
-            // A working draft can outlive the admission rule that originally supplied its pins.
-            val pins = """[{"family":"pipeline","name":"protected","version":1}]"""
-            jdbc.update("UPDATE page_versions SET pins_json=?::jsonb WHERE object_id=?", pins, page.id) shouldBe 1
-            val original = snapshot(page)
-            asAuthor(scope) {
-                dialogBlocked(mode, scope, id) shouldBe true
-                val refusal = shouldThrow<DatapipelinesException> { remove(mode, scope, id) }
-                refusal.code shouldBe "pipeline.version.pinned"
-                refusal.details["referencing_pages"] shouldBe listOf(mapOf("page_id" to page.id.toString(), "version" to 1))
+                Removal.ENTITY -> {
+                    model.purgeEntity(scope, id).blocked
+                }
+
+                else -> {
+                    model.purge(scope, id, 1).blocked
+                }
             }
-            val opaque = shouldThrow<DatapipelinesException> { remove(mode, scope, id) }
-            opaque.code shouldBe "pipeline.version.pinned"
-            opaque.details.containsKey("referencing_pages") shouldBe false
-            opaque.message?.contains("a protected reference") shouldBe true
-            snapshot(page) shouldBe original
-            repository.findVersionDetail(scope, id, 1) shouldBe baseline
-            jdbc.update("UPDATE page_versions SET pins_json='[]' WHERE object_id=?", page.id) shouldBe 1
-            remove(mode, scope, id)
-            val after = repository.findVersionDetail(scope, id, 1)
-            if (mode == Removal.DISCARD) after?.status?.name shouldBe "DISCARDED" else after shouldBe null
         }
-    }
 
-    @Test
-    fun `a staged page protects the entire entity without disclosing its address`() {
-        val scope = workspace()
-        val id = seedPipeline(scope, "private", CreateLifecycle.DRAFT)
-        stage(jdbc, scope, "page", "Restricted", 1)
-        val pins = """[{"family":"pipeline","name":"private","version":7}]"""
-        jdbc.update("UPDATE promotion_staged_version SET pins_json=?::jsonb WHERE workspace_id=?", pins, scope) shouldBe 1
-        asAuthor(scope) {
-            val dialog = context.getBean(PipelineLifecycleDialogModel::class.java).purgeEntity(scope, id)
-            dialog.blocked shouldBe true
-            dialog.pageBlockers.visible shouldBe emptyList()
-            dialog.toString().contains("Restricted") shouldBe false
-            val refusal = shouldThrow<DatapipelinesException> { lifecycle.purgeEntity(scope, id) }
-            refusal.code shouldBe "pipeline.version.pinned"
-            refusal.details.containsKey("referencing_pages") shouldBe false
-            refusal.toString().contains("Restricted") shouldBe false
+        private fun asAuthor(
+            scope: UUID,
+            block: () -> Unit,
+        ) {
+            // Security and scheduler types are runtime dependencies of the assembled web peer.
+            val holder = Class.forName("org.springframework.security.core.context.SecurityContextHolder")
+            val security = Class.forName("org.springframework.security.core.context.SecurityContext")
+            val token = Class.forName("org.springframework.security.authentication.UsernamePasswordAuthenticationToken")
+            val previous = holder.getMethod("getContext").invoke(null)
+            val principal =
+                AuthenticatedPrincipal(
+                    actor,
+                    "$actor@example.invalid",
+                    "Restore",
+                    AuthMethod.OIDC,
+                    workspace = WorkspaceContext(scope, "restore-$scope", superAdmin = true),
+                    superAdmin = true,
+                )
+            val active = holder.getMethod("createEmptyContext").invoke(null)
+            val auth =
+                token
+                    .getConstructor(
+                        Any::class.java,
+                        Any::class.java,
+                        Collection::class.java,
+                    ).newInstance(principal, null, emptyList<Any>())
+            security.getMethod("setAuthentication", Class.forName("org.springframework.security.core.Authentication")).invoke(active, auth)
+            val setContext = holder.getMethod("setContext", security)
+            try {
+                setContext.invoke(null, active)
+                block()
+            } finally {
+                setContext.invoke(null, previous)
+            }
         }
-        jdbc.update("DELETE FROM promotion_staged_version WHERE workspace_id=?", scope) shouldBe 1
-        lifecycle.purgeEntity(scope, id)
-    }
 
-    private fun stage(
-        jdbc: JdbcTemplate,
-        workspace: UUID,
-        family: String,
-        name: String,
-        version: Int,
-    ) {
-        val operation = UUID.randomUUID()
-        val digest = "a".repeat(64)
-        jdbc.update(
-            """
-            INSERT INTO promotion_receive(workspace_id, operation_id, peer_actor_id, peer_key_id, target_deployment, plan_sha256)
-            VALUES (?, ?, ?, 'synthetic-peer', 'local-test', ?)
-            """.trimIndent(),
-            workspace,
-            operation,
-            actor,
-            digest,
-        )
-        jdbc.update(
-            """
-            INSERT INTO promotion_receipt(workspace_id, operation_id, step_id, family, format_version, payload_sha256, receipt_bytes)
-            VALUES (?, ?, 1, ?, 1, ?, ?)
-            """.trimIndent(),
-            workspace,
-            operation,
-            family,
-            digest,
-            byteArrayOf(1),
-        )
-        jdbc.update(
-            """
-            INSERT INTO promotion_staged_version(
-                workspace_id, family, canonical_identity, logical_name, display_name, version, portable_bytes, body_hash,
-                format_version, pins_json, local_requirements_json, impact_facts_json, source_operation_id, source_step_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, '[]', '[]', '{}', ?, 1)
-            """.trimIndent(),
-            workspace,
-            family,
-            LogicalObjectKey(listOf(name)).encode(),
-            name,
-            name,
-            version,
-            byteArrayOf(1),
-            digest,
-            operation,
-        )
-    }
-
-    @Test
-    fun `draft shape purge sees private page pins and the exact same command succeeds after unpinning`() {
-        val scope = workspace()
-        val editor = commands()
-        val shape = DesignAddress(scope, DesignKind.SHAPE, UUID.randomUUID())
-        editor.save(DesignEdit(shape, actor, null), shapeBody)
-        val page = DesignAddress(scope, DesignKind.PAGE, UUID.randomUUID())
-        editor.save(DesignEdit(page, actor, null), PagesAuthorityFixtures.staticPage("/retained"))
-        val command = SelectionCommand(shape, DesignTransition.PURGE, expected(shape), actor)
-        val operations = selection(editor)
-        operations.plan(command)
-        val pins = """[{"family":"shape","name":"FaqEntry","version":1}]"""
-        jdbc.update("UPDATE page_versions SET pins_json=?::jsonb WHERE object_id=?", pins, page.id) shouldBe 1
-        val before = snapshot(shape)
-        val owner = snapshot(page)
-        shouldThrow<DatapipelinesException> { operations.commit(command) }.code shouldBe "shape.conflict"
-        snapshot(shape) shouldBe before
-        snapshot(page) shouldBe owner
-        jdbc.update("UPDATE page_versions SET pins_json='[]' WHERE object_id=?", page.id) shouldBe 1
-        operations.commit(command)
-        source.connection.use { PostgresDesignRepository(it, admission, true).find(shape, 1) } shouldBe null
-    }
-
-    @Test
-    fun `dependency removal and new private pins resolve in both commit orders for shapes and pipelines`() {
-        for (kind in listOf("shape", "pipeline")) {
-            for (pinFirst in listOf(true, false)) {
+        @Test
+        fun `both lifecycle services recheck private page pins after a clear dialog and hide concealed addresses`() {
+            for (mode in Removal.entries) {
                 val scope = workspace()
-                val pipeline = seedPipeline(scope, "restore/one")
-                val editor = commands(ObservedReader(false, preparing = true))
-                val shape = release(editor, scope, DesignKind.SHAPE, shapeBody)
+                val initial = if (mode == Removal.DISCARD) CreateLifecycle.RELEASED else CreateLifecycle.DRAFT
+                val id = seedPipeline(scope, "protected", initial)
+                val repository = context.getBean(PipelineRepository::class.java)
+                val baseline = requireNotNull(repository.findVersionDetail(scope, id, 1))
+                asAuthor(scope) { dialogBlocked(mode, scope, id) shouldBe false }
                 val page = DesignAddress(scope, DesignKind.PAGE, UUID.randomUUID())
-                val body = directory(mapOf("aa" to ("restore/one" to "FaqEntry")), false)
-                val request = SelectionCommand(shape, DesignTransition.DISCARD, expected(shape), actor)
-
-                fun remove() {
-                    if (kind == "pipeline") lifecycle.discardVersion(scope, pipeline, 1, actor) else selection(editor).commit(request)
+                val editor = commands()
+                editor.save(DesignEdit(page, actor, null), PagesAuthorityFixtures.staticPage("/control"))
+                // A working draft can outlive the admission rule that originally supplied its pins.
+                val pins = """[{"family":"pipeline","name":"protected","version":1}]"""
+                jdbc.update("UPDATE page_versions SET pins_json=?::jsonb WHERE object_id=?", pins, page.id) shouldBe 1
+                val original = snapshot(page)
+                asAuthor(scope) {
+                    dialogBlocked(mode, scope, id) shouldBe true
+                    val refusal = shouldThrow<DatapipelinesException> { remove(mode, scope, id) }
+                    refusal.code shouldBe "pipeline.version.pinned"
+                    refusal.details["referencing_pages"] shouldBe listOf(mapOf("page_id" to page.id.toString(), "version" to 1))
                 }
-                val pending =
-                    context.getBean(DesignWriter::class.java).locked(page) { db ->
-                        if (pinFirst) editor.save(DesignEdit(page, actor, null), body) else remove()
-                        val owner =
-                            db.createStatement().use {
-                                it.executeQuery("SELECT pg_backend_pid()").use { row ->
-                                    check(row.next())
-                                    row.getInt(1)
-                                }
-                            }
-                        val peer =
-                            CompletableFuture.supplyAsync {
-                                shouldThrow<DatapipelinesException> {
-                                    if (pinFirst) remove() else editor.save(DesignEdit(page, actor, null), body)
-                                }
-                            }
-                        awaitDependencyWait(owner)
-                        peer
-                    }
-                val refusal = pending.get(15, TimeUnit.SECONDS)
-                if (pinFirst) {
-                    refusal.code shouldBe if (kind == "shape") "shape.conflict" else "pipeline.version.pinned"
-                    read(page).pins.map { it.family }.toSet() shouldBe setOf("shape", "pipeline")
-                    read(shape).status shouldBe DesignStatus.RELEASED
-                    context
-                        .getBean(PipelineRepository::class.java)
-                        .findVersionDetail(scope, pipeline, 1)
-                        ?.status
-                        ?.name shouldBe "RELEASED"
-                } else {
-                    refusal.code shouldBe "page.invalid_design"
-                    if (kind == "pipeline") {
-                        val version = context.getBean(PipelineRepository::class.java).findVersionDetail(scope, pipeline, 1)
-                        version?.status?.name shouldBe "DISCARDED"
-                    } else {
-                        read(shape).status shouldBe DesignStatus.DISCARDED
-                    }
-                    jdbc.queryForObject("SELECT count(*) FROM page_versions WHERE workspace_id=?", Int::class.java, scope) shouldBe 0
+                val opaque = shouldThrow<DatapipelinesException> { remove(mode, scope, id) }
+                opaque.code shouldBe "pipeline.version.pinned"
+                opaque.details.containsKey("referencing_pages") shouldBe false
+                opaque.message?.contains("a protected reference") shouldBe true
+                snapshot(page) shouldBe original
+                repository.findVersionDetail(scope, id, 1) shouldBe baseline
+                jdbc.update("UPDATE page_versions SET pins_json='[]' WHERE object_id=?", page.id) shouldBe 1
+                remove(mode, scope, id)
+                val after = repository.findVersionDetail(scope, id, 1)
+                if (mode == Removal.DISCARD) after?.status?.name shouldBe "DISCARDED" else after shouldBe null
+            }
+        }
+
+        @Test
+        fun `a staged page protects the entire entity without disclosing its address`() {
+            val scope = workspace()
+            val id = seedPipeline(scope, "private", CreateLifecycle.DRAFT)
+            stage(jdbc, scope, "page", "Restricted", 1)
+            val pins = """[{"family":"pipeline","name":"private","version":7}]"""
+            jdbc.update("UPDATE promotion_staged_version SET pins_json=?::jsonb WHERE workspace_id=?", pins, scope) shouldBe 1
+            asAuthor(scope) {
+                val dialog = context.getBean(PipelineLifecycleDialogModel::class.java).purgeEntity(scope, id)
+                dialog.blocked shouldBe true
+                dialog.pageBlockers.visible shouldBe emptyList()
+                dialog.toString().contains("Restricted") shouldBe false
+                val refusal = shouldThrow<DatapipelinesException> { lifecycle.purgeEntity(scope, id) }
+                refusal.code shouldBe "pipeline.version.pinned"
+                refusal.details.containsKey("referencing_pages") shouldBe false
+                refusal.toString().contains("Restricted") shouldBe false
+            }
+            jdbc.update("DELETE FROM promotion_staged_version WHERE workspace_id=?", scope) shouldBe 1
+            lifecycle.purgeEntity(scope, id)
+        }
+
+        private fun stage(
+            jdbc: JdbcTemplate,
+            workspace: UUID,
+            family: String,
+            name: String,
+            version: Int,
+        ) {
+            val operation = UUID.randomUUID()
+            val digest = "a".repeat(64)
+            jdbc.update(
+                """
+                INSERT INTO promotion_receive(workspace_id, operation_id, peer_actor_id, peer_key_id, target_deployment, plan_sha256)
+                VALUES (?, ?, ?, 'synthetic-peer', 'local-test', ?)
+                """.trimIndent(),
+                workspace,
+                operation,
+                actor,
+                digest,
+            )
+            jdbc.update(
+                """
+                INSERT INTO promotion_receipt(workspace_id, operation_id, step_id, family, format_version, payload_sha256, receipt_bytes)
+                VALUES (?, ?, 1, ?, 1, ?, ?)
+                """.trimIndent(),
+                workspace,
+                operation,
+                family,
+                digest,
+                byteArrayOf(1),
+            )
+            jdbc.update(
+                """
+                INSERT INTO promotion_staged_version(
+                    workspace_id, family, canonical_identity, logical_name, display_name, version, portable_bytes, body_hash,
+                    format_version, pins_json, local_requirements_json, impact_facts_json, source_operation_id, source_step_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, '[]', '[]', '{}', ?, 1)
+                """.trimIndent(),
+                workspace,
+                family,
+                LogicalObjectKey(listOf(name)).encode(),
+                name,
+                name,
+                version,
+                byteArrayOf(1),
+                digest,
+                operation,
+            )
+        }
+
+        @Test
+        fun `draft shape purge sees private page pins and the exact same command succeeds after unpinning`() {
+            val scope = workspace()
+            val editor = commands()
+            val shape = DesignAddress(scope, DesignKind.SHAPE, UUID.randomUUID())
+            editor.save(DesignEdit(shape, actor, null), shapeBody)
+            val page = DesignAddress(scope, DesignKind.PAGE, UUID.randomUUID())
+            editor.save(DesignEdit(page, actor, null), PagesAuthorityFixtures.staticPage("/retained"))
+            val command = SelectionCommand(shape, DesignTransition.PURGE, expected(shape), actor)
+            val operations = selection(editor)
+            operations.plan(command)
+            val pins = """[{"family":"shape","name":"FaqEntry","version":1}]"""
+            jdbc.update("UPDATE page_versions SET pins_json=?::jsonb WHERE object_id=?", pins, page.id) shouldBe 1
+            val before = snapshot(shape)
+            val owner = snapshot(page)
+            shouldThrow<DatapipelinesException> { operations.commit(command) }.code shouldBe "shape.conflict"
+            snapshot(shape) shouldBe before
+            snapshot(page) shouldBe owner
+            jdbc.update("UPDATE page_versions SET pins_json='[]' WHERE object_id=?", page.id) shouldBe 1
+            operations.commit(command)
+            source.connection.use { PostgresDesignRepository(it, admission, true).find(shape, 1) } shouldBe null
+        }
+
+        @Test
+        fun `dependency removal and new private pins resolve in both commit orders for shapes and pipelines`() {
+            for (kind in listOf("shape", "pipeline")) {
+                for (pinFirst in listOf(true, false)) {
+                    checkRemovalOrder(kind, pinFirst)
                 }
             }
         }
-    }
 
-    private fun awaitDependencyWait(owner: Int) {
-        val limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
-        val query = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))"
-        while (System.nanoTime() < limit) {
-            if (jdbc.queryForObject(query, Boolean::class.java, owner) == true) return
-            Thread.sleep(20)
+        private fun checkRemovalOrder(
+            kind: String,
+            pinFirst: Boolean,
+        ) {
+            val scope = workspace()
+            val pipeline = seedPipeline(scope, "restore/one")
+            val editor = commands(ObservedReader(false, preparing = true))
+            val shape = release(editor, scope, DesignKind.SHAPE, shapeBody)
+            val page = DesignAddress(scope, DesignKind.PAGE, UUID.randomUUID())
+            val body = directory(mapOf("aa" to ("restore/one" to "FaqEntry")), false)
+            val request = SelectionCommand(shape, DesignTransition.DISCARD, expected(shape), actor)
+
+            fun remove() {
+                if (kind == "pipeline") lifecycle.discardVersion(scope, pipeline, 1, actor) else selection(editor).commit(request)
+            }
+            val pending =
+                context.getBean(DesignWriter::class.java).locked(page) { db ->
+                    if (pinFirst) editor.save(DesignEdit(page, actor, null), body) else remove()
+                    val owner =
+                        db.createStatement().use {
+                            it.executeQuery("SELECT pg_backend_pid()").use { row ->
+                                check(row.next())
+                                row.getInt(1)
+                            }
+                        }
+                    val peer =
+                        CompletableFuture.supplyAsync {
+                            shouldThrow<DatapipelinesException> {
+                                if (pinFirst) remove() else editor.save(DesignEdit(page, actor, null), body)
+                            }
+                        }
+                    awaitDependencyWait(owner)
+                    peer
+                }
+            val refusal = pending.get(15, TimeUnit.SECONDS)
+            if (pinFirst) {
+                refusal.code shouldBe if (kind == "shape") "shape.conflict" else "pipeline.version.pinned"
+                read(page).pins.map { it.family }.toSet() shouldBe setOf("shape", "pipeline")
+                read(shape).status shouldBe DesignStatus.RELEASED
+                context
+                    .getBean(PipelineRepository::class.java)
+                    .findVersionDetail(scope, pipeline, 1)
+                    ?.status
+                    ?.name shouldBe "RELEASED"
+            } else {
+                refusal.code shouldBe "page.invalid_design"
+                if (kind == "pipeline") {
+                    val version = context.getBean(PipelineRepository::class.java).findVersionDetail(scope, pipeline, 1)
+                    version?.status?.name shouldBe "DISCARDED"
+                } else {
+                    read(shape).status shouldBe DesignStatus.DISCARDED
+                }
+                jdbc.queryForObject("SELECT count(*) FROM page_versions WHERE workspace_id=?", Int::class.java, scope) shouldBe 0
+            }
         }
-        error("Dependency edit did not wait for the first transaction")
-    }
 
-    @LocalServerPort
-    private var moneyPort: Int = 0
-
-    @Test
-    fun `an empty domestic money sample survives authoring and direct ingress before presentation is configured`() {
-        val origin = workspace()
-        val destination = workspace()
-        val reader = MoneyReader()
-        val editor = commands(reader)
-        val gateway = commands(reader)
-        val pipeline = seedPipeline(origin, "shop/prices")
-        seedPipeline(destination, "shop/prices")
-        val shape = release(editor, origin, DesignKind.SHAPE, pricesShape)
-        val pinnedShape = editor.portable(shape, 1)
-        acceptDesign(gateway, destination, pinnedShape)
-        val page = DesignAddress(origin, DesignKind.PAGE, UUID.randomUUID())
-        val saved = editor.save(DesignEdit(page, actor, null), pricesPage)
-        val draft = read(page)
-        val expectedPins = mapOf("shape" to pinnedShape.digest, "pipeline" to pipelineDigest(origin, pipeline))
-        checkMoney(draft, expectedPins, DesignStatus.DRAFT)
-        PageReleaseService(editor).release(origin, page.id, ExpectedDesign(1, draft.digest, saved.revision), actor)
-        val portable = editor.portable(page, 1)
-        checkMoney(read(page), expectedPins, DesignStatus.RELEASED)
-        reader.descriptions.get().let { it > 0 } shouldBe true
-        reader.reads.get() shouldBe 0
-        reader.descriptions.set(0)
-        acceptDesign(gateway, destination, portable)
-        val id = jdbc.queryForObject("SELECT id FROM pages WHERE workspace_id=? AND name='PriceList'", UUID::class.java, destination)
-        val received = DesignAddress(destination, DesignKind.PAGE, requireNotNull(id))
-        val landed = read(received)
-        checkMoney(landed, expectedPins, DesignStatus.RELEASED)
-        landed.digest shouldBe draft.digest
-        landed.canonical.contentEquals(draft.canonical) shouldBe true
-        reader.descriptions.get().let { it > 0 } shouldBe true
-        reader.reads.get() shouldBe 0
-        sampleMoney(received, landed.digest, reader)
-    }
-
-    private fun pipelineDigest(
-        scope: UUID,
-        id: UUID,
-    ) = requireNotNull(context.getBean(PipelineRepository::class.java).findVersionDetail(scope, id, 1)).bodyHash
-
-    private fun checkMoney(
-        stored: DesignVersion,
-        digests: Map<String, String>,
-        status: DesignStatus,
-    ) {
-        stored.status shouldBe status
-        val mapper = ObjectMapper()
-        val body = mapper.readTree(stored.canonical)
-        body shouldBe mapper.readTree(pricesPage)
-        body.at("/demo/rows/prices").isArray shouldBe true
-        body.at("/demo/rows/prices").size() shouldBe 0
-        stored.pins.size shouldBe 2
-        stored.pins.associate { it.family to it.digest } shouldBe digests
-        stored.pins.map { it.version to it.released }.distinct() shouldBe listOf(1 to true)
-        stored.requirements.single().path shouldBe "/slots/main/0/props/columns/1/field"
-        stored.requirements.single().setting shouldBe "datapipelines.org.currency.code"
-    }
-
-    private fun acceptDesign(
-        receiver: DesignCommands,
-        scope: UUID,
-        release: PortableDesign,
-    ) {
-        val port =
-            DesignTransferStorage(
-                release.kind,
-                jdbc,
-                receiver,
-                context.getBean(DesignWriter::class.java),
-                admission,
-            ).port
-        val owner = OwnerScope.Workspace(scope)
-        val request = SaveContext(owner, actor)
-        val outcome = port.saveRelease(request, release, release.digest)
-        (outcome is SaveOutcome.Added) shouldBe true
-        port.setPointerIfNone(owner, requireNotNull(port.resolvePinTarget(owner, release.name)), release.version) shouldBe true
+        private fun awaitDependencyWait(owner: Int) {
+            val limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
+            val query = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))"
+            while (System.nanoTime() < limit) {
+                if (jdbc.queryForObject(query, Boolean::class.java, owner) == true) return
+                Thread.sleep(20)
+            }
+            error("Dependency edit did not wait for the first transaction")
+        }
     }
 
     private class MoneyReader : SourceReader {
@@ -689,86 +618,170 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
         }
     }
 
-    private fun sampleMoney(
-        address: DesignAddress,
-        digest: String,
-        reader: MoneyReader,
-    ) {
-        val scope = address.workspaceId
-        val viewer = UUID.randomUUID()
-        val email = "$viewer@private.test"
-        jdbc.update(
-            "INSERT INTO users (id,email,display_name,provider,provider_subject,is_active) VALUES (?,?,'Viewer','test',?,true)",
-            viewer,
-            email,
-            viewer.toString(),
-        )
-        jdbc.update("INSERT INTO workspace_members (workspace_id,user_id,role) VALUES (?,?,'viewer')", scope, viewer)
-        val token = E2eSession.jwt(SharedApp.jwtSecret, viewer.toString(), email, workspace = "restore-$scope")
-        val path = "/pages-admin/$scope/pages/${address.id}/sample?version=1&hash=$digest"
+    @Nested
+    inner class SavedMoneyViews {
+        @LocalServerPort
+        private var moneyPort: Int = 0
 
-        fun get() =
-            given()
-                .port(moneyPort)
-                .cookie(E2eSession.COOKIE, token)
-                .redirects()
-                .follow(false)
-                .accept("text/html")
-                .get(path)
-        val documents = context.getBean(SampleDocuments::class.java)
-        val compilation = context.getBean(DesignCompilation::class.java)
-        // One HTTP session, store, authorization and deployment. Replace only the calibration
-        // reader and the display setting under test, restoring both before another case runs.
-        val live = DesignCompilation::class.java.getDeclaredField("reader").apply { isAccessible = true }
-        val setting = SampleDocuments::class.java.getDeclaredField("presentation").apply { isAccessible = true }
-        val original = live.get(compilation)
-        val saved = documents.presentation
-        try {
+        @Test
+        fun `an empty domestic money sample survives authoring and direct ingress before presentation is configured`() {
+            val origin = workspace()
+            val destination = workspace()
+            val reader = MoneyReader()
+            val editor = commands(reader)
+            val gateway = commands(reader)
+            val pipeline = seedPipeline(origin, "shop/prices")
+            seedPipeline(destination, "shop/prices")
+            val shape = release(editor, origin, DesignKind.SHAPE, pricesShape)
+            val pinnedShape = editor.portable(shape, 1)
+            acceptDesign(gateway, destination, pinnedShape)
+            val page = DesignAddress(origin, DesignKind.PAGE, UUID.randomUUID())
+            val saved = editor.save(DesignEdit(page, actor, null), pricesPage)
+            val draft = read(page)
+            val expectedPins = mapOf("shape" to pinnedShape.digest, "pipeline" to pipelineDigest(origin, pipeline))
+            checkMoney(draft, expectedPins, DesignStatus.DRAFT)
+            PageReleaseService(editor).release(origin, page.id, ExpectedDesign(1, draft.digest, saved.revision), actor)
+            val portable = editor.portable(page, 1)
+            checkMoney(read(page), expectedPins, DesignStatus.RELEASED)
+            reader.descriptions.get().let { it > 0 } shouldBe true
+            reader.reads.get() shouldBe 0
             reader.descriptions.set(0)
-            reader.reads.set(0)
-            live.set(compilation, reader)
-            setting.set(documents, PagesPresentations.productionDefault(null))
-            val refused = get()
-            refused.statusCode() shouldBe 409
-            refused.asString() shouldContain "This page shows local amounts, and the deployment has no currency configured."
-            refused.getHeader("Location") shouldBe null
+            acceptDesign(gateway, destination, portable)
+            val id = jdbc.queryForObject("SELECT id FROM pages WHERE workspace_id=? AND name='PriceList'", UUID::class.java, destination)
+            val received = DesignAddress(destination, DesignKind.PAGE, requireNotNull(id))
+            val landed = read(received)
+            checkMoney(landed, expectedPins, DesignStatus.RELEASED)
+            landed.digest shouldBe draft.digest
+            landed.canonical.contentEquals(draft.canonical) shouldBe true
+            reader.descriptions.get().let { it > 0 } shouldBe true
             reader.reads.get() shouldBe 0
-            setting.set(documents, PagesPresentations.productionDefault("USD"))
-            val rendered = get()
-            rendered.statusCode() shouldBe 200
-            rendered.asString() shouldContain "Nothing to show yet."
-            rendered.asString() shouldContain "Prices"
-            // Validation describes the pinned output on each read and disclosure pass.
-            // Only SourceReader.read opens a row stream, including for a release probe.
-            (reader.descriptions.get() > 0) shouldBe true
-            reader.reads.get() shouldBe 0
-        } finally {
-            setting.set(documents, saved)
-            live.set(compilation, original)
+            sampleMoney(received, landed.digest, reader)
         }
+
+        private fun pipelineDigest(
+            scope: UUID,
+            id: UUID,
+        ) = requireNotNull(context.getBean(PipelineRepository::class.java).findVersionDetail(scope, id, 1)).bodyHash
+
+        private fun checkMoney(
+            stored: DesignVersion,
+            digests: Map<String, String>,
+            status: DesignStatus,
+        ) {
+            stored.status shouldBe status
+            val mapper = ObjectMapper()
+            val body = mapper.readTree(stored.canonical)
+            body shouldBe mapper.readTree(pricesPage)
+            body.at("/demo/rows/prices").isArray shouldBe true
+            body.at("/demo/rows/prices").size() shouldBe 0
+            stored.pins.size shouldBe 2
+            stored.pins.associate { it.family to it.digest } shouldBe digests
+            stored.pins.map { it.version to it.released }.distinct() shouldBe listOf(1 to true)
+            stored.requirements.single().path shouldBe "/slots/main/0/props/columns/1/field"
+            stored.requirements.single().setting shouldBe "datapipelines.org.currency.code"
+        }
+
+        private fun acceptDesign(
+            receiver: DesignCommands,
+            scope: UUID,
+            release: PortableDesign,
+        ) {
+            val port =
+                DesignTransferStorage(
+                    release.kind,
+                    jdbc,
+                    receiver,
+                    context.getBean(DesignWriter::class.java),
+                    admission,
+                ).port
+            val owner = OwnerScope.Workspace(scope)
+            val request = SaveContext(owner, actor)
+            val outcome = port.saveRelease(request, release, release.digest)
+            (outcome is SaveOutcome.Added) shouldBe true
+            port.setPointerIfNone(owner, requireNotNull(port.resolvePinTarget(owner, release.name)), release.version) shouldBe true
+        }
+
+        private fun sampleMoney(
+            address: DesignAddress,
+            digest: String,
+            reader: MoneyReader,
+        ) {
+            val scope = address.workspaceId
+            val viewer = UUID.randomUUID()
+            val email = "$viewer@private.test"
+            jdbc.update(
+                "INSERT INTO users (id,email,display_name,provider,provider_subject,is_active) VALUES (?,?,'Viewer','test',?,true)",
+                viewer,
+                email,
+                viewer.toString(),
+            )
+            jdbc.update("INSERT INTO workspace_members (workspace_id,user_id,role) VALUES (?,?,'viewer')", scope, viewer)
+            val token = E2eSession.jwt(SharedApp.jwtSecret, viewer.toString(), email, workspace = "restore-$scope")
+            val path = "/pages-admin/$scope/pages/${address.id}/sample?version=1&hash=$digest"
+
+            fun get() =
+                given()
+                    .port(moneyPort)
+                    .cookie(E2eSession.COOKIE, token)
+                    .redirects()
+                    .follow(false)
+                    .accept("text/html")
+                    .get(path)
+            val documents = context.getBean(SampleDocuments::class.java)
+            val compilation = context.getBean(DesignCompilation::class.java)
+            // One HTTP session, store, authorization and deployment. Replace only the calibration
+            // reader and the display setting under test, restoring both before another case runs.
+            val live = DesignCompilation::class.java.getDeclaredField("reader").apply { isAccessible = true }
+            val setting = SampleDocuments::class.java.getDeclaredField("presentation").apply { isAccessible = true }
+            val original = live.get(compilation)
+            val saved = documents.presentation
+            try {
+                reader.descriptions.set(0)
+                reader.reads.set(0)
+                live.set(compilation, reader)
+                setting.set(documents, PagesPresentations.productionDefault(null))
+                val refused = get()
+                refused.statusCode() shouldBe 409
+                refused.asString() shouldContain "This page shows local amounts, and the deployment has no currency configured."
+                refused.getHeader("Location") shouldBe null
+                reader.reads.get() shouldBe 0
+                setting.set(documents, PagesPresentations.productionDefault("USD"))
+                val rendered = get()
+                rendered.statusCode() shouldBe 200
+                rendered.asString() shouldContain "Nothing to show yet."
+                rendered.asString() shouldContain "Prices"
+                // Validation describes the pinned output on each read and disclosure pass.
+                // Only SourceReader.read opens a row stream, including for a release probe.
+                (reader.descriptions.get() > 0) shouldBe true
+                reader.reads.get() shouldBe 0
+            } finally {
+                setting.set(documents, saved)
+                live.set(compilation, original)
+            }
+        }
+
+        private val pricesShape =
+            """
+            {"name":"Prices","fields":[
+              {"id":"item","label":"Item","type":"STRING","nullable":false},
+              {"id":"amount","label":"Amount","type":"BIGDECIMAL","nullable":true,"display":{"money":"local"},"display_scale":0},
+              {"id":"fee","label":"Fee","type":"BIGDECIMAL","nullable":true,"display":{"money":"local"},"display_scale":0},
+              {"id":"cur","label":"Currency","type":"STRING","nullable":true},
+              {"id":"hidden","label":"Hidden","type":"BIGDECIMAL","nullable":true,"display":{"money":"local"},"display_scale":0}],
+             "projections":{"public":["item","amount","fee","cur"],"editor":["item","amount","fee","cur","hidden"]}}
+            """.trimIndent().toByteArray()
+
+        private val pricesPage =
+            """
+            {"name":"PriceList","site":"shop","route":"/prices","title":"Prices",
+             "metadata":{"description":"Our prices","index":true},"layout":"single-column@1","theme":{"preset":"dark"},
+             "access_policy":"public-prices",
+             "slots":{"main":[{"id":"list","component":"table@1","binding":"prices","props":{"caption":"Prices","columns":[{"field":"item","label":"Item"},{"field":"amount","label":"Amount"}]}}]},
+             "parameters":{},
+             "bindings":{"prices":{"pipeline":"shop/prices@1","shape":"Prices@1/public","cardinality":"many","required":true,
+               "inputs":{},"fields":{"item":"item","amount":"amount","fee":"fee","cur":"cur"}}},"demo":{"inputs":{},"rows":{"prices":[]}}}
+            """.trimIndent().toByteArray()
     }
-
-    private val pricesShape =
-        """
-        {"name":"Prices","fields":[
-          {"id":"item","label":"Item","type":"STRING","nullable":false},
-          {"id":"amount","label":"Amount","type":"BIGDECIMAL","nullable":true,"display":{"money":"local"},"display_scale":0},
-          {"id":"fee","label":"Fee","type":"BIGDECIMAL","nullable":true,"display":{"money":"local"},"display_scale":0},
-          {"id":"cur","label":"Currency","type":"STRING","nullable":true},
-          {"id":"hidden","label":"Hidden","type":"BIGDECIMAL","nullable":true,"display":{"money":"local"},"display_scale":0}],
-         "projections":{"public":["item","amount","fee","cur"],"editor":["item","amount","fee","cur","hidden"]}}
-        """.trimIndent().toByteArray()
-
-    private val pricesPage =
-        """
-        {"name":"PriceList","site":"shop","route":"/prices","title":"Prices",
-         "metadata":{"description":"Our prices","index":true},"layout":"single-column@1","theme":{"preset":"dark"},
-         "access_policy":"public-prices",
-         "slots":{"main":[{"id":"list","component":"table@1","binding":"prices","props":{"caption":"Prices","columns":[{"field":"item","label":"Item"},{"field":"amount","label":"Amount"}]}}]},
-         "parameters":{},
-         "bindings":{"prices":{"pipeline":"shop/prices@1","shape":"Prices@1/public","cardinality":"many","required":true,
-           "inputs":{},"fields":{"item":"item","amount":"amount","fee":"fee","cur":"cur"}}},"demo":{"inputs":{},"rows":{"prices":[]}}}
-        """.trimIndent().toByteArray()
 
     private val lifecycle get() = context.getBean(PipelineService::class.java)
 

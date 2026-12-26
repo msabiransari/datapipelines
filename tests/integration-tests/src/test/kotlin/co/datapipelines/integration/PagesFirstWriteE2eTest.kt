@@ -212,31 +212,45 @@ class PagesFirstWriteE2eTest : SharedOneProviderOidcE2eBase() {
     fun `first receive and first save respect the same workspace wait and can retry after unlock`() {
         for (kind in DesignKind.entries) {
             for (received in listOf(true, false)) {
-                val target = fresh(kind)
-                val before = snapshot(target)
-
-                fun write() = if (received) receive(target) else save(target)
-                context.getBean("dataSource", DataSource::class.java).connection.use { holder ->
-                    holder.autoCommit = false
-                    try {
-                        holder.prepareStatement("SELECT id FROM workspaces WHERE id = ? FOR NO KEY UPDATE").use {
-                            it.setObject(1, target.workspaceId)
-                            it.executeQuery().use { rows -> rows.next() shouldBe true }
-                        }
-                        val refusal = shouldThrow<DatapipelinesException> { write() }
-                        refusal.code shouldBe "${kind.name.lowercase()}.release.busy"
-                        ApiErrorCatalog.statusFor(refusal.code).value() shouldBe 409
-                        refusal.message shouldBe WriterBusy.MESSAGE
-                        refusal.details.keys shouldBe setOf(WriterBusy.DETAIL_LOCK_WAIT_SECONDS)
-                        (refusal.details[WriterBusy.DETAIL_LOCK_WAIT_SECONDS] as Int > 0) shouldBe true
-                        snapshot(target) shouldBe before
-                    } finally {
-                        holder.rollback()
-                    }
-                }
-                write()
-                assertStored(target, 1, received)
+                assertFirstWriterBusy(kind, received)
             }
+        }
+    }
+
+    private fun assertFirstWriterBusy(
+        kind: DesignKind,
+        received: Boolean,
+    ) {
+        val target = fresh(kind)
+        val before = snapshot(target)
+
+        fun write() = if (received) receive(target) else save(target)
+        context.getBean("dataSource", DataSource::class.java).connection.use { holder ->
+            holder.autoCommit = false
+            try {
+                lockWorkspace(holder, target.workspaceId)
+                val refusal = shouldThrow<DatapipelinesException> { write() }
+                refusal.code shouldBe "${kind.name.lowercase()}.release.busy"
+                ApiErrorCatalog.statusFor(refusal.code).value() shouldBe 409
+                refusal.message shouldBe WriterBusy.MESSAGE
+                refusal.details.keys shouldBe setOf(WriterBusy.DETAIL_LOCK_WAIT_SECONDS)
+                (refusal.details[WriterBusy.DETAIL_LOCK_WAIT_SECONDS] as Int > 0) shouldBe true
+                snapshot(target) shouldBe before
+            } finally {
+                holder.rollback()
+            }
+        }
+        write()
+        assertStored(target, 1, received)
+    }
+
+    private fun lockWorkspace(
+        holder: java.sql.Connection,
+        id: UUID,
+    ) {
+        holder.prepareStatement("SELECT id FROM workspaces WHERE id = ? FOR NO KEY UPDATE").use {
+            it.setObject(1, id)
+            it.executeQuery().use { rows -> rows.next() shouldBe true }
         }
     }
 
