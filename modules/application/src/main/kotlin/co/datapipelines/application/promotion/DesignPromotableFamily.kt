@@ -14,15 +14,25 @@ import co.datapipelines.dependencies.PromotableFamilyDescriptor
 import co.datapipelines.dependencies.PromotableStoragePort
 import co.datapipelines.dependencies.ScopedObjectKey
 import co.datapipelines.pages.DesignKind
+import co.datapipelines.pages.DesignResolver
 import co.datapipelines.pages.PortableDesign
 import co.datapipelines.pipeline.PipelineRepository
+import java.util.UUID
 
 /** One provider per design family. Planning extracts names and exact hashes before any repository resolution. */
 class DesignPromotableFamily(
     override val descriptor: PromotableFamilyDescriptor,
-    override val storage: PromotableStoragePort<PortableDesign>,
+    private val transfer: DesignTransferStorage,
     private val pipelines: PipelineRepository,
 ) : PromotableFamily<PortableDesign> {
+    override val storage: PromotableStoragePort<PortableDesign> = transfer.port
+
+    fun validateTransfer(
+        workspace: UUID,
+        design: PortableDesign,
+        overlay: DesignResolver?,
+    ) = transfer.validateTransfer(workspace, design, overlay)
+
     private val kind = DesignKind.valueOf(descriptor.key.wire.uppercase())
 
     override fun identity(

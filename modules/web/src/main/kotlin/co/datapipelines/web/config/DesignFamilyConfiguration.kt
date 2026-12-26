@@ -62,6 +62,6 @@ class DesignFamilyConfiguration(
         kind: DesignKind,
     ): DesignPromotableFamily {
         val storage = DesignTransferStorage(kind, jdbc.jdbcOperations, commands, writer, compatibility)
-        return DesignPromotableFamily(family, storage.port, pipelines)
+        return DesignPromotableFamily(family, storage, pipelines)
     }
 }

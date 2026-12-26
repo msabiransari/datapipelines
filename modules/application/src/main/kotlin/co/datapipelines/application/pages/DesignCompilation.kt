@@ -55,8 +55,9 @@ class DesignCompilation(
         operation: DesignOperation,
         origin: BodyOrigin,
         body: ByteArray,
+        staged: DesignResolver? = null,
     ): CompileResult {
-        val resolver = WorkspaceDesignResolver(address.workspaceId, DesignReferences(db, address.workspaceId), pipelines)
+        val resolver = WorkspaceDesignResolver(address.workspaceId, DesignReferences(db, address.workspaceId), pipelines, staged)
         val context =
             CompileContext(address.workspaceId.toString(), address.kind, operation, origin, limits, resolver, reader, presentation)
         return compiler.compile(body, context)
@@ -67,13 +68,16 @@ private class WorkspaceDesignResolver(
     private val workspace: UUID,
     private val versions: DesignReferences,
     private val pipelines: PipelineRepository,
+    private val staged: DesignResolver?,
 ) : DesignResolver {
     override fun shape(
         workspaceId: String,
         reference: ObjectReference,
     ): ShapeResolution {
         if (workspaceId != workspace.toString()) return ShapeResolution.NotFound
-        val stored = versions.named(DesignKind.SHAPE, reference) ?: return ShapeResolution.NotFound
+        val stored =
+            versions.named(DesignKind.SHAPE, reference)
+                ?: return staged?.shape(workspaceId, reference) ?: ShapeResolution.NotFound
         val pin = DesignPin("shape", stored.head.name, stored.version, stored.status == DesignStatus.RELEASED, stored.digest)
         return ShapeResolution.Resolved(pin, stored.canonical)
     }
@@ -83,13 +87,25 @@ private class WorkspaceDesignResolver(
         reference: ObjectReference,
     ): PipelineResolution {
         if (workspaceId != workspace.toString()) return PipelineResolution.NotFound
-        val row = pipelines.findByName(workspace, reference.name) ?: return PipelineResolution.NotFound
+        val row = pipelines.findByName(workspace, reference.name) ?: return absentPipeline(workspaceId, reference)
         val fact =
             pipelines
                 .findVersionDetail(workspace, row.id, reference.version)
-                ?.takeUnless { it.status == PipelineVersionStatus.DISCARDED }
-                ?: return PipelineResolution.NotFound
-        val released = fact.status == PipelineVersionStatus.RELEASED
-        return PipelineResolution.Resolved(DesignPin("pipeline", row.name, fact.version, released, fact.bodyHash))
+                ?: return absentPipeline(workspaceId, reference)
+        return when (fact.status) {
+            PipelineVersionStatus.DISCARDED -> {
+                PipelineResolution.NotFound
+            }
+
+            else -> {
+                val released = fact.status == PipelineVersionStatus.RELEASED
+                PipelineResolution.Resolved(DesignPin("pipeline", row.name, fact.version, released, fact.bodyHash))
+            }
+        }
     }
+
+    private fun absentPipeline(
+        workspaceId: String,
+        reference: ObjectReference,
+    ): PipelineResolution = staged?.pipeline(workspaceId, reference) ?: PipelineResolution.NotFound
 }

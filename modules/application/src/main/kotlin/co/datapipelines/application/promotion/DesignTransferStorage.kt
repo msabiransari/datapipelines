@@ -16,6 +16,7 @@ import co.datapipelines.dependencies.StoredVersionState
 import co.datapipelines.dependencies.WorkMeter
 import co.datapipelines.pages.DesignAddress
 import co.datapipelines.pages.DesignKind
+import co.datapipelines.pages.DesignResolver
 import co.datapipelines.pages.DesignStatus
 import co.datapipelines.pages.DesignTransferIndex
 import co.datapipelines.pages.PagesErrorCodes
@@ -131,6 +132,17 @@ class DesignTransferStorage(
     ) {
         val address = address(scope, design.name)
         writer.locked(address) { commands.checkIncoming(it, address, design) }
+    }
+
+    /** Validate both outbound and staged bytes without creating an ordinary head or selecting a version. */
+    fun validateTransfer(
+        workspace: UUID,
+        design: PortableDesign,
+        overlay: DesignResolver?,
+    ) {
+        require(design.kind == kind)
+        val target = address(OwnerScope.Workspace(workspace), design.name)
+        writer.locked(target) { commands.checkIncoming(it, target, design, overlay) }
     }
 
     private fun address(

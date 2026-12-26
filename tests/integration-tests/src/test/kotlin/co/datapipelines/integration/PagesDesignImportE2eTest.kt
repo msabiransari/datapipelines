@@ -6,6 +6,8 @@ import co.datapipelines.application.pages.DesignCompilation
 import co.datapipelines.application.pages.DesignEdit
 import co.datapipelines.application.pages.DesignWriter
 import co.datapipelines.application.promotion.DesignTransferStorage
+import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.dependencies.OwnerScope
 import co.datapipelines.dependencies.SaveContext
 import co.datapipelines.dependencies.SaveOutcome
@@ -19,8 +21,13 @@ import co.datapipelines.pages.PortableDesign
 import co.datapipelines.pages.PostgresDesignRepository
 import co.datapipelines.pages.ProtectedSelectionPort
 import co.datapipelines.typesystem.DatapipelinesException
+import co.datapipelines.web.pipelines.PromotionStagingValidation
+import co.datapipelines.web.pipelines.PromotionStepFamilies
+import co.datapipelines.web.pipelines.PromotionStepShape
+import co.datapipelines.web.pipelines.StepItem
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
+import io.mockk.mockk
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.context.ApplicationContext
@@ -116,6 +123,94 @@ class PagesDesignImportE2eTest : SharedOneProviderOidcE2eBase() {
         stored.encode(2).contentEquals(item.encode(1)) shouldBe true
         (port.saveRelease(save, item, item.digest) is SaveOutcome.Unchanged) shouldBe true
         port.resolvePinTarget(OwnerScope.Workspace(UUID.randomUUID()), name) shouldBe null
+    }
+
+    @Test
+    fun `the locked stage port checks the exact inactive shape without exposing either object`() {
+        val shapeName = "Entry" + UUID.randomUUID().toString().take(8)
+        val pageName = "Guide" + UUID.randomUUID().toString().take(8)
+        val body =
+            """
+            {"name":"$shapeName","fields":[
+              {"id":"question","label":"Question","type":"STRING","nullable":false},
+              {"id":"answer","label":"Answer","type":"STRING","nullable":false}],
+             "projections":{"public":["question","answer"],"editor":["question","answer"]}}
+            """.trimIndent()
+        val raw = """{"definition":$body,"version":1,"pins":[]}""".toByteArray()
+        val shape = PortableDesign.decode(DesignKind.SHAPE, raw, 1, raw.size, 64)
+        val page =
+            PagesAuthorityFixtures.FAQ_PAGE
+                .decodeToString()
+                .replace("FaqEntry", shapeName)
+                .replaceFirst("Faq", pageName)
+
+        fun offer(digest: String): PortableDesign {
+            val pin = """{"family":"shape","name":"$shapeName","version":1,"body_hash":"$digest"}"""
+            val wire = """{"definition":$page,"version":3,"pins":[$pin]}""".toByteArray()
+            return PortableDesign.decode(DesignKind.PAGE, wire, 2, wire.size, 64)
+        }
+        val candidate = offer(shape.digest)
+        val family = context.getBean(PromotionStepFamilies::class.java).of(FamilyKey("page"))
+        val staging = context.getBean(PromotionStagingValidation::class.java)
+
+        fun check(design: PortableDesign) {
+            val item = StepItem(mockk<PromotionStepShape.Entry>(), design.digest, design.name, emptySet(), design)
+            family.validateForStaging(workspace, item, stagingValidation = staging)
+        }
+        shouldThrow<DatapipelinesException> { check(candidate) }
+        stageShape(shape)
+        check(candidate)
+        shouldThrow<DatapipelinesException> { check(offer("f".repeat(64))) }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
+        val db = JdbcTemplate(source)
+        db.queryForObject("SELECT count(*) FROM pages WHERE workspace_id=? AND name=?", Int::class.java, workspace, pageName) shouldBe 0
+        db.queryForObject("SELECT count(*) FROM shapes WHERE workspace_id=? AND name=?", Int::class.java, workspace, shapeName) shouldBe 0
+    }
+
+    private fun stageShape(design: PortableDesign) {
+        val operation = UUID.randomUUID()
+        val db = JdbcTemplate(source)
+        db.update(
+            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                "VALUES (?, ?, 'Transfer', 'test', ?, true, false)",
+            actor,
+            "$actor@example.invalid",
+            actor.toString(),
+        ) shouldBe 1
+        db.update(
+            """
+            INSERT INTO promotion_receive(workspace_id, operation_id, peer_actor_id, peer_key_id, target_deployment, plan_sha256)
+            VALUES (?, ?, ?, 'synthetic-peer', 'local-test', ?)
+            """.trimIndent(),
+            workspace,
+            operation,
+            actor,
+            design.digest,
+        )
+        db.update(
+            """
+            INSERT INTO promotion_receipt(workspace_id, operation_id, step_id, family, format_version, payload_sha256, receipt_bytes)
+            VALUES (?, ?, 1, 'shape', 1, ?, ?)
+            """.trimIndent(),
+            workspace,
+            operation,
+            design.digest,
+            byteArrayOf(1),
+        )
+        db.update(
+            """
+            INSERT INTO promotion_staged_version(
+                workspace_id, family, canonical_identity, logical_name, display_name, version, portable_bytes, body_hash,
+                format_version, pins_json, local_requirements_json, impact_facts_json, source_operation_id, source_step_id)
+            VALUES (?, 'shape', ?, ?, ?, 1, ?, ?, 1, '[]', '[]', '{}', ?, 1)
+            """.trimIndent(),
+            workspace,
+            LogicalObjectKey.of(design.name).encode(),
+            design.name,
+            design.name,
+            design.encode(1),
+            design.digest,
+            operation,
+        )
     }
 
     private fun readSelected(

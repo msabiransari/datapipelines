@@ -9,6 +9,7 @@ import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.DesignOperation
 import co.datapipelines.pages.DesignReferences
 import co.datapipelines.pages.DesignRepository
+import co.datapipelines.pages.DesignResolver
 import co.datapipelines.pages.DesignStatus
 import co.datapipelines.pages.DesignTransition
 import co.datapipelines.pages.DesignVersion
@@ -175,9 +176,11 @@ class DesignCommands(
         db: Connection,
         address: DesignAddress,
         release: PortableDesign,
+        staged: DesignResolver? = null,
     ): CompileResult.Compiled {
-        val result = compilation.compile(db, address, DesignOperation.RECEIVE, BodyOrigin.SUBMITTED, release.definition)
+        val result = compilation.compile(db, address, DesignOperation.RECEIVE, BodyOrigin.SUBMITTED, release.definition, staged)
         val candidate = result.requireCandidate()
+        if (release.pins != candidate.pins) conflict(address.kind)
         release.verify(candidate)
         admission.save(address, candidate)
         return candidate

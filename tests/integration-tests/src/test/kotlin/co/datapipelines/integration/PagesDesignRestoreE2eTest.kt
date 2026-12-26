@@ -10,6 +10,8 @@ import co.datapipelines.application.pages.PageReleaseService
 import co.datapipelines.application.pages.SelectionCommand
 import co.datapipelines.application.pages.SelectionService
 import co.datapipelines.application.pages.ShapeReleaseService
+import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.pages.CallerKind
 import co.datapipelines.pages.ColumnFact
 import co.datapipelines.pages.DescribeOutcome
@@ -40,6 +42,8 @@ import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineService
 import co.datapipelines.pipeline.WriteSurface
 import co.datapipelines.typesystem.DatapipelinesException
+import co.datapipelines.web.pipelines.PlannedRelease
+import co.datapipelines.web.pipelines.PromotionStepPayloads
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
@@ -682,6 +686,28 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
             shouldThrow<DatapipelinesException> { service.commit(stale) }.code shouldBe code
             snapshot(target) shouldBe baseline
         }
+    }
+
+    @Test
+    fun `stock sender refuses pageable metadata before encoding and accepts a static release`() {
+        val scope = workspace()
+        val preparation = commands(ObservedReader(false, preparing = true))
+        seedPipeline(scope, "restore/one")
+        release(preparation, scope, DesignKind.SHAPE, shapeBody)
+        val sourcePage = directory(mapOf("aa" to ("restore/one" to "FaqEntry")), true)
+        val address = release(preparation, scope, DesignKind.PAGE, sourcePage)
+        val row = read(address)
+        val before = snapshot(address)
+        val payloads = PromotionStepPayloads(context.getBean(PromotableFamilyRegistry::class.java))
+        val family = FamilyKey("page")
+        val name = row.head.name
+        val planned = PlannedRelease(name, row.version, row.digest, name, emptyList())
+        val answer = shouldThrow<DatapipelinesException> { payloads.stepEntryOf(scope, family, planned, row.schemaFormat) }
+        answer.code shouldBe "page.unavailable"
+        snapshot(address) shouldBe before
+        val control = read(release(preparation, scope, DesignKind.PAGE, PagesAuthorityFixtures.staticPage("/plain")))
+        val current = PlannedRelease(control.head.name, 1, control.digest, control.head.name, emptyList())
+        payloads.stepEntryOf(scope, family, current, 1).bodyHash shouldBe control.digest
     }
 
     private val shapeBody =
