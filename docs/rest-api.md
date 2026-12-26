@@ -1,9 +1,9 @@
 # REST API + SSE Specification
 
-**Status:** v2.164 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
+**Status:** v2.165 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Auth spec](auth.md)
-**Last updated:** 2026-12-25
+**Last updated:** 2026-12-26
 
 ---
 
@@ -1049,7 +1049,7 @@ For parallel nodes, events are emitted in real-time as they occur (interleaved).
 
 ### 6.6 Heartbeat (keepalive)
 
-To prevent load balancer or proxy idle-timeout kills — a hop whose limit on silence is shorter than the heartbeat — the server sends SSE comment lines every 15 seconds when no events have been emitted:
+A load balancer or proxy cuts a connection that stays silent longer than its limit. To keep a quiet stream open through every hop whose limit on silence is longer than the heartbeat interval, the server sends SSE comment lines every 15 seconds when no events have been emitted:
 
 ```
 : heartbeat
@@ -1058,6 +1058,18 @@ To prevent load balancer or proxy idle-timeout kills — a hop whose limit on si
 These are SSE comments — ignored by the `EventSource` parser and by our `fetch`-based consumer. They exist solely to keep the TCP connection alive during periods of no event flow (e.g., a slow source query taking 30+ seconds).
 
 The heartbeat interval is configurable via `datapipelines.sse.heartbeat-interval-seconds` (default: 15).
+
+**Heartbeats start after the stream's first delivered event** (#1338). A live stream (execution, dashboard refresh or observed parameter-set evaluation) sends no heartbeat until it has written its first event. Its first write is judged like every later one (§6.8), so a start ends in one of three ways:
+
+| What happened | What the caller receives |
+|---|---|
+| The start succeeded and the subscriber is still authorized at the first write | The stream, beginning with its first event; heartbeats from then on. |
+| The start succeeded and the subscriber is refused at the first write | `200` and a stream whose only frame is the `revoked` comment: no event, no heartbeat. The run itself continues (§6.8). |
+| The start failed before any write was attempted (an execution whose row cannot be recorded, a refused execution slot) | Nothing was written to the stream, so the answer is the route's ordinary HTTP error envelope, for example `503 result.storage_unavailable`. |
+
+The third row is not a promise that every failure near the start is an HTTP error. Once anything has been written, the `revoked` comment included, the response is a stream and ends as one. An HTTP answer reaches only a caller that is still connected.
+
+**Nothing keeps the connection alive before the first byte.** The wait for the first byte is the route's start-up work, and no heartbeat falls inside it. For an execution it includes the write of the execution's row, which `datapipelines.executor.lifecycle-write-timeout-seconds` bounds (10 s by default, 25 s at most, [Configuration §3.2](configuration.md)); that bounds one write, not the whole start. A caller and every hop in front must allow the same silence before the first byte as on a quiet stream: 60 s or more (Deployment §6.2B, H3). A caller or hop with a shorter limit cuts the request before an answer exists; neither the stream nor the HTTP error then reaches it. The dashboard client's stall rule ([Dashboards §6.6](dashboards.md): no byte for three heartbeat intervals, 45 s at the default) counts from the moment the client opens the request, so it applies during start-up too: it cuts a refresh or an evaluation whose first byte has not arrived by then, reports `transport.stalled`, and for a refresh posts the abort.
 
 **Every stream answer asks the hops in front not to hold or compress it.** Each stream route on this page —
 `POST /pipelines/{id}/execute`, the dashboard runtime's refresh, the observed parameter-set evaluation and the
@@ -3991,6 +4003,7 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-26 | v2.165 | #1338 r8, r9 | **§6.6:** a live stream (execution, dashboard refresh or observed parameter-set evaluation) sends no heartbeat before its first delivered event; the first write is judged, so a refused subscriber's stream can be the `revoked` comment alone; a start that fails before any write answers with the route's HTTP error to a caller that is still connected; the section states the silence a caller and its hops must allow before the first byte and that the dashboard client's stall rule applies during start-up; the opening sentence's comparison is corrected. No route, code, field or permission changes. |
 | 2026-12-25 | v2.164 | #1338 r7 | **§7.5:** a CSV download judges its session again before every page after the first; a session that stops being valid breaks the download at its next page, as a mid-download expiry does. **§6.1.3:** the idempotent attach's final answers (the `503`, the `event_log_unavailable` comment, the never-started `410` and the admission's refusal) follow the same judgement as its events; a refused subscriber gets the `revoked` comment instead. No route, code, field or permission changes. |
 | 2026-12-25 | v2.163 | #1338 r6 | **§16.5:** an explicit port of a native redirect, 0 included, is part of the origin that must be listed in `native-redirect-origins`; only an omitted port or 443 is the HTTPS default. No route, code or permission changes. |
 | 2026-12-24 | v2.162 | #1338 | **§16.5:** limit the browser host rule to browser entries and describe exact native redirects. |
