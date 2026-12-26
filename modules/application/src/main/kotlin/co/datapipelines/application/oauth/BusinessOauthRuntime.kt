@@ -17,10 +17,15 @@ import java.util.UUID
 /** The Business issuer behind the protocol routes, over one set of [BusinessOauthParts]. */
 internal class BusinessOauthRuntime(
     private val parts: BusinessOauthParts,
+    people: BusinessPeople,
+    selections: BusinessSelections,
+    native: BusinessNativeGrant,
 ) : OauthBackend {
     private val ending = OauthFamilyEnd(parts.transactions, parts.families, parts::closer)
     private val mint = BusinessMint(parts)
     private val services = BusinessServiceExchange(parts, mint)
+    private val authorization = BusinessAuthorizationFlow(parts)
+    private val codes = BusinessCodeExchange(parts, people, selections, native, ending)
     private val revocation = OauthRevocationFlow(parts.transactions, parts.revocable, ending)
 
     override fun clientBudget(
@@ -55,10 +60,11 @@ internal class BusinessOauthRuntime(
         return parts.assertions.verify(assertion, audience, parts.grants.primaryNow())?.let { parts.credentials.findClient(it.clientId) }
     }
 
+    /** A management session means nothing to a Business application; the person signs in at the application's own provider. */
     override fun authorize(
         request: AuthorizeRequest,
         signIn: PresentedSignIn?,
-    ): AuthorizeOutcome = AuthorizeOutcome.Local(OauthError.TEMPORARILY_UNAVAILABLE)
+    ): AuthorizeOutcome = authorization.authorize(request)
 
     /** Business never continues a management login. */
     override fun resume(
@@ -72,7 +78,7 @@ internal class BusinessOauthRuntime(
     ): TokenOutcome {
         val step =
             when (request) {
-                is TokenRequest.Code -> Step.Unavailable("not_supported")
+                is TokenRequest.Code -> codes.exchange(request, correlationId)
                 is TokenRequest.ClientCredentials -> services.exchange(request, correlationId)
             }
         return when (step) {

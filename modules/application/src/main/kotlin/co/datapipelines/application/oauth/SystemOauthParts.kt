@@ -26,7 +26,7 @@ import java.time.Instant
 import java.util.UUID
 
 /** The two configurable lifetimes; a token's own 15 minutes are fixed. */
-internal data class SystemOauthLimits(
+internal data class OauthFlowLimits(
     val attemptTtl: Duration,
     val codeTtl: Duration,
 )
@@ -51,7 +51,7 @@ internal class SystemOauthParts(
     val audit: AuditEventSink,
     val transactions: OauthTransactions,
     val activation: SystemOauthActivation?,
-    val limits: SystemOauthLimits,
+    val limits: OauthFlowLimits,
 ) {
     val assertions = ClientAssertions(OauthSide.SYSTEM, credentials::findServiceKey)
 

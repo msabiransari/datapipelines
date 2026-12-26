@@ -127,15 +127,17 @@ internal class BusinessAuthorityReader(
         }
     }
 
-    /** Every current assignment of [holder] in stored order; refuses to judge an unreasonable number of them. */
+    /** Every current assignment of [holder] in stored order, or [only] one; refuses to judge an unreasonable number of them. */
     fun readAll(
         holder: BusinessHolder,
         tenants: TenantAccessState,
+        only: UUID? = null,
         accepts: (BusinessScope) -> Boolean,
     ): List<BusinessAuthorityAnswer> {
         val rows = credentials.currentAssignments(holder.principalId, MAX_CANDIDATES + 1)
         if (rows.size > MAX_CANDIDATES) return listOf(BusinessAuthorityAnswer.Unknown("too_many_candidates"))
         return rows
+            .filter { only == null || it.assignmentId == only }
             .filter { accepts(it.tenantId?.let(BusinessScope::tenant) ?: BusinessScope.BUSINESS) }
             .map { read(holder, it.assignmentId, tenants) }
     }

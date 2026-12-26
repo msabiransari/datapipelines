@@ -4,24 +4,36 @@ import co.datapipelines.application.business.BusinessMetadataRuntime
 import co.datapipelines.application.registry.JdbcClientRegistry
 import co.datapipelines.application.registry.JdbcEntryRegistry
 import co.datapipelines.auth.AuthEntryRepository
+import co.datapipelines.auth.AuthProviderRepository
+import co.datapipelines.auth.SecretSealer
 import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.auth.business.BusinessIdentityRepository
 import co.datapipelines.auth.business.BusinessInstallationRepository
 import co.datapipelines.auth.business.BusinessProviderRegistryRepository
+import co.datapipelines.auth.oauth.BusinessAttemptRepository
+import co.datapipelines.auth.oauth.BusinessCodeRepository
 import co.datapipelines.auth.oauth.BusinessCredentialRepository
 import co.datapipelines.auth.oauth.BusinessOauthGrantRepository
+import co.datapipelines.auth.oauth.BusinessOpeningRepository
+import co.datapipelines.auth.oauth.BusinessProtocolSessionRepository
 import co.datapipelines.auth.oauth.BusinessResourceTokens
+import co.datapipelines.auth.oauth.BusinessSignInProofRepository
+import co.datapipelines.auth.oauth.BusinessUpstream
 import co.datapipelines.auth.oauth.IssuerEndpoints
 import co.datapipelines.auth.oauth.IssuerSigningKeys
 import co.datapipelines.auth.oauth.OauthAssertionRepository
 import co.datapipelines.auth.oauth.OauthBackend
 import co.datapipelines.auth.oauth.OauthFamilyRepository
 import co.datapipelines.auth.oauth.OauthSide
+import co.datapipelines.authorization.EntryRegistry
 import co.datapipelines.authorization.GrantVerifier
+import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
+import java.time.Duration
 
 /** What the Business issuer of an application is assembled from; only an installation with Business enabled has one. */
+@Suppress("LongParameterList") // the assembly spec: every parameter is one collaborator or limit
 class BusinessOauthSpec(
     val endpoints: IssuerEndpoints,
     val jdbc: NamedParameterJdbcTemplate,
@@ -29,6 +41,11 @@ class BusinessOauthSpec(
     val signingKeys: IssuerSigningKeys,
     /** The active Business metadata over the same primary. */
     val metadata: BusinessMetadataRuntime,
+    val sealer: SecretSealer,
+    /** The provider side of a person's sign-in. */
+    val upstream: BusinessUpstream,
+    val attemptTtl: Duration,
+    val codeTtl: Duration,
     /** Null in production until #1327: the routes then answer `temporarily_unavailable` and write nothing. */
     val activation: BusinessOauthActivation? = null,
 )
@@ -39,16 +56,17 @@ object BusinessOauthFacade {
     fun create(
         system: OauthBackend,
         spec: BusinessOauthSpec,
-    ): OauthBackend = SidedOauthBackend(system, BusinessOauthRuntime(parts(spec)), spec.endpoints.systemResource)
+    ): BusinessOauthIssuer = BusinessOauthIssuer(system, parts(spec), spec.endpoints.systemResource)
 
     /** Verifies the Business bearers this issuer signs (#1295, #1298). */
-    fun grantVerifier(spec: BusinessOauthSpec): GrantVerifier = BusinessGrantVerification(parts(spec))
+    fun grantVerifier(spec: BusinessOauthSpec): GrantVerifier = parts(spec).let { BusinessGrantVerification(it, BusinessGrantJudge(it)) }
 
     internal fun parts(spec: BusinessOauthSpec): BusinessOauthParts {
         val jdbc = spec.jdbc.jdbcTemplate
         val credentials = BusinessCredentialRepository(spec.jdbc)
         val entries = JdbcEntryRegistry(AuthEntryRepository(jdbc), BusinessEntryRepository(jdbc))
-        val clients = JdbcClientRegistry(BusinessProviderRegistryRepository(jdbc), entries)
+        val registry = BusinessProviderRegistryRepository(jdbc)
+        val clients = JdbcClientRegistry(registry, entries)
         return BusinessOauthParts(
             endpoints = spec.endpoints,
             installation = BusinessInstallationRepository(jdbc),
@@ -61,7 +79,30 @@ object BusinessOauthFacade {
             keys = spec.signingKeys,
             tokens = BusinessResourceTokens(spec.endpoints.issuer, spec.signingKeys),
             transactions = OauthTransactions(spec.transactionManager, spec.jdbc),
+            signIn = signIn(spec, registry, entries),
             activation = spec.activation,
+        )
+    }
+
+    private fun signIn(
+        spec: BusinessOauthSpec,
+        registry: BusinessProviderRegistryRepository,
+        entries: EntryRegistry,
+    ): BusinessSignInParts {
+        val grants = BusinessOauthGrantRepository(spec.jdbc)
+        return BusinessSignInParts(
+            clients = BusinessInteractiveClients(registry, grants::primaryNow),
+            entries = entries,
+            providers = AuthProviderRepository(spec.jdbc.jdbcTemplate, ObjectMapper()),
+            tenantAssignments = spec.metadata.tenantAssignments,
+            attempts = BusinessAttemptRepository(spec.jdbc),
+            codes = BusinessCodeRepository(spec.jdbc),
+            openings = BusinessOpeningRepository(spec.jdbc),
+            sessions = BusinessProtocolSessionRepository(spec.jdbc),
+            proofs = BusinessSignInProofRepository(spec.jdbc),
+            sealer = spec.sealer,
+            upstream = spec.upstream,
+            limits = OauthFlowLimits(spec.attemptTtl, spec.codeTtl),
         )
     }
 }

@@ -9,20 +9,16 @@ import co.datapipelines.application.registry.RegistryRig
 import co.datapipelines.application.registry.ServiceCreateCmd
 import co.datapipelines.application.registry.ServiceKeyPinCmd
 import co.datapipelines.application.registry.TenantBindingCreateCmd
-import co.datapipelines.application.transition.BusinessOauthActivationSpec
 import co.datapipelines.auth.BusinessBrowserPrincipal
 import co.datapipelines.auth.business.BusinessClientAdmissionRow
-import co.datapipelines.auth.oauth.OauthSide
 import co.datapipelines.auth.oauth.TokenOutcome
 import co.datapipelines.auth.oauth.TokenRequest
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessPrincipalKind
 import co.datapipelines.authorization.BusinessScope
-import co.datapipelines.authorization.TenantAccessState
 import co.datapipelines.authorization.TenantAccessVerdict
 import com.nimbusds.jose.jwk.RSAKey
 import io.kotest.matchers.types.shouldBeInstanceOf
-import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.util.UUID
 
 /**
@@ -51,7 +47,7 @@ internal class BusinessOauthWorld(
 
     init {
         rig.reset()
-        clear()
+        BusinessIssuerReplica.clear(rig)
         admin = biz.bootstrapAdmin()
         operator = rig.callers.live(admin)
         biz.definer(admin)
@@ -68,29 +64,17 @@ internal class BusinessOauthWorld(
     inner class Replica(
         active: Boolean,
     ) {
-        private val jdbc = NamedParameterJdbcTemplate(bed.dataSource)
-        private val issuer = IssuerKeyReplica(jdbc, bed.transactionManager, OauthSide.BUSINESS)
-        val spec =
-            BusinessOauthSpec(
-                endpoints = SystemOauthWorld.ENDPOINTS,
-                jdbc = jdbc,
-                transactionManager = bed.transactionManager,
-                signingKeys = issuer.keys,
-                metadata = bed.runtime,
-                activation = if (active) activation() else null,
+        private val assembled =
+            BusinessIssuerReplica(
+                rig,
+                side,
+                { principal, tenant -> tenantAccess(principal, tenant) },
+                active = active,
             )
-        val backend = BusinessOauthRuntime(BusinessOauthFacade.parts(spec))
-        val verifier = BusinessOauthFacade.grantVerifier(spec)
+        val spec = assembled.spec
+        val backend = assembled.issuer.business
+        val verifier = assembled.issuer.grantVerifier
     }
-
-    private fun activation() =
-        bed.recovery.businessOauthActivation(
-            BusinessOauthActivationSpec(
-                sideAccess = side,
-                clearance = side,
-                tenantAccess = TenantAccessState { principal, tenant -> tenantAccess(principal, tenant) },
-            ),
-        )
 
     fun servicePrincipal(): UUID =
         UUID.randomUUID().also {
@@ -191,18 +175,6 @@ internal class BusinessOauthWorld(
         table: String,
         where: String = "TRUE",
     ): Long = rig.count("business_auth.$table", where)
-
-    private fun clear() {
-        listOf(
-            "oauth_write_provenance",
-            "oauth_grants",
-            "oauth_families",
-            "oauth_revocations",
-            "oauth_assertion_ids",
-            "oauth_issuer_key_commands",
-            "oauth_signing_keys",
-        ).forEach { bed.migrator.execute("TRUNCATE business_auth.$it CASCADE") }
-    }
 
     companion object {
         const val AUDIENCE = "https://api.example.test/school"

@@ -1,0 +1,148 @@
+package co.datapipelines.application.oauth
+
+import co.datapipelines.application.registry.RegistryRig
+import co.datapipelines.application.transition.BusinessOauthActivationSpec
+import co.datapipelines.auth.oauth.AuthorizeOutcome
+import co.datapipelines.auth.oauth.AuthorizeRequest
+import co.datapipelines.auth.oauth.BusinessUpstream
+import co.datapipelines.auth.oauth.ClientBudget
+import co.datapipelines.auth.oauth.ClientEndpoint
+import co.datapipelines.auth.oauth.OauthBackend
+import co.datapipelines.auth.oauth.OauthSide
+import co.datapipelines.auth.oauth.PresentedSignIn
+import co.datapipelines.auth.oauth.RevokeOutcome
+import co.datapipelines.auth.oauth.RevokeRequest
+import co.datapipelines.auth.oauth.TokenOutcome
+import co.datapipelines.auth.oauth.TokenRequest
+import co.datapipelines.auth.oauth.UpstreamAnswer
+import co.datapipelines.auth.oauth.UpstreamSecrets
+import co.datapipelines.auth.oauth.UpstreamStart
+import co.datapipelines.auth.oauth.UpstreamVerdict
+import co.datapipelines.authorization.TenantAccessState
+import co.datapipelines.authorization.TenantAccessVerdict
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import java.time.Duration
+import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/** One replica of the Business issuer on [rig]'s database, assembled the way a host will. */
+internal class BusinessIssuerReplica(
+    rig: RegistryRig,
+    side: ScriptedSide,
+    tenantAccess: (UUID, UUID) -> TenantAccessVerdict,
+    people: BusinessHumanPolicies = BusinessHumanPolicies(),
+    upstream: BusinessUpstream = ScriptedUpstream(),
+    active: Boolean = true,
+) {
+    private val bed = rig.bed
+    private val jdbc = NamedParameterJdbcTemplate(bed.dataSource)
+    private val keys = IssuerKeyReplica(jdbc, bed.transactionManager, OauthSide.BUSINESS)
+    val spec =
+        BusinessOauthSpec(
+            endpoints = SystemOauthWorld.ENDPOINTS,
+            jdbc = jdbc,
+            transactionManager = bed.transactionManager,
+            signingKeys = keys.keys,
+            metadata = bed.runtime,
+            sealer = ContextSealer(),
+            upstream = upstream,
+            attemptTtl = Duration.ofMinutes(ATTEMPT_MINUTES),
+            codeTtl = Duration.ofMinutes(CODE_MINUTES),
+            activation =
+                if (active) {
+                    bed.recovery.businessOauthActivation(
+                        BusinessOauthActivationSpec(side, side, TenantAccessState(tenantAccess), people),
+                    )
+                } else {
+                    null
+                },
+        )
+    val issuer = BusinessOauthFacade.create(NoSystemIssuer, spec)
+
+    companion object {
+        private const val ATTEMPT_MINUTES = 10L
+        private const val CODE_MINUTES = 5L
+
+        /** Everything the issuer stored; the registry has its own reset. */
+        fun clear(rig: RegistryRig) {
+            listOf(
+                "oauth_write_provenance",
+                "oauth_grants",
+                "page_proofs",
+                "session_bearers",
+                "opening_grants",
+                "oauth_codes",
+                "oauth_attempts",
+                "oauth_sign_in_proofs",
+                "oauth_families",
+                "oauth_revocations",
+                "oauth_assertion_ids",
+                "oauth_issuer_key_commands",
+                "oauth_signing_keys",
+            ).forEach { rig.bed.migrator.execute("TRUNCATE business_auth.$it CASCADE") }
+        }
+    }
+}
+
+/** Business flows never reach the System issuer; a request that does is answered in a way no test expects. */
+internal object NoSystemIssuer : OauthBackend {
+    override fun clientBudget(
+        clientId: UUID?,
+        assertion: String?,
+        endpoint: ClientEndpoint,
+    ): ClientBudget = error("the System issuer was asked")
+
+    override fun authorize(
+        request: AuthorizeRequest,
+        signIn: PresentedSignIn?,
+    ): AuthorizeOutcome = error("the System issuer was asked")
+
+    override fun resume(
+        locator: String?,
+        signIn: PresentedSignIn?,
+    ): AuthorizeOutcome = error("the System issuer was asked")
+
+    override fun token(
+        request: TokenRequest,
+        correlationId: String,
+    ): TokenOutcome = error("the System issuer was asked")
+
+    override fun revoke(
+        request: RevokeRequest,
+        correlationId: String,
+    ): RevokeOutcome = error("the System issuer was asked")
+}
+
+/** A provider that signs in whoever the test says. Each answer code names one verdict, and the secrets sent out are kept. */
+internal class ScriptedUpstream : BusinessUpstream {
+    @Volatile var start: (UpstreamSecrets) -> UpstreamStart = { UpstreamStart.Ready("https://idp.example/authorize?state=${it.state}", it) }
+
+    private val verdicts = ConcurrentHashMap<String, UpstreamVerdict>()
+    private val begun = ConcurrentHashMap<String, UpstreamSecrets>()
+
+    fun signsIn(
+        issuer: String,
+        subject: String,
+        at: Instant = Instant.now(),
+    ): String = answers(UpstreamVerdict.Verified(issuer, subject, at))
+
+    fun answers(verdict: UpstreamVerdict): String = "code-${UUID.randomUUID()}".also { verdicts[it] = verdict }
+
+    override fun begin(providerId: UUID): UpstreamStart {
+        val secrets = UpstreamSecrets("state-${UUID.randomUUID()}", "nonce-${UUID.randomUUID()}", "verifier-${UUID.randomUUID()}")
+        begun[secrets.state] = secrets
+        return start(secrets)
+    }
+
+    /** It answers only for the very secrets this state was begun with, as a real provider's nonce and verifier would. */
+    override fun verify(
+        providerId: UUID,
+        secrets: UpstreamSecrets,
+        answer: UpstreamAnswer,
+    ): UpstreamVerdict {
+        val sent = begun[secrets.state]
+        val same = sent != null && sent.nonce == secrets.nonce && sent.codeVerifier == secrets.codeVerifier
+        return if (same) verdicts[answer.code] ?: UpstreamVerdict.Refused("code_unknown") else UpstreamVerdict.Refused("nonce_mismatch")
+    }
+}

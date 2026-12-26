@@ -38,6 +38,8 @@ internal data class BusinessFlowPins(
     val eligibleUntil: Instant? = null,
     val serviceMappingRevision: Long? = null,
     val clientKeyRevision: Long? = null,
+    /** Of a session, whose row has no column for it. */
+    val authorizationEpoch: Long? = null,
 )
 
 /** The closed v1 JSON form of [BusinessFlowPins]; an unknown version or field is refused on every read. */
@@ -46,7 +48,16 @@ internal object BusinessFlowPinsCodec {
     private val mapper = ObjectMapper()
     private val nodes = JsonNodeFactory.instance
     private val KEYS =
-        setOf("v", "entry", "link_revision", "authority", "eligible_until", "service_mapping_revision", "client_key_revision")
+        setOf(
+            "v",
+            "entry",
+            "link_revision",
+            "authority",
+            "eligible_until",
+            "service_mapping_revision",
+            "client_key_revision",
+            "authorization_epoch",
+        )
 
     fun encode(pins: BusinessFlowPins): String {
         val root = nodes.objectNode().put("v", VERSION)
@@ -56,6 +67,7 @@ internal object BusinessFlowPinsCodec {
         pins.eligibleUntil?.let { root.put("eligible_until", it.toString()) }
         pins.serviceMappingRevision?.let { root.put("service_mapping_revision", it) }
         pins.clientKeyRevision?.let { root.put("client_key_revision", it) }
+        pins.authorizationEpoch?.let { root.put("authorization_epoch", it) }
         return mapper.writeValueAsString(root)
     }
 
@@ -70,6 +82,7 @@ internal object BusinessFlowPinsCodec {
             eligibleUntil = root.get("eligible_until")?.let { Instant.parse(root.text("eligible_until")) },
             serviceMappingRevision = root.revisionOrNull("service_mapping_revision"),
             clientKeyRevision = root.revisionOrNull("client_key_revision"),
+            authorizationEpoch = root.revisionOrNull("authorization_epoch"),
         )
     }
 

@@ -1,10 +1,18 @@
 package co.datapipelines.application.oauth
 
+import co.datapipelines.auth.AuthProviderRepository
+import co.datapipelines.auth.SecretSealer
 import co.datapipelines.auth.business.BusinessIdentityRepository
 import co.datapipelines.auth.business.BusinessInstallationRepository
+import co.datapipelines.auth.oauth.BusinessAttemptRepository
+import co.datapipelines.auth.oauth.BusinessCodeRepository
 import co.datapipelines.auth.oauth.BusinessCredentialRepository
 import co.datapipelines.auth.oauth.BusinessOauthGrantRepository
+import co.datapipelines.auth.oauth.BusinessOpeningRepository
+import co.datapipelines.auth.oauth.BusinessProtocolSessionRepository
 import co.datapipelines.auth.oauth.BusinessResourceTokens
+import co.datapipelines.auth.oauth.BusinessSignInProofRepository
+import co.datapipelines.auth.oauth.BusinessUpstream
 import co.datapipelines.auth.oauth.ClientAssertions
 import co.datapipelines.auth.oauth.IssuerEndpoints
 import co.datapipelines.auth.oauth.IssuerSigningKeys
@@ -14,6 +22,8 @@ import co.datapipelines.auth.oauth.OauthFamilyRepository
 import co.datapipelines.auth.oauth.OauthSide
 import co.datapipelines.auth.oauth.PreparedIssuerKey
 import co.datapipelines.auth.oauth.VerifiedClientAssertion
+import co.datapipelines.authorization.BusinessTenantAssignmentReader
+import co.datapipelines.authorization.EntryRegistry
 import co.datapipelines.authorization.SideClearance
 import java.util.UUID
 
@@ -38,6 +48,23 @@ internal class BusinessOperation(
     val epochs: BusinessEpochs,
 )
 
+/** What only a person's sign-in reads and writes, beside the parts every Business flow shares. */
+@Suppress("LongParameterList") // the assembled parts of one sign-in
+internal class BusinessSignInParts(
+    val clients: BusinessInteractiveClients,
+    val entries: EntryRegistry,
+    val providers: AuthProviderRepository,
+    val tenantAssignments: BusinessTenantAssignmentReader,
+    val attempts: BusinessAttemptRepository,
+    val codes: BusinessCodeRepository,
+    val openings: BusinessOpeningRepository,
+    val sessions: BusinessProtocolSessionRepository,
+    val proofs: BusinessSignInProofRepository,
+    val sealer: SecretSealer,
+    val upstream: BusinessUpstream,
+    val limits: OauthFlowLimits,
+)
+
 /** The stores and rules every Business protocol flow works with, and the one gate all of them pass. */
 @Suppress("LongParameterList") // the assembled parts of one issuer
 internal class BusinessOauthParts(
@@ -52,6 +79,7 @@ internal class BusinessOauthParts(
     val keys: IssuerSigningKeys,
     val tokens: BusinessResourceTokens,
     val transactions: OauthTransactions,
+    val signIn: BusinessSignInParts,
     val activation: BusinessOauthActivation?,
 ) {
     val assertions = ClientAssertions(OauthSide.BUSINESS, credentials::findServiceKey)
@@ -99,6 +127,11 @@ internal class BusinessOauthParts(
      */
     fun requireSigner(first: PreparedIssuerKey?) {
         if (!keys.openForMint(first)) unavailable("issuer_key_unavailable")
+    }
+
+    /** Holds the installation row to the end of the transaction, for a step that relies on the registry but signs nothing. */
+    fun holdInstallation() {
+        installation.lockInstallationForShare() ?: unavailable("business_not_installed")
     }
 
     private fun epochs(clearance: SideClearance): BusinessEpochs {

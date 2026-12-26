@@ -95,7 +95,7 @@ object SystemOauthFacade {
             audit = spec.audit,
             transactions = OauthTransactions(spec.transactionManager, spec.jdbc),
             activation = spec.activation,
-            limits = SystemOauthLimits(spec.attemptTtl, spec.codeTtl),
+            limits = OauthFlowLimits(spec.attemptTtl, spec.codeTtl),
         )
     }
 }

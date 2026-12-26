@@ -7,6 +7,7 @@ import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
 import co.datapipelines.application.admission.WriteAdmissionStore
 import co.datapipelines.application.business.BusinessAssignmentHoldRecovery
+import co.datapipelines.application.oauth.BusinessHumanPolicies
 import co.datapipelines.application.oauth.BusinessOauthActivation
 import co.datapipelines.application.oauth.IssuerKeyApplierSide
 import co.datapipelines.application.oauth.IssuerKeyAuthorityVerifier
@@ -118,6 +119,7 @@ class BusinessOauthActivationSpec(
     val sideAccess: ClientSideAccess,
     val clearance: SideClearanceSource,
     val tenantAccess: TenantAccessState,
+    val people: BusinessHumanPolicies = BusinessHumanPolicies(),
 )
 
 /**
@@ -163,7 +165,7 @@ class WriteRecoveryAssembly private constructor(
     fun businessOauthActivation(spec: BusinessOauthActivationSpec): BusinessOauthActivation {
         val receipts = OauthRevocationRepository(parts.admissionFactory.jdbc, OauthSide.BUSINESS)
         val closures = OauthGrantClosures(oauthClosures(receipts), OauthClosureDigests(parts.admissionDigests), OauthSide.BUSINESS)
-        return BusinessOauthActivation(spec.sideAccess, spec.clearance, spec.tenantAccess, closures)
+        return BusinessOauthActivation(spec.sideAccess, spec.clearance, spec.tenantAccess, spec.people, closures, transitions)
     }
 
     /**
