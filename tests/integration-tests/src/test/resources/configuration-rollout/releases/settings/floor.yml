@@ -1,0 +1,19 @@
+# A step that only reader contract 2 can read.
+  - key: test.batch-size
+    version: 2
+    policy: DEFINITION_ONLY
+    category: Rollout rehearsal
+    label: Rollout batch
+    description: Limits how many drafts one rollout rehearsal reads.
+    example: 25
+    example_help: With 25 a rehearsal reads at most 25 drafts.
+    default: {kind: literal, value: 40}
+    minimum_reader_version: 2
+    aliases: [TEST_BATCH_SIZE]
+    type: integer
+    unit: drafts
+    constraints: {min: 1, max: 500}
+    scope: installation
+    owner: database
+    change_via: configuration
+    apply_mode: next_request

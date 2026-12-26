@@ -1,6 +1,6 @@
 # Deployment & Packaging Specification
 
-**Status:** v1.105
+**Status:** v1.106
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
 **Last updated:** 2026-12-25
@@ -1531,7 +1531,8 @@ one that already is, says so in its release notes. For each such setting the not
    the configuration editor once the new servers are running. If the build has no configuration editor, treat the new
    value as final before you upgrade.
 
-This build ships no managed setting, so there is nothing to reapply for it.
+This build ships one managed setting, `datapipelines.ui.actively-developed-days`. It has had one value step, which the first
+import takes from the deployment inputs, so there is nothing to reapply for it.
 
 **Upgrading to API versions (#786).** This upgrade converts every existing API in place: stop the one server, apply
 the new version, and start it. After Flyway and before it serves a request, the server gives each API that has no
@@ -1781,6 +1782,56 @@ lifecycle:
   Do not take the pieces of a schema change away by hand instead ([Metadata DB §7.9](metadata-db.md#79-the-privilege-split-v70-1236)).
 - **For MINOR upgrades**: schema changes are additive; rollback usually works.
 - **For MAJOR upgrades**: take a DB backup before upgrade; restore it to roll back.
+
+### 8.5 Coordinated configuration rollout and restore
+
+This section gives the order of the steps for the settings that PostgreSQL manages. [§8.2](#82-database-migrations) has the
+commands with their input, output and refusals, and [§6.2](#how-the-instances-follow-the-installed-settings-1363) says what an
+instance does while the installed settings change.
+
+**Roll out a build that installs settings.** This covers the first start of the configuration module and every later release
+that adds or replaces a managed value.
+
+1. Give every new instance the same deployment inputs. The first import takes the inputs of the one instance that commits it,
+   so two instances with different inputs leave the result to chance.
+2. Back up the metadata database (§7.1). Write down which backup it is and which image, configuration and encryption keys
+   belong to it.
+3. Run the preview from the new build, once for each deployment and with that deployment's own inputs. Keep each report. Do
+   not go on while one exits nonzero. Where `input` and `proposed` differ, decide now whether to enter the old value again
+   afterwards.
+4. Drain and stop the instances that cannot work with the new history. Before a first import that is every instance of an
+   older build. When the release raises the reader version it is every instance of a build that does not reach it. Any other
+   older build may keep running until you replace it: it serves what it knows and refuses to change the settings.
+5. Start one new instance and wait for `/ready`. It has then read the installed values, applied them and confirmed them.
+6. Start the others. On the **Configuration** page compare the installed revision with the revision each instance reports, as
+   in [Configuration §4.1](configuration.md#41-change-a-managed-setting-and-check-every-instance).
+7. Send traffic to the instances once each of them is ready and reports the installed revision.
+
+**Restore the metadata database.** A restored database can repeat a revision number that a running instance or an open editor
+already saw with other values. The instances and the database must therefore stay apart until the last step.
+
+1. Stop every writer: each instance, and each `dp-admin` command. Then isolate the database so that nothing can reach it. An
+   instance that reports nothing may still be running.
+2. Establish which backup you hold from the records of the backup, not from the restored database. Separately establish that
+   the image, the configuration files and the environment are the ones that belong to it.
+3. Put back the encryption keys and the signing secret of that installation from the secret source. Stored credentials cannot
+   be read without their keys (§5.1). The backup does not contain them.
+4. Restore. If results are shared, [quarantine them](#restoring-postgresql-or-redis-while-results-are-shared) before any
+   instance starts. A new configuration generation does not do that.
+5. Look at what was restored:
+   - **The configuration was already initialized.** Export the values and compare them with the backup. Start a new generation
+     and keep the receipt. Export again. The generation must be the new one of the receipt, the revision must be 1 and the
+     values must be the ones you compared. Use the build that last started on this database, and upgrade afterwards.
+   - **The backup is older than the configuration module, or older than the first import.** There is no generation to replace,
+     and the command refuses. Review the deployment inputs, run the preview, and make the first import with one instance while
+     the database is still isolated. It creates a generation of its own.
+6. Start one instance in isolation. Check that `/ready` answers 200, that the Configuration page shows the expected revision
+   as applied, and that a scheduled run is admitted.
+7. End the isolation and start the others only when the backup, the receipt, the export and the readback agree. If one of them
+   is missing or ambiguous, keep the isolation and find out why.
+
+An instance that survived the restore refuses all work as soon as it reads the other history, and only a restart ends that. It
+is a safety net for a mistake in step 1 and no substitute for it.
 
 ---
 
@@ -2326,6 +2377,7 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-25 | v1.106 | configuration acceptance (#1367) | **§8.5** (new): the order of the steps when a release installs managed settings on every deployment, and when a metadata database is restored. **§8.2** names the one managed setting that this build ships. |
 | 2026-12-25 | v1.105 | configuration editor (#1366) — renumbered at merge after #1329's v1.98 | **§1** gains "Activity window on first start": check `DATAPIPELINES_UI_ACTIVELY_DEVELOPED_DAYS` before the first start with managed settings, what a bad value does, and where the window is changed afterwards. |
 | 2026-12-23 | v1.104 | configuration refresh (#1363) — renumbered at merge after #1329's v1.98 | **§6.2** adds how each instance follows the settings held in PostgreSQL, the three conditions in which `/ready` is 503 because of them, what ends each one, and the 3 connections per instance that the refresh has to itself. |
 | 2026-12-23 | v1.103 | configuration commands (#1362, round 4) — renumbered at merge after #1329's v1.98 | **§8.2** says that a proposal `config-reset` cannot read from stdin is a failure and not a refusal: exit `1`, one line on stderr, nothing submitted and no audit row. The exit-1 row says which stderr a refusal gives and which any other failure gives. A document longer than 64 KiB is refused like any other invalid one, whatever it holds. |

@@ -81,6 +81,7 @@ waived-for-cost co.datapipelines.application.transition.TransitionCoordinatorInt
 waived-for-cost co.datapipelines.application.transition.WriteRecoverySweepIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.browser.JsRenderedLineAreaBrowserTest  starts a container or context: GenericContainer, PostgreSQLContainer; deferred coverage tracked by #1003
 waived-for-cost co.datapipelines.browser.ConfigurationEditorBrowserTest  starts a container or context: GenericContainer, PostgreSQLContainer, SpringApplicationBuilder
+waived-for-cost co.datapipelines.browser.ConfigurationRolloutBrowserTest  starts a container or context: GenericContainer, PostgreSQLContainer, SpringApplicationBuilder
 waived-for-cost co.datapipelines.browser.ClientLibraryEmbedBrowserTest  starts a container or context: GenericContainer, PostgreSQLContainer; deferred coverage tracked by #1003
 own-module      co.datapipelines.datasources.DuckDbMemoryFormParityTest  lists the working directory (Path.of("")) before and after only to prove nothing was written there; reads no repository file
 own-module      co.datapipelines.datasources.ReadOnlyConnectionModeMssqlIntegrationTest  reaches the root only to read its own module (modules/datasources/src/test/.../MssqlConnectivityIntegrationTest.kt)
@@ -243,6 +244,9 @@ waived-for-cost co.datapipelines.integration.ConfigurationAdminApiIntegrationTes
 waived-for-cost co.datapipelines.integration.ConfigurationCommandsIntegrationTest  starts a container or context: PostgreSQLContainer and SpringApplicationBuilder
 waived-for-cost co.datapipelines.integration.ConfigurationFleetIntegrationTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ConfigurationHelpIntegrationTest  starts a container or context: GenericContainer, PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.ConfigurationRolloutIntegrationTest  starts a container or context: GenericContainer, PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.ConfigurationRolloutPackagedIntegrationTest  starts a container or context: GenericContainer, PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.ConfigurationRolloutStateIntegrationTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ConfigurationUpgradeIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ManagedLakeDeliveryE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.TaxiVsRideshareFourEngineE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer

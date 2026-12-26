@@ -16,30 +16,28 @@ internal object PackagedDpAdmin {
      * `java` replaced by this JVM's launcher, `/app/datapipelines.jar` by the built jar and `"$@"` by [args].
      * One argument is added, first, as every child JVM a test starts carries it: its own temp directory
      * (DEVELOPMENT.md §9.7, `ChildJvmTempDirectoryGuardTest`). The child runs in [directory], or in this JVM's own, and
-     * reads [stdin] to its end.
+     * reads [stdin] to its end. A [release] stands in for the built jar, and then [PackagedLaunch] checks the command.
      */
     fun run(
         db: SharedE2e.SharedPostgresRef,
         vararg args: String,
         directory: Path? = null,
         stdin: ByteArray = byteArrayOf(),
+        release: Path? = null,
+        extra: Map<String, String> = emptyMap(),
     ): DpAdminCli.Result {
         val javaBin = File(System.getProperty("java.home"), "bin/java").absolutePath
-        val scriptArguments = wrapperArguments(jarFile().absolutePath)
+        val environment = environment(db) + extra
+        val scriptArguments =
+            release?.let { command(it, requireNotNull(directory), environment) } ?: wrapperArguments(jarFile().absolutePath)
         val stdout = Files.createTempFile("dp-admin-wrapper", ".out").toFile()
         val stderr = Files.createTempFile("dp-admin-wrapper", ".err").toFile()
         val builder =
             ProcessBuilder(
                 listOf(javaBin, "-Djava.io.tmpdir=${childTempDirectory("dp-admin-wrapper")}") + scriptArguments + args.toList(),
             ).directory(directory?.toFile()).redirectOutput(stdout).redirectError(stderr)
-        builder.environment().putAll(
-            mapOf(
-                "SPRING_DATASOURCE_URL" to db.jdbcUrl,
-                "SPRING_DATASOURCE_USERNAME" to MetadataLogins.RUNTIME,
-                "SPRING_DATASOURCE_PASSWORD" to db.password,
-                "DATAPIPELINES_DB_ENCRYPTION_KEY" to E2eSession.newSecret(),
-            ),
-        )
+        PackagedLaunch.clean(builder.environment())
+        builder.environment().putAll(environment)
         val child = builder.start()
         try {
             child.outputStream.use { it.write(stdin) }
@@ -51,6 +49,22 @@ internal object PackagedDpAdmin {
             stderr.delete()
         }
     }
+
+    /** The restricted login of [db] and a fresh key, as the container's environment gives them to the script. */
+    fun environment(db: SharedE2e.SharedPostgresRef): Map<String, String> =
+        mapOf(
+            "SPRING_DATASOURCE_URL" to db.jdbcUrl,
+            "SPRING_DATASOURCE_USERNAME" to MetadataLogins.RUNTIME,
+            "SPRING_DATASOURCE_PASSWORD" to db.password,
+            "DATAPIPELINES_DB_ENCRYPTION_KEY" to E2eSession.newSecret(),
+        )
+
+    /** The script's command line over [release], checked before a process exists. */
+    fun command(
+        release: Path,
+        directory: Path,
+        environment: Map<String, String>,
+    ): List<String> = PackagedLaunch.command(release, directory, wrapperArguments(release.toString()), environment, listOf("-Xmx768m"))
 
     /** The script's `exec java` arguments after `java`, with the jar path replaced and `"$@"` removed. */
     private fun wrapperArguments(jarPath: String): List<String> {

@@ -13,6 +13,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer
 import java.net.ServerSocket
 import java.net.URI
 import java.nio.charset.StandardCharsets
+import java.nio.file.Path
 import java.security.SecureRandom
 import java.sql.DriverManager
 import java.util.Base64
@@ -29,6 +30,7 @@ internal class ConfigurationEditorHost : AutoCloseable {
     private val redis = GenericContainer("redis:7-alpine").withExposedPorts(6379)
     private val contexts = mutableListOf<ConfigurableApplicationContext>()
     private val processes = mutableListOf<Process>()
+    private val brokers = mutableListOf<GenericContainer<*>>()
     private val proxies = mutableListOf<ConfigurationCachingProxy>()
     private val key = Base64.getEncoder().encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) })
     private val playwright = Playwright.create()
@@ -55,13 +57,41 @@ internal class ConfigurationEditorHost : AutoCloseable {
         val proxy = ConfigurationCachingProxy(URI("http://127.0.0.1:$port"))
         proxies += proxy
         val flags = flags(port, proxy.uri) + "--datapipelines.business.enabled=$business"
-        if (fixture) startFixture(flags, revised) else startJar(flags, proxy.uri, deployedDays)
+        if (fixture) startFixture(flags, revised) else startJar(flags, proxy.uri, deployedAs(deployedDays), shippedJar())
         return proxy.uri.toString()
     }
+
+    /**
+     * Starts [release] behind a listener of its own, with [environment] as its deployment input. Without [hints] it uses
+     * another broker, so it hears nothing of the others and has no reconnect to notice.
+     */
+    fun packaged(
+        release: Path = shippedJar(),
+        environment: Map<String, String> = emptyMap(),
+        hints: Boolean = true,
+    ): ConfigurationCachingProxy {
+        val port = ServerSocket(0, 0, java.net.InetAddress.getLoopbackAddress()).use { it.localPort }
+        val proxy = ConfigurationCachingProxy(URI("http://127.0.0.1:$port"))
+        proxies += proxy
+        startJar(flags(port, proxy.uri, if (hints) redis else apart), proxy.uri, environment, release)
+        return proxy
+    }
+
+    private val apart: GenericContainer<*> by lazy {
+        GenericContainer("redis:7-alpine").withExposedPorts(6379).also {
+            brokers += it
+            it.start()
+        }
+    }
+
+    private fun shippedJar(): Path = Path.of(requireNotNull(System.getProperty("dp.bootJar.path")))
+
+    private fun deployedAs(days: Int?): Map<String, String> = days?.let { mapOf(ACTIVITY_ALIAS to "$it") }.orEmpty()
 
     private fun flags(
         port: Int,
         origin: URI,
+        broker: GenericContainer<*> = redis,
     ): List<String> =
         listOf(
             "--server.address=127.0.0.1",
@@ -71,8 +101,8 @@ internal class ConfigurationEditorHost : AutoCloseable {
             "--spring.datasource.url=${postgres.jdbcUrl}",
             "--spring.flyway.user=${MetadataLogins.MIGRATOR}",
             "--spring.datasource.username=${MetadataLogins.RUNTIME}",
-            "--datapipelines.redis.host=${redis.host}",
-            "--datapipelines.redis.port=${redis.getMappedPort(6379)}",
+            "--datapipelines.redis.host=${broker.host}",
+            "--datapipelines.redis.port=${broker.getMappedPort(6379)}",
             "--datapipelines.redis.password=",
             "--datapipelines.auth.local.enabled=true",
             "--datapipelines.auth.rate-limit.login-per-minute=100",
@@ -105,13 +135,14 @@ internal class ConfigurationEditorHost : AutoCloseable {
     private fun startJar(
         flags: List<String>,
         origin: URI,
-        deployedDays: Int?,
+        environment: Map<String, String>,
+        release: Path,
     ) {
         val output = directory.resolve("server-${processes.size}.log")
-        val jar = requireNotNull(System.getProperty("dp.bootJar.path"))
         val temp = directory.resolve("tmp-${processes.size}").also { it.mkdirs() }
         val java = System.getProperty("java.home") + "/bin/java"
-        val command = listOf(java, "-Djava.io.tmpdir=$temp", "-Xmx1g", "-jar", jar) + flags
+        val options = listOf("-Djava.io.tmpdir=$temp", "-Xmx1g")
+        val command = listOf(java) + ConfigurationReleaseLaunch.server(release, directory.toPath(), flags, environment, options)
         val builder = ProcessBuilder(command).directory(directory).redirectErrorStream(true).redirectOutput(output)
         builder.environment().putAll(
             mapOf(
@@ -122,9 +153,12 @@ internal class ConfigurationEditorHost : AutoCloseable {
             ),
         )
         builder.environment().remove(ACTIVITY_ALIAS)
-        if (deployedDays != null) builder.environment()[ACTIVITY_ALIAS] = deployedDays.toString()
+        ConfigurationReleaseLaunch.clean(builder.environment())
+        builder.environment().putAll(environment)
         val child = builder.start()
         processes += child
+        val build = release.fileName.toString().removeSuffix(".jar")
+        println("event=rollout.launch release=$build pid=${child.pid()} sha256=${ConfigurationReleaseLaunch.digest(release)}")
         val deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(2)
         while (child.isAlive && System.nanoTime() < deadline) {
             if (runCatching { origin.resolve("/ready").toURL().readText() }.isSuccess) return
@@ -224,6 +258,24 @@ internal class ConfigurationEditorHost : AutoCloseable {
         }
     }
 
+    /** The drafts of the last [days] days that [person] may see, by family, counted without the application. */
+    fun recentDrafts(
+        person: UUID,
+        days: Int,
+    ): Map<String, Int> = DRAFTS.associate { draft -> draft.objects.replace('_', '-') to count(draft.recent(person, days)) }
+
+    /** The accepted targets of [key], newest revision first. */
+    fun savedTargets(key: String): List<String> {
+        val targets = mutableListOf<String>()
+        jdbc { db ->
+            db.prepareStatement("SELECT values_json -> ? FROM public.system_config_revisions ORDER BY revision DESC").use { query ->
+                query.setString(1, key)
+                query.executeQuery().use { while (it.next()) targets += it.getString(1).orEmpty() }
+            }
+        }
+        return targets
+    }
+
     /** One family's draft: its tables, the column that names its owner, and the columns of its body. */
     private class Draft(
         val objects: String,
@@ -233,6 +285,14 @@ internal class ConfigurationEditorHost : AutoCloseable {
         val columns: String = "body_json",
         val owner: String = "created_by",
     ) {
+        fun recent(
+            person: UUID,
+            days: Int,
+        ): String =
+            "SELECT count(DISTINCT o.id) FROM public.$objects o JOIN public.$versions v ON v.$reference = o.id " +
+                "JOIN public.workspace_members m ON m.workspace_id = o.workspace_id AND m.user_id = '$person' " +
+                "WHERE v.status = 'DRAFT' AND v.updated_at >= now() - make_interval(days => $days)"
+
         fun insert(age: Int): String =
             """
             WITH editor AS (
@@ -288,7 +348,9 @@ internal class ConfigurationEditorHost : AutoCloseable {
             contexts.forEach { it.close() }
             processes.forEach { it.destroy() }
             processes.forEach { if (!it.waitFor(15, TimeUnit.SECONDS)) it.destroyForcibly().waitFor() }
+            check(processes.none { it.isAlive }) { "An editor server outlived its case" }
             proxies.forEach { it.close() }
+            brokers.forEach { it.stop() }
             redis.stop()
             postgres.stop()
             directory.deleteRecursively()

@@ -113,6 +113,12 @@ internal class FleetInstallation(
             FleetInstallation(database).also { seed(it) }
         }
 
+        /** The schema of the last release before managed configuration, with the same drafts. No server has started on it. */
+        val preModule: FleetInstallation by lazy {
+            val database = ConfigurationBootDatabase("fleet_pre_module").also { it.migrateThrough("77") }
+            FleetInstallation(database).also { seed(it) }
+        }
+
         /** [pristine] after the first start of the editable build and its clean end: revision 1 with a window of 14. */
         val initialized: FleetInstallation by lazy {
             pristine.copy("initialized").also { site ->

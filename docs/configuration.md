@@ -1,6 +1,6 @@
 # Configuration Reference
 
-**Status:** v1.142 (operator reference; source-traced configuration authority)
+**Status:** v1.143 (operator reference; source-traced configuration authority)
 **Owner:** datapipelines.co core
 **Last updated:** 2026-12-25
 
@@ -1495,6 +1495,32 @@ For `app.sh`, Compose reads `deploy/env/defaults.env` then `deploy/secrets.env`;
 
 Runtime object overrides are separate from startup precedence. Examples: datasource/node/pipeline statement budgets (§3.2), pipeline staging settings (§3.3), datasource LAKE limits (§3.24), and a user's theme preference (§3.10). Use those rows for exact ordering and ceilings; no single global precedence rule applies to all of them.
 
+### 4.1 Change a managed setting and check every instance
+
+A setting whose instructions say to edit it under Configuration is kept in PostgreSQL. Its deployment value is read once.
+
+1. **First import.** The first start on a database without managed settings takes each value from the deployment inputs, or
+   from the packaged default when there is none, and saves them as revision 1. That first value is also what a reset returns
+   to. From then on a changed environment variable, file or profile has no effect on the setting, and neither has an invalid
+   one. [Deployment §8.5](deployment.md#85-coordinated-configuration-rollout-and-restore) has the order of the steps when a
+   release does this to a running installation.
+2. **Open the page.** Sign in as a System super admin with a current second factor and open **Admin → Configuration**. Find
+   the setting by its key, name or help. The saved target is what PostgreSQL holds.
+3. **Preview.** Enter the new value and choose **Preview**. The server checks it against the limits of the setting and saves
+   nothing.
+4. **Save.** Choose **Save and apply**. The page answers with the number of the new revision. The revision is saved at that
+   moment. The instances apply it on their own, each within one [reconciliation period](#338-configuration-refresh-1363).
+5. **Compare the target with the readings.** Open the server list of the setting. Every instance shows the revision it applied
+   and the value it uses now, read back from the running application. The change is complete when each instance shows the new
+   revision, the status **Applied** and the value of the saved target. With two instances that is two rows.
+6. **When a row differs.** Pending means that the instance has not reported the new revision yet. Failed means that it could
+   not apply the value: it goes on with the last good one, `/ready` answers 503 and it keeps trying. Unknown means that no
+   current reading exists, for example after a crash. Do not save the value again to help an instance along. Look at the
+   instance instead ([Deployment §6.2](deployment.md#how-the-instances-follow-the-installed-settings-1363)).
+
+For example, save `7` for `datapipelines.ui.actively-developed-days` on an installation that imported `14`. The next overview
+page that each instance serves after it reports the revision counts a draft edited 10 days ago no longer.
+
 ---
 
 ## 5. Full `application.yml` Template
@@ -2288,6 +2314,7 @@ The Helm input reference already lives in the commented `deploy/helm/datapipelin
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-25 | v1.143 | configuration acceptance (#1367) | **§4.1** (new): how an operator follows a managed setting from the first import through a preview and a save to the value that each instance uses. |
 | 2026-12-25 | v1.142 | settings catalog (#1358, develop sync) | The catalog now supplies the three framework and release settings added on develop and the revised descriptions of seven lake settings. The published tables keep the same keys and defaults. |
 | 2026-12-25 | v1.141 | configuration editor (#1366) — renumbered at merge after #834's v1.136 | **§3.10, §7, §8:** `datapipelines.ui.actively-developed-days` is edited under **Admin → Configuration** once it has been imported. The first import accepts 1 to 36500 and stops on anything else; after it a restart takes the saved window from the database. The trace names `ActivityWindowAdapter`. No key or default change. |
 | 2026-12-24 | v1.140 | 1376 (#1376, the metadata pool's size and wait) — renumbered at merge after #834's v1.136 | **§3.13:** `spring.datasource.hikari.maximum-pool-size` is the limit of the primary metadata pool; the configuration refresh (#1363) keeps a second pool of at most 3 connections, so plan for the size plus 3 per instance (13 with the default, 23 with the example). `spring.datasource.hikari.connection-timeout` bounds the primary pool's wait; the refresh waits on its own pool at most 4 s, or less when this setting is lower, and that wait counts inside its 5 s of database work. Both entries point to Deployment §6.2. No key, default or template change. |
