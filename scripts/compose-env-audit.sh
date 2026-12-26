@@ -1141,7 +1141,8 @@ elif os.environ.get("PAGES_PENDING_CONTROLS") == "receiver":
 else:
     boot("control")
     boot("unknown", mode + " must be stock or enrolled", {mode: "unknown"})
-    boot("incomplete", mode + " requires missing enrollment settings", {mode: "enrolled"})
+    missing = ", ".join("datapipelines.pages." + name for name in ("installation-id", "witness-target", "enrollment-file"))
+    boot("incomplete", mode + " requires missing enrollment settings: " + missing, {mode: "enrolled"})
     narrow = json.loads(baseline)
     for section in ("schemas", "writers"):
         narrow[section]["page"] = [1, 1]
