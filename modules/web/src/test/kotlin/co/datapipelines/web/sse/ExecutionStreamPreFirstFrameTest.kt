@@ -32,6 +32,8 @@ import co.datapipelines.events.ExecutionStarted
 import co.datapipelines.executor.ExecutionCancellationService
 import co.datapipelines.executor.ExecutionProgress
 import co.datapipelines.executor.ExecutionRepository
+import co.datapipelines.executor.ExecutionResult
+import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.IdempotencyStore
 import co.datapipelines.executor.PipelineExecutor
 import co.datapipelines.pipeline.Pipeline
@@ -290,6 +292,80 @@ class ExecutionStreamPreFirstFrameTest {
     }
 
     @Test
+    fun `login reset during a blocked row write that succeeds ends with the revoked comment alone`() {
+        val harness = startBlockedRowFailure(failInsert = false)
+        val stream = requireNotNull(registry.find(executionId))
+
+        // Reset the subscriber's binding while the insert is held, then run two heartbeat ticks.
+        directory.answer(state = DirectoryReservationState.REVOKED, revision = directory.pin.revision + 1)
+        clock.set(stream.lastActivityAtMillis.get() + 1_000L)
+        scheduler.runNow()
+        clock.addAndGet(1_000L)
+        scheduler.runNow()
+
+        // Ticks wrote nothing and did not cut the stream before the first event write.
+        harness.started.response.contentAsString shouldBe ""
+        harness.started.response.isCommitted shouldBe false
+        stream.isRevoked shouldBe false
+
+        harness.releaseInsertAndWait()
+
+        stream.isRevoked shouldBe true
+        ReflectionTestUtils.getField(stream.emitter, "failure") shouldBe null
+        registry.find(executionId) shouldBe null
+        registry.activeStreams shouldBe 0
+
+        SecurityContextHolder.clearContext()
+        val body =
+            harness.mvc
+                .perform(asyncDispatch(harness.started))
+                .andExpect(status().isOk)
+                .andReturn()
+                .response
+                .contentAsString
+        body.trim() shouldBe ":revoked"
+        body shouldNotContain "event:"
+        body shouldNotContain "heartbeat"
+    }
+
+    @Test
+    fun `login reset during a blocked row write that fails still answers the 503 envelope with no revoked comment`() {
+        val harness = startBlockedRowFailure(failInsert = true)
+        val stream = requireNotNull(registry.find(executionId))
+
+        // Reset the subscriber's binding while the insert is held, then run two heartbeat ticks.
+        directory.answer(state = DirectoryReservationState.REVOKED, revision = directory.pin.revision + 1)
+        clock.set(stream.lastActivityAtMillis.get() + 1_000L)
+        scheduler.runNow()
+        clock.addAndGet(1_000L)
+        scheduler.runNow()
+
+        // Ticks wrote nothing and did not cut the stream before the insert failed.
+        harness.started.response.contentAsString shouldBe ""
+        harness.started.response.isCommitted shouldBe false
+        stream.isRevoked shouldBe false
+
+        harness.failInsertAndWait()
+
+        stream.isRevoked shouldBe false
+        SecurityContextHolder.clearContext()
+        val body =
+            harness.mvc
+                .perform(asyncDispatch(harness.started))
+                .andExpect(status().isServiceUnavailable)
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.error.code").value(PipelineErrorCodes.Result.STORAGE_UNAVAILABLE))
+                .andExpect(jsonPath("$.error.details.reason").value("execution_unrecorded"))
+                .andExpect(jsonPath("$.error.details.execution_id").value(executionId.toString()))
+                .andReturn()
+                .response
+                .contentAsString
+        body shouldNotContain "revoked"
+        registry.find(executionId) shouldBe null
+        registry.activeStreams shouldBe 0
+    }
+
+    @Test
     fun `failBeforeStart cuts revoked subscriber and skips completeWithError when a frame was already written`() {
         val harness = startBlockedRowFailure()
         val stream = requireNotNull(registry.find(executionId))
@@ -423,26 +499,35 @@ class ExecutionStreamPreFirstFrameTest {
         val started: MvcResult,
         private val releaseInsert: CountDownLatch,
         private val executionDone: CountDownLatch,
+        private val streamDeregistered: CountDownLatch,
     ) {
-        fun failInsertAndWait() {
+        fun failInsertAndWait() = releaseInsertAndWait()
+
+        fun releaseInsertAndWait() {
             releaseInsert.countDown()
             executionDone.await(5, TimeUnit.SECONDS) shouldBe true
+            streamDeregistered.await(5, TimeUnit.SECONDS) shouldBe true
             awaitAsyncResult(started)
         }
     }
 
-    private fun startBlockedRowFailure(): BlockedRowHarness {
+    private fun startBlockedRowFailure(failInsert: Boolean = true): BlockedRowHarness {
         val authority = setupAuthority()
         authority.verdict(providerMember(), executionId) shouldBe StreamVerdict.ALLOWED
         val startRun = CountDownLatch(1)
         val insertEntered = CountDownLatch(1)
         val releaseInsert = CountDownLatch(1)
         val executionDone = CountDownLatch(1)
+        val streamDeregistered = CountDownLatch(1)
+        registry.onStreamClosed = { streamDeregistered.countDown() }
 
         every { executionRepository.create(any(), any(), any()) } answers {
             insertEntered.countDown()
             releaseInsert.await(5, TimeUnit.SECONDS) shouldBe true
-            throw DataAccessResourceFailureException("db down")
+            if (failInsert) {
+                throw DataAccessResourceFailureException("db down")
+            }
+            firstArg()
         }
 
         val mvc =
@@ -461,7 +546,15 @@ class ExecutionStreamPreFirstFrameTest {
                                     storesCallerResult = true,
                                 ),
                             )
-                            mockk(relaxed = true)
+                            ExecutionResult(
+                                executionId = executionId,
+                                status = ExecutionStatus.SUCCESS,
+                                nodeStats = emptyList(),
+                                resultRef = null,
+                                startedAt = Instant.now(),
+                                completedAt = Instant.now(),
+                                durationMs = 1L,
+                            )
                         } finally {
                             executionDone.countDown()
                         }
@@ -473,7 +566,7 @@ class ExecutionStreamPreFirstFrameTest {
         // Release the executor only after MockMvc has initialized the SseEmitter on the response.
         startRun.countDown()
         insertEntered.await(5, TimeUnit.SECONDS) shouldBe true
-        return BlockedRowHarness(mvc, started, releaseInsert, executionDone)
+        return BlockedRowHarness(mvc, started, releaseInsert, executionDone, streamDeregistered)
     }
 
     private fun awaitAsyncResult(result: MvcResult) {

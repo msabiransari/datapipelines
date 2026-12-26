@@ -102,6 +102,22 @@ class ParameterEvaluationStreamTest {
     }
 
     @Test
+    fun `a refused first emit ends the stream with the revoked comment alone`() {
+        val emitter = CapturingSseEmitter()
+        val judge = authority(false)
+        val stream = stream(emitter, judge)
+
+        stream.emit(started) shouldBe false
+
+        emitter.completed.await(5, TimeUnit.SECONDS) shouldBe true
+        stream.isRevoked shouldBe true
+        stream.isConnected shouldBe false
+        emitter.frames().size shouldBe 1
+        emitter.frames().single().trim() shouldBe ":revoked"
+        emitter.eventNames() shouldBe emptyList()
+    }
+
+    @Test
     fun `an unchanged authority reads through to the terminal frame - and every write asked it`() {
         val emitter = CapturingSseEmitter()
         val judge = authority(true)

@@ -190,6 +190,22 @@ class RefreshStreamRegistryTest {
     }
 
     @Test
+    fun `a refused first emit ends the stream with the revoked comment alone`() {
+        val emitter = CapturingSseEmitter()
+        val stream = RefreshStream(UUID.randomUUID(), user, emitter, SseJson.mapper, principal(), authority)
+        every { authority.access(any()) } returns RefreshStreamAccess(StreamVerdict.REVOKED, executionRead = false)
+
+        started(stream).shouldBeFalse()
+
+        emitter.completed.await(5, TimeUnit.SECONDS).shouldBeTrue()
+        stream.isRevoked.shouldBeTrue()
+        stream.isConnected.shouldBeFalse()
+        emitter.frames().size shouldBe 1
+        emitter.frames().single().trim() shouldBe ":revoked"
+        emitter.eventNames() shouldBe emptyList()
+    }
+
+    @Test
     fun `source frame serialization removes every execution link for a current non-reader including null failure ids`() {
         val emitter = CapturingSseEmitter()
         val id = UUID.randomUUID()

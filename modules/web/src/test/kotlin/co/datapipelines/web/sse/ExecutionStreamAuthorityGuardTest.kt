@@ -89,6 +89,22 @@ class ExecutionStreamAuthorityGuardTest {
     }
 
     @Test
+    fun `a refused first write ends the stream with the revoked comment alone`() {
+        val emitter = CapturingSseEmitter()
+        val judge = authority(false)
+        val stream = ExecutionStream(executionId, userId, emitter, mapper, subscriber = subscriber, authority = judge)
+
+        stream.send("execution_started", 1, mapOf("execution_id" to executionId.toString())) shouldBe false
+        emitter.completed.await(5, TimeUnit.SECONDS) shouldBe true
+        stream.isRevoked shouldBe true
+        stream.isConnected shouldBe false
+        stream.hasWritten shouldBe true
+        emitter.frames().size shouldBe 1
+        emitter.frames().single().trim() shouldBe ":revoked"
+        emitter.eventNames() shouldBe emptyList()
+    }
+
+    @Test
     fun `an unchanged authority reads through to the terminal event`() {
         val emitter = CapturingSseEmitter()
         val stream =
