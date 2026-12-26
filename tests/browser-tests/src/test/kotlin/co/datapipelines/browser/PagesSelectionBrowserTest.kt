@@ -360,8 +360,8 @@ class PagesSelectionBrowserTest : BrowserSuite() {
             val definition =
                 """
                 {"access_policy":"public-directory","bindings":{"faq":{"cardinality":"many","records":"SampleEntry@1/public"
-                ,"required":true,"type":"faq"}},"demo":{"inputs":{},"rows":{"faq":[{"answer":"Synthetic 
-                answer","question":"Marker $version"}]}},"layout":"single-column@1","metadata":{"description":"Synthetic que
+                ,"required":true,"type":"faq"}},"demo":{"inputs":{},"rows":{"faq":[{"answer":
+                "Synthetic answer","question":"Marker $version"}]}},"layout":"single-column@1","metadata":{"description":"Synthetic que
                 stions","index":true},"name":"Guide","parameters":{},"route":"/questions","site":"community","slots":{"main"
                 :[{"binding":"faq","component":"table@1","id":"entries","props":{"caption":"Guide","columns":[{"field":"ques
                 tion","label":"Question"}]}}]},"theme":{"preset":"light"},"title":"Guide"}
