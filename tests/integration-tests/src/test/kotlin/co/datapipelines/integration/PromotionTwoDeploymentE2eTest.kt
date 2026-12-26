@@ -1,8 +1,10 @@
 package co.datapipelines.integration
 
 import co.datapipelines.DatapipelinesApplication
+import co.datapipelines.application.promotion.DesignPromotableFamily
 import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.integration.E2eSession.asSession
+import co.datapipelines.web.pipelines.PromotionStepOutcome
 import co.datapipelines.web.pipelines.RetainedPageRoots
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -1889,6 +1891,79 @@ class PromotionTwoDeploymentE2eTest {
             { assertEquals("0", uatRouteCount(pathB, "GET"), "B staged, not in published_endpoints") },
         )
     }
+
+    @Test
+    @Order(100)
+    fun `a format one page peer refuses the signed sample and the sender stops before pushing it`() {
+        val source = PagesPromotionProbe(requireNotNull(dev), WORKSPACE_ID, UUID.fromString(ADMIN_USER_ID))
+        val page = source.releaseSample("OneOnly")
+        // Forward the dependency. Capture the signed page before the receiver can give it a durable receipt.
+        val captured =
+            PromotionRecordingRelay(devTargetBaseUrl()).use { relay ->
+                relay.refusePush(2)
+                val run = withDevTargetAt(relay.url) { source.promote(page.name, WORKSPACE) }
+                run.applied.map { it.step.family.wire } shouldBe listOf("shape")
+                val request = relay.pushes().last()
+                request.forwarded shouldBe false
+                request.body
+            }
+        val peer = requireNotNull(uat).getBean("pagePromotableFamily", DesignPromotableFamily::class.java)
+        val current = peer.descriptor
+        current.supportedFormatVersions shouldBe setOf(1, 2)
+        val envelope = mapper.readTree(captured)
+        envelope.path("family").asText() shouldBe "page"
+        envelope.path("format_version").asInt() shouldBe 2
+        val before = receiverDesignSnapshot()
+        // Narrow just the isolated target's wire declaration. Leave its real codec and repository in place.
+        val legacy = current.copy(supportedFormatVersions = setOf(1))
+        try {
+            org.springframework.test.util.ReflectionTestUtils
+                .setField(peer, "descriptor", legacy)
+            PromotionRecordingRelay(devTargetBaseUrl()).use { relay ->
+                val refused = withDevTargetAt(relay.url) { source.promote(page.name, WORKSPACE) }
+                (requireNotNull(refused.stopped).outcome as PromotionStepOutcome.SourceFailed).code shouldBe "page.incompatible"
+                relay.inventoryReads() shouldBe 1
+                relay.pushes().size shouldBe 0
+            }
+            val response = pushTo(portUat, key = SERVER_KEY, body = captured)
+            response.statusCode() shouldBe 409
+            errorCodeOf(response) shouldBe "pipeline.promotion.steps_unsupported"
+            val details = mapper.readTree(response.body()).path("error").path("details")
+            details.path("family").asText() shouldBe "page"
+            details.path("format_version").asInt() shouldBe 2
+            // Re-sign an intact envelope around a page the codec cannot read. Decode-first would refuse the body.
+            val undecodable = (mapper.readTree(captured) as ObjectNode).deepCopy()
+            // A second plan under the shape receipt's operation would stop at receipt_conflict, before this check.
+            undecodable.put("operation_id", UUID.randomUUID().toString())
+            undecodable.put("step_id", 1)
+            val entry = undecodable.path("entries").single() as ObjectNode
+            entry.putObject("payload").put("fixture", true)
+            val red = PromotionEnvelopeV1Helper.signStep(undecodable).toString()
+            val earlier = pushTo(portUat, key = SERVER_KEY, body = red)
+            earlier.statusCode() shouldBe 409
+            errorCodeOf(earlier) shouldBe "pipeline.promotion.steps_unsupported"
+            receiverDesignSnapshot() shouldBe before
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils
+                .setField(peer, "descriptor", current)
+        }
+        val accepted = pushTo(portUat, key = SERVER_KEY, body = captured)
+        assertEquals(200, accepted.statusCode(), accepted.body().take(BODY_CLUE_CHARS))
+        val after = receiverDesignSnapshot()
+        (after.first() != before.first()) shouldBe true
+        (after.last() != before.last()) shouldBe true
+    }
+
+    private fun receiverDesignSnapshot(): List<String> =
+        listOf("pages", "page_versions", "shapes", "shape_versions", "promotion_staged_version", "promotion_receive", "promotion_receipt")
+            .map { table ->
+                uatJdbc.scalar(
+                    """
+                    SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text), '[]')::text
+                    FROM $table t WHERE workspace_id = '$WORKSPACE_ID'
+                    """.trimIndent(),
+                )
+            }
 
     @Test
     @Order(96)
