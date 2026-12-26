@@ -24,20 +24,35 @@ import java.util.concurrent.atomic.AtomicLong
  * a 4 KiB/s trickle response (`206 Partial Content` matching the exact byte span, or `200 OK` of 10,000,000 bytes).
  * Every pass-through leg forces `Connection: close` so neither `httpfs`'s connection cache nor Envoy can reuse a
  * pass-through socket for a later column-chunk Parquet GET. Every request head is recorded before it is answered.
+ *
+ * From the moment [close] is entered, every socket this proxy holds or later obtains is closed and never served,
+ * and [arm] closes every socket it removes from tracking, however the accept thread, a pass-through's upstream
+ * connect and the caller interleave.
+ *
+ * @param afterAccept test seam: runs on the accept thread after the listener accepted a connection and before
+ *   that socket joins tracking.
+ * @param insideArm test seam: runs inside [arm] after arming and before the tracked sockets are taken.
  */
 internal class ReaderTrickleProxy(
     private val host: String,
     private val port: Int,
     private val chunkDelayMillis: Long = SECOND_MILLIS,
+    private val afterAccept: () -> Unit = {},
+    private val insideArm: () -> Unit = {},
 ) : AutoCloseable {
     private val server = ServerSocket(0, BACKLOG, InetAddress.getLoopbackAddress())
-    private val sockets = CopyOnWriteArrayList<Socket>()
+    private val lock = Any()
+    private val sockets = mutableListOf<Socket>()
     private val seenRequests = CopyOnWriteArrayList<SeenRequest>()
     private val armed = AtomicBoolean(false)
+    @Volatile private var closed = false
     val arrived = CountDownLatch(1)
     val bytes = AtomicLong()
     val endpoint: String get() = "http://127.0.0.1:${server.localPort}"
     val requests: List<SeenRequest> get() = seenRequests.toList()
+
+    /** Tracked sockets that are not closed yet. */
+    val openSockets: Int get() = synchronized(lock) { sockets.count { !it.isClosed } }
 
     init {
         daemon { accept() }
@@ -46,21 +61,44 @@ internal class ReaderTrickleProxy(
     /** Drop keepalives so the first request after arming has a complete request header. */
     fun arm() {
         armed.set(true)
-        sockets.forEach { runCatching { it.close() } }
-        sockets.clear()
+        insideArm()
+        takeSockets(closing = false).forEach { runCatching { it.close() } }
     }
 
     private fun accept() {
         while (!server.isClosed) {
-            try {
-                val client = server.accept()
-                sockets += client
-                daemon { serve(client) }
-            } catch (_: IOException) {
-                return
-            }
+            val client =
+                try {
+                    server.accept()
+                } catch (_: IOException) {
+                    return
+                }
+            afterAccept()
+            if (track(client) != null) daemon { serve(client) }
         }
     }
+
+    /** Adds [socket] to tracking, or closes it and answers null once the proxy is closed. */
+    private fun track(socket: Socket): Socket? {
+        val tracked =
+            synchronized(lock) {
+                if (closed) {
+                    false
+                } else {
+                    sockets += socket
+                    true
+                }
+            }
+        if (!tracked) runCatching { socket.close() }
+        return socket.takeIf { tracked }
+    }
+
+    /** Marks the proxy closed when [closing] and hands out every tracked socket, leaving tracking empty. */
+    private fun takeSockets(closing: Boolean): List<Socket> =
+        synchronized(lock) {
+            if (closing) closed = true
+            sockets.toList().also { sockets.clear() }
+        }
 
     private fun serve(client: Socket) {
         try {
@@ -74,6 +112,8 @@ internal class ReaderTrickleProxy(
             }
         } catch (_: IOException) {
             // Test teardown or the reader closed the socket.
+        } finally {
+            runCatching { client.close() }
         }
     }
 
@@ -121,7 +161,7 @@ internal class ReaderTrickleProxy(
         arrived.countDown()
         var remaining = plan.totalBytes
         val fullChunk = ByteArray(CHUNK)
-        while (remaining > 0L && !client.isClosed) {
+        while (remaining > 0L && !client.isClosed && !closed) {
             val toWrite = minOf(CHUNK.toLong(), remaining).toInt()
             output.write(fullChunk, 0, toWrite)
             output.flush()
@@ -139,8 +179,7 @@ internal class ReaderTrickleProxy(
         client: Socket,
         request: ParsedRequest,
     ) {
-        val upstream = Socket(host, port)
-        sockets += upstream
+        val upstream = track(Socket(host, port)) ?: return
         try {
             val forwardedHead = forceConnectionClose(request.rawHead)
             upstream.getOutputStream().write(forwardedHead.toByteArray(StandardCharsets.ISO_8859_1))
@@ -266,8 +305,9 @@ internal class ReaderTrickleProxy(
     }
 
     override fun close() {
+        val held = takeSockets(closing = true)
         server.close()
-        sockets.forEach { runCatching { it.close() } }
+        held.forEach { runCatching { it.close() } }
     }
 
     private fun daemon(body: () -> Unit) {

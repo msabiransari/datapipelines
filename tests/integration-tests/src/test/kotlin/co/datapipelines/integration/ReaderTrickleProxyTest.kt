@@ -19,9 +19,11 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
+import java.net.SocketException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
@@ -187,6 +189,84 @@ class ReaderTrickleProxyTest {
     }
 
     @Test
+    fun `a connection accepted just before close is closed and never served`() {
+        val accepted = CountDownLatch(1)
+        val releaseAccept = CountDownLatch(1)
+        val holdAfterAccept = { accepted.countDown(); releaseAccept.await() }
+        ReaderTrickleProxy("127.0.0.1", 1, chunkDelayMillis = 0L, afterAccept = holdAfterAccept).use { proxy ->
+            proxy.arm()
+            Socket("127.0.0.1", URI(proxy.endpoint).port).use { client ->
+                client.soTimeout = READ_TIMEOUT_MILLIS
+                client.getOutputStream().write(ARMED_RANGE_REQUEST.toByteArray(StandardCharsets.US_ASCII))
+                client.getOutputStream().flush()
+                accepted.await(WAIT_SECONDS, TimeUnit.SECONDS) shouldBe true
+                proxy.close()
+                releaseAccept.countDown()
+                readUntilEnd(client.getInputStream()).size shouldBe 0
+                proxy.openSockets shouldBe 0
+                proxy.bytes.get() shouldBe 0L
+                proxy.requests shouldBe emptyList()
+            }
+        }
+    }
+
+    @Test
+    fun `a connection that joins tracking while arm runs is closed by arm`() {
+        val accepted = CountDownLatch(1)
+        val releaseAccept = CountDownLatch(1)
+        val inArm = CountDownLatch(1)
+        val releaseArm = CountDownLatch(1)
+        val holdAfterAccept = { accepted.countDown(); releaseAccept.await() }
+        val holdInsideArm = { inArm.countDown(); releaseArm.await() }
+        ReaderTrickleProxy("127.0.0.1", 1, chunkDelayMillis = 0L, afterAccept = holdAfterAccept, insideArm = holdInsideArm).use { proxy ->
+            Socket("127.0.0.1", URI(proxy.endpoint).port).use { client ->
+                client.soTimeout = READ_TIMEOUT_MILLIS
+                accepted.await(WAIT_SECONDS, TimeUnit.SECONDS) shouldBe true
+                val arming = Thread { proxy.arm() }.apply { isDaemon = true; start() }
+                inArm.await(WAIT_SECONDS, TimeUnit.SECONDS) shouldBe true
+                releaseAccept.countDown()
+                awaitOpenSockets(proxy, 1)
+                releaseArm.countDown()
+                arming.join(WAIT_SECONDS * 1_000L)
+                arming.isAlive shouldBe false
+                readUntilEnd(client.getInputStream()).size shouldBe 0
+                proxy.openSockets shouldBe 0
+            }
+            // A socket that joins tracking after arm is neither dropped nor closed by it; close still reaches it.
+            Socket("127.0.0.1", URI(proxy.endpoint).port).use { lateClient ->
+                lateClient.soTimeout = READ_TIMEOUT_MILLIS
+                awaitOpenSockets(proxy, 1)
+                proxy.close()
+                proxy.openSockets shouldBe 0
+                readUntilEnd(lateClient.getInputStream()).size shouldBe 0
+            }
+        }
+    }
+
+    /** Bytes read before the proxy ended the connection: end-of-stream and a reset both count as an end. */
+    private fun readUntilEnd(input: InputStream): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(4_096)
+        try {
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) return out.toByteArray()
+                out.write(buffer, 0, read)
+            }
+        } catch (_: SocketException) {
+            return out.toByteArray()
+        }
+    }
+
+    private fun awaitOpenSockets(proxy: ReaderTrickleProxy, expected: Int) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS)
+        while (proxy.openSockets != expected && System.nanoTime() < deadline) {
+            Thread.sleep(10L)
+        }
+        proxy.openSockets shouldBe expected
+    }
+
+    @Test
     fun `TrickleTripsSnapshot seeds multi-MB Iceberg snapshot idempotently without Docker and cleans temp dir`() {
         val uploaded = linkedMapOf<String, ByteArray>()
         val stubS3 = inMemoryS3Client(uploaded)
@@ -334,5 +414,6 @@ class ReaderTrickleProxyTest {
         private const val MIN_PARQUET_BYTES = 4_000_000
         private const val READ_TIMEOUT_MILLIS = 5_000
         private const val WAIT_SECONDS = 5L
+        private const val ARMED_RANGE_REQUEST = "GET /data/part.parquet HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-65536\r\n\r\n"
     }
 }
