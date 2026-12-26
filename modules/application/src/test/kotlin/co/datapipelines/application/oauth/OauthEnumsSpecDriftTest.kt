@@ -25,7 +25,11 @@ class OauthEnumsSpecDriftTest {
     fun `the OAuth codes are the documented ones, in order`() {
         val documented =
             table("## 65.", "| Enum |").associate { cells ->
-                CODE.find(cells[0])?.groupValues?.get(1).orEmpty() to CODE.findAll(cells[1]).map { it.groupValues[1] }.toList()
+                CODE
+                    .find(cells[0])
+                    ?.groupValues
+                    ?.get(1)
+                    .orEmpty() to CODE.findAll(cells[1]).map { it.groupValues[1] }.toList()
             }
         documented shouldContainExactly
             mapOf(
@@ -48,7 +52,12 @@ class OauthEnumsSpecDriftTest {
     fun `the scheduled jobs are the documented ones, here and at the meter`() {
         val tags = ScheduledJob.entries.map { it.tag }
         table("## 66.", "| Value |").map { CODE.find(it[0])?.groupValues?.get(1) } shouldBe tags
-        val meter = TestRepoFiles.read("docs/observability.md").lineSequence().single { it.startsWith("| `${ScheduledJob.FAILED_TICK_METER}` |") }
+        val meter =
+            TestRepoFiles
+                .read(
+                    "docs/observability.md",
+                ).lineSequence()
+                .single { it.startsWith("| `${ScheduledJob.FAILED_TICK_METER}` |") }
         withClue("docs/observability.md 4.1") {
             CODE.findAll(meter.split(" | ")[2]).map { it.groupValues[1] }.toList() shouldBe listOf(ScheduledJob.JOB_TAG) + tags
         }
@@ -68,8 +77,13 @@ class OauthEnumsSpecDriftTest {
             .dropWhile { !it.startsWith(header) }
             .takeWhile { it.startsWith("|") }
             .drop(HEADER_LINES)
-            .map { row -> row.trim().trim('|').split(" | ").map(String::trim) }
-            .toList()
+            .map { row ->
+                row
+                    .trim()
+                    .trim('|')
+                    .split(" | ")
+                    .map(String::trim)
+            }.toList()
     }
 
     private companion object {
