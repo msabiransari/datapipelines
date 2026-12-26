@@ -116,6 +116,7 @@ class ConfigurationRolloutIntegrationTest {
             waits.auditedEvents("upgrade") shouldBe 1
             old.close()
             supersededSave()
+            missedUpgradeHint()
         }
     }
 
@@ -123,14 +124,14 @@ class ConfigurationRolloutIntegrationTest {
     private fun Rollout.supersededSave() {
         val site = RolloutSites.current.copy("rollout_upgrade_first")
         val base = site.head()
-        val idle = start(CURRENT, site, Rollout.withoutHints() + Rollout.timers(reconcile = 4, expiry = 12))
-        val hints = idle.reads("HINT")
+        // A periodic refresh can exhaust its lock budget while the competing server boots and suspend this write.
+        val writer = start(CURRENT, site, Rollout.withoutHints())
         val winner = { url: String -> DoomedChild.of(launch(HELP, site, mapOf("spring.datasource.url" to url))) }
         val rival = { launch(HELP, site) }
         val upgraded = base.copy(revision = 2)
         lateinit var save: CompletableFuture<ConfigurationAnswer>
         val other =
-            site.endAtCommit(CommitEdge.AFTER, winner, rival, waits = true, late = { save = saving(idle, base, 7) }) {
+            site.endAtCommit(CommitEdge.AFTER, winner, rival, waits = true, late = { save = saving(writer, base, 7) }) {
                 site.head() shouldBe upgraded
                 site.auditedEvents("upgrade") shouldBe 1
                 site.shouldHold(WINDOW, 10, parsedJson("""{"value":14,"input_kind":"packaged_default","alias":null}"""))
@@ -141,14 +142,29 @@ class ConfigurationRolloutIntegrationTest {
         saving(other, base, 7).join().shouldRejectConfiguration(412, "configuration.stale")
         site.head() shouldBe upgraded
         site.auditedEvents("upgrade") shouldBe 1
-        idle.awaitApplied(upgraded)
-        idle.shouldUse(WINDOW, 10)
-        idle.reads("HINT") shouldBe hints
+        writer.close()
         other.savesTarget(site, 8)
         other.close()
         val kept = site.commandInstallation().durable()
         start(HELP, site).use { it.shouldUse(WINDOW, 8) }
         site.commandInstallation().durable() shouldBe kept
+    }
+
+    /** Lose the upgrade reply again with an idle peer whose periodic reads run independently of the writer race. */
+    private fun Rollout.missedUpgradeHint() {
+        val site = RolloutSites.current.copy("rollout_upgrade_silent")
+        val upgraded = site.head().copy(revision = 2)
+        val idle = start(CURRENT, site, Rollout.withoutHints() + Rollout.timers(reconcile = 4, expiry = 12))
+        val hints = idle.reads("HINT")
+        val winner = { url: String -> DoomedChild.of(launch(HELP, site, mapOf("spring.datasource.url" to url))) }
+        site.endAtCommit(CommitEdge.AFTER, winner, {}, waits = false) {
+            site.head() shouldBe upgraded
+            site.auditedEvents("upgrade") shouldBe 1
+        }
+        idle.awaitApplied(upgraded)
+        idle.shouldUse(WINDOW, 10)
+        idle.reads("HINT") shouldBe hints
+        idle.close()
     }
 
     private fun saving(
