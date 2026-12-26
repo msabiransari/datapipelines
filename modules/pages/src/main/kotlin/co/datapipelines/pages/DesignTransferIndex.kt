@@ -45,36 +45,10 @@ class DesignTransferIndex(
         meter: WorkMeter,
     ): Map<Pair<String, Int>, DesignVersion> {
         if (requests.isEmpty()) return emptyMap()
-        val pairs = requests.joinToString { "(?::text, ?::int)" }
-        val query =
-            """
-            SELECT h.id, h.name, h.revision, h.current_version, v.version, v.status, v.schema_format,
-                   v.body_hash, v.body_json, v.pins_json, v.requirements_json
-              FROM (VALUES $pairs) AS asked(name, version)
-              JOIN ${tables.heads} h ON h.name = asked.name AND h.workspace_id = ?
-              JOIN ${tables.versions} v ON h.workspace_id = v.workspace_id AND h.id = v.object_id AND v.version = asked.version
-             WHERE v.status = 'RELEASED'
-            """.trimIndent()
-        return db.prepareStatement(query).use { statement ->
-            var slot = 1
-            for ((name, version) in requests) {
-                meter.unit()
-                statement.setString(slot++, name)
-                statement.setInt(slot++, version)
-            }
-            statement.setObject(slot, workspace)
-            statement.executeQuery().use { result ->
-                buildMap {
-                    while (result.next()) {
-                        meter.unit()
-                        val address = DesignAddress(workspace, kind, result.getObject("id", UUID::class.java))
-                        val head = DesignRows(db, address).headOf(result)
-                        val row = DesignStorage.decode(head, result)
-                        meter.check()
-                        put(head.name to row.version, row)
-                    }
-                }
-            }
+        val frontier = DesignFrontier(workspace, kind, requests, meter)
+        return db.prepareStatement(frontier.query).use { statement ->
+            frontier.bind(statement)
+            statement.executeQuery().use(frontier::read)
         }
     }
 

@@ -17,10 +17,11 @@ import co.datapipelines.dependencies.ResolvedIdentity
 import co.datapipelines.dependencies.Selector
 import co.datapipelines.dependencies.VersionInfo
 import co.datapipelines.dependencies.WorkMeter
+import co.datapipelines.pages.DesignFrontier
 import co.datapipelines.pages.DesignKind
-import co.datapipelines.pages.DesignTransferIndex
 import co.datapipelines.pages.DesignVersion
-import org.springframework.jdbc.core.ConnectionCallback
+import org.springframework.jdbc.core.PreparedStatementSetter
+import org.springframework.jdbc.core.ResultSetExtractor
 
 /** Select by scoped permanent name. The addressed immutable row supplies all references for this graph snapshot. */
 abstract class DesignDependencyProvider(
@@ -48,20 +49,32 @@ abstract class DesignDependencyProvider(
                 if (selector != null) versions += request.address.lookupKey to selector.number
             }
         }
-        val batch =
-            ceiling.within(context::statementBound) {
-                ceiling.jdbc.jdbcOperations.execute(
-                    ConnectionCallback { db -> DesignTransferIndex(db, context.workspaceId, kind).exact(versions, work) },
-                )
-            }
+        val rows = if (versions.isEmpty()) emptyMap() else frontier(context, versions, work)
         work.check()
         return requests.associateWith { request ->
             work.unit()
             when {
                 request.family != family.key || request.selector !is Selector.ExactVersion -> Outcome.Unsupported
                 request.address.lookupScope.workspaceId != context.workspaceId -> Outcome.Missing
-                else -> batch[request.address.lookupKey to request.selector.number]?.let { resolved(scope, it) } ?: Outcome.Missing
+                else -> rows[request.address.lookupKey to request.selector.number]?.let { resolved(scope, it) } ?: Outcome.Missing
             }
+        }
+    }
+
+    private fun frontier(
+        context: ResolveContext,
+        versions: Set<Pair<String, Int>>,
+        work: WorkMeter,
+    ): Map<Pair<String, Int>, DesignVersion> {
+        val exact = DesignFrontier(context.workspaceId, kind, versions, work)
+        return ceiling.within(context::statementBound) {
+            checkNotNull(
+                ceiling.jdbc.jdbcOperations.query(
+                    exact.query,
+                    PreparedStatementSetter(exact::bind),
+                    ResultSetExtractor(exact::read),
+                ),
+            )
         }
     }
 
