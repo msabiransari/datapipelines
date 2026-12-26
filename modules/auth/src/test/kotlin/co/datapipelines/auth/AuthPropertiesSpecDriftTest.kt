@@ -56,6 +56,7 @@ class AuthPropertiesSpecDriftTest {
                 "scopes" to provider.scopes,
                 "emails-uri" to provider.emailsUri,
                 "trust-email-without-verified-claim" to provider.trustEmailWithoutVerifiedClaim,
+                "approved-origins" to provider.approvedOrigins,
                 "picture-hosts" to provider.pictureHosts,
             )
         val rows = documented.filterKeys { it.startsWith(PROVIDER_PREFIX) }
