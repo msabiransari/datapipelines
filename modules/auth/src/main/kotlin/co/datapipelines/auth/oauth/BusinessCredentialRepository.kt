@@ -21,6 +21,12 @@ data class BusinessCandidateRow(
     val tenantId: UUID?,
 )
 
+/** One provider a client may be entered through, and the tenant that entry is fixed to, if any. */
+data class BusinessEntryChoice(
+    val providerId: UUID,
+    val fixedTenantId: UUID?,
+)
+
 /** Registrations, service keys and assignment candidates as Business OAuth reads them on primary (#1239 §A.2/§A.3). */
 class BusinessCredentialRepository(
     private val jdbc: NamedParameterJdbcTemplate,
@@ -52,6 +58,28 @@ class BusinessCredentialRepository(
             mapOf("client" to clientId, "audience" to audience),
             Boolean::class.java,
         ) == true
+
+    /**
+     * The active entries of [clientId] for exactly this resource, origin and return, as provider and fixed tenant. It only
+     * names which entries to resolve: the entry registry judges each one again before it counts.
+     */
+    fun approvedEntries(
+        clientId: UUID,
+        audience: String,
+        kind: String,
+        origin: String?,
+        redirect: String,
+    ): List<BusinessEntryChoice> =
+        jdbc.query(
+            "SELECT DISTINCT e.provider_id, e.fixed_tenant_id FROM business_auth.client_entries e " +
+                "JOIN public.auth_entry_approvals a ON a.approval_id = e.approval_id " +
+                "WHERE e.status = 'ACTIVE' AND a.state = 'ACTIVE' AND e.client_id = :client AND e.audience = :audience " +
+                "AND a.kind = :kind AND a.origin IS NOT DISTINCT FROM CAST(:origin AS text) AND a.redirect = :redirect " +
+                "ORDER BY e.provider_id, e.fixed_tenant_id LIMIT $MAX_ENTRIES",
+            mapOf("client" to clientId, "audience" to audience, "kind" to kind, "origin" to origin, "redirect" to redirect),
+        ) { rs, _ ->
+            BusinessEntryChoice(rs.getObject("provider_id", UUID::class.java), rs.getObject("fixed_tenant_id", UUID::class.java))
+        }
 
     /** The exact stored key [kid] of [clientId]. A managed key names a remote document and so never proves anything here. */
     fun findServiceKey(
@@ -99,4 +127,9 @@ class BusinessCredentialRepository(
         jdbc
             .query("SELECT code FROM business_auth.role_codes WHERE role_id = :id", mapOf("id" to roleId)) { rs, _ -> rs.getString("code") }
             .singleOrNull()
+
+    private companion object {
+        /** More entries than this for one return are ambiguous whichever way they are read. */
+        const val MAX_ENTRIES = 64
+    }
 }

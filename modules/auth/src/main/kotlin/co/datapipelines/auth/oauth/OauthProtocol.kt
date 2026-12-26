@@ -47,6 +47,12 @@ class IssuerEndpoints(
     /** The System serving resource. */
     val systemResource: String = issuer + OauthPaths.SYSTEM_RESOURCE
 
+    /** The Business serving resource. */
+    val businessResource: String = issuer + OauthPaths.BUSINESS_RESOURCE
+
+    /** The one return the provider registered as [registrationId] may send a Business sign-in to. */
+    fun businessCallback(registrationId: String): String = "$issuer${OauthPaths.BUSINESS_CALLBACK}/$registrationId"
+
     init {
         val uri = URI(issuer)
         require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.rawPath.isNullOrEmpty()) { "The issuer is an HTTPS origin" }
@@ -63,6 +69,14 @@ object OauthPaths {
     const val SYSTEM_RESOURCE = "/api/system/v1/"
     const val SYSTEM_RESOURCE_METADATA = "/.well-known/oauth-protected-resource/api/system/v1/"
     const val SYSTEM_KEYS = "/.well-known/system-jwks.json"
+    const val BUSINESS_RESOURCE = "/api/business/v1/"
+    const val BUSINESS_RESOURCE_METADATA = "/.well-known/oauth-protected-resource/api/business/v1/"
+    const val BUSINESS_KEYS = "/.well-known/business-jwks.json"
+    const val BUSINESS_PROVIDERS = "/api/business/v1/providers"
+    const val BUSINESS_OPEN = "/api/business/v1/open"
+
+    /** Followed by one path segment, the provider's registration id. */
+    const val BUSINESS_CALLBACK = "/oauth2/business/callback"
 }
 
 /** Opaque protocol secrets: 256 random bits, stored only as a digest that names what the secret is for. */
