@@ -196,8 +196,7 @@ class NavigationSourceIntegrationTest {
 
     private fun discardedPointers(family: NavigationFamily): Int {
         val key = if (family == NavigationFamily.PAGES) "object_id" else family.foreignKey
-        return
-        jdbc.queryForObject(
+        return jdbc.queryForObject(
             "SELECT count(*) FROM ${family.table} s JOIN ${versionsOf(family)} v" +
                 " ON v.$key = s.id AND v.version = s.current_version" +
                 " WHERE s.workspace_id = :workspace AND v.status = 'DISCARDED'",
