@@ -249,7 +249,7 @@ class FlywayMigrationIntegrationTest {
                 // #1293 (V77) — shared identity provider registry, versions, commands and audit:
                 // auth_registry_state, auth_providers, auth_provider_versions, auth_registry_commands, auth_registry_audit.
                 "77|provider registry|true",
-                "78|page and shape designs|true",
+                "82|page and shape designs|true",
                 // #1035 — the repeatable downgrade barrier of V66 (repeatables run in description order, so it precedes
                 // #1037's): a binary that does not resolve it refuses to start on V66 metadata (metadata-db §7.5;
                 // ExecutionCommitOutcomeDowngradeBarrierIntegrationTest).

@@ -4,7 +4,7 @@ import co.datapipelines.components.ComponentTemplate
 import co.datapipelines.components.LayoutTemplate
 import co.datapipelines.pages.internal.StructuredDecoder
 
-/** The V78 codecs and their wire requirements, independent of the capabilities resource. */
+/** The V82 codecs and their wire requirements, independent of the capabilities resource. */
 object DesignFormat {
     val catalog = (ComponentTemplate.entries.map { it.wire } + LayoutTemplate.entries.map { it.wire }).sorted()
     val formats = mapOf("page" to 1..2, "shape" to 1..1)

@@ -322,7 +322,7 @@ class FamilyInventoryE2eTest {
             NavigationFamily.DASHBOARDS -> DashboardRepository(jdbc).navigation(request)
             NavigationFamily.VISUALIZATIONS -> VisualizationRepository(jdbc).navigation(request)
             NavigationFamily.PARAMETER_SETS -> ParameterSetRepository(jdbc).navigation(request)
-            NavigationFamily.PAGES -> error("Use the V78 DesignBrowser fixture for a private design")
+            NavigationFamily.PAGES -> error("Use the V82 DesignBrowser fixture for a private design")
         }.map { it.path }.toSet()
     }
 

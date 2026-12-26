@@ -3172,14 +3172,14 @@ Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1
 - **Post-settlement fence reactivation (#1325, #1293):** Ending a single tenant membership closes only `WriteFenceTargets.membership(ns, principalId, tenantId)` so sibling tenant writes survive. Reactivating a disabled principal, client, provider, binding, admission, or membership locks fences before installation/registry rows, refuses while any transition or admission on those fences remains unsettled (`409 settlement_pending`), and advances fence epochs cleanly after settlement while old sessions, admissions, and terminal rows stay closed.
 - **V1 built-in seed:** Default tenant (`00000000-0000-4000-8000-00000000b001`), singleton installation (`service_state = 'ENABLED'`, `multi_tenant_enabled = FALSE`, `setup_completed = FALSE`), reserved `business.admin` v1 (`00000000-0000-4000-8000-00000000b100`) with six administration permissions (`providers.configure`, `clients.manage`, `services.manage`, `principals.manage`, `tenants.manage`, `assignments.manage`), `(1, 1)` generation, and zero seeded principals or assignments. The role and its six permissions can not be retired, replaced or staged again. Each stored `content_digest` is the SHA-256 of the canonical form of its `content_json`.
 
-### 4.90 `shapes` (#1348, V78)
+### 4.90 `shapes` (#1348, V82)
 
 Permanent `id` UUID primary key. `workspace_id` references workspaces.id. A workspace reserves each nonblank `name` once.
 `revision` and `next_version` start at 1. Advance the revision once per actual design change and retain the next free
 version across purge. Nullable `current_version` references this identity’s version in the same workspace. A current
 release grants no public access. The runtime may select, insert and update identities. Only the migrator owns DDL.
 
-### 4.91 `shape_versions` (#1348, V78)
+### 4.91 `shape_versions` (#1348, V82)
 
 `(object_id, version)` identifies a positive version. The composite workspace and object foreign key binds it to
 `shapes`. Store the whole design in `body_json` with the SHA-256 of its canonical bytes in `body_hash`,
@@ -3189,14 +3189,14 @@ instant and the update, release and discard actors and instants. A DRAFT has no 
 keeps its release time through discard and restore. Only DISCARDED versions have a discard time. Runtime DML
 includes delete for a checked draft purge.
 
-### 4.92 `pages` (#1348, V78)
+### 4.92 `pages` (#1348, V82)
 
 Permanent `id` UUID primary key. `workspace_id` references workspaces.id. A workspace reserves each nonblank `name` once.
 `revision` and `next_version` start at 1. Advance the revision once per actual design change and retain the next free
 version across purge. Nullable `current_version` references this identity’s version in the same workspace. A current
 release grants no public access. The runtime may select, insert and update identities. Only the migrator owns DDL.
 
-### 4.93 `page_versions` (#1348, V78)
+### 4.93 `page_versions` (#1348, V82)
 
 `(object_id, version)` identifies a positive version. The composite workspace and object foreign key binds it to
 `pages`. Store the whole design in `body_json` with the SHA-256 of its canonical bytes in `body_hash`,
@@ -4270,7 +4270,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-25 | v1.94 | #1348 | V78 adds private page and shape designs and version history (§4.90–§4.93, §5, §5A). |
+| 2026-12-25 | v1.94 | #1348 | V82 adds private page and shape designs and version history (§4.90–§4.93, §5, §5A). |
 | 2026-12-21 | v1.93 | 1020 (#1020) — renumbered at merge after #996's v1.92 | **§4.55 `lake_maintenance_runs`**: a `failed` compaction entry of `parts_json` keeps the figures and keys of the groups it had committed, so `files_touched` and `bytes_touched` count them. No DDL change, no migration. |
 | 2026-12-20 | v1.92 | #996 (dp-lake) | §4.60 `lake_storage_inventory`: a cleanup's six rows replace the stored ones only when their `measured_at` is strictly later, decided under a `FOR NO KEY UPDATE` lock on the table's `lake_tables_managed` row; at equal times the first committed rows and their `run_id` stay. No DDL change. |
 | 2026-12-18 | v1.91 | startup order (#1293 round 5) | §Business V2: the provider configuration import commits between the public and the Business migration; the issuer backfill's ambiguous branch is unreachable under `uq_auth_providers_oidc_issuer`. No DDL change. Status line corrected from v1.89 (v1.90 had not raised it). |
