@@ -29,11 +29,16 @@ import co.datapipelines.authorization.ProviderRegistry
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.sun.net.httpserver.HttpServer
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.security.SecureRandom
 import java.time.Duration
+import java.time.Instant
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedDeque
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -241,51 +246,106 @@ internal object RegistryContractFixtures {
     fun startMultiIssuerIdp(): MultiIssuerStubIdp = MultiIssuerStubIdp()
 }
 
+/**
+ * One loopback HTTP stub for as many issuers as a test needs: each slug answers its own discovery document and
+ * JWKS. It answers on its own small pool of daemon threads, so one client that is slow to send its request cannot
+ * delay another client's answer; without a pool the server reads every request head on its single dispatch thread.
+ * Every request the handler takes goes on a bounded record of path, arrival and answer, and [describe] says in one
+ * line whether a request reached the stub at all.
+ */
 internal class MultiIssuerStubIdp : AutoCloseable {
     private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    private val executor =
+        Executors.newFixedThreadPool(THREADS) { task ->
+            Thread(task, "multi-issuer-stub-idp").apply { isDaemon = true }
+        }
+    private val seen = ConcurrentLinkedDeque<SeenRequest>()
+    private val arrived = AtomicInteger()
     val baseUrl: String get() = "http://127.0.0.1:${server.address.port}"
 
     fun issuer(slug: String): String = "$baseUrl/$slug"
 
+    /** The requests the stub took, oldest first: the last [RECORD_LIMIT] of them. */
+    val recentRequests: List<SeenRequest> get() = seen.toList()
+
+    /** One line for a failure message: how many requests reached the stub and what became of the last few. */
+    fun describe(): String =
+        "stub idp requests=$arrived unanswered=${recentRequests.count { it.answeredAt == null }} last=" +
+            recentRequests.takeLast(DESCRIBE_LIMIT).joinToString(prefix = "[", postfix = "]") { entry ->
+                "${entry.path} arrived=${entry.arrivedAt} answered=${entry.answeredAt}"
+            }
+
     init {
-        server.createContext("/") { ex ->
-            val path = ex.requestURI.path
-            val body =
-                when {
-                    path.endsWith("/.well-known/openid-configuration") -> {
-                        val slug = path.removeSuffix("/.well-known/openid-configuration").trimStart('/')
-                        val iss = "$baseUrl/$slug"
-                        """
-                        {
-                          "issuer": "$iss",
-                          "authorization_endpoint": "$iss/auth",
-                          "token_endpoint": "$iss/token",
-                          "userinfo_endpoint": "$iss/userinfo",
-                          "jwks_uri": "$iss/jwks"
-                        }
-                        """.trimIndent()
-                    }
-
-                    path.endsWith("/jwks") -> {
-                        """{"keys":[{"kty":"RSA","kid":"k1","use":"sig","alg":"RS256","n":"AQAB","e":"AQAB"}]}"""
-                    }
-
-                    else -> {
-                        null
-                    }
+        server.createContext("/") { exchange ->
+            val path = exchange.requestURI.path
+            val entry = SeenRequest(path = path, arrivedAt = Instant.now())
+            record(entry)
+            try {
+                val body = bodyFor(path)
+                if (body == null) {
+                    exchange.sendResponseHeaders(404, -1)
+                    exchange.close()
+                } else {
+                    val bytes = body.toByteArray()
+                    exchange.responseHeaders.add("Content-Type", "application/json")
+                    exchange.sendResponseHeaders(200, bytes.size.toLong())
+                    exchange.responseBody.use { it.write(bytes) }
                 }
-            if (body == null) {
-                ex.sendResponseHeaders(404, -1)
-                ex.close()
-            } else {
-                val bytes = body.toByteArray()
-                ex.responseHeaders.add("Content-Type", "application/json")
-                ex.sendResponseHeaders(200, bytes.size.toLong())
-                ex.responseBody.use { it.write(bytes) }
+                entry.answeredAt = Instant.now()
+            } catch (_: IOException) {
+                // The client left before its answer was written; the request stays on the record as unanswered.
             }
         }
+        server.setExecutor(executor)
         server.start()
     }
 
-    override fun close() = server.stop(0)
+    private fun bodyFor(path: String): String? =
+        when {
+            path.endsWith("/.well-known/openid-configuration") -> {
+                val slug = path.removeSuffix("/.well-known/openid-configuration").trimStart('/')
+                val iss = "$baseUrl/$slug"
+                """
+                {
+                  "issuer": "$iss",
+                  "authorization_endpoint": "$iss/auth",
+                  "token_endpoint": "$iss/token",
+                  "userinfo_endpoint": "$iss/userinfo",
+                  "jwks_uri": "$iss/jwks"
+                }
+                """.trimIndent()
+            }
+
+            path.endsWith("/jwks") -> {
+                """{"keys":[{"kty":"RSA","kid":"k1","use":"sig","alg":"RS256","n":"AQAB","e":"AQAB"}]}"""
+            }
+
+            else -> {
+                null
+            }
+        }
+
+    private fun record(entry: SeenRequest) {
+        arrived.incrementAndGet()
+        seen.addLast(entry)
+        while (seen.size > RECORD_LIMIT) seen.pollFirst()
+    }
+
+    override fun close() {
+        server.stop(0)
+        executor.shutdownNow()
+    }
+
+    /** One request as the stub's handler took it: the path alone, never a query string or a header. */
+    class SeenRequest(
+        val path: String,
+        val arrivedAt: Instant,
+        @Volatile var answeredAt: Instant? = null,
+    )
+
+    companion object {
+        internal const val RECORD_LIMIT = 64
+        private const val THREADS = 4
+        private const val DESCRIBE_LIMIT = 8
+    }
 }
