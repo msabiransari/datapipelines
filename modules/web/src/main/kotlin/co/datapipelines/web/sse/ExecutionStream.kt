@@ -120,14 +120,13 @@ class ExecutionStream(
         if (!connected.get()) return false
         if (!stillAuthorized()) return false
         return try {
-            val data = mapper.writeValueAsString(payload)
             written.set(true)
             emitter.send(
                 SseEmitter
                     .event()
                     .name(eventName)
                     .id(eventId.toString())
-                    .data(data, MediaType.APPLICATION_JSON),
+                    .data(mapper.writeValueAsString(payload), MediaType.APPLICATION_JSON),
             )
             eventWritten.set(true)
             lastActivityAtMillis.set(nowMillis())
