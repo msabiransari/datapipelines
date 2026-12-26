@@ -96,6 +96,12 @@ The app uses **generic OIDC** — any OIDC-compliant provider works (Google, Mic
 5. Authorized redirect URIs: `http://localhost:8080/login/oauth2/code/google`
 6. Copy the **Client ID** and **Client Secret**.
 
+The Google entry approves `https://oauth2.googleapis.com`, `https://www.googleapis.com` and
+`https://openidconnect.googleapis.com` for tokens, signing keys and user info at first import.
+An empty `DATAPIPELINES_AUTH_GOOGLE_APPROVED_ORIGINS=` in `deploy/secrets.env` restricts it to the issuer.
+For a single-origin provider omit `approved-origins`. The Microsoft example adds `https://graph.microsoft.com`
+for user info. See [Configuration §3.4](docs/configuration.md#34-auth).
+
 ### 3.2 Microsoft (Entra ID / Azure AD) — optional, single-tenant only in v1
 
 The stock `application.yml` ships **Google only**; Microsoft is a commented-out provider

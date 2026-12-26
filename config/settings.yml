@@ -1249,6 +1249,25 @@ settings:
     risk: "Set this only for a provider you trust to verify every address it supplies."
     instructions: "Before the first start, set it on a provider entry in the deployment YAML. Afterwards use the identity provider administration, because startup imports the entries only once."
 
+  - key: "datapipelines.auth.oidc.providers[].approved-origins"
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Auth
+    label: "Approved OIDC origins"
+    description: "OIDC only. At first import, the issuer origin is trusted automatically. List each additional origin used for authorization, tokens, signing keys or user info. Use exact HTTPS origins (scheme://host with an optional port from 1 to 65535), without credentials, paths, queries, fragments or wildcards. HTTP is limited to localhost and 127.0.0.1 in development. Empty trusts only the issuer origin. The shipped Google entry adds https://oauth2.googleapis.com, https://www.googleapis.com and https://openidconnect.googleapis.com. Set `DATAPIPELINES_AUTH_GOOGLE_APPROVED_ORIGINS=` in Compose secrets.env to clear them."
+    example: https://oauth2.googleapis.com
+    example_help: "Approve this additional origin for the Google token endpoint. Separate multiple origins with commas."
+    default: {kind: literal, value: ""}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_AUTH_GOOGLE_APPROVED_ORIGINS]
+    type: list_pattern
+    constraints: {}
+    scope: installation
+    owner: dedicated_admin
+    change_via: dedicated_admin
+    apply_mode: procedure
+    instructions: "Before the first start, set it on a provider entry in the deployment YAML. Afterwards use the identity provider administration, because startup imports the entries only once."
+
   - key: "datapipelines.auth.oidc.providers[].picture-hosts"
     version: 1
     policy: DEFINITION_ONLY
@@ -6375,6 +6394,7 @@ reference:
       - "datapipelines.auth.oidc.providers[].scopes"
       - "datapipelines.auth.oidc.providers[].emails-uri"
       - "datapipelines.auth.oidc.providers[].trust-email-without-verified-claim"
+      - "datapipelines.auth.oidc.providers[].approved-origins"
       - "datapipelines.auth.oidc.providers[].picture-hosts"
     cells:
       datapipelines.auth.cookie-secure: {default: "(empty)"}

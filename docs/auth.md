@@ -1,9 +1,9 @@
 # Auth & Security Specification
 
-**Status:** v3.125 (revised — see Change Log)
+**Status:** v3.126 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
-**Last updated:** 2026-12-25
+**Last updated:** 2026-12-26
 
 ---
 
@@ -306,6 +306,7 @@ datapipelines:
           client-id: ${GOOGLE_CLIENT_ID}
           client-secret: ${GOOGLE_CLIENT_SECRET}
           issuer-uri: https://accounts.google.com
+          approved-origins: ${DATAPIPELINES_AUTH_GOOGLE_APPROVED_ORIGINS:https://oauth2.googleapis.com,https://www.googleapis.com,https://openidconnect.googleapis.com}
           display-name: "Sign in with Google"   # shown on login button
 
         - name: github               # OAuth 2.0, not OIDC (#655)
@@ -323,7 +324,8 @@ datapipelines:
         - name: microsoft
           client-id: ${MS_CLIENT_ID}
           client-secret: ${MS_CLIENT_SECRET}
-          issuer-uri: https://login.microsoftonline.com/common/v2.0
+          issuer-uri: https://login.microsoftonline.com/{tenant-id}/v2.0
+          approved-origins: https://graph.microsoft.com
           display-name: "Sign in with Microsoft"
 
         # Any other OIDC provider:
@@ -1748,6 +1750,7 @@ datapipelines:
           client-id: ${GOOGLE_CLIENT_ID}
           client-secret: ${GOOGLE_CLIENT_SECRET}
           issuer-uri: https://accounts.google.com
+          approved-origins: ${DATAPIPELINES_AUTH_GOOGLE_APPROVED_ORIGINS:https://oauth2.googleapis.com,https://www.googleapis.com,https://openidconnect.googleapis.com}
           display-name: "Sign in with Google"
           # picture-hosts: lh3.googleusercontent.com   # #197 — see below; empty = no avatar fetch
 
@@ -1775,6 +1778,7 @@ datapipelines:
         #   client-id: ${MICROSOFT_CLIENT_ID}
         #   client-secret: ${MICROSOFT_CLIENT_SECRET}
         #   issuer-uri: https://login.microsoftonline.com/{tenant-id}/v2.0
+        #   approved-origins: https://graph.microsoft.com
         #   display-name: "Sign in with Microsoft"
 
         # Add any OIDC provider the company uses:
@@ -1821,21 +1825,22 @@ datapipelines:
 - `display-name` — optional. Text shown on the login button; defaults to `name`.
 
 **One further value (#197):**
+- `approved-origins` — OIDC only. First import accepts the issuer origin automatically. Add exact HTTPS origins for endpoints on other hosts or ports. A single-origin provider needs no list. Google uses `https://oauth2.googleapis.com` for tokens, `https://www.googleapis.com` for keys and `https://openidconnect.googleapis.com` for user info. Microsoft uses `https://graph.microsoft.com` for user info. Check the provider's endpoints before approving each origin. After import, manage the stored provider in Admin. See [Configuration §3.4](configuration.md#34-auth).
 - `picture-hosts` — optional, comma-separated bare hostnames, **default empty**. The allowlist the avatar proxy (`GET /avatar`, §7.6 `profile.read`) may fetch the stored `users.profile_picture_url` from, so the CSP's `img-src` can stay `'self' data:` and the browser never loads an image from an identity provider's host. The host is NOT derivable from `issuer-uri` (Google issues from `accounts.google.com`, serves pictures from `lh3.googleusercontent.com`; Entra's pictures live on Microsoft Graph; a self-hosted Keycloak's sit wherever its operator mapped them), so the operator names the hosts the deployment trusts. Empty (the default) = the proxy fetches nothing and every avatar falls back to initials — exactly the rendering a login without a `picture` claim already gets. A non-hostname entry (scheme, port, path, userinfo or wildcard) refuses startup. Only providers with a non-blank `client-id` contribute; a dormant entry's hosts are validated for shape but never allowlisted (#651). The fetch itself is fenced: the caller's OWN row only, http/https, no userinfo component, redirects never followed, a 1 MiB cap on the body, and a small private TTL cache. Three rules narrow it further (#246). A stored picture URL that names a port — any explicit port, the scheme's default included — is refused before any connection is made: the allowlist names hosts, never ports, so a port would steer the fetch to any service on a trusted host. Only raster images are served — `image/png`, `image/jpeg`, `image/gif` and `image/webp`, the type passed through as the provider sent it — and anything else, SVG included (a document format that can carry script), is refused. The whole fetch — connect, headers and body — completes within 5 s or is abandoned and its connection closed, so a provider that dribbles or stalls its body holds a request thread no longer than that and the avatar falls back to initials. A refused or failed fetch is itself remembered (#254): it enters the same bounded TTL cache as a negative entry, so a broken picture host costs ONE provider fetch per user per TTL instead of one per page view, the 404 answers with `Cache-Control: private, max-age=<ttl seconds>` so the browser stops asking while the refusal stands, and a later successful fetch replaces the negative entry.
 
 ### 11.2 Common provider issuer URIs (reference)
 
-| Provider | issuer-uri |
-|---|---|
-| Google | `https://accounts.google.com` |
-| GitHub | none — not OIDC; a `protocol: oauth2` entry (§5.1, §11.1) |
-| Microsoft (single tenant) | `https://login.microsoftonline.com/{tenant-id}/v2.0` |
-| ~~Microsoft (multi-tenant)~~ | `/common` — **unsupported in v1** (§11.1: the `{tenantid}` discovery metadata is refused at startup) |
-| Okta | `https://{your-org}.okta.com` |
-| Auth0 | `https://{your-tenant}.auth0.com` |
-| Keycloak | `https://{host}/realms/{realm}` |
-| AWS Cognito | `https://cognito-idp.{region}.amazonaws.com/{user-pool-id}` |
-| Ping Identity | `https://{host}/as` |
+| Provider | issuer-uri | Additional approved origins |
+|---|---| --- |
+| Google | `https://accounts.google.com` | `https://oauth2.googleapis.com`, `https://www.googleapis.com`, `https://openidconnect.googleapis.com` |
+| GitHub | none — not OIDC; a `protocol: oauth2` entry (§5.1, §11.1) | N/A |
+| Microsoft (single tenant) | `https://login.microsoftonline.com/{tenant-id}/v2.0` | `https://graph.microsoft.com` |
+| ~~Microsoft (multi-tenant)~~ | `/common` — **unsupported in v1** (§11.1: the `{tenantid}` discovery metadata is refused at startup) | N/A |
+| Okta | `https://{your-org}.okta.com` | Only if discovery names another origin |
+| Auth0 | `https://{your-tenant}.auth0.com` | Only if discovery names another origin |
+| Keycloak | `https://{host}/realms/{realm}` | Only if discovery names another origin |
+| AWS Cognito | `https://cognito-idp.{region}.amazonaws.com/{user-pool-id}` | Only if discovery names another origin |
+| Ping Identity | `https://{host}/as` | Only if discovery names another origin |
 
 ### 11.3 Required environment variables
 
@@ -2049,6 +2054,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-26 | v3.126 | Google startup (#1410) | §5.1 and §11.1 show the endpoint origins needed at first import. |
 | 2026-12-25 | v3.125 | configuration editor (#1366) — renumbered at merge after #834's v3.114 | **§7.6: no row added or removed, no role cell changed.** The Surfaces cell of `configuration.manage` gains the page `GET /admin/configuration`. |
 | 2026-12-24 | v3.124 | configuration administration (#1365) — renumbered at merge after #834's v3.114 | **§7.6** gains `configuration.manage` (117 permissions): super admin ✓, every other member role and every key role ✗, interactive sessions only (`RolePermissions.SESSION_ONLY`, `RolePermissions.INSTANCE`); its Surfaces cell names the seven `/api/system/v1/admin/configuration` routes. **§8.2** gains step 0, the configuration latch ahead of CORS. **§8.6.1** gains the `configurationAdmissionFilterRegistration` row at order -2147483637; `corsFilterRegistration` moves to -2147483636 and `requestBodyCapFilterRegistration` to -2147483635. F01's `system-baseline.json` carries the permission, the seven handler rows and the three filter rows. |
 | 2026-12-23 | v3.123 | configuration refresh (#1363) — renumbered at merge after #834's v3.114 | **§7.6: no row added or removed, no cell changed** (no action, no permission, no route, no tool). **§8.6.1** gains the internal `ConfigurationReconciliationJob#reconcile` row (`fixedDelay`, every PT10S, not reachable from a request); F01's `system-baseline.json` carries the same row. |
