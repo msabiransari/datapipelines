@@ -60,7 +60,7 @@ class PagesFirstWriteE2eTest : SharedOneProviderOidcE2eBase() {
                 DesignKind.SHAPE -> {
                     """
                     {"name":"First","fields":[{"id":"label","label":"Label","type":"STRING","nullable":false}],
-                     "projections":{"public":["label"]}}
+                     "projections":{"public":["label"],"editor":["label"]}}
                     """.trimIndent().toByteArray()
                 }
             }
