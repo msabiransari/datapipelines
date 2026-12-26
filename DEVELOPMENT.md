@@ -1371,34 +1371,22 @@ independent JUnit tasks can start while Node runs. The workstation runs up to fo
 (`dp.test.js.forks`) and retains a process, time limit, TAP log and completeness check for each file.
 Under that floor it uses the serial limits. On the wide profile, selected browser and integration tests run in the same Gradle invocation as
 the touched modules. The manifest records a shared exit status and stage 2 records their combined wall time.
-Each group retains its own XML under `2/` or `2b/` before the guard stage decides what remains to run. A web check that includes the fixed-port dashboard relay suite reserves both
-verification slots to avoid localhost port collisions across worktrees. On the wide profile that suite runs first; its timing assertions are sensitive to JVM load. After it finishes, ordinary JavaScript files and the selected JVM tests can run together. Both JavaScript groups share one whole-suite deadline and TAP total. Lint and other lanes can share. Inspect the effective command for each stage with `--plan <base>`.
+Each group retains its own XML under `2/` or `2b/` before the guard stage decides what remains to run. The dashboard relay uses fixed ports. The wrappers run only that Node test and its children
+with private loopback via bubblewrap (`bwrap`, with network namespaces enabled). On the wide profile that suite runs first; its timing assertions are sensitive to JVM load. After it finishes, ordinary JavaScript files and the selected JVM tests can run together. Both JavaScript groups share one whole-suite deadline and TAP total. Lint and other lanes can share. Inspect the effective command for each stage with `--plan <base>`.
 
 **Local resource protection (#472, #485).** By default pregate runs serial Gradle tasks with
 `--no-parallel --max-workers=1 -Pdp.test.forks=1 -Pdp.test.forks.e2e=1 -Pdp.test.heap=2g`: one
 test JVM at a time, so its 2g ceiling is not multiplied by forks (#1058, §9.5). Every wrapper takes a
 nonblocking `flock` under `${XDG_CACHE_HOME:-~/.cache}/datapipelines/` before touching logs or
-starting Gradle, and every refusal exits 75 naming each live holder's slot, kind, PID, checkout
-and start time. Two slot files, `verification.slot.0` and `verification.slot.1`, admit two
-ordinary holders (a focused lane run, `docsExport` under the lock) at once, in different
-checkouts. Lint (`--lint-only`, `--lint-fix`) takes no slot: it conflicts only with work in its
-own checkout, so it takes that checkout's `verification.lint.<key>.lock` and runs beside any gate,
-pre-gate or lint in another checkout, at most 4 Gradle workers so a gate it runs beside feels
-little of it; inside its checkout it is refused by, and refuses, every other holder. An exclusive holder (a gate or fixed-port relay pre-gate) takes both slots and the
-pre-#485 `verification.lock`, so it is refused while any holder lives and refuses every contender
-while it runs, older script copies included. A second holder for the SAME checkout is refused even
-with a slot free: one `build/` and one `.pregate-logs/` per checkout. Before taking anything a
+starting Gradle. Gates, pre-gates, lint and metadata share one `verification.lint.<key>.lock`
+per canonical checkout path. A second writer in that checkout exits 75. Separate checkouts
+may run concurrently, including two full gates. Before taking the lock a
 wrapper reads `MemAvailable` from `/proc/meminfo` and refuses below
 `DATAPIPELINES_VERIFICATION_MEM_FLOOR_MB` (default 10240 MB: the estimate from the recorded JVM peaks rounded up to the GB (Gradle daemon 2000 MB + Kotlin daemon 3738 MB + the test JVM 4468 MB at its 2g heap; the terms are peaks from separate observations of the daemons and web test JVM; the separate 6g integration heap and container memory are outside this estimate, and the floor follows the gate's precedent of omitting a 1.5 × margin); `0` turns the floor off, a
-non-integer falls back to the default with a warning). A pregate-class holder keeps its slot on
-fd 9 only, which is why a hand-typed run such as the focused example above needs exactly `9>&-`
-on its `./gradlew` line: an idle daemon that inherits the descriptor would hold the slot after the
-wrapper exits. Use the same cache root across sessions; never remove a slot or lock file. The
-kernel releases a slot when its holder exits. Standalone Gradle commands do not participate, and
-older script copies only through `verification.lock`: a new wrapper refuses while an old one holds
-it and a gate keeps old ones out, but an old gate or pregate does not see new pregate-class slots; update
-lane copies before their next verification run and coordinate direct tests. This limits new
-wrapper runs; it does not change already-running builds or host OOM policy.
+non-integer falls back to the default with a warning). The wrapper holds fd 9 until exit. Close it
+with `9>&-` in Gradle children so a daemon cannot retain the lock. Use the same cache
+root across sessions. Never unlink a live lock. Standalone Gradle commands bypass this
+protection. Use the workstation runner for resource checks and for older revisions.
 
 **Per-stage evidence survives the run (#441).** Stage 3 may rerun guard classes FILTERED in
 modules stage 2 already ran, and Gradle deletes a test task's result directory before it writes:
@@ -1610,8 +1598,8 @@ arguments, not environment. Since #1165 the gate chooses numbers of this kind by
 the machine has the memory (the wide tier, below); the command line remains the way to force
 them or to choose others.
 
-**The gate picks its own integration forks (#974).** A gate is exclusive (#485), and
-`scripts/gate.sh` spends that exclusivity: it appends `-Pdp.test.forks.e2e=4` for the integration
+**The gate picks its own integration forks (#974).**
+`scripts/gate.sh` appends `-Pdp.test.forks.e2e=4` for the integration
 suite by itself, and a value in `GATE_GRADLE_ARGS` still wins when it already pins one. Four forks
 need memory: when `MemAvailable` at the gate's start is below `GATE_E2E_MEM_FLOOR_MB` — default
 24576 MB (24 GB), the gate's own measured peak footprint (java 21822 MiB + containers 2261 MiB,

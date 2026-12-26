@@ -76,7 +76,7 @@ vmc::_lock() {
   source "$VMC_ROOT/scripts/lib/verification-lock.sh" && verification::lock "verification-metadata-$1" "$VMC_ROOT"
 }
 # The serial flags of the focused recipe (DEVELOPMENT.md §9.4): a cold run holds ONE verification
-# slot. The home is set on this one command; 9>&- so no daemon inherits the slot.
+# checkout lock. The home applies to this command only. Close fd 9 in the daemon.
 vmc::_gradle() {
   GRADLE_USER_HOME="$VMC_HOME" ./gradlew --console=plain --no-parallel --max-workers=1 \
     -Pdp.test.forks=1 -Pdp.test.forks.e2e=1 "$@" 9>&-
