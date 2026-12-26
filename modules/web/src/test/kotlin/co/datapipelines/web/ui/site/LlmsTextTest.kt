@@ -6,9 +6,7 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
-import org.hamcrest.Matchers.containsString
 import org.junit.jupiter.api.Test
-import org.springframework.mock.web.MockHttpServletResponse
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.content
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.header
@@ -87,25 +85,28 @@ class LlmsTextTest {
     }
 
     @Test
-    fun `the routes serve markdown with the public cache window`() {
-        listOf("/llms.txt" to index, "/llms-full.txt" to full).forEach { (path, expected) ->
-            mvc
-                .perform(get(path))
-                .andExpect(status().isOk)
-                .andExpect(content().contentType(LlmsTxtController.MARKDOWN))
-                .andExpect(header().string("Cache-Control", containsString("public")))
-                .andExpect(content().string(expected))
-        }
-        // The controller's cache header is the pages' window, from the same constant.
-        val response = MockHttpServletResponse()
-        LlmsTxtController(docs).index(response)
-        response.getHeader("Cache-Control") shouldContain "max-age=${PublicPage.PAGE_MAX_AGE_MINUTES * SECONDS_PER_MINUTE}"
+    fun `the title index keeps the public cache window`() {
+        mvc
+            .perform(get("/llms.txt"))
+            .andExpect(status().isOk)
+            .andExpect(content().contentType(LlmsTxtController.MARKDOWN))
+            .andExpect(header().string("Cache-Control", "max-age=300, public"))
+            .andExpect(content().string(index))
+    }
+
+    @Test
+    fun `the full text contains installed help and forbids cache storage`() {
+        mvc
+            .perform(get("/llms-full.txt"))
+            .andExpect(status().isOk)
+            .andExpect(content().contentType(LlmsTxtController.MARKDOWN))
+            .andExpect(header().string("Cache-Control", "no-store"))
+            .andExpect(content().string(full))
     }
 
     private companion object {
         /** The registry's pages + the docs index + the packaged docs: well above this. */
         const val MIN_LOCATIONS = 40
-        const val SECONDS_PER_MINUTE = 60
 
         val LINK = Regex("""^- \[([^\]]+)\]\((https://[^)]+)\)""", RegexOption.MULTILINE)
         val LINK_LINE = Regex("""- \[[^\]]+\]\(https://[^)]+\)(: .+)?""")

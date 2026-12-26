@@ -1,0 +1,20 @@
+{
+    "observed": {
+        "state": "observed",
+        "input_kind": "environment",
+        "alias": "DATAPIPELINES_UI_ACTIVELY_DEVELOPED_DAYS",
+        "value": 21
+    },
+    "packaged": {
+        "state": "observed",
+        "input_kind": "file",
+        "alias": null,
+        "value": 14
+    },
+    "malformed": {
+        "state": "invalid_ignored",
+        "input_kind": "unknown",
+        "alias": null,
+        "value": null
+    }
+}

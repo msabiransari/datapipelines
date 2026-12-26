@@ -2,6 +2,7 @@ package co.datapipelines.config
 
 import co.datapipelines.web.config.BusinessPreMigrationImport
 import co.datapipelines.web.config.ProviderNamespaceBackfillStep
+import co.datapipelines.web.configuration.ActivityOwnership
 import co.datapipelines.web.endpoints.ConversionLocks
 import co.datapipelines.web.endpoints.StartupConversion
 import org.springframework.beans.factory.ObjectProvider
@@ -22,8 +23,12 @@ import javax.sql.DataSource
  */
 @Configuration
 class AppConfiguration {
+    /** [ownership] is read before the metadata database is: who owns the activity window follows from the packaged catalog. */
     @Bean
-    fun configValidator(environment: Environment): ConfigValidator = ConfigValidator(environment)
+    fun configValidator(
+        environment: Environment,
+        ownership: ActivityOwnership,
+    ): ConfigValidator = ConfigValidator(environment, activityManaged = ownership.managed)
 
     /**
      * #786 §E.1 — the upgrade's in-place conversion families, run after Flyway and before serving or dispatch; #895 —
@@ -88,6 +93,8 @@ class AppConfiguration {
  *
  * [ORG_CONTEXT] projects validated organization settings and is always defined.
  *
+ * #1363 adds the configuration refresh timers ([REFRESH_PROPERTIES_CLASS]), linked when defined.
+ *
  * #1236 adds Boot's two Flyway beans ([FLYWAY_BEANS]), linked when defined: the metadata logins are judged as text
  * before a connection is opened, and a runtime login that is not a plain identifier never reaches a migration.
  */
@@ -108,8 +115,10 @@ internal class ConfigValidatorPrecedence : BeanFactoryPostProcessor {
             beanFactory.beanDefinitionNames.filter { beanFactory.getBeanDefinition(it).beanClassName == LAKE_PROPERTIES_CLASS }
         val businessProperties =
             beanFactory.beanDefinitionNames.filter { beanFactory.getBeanDefinition(it).beanClassName == BUSINESS_PROPERTIES_CLASS }
+        val refreshProperties =
+            beanFactory.beanDefinitionNames.filter { beanFactory.getBeanDefinition(it).beanClassName == REFRESH_PROPERTIES_CLASS }
         val flyway = FLYWAY_BEANS.filter(beanFactory::containsBeanDefinition)
-        (listOf(STAGING_FACTORY, ORG_CONTEXT) + lakeProperties + businessProperties + flyway).forEach { name ->
+        (listOf(STAGING_FACTORY, ORG_CONTEXT) + lakeProperties + businessProperties + refreshProperties + flyway).forEach { name ->
             val definition = beanFactory.getBeanDefinition(name)
             val existing = definition.dependsOn.orEmpty()
             if (VALIDATOR !in existing) definition.setDependsOn(*existing, VALIDATOR)
@@ -134,5 +143,8 @@ internal class ConfigValidatorPrecedence : BeanFactoryPostProcessor {
 
         /** The Business switch's `@ConfigurationProperties` class (modules/auth), bound when Business metadata runs. */
         const val BUSINESS_PROPERTIES_CLASS = "co.datapipelines.auth.business.BusinessProperties"
+
+        /** The configuration refresh timers' `@ConfigurationProperties` class (modules/web). */
+        const val REFRESH_PROPERTIES_CLASS = "co.datapipelines.web.configuration.ConfigurationRefreshProperties"
     }
 }

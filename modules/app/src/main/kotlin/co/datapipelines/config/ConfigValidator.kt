@@ -27,12 +27,14 @@ class ConfigValidator(
     private val environment: Environment,
     /** #819 — the container memory limit's input, separate from the heap; injectable for tests. */
     private val containerMemoryLimit: ContainerMemoryLimitSource = CgroupMemoryLimitSource(),
+    /** #1363 — whether PostgreSQL holds the activity window. Its deployment text is then neither read nor judged. */
+    private val activityManaged: Boolean = false,
 ) {
     private val log = LoggerFactory.getLogger(ConfigValidator::class.java)
 
     @PostConstruct
     fun validateOnStartup() {
-        val report = validate(snapshotFrom(environment, containerMemoryLimit))
+        val report = validate(snapshotFrom(environment, activityManaged, containerMemoryLimit))
         report.warnings.forEach { log.warn(it) }
         report.notices.forEach { log.info(it) }
         if (report.violations.isNotEmpty()) {
@@ -93,8 +95,11 @@ class ConfigValidator(
          * 58 since #1287 added `ResultRetentionRules.checkResultRetention` (§3.5 / §7).
          * 59 since #1292 added `BusinessRules.checkBusinessEnabled` (§3.37 / §7).
          * 60 since #1293 round 5 added `BusinessRules.checkBusinessTrustedOrigins` (§3.37 / §7, R5-D5).
+         * 64 since #1363 added `ConfigurationTimerRules.checkConfigurationReconcileSeconds`,
+         * `checkConfigurationExpirySeconds`, `checkConfigurationPollSeconds` and `checkConfigurationRetentionSeconds`
+         * (§3.38 / §7). The §3.10 activity window is judged only while the deployment owns it.
          */
-        internal const val CHECK_COUNT = 60
+        internal const val CHECK_COUNT = 64
 
         /**
          * `users.provider` values the system writes itself (`UserService.BOOTSTRAP_PROVIDER`,
@@ -137,6 +142,7 @@ class ConfigValidator(
             checkKeyProvider(snapshot, violations)
             checkUiTheme(snapshot, violations, warnings)
             UiRules.checkUiActivelyDevelopedDays(snapshot, violations)
+            validateConfigurationTimers(snapshot, violations)
             checkOidcProviders(snapshot, violations)
             // §3.4 (#655) — each provider entry against its protocol, its own file like the mail rules.
             AuthProviderRules.checkProviderProtocols(snapshot, violations)
@@ -781,6 +787,17 @@ class ConfigValidator(
             }
         }
 
+        /** §3.38 (#1363) — one check per timer, so the refusal names each bad key. */
+        private fun validateConfigurationTimers(
+            snapshot: ConfigSnapshot,
+            violations: MutableList<String>,
+        ) {
+            ConfigurationTimerRules.checkConfigurationReconcileSeconds(snapshot, violations)
+            ConfigurationTimerRules.checkConfigurationExpirySeconds(snapshot, violations)
+            ConfigurationTimerRules.checkConfigurationPollSeconds(snapshot, violations)
+            ConfigurationTimerRules.checkConfigurationRetentionSeconds(snapshot, violations)
+        }
+
         /**
          * Reads the snapshot out of the live [Environment] (relaxed binding, per module keys).
          *
@@ -790,6 +807,7 @@ class ConfigValidator(
         @Suppress("LongMethod")
         internal fun snapshotFrom(
             environment: Environment,
+            activityManaged: Boolean = false,
             containerMemoryLimit: ContainerMemoryLimitSource = CgroupMemoryLimitSource(),
         ): ConfigSnapshot =
             ConfigSnapshot(
@@ -814,7 +832,12 @@ class ConfigValidator(
                         .orElseGet { emptyMap() },
                 dbEncryptionKeyCurrent = environment.getProperty("datapipelines.db.encryption-key-current"),
                 uiTheme = environment.getProperty("datapipelines.ui.theme"),
-                uiActivelyDevelopedDays = environment.getProperty("datapipelines.ui.actively-developed-days"),
+                uiActivelyDevelopedDays =
+                    if (activityManaged) null else environment.getProperty("datapipelines.ui.actively-developed-days"),
+                configurationReconcileSeconds = environment.getProperty("datapipelines.configuration.reconcile-seconds"),
+                configurationExpirySeconds = environment.getProperty("datapipelines.configuration.expiry-seconds"),
+                configurationPollSeconds = environment.getProperty("datapipelines.configuration.poll-seconds"),
+                configurationRetentionSeconds = environment.getProperty("datapipelines.configuration.retention-seconds"),
                 oidcProviders = oidcProviders(environment),
                 resultTtlMinSeconds = environment.getProperty("datapipelines.result.ttl-min-seconds", Long::class.java),
                 resultTtlDefaultSeconds = environment.getProperty("datapipelines.result.ttl-default-seconds", Long::class.java),
@@ -1099,6 +1122,11 @@ internal data class ConfigSnapshot(
     val uiTheme: String?,
     /** §3.10 (#598b) — the actively developed window in days, raw so a bad value is a NAMED violation; null = key absent. */
     val uiActivelyDevelopedDays: String? = null,
+    /** §3.38 (#1363) — the configuration refresh timers, raw so a bad value is a NAMED violation; null = key absent. */
+    val configurationReconcileSeconds: String? = null,
+    val configurationExpirySeconds: String? = null,
+    val configurationPollSeconds: String? = null,
+    val configurationRetentionSeconds: String? = null,
     val oidcProviders: List<OidcProviderSnapshot>,
     val resultTtlMinSeconds: Long?,
     val resultTtlDefaultSeconds: Long?,
@@ -1271,6 +1299,10 @@ internal data class ConfigSnapshot(
             "dbEncryptionKeyCurrent=$dbEncryptionKeyCurrent, " +
             "uiTheme=$uiTheme, " +
             "uiActivelyDevelopedDays=$uiActivelyDevelopedDays, " +
+            "configurationReconcileSeconds=$configurationReconcileSeconds, " +
+            "configurationExpirySeconds=$configurationExpirySeconds, " +
+            "configurationPollSeconds=$configurationPollSeconds, " +
+            "configurationRetentionSeconds=$configurationRetentionSeconds, " +
             "oidcProviders=$oidcProviders, " +
             "resultTtlMinSeconds=$resultTtlMinSeconds, " +
             "resultTtlDefaultSeconds=$resultTtlDefaultSeconds, " +

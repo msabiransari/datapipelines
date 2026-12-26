@@ -104,6 +104,7 @@ class BusinessRegistryInventoryE2eTest {
             assertRegistryRequestDepth(port, fixture, sysJwt)
             assertEntryHeadersCarryNoAuthority(port, sysJwt)
             assertNoSystemRoleReachesBusinessEntries(port, sysJwt)
+            ConfigurationBusinessCallerChecks(database, sysJwt, fixture.pageContextHex) { registryMutation(port) }.run()
             // A1 g (R4-D3): GET on TransitionAudience.SYSTEM.statusUrl of a random id as super admin answers 404.
             given()
                 .port(port)

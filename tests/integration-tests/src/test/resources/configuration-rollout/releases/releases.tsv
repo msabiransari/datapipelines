@@ -1,0 +1,14 @@
+# The staged releases of the configuration rollout, one per line: name, parent, reader contract, adapter set, catalog step.
+# A release holds the catalog steps of its parents and its own (`-` for none). `ConfigurationReleases` stages them from this
+# checkout's tracked files, and nothing here reaches a shipped JAR.
+older	-	1	none	older
+current	older	1	window	current
+value	current	1	window	value
+help	value	1	window	help
+default	current	1	window	default
+narrowed	current	1	window	narrowed
+additive	current	1	both	additive
+floor	additive	2	both	floor
+suspended	additive	1	both	suspended
+disabled	suspended	1	idle	-
+resumed	disabled	1	both	resumed

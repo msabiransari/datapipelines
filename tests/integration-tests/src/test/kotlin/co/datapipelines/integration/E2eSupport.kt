@@ -186,6 +186,7 @@ object E2eSession {
         loginMethod: String? = null,
         providerPin: Pair<String, Long>? = null,
         bindingPin: Pair<String, Long>? = null,
+        expiresAt: Instant = Instant.now().plusSeconds(TOKEN_TTL_SECONDS),
     ): String {
         val now = Instant.now()
         val effectiveMfaAt = mfaAt ?: now.epochSecond
@@ -207,9 +208,7 @@ object E2eSession {
         val payload =
             b64(
                 """{"sub":"$userId","email":"$email","name":"E2E User","iss":"datapipelines",""" +
-                    """"iat":${now.epochSecond},"exp":${now.plusSeconds(
-                        TOKEN_TTL_SECONDS,
-                    ).epochSecond}$active$amr$pin$binding$mfaClaims}""",
+                    """"iat":${expiresAt.epochSecond - TOKEN_TTL_SECONDS},"exp":${expiresAt.epochSecond}$active$amr$pin$binding$mfaClaims}""",
             )
         val signature =
             Mac.getInstance("HmacSHA256").run {

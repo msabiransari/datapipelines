@@ -217,30 +217,20 @@ object PublicPaths {
                 "Site capability page: GET-only constant content, no datastore and no principal on the request.",
                 "699",
             ),
-            // 073: the in-product spec set, public. The viewer renders the Markdown packaged
-            // in the jar — DocsCatalog's only collaborator is a ClassLoader, the controller
-            // reads no principal and no workspace, and no route here reaches a datastore.
-            // The identical content is already public in the AGPL repository on GitHub, so
-            // this exposes nothing new; it moves ~25 pages of long-tail documentation from
-            // GitHub's index to ours. Anonymous requests get the public chrome, signed-in
-            // ones keep the app chrome (DocsController).
+            // 073: the public index and specs. The configuration page adds the prepared public settings.
+            // Anonymous readers get the public chrome and signed-in readers keep the app chrome.
             PublicPath(
                 "/docs",
-                "The in-product spec index: packaged Markdown, no principal, no datastore, already public in the AGPL repo.",
+                "The public documentation index lists fixed titles and summaries from the packaged manuals.",
                 "073",
             ),
             PublicPath(
                 "/docs/*",
-                "One packaged spec per slug, rendered from the jar or raw at its .md twin (173); the same text is public on GitHub.",
+                "Public HTML and Markdown serve packaged prose and the prepared installed settings reference.",
                 "073",
             ),
-            // 095: the agent manual, raw. `/skill.md` and `/skill/<name>.md` serve the
-            // document set rendered at boot (DocRenderer) from the resources packaged in
-            // this jar — SkillController reads no principal, resolves no workspace and
-            // touches no datastore. It is the MANUAL: a key would mean an agent cannot
-            // learn to use its key correctly until after it has one. This is the delivery
-            // for clients that speak no MCP — one curl and the agent has the manual for
-            // the version this deployment actually runs.
+            // 095: the public raw manual lets clients learn how to use the server before getting a key.
+            // It serves the same prepared configuration reference as authorized MCP readers.
             PublicPath(
                 "/skill.md",
                 "The agent manual's core, raw: it is the MANUAL, so requiring a key would gate learning how to use the key.",
@@ -248,7 +238,7 @@ object PublicPaths {
             ),
             PublicPath(
                 "/skill/*",
-                "The manual's guides and references, rendered at boot from resources packaged in this jar.",
+                "The public manual serves packaged guides and the prepared installed configuration reference.",
                 "095",
             ),
             // 073: crawler infrastructure. robots.txt is a static file; sitemap.xml is
@@ -274,7 +264,7 @@ object PublicPaths {
             ),
             PublicPath(
                 "/llms-full.txt",
-                "The full llms.txt: every packaged doc's Markdown, already public at its own .md route and on GitHub.",
+                "The public Markdown aggregate includes packaged documentation and the prepared installed settings reference.",
                 "173",
             ),
             PublicPath(

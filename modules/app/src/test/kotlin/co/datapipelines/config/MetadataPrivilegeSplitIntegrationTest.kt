@@ -150,6 +150,7 @@ class MetadataPrivilegeSplitIntegrationTest {
                     line.startsWith("sequence ") -> "SELECT,USAGE"
                     line.startsWith("table public.flyway_schema_history ") -> "-"
                     line.substringAfter(' ').substringBefore(' ') in READ_ONLY -> "SELECT"
+                    line.startsWith("table public.system_config_state ") -> "SELECT,UPDATE"
                     line.substringAfter(' ').substringBefore(' ') in APPEND_ONLY -> "INSERT,SELECT"
                     line.substringAfter(' ').substringBefore(' ') in NO_DELETE -> "INSERT,SELECT,UPDATE"
                     else -> "DELETE,INSERT,SELECT,UPDATE"
@@ -400,6 +401,35 @@ class MetadataPrivilegeSplitIntegrationTest {
         }
     }
 
+    @Test
+    @Order(2)
+    fun `the runtime login can lock configuration state and cannot rewrite immutable history`() {
+        allInstallations.forEach { installation ->
+            val runtime = runtime(installation.url)
+            runtime.queryForObject(
+                "SELECT singleton_key FROM public.system_config_state WHERE singleton_key = 1 FOR UPDATE",
+                Int::class.java,
+            ) shouldBe 1
+            runtime.update("UPDATE public.system_config_state SET first_run = TRUE WHERE singleton_key = 1") shouldBe 1
+            refusedTo(
+                installation,
+                MetadataLogins.RUNTIME,
+                "INSERT INTO public.system_config_state (singleton_key, first_run) VALUES (1, TRUE)",
+            )
+            refusedTo(installation, MetadataLogins.RUNTIME, "DELETE FROM public.system_config_state WHERE FALSE")
+            refusedTo(installation, MetadataLogins.RUNTIME, "TRUNCATE public.system_config_state")
+            refusedTo(installation, MetadataLogins.RUNTIME, "TRUNCATE public.system_config_instances")
+            refusedTo(installation, MetadataLogins.RUNTIME, "CREATE TABLE public.configuration_runtime_probe (id INTEGER)")
+
+            CONFIGURATION_HISTORY.forEach { (table, column) ->
+                runtime.queryForObject("SELECT count(*) FROM $table", Int::class.java) shouldBe 0
+                refusedTo(installation, MetadataLogins.RUNTIME, "UPDATE $table SET $column = $column WHERE FALSE")
+                refusedTo(installation, MetadataLogins.RUNTIME, "DELETE FROM $table WHERE FALSE")
+                refusedTo(installation, MetadataLogins.RUNTIME, "TRUNCATE $table")
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ helpers
 
     private fun refusedTo(
@@ -524,6 +554,14 @@ class MetadataPrivilegeSplitIntegrationTest {
         const val LEGACY_ID = "5b117000-0000-0000-0000-000000000001"
         const val DML_ID = "5b117000-0000-0000-0000-000000000002"
 
+        val CONFIGURATION_HISTORY =
+            mapOf(
+                "public.system_config_settings" to "policy",
+                "public.system_config_revisions" to "actor",
+                "public.system_config_commands" to "actor",
+                "public.system_config_audit" to "actor",
+            )
+
         /** V77/V78/V79 (#1293, #1337, #1338): least-privilege runtime grants on registry and shared login directory tables. */
         val READ_ONLY =
             setOf(
@@ -531,7 +569,9 @@ class MetadataPrivilegeSplitIntegrationTest {
                 "public.auth_directory_inventory",
                 "public.auth_directory_legacy_registrations",
             )
-        val APPEND_ONLY = setOf("public.auth_provider_versions", "public.auth_registry_audit", "public.auth_directory_audit")
+        val APPEND_ONLY =
+            setOf("public.auth_provider_versions", "public.auth_registry_audit", "public.auth_directory_audit") +
+                CONFIGURATION_HISTORY.keys
         val NO_DELETE =
             setOf(
                 "public.auth_registry_state",

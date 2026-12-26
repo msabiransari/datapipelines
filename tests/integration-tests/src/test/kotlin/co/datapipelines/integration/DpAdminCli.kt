@@ -25,6 +25,7 @@ internal object DpAdminCli {
         out: PrintStream? = null,
         closeContext: (Any) -> Unit = { (it as AutoCloseable).close() },
         extraInitializers: List<Any> = emptyList(),
+        stdin: InputStream = InputStream.nullInputStream(),
         beforeIssue: () -> Unit = {},
     ): Result {
         val outBuf = ByteArrayOutputStream()
@@ -64,7 +65,7 @@ internal object DpAdminCli {
                 closeContext,
                 extraInitializers,
                 beforeIssue,
-                InputStream.nullInputStream(),
+                stdin,
             ) as Int
         return Result(code, outBuf.toString(StandardCharsets.UTF_8), errBuf.toString(StandardCharsets.UTF_8))
     }

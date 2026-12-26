@@ -256,6 +256,7 @@ class FlywayMigrationIntegrationTest {
                 // #1338 (V79) — exact System entry approvals, System entry bindings and the approval on registry audit:
                 // auth_entry_approvals, auth_system_entries (metadata-db §4.96–§4.97).
                 "79|browser entry approval|true",
+                "80|system configuration|true",
                 // #1338 — the repeatable downgrade barrier of V79 (metadata-db §7.18; repeatables run in description order,
                 // so it comes first; BrowserEntryApprovalDowngradeBarrierIntegrationTest).
                 "R|browser entry approval downgrade barrier|true",
@@ -2696,7 +2697,7 @@ class FlywayMigrationIntegrationTest {
 
     @Test
     @Suppress("LongMethod") // the inventory IS the assertion: one line per table of metadata-db §4 (64 after #1043)
-    fun `creates exactly the sixty-six tables of metadata-db §4`() {
+    fun `creates exactly the metadata tables listed in metadata-db §4`() {
         val tables =
             query(
                 """
@@ -2729,6 +2730,12 @@ class FlywayMigrationIntegrationTest {
                 // #1338 (V79) — exact System entry approvals and System entry bindings (metadata-db §4.96–§4.97).
                 "auth_entry_approvals",
                 "auth_system_entries",
+                "system_config_audit",
+                "system_config_commands",
+                "system_config_instances",
+                "system_config_revisions",
+                "system_config_settings",
+                "system_config_state",
                 "datasource_workspaces",
                 "datasources",
                 // 074 (V11) — the published-endpoint registry and its key bindings.
@@ -2876,6 +2883,13 @@ class FlywayMigrationIntegrationTest {
         indexes shouldContainExactlyInAnyOrder
             listOf(
                 "api_keys.api_keys_pkey",
+                "system_config_audit.pk_system_config_audit",
+                "system_config_commands.pk_system_config_commands",
+                "system_config_instances.idx_system_config_instances_prune",
+                "system_config_instances.pk_system_config_instances",
+                "system_config_revisions.pk_system_config_revisions",
+                "system_config_settings.pk_system_config_settings",
+                "system_config_state.pk_system_config_state",
                 // Keys v2 (V37, A18): live `(workspace_id, name)` is unique — the mint's V31
                 // index is gone with the login mint.
                 "api_keys.uq_api_keys_live_workspace_name",
@@ -3641,6 +3655,29 @@ class FlywayMigrationIntegrationTest {
                 // it — the blocks exist exactly on the script types (metadata-db §4.9).
                 "chk_script_blocks",
                 "chk_status",
+                "chk_system_config_audit_action",
+                "chk_system_config_audit_actor",
+                "chk_system_config_audit_changes",
+                "chk_system_config_audit_outcome",
+                "chk_system_config_command_action",
+                "chk_system_config_command_actor",
+                "chk_system_config_command_json",
+                "chk_system_config_command_result",
+                "chk_system_config_instance_health",
+                "chk_system_config_instance_labels",
+                "chk_system_config_instance_observations",
+                "chk_system_config_instance_sequence",
+                "chk_system_config_instance_times",
+                "chk_system_config_revision_action",
+                "chk_system_config_revision_actor",
+                "chk_system_config_revision_floor",
+                "chk_system_config_revision_json",
+                "chk_system_config_revision_lineage",
+                "chk_system_config_settings_payload",
+                "chk_system_config_settings_policy",
+                "chk_system_config_settings_version",
+                "chk_system_config_state_initialization",
+                "chk_system_config_state_singleton",
                 "chk_template_type",
                 "chk_template_versions_discard_stamps",
                 "chk_template_versions_status",
@@ -4233,6 +4270,15 @@ class FlywayMigrationIntegrationTest {
                 conn.rollback()
             }
         }
+    }
+
+    @Test
+    fun `configuration migration admits linked history and refuses broken identities`() {
+        val database = ConfigurationBootDatabase("configuration_schema")
+        database.migrateThrough("80")
+        val fixture = ConfigurationSchemaFixture(database.migrator)
+        fixture.commitHistory()
+        fixture.rejectInvalidChanges()
     }
 
     private fun <T> query(

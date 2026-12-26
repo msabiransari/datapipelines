@@ -71,19 +71,7 @@ class ExecutionDrainLifecycle(
         AvailabilityChangeEvent.publish(publisher, this, ReadinessState.REFUSING_TRAFFIC)
         log.info("event=shutdown.readiness_refused message=\"/ready now reports 503; the drain starts\"")
 
-        // Step 2 — the ordinary cancellation path, statements first (§8.3.2).
-        cancellationService.cancelAllLocal()
-        log.info("event=shutdown.drain_cancelled live={} reason=shutdown", registry.liveExecutions)
-
-        // Step 3 — bounded flush wait. cancelAllLocal() repeats each tick: an execution launched
-        // in the sliver between the first cancel and the web server stopping (a request that
-        // raced the readiness flip) registered after the first sweep and would otherwise run on.
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(flushTimeoutMillis)
-        while (registry.liveExecutions > 0 && System.nanoTime() < deadline) {
-            Thread.sleep(pollIntervalMillis)
-            cancellationService.cancelAllLocal()
-        }
-        val remaining = registry.liveExecutions
+        val remaining = drain { log.info("event=shutdown.drain_cancelled live={} reason=shutdown", registry.liveExecutions) }
         if (remaining > 0) {
             log.warn(
                 "event=shutdown.drain_incomplete live={} flush_timeout_ms={} " +
@@ -96,6 +84,29 @@ class ExecutionDrainLifecycle(
             log.info("event=shutdown.drain_complete")
         }
         running.set(false)
+    }
+
+    /**
+     * Steps 2 and 3 alone, for a process that must finish its executions and stay up: the configuration fence
+     * (`ConfigurationFence`) latches, and the lifecycle's own readiness state is not its to change. [onCancelled] runs
+     * after the first cancellation pass.
+     *
+     * @return how many executions were still registered at the end of the bounded wait.
+     */
+    fun drain(onCancelled: () -> Unit = {}): Int {
+        // Step 2 — the ordinary cancellation path, statements first (§8.3.2).
+        cancellationService.cancelAllLocal()
+        onCancelled()
+
+        // Step 3 — bounded flush wait. cancelAllLocal() repeats each tick: an execution launched
+        // in the sliver between the first cancel and the web server stopping (a request that
+        // raced the readiness flip) registered after the first sweep and would otherwise run on.
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(flushTimeoutMillis)
+        while (registry.liveExecutions > 0 && System.nanoTime() < deadline) {
+            Thread.sleep(pollIntervalMillis)
+            cancellationService.cancelAllLocal()
+        }
+        return registry.liveExecutions
     }
 
     companion object {

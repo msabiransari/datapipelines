@@ -131,6 +131,9 @@ internal class RecordingTimeoutDataSource(
             every { getObject(1, UUID::class.java) } returns LACKING_WORKSPACE
             every { getArray("namespace").array } returns arrayOf(lakeName, "sales")
             tableName?.let { every { getString("name") } returns it }
+            // #1363: the installed generation that a report is checked against, and the document it extends.
+            every { getObject("generation", UUID::class.java) } returns INSTALLED_GENERATION
+            every { getString("observations_json") } returns "{}"
         }
     }
 
@@ -202,6 +205,9 @@ internal class RecordingTimeoutDataSource(
 
         /** The one workspace a recorded discovery read answers. */
         val LACKING_WORKSPACE: UUID = UUID.fromString("00000000-0000-0000-0000-000000000841")
+
+        /** #1363 — the generation the configuration singleton answers. */
+        val INSTALLED_GENERATION: UUID = UUID.fromString("00000000-0000-4000-8000-000000001363")
     }
 }
 

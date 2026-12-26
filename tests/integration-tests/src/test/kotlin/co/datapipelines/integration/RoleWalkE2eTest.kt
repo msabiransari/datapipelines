@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainAll
+import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
@@ -87,6 +88,12 @@ class RoleWalkE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
     fun `every REST route answers each role exactly as auth-md §7-6 says`() {
         ensureSeeded()
         val routes = walkableRoutes()
+        // #1366: the page and the seven configuration routes, so that no walk of this class can pass without them.
+        routes.filter { it.permission == "configuration.manage" }.map { "${it.method} ${it.pattern}" } shouldContainExactlyInAnyOrder
+            listOf("GET /admin/configuration") +
+            ConfigurationApiClient.ROUTES.map { (method, route) ->
+                "$method ${ConfigurationApiClient.BASE}/${route.replace("history/2", "history/{revision}")}"
+            }
         // #460: ten literal metadata surfaces must participate in the doc-driven five-role walk.
         listOf("pipelines", "templates", "dashboards", "visualizations", "parameter-sets").forEach { family ->
             routes.any { it.pattern == "/api/v1/$family/tree" } shouldBe true

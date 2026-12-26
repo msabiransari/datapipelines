@@ -1,6 +1,14 @@
+import java.security.MessageDigest
+import java.time.Instant
+import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
+
 // module-structure.md §5.11 — test-only edges: app (full context), log-capture, authorization (System inventory), and the
 // modules whose types a contract suite composes directly.
 plugins { id("datapipelines.common-conventions") }
+
+// #1360 exercises the shared settings catalog through its typed application port.
+sourceSets["test"].resources.srcDir(rootProject.layout.projectDirectory.dir("modules/application/src/test/resources/configuration"))
 
 dependencies {
     testImplementation(project(":modules:app"))
@@ -112,7 +120,13 @@ balanceIntegrationTestForks(effectiveE2eForks, forkEvery = 64, selectedClasses =
 // current whenever the suite runs; the test itself fails with build instructions if the
 // file is missing (never silently skips — a guard that can skip is not a guard).
 tasks.named<Test>("test") {
-    dependsOn(":modules:app:bootJar")
+    dependsOn(":modules:app:bootJar", ":modules:web:websiteExport", ":modules:mcp-server:docsExport")
+    val website = rootProject.layout.projectDirectory.dir("modules/web/build/website-export")
+    val websiteReference = website.file("docs/configuration.md")
+    val skillReference = rootProject.layout.buildDirectory.file("skill-docs/core-configuration.md")
+    inputs.files(websiteReference, website.file("docs/configuration/index.html"), website.file("llms-full.txt"), skillReference)
+    systemProperty("dp.configuration.websiteReference", websiteReference.asFile.absolutePath)
+    systemProperty("dp.configuration.skillReference", skillReference.get().asFile.absolutePath)
     // CI runs one forked JVM at a time. After #934, Spring's TestContext cache
     // retains at most one entry per test JVM; eviction closes cached contexts and
     // their resources. Manually booted contexts remain their callers' responsibility.
@@ -260,3 +274,536 @@ val verifyIntegrationShardPublisher =
         commandLine("python3", rootProject.file("scripts/salvage-partial-junit-xml-test.py").absolutePath)
     }
 tasks.named("check") { dependsOn(verifyIntegrationShardPartition, verifyIntegrationShardPublisher) }
+
+// #1367 — the releases of the configuration rollout. `shipped` is a byte copy of this checkout's boot JAR. Every other
+// release is a complete build of a copy of the tracked files with the overlays of src/test/resources/configuration-rollout/
+// releases/ applied to the copy, so its catalog, manual, exports and JAR come from the ordinary tasks. The copies and the
+// results stay under this module's build directory. No staged build reads or writes a build cache.
+
+/** One line of releases.tsv. `parent` and `step` are null for `-`. */
+data class RolloutRelease(
+    val name: String,
+    val parent: String?,
+    val reader: Int,
+    val adapters: String,
+    val step: String?,
+)
+
+val rolloutOverlays = layout.projectDirectory.dir("src/test/resources/configuration-rollout/releases")
+val rolloutRoot = layout.buildDirectory.dir("configuration-rollout")
+val rolloutReleases =
+    providers
+        .fileContents(rolloutOverlays.file("releases.tsv"))
+        .asText
+        .get()
+        .lines()
+        .filter { it.isNotBlank() && !it.startsWith("#") }
+        .map { line ->
+            val (name, parent, reader, adapters, step) = line.split('\t')
+            RolloutRelease(name, parent.takeIf { it != "-" }, reader.toInt(), adapters, step.takeIf { it != "-" })
+        }.associateBy { it.name }
+
+/** The catalog steps of a release, its oldest ancestor's first. */
+fun rolloutSteps(release: RolloutRelease): List<String> =
+    generateSequence(release) { it.parent?.let(rolloutReleases::getValue) }.mapNotNull { it.step }.toList().reversed()
+
+val suiteSource = Regex("^tests/[^/]+/src/(?!test/resources/configuration-rollout/releases/)")
+
+/**
+ * The tracked files and the new ones that git does not ignore: no build output and no local configuration. The sources of the two
+ * suites are left out too. No release task reads them, and an edit of a case would otherwise build every release again.
+ */
+val rolloutSources =
+    providers
+        .exec {
+            workingDir = rootProject.projectDir
+            commandLine("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+        }.standardOutput.asText
+        .map { listed ->
+            listed.split('\u0000').filter { path ->
+                path.isNotEmpty() && !suiteSource.containsMatchIn(path) && rootProject.file(path).isFile
+            }
+        }
+
+/** Every release of one candidate says the same commit and time. */
+val rolloutPin =
+    providers
+        .exec {
+            workingDir = rootProject.projectDir
+            commandLine("git", "show", "-s", "--format=%H %ct", "HEAD")
+        }.standardOutput.asText
+        .map { it.trim().split(' ') }
+
+/** Replaces the one occurrence of [target] in [file]. None or several means the overlay no longer fits its source. */
+fun patchOnce(
+    file: File,
+    target: String,
+    replacement: String,
+) {
+    val text = file.readText()
+    val found = text.split(target).size - 1
+    check(found == 1) { "${file.name} holds the overlay's target $found times instead of once" }
+    file.writeText(text.replace(target, replacement))
+}
+
+fun stageRolloutRelease(
+    release: RolloutRelease,
+    overlays: File,
+    staged: File,
+) {
+    staged.deleteRecursively()
+    rolloutSources.get().forEach { path -> rootProject.file(path).copyTo(staged.resolve(path)) }
+    staged.resolve("gradlew").setExecutable(true)
+    val steps = rolloutSteps(release).map { overlays.resolve("settings/$it.yml").readText() }
+    check(steps.none { "spring.datasource.hikari" in it }) { "a rollout overlay touches a metadata pool entry" }
+    val keys = steps.flatMap { step -> Regex("""(?m)^  - key: (\S+)$""").findAll(step).map { it.groupValues[1] } }.distinct()
+    val catalog = staged.resolve("config/settings.yml")
+    patchOnce(catalog, "\nreference:\n", "\n" + steps.joinToString("\n") + "\nreference:\n")
+    val placed = "\n      - datapipelines.ui.actively-developed-days\n"
+    patchOnce(catalog, placed, placed + keys.joinToString("") { "      - $it\n" })
+    val wiring = "modules/web/src/main/kotlin/co/datapipelines/web/configuration"
+    val adapters =
+        when (release.adapters) {
+            "none" -> emptyList()
+            "window" -> listOf("rolloutWindow()")
+            "both" -> listOf("rolloutWindow()", "rolloutBatch()")
+            "idle" -> listOf("rolloutWindow()", "rolloutBatch(serving = false)")
+            else -> error("${release.name} names no adapter set")
+        }
+    if (adapters.isNotEmpty()) {
+        overlays.resolve("adapters/RolloutSettingAdapter.kt.txt").copyTo(staged.resolve("$wiring/RolloutSettingAdapter.kt"))
+        val delivered = "ActivityWindowAdapter { window.ifAvailable }"
+        patchOnce(staged.resolve("$wiring/ConfigurationStartupFactory.kt"), delivered, (listOf(delivered) + adapters).joinToString())
+    }
+    if (release.reader != 1) {
+        val engine = "modules/application/src/main/kotlin/co/datapipelines/application/configuration/ConfigurationEngine.kt"
+        val contract = "const val READER_CONTRACT_VERSION = "
+        patchOnce(staged.resolve(engine), "${contract}1\n", "$contract${release.reader}\n")
+    }
+}
+
+/** One nested build of a staged release. It runs in this build's own process and under its worker limit. */
+fun GradleBuild.buildsRolloutRelease(
+    release: RolloutRelease,
+    phase: String,
+    requested: List<String>,
+) {
+    val staged = rolloutRoot.get().dir("staged/${release.name}").asFile
+    buildName = "configuration-release-${release.name}-$phase"
+    dir = staged
+    tasks = requested
+    startParameter.isBuildCacheEnabled = false
+    // Gradle leaves .gitignore out of a directory it has read, so as an input it comes and goes. It decides nothing in a release.
+    val judged = rolloutSources.map { paths -> paths.filterNot { it.endsWith(".gitignore") }.map(rootProject::file) }
+    inputs.files(judged).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir(rolloutOverlays).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.property("pin", rolloutPin)
+    outputs.cacheIf { false }
+    doFirst {
+        val (commit, seconds) = rolloutPin.get()
+        startParameter.projectProperties =
+            startParameter.projectProperties.filterKeys { !it.startsWith("dp.") || it.startsWith("dp.test.") } +
+            mapOf(
+                "datapipelines.commit" to commit,
+                "datapipelines.buildTime" to Instant.ofEpochSecond(seconds.toLong()).toString(),
+            )
+    }
+}
+
+fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+/** The one catalog that the application packaged in [jar] reads. */
+fun nestedCatalog(jar: File): String =
+    ZipFile(jar).use { outer ->
+        val modules = outer.stream().toList().filter { it.name.startsWith("BOOT-INF/lib/") && it.name.endsWith(".jar") }
+        val found =
+            modules.flatMap { module ->
+                ZipInputStream(outer.getInputStream(module)).use { inner ->
+                    generateSequence { inner.nextEntry }.filter { it.name == "config/settings.yml" }.map { inner.readBytes().decodeToString() }.toList()
+                }
+            }
+        found.singleOrNull() ?: throw GradleException("${jar.name} packages ${found.size} settings catalogs instead of one")
+    }
+
+/** The lines of the setting [key] in [catalog]. */
+fun catalogEntry(
+    catalog: String,
+    key: String,
+): String =
+    catalog
+        .split(Regex("(?m)^(?=  - key: |reference:)"))
+        .singleOrNull { it.startsWith("  - key: $key\n") }
+        ?.trimEnd()
+        ?: throw GradleException("the catalog does not hold $key once")
+
+val poolEntries = listOf("spring.datasource.hikari.maximum-pool-size", "spring.datasource.hikari.connection-timeout")
+
+/** Writes what [jar] is into its directory, after checking that its own catalog holds the two metadata pool entries as tracked. */
+fun recordRelease(
+    jar: File,
+    facts: List<String>,
+) {
+    val catalog = nestedCatalog(jar)
+    val tracked = rootProject.file("config/settings.yml").readText()
+    for (key in poolEntries) {
+        check(catalogEntry(catalog, key) == catalogEntry(tracked, key)) { "${jar.name} states $key differently" }
+    }
+    val pool = poolEntries.map { sha256(catalogEntry(catalog, it).encodeToByteArray()) }
+    val lines =
+        facts +
+            listOf(
+                "commit=${rolloutPin.get().first()}",
+                "catalog=${sha256(catalog.encodeToByteArray())}",
+                "pool=${pool.joinToString(",")}",
+                "sha256=${sha256(jar.readBytes())}",
+            )
+    jar.resolveSibling("release.properties").writeText(lines.joinToString("\n", postfix = "\n"))
+}
+
+var previousRelease: TaskProvider<*>? = null
+val rolloutProducers =
+    rolloutReleases.values.associate { release ->
+        val suffix = release.name.replaceFirstChar(Char::uppercase)
+        val staged = rolloutRoot.map { it.dir("staged/${release.name}") }
+        val released = rolloutRoot.map { it.dir("releases/${release.name}") }
+        val before = previousRelease
+        // The manual is written first. The web module packages it, and declares no order towards the task that writes it.
+        val reference =
+            tasks.register<GradleBuild>("configurationReference$suffix") {
+                buildsRolloutRelease(release, "reference", listOf(":modules:application:generateSettingsReference"))
+                outputs.files(staged.map { listOf(it.file("config/settings.yml"), it.file("docs/configuration.md")) })
+                before?.let { mustRunAfter(it) }
+                doFirst { stageRolloutRelease(release, rolloutOverlays.asFile, staged.get().asFile) }
+            }
+        val producer =
+            tasks.register<GradleBuild>("configurationRelease$suffix") {
+                group = "verification"
+                description = "Builds the ${release.name} release of the configuration rollout from a staged copy of this checkout (#1367)."
+                dependsOn(reference)
+                buildsRolloutRelease(
+                    release,
+                    "package",
+                    listOf(":modules:web:websiteExport", ":modules:mcp-server:docsExport", ":modules:app:bootJar"),
+                )
+                outputs.dir(released)
+                doLast {
+                    val target = released.get().asFile.apply { deleteRecursively() }
+                    val source = staged.get().asFile
+                    val jar = source.resolve("modules/app/build/libs/datapipelines-app.jar").copyTo(target.resolve("${release.name}.jar"))
+                    source.resolve("config/settings.yml").copyTo(target.resolve("settings.yml"))
+                    source.resolve("build/skill-docs").copyRecursively(target.resolve("skill-docs"))
+                    val site = source.resolve("modules/web/build/website-export")
+                    site.walkTopDown().filter { it.isFile && it.extension in setOf("html", "md", "txt", "xml") }.forEach {
+                        it.copyTo(target.resolve("website").resolve(it.relativeTo(site)))
+                    }
+                    check(nestedCatalog(jar) == target.resolve("settings.yml").readText()) { "${jar.name} packages another catalog" }
+                    val overlay = rolloutSteps(release).map { sha256(rolloutOverlays.file("settings/$it.yml").asFile.readBytes()) }
+                    recordRelease(
+                        jar,
+                        listOf(
+                            "name=${release.name}",
+                            "parent=${release.parent ?: "shipped"}",
+                            "reader=${release.reader}",
+                            "adapters=${release.adapters}",
+                            "overlays=${overlay.joinToString(",")}",
+                        ),
+                    )
+                }
+            }
+        previousRelease = producer
+        release.name to producer
+    }
+
+val configurationReleaseShipped =
+    tasks.register<Copy>("configurationReleaseShipped") {
+        group = "verification"
+        description = "Copies this checkout's boot JAR as the control of the configuration rollout (#1367)."
+        from(project(":modules:app").tasks.named("bootJar")) { rename { "shipped.jar" } }
+        val target = rolloutRoot.map { it.dir("releases/shipped") }
+        into(target)
+        inputs.property("pin", rolloutPin)
+        doLast {
+            val jar = target.get().file("shipped.jar").asFile
+            val built = project(":modules:app").tasks.named<Jar>("bootJar").get().archiveFile.get().asFile
+            check(sha256(jar.readBytes()) == sha256(built.readBytes())) { "the control is not a copy of the boot JAR" }
+            recordRelease(jar, listOf("name=shipped", "parent=-", "reader=1", "adapters=none", "overlays="))
+        }
+    }
+
+tasks.register("configurationTestReleases") {
+    group = "verification"
+    description = "Builds every release of the configuration rollout (#1367)."
+    dependsOn(configurationReleaseShipped, rolloutProducers.values)
+}
+
+/** The releases that each rollout class starts. A class that is not named here starts none. */
+val rolloutConsumers =
+    rolloutOverlays
+        .file("consumers.tsv")
+        .asFile
+        .readLines()
+        .filter { it.isNotBlank() && !it.startsWith("#") }
+        .associate { line -> line.split('\t').let { (name, releases) -> "co.datapipelines.integration.$name" to releases.split(' ') } }
+        .filterKeys { !it.endsWith("BrowserTest") }
+
+/** The `--tests` patterns that this invocation gives to [task]. Empty means it runs every class its filter admits. */
+fun requestedTests(task: Test): List<String> {
+    val patterns = mutableListOf<String>()
+    for (request in gradle.startParameter.taskRequests) {
+        var here = false
+        val words = request.args.iterator()
+        while (words.hasNext()) {
+            val word = words.next()
+            when {
+                word == "--tests" -> words.next().let { if (here) patterns += it }
+                word.startsWith("--tests=") -> if (here) patterns += word.substringAfter('=')
+                !word.startsWith("-") -> here = word.removePrefix(":") in setOf(task.path.removePrefix(":"), task.name)
+            }
+        }
+    }
+    return patterns
+}
+
+/** Whether the test filter's [pattern] names the class [name], in full or by its simple name. */
+fun namesClass(
+    pattern: String,
+    name: String,
+): Boolean =
+    Regex(pattern.split('*').joinToString(".*") { Regex.escape(it) }).let {
+        it.matches(name) || it.matches(name.substringAfterLast('.'))
+    }
+
+/** Whether this run of [task] can select a case of the class [name], by its filter and the invocation's `--tests`. */
+fun selects(
+    task: Test,
+    name: String,
+): Boolean =
+    listOf(task.filter.includePatterns, requestedTests(task)).all { patterns ->
+        // What follows the last dot may name a method.
+        patterns.isEmpty() || patterns.any { namesClass(it, name) || namesClass(it.substringBeforeLast('.'), name) }
+    } && task.filter.excludePatterns.none { namesClass(it, name) }
+
+// A leg or a filtered run builds what its own rollout classes start, and no other run builds a release (#1367). A shard stages
+// its classes and sets no filter, so its class list is read as well. The filter is complete only when Gradle draws the task
+// graph, so both providers read it then.
+tasks.named<Test>("test") {
+    val selected = rolloutConsumers.filterKeys { shardClasses == null || it in shardClasses }
+    val releases = provider { selected.filterKeys { selects(this, it) }.values.flatten().distinct() }
+    dependsOn(releases.map { names -> names.map { "configurationRelease" + it.replaceFirstChar(Char::uppercase) } })
+    inputs
+        .files(releases.map { names -> names.map { rolloutRoot.get().file("releases/$it/$it.jar") } })
+        .withPropertyName("rolloutReleases")
+        .withPathSensitivity(PathSensitivity.NONE)
+    systemProperty("dp.rollout.releases", rolloutRoot.get().dir("releases").asFile.absolutePath)
+}
+
+// #1367 — the rollout matrix. `matrix.tsv` names every case that proves T1–T14 and B1–B6 of the configuration design. This task
+// reads it against the snapshots of one finished run, never against whatever this checkout's report directories hold.
+
+/** One line of matrix.tsv: [case] of [type] ran [runs] times and passed. `state` says what it started from. */
+data class RolloutRow(
+    val id: String,
+    val owner: String,
+    val task: String,
+    val type: String,
+    val case: String,
+    val runs: Int,
+    val state: String,
+)
+
+/** One command of the run and the reports that were copied when it ended. */
+data class RolloutSnapshot(
+    val label: String,
+    val started: Instant,
+    val ended: Instant,
+    val directory: File,
+)
+
+/** The results of one class or script in one snapshot, by case, and what the class printed. */
+data class RolloutReport(
+    val snapshot: String,
+    val results: List<Pair<String, String>>,
+    val printed: List<String>,
+)
+
+/** What each packaged case has to prove. It is written here and not read from the matrix, so a lost row is a finding. */
+val rolloutRequired =
+    mapOf(
+        "ConfigurationRolloutIntegrationTest" to
+            mapOf(
+                "promotionAndSkippedSteps" to "T4 T9 T13 T14 B3",
+                "upgradeAcrossCommit" to "T7 T14",
+                "jointHelp" to "T1 T2 B2",
+                "receiptAcrossHttp" to "T6 T7 T10 B1",
+                "rotateAcrossCommit" to "T9 T13 T14 B3",
+            ),
+        "ConfigurationRolloutStateIntegrationTest" to
+            mapOf(
+                "shippedImport" to "T4 T6 T12 B3",
+                "importAcrossCommit" to "T4 T12",
+                "degradedAndResumed" to "T8 T9 B4",
+                "repairHead" to "T6 T9 T12",
+                "restoreBeneathSurvivors" to "T8 T9 T12 B3",
+                "expiryAndRetirement" to "T8 B5",
+                "hostOnly" to "T9 T10 B6",
+            ),
+        "ConfigurationRolloutPackagedIntegrationTest" to
+            mapOf(
+                "packagedVectors" to "T1 T3 T6 T7 T13 B1",
+                "compatibleAndFenced" to "T8 T9 T12 B4",
+            ),
+        "ConfigurationRolloutBrowserTest" to
+            mapOf(
+                "firstChartOnBoth" to "T3 T4 T5 T8 T10 B6",
+                "browserHelp" to "T2 T3 B2",
+            ),
+    )
+val rolloutIds = (1..14).map { "T$it" } + (1..6).map { "B$it" }
+
+fun rolloutRows(matrix: File): List<RolloutRow> =
+    matrix.readLines().filter { it.isNotBlank() && !it.startsWith("#") }.map { line ->
+        val cells = line.split('\t')
+        check(cells.size == 9 && cells.none { it.isBlank() }) { "matrix.tsv: a row needs nine filled cells: $line" }
+        RolloutRow(cells[0], cells[2], cells[3], cells[4], cells[5], cells[6].toInt(), cells[7])
+    }
+
+/** The matrix alone: the exact set of IDs, and each packaged case with each of its IDs under this lane's own class. */
+fun matrixFindings(rows: List<RolloutRow>): List<String> {
+    val ids = rows.map { it.id }.toSet()
+    val own = rows.filter { it.owner == "lane" }.map { Triple(it.type.substringAfterLast('.'), it.case, it.id) }.toSet()
+    val required = rolloutRequired.flatMap { (type, cases) -> cases.flatMap { (case, all) -> all.split(' ').map { Triple(type, case, it) } } }
+    return (rolloutIds - ids).map { "$it has no row" } +
+        (ids - rolloutIds.toSet()).map { "$it is no check of the design" } +
+        (required - own).map { (type, case, id) -> "the packaged proof $type.$case is missing for $id" } +
+        (own - required.toSet()).map { (type, case, id) -> "$type.$case is no packaged proof of $id" } +
+        rows.groupBy { listOf(it.id, it.type, it.case) }.filterValues { it.size > 1 }.keys.map { "$it is listed twice" }
+}
+
+/** The snapshots that the manifest of the run names, each from this very commit, with a clean tree and a passed command. */
+fun rolloutSnapshots(
+    results: File,
+    head: String,
+    findings: MutableList<String>,
+): List<RolloutSnapshot> {
+    val lines = results.resolve("run-manifest.jsonl").readLines().map { groovy.json.JsonSlurper().parseText(it) as Map<*, *> }
+    val labels = lines.map { it["label"] as String }.filter { it != "-" }
+    labels.groupBy { it }.filterValues { it.size > 1 }.keys.forEach { findings += "the label $it was used twice" }
+    results.listFiles().orEmpty().filter { it.isDirectory && it.name !in labels }.forEach { findings += "${it.name} is not in the manifest" }
+    for (line in lines) {
+        val named = "${line["label"]} at ${line["started"]}"
+        if (line["head"] != head) findings += "$named ran another commit"
+        if (line["dirty_paths"] != 0) findings += "$named ran a changed tree"
+        if (line["exit"] != 0) findings += "$named did not pass"
+    }
+    return lines.filter { it["label"] != "-" }.map { line ->
+        val label = line["label"] as String
+        val times = listOf("started", "ended").map { Instant.parse(line[it] as String) }
+        RolloutSnapshot(label, times.first(), times.last(), results.resolve(label))
+    }
+}
+
+/** The JUnit results in [file], or a finding if the report is older or newer than the command it is said to come from. */
+fun junitReport(
+    file: File,
+    snapshot: RolloutSnapshot,
+    findings: MutableList<String>,
+): RolloutReport {
+    val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+    factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+    val suite = factory.newDocumentBuilder().parse(file).documentElement
+    val at = Instant.parse(suite.getAttribute("timestamp").let { if (it.endsWith("Z")) it else "${it}Z" })
+    if (at < snapshot.started || at > snapshot.ended) findings += "${file.name} in ${snapshot.label} is stale"
+    val cases = suite.getElementsByTagName("testcase")
+    val results =
+        (0 until cases.length).map { index ->
+            val case = cases.item(index) as org.w3c.dom.Element
+            val verdict = listOf("failure", "error", "skipped").firstOrNull { case.getElementsByTagName(it).length > 0 } ?: "passed"
+            case.getAttribute("name") to verdict
+        }
+    val printed = suite.getElementsByTagName("system-out")
+    return RolloutReport(snapshot.label, results, (0 until printed.length).flatMap { printed.item(it).textContent.lines() })
+}
+
+/** The top-level cases of a TAP file. A `# SKIP` or `# TODO` line did not run its case. */
+fun tapReport(
+    file: File,
+    snapshot: RolloutSnapshot,
+): RolloutReport {
+    val line = Regex("""^(ok|not ok) \d+ - (.*?)(?: # (SKIP|TODO|time=).*)?$""")
+    val results =
+        file.readLines().mapNotNull(line::matchEntire).map { found ->
+            val (verdict, name, directive) = found.destructured
+            name to if (verdict == "ok" && directive !in setOf("SKIP", "TODO")) "passed" else "$verdict $directive".trim()
+        }
+    return RolloutReport(snapshot.label, results, emptyList())
+}
+
+/** What the packaged classes said about their own runs: the build behind each release, each boot, and which boots a case saw. */
+fun observationFindings(
+    rows: List<RolloutRow>,
+    reports: Map<String, List<RolloutReport>>,
+): List<String> {
+    fun fields(line: String) = line.split(' ').drop(1).associate { it.substringBefore('=') to it.substringAfter('=', "") }
+    val own = rows.filter { it.owner == "lane" }
+    val printed = own.map { it.type }.distinct().flatMap { reports[it].orEmpty() }.flatMap { it.printed }
+    val hashes = printed.filter { it.startsWith("event=rollout.launch ") }.map(::fields).groupBy({ it["release"] }, { it["sha256"] })
+    val boots = printed.filter { it.startsWith("event=rollout.boot ") }.map { fields(it)["boot"] }
+    val cases = printed.filter { it.startsWith("event=rollout.case ") }.map(::fields).groupBy { it["name"] }
+    val findings = mutableListOf<String>()
+    hashes.filterValues { it.distinct().size != 1 }.keys.forEach { findings += "the release $it was not one build" }
+    if (hashes.values.map { it.first() }.distinct().size != hashes.size) findings += "two releases are the same build"
+    if (boots.isEmpty() || boots.distinct().size != boots.size) findings += "the boots of the run are not distinct"
+    for ((case, state) in own.map { it.case to it.state }.distinct()) {
+        val said = cases[case]?.singleOrNull()
+        val wanted = state.substringBefore(' ').split(';').associate { it.substringBefore('=') to it.substringAfter('=') }
+        when {
+            said == null -> findings += "$case left no observation, or several"
+            said["releases"] != wanted["releases"] -> findings += "$case started ${said["releases"]} instead of ${wanted["releases"]}"
+            else ->
+                for (count in listOf("boots", "seen")) {
+                    if (said.getValue(count).toInt() < wanted.getValue(count).toInt()) findings += "$case has too few $count: ${said[count]}"
+                }
+        }
+    }
+    return findings
+}
+
+tasks.register("verifyConfigurationRolloutMatrix") {
+    group = "verification"
+    description = "Fails unless the finished run in CONFIGURATION_ROLLOUT_RESULTS proves every row of the rollout matrix (#1367)."
+    val results = providers.environmentVariable("CONFIGURATION_ROLLOUT_RESULTS")
+    val matrix =
+        providers
+            .gradleProperty("dp.rollout.matrix")
+            .map(::File)
+            .orElse(provider { file("src/test/resources/configuration-rollout/matrix.tsv") })
+    outputs.upToDateWhen { false }
+    doLast {
+        val rows = rolloutRows(matrix.get())
+        val findings = matrixFindings(rows).toMutableList()
+        val directory = File(checkNotNull(results.orNull) { "CONFIGURATION_ROLLOUT_RESULTS names no finished run" })
+        val snapshots = rolloutSnapshots(directory, rolloutPin.get().first(), findings)
+        val reports = mutableMapOf<String, MutableList<RolloutReport>>()
+        for (snapshot in snapshots) {
+            snapshot.directory.walkTopDown().filter { it.isFile }.sorted().forEach { file ->
+                val report = if (file.extension == "tap") tapReport(file, snapshot) else junitReport(file, snapshot, findings)
+                val module = file.relativeTo(snapshot.directory).path.substringBefore("/build/").replace('/', ':')
+                val type = file.name.removePrefix("TEST-").removeSuffix(".xml").removeSuffix(".tap")
+                reports.getOrPut(":$module:$type") { mutableListOf() } += report
+            }
+        }
+        for (row in rows) {
+            val found = reports["${row.task.substringBeforeLast(':')}:${row.type}"].orEmpty()
+            if (found.isEmpty()) findings += "${row.id}: ${row.type} is in no snapshot"
+            for (report in found) {
+                val cases = report.results.filter { (name) -> name == row.case || name.startsWith("${row.case}(") || name.startsWith("${row.case}[") }
+                val bad = cases.filter { it.second != "passed" }
+                if (cases.size != row.runs) findings += "${row.id}: ${row.case} ran ${cases.size} times in ${report.snapshot}, not ${row.runs}"
+                if (bad.isNotEmpty()) findings += "${row.id}: ${row.case} is ${bad.first().second} in ${report.snapshot}"
+            }
+        }
+        findings += observationFindings(rows, reports.mapKeys { it.key.substringAfterLast(':') })
+        if (findings.isNotEmpty()) throw GradleException("the rollout matrix has ${findings.size} findings:\n  " + findings.joinToString("\n  "))
+        logger.lifecycle("rollout matrix: ${rows.size} rows, ${rolloutIds.size} checks, ${snapshots.size} snapshots")
+    }
+}

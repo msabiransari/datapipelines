@@ -1,0 +1,48 @@
+package co.datapipelines.web.configuration
+
+import co.datapipelines.application.configuration.SettingAdapter
+import co.datapipelines.application.configuration.SettingType
+import com.fasterxml.jackson.databind.JsonNode
+
+/** The live consumer of one rehearsal setting. Its readback is what a request would be given. */
+internal class RolloutConsumer(
+    private val serving: Boolean,
+) {
+    @Volatile private var amount: Int? = null
+
+    fun use(next: Int) {
+        if (serving) amount = next
+    }
+
+    fun inUse(): Int? = amount
+}
+
+/** Connects one rehearsal consumer to its managed setting by exact ID, inside [range]. */
+internal class RolloutSettingAdapter(
+    override val settingId: String,
+    private val range: IntRange,
+    serving: Boolean = true,
+) : SettingAdapter<Int> {
+    private val consumer = RolloutConsumer(serving)
+
+    override fun validate(candidate: JsonNode): List<String> =
+        if (candidate.isIntegralNumber && candidate.canConvertToInt() && candidate.intValue() in range) {
+            emptyList()
+        } else {
+            listOf("out of range")
+        }
+
+    override fun snapshot(candidate: JsonNode): Int =
+        IsolatedConfigurationBinder.bind(settingId, SettingType.INTEGER, candidate, Int::class.javaObjectType)
+
+    override fun activate(snapshot: Int) = consumer.use(snapshot)
+
+    override fun readBack(): Int? = consumer.inUse()
+}
+
+private val windowRange = 1..36500
+private val batchRange = 1..500
+
+internal fun rolloutWindow() = RolloutSettingAdapter("test.window-days", windowRange)
+
+internal fun rolloutBatch(serving: Boolean = true) = RolloutSettingAdapter("test.batch-size", batchRange, serving)

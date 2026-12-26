@@ -1,6 +1,6 @@
 # REST API + SSE Specification
 
-**Status:** v2.165 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
+**Status:** v2.166 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Auth spec](auth.md)
 **Last updated:** 2026-12-26
@@ -3999,10 +3999,65 @@ A workspace administrator's temporary, private capture of what a published `POST
 | an execution never captured, another workspace's, or an unknown id | `404 execution.capture.not_found` — the same answer for all three |
 | a captured execution at or after `expires_at` | `410 execution.capture.expired`, `details.expired_at` — from that instant, whether or not the retention tick has deleted the rows ([Metadata DB §8.6](metadata-db.md#86-runtime-capture-detail)) |
 
+## 27. System configuration administration
+
+The server settings a database owns (#1365): the installed catalog, the current values with their origins, the fleet's
+readback, preview and save of a tagged proposal, and the history of saved revisions. Every route is
+`configuration.manage` ([Auth §7.6](auth.md#76-operation-matrix--the-permission-catalog-authoritative)): a live
+interactive System super admin with current MFA, with or without a selected workspace. Keys, Business and job principals
+and every other role keep their existing denial, and no configuration data or receipt reaches them. The authority is read
+again on the metadata primary for every request, never from the session token: a read and a preview read it without
+locks; a save and a receipt replay hold the configuration singleton and then the person's rows in share mode until the
+transaction ends, so a demotion or a factor reset committed while the save waited is refused (`403 auth.role_required`
+or `401 auth.mfa_required`, as everywhere else).
+
+| Method | Route | Answers |
+|---|---|---|
+| `GET` | `/api/system/v1/admin/configuration/catalog` | `generation`, `revision`, `descriptors[]`: one installed descriptor per key (type, constraints, default, scope, owner, `ui_editable`, `apply_mode`, help). `ETag`. |
+| `GET` | `/api/system/v1/admin/configuration/values` | `generation`, `revision`, `values` (key → value or `null`), `origins` (key → `value`, `input_kind`, `alias`). `ETag`. |
+| `GET` | `/api/system/v1/admin/configuration/status` | The fleet readback: `generation`, `revision`, `poll_seconds`, `serving_boot_id`, `instances[]` (instance and boot, `observed_at`, `applied_revision`, `attempted_revision`, per-key `settings`). No `ETag`: heartbeats change it. |
+| `POST` | `/api/system/v1/admin/configuration/preview` | The validated whole candidate: `changes[]` (`before`, `after`), `scope`, `effects[]`. Changes nothing. |
+| `PUT` | `/api/system/v1/admin/configuration/values` | The receipt: `operation_id`, `generation`, `revision`, `changed_keys`, `saved_at`, `replayed`. `ETag` of the new head. |
+| `GET` | `/api/system/v1/admin/configuration/history` | `items[]`, newest first, and `next_cursor`. Query `limit` (one integer) and `cursor` (one opaque value). |
+| `GET` | `/api/system/v1/admin/configuration/history/{revision}` | One saved revision: its `changes`, `values`, `origins` and `versions`. |
+
+**Request.** Preview and save take `{"changes":[{"key":…,"action":"set"|"reset","value":…}]}` as strict UTF-8 JSON
+(duplicate fields, a numeric string or a fraction for an integer, and unknown fields are refused), at most 64 KiB
+including whitespace, counted on the stream before anything is parsed, chunked or not. Both require `If-Match` with the
+strong tag of the values the caller edited (`"<generation>:<revision>"`); every `If-Match` field and every comma list is
+read, so a second tag, a weak or wildcard tag is refused even when the first is current. Save requires
+`Idempotency-Key`, a UUID: an exact retry returns the original receipt with `replayed: true`; the same key with another
+command is `409`. Both mutations pass the same-origin and CSRF checks of every session mutation ([Auth §8.2](auth.md#82-filter-order-per-request)).
+
+**Responses.** Every answer, success or error, carries `Cache-Control: no-store`, including the refusals written before
+the controller. Errors use the §4.2 envelope; `details` holds `reason` and, for a validation, `fields[]` (`key`,
+`reason`), and never quotes the request, a stored value or a database message.
+
+| Outcome | HTTP | Code |
+|---|---|---|
+| Malformed, weak, wildcard or multiple tag; missing or invalid save UUID; invalid or oversized proposal; invalid cursor or limit; `no_change`; `key_absent_at_revision` | 400 | `configuration.invalid` |
+| Required tag absent | 428 | `configuration.precondition_required` |
+| Authorized edit to a non-editable target | 403 | `configuration.read_only` |
+| Unknown historical revision | 404 | `configuration.revision_missing` |
+| Stale generation or revision | 412 | `configuration.stale` |
+| Reused `Idempotency-Key` with another command | 409 | `configuration.command_conflict` |
+| A compatible older server previews or writes a newer catalog | 409 | `configuration.incompatible` |
+| Storage failure, degraded or starting admission, or the configuration latch | 503 | `configuration.unavailable` |
+
+The codes and their safe messages: [Pipeline contract §13.28](pipeline-contract.md#1328-configuration-administration).
+
+**Admission.** While this server's configuration is degraded, the five reads answer from a consistent primary read or
+`503`, and a well-formed authorized preview or save is refused `503 configuration.unavailable` with one sanitized failure
+audit row; the refusal is the same if that row cannot be written. Once the server has latched on a foreign configuration
+generation, every request but `GET /health` and `GET /ready` is refused `503` before authentication
+([Auth §8.6](auth.md#86-entry-inventory-and-public-contract)): the JSON envelope on `/api/` and `/mcp`, a fixed page or
+short text elsewhere. Only a restart of a compatible build serves again.
+
 ## Appendix A: Change Log
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-24 | v2.166 | 1365 (#1365 round 3) | **§27 (new):** the seven `configuration.manage` routes of server configuration administration — catalog, values, status, preview, save, history and one revision — with their headers, 64 KiB body bound, no-store answers, the eight `configuration.*` codes and the latch. Additive. |
 | 2026-12-26 | v2.165 | #1338 r8, r9 | **§6.6:** a live stream (execution, dashboard refresh or observed parameter-set evaluation) sends no heartbeat before its first delivered event; the first write is judged, so a refused subscriber's stream can be the `revoked` comment alone; a start that fails before any write answers with the route's HTTP error to a caller that is still connected; the section states the silence a caller and its hops must allow before the first byte and that the dashboard client's stall rule applies during start-up; the opening sentence's comparison is corrected. No route, code, field or permission changes. |
 | 2026-12-25 | v2.164 | #1338 r7 | **§7.5:** a CSV download judges its session again before every page after the first; a session that stops being valid breaks the download at its next page, as a mid-download expiry does. **§6.1.3:** the idempotent attach's final answers (the `503`, the `event_log_unavailable` comment, the never-started `410` and the admission's refusal) follow the same judgement as its events; a refused subscriber gets the `revoked` comment instead. No route, code, field or permission changes. |
 | 2026-12-25 | v2.163 | #1338 r6 | **§16.5:** an explicit port of a native redirect, 0 included, is part of the origin that must be listed in `native-redirect-origins`; only an omitted port or 443 is the HTTPS default. No route, code or permission changes. |

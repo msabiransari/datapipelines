@@ -8,6 +8,7 @@ import co.datapipelines.executor.ExecutionRecord
 import co.datapipelines.executor.ExecutionRepository
 import co.datapipelines.executor.ExecutionResults
 import co.datapipelines.mcp.docs.DocSet
+import co.datapipelines.mcp.docs.DocSetSource
 import co.datapipelines.pipeline.PipelineService
 import co.datapipelines.templates.TemplateService
 import io.modelcontextprotocol.spec.McpSchema
@@ -59,9 +60,20 @@ class McpResourceCatalog(
     private val lens: PromoterLens,
     private val clock: Clock = Clock.systemUTC(),
     /** 242a — the served manual: the docs listing enumerates the rendered set's documents. */
-    private val docSet: DocSet,
+    private val docSet: DocSetSource,
     private val results: ExecutionResults? = null,
 ) {
+    constructor(
+        pipelines: PipelineService,
+        templates: TemplateService,
+        datasources: DatasourceRegistry,
+        executions: ExecutionRepository,
+        lens: PromoterLens,
+        clock: Clock = Clock.systemUTC(),
+        docSet: DocSet,
+        results: ExecutionResults? = null,
+    ) : this(pipelines, templates, datasources, executions, lens, clock, DocSetSource { docSet }, results)
+
     /**
      * The page addressed by [cursor], or the first page when it is null.
      *
@@ -73,7 +85,8 @@ class McpResourceCatalog(
     ): McpResourcePage {
         val workspaceId = ctx.principal.requireWorkspace().id
         val start = cursor?.let { McpResourceCursor.decode(it, KINDS) } ?: McpResourceCursor.first(KINDS)
-        val scan = RequestScan(workspaceId, lens.viewFor(ctx.principal))
+        val manual = if (McpResourcePermissions.mayList(ctx, McpResourceUri.DOCS)) docSet.capture() else null
+        val scan = RequestScan(workspaceId, lens.viewFor(ctx.principal), manual)
         val page = mutableListOf<McpSchema.Resource>()
         var kindIndex = KINDS.indexOf(start.kind)
         var offset = start.offset
@@ -134,7 +147,7 @@ class McpResourceCatalog(
         scan: RequestScan,
     ): List<McpSchema.Resource> =
         when (kind) {
-            McpResourceUri.DOCS -> skillDescriptors(offset, limit)
+            McpResourceUri.DOCS -> skillDescriptors(requireNotNull(scan.manual), offset, limit)
             McpResourceUri.PIPELINES -> pipelineDescriptors(offset, limit, scan)
             McpResourceUri.TEMPLATES -> templateDescriptors(offset, limit, scan)
             McpResourceUri.DATASOURCES -> datasourceDescriptors(offset, limit, scan)
@@ -148,6 +161,7 @@ class McpResourceCatalog(
      * document the server would 404.
      */
     private fun skillDescriptors(
+        docSet: DocSet,
         offset: Int,
         limit: Int,
     ): List<McpSchema.Resource> {
@@ -288,6 +302,7 @@ class McpResourceCatalog(
     private inner class RequestScan(
         val workspaceId: java.util.UUID,
         val view: LensedView,
+        val manual: DocSet?,
     ) {
         val pipelines by lazy { this@McpResourceCatalog.pipelines.list(workspaceId, view.pipelines).sortedBy { it.id } }
 
