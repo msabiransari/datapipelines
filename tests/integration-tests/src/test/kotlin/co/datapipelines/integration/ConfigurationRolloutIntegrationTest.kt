@@ -22,6 +22,9 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInfo
 import org.junit.jupiter.api.io.TempDir
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
@@ -231,12 +234,62 @@ class ConfigurationRolloutIntegrationTest {
     }
 
     @Test
+    fun fragmentedCommitReply() {
+        fun frame(
+            type: Char,
+            body: ByteArray,
+        ) = ByteArrayOutputStream()
+            .apply {
+                val output = DataOutputStream(this)
+                output.writeByte(type.code)
+                output.writeInt(Int.SIZE_BYTES + body.size)
+                output.write(body)
+            }.toByteArray()
+
+        val commit = frame('C', "COMMIT\u0000".toByteArray())
+        val ready = frame('Z', "I".toByteArray())
+        val replies = CommitReplies()
+        replies.arm(1)
+
+        fun session(pid: Int): ByteArray {
+            val startup =
+                "N".toByteArray() +
+                    frame(
+                        'K',
+                        java.nio.ByteBuffer
+                            .allocate(8)
+                            .putInt(pid)
+                            .putInt(0)
+                            .array(),
+                    )
+            val input =
+                object : ByteArrayInputStream(startup + commit + ready) {
+                    override fun read(
+                        bytes: ByteArray,
+                        offset: Int,
+                        length: Int,
+                    ): Int {
+                        val split = startup.size + commit.size - 2
+                        return super.read(bytes, offset, if (pos < split) minOf(length, split - pos) else length)
+                    }
+                }
+            val output = ByteArrayOutputStream()
+            replies.forward(input, output)
+            return output.toByteArray().drop(startup.size).toByteArray()
+        }
+        session(2) shouldBe commit + ready
+        replies.holds shouldBe false
+        session(1) shouldBe byteArrayOf()
+        replies.holds shouldBe true
+    }
+
+    @Test
     fun rotateAcrossCommit() {
         rollout {
             val backup = RolloutSites.promoted
             val old = backup.head()
             val operation = UUID.randomUUID()
-            val others = metadataFingerprint(backup.database).filterKeys { !it.startsWith("system_config") }
+            val others = backup.unrelatedData()
             val exported = command(CURRENT, backup, "config-export").payload()
             exported["values"][WINDOW].intValue() shouldBe 7
             for (edge in CommitEdge.entries) {
@@ -256,8 +309,8 @@ class ConfigurationRolloutIntegrationTest {
                     site.head() shouldBe ConfigurationHead(UUID.fromString(receipt["new_generation"].textValue()), 1)
                     site.head().generation shouldNotBe old.generation
                     site.shouldHold(WINDOW, 7, RELEASE_SEED)
-                    if (committed) continuesAfterRotation(site, old, operation)
-                    metadataFingerprint(site.database).filterKeys { it in others } shouldBe others
+                    site.unrelatedData() shouldBe others
+                    if (committed) continuesAfterRotation(site, old, operation, others)
                 }
             }
         }
@@ -267,6 +320,7 @@ class ConfigurationRolloutIntegrationTest {
         site: FleetInstallation,
         old: ConfigurationHead,
         operation: UUID,
+        others: Map<String, String?>,
     ) {
         val rotated = site.head()
         val reset = """{"changes":[{"key":"$WINDOW","action":"reset"}]}"""
@@ -281,13 +335,17 @@ class ConfigurationRolloutIntegrationTest {
                 .together(varied.map { args -> { command(CURRENT, site, *args) } }, width = 2)
                 .forEach { it.shouldRefuse("command_conflict") }
         }
+        site.unrelatedData() shouldBe others
         // The installation stays apart from its clients until this server has shown what it reopens with.
         start(CURRENT, site).use { server ->
+            val reopened = site.unrelatedData()
+            reopened.withoutReconciliation() shouldBe others.withoutReconciliation()
             server.shouldUse(WINDOW, 14)
             site.unchangedBy {
                 val late = ConfigurationApiClient(server).save(window(9, WINDOW), listOf(tag(old)))
                 late.shouldRejectConfiguration(412, "configuration.stale")
             }
+            site.unrelatedData() shouldBe reopened
         }
     }
 
@@ -350,3 +408,7 @@ class ConfigurationRolloutIntegrationTest {
         }
     }
 }
+
+internal fun FleetInstallation.unrelatedData() = metadataFingerprint(database).filterKeys { !it.startsWith("system_config") }
+
+internal fun Map<String, String?>.withoutReconciliation() = this - "auth_directory_audit" - "auth_directory_readiness"

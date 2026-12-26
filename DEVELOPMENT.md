@@ -1071,9 +1071,9 @@ reports are counted (`older reports exist, not from this step: N`), never attrib
 The pre-gate also keeps the lines in `stage-<id>.crash-reports.txt` beside the run's manifest.
 
 **One recount over a CI run (#669, #1308).** The gate, browser, and integration results span
-seven artifacts: `gate-reports` (every test task of the gate job), `browser-reports-1` …
+eleven artifacts: `gate-reports` (every test task of the gate job), `browser-reports-1` …
 `browser-reports-3` (one per browser shard), and `integration-reports-1` …
-`integration-reports-3` (one per integration shard). Download each into its OWN directory.
+`integration-reports-7` (one per integration shard). Download each into its OWN directory.
 `gh run download` preserves the artifact's member paths under `-D`: the gate's upload paths
 share `modules/`, so its XML lands under `app/build/test-results/` and its sibling module
 directories; the browser paths share that module's build directory, so its XML lands under
@@ -1089,14 +1089,18 @@ every root to one recount, which prints ONE line over all of them:
   gh run download "$R" -n gate-reports -D "$D/gate" || exit
   for i in 1 2 3; do
     gh run download "$R" -n "browser-reports-$i" -D "$D/browser-$i" || exit
+  done
+  for i in 1 2 3 4 5 6 7; do
     gh run download "$R" -n "integration-reports-$i" -D "$D/integration-$i" || exit
   done
   ./scripts/test-recount.sh \
     "$D/gate" \
     "$D/browser-1" "$D/browser-2" "$D/browser-3" \
-    "$D/integration-1" "$D/integration-2" "$D/integration-3" || exit
+    "$D/integration-1" "$D/integration-2" "$D/integration-3" "$D/integration-4" "$D/integration-5" "$D/integration-6" "$D/integration-7" || exit
   ./scripts/test-recount.sh "$D/browser-1" "$D/browser-2" "$D/browser-3"             # the browser suite alone
-  ./scripts/test-recount.sh "$D/integration-1" "$D/integration-2" "$D/integration-3" # the integration suite alone
+  # The integration suite alone
+  ./scripts/test-recount.sh \
+    "$D/integration-1" "$D/integration-2" "$D/integration-3" "$D/integration-4" "$D/integration-5" "$D/integration-6" "$D/integration-7"
 )
 ```
 
@@ -1114,7 +1118,7 @@ no `$D/integration-$i/TEST-_InterruptedIntegrationShard.xml` sentinel and zero `
 attributes appear across `$D/integration-*/TEST-*.xml`. The browser legs are 1..`BROWSER_SHARDS`
 (`buildSrc/src/main/kotlin/BrowserShards.kt`) and the integration legs are
 1..`INTEGRATION_SHARDS` (`buildSrc/src/main/kotlin/IntegrationShards.kt`); if either constant
-changes, so does the loop. A browser leg's `browser-reports-<i>` also carries the #698
+changes, update its loop and both recounts. A browser leg's `browser-reports-<i>` also carries the #698
 site-section captures (`reports/site-section-alignment/`), which the recount's globs never match.
 Each browser leg is its own runner, so its own Postgres (#933): `BrowserSuite.checkConnectionBudget`
 prints the shared server's client count once per class and fails a class above 340 — on the first
@@ -1527,9 +1531,13 @@ at `c3c1dad1a` (2026-11-14), measured the successful gate build step at 32.48 mi
 whole gate job at 35.80. The build step's limit became 50 minutes: 1.5 times the observation,
 rounded up to five minutes. The job's 70 minutes kept another 20 for setup, reports and
 uploads. These replace the initial 60/80 projections; at that time the serial integration job
-retained its own 90-minute budget (since #1308, integration runs across three parallel
+retained its own 90-minute budget (sharded since #1308, now running across seven parallel
 `integration-shard` legs with a **60-minute** test-step ceiling and **75-minute** job ceiling,
-summarized by the 5-minute `integration` verdict job). 2026-11-28: step 50 → 70, job 70 → 90, when the build step of run 46102983573
+summarized by the 5-minute `integration` verdict job). Each shared context stays together.
+CI places the most expensive groups and individual classes first, minimizing the resulting step
+time including 210 seconds per distinct release build. Refresh `tests/integration-tests/ci-shard-seconds.txt`
+from passing class XML as described in its header when the suite or runner changes. New classes
+use the median positive tracked sample (one second when none exist). 2026-11-28: step 50 → 70, job 70 → 90, when the build step of run 46102983573
 exceeded 50 minutes. 2026-12-10 (#1230): step 70 → 95, job 90 → 115, by the same rule from the
 60 min 31 s of run 48279815646's successful build step. The build step's limit is **95 minutes**
 and the job's is **115 minutes**. One cold run is the measurement; the headroom is a sizing choice.
@@ -2565,7 +2573,7 @@ The verdict is read from the JUnit XML, not the exit code. A class with no resul
 zero tests or a skip fails the stage: Gradle exits 0 when one `--tests` filter of
 several matches nothing, and the XML is the only thing that notices. The full build
 has already run these classes; the stage gives them a line nobody can lose among
-thousands. CI's sharded integration legs (`integration-shard` 1..3, summarized by the
+thousands. CI's sharded integration legs (`integration-shard` 1..7, summarized by the
 `integration` verdict job) re-run them cold.
 
 **The mutation runner** (`scripts/security-mutations/`). Ten curated defects (record §9,
