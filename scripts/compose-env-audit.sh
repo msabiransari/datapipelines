@@ -752,12 +752,12 @@ class DeploymentSession:
             self.process.stdout.close()
 
 
-def await_blocker(db: str, blocker: int, fragment: str) -> int:
+def await_blocker(db: str, blocker: int, fragment: str, exclude=0) -> int:
     """Observe a real SQL wait, never infer a blocked peer from a delayed response."""
     limit = time.monotonic() + 12
     while time.monotonic() < limit:
         victim = query(f"""SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'
-                           AND {blocker}=ANY(pg_blocking_pids(pid)) AND query ILIKE '%{fragment}%';""", db)
+                           AND pid<>{exclude} AND {blocker}=ANY(pg_blocking_pids(pid)) AND query ILIKE '%{fragment}%';""", db)
         if victim.isdecimal():
             print("backend", victim, "blocked by", blocker, fragment, flush=True)
             return int(victim)
@@ -783,6 +783,21 @@ def inventory_admission(session, maximum: int) -> bool:
         formats.append(version)
     if not formats:
         sys.exit("Operator admission would be vacuous")
+    if state["overlay"]:
+        proof = session.execute("""
+            WITH origins AS (
+                SELECT workspace_id,pins_json FROM page_versions
+                  WHERE status='RELEASED' AND version=1
+                UNION ALL
+                SELECT workspace_id,pins_json FROM promotion_staged_version WHERE family='page'
+            )
+            SELECT count(*),count(h.object_id) FROM origins o CROSS JOIN LATERAL jsonb_array_elements(o.pins_json) pin
+              LEFT JOIN shapes s ON s.workspace_id=o.workspace_id AND s.name=pin->>'name'
+              LEFT JOIN shape_versions h ON h.workspace_id=s.workspace_id AND h.object_id=s.id
+                AND h.version=(pin->>'version')::integer AND h.body_hash=pin->>'digest' AND h.status='RELEASED'
+        """)
+        if proof != "2|2":
+            sys.exit("An ordinary rollback or staged pin failed exact resolution")
     print("Admission under fence", session.pid, "formats", sorted(formats), "proposed", maximum, flush=True)
     return max(formats) <= maximum
 
@@ -944,6 +959,27 @@ def writer_controls(fixture=None) -> None:
     def signal(child):
         docker("exec", child, "touch", "/tmp/go")
 
+    def check_grants(backend, elapsed):
+        import re
+        logs = subprocess.run(["docker", "logs", database], capture_output=True, check=True, timeout=15)
+        grants = []
+        # PostgreSQL's extended protocol prints the same argument at bind and execute.
+        # Count only executed lock_timeout assignments on the replacement connection.
+        assignment = False
+        for line in (logs.stderr + logs.stdout).decode().splitlines():
+            if f"[{backend}]" not in line:
+                continue
+            if "LOG:" in line:
+                assignment = "execute " in line and "set_config('lock_timeout'" in line
+            if assignment and "parameters:" in line:
+                amount = re.search(r"\$1 = '(\d+)ms'", line)
+                if amount:
+                    grants.append(int(amount.group(1)))
+                assignment = False
+        if len(grants) < 2 or not 59000 <= grants[0] <= 60000 or not 0 < grants[1] <= 60000 - 1000 * elapsed + 150:
+            sys.exit(f"Replacement did not carry its deadline to the workspace: {grants}")
+        print("Replacement deadlines in ms", grants[:2], "elapsed before unlock", elapsed, flush=True)
+
     def races(order):
         nonlocal db
         first = uuid.uuid4()
@@ -1024,9 +1060,14 @@ def writer_controls(fixture=None) -> None:
             with DeploymentSession(db) as authority:
                 authority.execute(f"SELECT pg_advisory_lock({key})")
                 rushed = launch("rushed", page, sampled, baseline, old, 1)
+                competitor = launch("contender", first, dict(body, title="Contested"), baseline, first_hash, 1)
                 started = time.monotonic()
                 signal(rushed)
                 waiter = await_blocker(db, authority.pid, "pg_advisory_xact_lock_shared")
+                signal(competitor)
+                contender = await_blocker(db, authority.pid, "pg_advisory_xact_lock_shared", waiter)
+                if waiter == contender:
+                    sys.exit("Both attempts reported the same writer")
                 deadline = time.monotonic() + 6
                 while query(f"SELECT count(*) FROM pg_locks WHERE pid={waiter} AND NOT granted;", db) != "0":
                     if time.monotonic() > deadline:
@@ -1037,6 +1078,9 @@ def writer_controls(fixture=None) -> None:
                     sys.exit("Unexpected timeout duration")
                 print("Writer wait", waiter, elapsed, flush=True)
                 complete(rushed, "rushed", busy)
+                complete(competitor, "contender", busy)
+                if first_draft() != original_draft:
+                    sys.exit("Second writer changed the old draft")
                 assert_unchanged()
                 check_fence()
                 if not inventory_admission(authority, 2) or authority.execute(f"SELECT pg_advisory_unlock({key})") != "t":
@@ -1082,6 +1126,16 @@ def writer_controls(fixture=None) -> None:
                 if inventory_admission(operator, 1):
                     sys.exit("Downgrade cannot cover the new writer")
                 check_fence()
+                denied = launch("proposed_reader", first, body, narrow, first_hash, 0)
+                try:
+                    status = docker("wait", denied)
+                    refusal = docker("logs", denied)
+                    if status == "0" or "Pages admission refused retained for PAGE" not in refusal or "Tomcat started on port" in refusal:
+                        sys.exit("Narrow reader entered service after the format-2 save")
+                    print("Proposed reader stayed outside service", denied, flush=True)
+                finally:
+                    stop_peer(denied)
+                check_fence()
                 if not inventory_admission(operator, 2) or operator.execute(f"SELECT pg_advisory_unlock({key})") != "t":
                     sys.exit("Healthy writers remain excluded")
             return
@@ -1093,8 +1147,20 @@ def writer_controls(fixture=None) -> None:
             waiting = await_blocker(db, operator.pid, "pg_advisory_xact_lock_shared")
             if operator.execute("SELECT count(*) FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory' AND granted") != "1":
                 sys.exit("Rollout lock disappeared")
+            docker("pause", prior)
+            try:
+                check_fence()
+                if docker("inspect", prior, "--format", "{{.State.Paused}}") != "true":
+                    sys.exit("Old peer escaped the stop barrier")
+                if await_blocker(db, operator.pid, "pg_advisory_xact_lock_shared") != waiting:
+                    sys.exit("Original transaction disappeared while the peer was paused")
+                assert_unchanged()
+            finally:
+                docker("unpause", prior)
             retire(prior, operator, waiting)
+            query(f'ALTER DATABASE "{db}" SET log_min_duration_statement = 0;', "postgres")
             replacement = launch("replacement", page, sampled, baseline, old, 60)
+            start_wait = time.monotonic()
             signal(replacement)
             new_pid = await_blocker(db, operator.pid, "pg_advisory_xact_lock_shared")
             check_fence()
@@ -1102,15 +1168,39 @@ def writer_controls(fixture=None) -> None:
                 sys.exit("Save became visible before rollout")
             if not inventory_admission(operator, 2):
                 sys.exit("Replacement cannot be admitted")
-            if operator.execute(f"SELECT pg_advisory_unlock({key})") != "t":
-                sys.exit("Wrong deployment owner")
+            with DeploymentSession(db) as row:
+                row.execute(f"BEGIN; SELECT id FROM workspaces WHERE id='{workspace}' FOR NO KEY UPDATE")
+                while time.monotonic() - start_wait < 1.5:
+                    check_fence()
+                    time.sleep(0.08)
+                elapsed = time.monotonic() - start_wait
+                if operator.execute(f"SELECT pg_advisory_unlock({key})") != "t":
+                    sys.exit("Wrong deployment owner")
+                if await_blocker(db, row.pid, "FOR NO KEY UPDATE") != new_pid:
+                    sys.exit("Replacement changed transaction at the workspace")
+                check_fence()
+                check_grants(new_pid, elapsed)
+                row.execute("COMMIT; SELECT 1")
             complete(replacement, "replacement", "PRIVATE_COMMIT 2")
             print("Replacement committed", new_pid, read_back(sampled, 2), flush=True)
-            if first_draft() != original_draft:
-                sys.exit("Old-process save escaped shutdown")
+            if not inventory_admission(operator, 2):
+                sys.exit("Post-commit operator inventory mismatch")
+        # Seed the format-2 rollback and staged samples after the old fleet has retired.
+        # The replacement itself must be the first command that introduces format 2.
+        materials = writer_controls((db, *seed_private(db)))
+        with DeploymentSession(db) as reader:
+            reader.execute(f"SELECT pg_advisory_lock({key})")
+            if not inventory_admission(reader, 2) or reader.execute(f"SELECT pg_advisory_unlock({key})") != "t":
+                sys.exit("Post-rollout reader inventory mismatch")
+        boot("next_reader", source=db, private=materials)
+        if read_back(sampled, 2) != query(f"SELECT body_hash FROM page_versions WHERE object_id='{page}' AND schema_format=2;", db):
+            sys.exit("Next-reader digest differs")
+        if first_draft() != original_draft:
+            sys.exit("New reader changed the old draft")
+        print("Original draft and pins still match", original_draft, flush=True)
 
     try:
-        if os.environ.get("PAGES_PENDING_CONTROLS") in ("races", "budget", "reverse", "deadline"):
+        if not fixture and os.environ.get("PAGES_PENDING_CONTROLS") in ("races", "budget", "reverse", "deadline"):
             races(os.environ["PAGES_PENDING_CONTROLS"])
             return
         if fixture and len(fixture) == 3:
