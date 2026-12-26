@@ -161,6 +161,11 @@ so the frame binds only on wider windows and on non-family pages, where the brow
 
 ### 3.4 The shell chrome (079, normative)
 
+Show **Pages** after Parameter Sets when a workspace is selected and the session has
+`page.read`. The link opens `/pages-admin/{workspaceId}/pages`. Keep the tree mounted as
+the reader changes selection. Accept a leaf link only when its workspace and design UUIDs
+match the selected workspace and the returned row.
+
 The 076 horizontal navbar became a left rail plus a top bar
 (`design-records/mocks/2026-09-05-app-shell-v2.html`, owner approved 2026-09-05). The boosted
 -navigation contract of §3.2 is unchanged — same `nav.app-nav`, same `hx-boost`, same swap
@@ -3227,6 +3232,21 @@ served (inventory only) and its menu item still links the catalog.
 
 `admin-auth.js` registers its form, protocol and provider action listeners once per document. On each page swap that evaluates the script, it initializes the protocol fields of the current form. The script uses the shared session handler to return signed-out users to the sign-in page before processing an API response body.
 
+### 4.27 Pages — saved designs
+
+Select a page in the tree to see its saved sample in the right pane. The reader opens
+`/pages-admin/{workspaceId}/pages/{id}` at the visible current release, then the eligible draft
+if there is no visible current release. Otherwise it offers the visible versions for selection.
+Choosing a version adds `?version={number}` to the detail URL.
+
+Selecting a different page or version clears the previous frame and highlight. Only the latest successful request
+may mark the active link, update the address and load the titled frame. The frame uses an empty
+`sandbox` and `referrerpolicy="no-referrer"`. Its source is
+`/pages-admin/{workspaceId}/pages/{id}/sample?version={number}&hash={digest}` with the selected
+positive version and its 64-character lowercase hexadecimal hash. The server checks the session,
+workspace and version again before sending the document. A saved sample uses only the data in
+that version. A missing sample produces an explanatory document. Opening the page runs no pipeline.
+
 ## 5. htmx Usage Pattern
 
 Standard pattern for list/filter/pagination. The page (`GET /pipelines`) renders the shell **and** the initial fragment; every subsequent refresh hits the partial endpoint (`GET /partials/pipelines`) and swaps the fragment only.
@@ -3394,6 +3414,7 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-26 | v1.261 | #1348 | §§3 and 4 describe navigation and saved samples in Pages. |
 | 2026-12-25 | v1.260 | #1348 | The pipeline lifecycle dialogs distinguish protected and visible page pins. |
 | 2026-12-18 | v1.258 | 1293 (#1293 round 6) | **§4.26:** one set of registry listeners per document, including after in-app navigation. |
 | 2026-12-18 | v1.259 | 1293 (#1293 round 6) | **§4.26:** registry requests use the shared sign-in redirect when the session ends. |

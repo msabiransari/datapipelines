@@ -1533,9 +1533,13 @@ one name comes of it. An observation, not a promise: 1,000 planned releases of p
 
 **#1291 — envelope v1 transport, durable receipts, human resume, and inert staging.**
 Promotion speaks **envelope v1** (`envelope_version: 1`) across every registered portable family
-(`template`, `parameter_set`, `pipeline`, `visualization`, `dashboard`, `api_endpoint`, and any
+(`template`, `parameter_set`, `pipeline`, `visualization`, `dashboard`, `api_endpoint`, `shape`, `page` and any
 registered extension family) without family-name branches in the shared transport.
 
+- **Saved designs.** A shape (rank 8) travels in format 1. A page (rank 9) pins exact shape and pipeline
+  versions. A page without samples uses format 1 even on a peer that accepts both formats. A page with
+  samples requires format 2. Removing the samples would change the release. A sender checks support
+  before sending the plan and a receiver checks the format before decoding the body.
 - **Durable operation & receipts (`promotion_send`, `promotion_receive`, `promotion_receipt`).**
   Every confirmed press assigns one `operation_id` UUID and sequential `step_id` numbers starting
   at 1, binds the operation on the receiver to the authenticated peer, workspace, target deployment,
@@ -1567,8 +1571,19 @@ registered extension family) without family-name branches in the shared transpor
   remaining timeout before each call. If the budget runs out, the step is refused with
   `503 <family>.release.metadata_unavailable`, nothing is written, and the same step can be sent
   again. A staged pipeline or parameter set is checked against this target's lake tables (§10.5) like
-  one that lands. Inventory and onward promotion (`A → B → C` with `authoring-enabled=false` on `B`)
-  read staged versions while transferring zero local grants or authority.
+  one that lands.
+- **Retained Pages releases.** A site can still use a release after the family's current pointer moves.
+  The target follows the retained versions and their exact pins. The sender compares an affected
+  change with the target's ordinary current release using its version and body hash. Only a proven
+  page title or description edit with identical behavior, scope and pins can pass this exposure check
+  without staging. A sample change also goes through this check. The sender stages the exact dependencies
+  of staged exposed consumers and every consumer of a staged pin until the set stops growing.
+  The receiver repeats the check under the workspace lock even when the sender omits the hint.
+  Import may select a private current version. Exposing that version on a site requires a separate
+  authorized decision on the target.
+
+Inventory and onward promotion (`A → B → C` with `authoring-enabled=false` on `B`)
+read staged versions while transferring zero local grants or authority.
 
 ---
 
@@ -1860,6 +1875,7 @@ re-opening it.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-26 | v1.54 | #1348 | §10 covers portable shapes and pages and staging along retained pins. |
 | 2026-12-25 | v1.53 | #1348 | §3.5.3 includes private page pins in pipeline lifecycle checks. |
 | 2026-12-17 | v1.52 | #1291 | §10.5: promotion receipts and acceptance audits report full lake comparison coverage. The receiver applies the remaining exposure deadline to each built-in query and before each extension reader call. |
 | 2026-12-17 | v1.51 | 1291 (#1291, P01b promotion transport) | **§10.2, §10.3:** one wire, envelope v1 — a target that does not speak it lists nothing and takes no press; the two promotion levels are retired. **§10.3** item 3: the bounds of one step, beside the plan's two limits. **§10.5** (the #1291 block): an uncertain step stays so until the target answers for it, what is checked again before a resend, the bound on the receiver's exposure read, the conflict with a staged release, and the lake check of a staged one. |
