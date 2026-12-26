@@ -905,8 +905,9 @@ class UserService(
         /**
          * Whether a stored login is a placeholder the system wrote (#1337 r17 X3 rule 6, the Kotlin side of V78's
          * `auth_directory_placeholder_login`): the name is [BOOTSTRAP_PROVIDER] or [LOCAL_PROVIDER] AND the subject is the
-         * row's own address, compared under the login key. A row with one of the names and any other subject is an external
-         * credential and is never treated as a placeholder.
+         * row's own address, as stored or trimmed and lower-cased (every placeholder writer stores the normalized address). A
+         * row with one of the names and any other subject is an external credential and is never treated as a placeholder.
+         * The provider-name half of the SQL definition is the sign-in gate's: a provider under a reserved name signs nobody in.
          */
         fun isPlaceholderLogin(
             provider: String,
