@@ -39,7 +39,8 @@ internal class SignInLineageSeed(
 
     fun signOut(signIn: UUID): UUID = closing.signOut(requireNotNull(ceremonies.findForUpdate(signIn)))
 
-    fun factorChanged(newEpoch: Int): UUID = closing.factorChanged(member, newEpoch, FactorChangeOrigin.MEMBER)
+    fun factorChanged(newEpoch: Int): UUID =
+        requireNotNull(closing.factorChanged(member, newEpoch, FactorChangeOrigin.MEMBER)) { "the sign-in tables are installed" }
 
     fun codeChild(
         signIn: UUID,
