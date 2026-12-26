@@ -148,8 +148,9 @@ open class PipelineService(
     /** #1287 — local result retention policy check before restore or activation; [ResultPolicyGate.ALLOW_ALL] in tests. */
     private val resultPolicyGate: ResultPolicyGate = ResultPolicyGate.ALLOW_ALL,
     private val stagedReservation: StagedVersionReservation = StagedVersionReservation.NONE,
+    pages: PipelinePageReferences = PipelinePageReferences.NONE,
 ) {
-    private val pinGuard = PipelinePurgePinGuard(pipelines, dashboards, endpointVersions, schedules)
+    private val pinGuard = PipelinePurgePinGuard(pipelines, dashboards, endpointVersions, schedules, pages)
     private val restorePins = PipelineRestorePins(pipelines, templateStatuses, templateIds, maxBlockers, deserializer, restoreGuard)
 
     /** The writer guard, acquired first inside every pin-affecting write's transaction. */

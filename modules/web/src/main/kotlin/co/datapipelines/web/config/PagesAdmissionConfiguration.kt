@@ -1,17 +1,24 @@
 package co.datapipelines.web.config
 
+import co.datapipelines.application.lens.PromoterLens
 import co.datapipelines.application.pages.DesignBrowser
 import co.datapipelines.application.pages.DesignCompatibility
+import co.datapipelines.application.pages.DesignPinLookup
 import co.datapipelines.application.promotion.PromotionStagedVersionRepository
+import co.datapipelines.auth.AuthMethod
+import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.pages.DesignInventory
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pipeline.AuthoringGuard
+import co.datapipelines.pipeline.PipelinePageReferences
+import co.datapipelines.pipeline.ReadLens
 import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.security.core.context.SecurityContextHolder
 
 /** The pre-migration inventory is provisional. No private Pages consumer can bypass this bean on normal boot. */
 @Configuration(proxyBeanMethods = false)
@@ -25,6 +32,21 @@ class PagesAdmissionConfiguration {
 
     @Bean
     @org.springframework.context.annotation.DependsOn("designCompatibility")
+    fun pipelinePageReferences(
+        jdbc: NamedParameterJdbcTemplate,
+        guard: AuthoringGuard,
+        lens: PromoterLens,
+    ): PipelinePageReferences =
+        DesignPinLookup(jdbc.jdbcOperations, guard.developmentPosture) { workspace ->
+            val actor = SecurityContextHolder.getContext().authentication?.principal
+            if (actor is AuthenticatedPrincipal && actor.workspace?.id == workspace && actor.authMethod == AuthMethod.OIDC) {
+                lens.viewFor(actor).pages
+            } else {
+                ReadLens.NOTHING
+            }
+        }
+
+    @Bean
     fun designDraftInventory(jdbc: NamedParameterJdbcTemplate): DesignDraftInventory = DesignDraftInventory(jdbc.jdbcOperations)
 
     @Bean

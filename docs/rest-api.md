@@ -434,6 +434,12 @@ for it (dashboards §4.3). The audit row carries the same word, never the column
 
 ### 5.11 Purge pipeline draft
 
+A private page reference also refuses removal with `409 pipeline.version.pinned`. A version check matches the
+exact pin. Entity removal checks every version. Only visible private versions appear in
+`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty.
+Concealed and staged references still block removal. Their identities and counts stay private.
+
+
 ```
 POST /pipelines/{id}/draft/discard
 If-Match: <the draft's body_hash>
@@ -457,6 +463,12 @@ same way (any version for a sole-draft purge). Refusal
 precedes all deletion and preserves executions, hash and pointer.
 
 ### 5.12 Discard pipeline version
+
+A private page reference also refuses removal with `409 pipeline.version.pinned`. A version check matches the
+exact pin. Entity removal checks every version. Only visible private versions appear in
+`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty.
+Concealed and staged references still block removal. Their identities and counts stay private.
+
 
 ```
 POST /pipelines/{id}/versions/{v}/discard
@@ -492,6 +504,12 @@ a present-but-DRAFT one `409 pipeline.release.dependency_not_released` in §5.10
 Response: `200 OK` with the pipeline's full shape.
 
 ### 5.14 Purge pipeline version
+
+A private page reference also refuses removal with `409 pipeline.version.pinned`. A version check matches the
+exact pin. Entity removal checks every version. Only visible private versions appear in
+`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty.
+Concealed and staged references still block removal. Their identities and counts stay private.
+
 
 ```
 DELETE /pipelines/{id}/versions/{v}
@@ -562,6 +580,12 @@ runs when none was ever recorded. This is what the UI's release dialog and versi
 read.
 
 ### 5.6 Delete pipeline (the entity purge)
+
+A private page reference also refuses removal with `409 pipeline.version.pinned`. A version check matches the
+exact pin. Entity removal checks every version. Only visible private versions appear in
+`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty.
+Concealed and staged references still block removal. Their identities and counts stay private.
+
 
 ```
 DELETE /pipelines/{id}?include_exclusive_draft_templates=false
@@ -3979,6 +4003,7 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-25 | v2.158 | #1348 | §§5.6, 5.11, 5.12 and 5.14 describe private page pin refusals. |
 | 2026-12-18 | v2.157 | 1293 (#1293 round 6) | **§16.5:** request-only key checks preserve the public JWK write order under the installation lock. |
 | 2026-12-18 | v2.156 | 1293 (#1293 round 6) | **§16.5:** exact retries of System provider create, Business client create and service key commands return the stored receipt before live credential checks or outbound requests. |
 | 2026-12-18 | v2.155 | 1293 (#1293 round 5) | **§16.5:** a service key pin no longer accepts `approved_origins` (an unknown field, `400`); new `400` codes `private_or_symmetric_key_forbidden`, `invalid_public_key`, `managed_jwks_origin_not_approved`, `managed_jwks_kid_missing` and `native_redirect_not_approved`; key-set and native-return origins come from configuration. No route or permission changes. |

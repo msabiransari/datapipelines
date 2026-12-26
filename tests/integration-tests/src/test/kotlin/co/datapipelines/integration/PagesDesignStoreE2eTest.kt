@@ -2,6 +2,7 @@ package co.datapipelines.integration
 
 import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.pages.DesignFleetFence
+import co.datapipelines.application.pages.DesignPinLookup
 import co.datapipelines.application.pages.DesignWriter
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
@@ -26,6 +27,9 @@ import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.PostgresDesignRepository
 import co.datapipelines.pages.PrivateDesignIndex
+import co.datapipelines.pipeline.PageBlockers
+import co.datapipelines.pipeline.PageVersionPin
+import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.guard.WriterBusy
 import io.kotest.assertions.throwables.shouldThrow
@@ -527,6 +531,37 @@ class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
         counts.nonDeletedCounts(id) shouldBe mapOf("pages" to 1, "shapes" to 1)
         stage(sql, id, "page", "Questions", 1)
         counts.nonDeletedCounts(id) shouldBe mapOf("pages" to 2, "shapes" to 1)
+    }
+
+    @Test
+    fun `page references hide working and staged addresses but still block lifecycle changes`() {
+        val target = newWorkspace()
+        val key = target.workspaceId
+        val sql = JdbcTemplate(source)
+        val open = DesignPinLookup(sql, true) { ReadLens.Everything }
+        val closed = DesignPinLookup(sql, false) { ReadLens.Everything }
+        val limited = DesignPinLookup(sql, true) { ReadLens.NOTHING }
+        val evidence = PageBlockers(listOf(PageVersionPin(target.id, 1)))
+        val concealed = PageBlockers(concealed = true)
+        val pins = """[{"family":"pipeline","name":"reports/public","version":7}]"""
+        admin.userId shouldBe actor
+        firstSave(target)
+        open.pins(key, "reports/public", null) shouldBe PageBlockers()
+        sql.update("UPDATE page_versions SET pins_json=?::jsonb WHERE workspace_id=?", pins, key) shouldBe 1
+        open.pins(key, "reports/public", 7) shouldBe evidence
+        closed.pins(key, "reports/public", 7) shouldBe concealed
+        open.pins(key, "reports/public", 8) shouldBe PageBlockers()
+        open.pins(key, "reports/public", null) shouldBe evidence
+        open.pins(UUID.randomUUID(), "reports/public", 7) shouldBe PageBlockers()
+        sql.update("UPDATE page_versions SET status='RELEASED',released_at=now(),released_by=? WHERE workspace_id=?", actor, key) shouldBe 1
+        closed.pins(key, "reports/public", 7) shouldBe evidence
+        limited.pins(key, "reports/public", 7) shouldBe concealed
+        stage(sql, key, "page", "Elsewhere", 2)
+        val stagedPins = pins.replace("public", "confined")
+        sql.update("UPDATE promotion_staged_version SET pins_json=?::jsonb WHERE workspace_id=?", stagedPins, key) shouldBe 1
+        open.pins(key, "reports/confined", 7) shouldBe concealed
+        open.pins(key, "reports/confined", 8) shouldBe PageBlockers()
+        open.pins(key, "reports/confined", null) shouldBe concealed
     }
 
     private fun stage(

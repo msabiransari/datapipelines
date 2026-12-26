@@ -35,6 +35,34 @@ class DesignReferences(
         }
     }
 
+    /** A staged version has no ordinary address. Read only the existence of a matching pin. */
+    fun stagedPagePins(
+        family: String,
+        name: String,
+        version: Int?,
+    ): Boolean {
+        require(family == "pipeline" || family == "shape")
+        val query =
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM promotion_staged_version v CROSS JOIN LATERAL jsonb_array_elements(v.pins_json) p
+                 WHERE v.workspace_id = ? AND v.family = 'page'
+                   AND p->>'family' = ? AND p->>'name' = ? AND (?::int IS NULL OR (p->>'version')::int = ?)
+            )
+            """.trimIndent()
+        return db.prepareStatement(query).use { statement ->
+            statement.setObject(1, workspaceId)
+            statement.setString(2, family)
+            statement.setString(NAME_ARG, name)
+            statement.setObject(ENTITY_ONLY_ARG, version)
+            statement.setObject(VERSION_ARG, version)
+            statement.executeQuery().use { rows ->
+                check(rows.next())
+                rows.getBoolean(1)
+            }
+        }
+    }
+
     /** Include drafts and retained pins. A null [version] checks the entire named entity. */
     fun pagePins(
         family: String,
