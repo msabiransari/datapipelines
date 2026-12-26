@@ -1,16 +1,25 @@
 package co.datapipelines.web.config
 
 import co.datapipelines.application.lens.PromoterLens
+import co.datapipelines.application.pages.ClosedDesignReader
 import co.datapipelines.application.pages.DesignBrowser
+import co.datapipelines.application.pages.DesignCommands
 import co.datapipelines.application.pages.DesignCompatibility
+import co.datapipelines.application.pages.DesignCompilation
 import co.datapipelines.application.pages.DesignPinLookup
+import co.datapipelines.application.pages.DesignWriter
 import co.datapipelines.application.promotion.PromotionStagedVersionRepository
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.pages.DesignInventory
 import co.datapipelines.pages.DesignKind
+import co.datapipelines.pages.Pages
+import co.datapipelines.pages.PagesPresentations
+import co.datapipelines.pages.ProtectedSelectionPort
 import co.datapipelines.pipeline.AuthoringGuard
+import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.PipelinePageReferences
+import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.ReadLens
 import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization
 import org.springframework.context.annotation.Bean
@@ -23,6 +32,29 @@ import org.springframework.security.core.context.SecurityContextHolder
 /** The pre-migration inventory is provisional. No private Pages consumer can bypass this bean on normal boot. */
 @Configuration(proxyBeanMethods = false)
 class PagesAdmissionConfiguration {
+    @Bean
+    fun designCompilation(
+        pipelines: PipelineRepository,
+        properties: PagesProperties,
+        org: OrgContext,
+    ): DesignCompilation =
+        DesignCompilation(
+            Pages.compiler(),
+            pipelines,
+            ClosedDesignReader(),
+            properties.designLimits(),
+            PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String),
+        )
+
+    @Bean
+    fun designCommands(
+        writer: DesignWriter,
+        compilation: DesignCompilation,
+        compatibility: DesignCompatibility,
+        guard: AuthoringGuard,
+        selection: ProtectedSelectionPort,
+    ): DesignCommands = DesignCommands(writer, compilation, compatibility, guard.developmentPosture, selection)
+
     @Bean
     @org.springframework.context.annotation.DependsOn("designCompatibility")
     fun designBrowser(

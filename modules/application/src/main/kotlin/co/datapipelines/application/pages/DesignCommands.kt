@@ -8,11 +8,13 @@ import co.datapipelines.pages.DesignHead
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.DesignOperation
 import co.datapipelines.pages.DesignRepository
+import co.datapipelines.pages.DesignStatus
 import co.datapipelines.pages.DesignTransition
 import co.datapipelines.pages.DesignVersion
 import co.datapipelines.pages.ExpectedDesign
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PostgresDesignRepository
+import co.datapipelines.pages.ProtectedSelectionPort
 import co.datapipelines.typesystem.DatapipelinesException
 import java.sql.Connection
 import java.util.UUID
@@ -30,6 +32,7 @@ class DesignCommands(
     private val compilation: DesignCompilation,
     private val admission: DesignAdmission,
     private val authoring: Boolean,
+    private val selection: ProtectedSelectionPort,
 ) {
     fun validate(
         address: DesignAddress,
@@ -75,6 +78,9 @@ class DesignCommands(
                 val result = compilation.compile(db, address, DesignOperation.RELEASE, BodyOrigin.STORED, version.canonical)
                 val compiled = result.requireCandidate()
                 if (compiled.design.digest != version.digest) conflict(address.kind)
+            }
+            if (operation == DesignTransition.SWITCH && version.status == DesignStatus.RELEASED) {
+                checkDirectSelection(selection, version)
             }
             repository.transition(address, expected, operation, actor)
         }

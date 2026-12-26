@@ -1512,6 +1512,9 @@ object PipelineErrorCodes {
          */
         const val PROMOTION_STEPS_UNSUPPORTED = "pipeline.promotion.steps_unsupported"
 
+        /** §13.13 — 409: the protected selection guard refused or could not classify a direct pointer switch. */
+        const val PROMOTION_ACTIVATION_CONFLICT = "pipeline.promotion.activation_conflict"
+
         /** §13.13 (#523, R10) — 409: a push without `envelope_version: 1` — an older sender; refused whole, nothing written. */
         const val PROMOTION_SENDER_OUTDATED = "pipeline.promotion.sender_outdated"
 

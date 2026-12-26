@@ -1,6 +1,9 @@
 package co.datapipelines.integration
 
+import co.datapipelines.application.pages.DesignCommands
 import co.datapipelines.application.pages.DesignCompatibility
+import co.datapipelines.application.pages.DesignCompilation
+import co.datapipelines.application.pages.DesignEdit
 import co.datapipelines.application.pages.DesignFleetFence
 import co.datapipelines.application.pages.DesignPinLookup
 import co.datapipelines.application.pages.DesignWriter
@@ -25,15 +28,23 @@ import co.datapipelines.pages.DesignVersion
 import co.datapipelines.pages.ExpectedDesign
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesCapabilities
+import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PostgresDesignRepository
 import co.datapipelines.pages.PrivateDesignIndex
+import co.datapipelines.pages.ProtectedSelectionPort
+import co.datapipelines.pages.SelectionDecision
+import co.datapipelines.pages.SelectionImpact
+import co.datapipelines.pages.SelectionMode
 import co.datapipelines.pipeline.PageBlockers
 import co.datapipelines.pipeline.PageVersionPin
+import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.guard.WriterBusy
+import co.datapipelines.web.api.ApiErrorCatalog
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.context.ApplicationContext
@@ -130,6 +141,89 @@ class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
             PostgresDesignRepository(it, admissionFor(target.workspaceId), authoring = true).saveDraft(target, first, null, actor)
         }
     }
+
+    @Test
+    fun `a direct page switch refuses protected and uncertain impact before selection and can retry`() {
+        val target = newWorkspace()
+        val compiler = context.getBean(DesignCompilation::class.java)
+        val fleet = context.getBean(DesignCompatibility::class.java)
+        var decision: SelectionDecision = SelectionDecision.Allowed
+        val classify =
+            ProtectedSelectionPort { request ->
+                request.mode shouldBe SelectionMode.DIRECT
+                request.workspaceId shouldBe target.workspaceId.toString()
+                request.candidate.version shouldBe 1
+                request.resultingGraph shouldBe listOf(request.candidate)
+                decision
+            }
+        val commands = DesignCommands(writer, compiler, fleet, true, classify)
+        val before = readSelected(target, 1)
+        val first = commands.save(DesignEdit(target, actor, null), PagesAuthorityFixtures.staticPage("/old"))
+        before shouldBe null
+        val digest = requireNotNull(readSelected(target, 1)).digest
+        val old = commands.change(target, ExpectedDesign(1, digest, first.revision), DesignTransition.RELEASE, actor)
+        val second = commands.save(DesignEdit(target, actor, null), PagesAuthorityFixtures.staticPage("/new"))
+        val next = requireNotNull(readSelected(target, 2))
+        val live = commands.change(target, ExpectedDesign(2, next.digest, second.revision), DesignTransition.RELEASE, actor)
+        live.currentVersion shouldBe 2
+        val working = commands.save(DesignEdit(target, actor, null), PagesAuthorityFixtures.staticPage("/pending"))
+        val expected = ExpectedDesign(1, digest, working.revision)
+        val sql = JdbcTemplate(source)
+        admin.userId shouldBe actor
+        stage(sql, target.workspaceId, "page", "PendingPeer", 4)
+        val original = selectionState(sql, target)
+        val snapshot = requireNotNull(readSelected(target, 2))
+        old.currentVersion shouldBe 1
+        for (impact in SelectionImpact.entries) {
+            decision = SelectionDecision.ActivationConflict(impact)
+            val denied = shouldThrow<DatapipelinesException> { commands.change(target, expected, DesignTransition.SWITCH, actor) }
+            denied.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_ACTIVATION_CONFLICT
+            ApiErrorCatalog.statusFor(denied.code).value() shouldBe 409
+            readSelected(target, 1)?.head shouldBe working
+            selectionState(sql, target) shouldBe original
+            readSelected(target, 2)?.digest shouldBe snapshot.digest
+        }
+        decision = SelectionDecision.ProviderUnavailable
+        val outage = shouldThrow<DatapipelinesException> { commands.change(target, expected, DesignTransition.SWITCH, actor) }
+        outage.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+        readSelected(target, 1)?.head shouldBe working
+        selectionState(sql, target) shouldBe original
+        decision = SelectionDecision.Allowed
+        val result = commands.change(target, expected, DesignTransition.SWITCH, actor)
+        result.currentVersion shouldBe 1
+        result.revision shouldBe working.revision + 1
+        selectionState(sql, target) shouldNotBe original
+        readSelected(target, 2)?.head shouldBe result
+    }
+
+    /** Each read outside the command opens its own metadata connection. Compare every column, including hashes and timestamps. */
+    private fun selectionState(
+        sql: JdbcTemplate,
+        target: DesignAddress,
+    ): String =
+        requireNotNull(
+            sql.queryForObject(
+                """
+                SELECT jsonb_build_array(
+                    (SELECT to_jsonb(h) FROM pages h WHERE h.workspace_id=? AND h.id=?),
+                    (SELECT jsonb_agg(to_jsonb(v) ORDER BY version) FROM page_versions v WHERE v.workspace_id=? AND v.object_id=?),
+                    (SELECT jsonb_agg(to_jsonb(s) ORDER BY version) FROM promotion_staged_version s WHERE s.workspace_id=?)
+                )::text
+                """.trimIndent(),
+                String::class.java,
+                target.workspaceId,
+                target.id,
+                target.workspaceId,
+                target.id,
+                target.workspaceId,
+            ),
+        )
+
+    private fun readSelected(
+        address: DesignAddress,
+        number: Int,
+    ): DesignVersion? =
+        source.connection.use { PostgresDesignRepository(it, admissionFor(address.workspaceId), true).find(address, number) }
 
     @Test
     fun `private design names are scoped before deriving folders counts and peer releases`() {

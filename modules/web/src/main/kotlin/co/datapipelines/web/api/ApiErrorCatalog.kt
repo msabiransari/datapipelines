@@ -852,6 +852,7 @@ private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
         // §13.13 (#523, promotion-tree-walk) — nine codes of the stepped promotion, each its own row (025 A2): eight
         // 409 refusals like the family default, and step_malformed a 400 — a step that cannot be read is a bad
         // request, and no state of the target would make it valid.
+        PipelineErrorCodes.Versioning.PROMOTION_ACTIVATION_CONFLICT to HttpStatus.CONFLICT,
         PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED to HttpStatus.CONFLICT,
         PipelineErrorCodes.Versioning.PROMOTION_SENDER_OUTDATED to HttpStatus.CONFLICT,
         PipelineErrorCodes.Versioning.PROMOTION_RECEIPT_CONFLICT to HttpStatus.CONFLICT,
