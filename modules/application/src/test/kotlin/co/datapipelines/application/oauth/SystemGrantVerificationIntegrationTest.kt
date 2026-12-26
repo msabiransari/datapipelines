@@ -158,6 +158,8 @@ class SystemGrantVerificationIntegrationTest {
         val ENDINGS: List<Pair<String, (SystemOauthWorld) -> Unit>> =
             listOf(
                 "sign_in_not_live" to { w -> w.signOut(w.last) },
+                "password_change_due" to
+                    { w -> w.owner.update("UPDATE public.users SET must_change_password = TRUE WHERE id = ?", w.member) },
                 "client_not_active" to { w ->
                     w.owner.update("UPDATE public.oauth_system_clients SET state = 'DISABLED' WHERE id = ?", w.browser)
                 },

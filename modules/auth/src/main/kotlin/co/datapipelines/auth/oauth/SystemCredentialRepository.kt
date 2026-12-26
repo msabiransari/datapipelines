@@ -71,6 +71,15 @@ class SystemCredentialRepository(
             ) { rs, _ -> ClientServiceRow(rs.getObject("user_id", UUID::class.java), rs.getLong("revision"), rs.getBoolean("active")) }
             .singleOrNull()
 
+    /** Whether [userId] still signs in with a one-time password and must replace it before anything else (auth.md §5A.4). */
+    fun owesPasswordChangeForShare(userId: UUID): Boolean =
+        jdbc
+            .query(
+                "SELECT must_change_password FROM public.users WHERE id = :id FOR SHARE",
+                mapOf("id" to userId),
+            ) { rs, _ -> rs.getBoolean("must_change_password") }
+            .singleOrNull() != false
+
     /** Whether the human owner of a registration is still an active member of this installation. */
     fun isActiveHumanForShare(userId: UUID): Boolean =
         jdbc

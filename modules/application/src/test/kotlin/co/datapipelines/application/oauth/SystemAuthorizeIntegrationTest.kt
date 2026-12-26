@@ -81,6 +81,9 @@ class SystemAuthorizeIntegrationTest {
             }
             world.ownerEpoch = 2
             world.replicaA.backend.authorize(world.authorizeRequest(), signIn) shouldBe returned(OauthError.ACCESS_DENIED)
+            world.ownerEpoch = 1
+            world.owner.update("UPDATE public.users SET must_change_password = TRUE WHERE id = ?", world.member)
+            world.replicaA.backend.authorize(world.authorizeRequest(), signIn) shouldBe returned(OauthError.ACCESS_DENIED)
             world.assertNothingWritten()
         }
     }

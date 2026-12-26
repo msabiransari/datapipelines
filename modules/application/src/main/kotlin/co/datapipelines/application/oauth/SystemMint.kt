@@ -109,7 +109,7 @@ internal class SystemMint(
     }
 
     companion object {
-        const val GRANT_ISSUED = "oauth.grant.issued"
+        const val GRANT_ISSUED = "auth.oauth_grant.issued"
 
         /** The fixed life of a resource token (dp-auth-spec §4); a parent that ends sooner shortens it. */
         val TOKEN_LIFE: Duration = Duration.ofMinutes(15)

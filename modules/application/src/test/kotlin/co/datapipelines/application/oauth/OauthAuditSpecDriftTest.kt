@@ -5,12 +5,12 @@ import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 
-/** The issuer key events written to `audit_log.event` are exactly the ones both audit catalogues list (#1239). */
-class IssuerKeyAuditSpecDriftTest {
+/** The OAuth events written to `audit_log.event` are exactly the ones both audit catalogues list (#1239). */
+class OauthAuditSpecDriftTest {
     @Test
     fun `the declared events are exactly the documented ones`() {
-        withClue("docs/auth.md 10.1") { documented("docs/auth.md", "### 10.1 Events", "### 10.1A") shouldBe IssuerKeyAudit.ALL }
-        withClue("docs/enums.md 15") { documented("docs/enums.md", "## 15.", "## 16.") shouldBe IssuerKeyAudit.ALL }
+        withClue("docs/auth.md 10.1") { documented("docs/auth.md", "### 10.1 Events", "### 10.1A") shouldBe DECLARED }
+        withClue("docs/enums.md 15") { documented("docs/enums.md", "## 15.", "## 16.") shouldBe DECLARED }
     }
 
     private fun documented(
@@ -30,6 +30,7 @@ class IssuerKeyAuditSpecDriftTest {
     }
 
     private companion object {
-        val ROW = Regex("^\\|\\s*`(auth\\.oauth_issuer_key\\.[a-z_]+)`", RegexOption.MULTILINE)
+        val DECLARED = IssuerKeyAudit.ALL + SystemAuthorizationFlow.CODE_ISSUED + SystemMint.GRANT_ISSUED
+        val ROW = Regex("^\\|\\s*`(auth\\.oauth_[a-z_]+\\.[a-z_]+)`", RegexOption.MULTILINE)
     }
 }

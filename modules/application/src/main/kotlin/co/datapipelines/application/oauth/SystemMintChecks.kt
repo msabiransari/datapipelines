@@ -63,6 +63,9 @@ internal class SystemMintChecks(
         if (!LiveBindingPin.judge(pin.memberId, login.method, login.bindingPin, directory).admits) {
             refuse(denied, "login_binding_inactive")
         }
+        if (login.method == LoginMethod.PWD && credentials.owesPasswordChangeForShare(pin.memberId)) {
+            refuse(denied, "password_change_due")
+        }
         return ceremonies.find(pin.ceremonyId) ?: refuse(denied, "sign_in_not_live")
     }
 

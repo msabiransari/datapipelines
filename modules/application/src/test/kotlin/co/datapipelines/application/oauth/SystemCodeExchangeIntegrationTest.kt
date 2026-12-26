@@ -95,6 +95,7 @@ class SystemCodeExchangeIntegrationTest {
         val changes =
             mapOf<String, (SystemOauthWorld) -> Unit>(
                 "sign-out" to { it.signOut(it.last) },
+                "password" to { it.owner.update("UPDATE public.users SET must_change_password = TRUE WHERE id = ?", it.member) },
                 "factor" to { it.owner.update("UPDATE public.member_authenticators SET epoch = 2 WHERE member_id = ?", it.member) },
                 "client" to { it.owner.update("UPDATE public.oauth_system_clients SET incarnation = 2 WHERE id = ?", it.browser) },
                 "owner" to { it.ownerEpoch = 2 },

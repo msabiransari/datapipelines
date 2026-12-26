@@ -393,6 +393,8 @@ Pre-created and fixed: the three member roles are the ONLY roles an `mcp` key ca
 | `auth.user.created` | Admin created a local account ([Auth §5A.1](auth.md#5a1-accounts); details carry the acting admin) |
 | `auth.user.unlocked` | Admin cleared a local account's lockout ([Auth §5A.3](auth.md#5a3-lockout)) |
 | `auth.logout` | User logged out (cookie cleared) |
+| `auth.oauth_code.issued` | A signed-in member's authorization request was allowed and one short-lived code was issued (#1239). `details`: `client_id`, `code_id`, `workspace_id`; never the code or its digest |
+| `auth.oauth_grant.issued` | A System resource token was issued, in the transaction that stored its grant (#1239). `details`: `client_id`, `grant_id`, `grant_type`, `scope`, `workspace_id` (empty for an instance token); never the token |
 | `auth.oauth_issuer_key.command_accepted` | A host operator's request to rotate or revoke a token signing key was accepted, once per command id (#1239). `details`: `command_id`, `action`, `side`, `kid`, `reason_code`, `host_operator`, `correlation_id`; never key material or the operator's evidence |
 | `auth.oauth_issuer_key.rotated` | An accepted rotation took effect: a replacement signs, the old key verifies only until its last token has expired (#1239). `details`: the accepted row's fields without `action`, plus `replacement_kid` and the applying `executor` |
 | `auth.oauth_issuer_key.revoked` | An accepted revocation took effect: the key neither signs nor verifies from this commit and its private material is erased (#1239). `details`: as for a rotation; no `replacement_kid` when the replacement is still owed or none was needed |

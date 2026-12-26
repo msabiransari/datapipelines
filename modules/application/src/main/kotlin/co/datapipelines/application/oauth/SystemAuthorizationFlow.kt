@@ -343,7 +343,7 @@ internal class SystemAuthorizationFlow(
     private fun attemptContext(id: UUID): String = "oauth-attempt-state:$id"
 
     companion object {
-        const val CODE_ISSUED = "oauth.code.issued"
+        const val CODE_ISSUED = "auth.oauth_code.issued"
         private const val OPERATION = "authorize"
     }
 }
