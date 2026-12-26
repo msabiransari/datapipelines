@@ -49,7 +49,59 @@ class SavedPageReadsE2eTest : SharedOneProviderOidcE2eBase() {
     }
 
     @Test
-    fun `the saved version pins the private document and the next read observes a revoked membership`() {
+    fun `a viewer browses only the selected workspace and malformed version pins never disclose the saved design`() {
+        val (session, seed) = reader()
+        val detail = readAs(session, seed.detail)
+        detail.statusCode() shouldBe 200
+        detail.asString() shouldContain seed.digest
+        readAs(session, seed.root).asString() shouldContain seed.name
+        for (uri in listOf(seed.tree, "${seed.tree}/search?q=${seed.name}")) {
+            val result = readAs(session, uri, "application/json")
+            result.statusCode() shouldBe 200
+            result.getHeader("Cache-Control") shouldContain "no-store"
+            result.jsonPath().getList<String>("data.nodes.href") shouldBe listOf(seed.detail)
+            result.asString() shouldNotContain seed.digest
+            result.asString() shouldNotContain "Welcome"
+            val sibling = uri.replace(seed.address.workspaceId.toString(), UUID.randomUUID().toString())
+            val concealed = readAs(session, sibling, "application/json")
+            concealed.statusCode() shouldBe 404
+            concealed.jsonPath().getString("error.code") shouldBe "workspace.not_found"
+            concealed.asString() shouldNotContain seed.name
+        }
+        standalone(readAs(session, seed.sample), 200)
+        for (value in listOf("0", "-1", "01", "2147483648", "1.0", "1e0", "")) {
+            standalone(readAs(session, "${seed.detail}/sample?version=$value&hash=${seed.digest}"), 400)
+        }
+        for (value in listOf("", "g".repeat(64), "A".repeat(64), seed.digest.drop(1), "${seed.digest}0")) {
+            standalone(readAs(session, "${seed.detail}/sample?version=1&hash=$value"), 400)
+        }
+        standalone(readAs(session, "${seed.sample}&hash=${seed.digest}"), 400)
+        standalone(readAs(session, "${seed.detail}/sample?hash=${seed.digest}"), 400)
+        standalone(readAs(session, "${seed.detail}/sample?version=1"), 400)
+        standalone(readAs(session, "${seed.detail}/sample?version=2&hash=${seed.digest}"), 404)
+        standalone(readAs(session, seed.absent().sample), 404)
+        standalone(readAs(session, seed.sample), 200)
+    }
+
+    private fun readAs(
+        session: String,
+        url: String,
+        accept: String = "text/html",
+    ) = given()
+        .port(port)
+        .cookie(E2eSession.COOKIE, session)
+        .redirects()
+        .follow(false)
+        .accept(accept)
+        .get(url)
+
+    private data class Reader(
+        val session: String,
+        val seed: SavedRoutes,
+        val actor: UUID,
+    )
+
+    private fun reader(): Reader {
         val sql = JdbcTemplate(dataSource)
         val actor = UUID.randomUUID()
         val workspace = UUID.randomUUID()
@@ -64,18 +116,19 @@ class SavedPageReadsE2eTest : SharedOneProviderOidcE2eBase() {
         sql.update("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'viewer')", workspace, actor)
         val session = E2eSession.jwt(SharedApp.jwtSecret, actor.toString(), email, workspace = "w-$workspace")
         val seed = SavedPageFixture(context).seed(workspace.toString(), actor.toString())
+        return Reader(session, seed, actor)
+    }
+
+    @Test
+    fun `the saved version pins the private document and the next read observes a revoked membership`() {
+        val (session, seed, actor) = reader()
+        val sql = JdbcTemplate(dataSource)
+        val workspace = seed.address.workspaceId
         val route = seed.detail
         val query = seed.query
         val digest = seed.digest
 
-        fun read(url: String) =
-            given()
-                .port(port)
-                .cookie(E2eSession.COOKIE, session)
-                .redirects()
-                .follow(false)
-                .accept("text/html")
-                .get(url)
+        fun read(url: String) = readAs(session, url)
         val detail = read(route)
         detail.statusCode() shouldBe 200
         detail.asString() shouldContain digest
@@ -103,6 +156,24 @@ class SavedPageReadsE2eTest : SharedOneProviderOidcE2eBase() {
         response.getHeader("Content-Length") shouldBe response.asByteArray().size.toString()
         val label = PagesTextKey.STATUS_UNAUTHORIZED
         val document = Pages.statusDocuments().render(401, label, label, null, PagesPresentations.productionDefault(null))
+        if (status != 200) {
+            val title =
+                when (status) {
+                    400 -> PagesTextKey.STATUS_BAD_REQUEST
+                    401 -> PagesTextKey.STATUS_UNAUTHORIZED
+                    403 -> PagesTextKey.STATUS_FORBIDDEN
+                    404 -> PagesTextKey.STATUS_NOT_FOUND
+                    409 -> PagesTextKey.STATUS_CHANGED
+                    else -> error("Unspecified sample refusal $status")
+                }
+            val expected = Pages.statusDocuments().render(status, title, title, null, PagesPresentations.productionDefault(null))
+            response.asByteArray().contentEquals(expected.body) shouldBe true
+            (response.asByteArray().size <= 4096) shouldBe true
+            response.asString() shouldNotContain "Welcome"
+        }
+        for (header in listOf("Content-Security-Policy", "Referrer-Policy", "X-Frame-Options", "X-Content-Type-Options", "X-Robots-Tag")) {
+            response.headers().getValues(header).size shouldBe 1
+        }
         response.getHeader("Content-Security-Policy") shouldBe document.contentSecurityPolicy
         response.getHeader("Referrer-Policy") shouldBe "no-referrer"
         response.getHeader("X-Frame-Options") shouldBe "SAMEORIGIN"
