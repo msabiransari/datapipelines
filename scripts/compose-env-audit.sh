@@ -182,7 +182,7 @@ pages_stock_boot() (
     { echo "Expected a fresh Pages lane project and loopback port" >&2; exit 2; }
   case ${PAGES_PENDING_CONTROLS:-0} in
     0) ;;
-    1|receiver|retained|upgrade|writer)
+    1|receiver|retained|upgrade|writer|races|budget|reverse)
       [[ -n ${PAGES_PEER_IMAGE:-} ]] || { echo "Admission checks need a peer image" >&2; exit 2; }
       ;;
     *) echo "Unknown Pages boot group" >&2; exit 2 ;;
@@ -216,6 +216,30 @@ volumes:
   redis-data:
     name: ${COMPOSE_PROJECT_NAME:?}-redis-data
 YAML
+  # Keep the daemon defaults intact when its automatic bridge pool is full.
+  # Only this launcher's private project receives the explicitly allocated range.
+  if [[ -n ${PAGES_FIXTURE_SUBNET:-} ]]; then
+    python3 - "$PAGES_FIXTURE_SUBNET" <<'PY'
+from ipaddress import IPv4Network
+import json
+import subprocess
+import sys
+
+subnet = IPv4Network(sys.argv[1])
+if not subnet.subnet_of(IPv4Network("10.0.0.0/8")) or subnet.prefixlen != 27:
+    sys.exit("Expected a single private /27")
+routes = json.loads(subprocess.check_output(["ip", "-4", "-j", "route", "show", "table", "all"]))
+if any(subnet.overlaps(IPv4Network(row["dst"], strict=False)) for row in routes if row.get("dst", "default") != "default"):
+    sys.exit("Conflicting route for the proposed rehearsal subnet")
+PY
+    cat >>"$LOCAL_BUILD" <<'YAML'
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${PAGES_FIXTURE_SUBNET:?}
+YAML
+  fi
   if [[ -n ${1:-} ]]; then
     pages_chart_inputs "$1" "$2"
   fi
@@ -307,6 +331,7 @@ import io
 import json
 import os
 from pathlib import Path
+import select
 import subprocess
 import zipfile
 import sys
@@ -597,7 +622,16 @@ public final class PrivateSave {
             var actor = UUID.fromString(args[1]);
             var page = new DesignAddress(workspace, DesignKind.PAGE, UUID.fromString(args[2]));
             var edit = new DesignEdit(page, actor, args[3].equals("new") ? null : args[3]);
-            var body = Files.readAllBytes(Path.of("/command/body.json"));
+            var body = Files.readAllBytes(Path.of("/body.json"));
+            if (args.length > 4) {
+                var gate = Path.of("/tmp/go");
+                System.out.println("PRIVATE_READY " + ProcessHandle.current().pid());
+                long end = System.nanoTime() + 90_000_000_000L;
+                while (!Files.isRegularFile(gate)) {
+                    if (System.nanoTime() > end) throw new IllegalStateException("Missing save signal");
+                    Thread.sleep(50);
+                }
+            }
             try {
                 var saved = real.save(edit, body);
                 System.out.println("PRIVATE_COMMIT " + saved.getRevision());
@@ -618,6 +652,72 @@ public final class PrivateSave {
 """)
     subprocess.run(["javac", "-proc:none", "-cp", f"{local}/classes:{local}/lib/*", str(client)], check=True, timeout=60)
     return local
+
+
+class DeploymentSession:
+    """Keep one operator backend live across peer terminations, readiness and final readback."""
+    def __init__(self, db: str):
+        self.db = db
+        self.process = None
+
+    def __enter__(self):
+        self.process = subprocess.Popen(["docker", "exec", "-i", database, "sh", "-c",
+                                         'exec psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$1"', "fence", self.db],
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.pid = int(self.execute("SELECT pg_backend_pid()"))
+        return self
+
+    def execute(self, sql: str, timeout: int = 10) -> str:
+        self.process.stdin.write(sql + ";\n")
+        self.process.stdin.flush()
+        if not select.select([self.process.stdout], [], [], timeout)[0]:
+            sys.exit("Operator statement did not answer within the fixture deadline")
+        line = self.process.stdout.readline()
+        if not line:
+            sys.exit("Operator connection closed")
+        return line.strip()
+
+    def __exit__(self, *exc):
+        self.process.stdin.close()
+        try:
+            self.process.wait(timeout=10)
+        finally:
+            self.process.stdout.close()
+
+
+def await_blocker(db: str, blocker: int, fragment: str) -> int:
+    """Observe a real SQL wait, never infer a blocked peer from a delayed response."""
+    limit = time.monotonic() + 12
+    while time.monotonic() < limit:
+        victim = query(f"""SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'
+                           AND {blocker}=ANY(pg_blocking_pids(pid)) AND query ILIKE '%{fragment}%';""", db)
+        if victim.isdecimal():
+            print("backend", victim, "blocked by", blocker, fragment, flush=True)
+            return int(victim)
+        time.sleep(0.07)
+    sys.exit("No PostgreSQL wait observed: " + fragment)
+
+
+def inventory_admission(session, maximum: int) -> bool:
+    """Independent read under the deployment lock, including staged bytes and rollback candidates."""
+    rows = session.execute("""
+        SELECT json_build_object(
+            'ordinary', (SELECT coalesce(json_agg(json_build_array(schema_format,body_hash,body_json)),'[]') FROM page_versions),
+            'overlay', (SELECT coalesce(json_agg(json_build_array(format_version,body_hash,
+                          convert_from(portable_bytes,'UTF8')::jsonb->'definition')),'[]')
+                        FROM promotion_staged_version WHERE family='page'))
+    """)
+    state = json.loads(rows)
+    formats = []
+    for version, digest, body in state["ordinary"] + state["overlay"]:
+        expected = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        if expected != digest or version != (2 if "demo" in body else 1):
+            sys.exit("Operator could not decode a retained version")
+        formats.append(version)
+    if not formats:
+        sys.exit("Operator admission would be vacuous")
+    print("Admission under fence", session.pid, "formats", sorted(formats), "proposed", maximum, flush=True)
+    return max(formats) <= maximum
 
 
 def writer_controls() -> None:
@@ -642,40 +742,75 @@ def writer_controls() -> None:
               "slots": {"main": [{"id": "intro", "component": "heading@1", "props": {"text": "Welcome"}}]},
               "parameters": {}, "bindings": {}}
     sampled = dict(static, demo={"inputs": {}, "rows": {}})
-    save = location / "body.json"
-    mounted = directory / "admitted.json"
-
-    def command(case, body, fleet_bytes, digest, verdict):
+    def launch(case, address, body, fleet_bytes, digest, seconds):
+        private = directory / case
+        private.mkdir(mode=0o755)
+        save = private / "body.json"
         save.write_bytes(json.dumps(body).encode())
+        save.chmod(0o444)
+        mounted = private / "fleet.json"
         mounted.write_bytes(fleet_bytes)
+        mounted.chmod(0o444)
         inputs = base.copy()
         inputs["SPRING_DATASOURCE_URL"] = inputs["SPRING_DATASOURCE_URL"].replace("/" + original, "/" + db)
         inputs[pin] = hashlib.sha256(fleet_bytes).hexdigest()
+        if seconds:
+            inputs["DATAPIPELINES_RELEASE_DEPENDENCIES_LOCK_WAIT_SECONDS"] = str(seconds)
         env = directory / "command.env"
         with env.open("xb") as stream:
             stream.write("".join(k + "=" + v + "\n" for k, v in inputs.items()).encode())
         try:
             child = docker("create", "--name", project + "-" + case, "--label", "pages.fixture=" + project,
                            "--network", network, "--env-file", str(env), "--mount", f"type=bind,src={location},dst=/command,readonly",
+                           "--mount", f"type=bind,src={save},dst=/body.json,readonly",
                            "--mount", f"type=bind,src={mounted},dst={checked},readonly", "--entrypoint", "java", image, "-cp",
-                           "/command:/command/classes:/command/lib/*", "PrivateSave", str(workspace), str(actor), str(page), digest)
+                           "/command:/command/classes:/command/lib/*", "PrivateSave", str(workspace), str(actor), str(address), digest, *(["wait"] if seconds else []))
         finally:
             env.unlink()
         if environment(child) != inputs:
             sys.exit("Unexpected writer inputs")
+        running.add(child)
+        docker("start", child)
+        if seconds:
+            deadline = time.monotonic() + 75
+            while time.monotonic() < deadline:
+                if "PRIVATE_READY 1" in docker("logs", child):
+                    print(case, "outside service", child, "startup pin", inputs[pin], "budget", seconds, flush=True)
+                    return child
+                if docker("inspect", child, "--format", "{{.State.Running}}") != "true":
+                    sys.exit("Writer exited before its command gate: " + case)
+                time.sleep(0.3)
+            sys.exit("Writer never reached its command gate")
+        return child
+
+    def stop_peer(child):
+        if docker("inspect", child, "--format", "{{.State.Running}}") == "true":
+            docker("stop", "--time", "3", child)
+        if docker("inspect", child, "--format", "{{.State.Running}}") != "false":
+            sys.exit("Peer still running")
+        running.discard(child)
+
+    def complete(child, case, verdict):
         try:
-            docker("start", child)
             if docker("wait", child) != "0":
                 import re
                 failures = re.findall(r"(?:Caused by: |Exception in thread .main. )([\w.]+)", docker("logs", child))
                 sys.exit("Writer process failed: " + case + " " + str(failures[-4:]))
-            results = [line for line in docker("logs", child).splitlines() if line.startswith("PRIVATE_")]
-            if results != [verdict]:
-                sys.exit("Unexpected command result for " + case + ": " + str(results))
-            print(case, child, inputs[pin], verdict, flush=True)
+            records = [line for line in docker("logs", child).splitlines() if line.startswith("PRIVATE_")]
+            if records and records[0] == "PRIVATE_READY 1":
+                records = records[1:]
+            if records != [verdict]:
+                sys.exit("Unexpected command result for " + case + ": " + str(records))
+            print(case, child, verdict, flush=True)
         finally:
-            if docker("inspect", child, "--format", "{{.State.Running}}") == "true":
-                docker("stop", child)
+            stop_peer(child)
+
+    running = set()
+
+    def command(case, body, fleet_bytes, digest, verdict):
+        child = launch(case, page, body, fleet_bytes, digest, 0)
+        print(case, "startup pin", hashlib.sha256(fleet_bytes).hexdigest(), flush=True)
+        complete(child, case, verdict)
 
     def read_back(expected, version):
         row = query(f"SELECT schema_format,body_hash,body_json FROM page_versions WHERE object_id='{page}';", db)
@@ -686,15 +821,149 @@ def writer_controls() -> None:
             sys.exit("Stored digest differs from independent digest")
         return digest
 
-    command("initial", static, narrow, "new", "PRIVATE_COMMIT 1")
-    old = read_back(static, 1)
-    snapshot = private_snapshot(db)
-    command("incompatible", sampled, narrow, old, "PRIVATE_REFUSAL 409 page.incompatible schemas.page@2")
-    if private_snapshot(db) != snapshot:
-        sys.exit("Incompatible edit changed the saved state")
-    print("Refusal preserved snapshot", snapshot, flush=True)
-    command("retry", sampled, baseline, old, "PRIVATE_COMMIT 2")
-    print("Format 2 saved", read_back(sampled, 2), flush=True)
+    def signal(child):
+        docker("exec", child, "touch", "/tmp/go")
+
+    def races(order):
+        nonlocal db
+        first = uuid.uuid4()
+        body = dict(static, name="Other", route="/other")
+        complete(launch("seed_a", first, body, narrow, "new", 0), "seed_a", "PRIVATE_COMMIT 1")
+        complete(launch("seed_b", page, static, narrow, "new", 0), "seed_b", "PRIVATE_COMMIT 1")
+        old = read_back(static, 1)
+        first_hash = query(f"SELECT body_hash FROM page_versions WHERE object_id='{first}';", db)
+        preserved = private_snapshot(db)
+        key = int("4450504147455332", 16)
+        def assert_unchanged():
+            if private_snapshot(db) != preserved or read_back(static, 1) != old:
+                sys.exit("Independent observer found a partial save")
+
+        def check_fence():
+            flag = query(f"SELECT pg_try_advisory_lock({key});", db)
+            if flag != "f":
+                sys.exit("Another change could join before readmission")
+
+        def retire(peer, session, pid):
+            # A disconnected socket cannot wake a backend asleep on a PostgreSQL lock.
+            # Cancel only the observed peer in this new database under this exact holder.
+            if query(f"""SELECT pg_cancel_backend(pid) FROM pg_stat_activity
+                          WHERE datname=current_database() AND pid={pid} AND wait_event_type='Lock'
+                          AND {session.pid}=ANY(pg_blocking_pids(pid))
+                          AND query ILIKE '%pg_advisory_xact_lock_shared%';""", db) != "t":
+                sys.exit("Operator cannot cancel the identified waiting command")
+            stop_peer(peer)
+            if query(f"SELECT count(*) FROM pg_stat_activity WHERE pid={pid};", db) != "0":
+                sys.exit("Retired transaction survived shutdown")
+            assert_unchanged()
+            check_fence()
+            print("Retired, rollback independently visible with operator still fenced", pid, preserved, flush=True)
+
+        if order == "budget":
+            busy = "PRIVATE_REFUSAL 409 page.release.busy lock_wait_seconds=1"
+            with DeploymentSession(db) as authority:
+                authority.execute(f"SELECT pg_advisory_lock({key})")
+                rushed = launch("rushed", page, sampled, baseline, old, 1)
+                started = time.monotonic()
+                signal(rushed)
+                waiter = await_blocker(db, authority.pid, "pg_advisory_xact_lock_shared")
+                deadline = time.monotonic() + 6
+                while query(f"SELECT count(*) FROM pg_locks WHERE pid={waiter} AND NOT granted;", db) != "0":
+                    if time.monotonic() > deadline:
+                        sys.exit("Busy refusal missed the guard budget")
+                    time.sleep(0.05)
+                elapsed = time.monotonic() - started
+                if elapsed < 0.85 or elapsed > 4:
+                    sys.exit("Unexpected timeout duration")
+                print("Writer wait", waiter, elapsed, flush=True)
+                complete(rushed, "rushed", busy)
+                assert_unchanged()
+                check_fence()
+                if not inventory_admission(authority, 2) or authority.execute(f"SELECT pg_advisory_unlock({key})") != "t":
+                    sys.exit("Failed to reopen compatible fleet")
+                command("after_busy", sampled, baseline, old, "PRIVATE_COMMIT 2")
+                print("Retry digest", read_back(sampled, 2), flush=True)
+            return
+
+        if order == "reverse":
+            with DeploymentSession(db) as operator:
+                client = launch("downgrade_peer", page, sampled, baseline, old, 60)
+                operator.execute(f"SELECT pg_advisory_lock({key})")
+                signal(client)
+                pid = await_blocker(db, operator.pid, "pg_advisory_xact_lock_shared")
+                retire(client, operator, pid)
+                assert_unchanged()
+                check_fence()
+                if not inventory_admission(operator, 1) or operator.execute(f"SELECT pg_advisory_unlock({key})") != "t":
+                    sys.exit("Expected readable format 1")
+            command("retry_narrow", sampled, narrow, old, "PRIVATE_REFUSAL 409 page.incompatible schemas.page@2")
+            assert_unchanged()
+            eligible = dict(static, title="Still compatible")
+            command("eligible", eligible, narrow, old, "PRIVATE_COMMIT 2")
+            refreshed = read_back(eligible, 1)
+            # Isolate writer-first on a new copy still requiring only format 1.
+            prior = db
+            db = "writer_first"
+            query(f'CREATE DATABASE "{db}" OWNER "{owner}" TEMPLATE "{prior}";', "postgres")
+            client = launch("writer_first", page, sampled, baseline, refreshed, 60)
+            with DeploymentSession(db) as hold, DeploymentSession(db) as operator:
+                hold.execute(f"BEGIN; SELECT id FROM workspaces WHERE id='{workspace}' FOR NO KEY UPDATE")
+                signal(client)
+                writer = await_blocker(db, hold.pid, "FOR NO KEY UPDATE")
+                operator.process.stdin.write(f"SELECT pg_advisory_lock({key}) IS NOT NULL;\n")
+                operator.process.stdin.flush()
+                if await_blocker(db, writer, "pg_advisory_lock") != operator.pid:
+                    sys.exit("Wrong downgrade process waited")
+                hold.execute("COMMIT; SELECT 1")
+                if not select.select([operator.process.stdout], [], [], 10)[0] or not operator.process.stdout.readline().strip():
+                    sys.exit("Downgrade never obtained the deployment lock")
+                complete(client, "writer_first", "PRIVATE_COMMIT 3")
+                read_back(sampled, 2)
+                if inventory_admission(operator, 1):
+                    sys.exit("Downgrade cannot cover the new writer")
+                check_fence()
+                if not inventory_admission(operator, 2) or operator.execute(f"SELECT pg_advisory_unlock({key})") != "t":
+                    sys.exit("Healthy writers remain excluded")
+            return
+
+        with DeploymentSession(db) as operator:
+            prior = launch("old", first, dict(body, title="Before"), narrow, first_hash, 60)
+            operator.execute(f"SELECT pg_advisory_lock({key})")
+            signal(prior)
+            waiting = await_blocker(db, operator.pid, "pg_advisory_xact_lock_shared")
+            if operator.execute("SELECT count(*) FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory' AND granted") != "1":
+                sys.exit("Rollout lock disappeared")
+            retire(prior, operator, waiting)
+            replacement = launch("replacement", page, sampled, baseline, old, 60)
+            signal(replacement)
+            new_pid = await_blocker(db, operator.pid, "pg_advisory_xact_lock_shared")
+            check_fence()
+            if private_snapshot(db) != preserved:
+                sys.exit("Save became visible before rollout")
+            if not inventory_admission(operator, 2):
+                sys.exit("Replacement cannot be admitted")
+            if operator.execute(f"SELECT pg_advisory_unlock({key})") != "t":
+                sys.exit("Wrong deployment owner")
+            complete(replacement, "replacement", "PRIVATE_COMMIT 2")
+            print("Replacement committed", new_pid, read_back(sampled, 2), flush=True)
+            if query(f"SELECT body_hash FROM page_versions WHERE object_id='{first}';", db) != first_hash:
+                sys.exit("Old-process save escaped shutdown")
+
+    try:
+        if os.environ.get("PAGES_PENDING_CONTROLS") in ("races", "budget", "reverse"):
+            races(os.environ["PAGES_PENDING_CONTROLS"])
+            return
+        command("initial", static, narrow, "new", "PRIVATE_COMMIT 1")
+        old = read_back(static, 1)
+        snapshot = private_snapshot(db)
+        command("incompatible", sampled, narrow, old, "PRIVATE_REFUSAL 409 page.incompatible schemas.page@2")
+        if private_snapshot(db) != snapshot:
+            sys.exit("Incompatible edit changed the saved state")
+        print("Refusal preserved snapshot", snapshot, flush=True)
+        command("retry", sampled, baseline, old, "PRIVATE_COMMIT 2")
+        print("Format 2 saved", read_back(sampled, 2), flush=True)
+    finally:
+        for child in tuple(running):
+            stop_peer(child)
 
 
 resource = "co/datapipelines/pages/build-capabilities.json"
@@ -800,7 +1069,7 @@ def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
             docker("stop", child)
 
 
-if os.environ.get("PAGES_PENDING_CONTROLS") == "writer":
+if os.environ.get("PAGES_PENDING_CONTROLS") in ("writer", "races", "budget", "reverse"):
     writer_controls()
 elif os.environ.get("PAGES_PENDING_CONTROLS") == "upgrade":
     boot("upgrade", content=None)
