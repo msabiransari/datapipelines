@@ -134,6 +134,8 @@ class PromotionReceiveLakeWarningsTest {
     init {
         every { inventory.contextFor("acme") } returns WorkspaceContext(WORKSPACE, "acme")
         every { inventory.datasourceNames(WORKSPACE) } returns emptyList()
+        every { inventory.retainedUnderLock(WORKSPACE, FamilyKey.PIPELINE) } returns
+            RetainedExposure.Complete("a".repeat(64), emptyMap())
         every { pipelineRepo.computeBodyHash(any()) } returns HASH
         every { pipelinePort.read(WORKSPACE, any()) } answers {
             val entry = secondArg<PromotionStepShape.Entry>()

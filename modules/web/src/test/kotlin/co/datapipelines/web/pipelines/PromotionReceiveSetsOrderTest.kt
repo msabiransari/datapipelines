@@ -100,6 +100,8 @@ class PromotionReceiveSetsOrderTest {
     fun `a set step validates its set before the transaction opens, then lands it inside`() {
         every { inventory.contextFor("acme") } returns co.datapipelines.auth.WorkspaceContext(UUID, "acme")
         every { inventory.datasourceNames(UUID) } returns emptyList()
+        every { inventory.retainedUnderLock(UUID, FamilyKey.PARAMETER_SET) } returns
+            RetainedExposure.Complete("a".repeat(64), emptyMap())
         val body = ParameterSetBody(displayName = "Set")
         val bound = ParameterSetPromotion.Bound(SET_ID, "acme/set", 1, HASH, null, body)
         every { promotion.bind(any()) } returns bound

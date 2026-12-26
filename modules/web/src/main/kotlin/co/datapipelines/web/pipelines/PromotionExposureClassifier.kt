@@ -185,6 +185,17 @@ class PromotionExposureClassifier(
         }
     }
 
+    private fun exposedConsumers(
+        plan: PromotionPlan,
+        target: TargetInventoryProjection,
+    ): List<Boolean> =
+        plan.steps.map { step ->
+            isExposedConsumer(step.family) ||
+                step.objects.any {
+                    step.family to LogicalObjectKey(it.keyComponents) in target.exposure?.members.orEmpty()
+                }
+        }
+
     private fun propagatePlanStaging(
         plan: PromotionPlan,
         stepByRelease: Map<Triple<FamilyKey, LogicalObjectKey, Int>, Int>,
@@ -192,13 +203,10 @@ class PromotionExposureClassifier(
         staged: BooleanArray,
         target: TargetInventoryProjection,
     ) {
-        val consumers =
-            plan.steps.map { step ->
-                isExposedConsumer(step.family) ||
-                    step.objects.any {
-                        step.family to LogicalObjectKey(it.keyComponents) in target.exposure?.members.orEmpty()
-                    }
-            }
+        val consumers = exposedConsumers(plan, target)
+        // Legacy transfers seed only the initially exposed steps. Negotiated plans also
+        // follow consumers that acquire a staged dependency during the walk.
+        val negotiatedConsumers = consumers.map { it && target.exposure != null }
         val exposedDownstream = BooleanArray(plan.steps.size) { idx -> staged[idx] && consumers[idx] }
         var changed = true
         while (changed) {
@@ -214,7 +222,7 @@ class PromotionExposureClassifier(
                             // Rule 3: reverse dependent of a staged dependency must stage.
                             if (staged[depIdx] && !staged[idx]) {
                                 staged[idx] = true
-                                if (consumers[idx]) exposedDownstream[idx] = true
+                                if (negotiatedConsumers[idx]) exposedDownstream[idx] = true
                                 changed = true
                             }
                             // Rule 3: transitive dependencies of a staged exposed consumer must stage.

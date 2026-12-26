@@ -95,7 +95,11 @@ class RetainedExposureTest {
             val plan = PromotionPlan(order)
             RetainedExposure.negotiatedStamp(target, plan) shouldBe digest
             val flags = classifier.classifyPlan(workspaceId, plan, target, null)
-            order.zip(flags).filter { it.second }.map { it.first }.toSet() shouldBe setOf(first, sibling, child)
+            order
+                .zip(flags)
+                .filter { it.second }
+                .map { it.first }
+                .toSet() shouldBe setOf(first, sibling, child)
             classifier.classifyPlan(workspaceId, plan, inventory(), null) shouldBe List(order.size) { false }
         }
     }
@@ -130,17 +134,20 @@ class RetainedExposureTest {
         every { provider.isPresentationOnlyChange("current", "route") } returns false
         val classifier = PromotionExposureClassifier(exposureWalk = walk)
         val view = mockk<PromotionPinView>()
-        fun staged(body: String, retained: Boolean) =
-            classifier.requiresStagingUnderLock(
-                workspaceId,
-                page,
-                listOf(PromotionExposureClassifier.IncomingRelease(key, pageName, 6, body, true)),
-                { emptyList() },
-                view,
-                registry,
-                senderStageRequired = false,
-                retained = if (retained) setOf(page to key) else emptySet(),
-            )
+
+        fun staged(
+            body: String,
+            retained: Boolean,
+        ) = classifier.requiresStagingUnderLock(
+            workspaceId,
+            page,
+            listOf(PromotionExposureClassifier.IncomingRelease(key, pageName, 6, body, true)),
+            { emptyList() },
+            view,
+            registry,
+            senderStageRequired = false,
+            retained = if (retained) setOf(page to key) else emptySet(),
+        )
         staged("route", false) shouldBe false
         staged("route", true) shouldBe true
         staged("wording", true) shouldBe false

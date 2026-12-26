@@ -17,6 +17,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectReader
 import com.fasterxml.jackson.databind.cfg.JsonNodeFeature
+import com.fasterxml.jackson.databind.node.ObjectNode
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
@@ -31,6 +32,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  * every route `503`.
  */
 internal class ParityTarget(
+    private val legacy: Boolean = false,
     private val parityDeployment: () -> ParityDeployment,
 ) : AutoCloseable {
     val inventories = CopyOnWriteArrayList<JsonNode>()
@@ -98,8 +100,13 @@ internal class ParityTarget(
                 } else {
                     invService.inventoryOf(workspace)
                 }
-            inventories.add(MAPPER.valueToTree<JsonNode>(answer))
-            return answer
+            val inventory = MAPPER.valueToTree<ObjectNode>(answer)
+            if (legacy) {
+                val offers = inventory.get("families") as ObjectNode
+                offers.remove(listOf("shape", "page"))
+            }
+            inventories.add(inventory)
+            return inventory
         }
         val bytes = exchange.requestBody.readAllBytes()
         if (path == "lake-table-states") {
