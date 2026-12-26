@@ -420,6 +420,32 @@ class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
         context.getBean(WorkspaceContentCheck::class.java).nonDeletedCounts(target.workspaceId) shouldBe mapOf("pages" to 1)
     }
 
+    @Test
+    fun `authoring startup counts draft designs while released and staged copies remain eligible`() {
+        val page = newWorkspace()
+        admin.userId shouldBe actor
+        val drafts = context.getBean(co.datapipelines.web.config.DesignDraftInventory::class.java)
+        val before = drafts.read().mapValues { it.value.size }
+        firstSave(page)
+        val jdbc = JdbcTemplate(source)
+        val key = page.workspaceId
+        try {
+            for (kind in listOf("page", "shape")) {
+                stage(jdbc, key, kind, "Isolated", 1)
+            }
+            drafts.read().mapValues { it.value.size } shouldBe before + ("page" to before.getValue("page") + 1)
+            writer.locked(page) { db ->
+                val store = PostgresDesignRepository(db, admissionFor(key), authoring = true)
+                val draft = requireNotNull(store.find(page, 1))
+                val expected = ExpectedDesign(1, draft.digest, draft.head.revision)
+                store.transition(page, expected, DesignTransition.RELEASE, actor)
+            }
+            drafts.read().mapValues { it.value.size } shouldBe before
+        } finally {
+            jdbc.update("DELETE FROM promotion_staged_version WHERE workspace_id = ?", key)
+        }
+    }
+
     private fun holdWorkspace(
         peer: Connection,
         workspaceId: UUID,

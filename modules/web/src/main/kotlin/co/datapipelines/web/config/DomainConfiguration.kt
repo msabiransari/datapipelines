@@ -222,10 +222,19 @@ class DomainConfiguration {
         // #762: the saved-dashboards WARN reads the refresh admission's own two ceilings.
         slots: co.datapipelines.executor.ExecutionSlots,
         dashboardRuntime: co.datapipelines.visualization.DashboardRuntimeConfig,
+        designDrafts: DesignDraftInventory,
     ): AuthoringStartupCheck =
-        AuthoringStartupCheck(environment, pipelines, templates, parameterSets, visualizations, dashboards, slots, dashboardRuntime) {
-            promotionProperties.receives
-        }
+        AuthoringStartupCheck(
+            environment,
+            pipelines,
+            templates,
+            parameterSets,
+            visualizations,
+            dashboards,
+            slots,
+            dashboardRuntime,
+            designDrafts::read,
+        ) { promotionProperties.receives }
 
     /**
      * #785 — the managed lake's boot check (catalog shape, fence triggers, control row, the object store's HEAD and

@@ -16,6 +16,27 @@ object DesignInventory {
             sql.executeQuery().use { it.next() }
         }
 
+    /** Only actual draft versions violate receiver-only startup. A staged release has no draft row. */
+    fun draftNames(
+        db: Connection,
+        kind: DesignKind,
+    ): List<String> {
+        val tables = DesignTables.of(kind)
+        val sql =
+            """
+            SELECT h.name FROM ${tables.heads} h
+            JOIN ${tables.versions} v ON h.workspace_id = v.workspace_id AND h.id = v.object_id
+            WHERE v.status = 'DRAFT' ORDER BY h.name
+            """.trimIndent()
+        return db.prepareStatement(sql).use { command ->
+            command.executeQuery().use { rows ->
+                buildList {
+                    while (rows.next()) add(rows.getString(1))
+                }
+            }
+        }
+    }
+
     /** Discarded versions remain restorable. Never filter on the selected head or workspace liveness. */
     fun scanHistory(
         db: Connection,

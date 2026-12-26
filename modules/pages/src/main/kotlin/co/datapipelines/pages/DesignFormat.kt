@@ -17,15 +17,15 @@ object DesignFormat {
         format: Int,
         bytes: ByteArray,
     ): Set<String> {
-        val body = checkNotNull(StructuredDecoder.decode(bytes, bytes.size.toLong())) { "Invalid retained design" }
+        val body = requireNotNull(StructuredDecoder.decode(bytes, bytes.size.toLong())) { "Invalid retained design" }
         val sample = kind == DesignKind.PAGE && body["demo"] != null
-        check(format == if (sample) 2 else 1) { "Inconsistent retained design format" }
+        require(format == if (sample) 2 else 1) { "Inconsistent retained design format" }
         if (kind == DesignKind.SHAPE) return emptySet()
-        val ids = mutableSetOf(body["layout"] as String)
-        val slots = body["slots"] as Map<*, *>
+        val ids = mutableSetOf(requireNotNull(body["layout"] as? String))
+        val slots = requireNotNull(body["slots"] as? Map<*, *>)
         for (instances in slots.values) {
-            for (instance in instances as List<*>) {
-                ids += (instance as Map<*, *>)["component"] as String
+            for (instance in requireNotNull(instances as? List<*>)) {
+                ids += requireNotNull((instance as? Map<*, *>)?.get("component") as? String)
             }
         }
         return ids

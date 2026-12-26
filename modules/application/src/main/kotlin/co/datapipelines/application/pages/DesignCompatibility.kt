@@ -28,12 +28,29 @@ class DesignCompatibility(
         for (kind in DesignKind.entries) {
             jdbc.execute(
                 ConnectionCallback { db ->
-                    DesignInventory.scanHistory(db, kind) { format, body -> requireSupport(kind, format, body) }
+                    DesignInventory.scanHistory(db, kind) { format, body ->
+                        inspect("retained", kind, format, body)
+                    }
                 },
             )
             for (row in staged.listAllForFamily(FamilyKey(kind.name.lowercase(Locale.ROOT)))) {
-                requireSupport(kind, row.formatVersion, row.portableBytes)
+                inspect("promotion_staged_version", kind, row.formatVersion, row.portableBytes)
             }
+        }
+    }
+
+    private fun inspect(
+        source: String,
+        kind: DesignKind,
+        format: Int,
+        body: ByteArray,
+    ) {
+        try {
+            requireSupport(kind, format, body)
+        } catch (problem: IllegalArgumentException) {
+            throw IllegalStateException("Pages admission refused $source for ${kind.name}", problem)
+        } catch (problem: DatapipelinesException) {
+            throw IllegalStateException("Pages admission refused $source for ${kind.name}", problem)
         }
     }
 
