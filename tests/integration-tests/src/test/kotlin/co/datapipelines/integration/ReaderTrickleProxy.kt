@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicLong
  * pass-through socket for a later column-chunk Parquet GET. Every request head is recorded before it is answered.
  *
  * From the moment [close] is entered, every socket this proxy holds or later obtains is closed and never served,
- * and [arm] closes every socket it removes from tracking, however the accept thread, a pass-through's upstream
+ * and [arm] closes every socket it selects, however the accept thread, a pass-through's upstream
  * connect and the caller interleave.
  *
  * @param afterAccept test seam: runs on the accept thread after the listener accepted a connection and before
@@ -79,26 +79,24 @@ internal class ReaderTrickleProxy(
         }
     }
 
-    /** Adds [socket] to tracking, or closes it and answers null once the proxy is closed. */
-    private fun track(socket: Socket): Socket? {
-        val tracked =
-            synchronized(lock) {
-                if (closed) {
-                    false
-                } else {
-                    sockets += socket
-                    true
-                }
+    /** Refusal and close share the lock so a count cannot catch a late socket halfway through refusal. */
+    private fun track(socket: Socket): Socket? =
+        synchronized(lock) {
+            sockets += socket
+            if (closed) {
+                runCatching { socket.close() }
+                null
+            } else {
+                socket
             }
-        if (!tracked) runCatching { socket.close() }
-        return socket.takeIf { tracked }
-    }
+        }
 
-    /** Marks the proxy closed when [closing] and hands out every tracked socket, leaving tracking empty. */
+    /** Keep the snapshot visible to [openSockets] until physical close, including across repeated closes. */
     private fun takeSockets(closing: Boolean): List<Socket> =
         synchronized(lock) {
             if (closing) closed = true
-            sockets.toList().also { sockets.clear() }
+            sockets.removeAll { it.isClosed }
+            sockets.toList()
         }
 
     private fun serve(client: Socket) {

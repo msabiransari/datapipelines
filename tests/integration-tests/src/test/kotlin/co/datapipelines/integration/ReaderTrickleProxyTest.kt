@@ -19,6 +19,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -205,8 +206,10 @@ class ReaderTrickleProxyTest {
                 accepted.await(WAIT_SECONDS, TimeUnit.SECONDS) shouldBe true
                 proxy.close()
                 releaseAccept.countDown()
-                readUntilEnd(client.getInputStream()).size shouldBe 0
+                val outcome = readBeforeTimeout(client)
                 proxy.openSockets shouldBe 0
+                (outcome != null) shouldBe true
+                outcome?.size shouldBe 0
                 proxy.bytes.get() shouldBe 0L
                 proxy.requests shouldBe emptyList()
             }
@@ -242,8 +245,8 @@ class ReaderTrickleProxyTest {
                 releaseArm.countDown()
                 arming.join(WAIT_SECONDS * 1_000L)
                 arming.isAlive shouldBe false
-                readUntilEnd(client.getInputStream()).size shouldBe 0
                 proxy.openSockets shouldBe 0
+                readUntilEnd(client.getInputStream()).size shouldBe 0
             }
             // A socket that joins tracking after arm is neither dropped nor closed by it; close still reaches it.
             Socket("127.0.0.1", URI(proxy.endpoint).port).use { lateClient ->
@@ -255,6 +258,26 @@ class ReaderTrickleProxyTest {
             }
         }
     }
+
+    @Test
+    fun `close closes an idle socket already being served`() {
+        ReaderTrickleProxy("127.0.0.1", 1).use { proxy ->
+            Socket("127.0.0.1", URI(proxy.endpoint).port).use { client ->
+                client.soTimeout = READ_TIMEOUT_MILLIS
+                awaitOpenSockets(proxy, 1)
+                proxy.close()
+                proxy.openSockets shouldBe 0
+                readUntilEnd(client.getInputStream()).size shouldBe 0
+            }
+        }
+    }
+
+    private fun readBeforeTimeout(client: Socket): ByteArray? =
+        try {
+            readUntilEnd(client.getInputStream())
+        } catch (_: SocketTimeoutException) {
+            null
+        }
 
     /** Bytes read before the proxy ended the connection: end-of-stream and a reset both count as an end. */
     private fun readUntilEnd(input: InputStream): ByteArray {
