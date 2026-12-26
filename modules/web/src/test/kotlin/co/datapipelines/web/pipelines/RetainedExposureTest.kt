@@ -3,10 +3,14 @@ package co.datapipelines.web.pipelines
 import co.datapipelines.application.dependencies.StatementCeiling
 import co.datapipelines.dependencies.DeadlineExceeded
 import co.datapipelines.dependencies.DeclaredPin
+import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.dependencies.PromotableFamily
 import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.dependencies.PromotableStoragePort
+import co.datapipelines.dependencies.PromotionPinView
+import co.datapipelines.dependencies.StoredPointerState
+import co.datapipelines.web.api.ApiException
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.mockk.every
@@ -38,6 +42,10 @@ class RetainedExposureTest {
             pointerState = PromotionWire.POINTER_RELEASED,
         )
 
+    private val workspaceId = UUID.randomUUID()
+    private val pageName = release.name
+    private val shape = RetainedExposure.SHAPE
+
     private fun projection(
         fact: Map<String, Any>,
         versions: List<PromotionWire.StoredRelease> = listOf(release),
@@ -50,6 +58,96 @@ class RetainedExposureTest {
                 ),
         ),
     )
+
+    private fun planStep(
+        family: FamilyKey,
+        name: String,
+        version: Int,
+        pins: List<PlannedPin> = emptyList(),
+    ) = PlannedStep(family, listOf(PlannedObject(name, name)), listOf(PlannedRelease(name, version, digest, name, pins)))
+
+    private fun inventory(capabilities: Map<String, Any> = emptyMap()): TargetInventoryProjection {
+        val entries = PromotionWire.FamilyInventory(capabilities = capabilities, storedReleases = listOf(release))
+        val wire =
+            PromotionWire.Inventory(
+                deployment = "green",
+                workspace = "acme",
+                authoringEnabled = false,
+                families = mapOf(page.wire to entries),
+            )
+        return PromotionIdentities.fromWire(wire)
+    }
+
+    @Test
+    fun `a retained page stages its exact child and every sibling using it regardless of step order`() {
+        val keyName = "Question"
+        val child = planStep(shape, keyName, 2)
+        val pin = PlannedPin(shape, keyName, 2, keyName, digest)
+        val first = planStep(page, pageName, 6, listOf(pin))
+        val sibling = planStep(page, "Sibling", 1, listOf(pin))
+        val other = planStep(page, "Other", 1, listOf(pin.copy(version = 1)))
+        val unrelated = planStep(shape, keyName, 3)
+        val steps = listOf(child, first, sibling, other, unrelated)
+        val fact = mapOf("available" to true, "stamp" to digest, "members" to listOf(member))
+        val target = inventory(mapOf(RetainedExposure.CAPABILITY to fact))
+        val classifier = PromotionExposureClassifier()
+        for (order in listOf(steps, steps.reversed())) {
+            val plan = PromotionPlan(order)
+            RetainedExposure.negotiatedStamp(target, plan) shouldBe digest
+            val flags = classifier.classifyPlan(workspaceId, plan, target, null)
+            order.zip(flags).filter { it.second }.map { it.first }.toSet() shouldBe setOf(first, sibling, child)
+            classifier.classifyPlan(workspaceId, plan, inventory(), null) shouldBe List(order.size) { false }
+        }
+    }
+
+    @Test
+    fun `a sender distinguishes a missing capability from an incomplete walk even for a pipeline alone`() {
+        val plan = PromotionPlan(listOf(planStep(FamilyKey.PIPELINE, "people", 2)))
+        val target = inventory()
+        RetainedExposure.negotiatedStamp(target.copy(families = emptyMap()), plan) shouldBe null
+        RetainedExposure.negotiatedStamp(target, PromotionPlan(emptyList())) shouldBe null
+        val missing = shouldThrow<ApiException> { RetainedExposure.negotiatedStamp(target, plan) }
+        missing.code shouldBe "pipeline.promotion.steps_unsupported"
+        missing.details["family"] shouldBe page.wire
+        val unknown = inventory(mapOf(RetainedExposure.CAPABILITY to mapOf("available" to false)))
+        val failure = shouldThrow<ApiException> { RetainedExposure.negotiatedStamp(unknown, plan) }
+        failure.code shouldBe "page.release.metadata_unavailable"
+        failure.details shouldBe emptyMap<String, Any>()
+    }
+
+    @Test
+    fun `a receiver independently checks an unhinted release against its selected ordinary version`() {
+        val registry = mockk<PromotableFamilyRegistry>()
+        val provider = mockk<PromotableFamily<String>>()
+        val storage = mockk<PromotableStoragePort<String>>()
+        val walk = mockk<PromotionExposureWalk>()
+        every { walk.exposedObjects(workspaceId, registry, page) } returns emptySet()
+        every { registry.requirePortable(page) } returns provider
+        every { provider.storage } returns storage
+        every { storage.findPointer(any(), any()) } returns StoredPointerState(5)
+        every { storage.readReleased(any(), any(), 5) } returns "current"
+        every { provider.isPresentationOnlyChange("current", "wording") } returns true
+        every { provider.isPresentationOnlyChange("current", "route") } returns false
+        val classifier = PromotionExposureClassifier(exposureWalk = walk)
+        val view = mockk<PromotionPinView>()
+        fun staged(body: String, retained: Boolean) =
+            classifier.requiresStagingUnderLock(
+                workspaceId,
+                page,
+                listOf(PromotionExposureClassifier.IncomingRelease(key, pageName, 6, body, true)),
+                { emptyList() },
+                view,
+                registry,
+                senderStageRequired = false,
+                retained = if (retained) setOf(page to key) else emptySet(),
+            )
+        staged("route", false) shouldBe false
+        staged("route", true) shouldBe true
+        staged("wording", true) shouldBe false
+        every { storage.readReleased(any(), any(), 5) } returns null
+        staged("wording", true) shouldBe true
+        verify(exactly = 3) { storage.readReleased(any(), any(), 5) }
+    }
 
     @Test
     fun `the comparison binds the admitted pointer independently of a newer staged release`() {
