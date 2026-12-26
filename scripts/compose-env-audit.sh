@@ -285,7 +285,7 @@ expected = {b"DP_PAGES_ADMISSION_MODE=stock",
 if actual != expected:
     sys.exit("Process differs from the operator stock inputs")' "$path" "$digest"
     verify_pages_stock "$database" "$port" "$expected" pinned
-    if [[ ${PAGES_PENDING_CONTROLS:-0} == 1 ]]; then
+    if [[ ${PAGES_PENDING_CONTROLS:-0} == 1 || ${PAGES_PENDING_CONTROLS:-0} == receiver ]]; then
       pages_pending_controls "$app" "$database" "$project" "$path"
     fi
   fi
@@ -306,6 +306,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 app, database, project, checked = sys.argv[1:]
 mode = "DP_PAGES_ADMISSION_MODE"
@@ -348,7 +349,7 @@ def probe(port):
         return False
 
 
-def observe(container, diagnostic):
+def observe(container, diagnostic, post_migration):
     deadline = time.monotonic() + 150
     samples = 0
     # Docker drops the published mapping on exit. Capture it once while starting
@@ -360,8 +361,12 @@ def observe(container, diagnostic):
             if not diagnostic or not state["ExitCode"] or state["OOMKilled"]:
                 sys.exit("Unexpected process exit")
             logs = docker("logs", container)
-            if diagnostic not in logs or "Successfully applied" in logs:
-                sys.exit("Wrong startup refusal: expected " + diagnostic)
+            migrated = "Successfully applied" in logs
+            if diagnostic not in logs or migrated != post_migration:
+                sys.exit("Wrong migration phase or diagnostic: " + diagnostic)
+            if post_migration and (logs.index("Successfully applied") >= logs.index(diagnostic) or
+                                   "Pages admission refused" in logs):
+                sys.exit("Draft decision was masked or out of order")
             return samples
         samples += 1
         if probe(port):
@@ -412,6 +417,64 @@ def change_resource(case: str) -> Path:
     return replacement
 
 
+# Seed the storage boundary directly. A receiver cannot author these rows.
+# Each clone contains only the family under test, with one retained identity.
+def seed_receiver(db: str, case: str) -> None:
+    workspace, actor, design, operation = (uuid.uuid4() for _ in range(4))
+    page = {"name": "About", "site": "community", "route": "/about", "title": "About us",
+            "metadata": {"description": "Who we are", "index": True}, "layout": "single-column@1",
+            "theme": {"preset": "light"}, "access_policy": "public-directory",
+            "slots": {"main": [{"id": "intro", "component": "heading@1", "props": {"text": "Welcome"}}]},
+            "parameters": {}, "bindings": {}}
+    shape = {"name": "Entry", "fields": [{"id": "label", "label": "Label", "type": "STRING", "nullable": False}],
+             "projections": {"public": ["label"], "editor": ["label"]}}
+    family = "shape" if case == "draft_shape" else "page"
+    body = shape if family == "shape" else page
+    name = body["name"]
+    canonical = json.dumps(body, separators=(",", ":"), sort_keys=True)
+    digest = hashlib.sha256(canonical.encode()).hexdigest()
+    # All SQL payloads are bounded fixture literals. Keep this invariant explicit.
+    if "'" in canonical:
+        sys.exit("Unexpected quote in receiver fixture")
+    query(f"""
+        INSERT INTO workspaces(id,name,display_name) VALUES ('{workspace}','boot-{workspace}','Receiver');
+        INSERT INTO users(id,email,display_name,provider,provider_subject,is_active,is_admin)
+        VALUES ('{actor}','{actor}@example.invalid','Writer','test','{actor}',true,true);
+    """, db)
+    if case == "staged":
+        payload = json.dumps({"definition": body, "version": 1, "pins": []}, sort_keys=True, separators=(",", ":")).encode()
+        checksum = hashlib.sha256(payload).hexdigest()
+        query(f"""
+            INSERT INTO promotion_receive(workspace_id,operation_id,peer_actor_id,peer_key_id,target_deployment,plan_sha256)
+            VALUES ('{workspace}','{operation}','{actor}','fixture','receiver','{checksum}');
+            INSERT INTO promotion_receipt(workspace_id,operation_id,step_id,family,format_version,payload_sha256,receipt_bytes)
+            VALUES ('{workspace}','{operation}',1,'page',1,'{checksum}',decode('01','hex'));
+            INSERT INTO promotion_staged_version(workspace_id,family,canonical_identity,logical_name,display_name,version,
+                portable_bytes,body_hash,format_version,pins_json,local_requirements_json,impact_facts_json,
+                source_operation_id,source_step_id)
+            VALUES ('{workspace}','page','{len(name)}:{name}','{name}','{name}',1,decode('{payload.hex()}','hex'),
+                '{digest}',1,'[]','[]','{{}}','{operation}',1);
+        """, db)
+        return
+    status = "DRAFT" if case.startswith("draft_") else "RELEASED"
+    timestamp = "NULL" if status == "DRAFT" else "now()"
+    query(f"""
+        INSERT INTO {family}s(workspace_id,id,name,next_version) VALUES ('{workspace}','{design}','{name}',2);
+        INSERT INTO {family}_versions(workspace_id,object_id,version,status,schema_format,body_json,body_hash,pins_json,
+            requirements_json,created_by,released_at)
+        VALUES ('{workspace}','{design}',1,'{status}',1,'{canonical}','{digest}','[]','[]','{actor}',{timestamp});
+    """, db)
+
+
+def receiver_state(db: str) -> str:
+    return query("""SELECT
+        (SELECT count(*) FROM page_versions WHERE status='DRAFT'),
+        (SELECT count(*) FROM shape_versions WHERE status='DRAFT'),
+        (SELECT count(*) FROM page_versions WHERE status='RELEASED'),
+        (SELECT count(*) FROM promotion_staged_version WHERE family='page'),
+        (SELECT count(*) FROM pages),(SELECT count(*) FROM shapes);""", db)
+
+
 resource = "co/datapipelines/pages/build-capabilities.json"
 def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
     db = "admission_" + case
@@ -419,6 +482,12 @@ def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
     query(f'CREATE DATABASE "{db}" OWNER "{owner}" TEMPLATE "{original}";', "postgres")
     if history(db) != before:
         sys.exit("Database clone differs")
+    receiver = {"draft_page": "1|0|0|0|1|0", "draft_shape": "0|1|0|0|0|1",
+                "released": "0|0|1|0|1|0", "staged": "0|0|0|1|0|0"}.get(case)
+    if receiver:
+        seed_receiver(db, case)
+        if receiver_state(db) != receiver:
+            sys.exit("Unexpected initial receiver inventory")
     settings = base.copy()
     url = "SPRING_DATASOURCE_URL"
     prefix, separator, query_string = settings[url].partition("?")
@@ -453,39 +522,48 @@ def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
         sys.exit("Effective child environment differs")
     try:
         docker("start", child)
-        samples = observe(child, diagnostic)
+        samples = observe(child, diagnostic, bool(receiver))
         after = history(db)
-        if diagnostic:
+        if receiver and receiver_state(db) != receiver:
+            sys.exit("Ordinary or staged visibility changed")
+        if diagnostic and not receiver:
             if not samples or after != before:
                 sys.exit("Missing probes or changed migration history")
         elif not query("SELECT success FROM flyway_schema_history WHERE version = '999982';", db) == "t":
             sys.exit("Pending migration did not run")
         print(case, child, "probes", samples, "history", hashlib.sha256(after.encode()).hexdigest(),
-              diagnostic or "V999982 applied and ready", flush=True)
+              diagnostic or "V999982 applied and ready", receiver or "", flush=True)
     finally:
         if docker("inspect", child, "--format", "{{.State.Running}}") == "true":
             docker("stop", child)
 
 
-boot("control")
-boot("unknown", mode + " must be stock or enrolled", {mode: "unknown"})
-boot("incomplete", mode + " requires missing enrollment settings", {mode: "enrolled"})
-narrow = json.loads(baseline)
-for section in ("schemas", "writers"):
-    narrow[section]["page"] = [1, 1]
-boot("substitution", pin + " does not match", content=json.dumps(narrow).encode())
-pair = file_key + " requires an absolute path"
-boot("malformed", pair, {pin: "wrong"})
-boot("unpaired_file", pair, {pin: None})
-boot("unpaired_digest", pair, {file_key: None})
-wide = json.loads(baseline)
-wide["writers"]["page"][1] += 1
-over = json.dumps(wide).encode()
-boot("overstated", "Invalid or unsupported " + file_key, {pin: hashlib.sha256(over).hexdigest()}, over)
-boot("absent", "Cannot read " + file_key, content=None)
-boot("missing", "Invalid classpath:/" + resource, packaged=change_resource("missing"))
-boot("invalid", "Invalid classpath:/" + resource, packaged=change_resource("invalid"))
-boot("restored")
+if os.environ.get("PAGES_PENDING_CONTROLS") == "receiver":
+    disabled = {"DATAPIPELINES_DEPLOYMENT_AUTHORING_ENABLED": "false"}
+    boot("draft_page", "- page: About", disabled)
+    boot("draft_shape", "- shape: Entry", disabled)
+    boot("released", changes=disabled)
+    boot("staged", changes=disabled)
+else:
+    boot("control")
+    boot("unknown", mode + " must be stock or enrolled", {mode: "unknown"})
+    boot("incomplete", mode + " requires missing enrollment settings", {mode: "enrolled"})
+    narrow = json.loads(baseline)
+    for section in ("schemas", "writers"):
+        narrow[section]["page"] = [1, 1]
+    boot("substitution", pin + " does not match", content=json.dumps(narrow).encode())
+    pair = file_key + " requires an absolute path"
+    boot("malformed", pair, {pin: "wrong"})
+    boot("unpaired_file", pair, {pin: None})
+    boot("unpaired_digest", pair, {file_key: None})
+    wide = json.loads(baseline)
+    wide["writers"]["page"][1] += 1
+    over = json.dumps(wide).encode()
+    boot("overstated", "Invalid or unsupported " + file_key, {pin: hashlib.sha256(over).hexdigest()}, over)
+    boot("absent", "Cannot read " + file_key, content=None)
+    boot("missing", "Invalid classpath:/" + resource, packaged=change_resource("missing"))
+    boot("invalid", "Invalid classpath:/" + resource, packaged=change_resource("invalid"))
+    boot("restored")
 if history(original) != before:
     sys.exit("Reference history changed")
 PY
