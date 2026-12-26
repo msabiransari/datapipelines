@@ -13,6 +13,7 @@ import co.datapipelines.pages.DesignTransition
 import co.datapipelines.pages.DesignVersion
 import co.datapipelines.pages.ExpectedDesign
 import co.datapipelines.pages.PagesErrorCodes
+import co.datapipelines.pages.PortableDesign
 import co.datapipelines.pages.PostgresDesignRepository
 import co.datapipelines.pages.ProtectedSelectionPort
 import co.datapipelines.typesystem.DatapipelinesException
@@ -86,6 +87,31 @@ class DesignCommands(
         }
 
     private fun store(db: Connection): DesignRepository = PostgresDesignRepository(db, admission, authoring)
+
+    /** A sender re-resolves the exact frozen pins, including for a retry after a deployment change. */
+    fun portable(
+        address: DesignAddress,
+        version: Int,
+    ): PortableDesign =
+        writer.locked(address) { db ->
+            val stored = store(db).find(address, version) ?: conflict(address.kind)
+            val release = PortableDesign.released(stored)
+            val compiled = compilation.compile(db, address, DesignOperation.RELEASE, BodyOrigin.STORED, release.definition)
+            release.verify(compiled.requireCandidate())
+            release
+        }
+
+    fun checkIncoming(
+        db: Connection,
+        address: DesignAddress,
+        release: PortableDesign,
+    ): CompileResult.Compiled {
+        val result = compilation.compile(db, address, DesignOperation.RECEIVE, BodyOrigin.SUBMITTED, release.definition)
+        val candidate = result.requireCandidate()
+        release.verify(candidate)
+        admission.save(address, candidate)
+        return candidate
+    }
 
     private fun addressed(
         repository: DesignRepository,

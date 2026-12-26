@@ -5,12 +5,17 @@ import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.pages.DesignCompilation
 import co.datapipelines.application.pages.DesignEdit
 import co.datapipelines.application.pages.DesignWriter
+import co.datapipelines.application.promotion.DesignTransferStorage
+import co.datapipelines.dependencies.OwnerScope
+import co.datapipelines.dependencies.SaveContext
+import co.datapipelines.dependencies.SaveOutcome
 import co.datapipelines.pages.CompileResult
 import co.datapipelines.pages.DesignAddress
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.DesignStatus
 import co.datapipelines.pages.DesignVersion
 import co.datapipelines.pages.PagesErrorCodes
+import co.datapipelines.pages.PortableDesign
 import co.datapipelines.pages.PostgresDesignRepository
 import co.datapipelines.pages.ProtectedSelectionPort
 import co.datapipelines.typesystem.DatapipelinesException
@@ -19,6 +24,7 @@ import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.context.ApplicationContext
+import org.springframework.jdbc.core.JdbcTemplate
 import java.util.UUID
 import javax.sql.DataSource
 
@@ -78,6 +84,38 @@ class PagesDesignImportE2eTest : SharedOneProviderOidcE2eBase() {
         readSelected(target, 13)?.status shouldBe DesignStatus.DRAFT
         shouldThrow<DatapipelinesException> { receive(13, "/first") }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
         readSelected(target, 13)?.status shouldBe DesignStatus.DRAFT
+    }
+
+    @Test
+    fun `transfer port uses the permanent name across databases and checks the stored body under the real writer`() {
+        val writer = context.getBean(DesignWriter::class.java)
+        val compatibility = context.getBean(DesignCompatibility::class.java)
+        val port =
+            DesignTransferStorage(
+                DesignKind.PAGE,
+                JdbcTemplate(source),
+                context.getBean(DesignCommands::class.java),
+                writer,
+                compatibility,
+            ).port
+        val scope = OwnerScope.Workspace(workspace)
+        val name = "imports/p${address.id}"
+        val body = PagesAuthorityFixtures.staticPage("/private").decodeToString().replaceFirst("About", name)
+        val bytes = """{"definition":$body,"version":24,"pins":[]}""".toByteArray()
+        val item = PortableDesign.decode(DesignKind.PAGE, bytes, 1, bytes.size, 64)
+        val save = SaveContext(scope, actor)
+        port.resolvePinTarget(scope, name) shouldBe null
+        (port.saveRelease(save, item, item.digest) is SaveOutcome.Added) shouldBe true
+        val key = requireNotNull(port.resolvePinTarget(scope, name))
+        key.key.singleComponent() shouldBe name
+        port.setPointerIfNone(scope, key, 24) shouldBe true
+        port.findPointer(scope, key)?.currentVersion shouldBe 24
+        port.listReleasedVersions(scope, key).single().bodyHash shouldBe item.digest
+        port.listStoredObjects(scope).single { it.name == name }.newestVersion shouldBe 24
+        val stored = requireNotNull(port.readReleased(scope, key, 24))
+        stored.encode(2).contentEquals(item.encode(1)) shouldBe true
+        (port.saveRelease(save, item, item.digest) is SaveOutcome.Unchanged) shouldBe true
+        port.resolvePinTarget(OwnerScope.Workspace(UUID.randomUUID()), name) shouldBe null
     }
 
     private fun readSelected(

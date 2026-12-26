@@ -145,6 +145,41 @@ object BuiltInPromotableFamilies {
                 ),
         )
 
+    val SHAPE =
+        PromotableFamilyDescriptor(
+            key = FamilyKey("shape"),
+            classification = TransferClassification.PORTABLE,
+            capabilities = PORTABLE_CAPS,
+            rank = 8,
+            label = "Shape",
+            pluralLabel = "Shapes",
+            supportedFormatVersions = setOf(1),
+            errorPrefix = "shape",
+            supportedPinTargets = emptySet(),
+            groupingPolicy = GroupingPolicy.SINGLE_OBJECT,
+            conflictErrorCode = "shape.conflict",
+            notFoundErrorCode = "shape.not_found",
+            checksNameHeld = true,
+        )
+
+    val PAGE =
+        PromotableFamilyDescriptor(
+            key = FamilyKey("page"),
+            classification = TransferClassification.PORTABLE,
+            capabilities = PORTABLE_CAPS,
+            rank = 9,
+            label = "Page",
+            pluralLabel = "Pages",
+            supportedFormatVersions = setOf(1, 2),
+            errorPrefix = "page",
+            supportedPinTargets = setOf(SHAPE.key, FamilyKey.PIPELINE),
+            groupingPolicy = GroupingPolicy.SINGLE_OBJECT,
+            conflictErrorCode = "page.conflict",
+            notFoundErrorCode = "page.not_found",
+            checksNameHeld = true,
+            checksPinNames = true,
+        )
+
     val SCHEDULE =
         PromotableFamilyDescriptor(
             key = FamilyKey.SCHEDULE,
@@ -173,9 +208,10 @@ object BuiltInPromotableFamilies {
             groupingPolicy = GroupingPolicy.NONE,
         )
 
-    /** The six built-in `PORTABLE` System family declarations in rank order. */
-    val PORTABLE: List<PromotableFamilyDescriptor> =
+    private val ORIGINAL =
         listOf(TEMPLATE, PARAMETER_SET, PIPELINE, VISUALIZATION, DASHBOARD, API_ENDPOINT)
+
+    val PORTABLE: List<PromotableFamilyDescriptor> = ORIGINAL + SHAPE + PAGE
 
     /** The two built-in `LOCAL_ONLY` System graph family declarations. */
     val LOCAL_ONLY: List<PromotableFamilyDescriptor> = listOf(SCHEDULE, DATASOURCE)
@@ -200,7 +236,7 @@ object BuiltInPromotableFamilies {
         endpoints: PublishedEndpointVersionRepository,
     ): PromotableFamilyRegistry =
         PromotableFamilyRegistry.assemble(
-            ALL,
+            ORIGINAL + LOCAL_ONLY,
             listOf(
                 TemplatePromotableFamily(templates, FamilySaveHooks.readOnlyForUnitTest()),
                 ParameterSetPromotableFamily(parameterSets, templates, FamilySaveHooks.readOnlyForUnitTest()),
