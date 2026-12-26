@@ -59,9 +59,14 @@ class ExecutionStream(
     private val closed = AtomicBoolean(false)
     private val revoked = AtomicBoolean(false)
     private val expired = AtomicBoolean(false)
+    private val eventWritten = AtomicBoolean(false)
+    private val written = AtomicBoolean(false)
 
     /** False once a write has failed or the container reported completion/timeout. */
     val isConnected: Boolean get() = connected.get()
+
+    /** True once anything (an event frame, a heartbeat or a revoked cut) has been written to [emitter]. */
+    val hasWritten: Boolean get() = written.get()
 
     /** True once a terminal event (§6.5 step 3) has been written. */
     val isTerminal: Boolean get() = terminal.get()
@@ -106,6 +111,7 @@ class ExecutionStream(
      *   throws for a dropped client: the emitter must not propagate "nobody is listening" into
      *   the executor (dag-executor §10).
      */
+    @Synchronized
     fun send(
         eventName: String,
         eventId: Int,
@@ -114,13 +120,16 @@ class ExecutionStream(
         if (!connected.get()) return false
         if (!stillAuthorized()) return false
         return try {
+            val data = mapper.writeValueAsString(payload)
+            written.set(true)
             emitter.send(
                 SseEmitter
                     .event()
                     .name(eventName)
                     .id(eventId.toString())
-                    .data(mapper.writeValueAsString(payload), MediaType.APPLICATION_JSON),
+                    .data(data, MediaType.APPLICATION_JSON),
             )
+            eventWritten.set(true)
             lastActivityAtMillis.set(nowMillis())
             true
         } catch (e: IOException) {
@@ -142,13 +151,18 @@ class ExecutionStream(
      * An SSE comment (`: heartbeat`) is ignored by `EventSource` and by a fetch-based consumer; it
      * exists solely to keep the TCP connection alive through a load balancer's idle timeout.
      *
-     * The heartbeat is also the revocation bound on a quiet stream (#230, P4): the guard runs
-     * here exactly as on [send], so a stream with no event flow is still cut within one heartbeat
-     * of the authority's end.
+     * #1338 r8 (W1): does nothing and writes nothing until the first event frame has been written,
+     * so a launch that fails before its first frame always keeps an uncommitted HTTP response.
+     *
+     * From the first frame on, the heartbeat is also the revocation bound on a quiet stream
+     * (#230, P4): the guard runs here exactly as on [send], so a stream with no event flow is still
+     * cut within one heartbeat of the authority's end.
      */
+    @Synchronized
     fun heartbeat(): Boolean {
-        if (!connected.get()) return false
+        if (!connected.get() || !eventWritten.get()) return false
         if (!stillAuthorized()) return false
+        written.set(true)
         return try {
             emitter.send(SseEmitter.event().comment(HEARTBEAT_COMMENT))
             lastActivityAtMillis.set(nowMillis())
@@ -163,6 +177,30 @@ class ExecutionStream(
             connected.set(false)
             false
         }
+    }
+
+    /**
+     * #1338 r8 (W2): atomic check-and-seal for a pre-start error completion.
+     *
+     * When nothing has been written to [emitter] and it has not already been closed, marks this
+     * stream sealed against any later write without completing [emitter] and returns `true`, so the
+     * launcher may withdraw it and call `completeWithError`. When anything has already been written,
+     * closes the stream through its authority gate (emitting `: revoked` when refused, or completing
+     * plainly when still admitted) and returns `false`; the caller must not call `completeWithError`.
+     */
+    @Synchronized
+    internal fun tryWithdrawBeforeWrite(): Boolean {
+        if (written.get()) {
+            if (connected.get() && !revoked.get()) {
+                if (stillAuthorized()) close()
+            } else {
+                close()
+            }
+            return false
+        }
+        if (!closed.compareAndSet(false, true)) return false
+        connected.set(false)
+        return true
     }
 
     /** Records that the terminal event has been written (§6.5), with its close-reason kind. */
@@ -206,6 +244,7 @@ class ExecutionStream(
             revoked.set(true)
             if (verdict == StreamVerdict.EXPIRED) expired.set(true)
             log.info("SSE stream of execution {} cut: the subscriber's authority no longer holds (#230, P4).", executionId)
+            written.set(true)
             runCatching { emitter.send(SseEmitter.event().comment(REVOKED_COMMENT)) }
             close()
         }

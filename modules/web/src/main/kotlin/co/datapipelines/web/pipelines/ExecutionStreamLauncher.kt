@@ -53,6 +53,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** Everything the launcher needs to start one execution — already validated, already authorized. */
 data class ExecuteLaunch(
@@ -283,6 +284,7 @@ class ExecutionStreamLauncher(
         executionId: UUID?,
     ): SseEmitter {
         var emitter: WebEventEmitter? = null
+        val registeredStream = AtomicReference<ExecutionStream?>(null)
         val releaseAttempted = AtomicBoolean(false)
         val releaseNeverStarted = {
             if (emitter?.emittedAny() != true && releaseAttempted.compareAndSet(false, true)) {
@@ -316,7 +318,7 @@ class ExecutionStreamLauncher(
                     lifecycleWriteTimeout = Duration.ofSeconds(executorConfig.lifecycleWriteTimeoutSeconds.toLong()),
                     metrics = executorMetrics,
                     eventRecorder = eventRecorder,
-                ) { onExecutionStarted(it, request, sse) }
+                ) { onExecutionStarted(it, request, sse, registeredStream) }
             emitter = eventEmitter
             val executor = executorFactory?.invoke(eventEmitter) ?: newExecutor(eventEmitter, workspaceId)
 
@@ -325,7 +327,17 @@ class ExecutionStreamLauncher(
             scope
                 .launch {
                     try {
-                        runExecution(executor, request, eventEmitter, sse, executionId, workspaceId, resolvedRetention, releaseNeverStarted)
+                        runExecution(
+                            executor,
+                            request,
+                            eventEmitter,
+                            sse,
+                            registeredStream,
+                            executionId,
+                            workspaceId,
+                            resolvedRetention,
+                            releaseNeverStarted,
+                        )
                     } finally {
                         releaseNeverStarted()
                     }
@@ -344,10 +356,11 @@ class ExecutionStreamLauncher(
         executionId: UUID,
         request: ExecuteLaunch,
         sse: SseEmitter,
+        registeredStream: AtomicReference<ExecutionStream?>,
     ) {
         // The stream carries its subscriber and the authority guard (#230, P4): every event and
         // heartbeat it serves is re-judged against the subscriber's CURRENT authority.
-        streams.register(
+        val stream =
             ExecutionStream(
                 executionId,
                 request.principal.userId,
@@ -355,8 +368,9 @@ class ExecutionStreamLauncher(
                 mapper,
                 subscriber = request.principal,
                 authority = authority,
-            ),
-        )
+            )
+        registeredStream.set(stream)
+        streams.register(stream)
     }
 
     @Suppress("LongParameterList")
@@ -365,6 +379,7 @@ class ExecutionStreamLauncher(
         request: ExecuteLaunch,
         emitter: WebEventEmitter,
         sse: SseEmitter,
+        registeredStream: AtomicReference<ExecutionStream?>,
         executionId: UUID?,
         workspaceId: UUID,
         resolvedRetention: co.datapipelines.executor.ResolvedResultRetention?,
@@ -399,7 +414,7 @@ class ExecutionStreamLauncher(
             recordResultColumns(result, emitter)
         } catch (e: PipelineConcurrencyLimitException) {
             if (!emitter.emittedAny()) {
-                failBeforeStart(sse, emitter, e, releaseNeverStarted)
+                failBeforeStart(sse, emitter, registeredStream.get(), e, releaseNeverStarted)
                 return
             }
             log.debug("Execution refused concurrency after its events were streamed.")
@@ -409,7 +424,7 @@ class ExecutionStreamLauncher(
             // pipeline_failed / a setup failure was streamed when anything was emitted; otherwise
             // the response is still uncommitted and the advice renders the envelope.
             if (!emitter.emittedAny()) {
-                failBeforeStart(sse, emitter, e, releaseNeverStarted)
+                failBeforeStart(sse, emitter, registeredStream.get(), e, releaseNeverStarted)
                 return
             }
             log.debug("Execution ended with {} after its events were streamed.", e.code)
@@ -417,7 +432,7 @@ class ExecutionStreamLauncher(
             @Suppress("TooGenericExceptionCaught") e: Exception,
         ) {
             if (!emitter.emittedAny()) {
-                failBeforeStart(sse, emitter, e, releaseNeverStarted)
+                failBeforeStart(sse, emitter, registeredStream.get(), e, releaseNeverStarted)
                 return
             }
             log.error("Execution failed outside the executor's mapped paths.", e)
@@ -429,12 +444,25 @@ class ExecutionStreamLauncher(
     private fun failBeforeStart(
         sse: SseEmitter,
         emitter: WebEventEmitter,
+        stream: ExecutionStream?,
         error: Exception,
         releaseNeverStarted: () -> Unit,
     ) {
         releaseNeverStarted()
-        emitter.executionIdOrNull()?.let(streams::withdraw)
-        sse.completeWithError(error)
+        if (stream == null) {
+            emitter.executionIdOrNull()?.let(streams::withdraw)
+            sse.completeWithError(error)
+            return
+        }
+        // #1338 r8 (W2): read the fact from the stream itself, never only from emitter.emittedAny().
+        // Only an unwritten stream may be completed with an HTTP error; one that already wrote
+        // closes through its own authority gate (revoked cut if refused, plain end if still admitted).
+        if (stream.tryWithdrawBeforeWrite()) {
+            streams.withdraw(stream.executionId)
+            sse.completeWithError(error)
+        } else {
+            streams.close(stream.executionId)
+        }
     }
 
     /**

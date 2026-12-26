@@ -1,9 +1,9 @@
 # REST API + SSE Specification
 
-**Status:** v2.164 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
+**Status:** v2.165 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Auth spec](auth.md)
-**Last updated:** 2026-12-25
+**Last updated:** 2026-12-26
 
 ---
 
@@ -1058,6 +1058,8 @@ To prevent load balancer or proxy idle-timeout kills — a hop whose limit on si
 These are SSE comments — ignored by the `EventSource` parser and by our `fetch`-based consumer. They exist solely to keep the TCP connection alive during periods of no event flow (e.g., a slow source query taking 30+ seconds).
 
 The heartbeat interval is configurable via `datapipelines.sse.heartbeat-interval-seconds` (default: 15).
+
+**Heartbeats start only after the stream's first event frame** (#1338 r8). Before the first event has been written, a live stream (execution, dashboard refresh or observed parameter-set evaluation) writes nothing — no heartbeat and no comment — so a launch that fails before its first event always keeps an uncommitted response and answers with its documented HTTP error status (such as `503 result.storage_unavailable` when an execution row cannot be recorded). Once the first event frame is written, the quiet-stream rule and per-write authority judgement apply unchanged.
 
 **Every stream answer asks the hops in front not to hold or compress it.** Each stream route on this page —
 `POST /pipelines/{id}/execute`, the dashboard runtime's refresh, the observed parameter-set evaluation and the
@@ -3991,6 +3993,7 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-26 | v2.165 | #1338 r8 | **§6.6:** a live stream's heartbeat starts only after its first event frame has been written (execution, dashboard refresh and observed parameter-set evaluation streams), so a run that never started always keeps an uncommitted response and answers with its error status. No route, code, field or permission changes. |
 | 2026-12-25 | v2.164 | #1338 r7 | **§7.5:** a CSV download judges its session again before every page after the first; a session that stops being valid breaks the download at its next page, as a mid-download expiry does. **§6.1.3:** the idempotent attach's final answers (the `503`, the `event_log_unavailable` comment, the never-started `410` and the admission's refusal) follow the same judgement as its events; a refused subscriber gets the `revoked` comment instead. No route, code, field or permission changes. |
 | 2026-12-25 | v2.163 | #1338 r6 | **§16.5:** an explicit port of a native redirect, 0 included, is part of the origin that must be listed in `native-redirect-origins`; only an omitted port or 443 is the HTTPS default. No route, code or permission changes. |
 | 2026-12-24 | v2.162 | #1338 | **§16.5:** limit the browser host rule to browser entries and describe exact native redirects. |

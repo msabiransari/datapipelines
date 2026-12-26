@@ -75,15 +75,30 @@ class ParameterEvaluationStreamTest {
     @Test
     fun `the heartbeat is judged like an event - a quiet stream cannot outlive a revocation`() {
         val emitter = CapturingSseEmitter()
-        val stream = stream(emitter, authority(false))
+        val stream = stream(emitter, authority(true, false))
 
+        stream.emit(started) shouldBe true
         stream.heartbeat() shouldBe false
 
         emitter.completed.await(5, TimeUnit.SECONDS) shouldBe true
         stream.isRevoked shouldBe true
         emitter.frames().any { it.contains("revoked") } shouldBe true
         emitter.frames().any { it.contains("heartbeat") } shouldBe false
-        emitter.eventNames() shouldBe emptyList()
+        emitter.eventNames() shouldBe listOf("evaluation_started")
+    }
+
+    @Test
+    fun `heartbeat before the first event writes nothing and asks the authority nothing`() {
+        val emitter = CapturingSseEmitter()
+        val judge = authority(true)
+        val stream = stream(emitter, judge)
+
+        stream.heartbeat() shouldBe false
+
+        stream.isConnected shouldBe true
+        stream.isRevoked shouldBe false
+        emitter.frames() shouldBe emptyList()
+        verify(exactly = 0) { judge.verdict(any()) }
     }
 
     @Test

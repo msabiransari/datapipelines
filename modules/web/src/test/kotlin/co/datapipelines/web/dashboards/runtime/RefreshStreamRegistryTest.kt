@@ -83,6 +83,9 @@ class RefreshStreamRegistryTest {
         return registry.open(refreshId, principal(), authority)
     }
 
+    private fun started(stream: RefreshStream) =
+        stream.emit(RefreshEvent.Started(stream.refreshId, emptyList(), emptyList(), "2026-10-02T00:00:30Z"))
+
     private fun completed(stream: RefreshStream) = stream.emit(RefreshEvent.Completed(stream.refreshId, "COMPLETED", emptyMap()))
 
     @Test
@@ -164,12 +167,26 @@ class RefreshStreamRegistryTest {
     @Test
     fun `a heartbeat refuses a reader whose workspace authority was revoked`() {
         val stream = open()
+        started(stream).shouldBeTrue()
         every { authority.access(any()) } returns RefreshStreamAccess(StreamVerdict.REVOKED, executionRead = false)
 
         stream.heartbeat().shouldBeFalse()
 
         stream.isRevoked.shouldBeTrue()
-        verify(exactly = 1) { authority.access(any()) }
+        verify(exactly = 2) { authority.access(any()) }
+    }
+
+    @Test
+    fun `heartbeat before the first event writes nothing and asks the authority nothing`() {
+        val emitter = CapturingSseEmitter()
+        val stream = RefreshStream(UUID.randomUUID(), user, emitter, SseJson.mapper, principal(), authority)
+
+        stream.heartbeat().shouldBeFalse()
+
+        stream.isConnected.shouldBeTrue()
+        stream.isRevoked.shouldBeFalse()
+        emitter.frames() shouldBe emptyList()
+        verify(exactly = 0) { authority.access(any()) }
     }
 
     @Test
@@ -258,8 +275,18 @@ class RefreshStreamRegistryTest {
     @Test
     fun `a quiet stream is kept alive - the tick writes a heartbeat only when nothing was written since the last one`() {
         val stream = open()
-        registry.tick() // first tick: everything is older than "the last tick" (0), so it beats
+        val atOpen = stream.lastActivityAtMillis.get()
+        clock.addAndGet(1_000)
+        registry.tick() // sets lastTickAtMillis past atOpen
+        clock.addAndGet(1_000)
+        registry.tick() // quiet and before the first event (#1338 r8 W3): still no heartbeat
+        stream.lastActivityAtMillis.get() shouldBe atOpen
+
+        started(stream).shouldBeTrue()
+        clock.addAndGet(1_000)
+        registry.tick() // quiet since first event: beats
         val afterFirst = stream.lastActivityAtMillis.get()
+        (afterFirst > atOpen).shouldBeTrue()
 
         clock.addAndGet(1_000)
         stream.emit(RefreshEvent.SourceStarted(stream.refreshId, "s", UUID.randomUUID())) // activity since the last tick
@@ -715,6 +742,7 @@ class RefreshStreamRegistryTest {
         val budgets = registryWith(maxStreamsPerEndUser = 1)
         val keyPrincipal = dashboardKey()
         val stream = checkNotNull(budgets.find(budgets.opened(keyPrincipal, PERSON)))
+        started(stream).shouldBeTrue()
         every { authority.access(any()) } returns RefreshStreamAccess(StreamVerdict.REVOKED, executionRead = false)
         stream.heartbeat().shouldBeFalse()
 
