@@ -180,6 +180,13 @@ pages_stock_boot() (
   local project=${APP_COMPOSE_PROJECT:?} port=${APP_HOST_PORT:?} image=${IMAGE_TAG:?}
   [[ $project =~ ^dp1348[b-z][a-z0-9]*$ && $port =~ ^127\.0\.0\.1:[1-9][0-9]{3,4}$ ]] ||
     { echo "Expected a fresh Pages lane project and loopback port" >&2; exit 2; }
+  case ${PAGES_PENDING_CONTROLS:-0} in
+    0) ;;
+    1|receiver|retained)
+      [[ -n ${PAGES_PEER_IMAGE:-} ]] || { echo "Admission checks need a peer image" >&2; exit 2; }
+      ;;
+    *) echo "Unknown Pages boot group" >&2; exit 2 ;;
+  esac
   local volumes containers networks expected
   volumes=$(docker volume ls -q --filter "name=$project")
   containers=$(docker ps -aq --filter "label=com.docker.compose.project=$project")
@@ -285,7 +292,7 @@ expected = {b"DP_PAGES_ADMISSION_MODE=stock",
 if actual != expected:
     sys.exit("Process differs from the operator stock inputs")' "$path" "$digest"
     verify_pages_stock "$database" "$port" "$expected" pinned
-    if [[ ${PAGES_PENDING_CONTROLS:-0} == 1 || ${PAGES_PENDING_CONTROLS:-0} == receiver ]]; then
+    if [[ ${PAGES_PENDING_CONTROLS:-0} != 0 ]]; then
       pages_pending_controls "$app" "$database" "$project" "$path"
     fi
   fi
@@ -364,9 +371,8 @@ def observe(container, diagnostic, post_migration):
             migrated = "Successfully applied" in logs
             if diagnostic not in logs or migrated != post_migration:
                 sys.exit("Wrong migration phase or diagnostic: " + diagnostic)
-            if post_migration and (logs.index("Successfully applied") >= logs.index(diagnostic) or
-                                   "Pages admission refused" in logs):
-                sys.exit("Draft decision was masked or out of order")
+            if post_migration and logs.index("Successfully applied") >= logs.index(diagnostic):
+                sys.exit("Admission decision preceded migration")
             return samples
         samples += 1
         if probe(port):
@@ -475,6 +481,21 @@ def receiver_state(db: str) -> str:
         (SELECT count(*) FROM pages),(SELECT count(*) FROM shapes);""", db)
 
 
+def private_snapshot(db: str) -> str:
+    # Independent cross-connection readback of every ordinary, pointer, pin and inbound row.
+    tables = ("pages", "shapes", "page_versions", "shape_versions", "promotion_staged_version",
+              "promotion_receive", "promotion_receipt")
+    rows = [query(f"SELECT row_to_json(t) FROM {table} t ORDER BY row_to_json(t)::text;", db) for table in tables]
+    return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
+
+
+def enrollment_inputs(marker: Path) -> dict[str, str]:
+    prefix = "datapipelines.pages."
+    return {mode: "enrolled", prefix + "installation-id": str(uuid.uuid4()),
+            prefix + "witness-target": json.dumps({"kind": "directory", "path": "/private-marker"}),
+            prefix + "enrollment-file": str(marker)}
+
+
 resource = "co/datapipelines/pages/build-capabilities.json"
 def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
     db = "admission_" + case
@@ -484,10 +505,20 @@ def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
         sys.exit("Database clone differs")
     receiver = {"draft_page": "1|0|0|0|1|0", "draft_shape": "0|1|0|0|0|1",
                 "released": "0|0|1|0|1|0", "staged": "0|0|0|1|0|0"}.get(case)
+    seed = {"enrolled": "released", "stock_peer": "released", "bad_retained": "released", "bad_staged": "staged"}.get(case, case)
+    if seed in ("released", "staged"):
+        receiver = "0|0|1|0|1|0" if seed == "released" else "0|0|0|1|0|0"
     if receiver:
-        seed_receiver(db, case)
+        seed_receiver(db, seed)
         if receiver_state(db) != receiver:
             sys.exit("Unexpected initial receiver inventory")
+    if case == "bad_retained":
+        query("UPDATE page_versions SET body_json='{}',body_hash=encode(sha256(convert_to('{}','UTF8')),'hex');", db)
+    if case == "bad_staged":
+        query("""UPDATE promotion_staged_version SET portable_bytes=convert_to('{}','UTF8'),
+                 body_hash=encode(sha256(convert_to('{}','UTF8')),'hex');
+                 UPDATE promotion_receipt SET payload_sha256=encode(sha256(convert_to('{}','UTF8')),'hex');""", db)
+    snapshot = private_snapshot(db) if receiver else ""
     settings = base.copy()
     url = "SPRING_DATASOURCE_URL"
     prefix, separator, query_string = settings[url].partition("?")
@@ -502,6 +533,12 @@ def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
             settings[key] = value
     args = ["create", "--name", project + "-" + case, "--label", "pages.fixture=" + project, "--network", network,
             "--publish", "127.0.0.1::8080", "--mount", f"type=bind,src={pending},dst=/pending,readonly"]
+    if case == "enrolled":
+        marker = directory / "protected-marker"
+        marker.write_bytes(b"{}")
+        marker.chmod(0o444)
+        settings.update(enrollment_inputs(marker))
+        args.extend(["--mount", f"type=bind,src={marker},dst={marker},readonly"])
     if packaged:
         args.extend(["--mount", f"type=bind,src={packaged},dst=/app/datapipelines.jar,readonly"])
     if content is not None:
@@ -522,9 +559,21 @@ def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
         sys.exit("Effective child environment differs")
     try:
         docker("start", child)
+        if case == "enrolled":
+            mounts = json.loads(docker("inspect", child, "--format", "{{json .Mounts}}"))
+            bound, = [mount for mount in mounts if mount["Destination"] == str(marker)]
+            if bound["Source"] != str(marker) or bound["RW"] or docker("exec", child, "cat", str(marker)) != "{}":
+                sys.exit("Enrollment file is not the read-only test input")
+            observed = docker("exec", child, "cat", "/proc/1/environ").split(chr(0))
+            if any(key + "=" + value not in observed for key, value in settings.items()
+                   if key.startswith(("datapipelines.pages.", "DP_PAGES_"))):
+                sys.exit("PID 1 did not receive the enrollment inputs")
+        elif case == "stock_peer":
+            if any(name.startswith("datapipelines.pages.") for name in settings):
+                sys.exit("Stock control received an enrollment pin")
         samples = observe(child, diagnostic, bool(receiver))
         after = history(db)
-        if receiver and receiver_state(db) != receiver:
+        if receiver and (receiver_state(db) != receiver or private_snapshot(db) != snapshot):
             sys.exit("Ordinary or staged visibility changed")
         if diagnostic and not receiver:
             if not samples or after != before:
@@ -532,13 +581,20 @@ def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
         elif not query("SELECT success FROM flyway_schema_history WHERE version = '999982';", db) == "t":
             sys.exit("Pending migration did not run")
         print(case, child, "probes", samples, "history", hashlib.sha256(after.encode()).hexdigest(),
-              diagnostic or "V999982 applied and ready", receiver or "", flush=True)
+              diagnostic or "V999982 applied and ready", receiver or "", snapshot, flush=True)
     finally:
         if docker("inspect", child, "--format", "{{.State.Running}}") == "true":
             docker("stop", child)
 
 
-if os.environ.get("PAGES_PENDING_CONTROLS") == "receiver":
+if os.environ.get("PAGES_PENDING_CONTROLS") == "retained":
+    boot("stock_peer")
+    boot("enrolled", mode + " enrolled requires the unavailable participant verifier")
+    boot("bad_retained", "Pages admission refused retained for PAGE")
+    boot("bad_staged", "Pages admission refused promotion_staged_version for PAGE")
+    boot("released")
+    boot("staged")
+elif os.environ.get("PAGES_PENDING_CONTROLS") == "receiver":
     disabled = {"DATAPIPELINES_DEPLOYMENT_AUTHORING_ENABLED": "false"}
     boot("draft_page", "- page: About", disabled)
     boot("draft_shape", "- shape: Entry", disabled)
