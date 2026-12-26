@@ -36,6 +36,10 @@ class AuthPropertiesSpecDriftTest {
             props.oidc.providerReadTimeoutSeconds.toString()
         documented.getValue("datapipelines.auth.oauth.enabled") shouldBe props.oauth.enabled.toString()
         documented.getValue("datapipelines.auth.oauth.mfa-per-account") shouldBe props.oauth.mfaPerAccount.toString()
+        documented.getValue("datapipelines.auth.oauth.transaction-ttl-seconds") shouldBe props.oauth.transactionTtlSeconds.toString()
+        documented.getValue("datapipelines.auth.oauth.code-ttl-seconds") shouldBe props.oauth.codeTtlSeconds.toString()
+        documented.getValue("datapipelines.auth.oauth.authorize-per-ip") shouldBe props.oauth.authorizePerIp.toString()
+        documented.getValue("datapipelines.auth.oauth.token-per-client") shouldBe props.oauth.tokenPerClient.toString()
     }
 
     @Test

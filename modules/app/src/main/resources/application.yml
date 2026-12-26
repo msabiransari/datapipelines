@@ -281,6 +281,11 @@ datapipelines:
     oauth:
       enabled: ${DATAPIPELINES_AUTH_OAUTH_ENABLED:false}
       mfa-per-account: ${DATAPIPELINES_AUTH_OAUTH_MFA_PER_ACCOUNT:5}
+      # #1239 — authorization attempt and code lifetimes, and the two shared minute budgets of the protocol routes.
+      transaction-ttl-seconds: ${DATAPIPELINES_AUTH_OAUTH_TRANSACTION_TTL_SECONDS:600}
+      code-ttl-seconds: ${DATAPIPELINES_AUTH_OAUTH_CODE_TTL_SECONDS:300}
+      authorize-per-ip: ${DATAPIPELINES_AUTH_OAUTH_AUTHORIZE_PER_IP:10}
+      token-per-client: ${DATAPIPELINES_AUTH_OAUTH_TOKEN_PER_CLIENT:60}
 
   executor:
     max-parallel-nodes: ${DATAPIPELINES_EXECUTOR_MAX_PARALLEL_NODES:4}
