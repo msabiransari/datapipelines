@@ -35,10 +35,10 @@ data class IssuerKeyRow(
     val provesTokens: Boolean,
 )
 
-/** The key a stored grant names. A [revoked] key proves nothing any more, whatever it signed. */
+/** The key a stored grant names. Unless it [stands], it proves nothing any more, whatever it signed. */
 data class IssuerKeyPin(
     val kid: String,
-    val revoked: Boolean,
+    val stands: Boolean,
 )
 
 /** The signer with its sealed material. Not a data class: nothing may print or compare the ciphertext by accident. */
@@ -106,14 +106,18 @@ class IssuerSigningKeyRepository(
                 mapper,
             ).singleOrNull()
 
-    /** Which key a stored grant was signed with, and whether that key was withdrawn rather than merely rotated out. */
+    /**
+     * Which key a stored grant was signed with, and whether what it signed still stands: it signs, it verifies, or it was
+     * rotated out in the normal way. Any other state, a revoked or a quarantined key among them, does not stand.
+     */
     fun pinOf(id: UUID): IssuerKeyPin? =
         jdbc
             .query(
-                "SELECT k.kid, (k.state = 'RETIRED' AND k.retire_cause = '${IssuerKeyRetirement.REVOKED.wire}') AS revoked " +
+                "SELECT k.kid, (k.state IN ('SIGNING', 'VERIFYING') " +
+                    "OR (k.state = 'RETIRED' AND k.retire_cause = '${IssuerKeyRetirement.ROTATED.wire}')) AS stands " +
                     "FROM $keys k WHERE k.id = :id AND $currentRestore",
                 mapOf("id" to id),
-            ) { rs, _ -> IssuerKeyPin(rs.getString("kid"), rs.getBoolean("revoked")) }
+            ) { rs, _ -> IssuerKeyPin(rs.getString("kid"), rs.getBoolean("stands")) }
             .singleOrNull()
 
     /** The public keys a client may still need: the signer, and each verifier until its last token expired. */

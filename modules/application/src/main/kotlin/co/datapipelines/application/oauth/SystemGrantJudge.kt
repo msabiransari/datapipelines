@@ -67,16 +67,19 @@ internal class SystemGrantJudge(
         requireSameRegistration(client, grant)
         val entryFences = pins.entry?.let { parts.checks.requireEntry(it, DEAD).fenceTargets }.orEmpty()
         parts.checks.requireStoredAdmission(grant, holder.subject, DEAD)
+        if (grant.workspaceId != null && grant.workspaceId != use.target.workspaceId) refuse(UNCOVERED, "target_outside_workspace")
         val lineage = lineageOf(grant, client, holder.subject, pins)
         val now = parts.attempts.primaryNow()
         val decision = active.access.authorizeUse(lineage, use.target, use.action).orStop(lineage, use.action, now)
         val origin = holder.ceremony?.let { requireOrigin(grant, decision.action) }
-        val signedBy = parts.keys.pinOf(grant.signingKeyId)?.takeIf { !it.revoked } ?: refuse(DEAD, "issuer_key_withdrawn")
+        val signedBy = parts.keys.pinOf(grant.signingKeyId)?.takeIf { it.stands } ?: refuse(DEAD, "issuer_key_withdrawn")
         requireStillOpen(use)
+        if (active.requireOpen() != clearance) unavailable("side_clearance_moved")
         return VerifiedSystemGrant(
             reference = OauthGrantReference(RegistrySide.SYSTEM, grant.id),
             lineage = lineage,
             action = decision.action,
+            target = use.target,
             grantRevision = use.stored.revision,
             session = sessionOf(holder.ceremony, origin),
             fenceTargets = decision.fenceTargets + entryFences + ownFences(grant, origin, signedBy.kid),

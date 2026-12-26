@@ -166,6 +166,11 @@ sealed interface SystemUseDecision {
  * registry. Production installs [Refusing] until the owning implementation is delivered.
  *
  * Both calls run inside the caller's metadata transaction and may take share locks on the rows they rely on.
+ *
+ * The role of a credential is a ceiling and grants nothing. The issuer checks that a member still belongs to the workspace,
+ * that the admission is unmoved and that a workspace credential stays in its workspace; the implementation decides, in both
+ * calls, whether the member's live role itself allows the action's capability, so a downgrade denies the action at once and
+ * leaves what the lower role still allows.
  */
 interface SystemClientAccess {
     /** Resolves exactly one admission; an ambiguous request without [requestedWorkspace] is denied. */

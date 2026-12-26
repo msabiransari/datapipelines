@@ -37,13 +37,14 @@ data class SystemGrantSession(
 )
 
 /**
- * A stored System grant whose whole lineage held on primary at [verifiedAt], for the one [action] it was asked about.
+ * A stored System grant whose whole lineage held on primary at [verifiedAt], for the one [action] on the one [target] asked about.
  * [fenceTargets] are the fences of that lineage; closing any of them ends this authority.
  */
 class VerifiedSystemGrant(
     val reference: OauthGrantReference,
     val lineage: SystemGrantLineage,
     val action: SystemActionPin,
+    val target: SystemUseTarget,
     val grantRevision: Long,
     /** Null exactly for a service. */
     val session: SystemGrantSession?,
@@ -56,10 +57,10 @@ class VerifiedSystemGrant(
         require(fenceTargets.isNotEmpty()) { "A verified grant links fences" }
     }
 
-    /** Null when [operation] is not the action, or not in the workspace, this grant was verified for. */
+    /** Null when [operation] is not the action, or not on the target, this grant was verified for. */
     fun contextFor(operation: SystemOperation): WriteAuthorityContext? {
+        if (operation.action != action.action || operation.target != target) return null
         val workspace = lineage.workspaceId
-        if (operation.action != action.action || (workspace != null && workspace != operation.resourceWorkspaceId)) return null
         val subjectId = lineage.subject.userId.toString()
         val human = lineage.subject is SystemSubject.Member
         return WriteAuthorityContext(

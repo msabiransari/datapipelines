@@ -5,10 +5,12 @@ import co.datapipelines.application.admission.ScriptedWriter
 import co.datapipelines.application.admission.VerifiedLeaseOutcome
 import co.datapipelines.application.admission.WriteAdmissionHook
 import co.datapipelines.auth.oauth.OauthError
+import co.datapipelines.auth.oauth.PresentedSignIn
 import co.datapipelines.auth.oauth.RevokeOutcome
 import co.datapipelines.auth.oauth.RevokeRequest
 import co.datapipelines.authorization.LiveAuthorityVerdict
 import co.datapipelines.authorization.SystemWriteTarget
+import co.datapipelines.authorization.VerifiedSystemGrant
 import co.datapipelines.authorization.WriteAdmissionCommand
 import co.datapipelines.authorization.WriteAdmissionOutcome
 import io.kotest.assertions.throwables.shouldThrow
@@ -121,7 +123,8 @@ class SystemWriteAuthorityIntegrationTest {
     @Test
     fun `a result is withheld from another sign-in, without provenance and after altered pins`() {
         SystemWriteRig.use { rig ->
-            val grant = rig.verified(rig.world.memberBearer())
+            val signIn = rig.world.signIn()
+            val grant = rig.verified(rig.world.memberBearer(signIn))
             val command = rig.command(grant, "w1")
             val decision =
                 rig
@@ -136,6 +139,8 @@ class SystemWriteAuthorityIntegrationTest {
             rig.disclosure(command, decision) shouldBe LiveAuthorityVerdict.Denied("original_pins_changed")
             rig.world.owner.update("UPDATE public.oauth_write_provenance SET pins_digest = ?", digest)
             rig.disclosure(command, decision).shouldBeInstanceOf<LiveAuthorityVerdict.Current>()
+            rig.disclosureUnderQuarantinedKey(grant, signIn, decision) shouldBe
+                LiveAuthorityVerdict.Denied("issuer_key_withdrawn")
             rig.world.owner.update("DELETE FROM public.oauth_write_provenance")
             rig.disclosure(command, decision) shouldBe LiveAuthorityVerdict.Denied("oauth_provenance_missing")
         }
@@ -185,6 +190,32 @@ class SystemWriteAuthorityIntegrationTest {
                     writer.leases.get() shouldBe 0
                 }
             }
+        }
+    }
+
+    /** The original grant's key was set aside by a restore; the presented token is of the key that signs now. */
+    private fun SystemWriteRig.disclosureUnderQuarantinedKey(
+        original: VerifiedSystemGrant,
+        signIn: PresentedSignIn,
+        decisionId: UUID,
+    ): LiveAuthorityVerdict {
+        val first = original.reference.grantId
+        val fresh = verified(world.memberBearer(signIn))
+        val quarantined = UUID.randomUUID()
+        world.owner.update(
+            "INSERT INTO public.oauth_signing_keys (id, kid, jwt_type, state, public_jwk_json, authorization_epoch, created_at, " +
+                "retired_at, retire_cause) SELECT ?, 'system-' || ?, jwt_type, 'QUARANTINED', " +
+                "jsonb_set(public_jwk_json, '{kid}', to_jsonb('system-' || ?)), authorization_epoch, now(), now(), 'restored' " +
+                "FROM public.oauth_signing_keys LIMIT 1",
+            quarantined,
+            quarantined.toString(),
+            quarantined.toString(),
+        )
+        val signer = world.owner.queryForObject("SELECT signing_key_id FROM public.oauth_grants WHERE id = ?", UUID::class.java, first)
+        world.owner.update("UPDATE public.oauth_grants SET signing_key_id = ? WHERE id = ?", quarantined, first)
+        val presented = command(fresh, "w1").authority
+        return authority.requireDisclosureAllowed(presented, decisionId).also {
+            world.owner.update("UPDATE public.oauth_grants SET signing_key_id = ? WHERE id = ?", signer, first)
         }
     }
 

@@ -84,6 +84,9 @@ internal class ScriptedSystemAccess : SystemClientAccess {
     /** Runs before each mint decision, inside the caller's transaction. */
     @Volatile var onMint: () -> Unit = {}
 
+    /** Runs before each use decision. */
+    @Volatile var onUse: () -> Unit = {}
+
     override fun resolveForMint(
         client: SystemClientPins,
         verifiedSubject: SystemSubject,
@@ -119,6 +122,7 @@ internal class ScriptedSystemAccess : SystemClientAccess {
         exactTarget: SystemUseTarget,
         action: String,
     ): SystemUseDecision {
+        onUse()
         if (unavailable) return SystemUseDecision.Unavailable("projection_unavailable")
         val pinned = lineage.actions.filter { it.action == action }
         val approved = admissions[lineage.admissionId]?.actions.orEmpty()

@@ -79,6 +79,14 @@ class SystemGrantVerificationIntegrationTest {
                 SystemOauthWorld.READ,
             )
             world.verify(bearer) shouldBe SystemGrantVerdict.Denied("originating_authority_ended")
+            withClue("the projection approves the action, but not outside the credential's workspace") {
+                world.verifier().verify(
+                    world.memberBearer(),
+                    SystemOauthWorld.RESOURCE,
+                    world.target(world.otherWorkspace),
+                    SystemOauthWorld.READ,
+                ) shouldBe SystemGrantVerdict.Denied("target_outside_workspace")
+            }
         }
     }
 
@@ -115,6 +123,12 @@ class SystemGrantVerificationIntegrationTest {
                 world.verify(bearer).shouldBeInstanceOf<SystemGrantVerdict.Unavailable>()
             }
             world.side.verdict = ClientSideVerdict.Open
+            withClue("the side closes while the grant is judged") {
+                world.access.onUse = { world.side.verdict = ClientSideVerdict.Closed("closed") }
+                world.verify(bearer) shouldBe SystemGrantVerdict.Unavailable("closed")
+                world.access.onUse = {}
+                world.side.verdict = ClientSideVerdict.Open
+            }
             world.verify(bearer).shouldBeInstanceOf<SystemGrantVerdict.Active>()
             SystemOauthFacade
                 .grantVerifier(world.specOver(world.fixture.jdbc, world.fixture.txManager, active = false))
