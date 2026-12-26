@@ -1,8 +1,6 @@
 package co.datapipelines.auth
 
 import com.fasterxml.jackson.databind.ObjectMapper
-import com.sun.net.httpserver.HttpExchange
-import com.sun.net.httpserver.HttpServer
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -12,9 +10,7 @@ import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DriverManagerDataSource
 import java.io.File
-import java.net.InetSocketAddress
 import java.sql.DriverManager
-import java.util.concurrent.atomic.AtomicInteger
 
 class ConfigImportSeveralOriginsIntegrationTest {
     private val mapper = ObjectMapper()
@@ -196,41 +192,4 @@ class ConfigImportSeveralOriginsIntegrationTest {
         registration.providerDetails.jwkSetUri shouldBe stub.keys
         registration.providerDetails.userInfoEndpoint.uri shouldBe stub.info
     }
-}
-
-private class FourOrigins : AutoCloseable {
-    private val servers = List(4) { HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0) }
-    private val addresses = servers.map { "http://127.0.0.1:${it.address.port}" }
-    val issuer = addresses.first()
-    val extras = addresses.drop(1)
-    val authorization = "$issuer/auth"
-    val token = "${extras[0]}/token"
-    val keys = "${extras[1]}/keys"
-    val info = "${extras[2]}/info"
-    val keyReads = AtomicInteger()
-
-    init {
-        servers.first().createContext("/.well-known/openid-configuration") { exchange ->
-            exchange.json(
-                """
-                {"issuer":"$issuer","authorization_endpoint":"$authorization","token_endpoint":"$token",
-                "jwks_uri":"$keys","userinfo_endpoint":"$info"}
-                """.trimIndent(),
-            )
-        }
-        servers[2].createContext("/keys") { exchange ->
-            keyReads.incrementAndGet()
-            exchange.json("""{"keys":[{"kty":"RSA","kid":"stub","use":"sig","alg":"RS256","n":"AQAB","e":"AQAB"}]}""")
-        }
-        servers.forEach { it.start() }
-    }
-
-    private fun HttpExchange.json(body: String) {
-        val bytes = body.toByteArray()
-        responseHeaders.add("Content-Type", "application/json")
-        sendResponseHeaders(200, bytes.size.toLong())
-        responseBody.use { it.write(bytes) }
-    }
-
-    override fun close() = servers.forEach { it.stop(0) }
 }
