@@ -13,10 +13,17 @@ import co.datapipelines.application.oauth.IssuerKeyCommandApplier
 import co.datapipelines.application.oauth.IssuerKeyLimits
 import co.datapipelines.application.oauth.IssuerKeySide
 import co.datapipelines.application.oauth.IssuerSigningKeyLifecycle
+import co.datapipelines.application.oauth.SystemGrantClosures
+import co.datapipelines.application.oauth.SystemOauthActivation
 import co.datapipelines.auth.AuditEventSink
 import co.datapipelines.auth.business.BusinessAssignmentHoldWork
 import co.datapipelines.auth.oauth.OauthRevocationRepository
+import co.datapipelines.auth.oauth.OauthSide
+import co.datapipelines.authorization.ClientSideAccess
 import co.datapipelines.authorization.CredentialIssuance
+import co.datapipelines.authorization.OwnerEpochReader
+import co.datapipelines.authorization.SideClearanceSource
+import co.datapipelines.authorization.SystemClientAccess
 import co.datapipelines.authorization.TransitionEligibility
 import co.datapipelines.authorization.TransitionService
 import co.datapipelines.authorization.TransitionTargetApplier
@@ -96,6 +103,14 @@ class IssuerKeyLifecycleSpec(
     val limits: IssuerKeyLimits = IssuerKeyLimits(),
 )
 
+/** The delivered parts System issuance waits for; none has a permissive default. */
+class SystemOauthActivationSpec(
+    val access: SystemClientAccess,
+    val sideAccess: ClientSideAccess,
+    val clearance: SideClearanceSource,
+    val ownerEpochs: OwnerEpochReader,
+)
+
 /**
  * Explicit assembly of the transition service and the recovery worker (#1286 §A.1–§A.3) for a verified runtime or a
  * test fixture. Production registers no assembly until the adapters it needs exist (#1239, #1294, #1298, #1300).
@@ -122,6 +137,17 @@ class WriteRecoveryAssembly private constructor(
         return OauthClosureMaintenance(
             repositories.map { OauthClosureWorker(oauthClosures(it), it, parts.transactions, limits) },
         )
+    }
+
+    /**
+     * System issuance over this assembly (#1239 §A.4): what it issues can be closed and settled by the same transitions.
+     * #1327 calls it once the delivered projection, Recovery's clearance and the owner generations are all verified.
+     */
+    fun systemOauthActivation(spec: SystemOauthActivationSpec): SystemOauthActivation {
+        // The receipts share this assembly's connection: a closure writes them and its transition in one transaction.
+        val receipts = OauthRevocationRepository(parts.admissionFactory.jdbc, OauthSide.SYSTEM)
+        val closures = SystemGrantClosures(oauthClosures(receipts), OauthClosureDigests(parts.admissionDigests))
+        return SystemOauthActivation(spec.access, spec.sideAccess, spec.clearance, spec.ownerEpochs, closures)
     }
 
     /**
