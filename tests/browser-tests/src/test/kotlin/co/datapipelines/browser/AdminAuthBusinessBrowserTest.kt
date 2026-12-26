@@ -299,7 +299,7 @@ class AdminAuthBusinessBrowserTest : BrowserSuite() {
 
         private val stub = BrowserDiscoveryStub()
         private val callers = BusinessCallerPortStub()
-        private val host: BusinessBrowserApp by lazy { BusinessBrowserApp(stub.issuer(BusinessBrowserApp.PROVIDER), callers) }
+        private val host: BusinessBrowserApp by lazy { BusinessBrowserApp(stub.issuer(BusinessBrowserApp.PROVIDER), callers.initializer()) }
 
         /** The people, the provider and the client every case uses; made once, on first use, against the one host. */
         private class World(

@@ -9,6 +9,7 @@ import org.springframework.context.ConfigurableApplicationContext
 import java.lang.reflect.Proxy
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.sql.Connection
 import java.sql.DriverManager
 import java.util.Base64
 import java.util.HexFormat
@@ -30,6 +31,20 @@ internal object BusinessTypes {
         name: String,
         vararg args: Any?,
     ): Any = type(name).constructors.single { !it.isSynthetic && it.parameterCount == args.size }.newInstance(*args)
+
+    /** The constructor of [name] with its first parameters given and every later one left to its Kotlin default. */
+    fun makeWithDefaults(
+        name: String,
+        vararg given: Any?,
+    ): Any {
+        val constructor =
+            type(name).constructors.single { it.isSynthetic && it.parameterTypes.last().simpleName == "DefaultConstructorMarker" }
+        val declared = constructor.parameterCount - 2
+        val left = given.size until declared
+        // An omitted parameter's own argument is ignored; its bit in the mask says so. A primitive one still needs a value.
+        val omitted = left.map { if (constructor.parameterTypes[it].isPrimitive) error("$name: a primitive default") else null }
+        return constructor.newInstance(*given, *omitted.toTypedArray(), left.fold(0) { mask, bit -> mask or (1 shl bit) }, null)
+    }
 
     fun constant(
         name: String,
@@ -139,23 +154,29 @@ internal class BusinessCallerPortStub {
 
 /**
  * The real application with Business on, over its own database on the shared server, with one OIDC provider imported
- * from configuration and [callers] as its browser caller port. The suite's `MetadataLoginsInitializer` gives it the
- * runtime and migration logins an installation has.
+ * from configuration and the beans of a later lane from [beans] (the browser caller port, an active issuer).
+ * [settings] add to the common ones or replace them. The suite's `MetadataLoginsInitializer` gives it the runtime and
+ * migration logins an installation has.
  */
 internal class BusinessBrowserApp(
     issuer: String,
-    callers: BusinessCallerPortStub,
+    beans: ApplicationContextInitializer<ConfigurableApplicationContext>,
+    settings: Map<String, String> = emptyMap(),
 ) : AutoCloseable {
     private val jdbcUrl: String = createDatabase()
-    private val context: ConfigurableApplicationContext = boot(issuer, callers)
+    private val context: ConfigurableApplicationContext = boot(issuer, beans, settings)
 
-    val baseUrl: String = "http://localhost:${context.environment.getProperty("local.server.port")}"
+    val port: Int = requireNotNull(context.environment.getProperty("local.server.port")).toInt()
+    val baseUrl: String = "http://localhost:$port"
+
+    /** A connection to this application's own database as the server's administrator; the caller closes it. */
+    fun connection(): Connection = DriverManager.getConnection(jdbcUrl, SharedBrowserE2e.username, SharedBrowserE2e.password)
 
     fun query(
         sql: String,
         vararg args: Any,
     ): List<String?> =
-        DriverManager.getConnection(jdbcUrl, SharedBrowserE2e.username, SharedBrowserE2e.password).use { connection ->
+        connection().use { connection ->
             connection.prepareStatement(sql).use { statement ->
                 args.forEachIndexed { i, arg -> statement.setObject(i + 1, arg) }
                 statement.executeQuery().use { rows -> generateSequence { if (rows.next()) rows.getString(1) else null }.toList() }
@@ -166,7 +187,7 @@ internal class BusinessBrowserApp(
         sql: String,
         vararg args: Any,
     ): Int =
-        DriverManager.getConnection(jdbcUrl, SharedBrowserE2e.username, SharedBrowserE2e.password).use { connection ->
+        connection().use { connection ->
             connection.prepareStatement(sql).use { statement ->
                 args.forEachIndexed { i, arg -> statement.setObject(i + 1, arg) }
                 statement.executeUpdate()
@@ -179,12 +200,13 @@ internal class BusinessBrowserApp(
 
     private fun boot(
         issuer: String,
-        callers: BusinessCallerPortStub,
+        beans: ApplicationContextInitializer<ConfigurableApplicationContext>,
+        settings: Map<String, String>,
     ): ConfigurableApplicationContext {
         val secret = Base64.getEncoder().encodeToString(ByteArray(KEY_BYTES).also { SecureRandom().nextBytes(it) })
         val provider = "datapipelines.auth.oidc.providers[0]"
         val properties =
-            listOf(
+            mapOf(
                 "server.port" to "0",
                 "management.server.port" to "0",
                 "spring.datasource.url" to jdbcUrl,
@@ -206,9 +228,9 @@ internal class BusinessBrowserApp(
                 "$provider.display-name" to "W4 IdP",
             )
         return SpringApplicationBuilder(Class.forName("co.datapipelines.DatapipelinesApplication"))
-            .initializers(callers.initializer())
+            .initializers(beans)
             .registerShutdownHook(false)
-            .run(*properties.map { (k, v) -> "--$k=$v" }.toTypedArray())
+            .run(*(properties + settings).map { (k, v) -> "--$k=$v" }.toTypedArray())
     }
 
     private fun createDatabase(): String {
