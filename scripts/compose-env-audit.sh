@@ -182,7 +182,7 @@ pages_stock_boot() (
     { echo "Expected a fresh Pages lane project and loopback port" >&2; exit 2; }
   case ${PAGES_PENDING_CONTROLS:-0} in
     0) ;;
-    1|receiver|retained|upgrade|writer|races|budget|reverse|deadline)
+    1|receiver|retained|pins|upgrade|writer|races|budget|reverse|deadline)
       [[ -n ${PAGES_PEER_IMAGE:-} ]] || { echo "Admission checks need a peer image" >&2; exit 2; }
       ;;
     *) echo "Unknown Pages boot group" >&2; exit 2 ;;
@@ -1000,7 +1000,7 @@ def writer_controls() -> None:
 
 
 resource = "co/datapipelines/pages/build-capabilities.json"
-def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
+def boot(case, diagnostic="", changes=None, content=baseline, packaged=None, pins=None):
     db = "admission_" + case
     # TEMPLATE copies schema ownership, but defaults the new database owner to the cloning login.
     template = "template0" if case == "upgrade" else original
@@ -1042,11 +1042,13 @@ def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
             settings[key] = value
     args = ["create", "--name", project + "-" + case, "--label", "pages.fixture=" + project, "--network", network,
             "--publish", "127.0.0.1::8080", "--mount", f"type=bind,src={pending},dst=/pending,readonly"]
-    if case == "enrolled":
-        marker = directory / "protected-marker"
-        marker.write_bytes(b"{}")
-        marker.chmod(0o444)
-        settings.update(enrollment_inputs(marker))
+    if pins:
+        marker, inputs = pins
+        settings.update(inputs)
+        if case == "explicit_stock":
+            settings[mode] = "stock"
+        elif case == "implicit_stock":
+            del settings[mode]
         args.extend(["--mount", f"type=bind,src={marker},dst={marker},readonly"])
     if packaged:
         args.extend(["--mount", f"type=bind,src={packaged},dst=/app/datapipelines.jar,readonly"])
@@ -1068,7 +1070,7 @@ def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
         sys.exit("Effective child environment differs")
     try:
         docker("start", child)
-        if case == "enrolled":
+        if pins:
             mounts = json.loads(docker("inspect", child, "--format", "{{json .Mounts}}"))
             bound, = [mount for mount in mounts if mount["Destination"] == str(marker)]
             if bound["Source"] != str(marker) or bound["RW"] or docker("exec", child, "cat", str(marker)) != "{}":
@@ -1081,6 +1083,11 @@ def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
             if any(name.startswith("datapipelines.pages.") for name in settings):
                 sys.exit("Stock control received an enrollment pin")
         samples = observe(child, diagnostic, bool(receiver))
+        if case in ("explicit_stock", "implicit_stock"):
+            logs = docker("logs", child)
+            conflict = next(line for line in logs.splitlines() if diagnostic in line)
+            if any(key not in conflict or settings[key] in logs for key in settings if key.startswith("datapipelines.pages.")):
+                sys.exit("Missing pin name or disclosed enrollment value")
         after = history(db)
         if receiver and (receiver_state(db) != receiver or private_snapshot(db) != snapshot):
             sys.exit("Ordinary or staged visibility changed")
@@ -1102,13 +1109,25 @@ def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
             docker("stop", child)
 
 
+def pinned_inputs():
+    marker = directory / "protected-marker"
+    marker.write_bytes(b"{}")
+    marker.chmod(0o444)
+    return marker, enrollment_inputs(marker)
+
+
 if os.environ.get("PAGES_PENDING_CONTROLS") in ("writer", "races", "budget", "reverse", "deadline"):
     writer_controls()
 elif os.environ.get("PAGES_PENDING_CONTROLS") == "upgrade":
     boot("upgrade", content=None)
+elif os.environ.get("PAGES_PENDING_CONTROLS") == "pins":
+    enrollment = pinned_inputs()
+    for case in ("explicit_stock", "implicit_stock"):
+        boot(case, mode + " conflicts with configured enrollment pins", pins=enrollment)
+    boot("control")
 elif os.environ.get("PAGES_PENDING_CONTROLS") == "retained":
     boot("stock_peer")
-    boot("enrolled", mode + " enrolled requires the unavailable participant verifier")
+    boot("enrolled", mode + " enrolled requires the unavailable participant verifier", pins=pinned_inputs())
     boot("bad_retained", "Pages admission refused retained for PAGE")
     boot("bad_staged", "Pages admission refused promotion_staged_version for PAGE")
     boot("released")
