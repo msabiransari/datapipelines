@@ -581,6 +581,7 @@ waived-for-cost co.datapipelines.auth.oauth.web.BusinessProtocolRoutesTest  star
 waived-for-cost co.datapipelines.integration.OauthPublicContractE2eTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.SystemSignInResumeE2eTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.OauthGrantsContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.BusinessSignInTwoServersE2eTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.oauth.SystemGrantStoresIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.oauth.OauthReceiptStoresIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.oauth.IssuerKeyStoresIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -588,6 +589,7 @@ waived-for-cost co.datapipelines.auth.oauth.BusinessGrantStoresIntegrationTest  
 waived-for-cost co.datapipelines.auth.oauth.BusinessSignInStoresIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.oauth.BusinessServiceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.oauth.BusinessSignInIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.oauth.BusinessRegistryCallerIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.oauth.BusinessSessionIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.oauth.BusinessSessionReplacementIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.oauth.BusinessSignInEvidenceIntegrationTest  starts a container or context: PostgreSQLContainer

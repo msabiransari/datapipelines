@@ -97,6 +97,20 @@ internal class OidcSignInStubIdp : AutoCloseable {
         return Started(port, registrationId, start.cookies(), requireNotNull(query["state"]))
     }
 
+    /**
+     * The next token request of [slug] signs in [identity], answering the request an application sent the browser here with:
+     * [location] is that redirect. Another [nonce] makes it the answer to somebody else's request.
+     */
+    fun answers(
+        location: String,
+        slug: String,
+        identity: Identity,
+        nonce: String? = query(location)["nonce"],
+    ) {
+        identities[slug] = identity
+        if (nonce == null) nonces.remove(slug) else nonces[slug] = nonce
+    }
+
     /** The browser's return to the application's callback with a code for the identity [start] was begun for. */
     fun callback(started: Started): Response =
         given()

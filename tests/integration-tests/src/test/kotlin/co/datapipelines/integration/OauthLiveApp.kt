@@ -8,11 +8,19 @@ import co.datapipelines.application.authority.AssembledAuthority
 import co.datapipelines.application.authority.AuthorityTransitionAdapters
 import co.datapipelines.application.authority.AuthorityTransitionRuntime
 import co.datapipelines.application.authority.AuthorityTransitionSpec
+import co.datapipelines.application.authority.BusinessRegistryRepositories
+import co.datapipelines.application.oauth.BusinessHumanPolicies
+import co.datapipelines.application.oauth.BusinessOauthActivation
+import co.datapipelines.application.oauth.BusinessOauthIssuer
 import co.datapipelines.application.oauth.SystemOauthActivation
+import co.datapipelines.application.transition.BusinessOauthActivationSpec
 import co.datapipelines.application.transition.SystemOauthActivationSpec
 import co.datapipelines.application.transition.WriteRecoveryAssembly
 import co.datapipelines.application.transition.WriteRecoverySpec
 import co.datapipelines.auth.AuthProviderRepository
+import co.datapipelines.auth.business.BusinessIdentityRepository
+import co.datapipelines.auth.business.BusinessInstallationRepository
+import co.datapipelines.authorization.BusinessBrowserCallerPort
 import co.datapipelines.authorization.ClientSideAccess
 import co.datapipelines.authorization.ClientSideVerdict
 import co.datapipelines.authorization.CredentialIssuance
@@ -31,6 +39,8 @@ import co.datapipelines.authorization.SystemMintDecision
 import co.datapipelines.authorization.SystemSubject
 import co.datapipelines.authorization.SystemUseDecision
 import co.datapipelines.authorization.SystemUseTarget
+import co.datapipelines.authorization.TenantAccessState
+import co.datapipelines.authorization.TenantAccessVerdict
 import co.datapipelines.authorization.WriteFenceTargets
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.aop.framework.ProxyFactory
@@ -135,15 +145,28 @@ internal object OauthLiveApp {
     fun shape(
         script: OauthLiveScript?,
         settings: Map<String, String> = emptyMap(),
-    ) = LiveRegistryApp.Shape(BASE_URL, mapOf("datapipelines.auth.oauth.enabled" to "true") + settings) { context ->
-        if (script != null) activate(context, script)
+        people: BusinessHumanPolicies? = null,
+    ) = LiveRegistryApp.Shape(BASE_URL, enabled(people != null) + settings) { context ->
+        if (script != null) activate(context, script, people)
     }
+
+    private fun enabled(business: Boolean) =
+        mapOf("datapipelines.auth.oauth.enabled" to "true") +
+            if (business) mapOf("datapipelines.business.enabled" to "true") else emptyMap()
+
+    /** What one start-up assembles once: the transition façade and the recovery behind it. */
+    private class Assembled(
+        val authority: AuthorityTransitionRuntime,
+        val recovery: WriteRecoveryAssembly,
+    )
 
     private fun activate(
         context: GenericApplicationContext,
         script: OauthLiveScript,
+        people: BusinessHumanPolicies?,
     ) {
-        context.registerBean(WriteRecoveryAssembly::class.java, Supplier { assembly(context) })
+        context.registerBean(Assembled::class.java, Supplier { assembly(context, people != null) })
+        context.registerBean(WriteRecoveryAssembly::class.java, Supplier { context.getBean(Assembled::class.java).recovery })
         context.registerBean(
             SystemOauthActivation::class.java,
             Supplier {
@@ -152,29 +175,64 @@ internal object OauthLiveApp {
                     .systemOauthActivation(SystemOauthActivationSpec(script, script, script, script))
             },
         )
+        if (people != null) activateBusiness(context, script, people)
     }
 
-    private fun assembly(context: GenericApplicationContext): WriteRecoveryAssembly {
+    /** The one façade the packaged Business runtime takes its transitions from, and the activation of its issuer. */
+    private fun activateBusiness(
+        context: GenericApplicationContext,
+        script: OauthLiveScript,
+        people: BusinessHumanPolicies,
+    ) {
+        context.registerBean(AuthorityTransitionRuntime::class.java, Supplier { context.getBean(Assembled::class.java).authority })
+        // #1295 registers the issuer's own browser caller; asked for per request, because the filter chain is built first.
+        val callers =
+            BusinessBrowserCallerPort { authorization, cookie, page, path, method ->
+                context.getBean(BusinessOauthIssuer::class.java).browserCallers.resolve(authorization, cookie, page, path, method)
+            }
+        context.registerBean(BusinessBrowserCallerPort::class.java, Supplier { callers })
+        val tenants = TenantAccessState { _, _ -> TenantAccessVerdict.Allowed(1) }
+        context.registerBean(
+            BusinessOauthActivation::class.java,
+            Supplier {
+                context
+                    .getBean(WriteRecoveryAssembly::class.java)
+                    .businessOauthActivation(BusinessOauthActivationSpec(script, script, tenants, people))
+            },
+        )
+    }
+
+    private fun assembly(
+        context: GenericApplicationContext,
+        business: Boolean,
+    ): Assembled {
         val factory = context.getBean(WriteAdmissionRuntimeFactory::class.java)
         val digests = context.getBean(WriteAdmissionDigests::class.java)
         val transactions = context.getBean("metadataTransactionManager", PlatformTransactionManager::class.java)
         val jdbc = context.getBean(NamedParameterJdbcTemplate::class.java)
         lateinit var assembled: WriteRecoveryAssembly
-        AuthorityTransitionRuntime.active(
-            AuthorityTransitionSpec(
-                systemRepository = AuthProviderRepository(jdbc.jdbcTemplate, ObjectMapper()),
-                business = null,
-                metadataJdbc = jdbc,
-                digests = digests,
-                assemble = { adapters ->
-                    val store = store(context.getBean(WriteAdmissionRepository::class.java), digests, adapters, factory, transactions)
-                    assembled = WriteRecoveryAssembly.create(recovery(factory, store, transactions, adapters))
-                    AssembledAuthority(assembled.transitions, store)
-                },
-            ),
-        )
-        return assembled
+        val authority =
+            AuthorityTransitionRuntime.active(
+                AuthorityTransitionSpec(
+                    systemRepository = AuthProviderRepository(jdbc.jdbcTemplate, ObjectMapper()),
+                    business = if (business) registries(context) else null,
+                    metadataJdbc = jdbc,
+                    digests = digests,
+                    assemble = { adapters ->
+                        val store = store(context.getBean(WriteAdmissionRepository::class.java), digests, adapters, factory, transactions)
+                        assembled = WriteRecoveryAssembly.create(recovery(factory, store, transactions, adapters))
+                        AssembledAuthority(assembled.transitions, store)
+                    },
+                ),
+            )
+        return Assembled(authority, assembled)
     }
+
+    private fun registries(context: GenericApplicationContext) =
+        BusinessRegistryRepositories(
+            context.getBean(BusinessInstallationRepository::class.java),
+            context.getBean(BusinessIdentityRepository::class.java),
+        )
 
     private fun recovery(
         factory: WriteAdmissionRuntimeFactory,
@@ -190,6 +248,7 @@ internal object OauthLiveApp {
         targetResolver = adapters.targetResolver,
         applier = adapters.applier,
         issuance = CredentialIssuance { error("No transition of this installation issues a credential") },
+        businessHoldRecovery = adapters::businessHoldRecovery,
     )
 
     private fun store(

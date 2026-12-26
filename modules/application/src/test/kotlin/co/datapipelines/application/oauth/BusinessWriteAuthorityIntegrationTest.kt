@@ -40,7 +40,9 @@ class BusinessWriteAuthorityIntegrationTest {
             val record = writes.admitted(command).record
             record.fenceEpochs.keys shouldBe command.fenceTargets.map(writes.digests::fenceKey).toSet()
             withClue("the stored context names no grant; the provenance does") {
-                writes.assembly.store.findAdmission(record.decisionId)?.authority shouldBe record.authority.copy(oauthGrant = null)
+                writes.assembly.store
+                    .findAdmission(record.decisionId)
+                    ?.authority shouldBe record.authority.copy(oauthGrant = null)
             }
             writes.provenance("decision_id = '${record.decisionId}' AND grant_id = '${grant.reference.grantId}'") shouldBe 1
         }
