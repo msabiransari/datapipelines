@@ -1,9 +1,9 @@
 # GitHub Actions CI (025 E1/E2, closing O2/O3; 025b review round). Free on public repos.
 #
 # RUNNER SIZING — every job first writes a gradle.properties into its Gradle user home that
-# sizes Gradle for the 2-vCPU runner (workers 2, no test forks, 2 GB daemons); the repo's
-# gradle.properties is sized for the dev box and would oversubscribe this one
-# (DEVELOPMENT.md §9.5).
+# sizes Gradle for the 2-vCPU runner (workers 2, no test forks, 2 GB daemons; the integration
+# legs give the Kotlin compile daemon 3 GB); the repo's gradle.properties is sized for the
+# dev box and would oversubscribe this one (DEVELOPMENT.md §9.5).
 #
 # WHAT RUNS WHERE —
 #
@@ -516,13 +516,19 @@ jobs:
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
         with:
           cache-read-only: ${{ env.GRADLE_CACHE_READ_ONLY }}
+      # This job compiles the two largest test source sets (the web tests and the integration
+      # tests) at once, in one Kotlin daemon. At 2 GB six of seven legs ended in
+      # `GC overhead limit exceeded` (run 51966963355), so here that daemon gets 3 GB.
+      # The other jobs keep 2 GB; the repository default is 4 GB.
       - name: size Gradle for the runner
         run: |
+          echo "runner: $(nproc) CPUs"
+          free -m
           mkdir -p ~/.gradle
           cat >> ~/.gradle/gradle.properties <<'EOF'
           org.gradle.workers.max=2
           org.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=512m
-          kotlin.daemon.jvmargs=-Xmx2g
+          kotlin.daemon.jvmargs=-Xmx3g
           dp.test.forks=1
           dp.test.forks.e2e=1
           dp.test.heap=1g

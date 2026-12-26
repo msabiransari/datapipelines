@@ -1492,10 +1492,10 @@ The gate's wall time is decided by three knobs and one budget. All three live in
 `gradle.properties` (repo defaults, sized for the 96-thread dev box) and can be overridden per
 machine in `~/.gradle/gradle.properties` or per run with `-P`. CI is the worked example: every
 job in `.github/workflows/ci.yml` first writes that file for GitHub's 2-vCPU runner (workers 2,
-no forks, 2 GB daemons) — at the repo defaults the runner is oversubscribed and load-sensitive
-UI assertions lose their race. One gate step stands outside these knobs entirely:
-`./scripts/helm-check.sh`, the pinned-helm lint and render of the reference Helm chart
-(deployment.md §6.4), runs before the build.
+no forks, 2 GB daemons; the integration legs give the Kotlin compile daemon 3 GB) — at the repo
+defaults the runner is oversubscribed and load-sensitive UI assertions lose their race. One gate
+step stands outside these knobs entirely: `./scripts/helm-check.sh`, the pinned-helm lint and
+render of the reference Helm chart (deployment.md §6.4), runs before the build.
 
 | Knob | Default | What it buys | What it costs |
 |---|---|---|---|
