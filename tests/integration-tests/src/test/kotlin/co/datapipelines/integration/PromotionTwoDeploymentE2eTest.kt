@@ -1898,7 +1898,11 @@ class PromotionTwoDeploymentE2eTest {
         val run = sample.promote(page.name, WORKSPACE)
         assertEquals(null, run.stopped, "each signed step committed")
         assertEquals(listOf("shape", "page"), run.applied.map { it.step.family.wire }, "the exact child travels first")
-        val release = run.applied.last().step.releases.single()
+        val release =
+            run.applied
+                .last()
+                .step.releases
+                .single()
         assertEquals(page.digest, release.bodyHash, "the sender planned the stored sample digest")
         assertEquals(page.version, release.version, "the sender planned the exact release")
         val reader = UUID.randomUUID()
@@ -1958,7 +1962,12 @@ class PromotionTwoDeploymentE2eTest {
         val rejected = pushTo(portUat, key = SERVER_KEY, body = PromotionEnvelopeV1Helper.signStep(unsupported).toString())
         rejected.statusCode() shouldBe 409
         errorCodeOf(rejected) shouldBe "pipeline.promotion.steps_unsupported"
-        mapper.readTree(rejected.body()).path("error").path("details").path("family").asText() shouldBe "shape"
+        mapper
+            .readTree(rejected.body())
+            .path("error")
+            .path("details")
+            .path("family")
+            .asText() shouldBe "shape"
         assertHeldRows(0)
         val stale = child.deepCopy().put("exposure_stamp", if (stamp.startsWith('0')) "1".repeat(64) else "0".repeat(64))
         val refused = pushTo(portUat, key = SERVER_KEY, body = PromotionEnvelopeV1Helper.signStep(stale).toString())
@@ -4087,8 +4096,7 @@ class PromotionTwoDeploymentE2eTest {
                     ApplicationContextInitializer<ConfigurableApplicationContext> { ctx ->
                         if (retainedName != null) installReader(ctx, retainedName)
                     },
-                )
-                .run(
+                ).run(
                     // Command-line args, not builder `.properties(...)`: those are DEFAULT
                     // properties and application.yml's `${...}` placeholders would override
                     // them. Args win (the gotcha DatasourcePoolInvalidationE2eTest records).

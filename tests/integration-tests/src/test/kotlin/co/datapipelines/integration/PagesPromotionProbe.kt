@@ -36,7 +36,11 @@ internal class PagesPromotionProbe(
 
     fun releasePair(suffix: String): List<PortableDesign> {
         val exposed = withShape(suffix, 2)
-        val other = exposed.definition.decodeToString().replace(exposed.name, "Peer$suffix").replace("/questions", "/other")
+        val other =
+            exposed.definition
+                .decodeToString()
+                .replace(exposed.name, "Peer$suffix")
+                .replace("/questions", "/other")
         val pin = exposed.pins.single()
         val pins = """[{"family":"shape","name":"${pin.name}","version":1,"body_hash":"${pin.digest}"}]"""
         return listOf(exposed, install(DesignKind.PAGE, other, pins, 2, 2))

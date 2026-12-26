@@ -53,12 +53,16 @@ class PagesFirstWriteE2eTest : SharedOneProviderOidcE2eBase() {
     private fun save(address: DesignAddress) {
         val body =
             when (address.kind) {
-                DesignKind.PAGE -> PagesAuthorityFixtures.staticPage("/first")
-                DesignKind.SHAPE ->
+                DesignKind.PAGE -> {
+                    PagesAuthorityFixtures.staticPage("/first")
+                }
+
+                DesignKind.SHAPE -> {
                     """
                     {"name":"First","fields":[{"id":"label","label":"Label","type":"STRING","nullable":false}],
                      "projections":{"public":["label"]}}
                     """.trimIndent().toByteArray()
+                }
             }
         val result = context.getBean(DesignCommands::class.java).save(DesignEdit(address, admin.userId, null), body)
         result.revision shouldBe 1L

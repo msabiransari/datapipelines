@@ -46,6 +46,7 @@ import co.datapipelines.web.api.ApiErrorCatalog
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.context.ApplicationContext
@@ -143,128 +144,131 @@ class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
         }
     }
 
-    @Test
-    fun `a direct page switch refuses protected and uncertain impact before selection and can retry`() {
-        val target = newWorkspace()
-        val compiler = context.getBean(DesignCompilation::class.java)
-        val fleet = context.getBean(DesignCompatibility::class.java)
-        var decision: SelectionDecision = SelectionDecision.Allowed
-        val classify =
-            ProtectedSelectionPort { request ->
-                request.mode shouldBe SelectionMode.DIRECT
-                request.workspaceId shouldBe target.workspaceId.toString()
-                request.candidate.version shouldBe 1
-                request.resultingGraph shouldBe listOf(request.candidate)
-                decision
+    @Nested
+    inner class PrivateSelectionAndNavigation {
+        @Test
+        fun `a direct page switch refuses protected and uncertain impact before selection and can retry`() {
+            val target = newWorkspace()
+            val compiler = context.getBean(DesignCompilation::class.java)
+            val fleet = context.getBean(DesignCompatibility::class.java)
+            var decision: SelectionDecision = SelectionDecision.Allowed
+            val classify =
+                ProtectedSelectionPort { request ->
+                    request.mode shouldBe SelectionMode.DIRECT
+                    request.workspaceId shouldBe target.workspaceId.toString()
+                    request.candidate.version shouldBe 1
+                    request.resultingGraph shouldBe listOf(request.candidate)
+                    decision
+                }
+            val commands = DesignCommands(writer, compiler, fleet, true, classify)
+            val before = readSelected(target, 1)
+            val first = commands.save(DesignEdit(target, actor, null), PagesAuthorityFixtures.staticPage("/old"))
+            before shouldBe null
+            val digest = requireNotNull(readSelected(target, 1)).digest
+            val old =
+                PageReleaseService(commands).release(target.workspaceId, target.id, ExpectedDesign(1, digest, first.revision), actor)
+            val second = commands.save(DesignEdit(target, actor, null), PagesAuthorityFixtures.staticPage("/new"))
+            val next = requireNotNull(readSelected(target, 2))
+            val live =
+                PageReleaseService(commands).release(target.workspaceId, target.id, ExpectedDesign(2, next.digest, second.revision), actor)
+            live.currentVersion shouldBe 2
+            val working = commands.save(DesignEdit(target, actor, null), PagesAuthorityFixtures.staticPage("/pending"))
+            val expected = ExpectedDesign(1, digest, working.revision)
+            val sql = JdbcTemplate(source)
+            admin.userId shouldBe actor
+            stage(sql, target.workspaceId, "page", "PendingPeer", 4)
+            val original = selectionState(sql, target)
+            val snapshot = requireNotNull(readSelected(target, 2))
+            old.currentVersion shouldBe 1
+            for (impact in SelectionImpact.entries) {
+                decision = SelectionDecision.ActivationConflict(impact)
+                val denied = shouldThrow<DatapipelinesException> { commands.change(target, expected, DesignTransition.SWITCH, actor) }
+                denied.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_ACTIVATION_CONFLICT
+                ApiErrorCatalog.statusFor(denied.code).value() shouldBe 409
+                readSelected(target, 1)?.head shouldBe working
+                selectionState(sql, target) shouldBe original
+                readSelected(target, 2)?.digest shouldBe snapshot.digest
             }
-        val commands = DesignCommands(writer, compiler, fleet, true, classify)
-        val before = readSelected(target, 1)
-        val first = commands.save(DesignEdit(target, actor, null), PagesAuthorityFixtures.staticPage("/old"))
-        before shouldBe null
-        val digest = requireNotNull(readSelected(target, 1)).digest
-        val old =
-            PageReleaseService(commands).release(target.workspaceId, target.id, ExpectedDesign(1, digest, first.revision), actor)
-        val second = commands.save(DesignEdit(target, actor, null), PagesAuthorityFixtures.staticPage("/new"))
-        val next = requireNotNull(readSelected(target, 2))
-        val live =
-            PageReleaseService(commands).release(target.workspaceId, target.id, ExpectedDesign(2, next.digest, second.revision), actor)
-        live.currentVersion shouldBe 2
-        val working = commands.save(DesignEdit(target, actor, null), PagesAuthorityFixtures.staticPage("/pending"))
-        val expected = ExpectedDesign(1, digest, working.revision)
-        val sql = JdbcTemplate(source)
-        admin.userId shouldBe actor
-        stage(sql, target.workspaceId, "page", "PendingPeer", 4)
-        val original = selectionState(sql, target)
-        val snapshot = requireNotNull(readSelected(target, 2))
-        old.currentVersion shouldBe 1
-        for (impact in SelectionImpact.entries) {
-            decision = SelectionDecision.ActivationConflict(impact)
-            val denied = shouldThrow<DatapipelinesException> { commands.change(target, expected, DesignTransition.SWITCH, actor) }
-            denied.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_ACTIVATION_CONFLICT
-            ApiErrorCatalog.statusFor(denied.code).value() shouldBe 409
+            decision = SelectionDecision.ProviderUnavailable
+            val outage = shouldThrow<DatapipelinesException> { commands.change(target, expected, DesignTransition.SWITCH, actor) }
+            outage.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
             readSelected(target, 1)?.head shouldBe working
             selectionState(sql, target) shouldBe original
-            readSelected(target, 2)?.digest shouldBe snapshot.digest
+            decision = SelectionDecision.Allowed
+            val result = commands.change(target, expected, DesignTransition.SWITCH, actor)
+            result.currentVersion shouldBe 1
+            result.revision shouldBe working.revision + 1
+            selectionState(sql, target) shouldNotBe original
+            readSelected(target, 2)?.head shouldBe result
         }
-        decision = SelectionDecision.ProviderUnavailable
-        val outage = shouldThrow<DatapipelinesException> { commands.change(target, expected, DesignTransition.SWITCH, actor) }
-        outage.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
-        readSelected(target, 1)?.head shouldBe working
-        selectionState(sql, target) shouldBe original
-        decision = SelectionDecision.Allowed
-        val result = commands.change(target, expected, DesignTransition.SWITCH, actor)
-        result.currentVersion shouldBe 1
-        result.revision shouldBe working.revision + 1
-        selectionState(sql, target) shouldNotBe original
-        readSelected(target, 2)?.head shouldBe result
-    }
 
-    /** Each read outside the command opens its own metadata connection. Compare every column, including hashes and timestamps. */
-    private fun selectionState(
-        sql: JdbcTemplate,
-        target: DesignAddress,
-    ): String =
-        requireNotNull(
-            sql.queryForObject(
-                """
-                SELECT jsonb_build_array(
-                    (SELECT to_jsonb(h) FROM pages h WHERE h.workspace_id=? AND h.id=?),
-                    (SELECT jsonb_agg(to_jsonb(v) ORDER BY version) FROM page_versions v WHERE v.workspace_id=? AND v.object_id=?),
-                    (SELECT jsonb_agg(to_jsonb(s) ORDER BY version) FROM promotion_staged_version s WHERE s.workspace_id=?)
-                )::text
-                """.trimIndent(),
-                String::class.java,
-                target.workspaceId,
-                target.id,
-                target.workspaceId,
-                target.id,
-                target.workspaceId,
-            ),
-        )
+        /** Each read outside the command opens its own metadata connection. Compare every column, including hashes and timestamps. */
+        private fun selectionState(
+            sql: JdbcTemplate,
+            target: DesignAddress,
+        ): String =
+            requireNotNull(
+                sql.queryForObject(
+                    """
+                    SELECT jsonb_build_array(
+                        (SELECT to_jsonb(h) FROM pages h WHERE h.workspace_id=? AND h.id=?),
+                        (SELECT jsonb_agg(to_jsonb(v) ORDER BY version) FROM page_versions v WHERE v.workspace_id=? AND v.object_id=?),
+                        (SELECT jsonb_agg(to_jsonb(s) ORDER BY version) FROM promotion_staged_version s WHERE s.workspace_id=?)
+                    )::text
+                    """.trimIndent(),
+                    String::class.java,
+                    target.workspaceId,
+                    target.id,
+                    target.workspaceId,
+                    target.id,
+                    target.workspaceId,
+                ),
+            )
 
-    private fun readSelected(
-        address: DesignAddress,
-        number: Int,
-    ): DesignVersion? =
-        source.connection.use { PostgresDesignRepository(it, admissionFor(address.workspaceId), true).find(address, number) }
+        private fun readSelected(
+            address: DesignAddress,
+            number: Int,
+        ): DesignVersion? =
+            source.connection.use { PostgresDesignRepository(it, admissionFor(address.workspaceId), true).find(address, number) }
 
-    @Test
-    fun `private design names are scoped before deriving folders counts and peer releases`() {
-        source.connection.use { db ->
-            db.autoCommit = false
-            try {
-                val store = PostgresDesignRepository(db, admissionFor(workspace), authoring = true)
-                val design = compile(PagesAuthorityFixtures.staticPage("/private"))
-                val name = store.saveDraft(address, design, null, actor).name
-                val narrow = setOf(name)
-                val search = DesignSlice("", name, "", 2)
-                PrivateDesignIndex.count(db, workspace, true) shouldBe 1
-                PrivateDesignIndex.count(db, workspace, false) shouldBe 0
-                PrivateDesignIndex.level(db, workspace, narrow, true, search) shouldBe emptyList()
-                PrivateDesignIndex.level(db, workspace, null, true, search).single().draft shouldBe 1
-                val draft = requireNotNull(store.find(address, 1))
-                val released =
-                    store.transition(
-                        address,
-                        ExpectedDesign(1, draft.digest, draft.head.revision),
-                        DesignTransition.RELEASE,
-                        actor,
-                    )
-                PrivateDesignIndex.count(db, workspace, false) shouldBe 1
-                PrivateDesignIndex.newer(db, workspace, DesignKind.PAGE, emptyMap()) shouldBe narrow
-                PrivateDesignIndex.newer(db, workspace, DesignKind.PAGE, mapOf(name to 1)) shouldBe emptySet()
-                PrivateDesignIndex.newer(db, workspace, DesignKind.SHAPE, emptyMap()) shouldBe emptySet()
-                val leaf = PrivateDesignIndex.level(db, workspace, narrow, false, search).single()
-                leaf.id shouldBe address.id
-                leaf.version shouldBe 1
-                leaf.draft shouldBe null
-                PrivateDesignIndex.level(db, UUID.randomUUID(), narrow, true, search) shouldBe emptyList()
-                PrivateDesignIndex.level(db, workspace, emptySet(), true, search.copy(search = null)) shouldBe emptyList()
-                store.transition(address, ExpectedDesign(1, draft.digest, released.revision), DesignTransition.DISCARD, actor)
-                PrivateDesignIndex.newer(db, workspace, DesignKind.PAGE, emptyMap()) shouldBe emptySet()
-                PrivateDesignIndex.level(db, workspace, narrow, true, search) shouldBe emptyList()
-            } finally {
-                db.rollback()
+        @Test
+        fun `private design names are scoped before deriving folders counts and peer releases`() {
+            source.connection.use { db ->
+                db.autoCommit = false
+                try {
+                    val store = PostgresDesignRepository(db, admissionFor(workspace), authoring = true)
+                    val design = compile(PagesAuthorityFixtures.staticPage("/private"))
+                    val name = store.saveDraft(address, design, null, actor).name
+                    val narrow = setOf(name)
+                    val search = DesignSlice("", name, "", 2)
+                    PrivateDesignIndex.count(db, workspace, true) shouldBe 1
+                    PrivateDesignIndex.count(db, workspace, false) shouldBe 0
+                    PrivateDesignIndex.level(db, workspace, narrow, true, search) shouldBe emptyList()
+                    PrivateDesignIndex.level(db, workspace, null, true, search).single().draft shouldBe 1
+                    val draft = requireNotNull(store.find(address, 1))
+                    val released =
+                        store.transition(
+                            address,
+                            ExpectedDesign(1, draft.digest, draft.head.revision),
+                            DesignTransition.RELEASE,
+                            actor,
+                        )
+                    PrivateDesignIndex.count(db, workspace, false) shouldBe 1
+                    PrivateDesignIndex.newer(db, workspace, DesignKind.PAGE, emptyMap()) shouldBe narrow
+                    PrivateDesignIndex.newer(db, workspace, DesignKind.PAGE, mapOf(name to 1)) shouldBe emptySet()
+                    PrivateDesignIndex.newer(db, workspace, DesignKind.SHAPE, emptyMap()) shouldBe emptySet()
+                    val leaf = PrivateDesignIndex.level(db, workspace, narrow, false, search).single()
+                    leaf.id shouldBe address.id
+                    leaf.version shouldBe 1
+                    leaf.draft shouldBe null
+                    PrivateDesignIndex.level(db, UUID.randomUUID(), narrow, true, search) shouldBe emptyList()
+                    PrivateDesignIndex.level(db, workspace, emptySet(), true, search.copy(search = null)) shouldBe emptyList()
+                    store.transition(address, ExpectedDesign(1, draft.digest, released.revision), DesignTransition.DISCARD, actor)
+                    PrivateDesignIndex.newer(db, workspace, DesignKind.PAGE, emptyMap()) shouldBe emptySet()
+                    PrivateDesignIndex.level(db, workspace, narrow, true, search) shouldBe emptyList()
+                } finally {
+                    db.rollback()
+                }
             }
         }
     }

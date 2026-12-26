@@ -58,6 +58,7 @@ import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.mockk.spyk
 import io.mockk.verify
+import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.context.ApplicationContext
@@ -534,166 +535,173 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
     private fun selection(commands: DesignCommands): SelectionService =
         SelectionService(commands, PageReleaseService(commands), ShapeReleaseService(commands))
 
-    @Test
-    fun `commit releases a page through its own service only`() {
-        proveDispatch(DesignKind.PAGE, PagesAuthorityFixtures.staticPage("/selection"))
-    }
-
-    @Test
-    fun `commit releases a shape through its own service only`() {
-        proveDispatch(DesignKind.SHAPE, shapeBody)
-    }
-
-    private fun proveDispatch(
-        kind: DesignKind,
-        bytes: ByteArray,
-    ) {
-        val setup = commands()
-        val address = DesignAddress(workspace(), kind, UUID.randomUUID())
-        val pages = spyk(PageReleaseService(setup))
-        val shapes = spyk(ShapeReleaseService(setup))
-        val operations = SelectionService(setup, pages, shapes)
-        val current = setup.save(DesignEdit(address, actor, null), bytes)
-        val request = SelectionCommand(address, DesignTransition.RELEASE, expected(address), actor)
-        val before = snapshot(address)
-        val other = if (kind == DesignKind.PAGE) DesignKind.SHAPE else DesignKind.PAGE
-
-        fun otherEmpty() {
-            val peer = address.copy(kind = other)
-            source.connection.use {
-                PostgresDesignRepository(it, admission, true).find(peer, 1) shouldBe null
-            }
-            val table = if (other == DesignKind.PAGE) "page" else "shape"
-            jdbc.queryForObject("SELECT COUNT(*) FROM ${table}s WHERE id=?", Long::class.java, address.id) shouldBe 0L
-            jdbc.queryForObject("SELECT COUNT(*) FROM ${table}_versions WHERE object_id=?", Long::class.java, address.id) shouldBe 0L
+    @Nested
+    inner class SelectionDispatchAndPreconditions {
+        @Test
+        fun `commit releases a page through its own service only`() {
+            proveDispatch(DesignKind.PAGE, PagesAuthorityFixtures.staticPage("/selection"))
         }
-        otherEmpty()
-        val preview = operations.plan(request)
-        preview.designRevision shouldBe current.revision + 1
-        preview.currentVersion shouldBe 1
-        snapshot(address) shouldBe before
-        val attempt = runCatching { operations.commit(request) }
-        otherEmpty()
-        if (attempt.isFailure) {
-            snapshot(address) shouldBe before
-            read(address).status shouldBe DesignStatus.DRAFT
-            val rejection = attempt.exceptionOrNull() as DatapipelinesException
-            rejection.code shouldBe if (kind == DesignKind.PAGE) "shape.not_found" else "page.not_found"
-        } else {
-            read(address).status shouldBe DesignStatus.RELEASED
-            attempt.getOrThrow() shouldBe preview
-        }
-        val number =
-            if (attempt.isFailure) {
-                0
-            } else if (kind == DesignKind.PAGE) {
-                1
-            } else {
-                0
-            }
-        verify(exactly = number) { pages.release(address.workspaceId, address.id, request.expected, actor) }
-        verify(exactly = 1 - number) { shapes.release(address.workspaceId, address.id, request.expected, actor) }
-        attempt.getOrThrow()
-    }
 
-    @Test
-    fun `the two preconditions precede a no-op and releasing a second version serializes competing plans`() {
-        for (kind in listOf(DesignKind.SHAPE, DesignKind.PAGE)) {
-            val commands = commands()
-            val service = selection(commands)
-            val body = if (kind == DesignKind.PAGE) PagesAuthorityFixtures.staticPage("/release") else shapeBody
-            val address = release(commands, workspace(), kind, body)
-            val current = expected(address)
-            val command = SelectionCommand(address, DesignTransition.RESTORE, current, actor)
-            val before = snapshot(address)
-            for (stale in listOf(current.copy(digest = "0".repeat(64)), current.copy(revision = current.revision - 1))) {
-                val refusal = shouldThrow<DatapipelinesException> { service.commit(command.copy(expected = stale)) }
-                refusal.code shouldBe if (kind == DesignKind.PAGE) "page.conflict" else "shape.conflict"
-                snapshot(address) shouldBe before
-            }
-            service.commit(command).designRevision shouldBe current.revision
-            snapshot(address) shouldBe before
-            val draft = commands.save(DesignEdit(address, actor, null), body)
-            val target = requireNotNull(source.connection.use { PostgresDesignRepository(it, admission, true).find(address, 2) })
-            val request = command.copy(operation = DesignTransition.RELEASE, expected = ExpectedDesign(2, target.digest, draft.revision))
-            val uncertain = service.plan(request)
-            val refusal = service.commit(request.copy(operation = DesignTransition.PURGE))
-            refusal.currentVersion shouldBe 1
-            refusal.designRevision shouldBe uncertain.designRevision
-            val baseline = snapshot(address)
-            shouldThrow<DatapipelinesException> { service.commit(request) }
-            snapshot(address) shouldBe baseline
+        @Test
+        fun `commit releases a shape through its own service only`() {
+            proveDispatch(DesignKind.SHAPE, shapeBody)
         }
-    }
 
-    @Test
-    fun `all five operations check digest and revision before changing the selection`() {
-        for (kind in listOf(DesignKind.PAGE, DesignKind.SHAPE)) {
-            val editor = commands()
-            val service = selection(editor)
+        private fun proveDispatch(
+            kind: DesignKind,
+            bytes: ByteArray,
+        ) {
+            val setup = commands()
             val address = DesignAddress(workspace(), kind, UUID.randomUUID())
-            val body = if (kind == DesignKind.PAGE) PagesAuthorityFixtures.staticPage("/state") else shapeBody
-            val draft = editor.save(DesignEdit(address, actor, null), body)
+            val pages = spyk(PageReleaseService(setup))
+            val shapes = spyk(ShapeReleaseService(setup))
+            val operations = SelectionService(setup, pages, shapes)
+            val current = setup.save(DesignEdit(address, actor, null), bytes)
+            val request = SelectionCommand(address, DesignTransition.RELEASE, expected(address), actor)
             val before = snapshot(address)
-            val baseline = expected(address)
-            for (action in listOf(DesignTransition.RELEASE, DesignTransition.PURGE)) {
-                val request = SelectionCommand(address, action, baseline, actor)
-                stale(service, request)
-                val plan = service.plan(request)
-                plan.id shouldBe address.id
-                plan.designRevision shouldBe draft.revision + 1
-                snapshot(address) shouldBe before
-            }
-            val live = service.commit(SelectionCommand(address, DesignTransition.RELEASE, baseline, actor))
-            live.currentVersion shouldBe 1
-            live.designRevision shouldBe draft.revision + 1
-            val next = editor.save(DesignEdit(address, actor, null), body)
-            val version = requireNotNull(source.connection.use { PostgresDesignRepository(it, admission, true).find(address, 2) })
-            val precondition = ExpectedDesign(2, version.digest, next.revision)
-            val second = service.commit(SelectionCommand(address, DesignTransition.RELEASE, precondition, actor))
-            second.currentVersion shouldBe 2
-            for ((operation, selected) in listOf(
-                (DesignTransition.SWITCH to 1),
-                (DesignTransition.DISCARD to 2),
-                (DesignTransition.RESTORE to 2),
-            )) {
-                val current = read(address).head
-                val target = SelectionCommand(address, operation, baseline.copy(revision = current.revision), actor)
-                stale(service, target)
-                val state = snapshot(address)
-                val view = service.plan(target)
-                snapshot(address) shouldBe state
-                service.commit(target) shouldBe view
-                view.currentVersion shouldBe selected
-                view.designRevision shouldBe current.revision + 1
-                val committed = read(address).head
-                committed.currentVersion shouldBe selected
-                committed.revision shouldBe view.designRevision
-            }
-            val uncommitted = DesignAddress(workspace(), kind, UUID.randomUUID())
-            editor.save(DesignEdit(uncommitted, actor, null), body)
-            val removal = SelectionCommand(uncommitted, DesignTransition.PURGE, expected(uncommitted), actor)
-            stale(service, removal)
-            val finalReceipt = service.commit(removal)
-            finalReceipt.designRevision shouldBe removal.expected.revision + 1
-            finalReceipt.currentVersion shouldBe null
-            source.connection.use { PostgresDesignRepository(it, admission, true).find(uncommitted, 1) } shouldBe null
-        }
-    }
+            val other = if (kind == DesignKind.PAGE) DesignKind.SHAPE else DesignKind.PAGE
 
-    private fun stale(
-        service: SelectionService,
-        request: SelectionCommand,
-    ) {
-        val target = request.address
-        val baseline = snapshot(target)
-        val expected = request.expected
-        for (bad in listOf(expected.copy(digest = "0".repeat(64)), expected.copy(revision = expected.revision - 1))) {
-            val stale = request.copy(expected = bad)
-            val code = if (target.kind == DesignKind.PAGE) "page.conflict" else "shape.conflict"
-            shouldThrow<DatapipelinesException> { service.plan(stale) }.code shouldBe code
-            shouldThrow<DatapipelinesException> { service.commit(stale) }.code shouldBe code
-            snapshot(target) shouldBe baseline
+            fun otherEmpty() {
+                val peer = address.copy(kind = other)
+                source.connection.use {
+                    PostgresDesignRepository(it, admission, true).find(peer, 1) shouldBe null
+                }
+                val table = if (other == DesignKind.PAGE) "page" else "shape"
+                jdbc.queryForObject("SELECT COUNT(*) FROM ${table}s WHERE id=?", Long::class.java, address.id) shouldBe 0L
+                jdbc.queryForObject("SELECT COUNT(*) FROM ${table}_versions WHERE object_id=?", Long::class.java, address.id) shouldBe 0L
+            }
+            otherEmpty()
+            val preview = operations.plan(request)
+            preview.designRevision shouldBe current.revision + 1
+            preview.currentVersion shouldBe 1
+            snapshot(address) shouldBe before
+            val attempt = runCatching { operations.commit(request) }
+            otherEmpty()
+            if (attempt.isFailure) {
+                snapshot(address) shouldBe before
+                read(address).status shouldBe DesignStatus.DRAFT
+                val rejection = attempt.exceptionOrNull() as DatapipelinesException
+                rejection.code shouldBe if (kind == DesignKind.PAGE) "shape.not_found" else "page.not_found"
+            } else {
+                read(address).status shouldBe DesignStatus.RELEASED
+                attempt.getOrThrow() shouldBe preview
+            }
+            val number =
+                if (attempt.isFailure) {
+                    0
+                } else if (kind == DesignKind.PAGE) {
+                    1
+                } else {
+                    0
+                }
+            verify(exactly = number) { pages.release(address.workspaceId, address.id, request.expected, actor) }
+            verify(exactly = 1 - number) { shapes.release(address.workspaceId, address.id, request.expected, actor) }
+            attempt.getOrThrow()
+        }
+
+        @Test
+        fun `the two preconditions precede a no-op and releasing a second version serializes competing plans`() {
+            for (kind in listOf(DesignKind.SHAPE, DesignKind.PAGE)) {
+                val commands = commands()
+                val service = selection(commands)
+                val body = if (kind == DesignKind.PAGE) PagesAuthorityFixtures.staticPage("/release") else shapeBody
+                val address = release(commands, workspace(), kind, body)
+                val current = expected(address)
+                val command = SelectionCommand(address, DesignTransition.RESTORE, current, actor)
+                val before = snapshot(address)
+                for (stale in listOf(current.copy(digest = "0".repeat(64)), current.copy(revision = current.revision - 1))) {
+                    val refusal = shouldThrow<DatapipelinesException> { service.commit(command.copy(expected = stale)) }
+                    refusal.code shouldBe if (kind == DesignKind.PAGE) "page.conflict" else "shape.conflict"
+                    snapshot(address) shouldBe before
+                }
+                service.commit(command).designRevision shouldBe current.revision
+                snapshot(address) shouldBe before
+                val draft = commands.save(DesignEdit(address, actor, null), body)
+                val target = requireNotNull(source.connection.use { PostgresDesignRepository(it, admission, true).find(address, 2) })
+                val request =
+                    command.copy(
+                        operation = DesignTransition.RELEASE,
+                        expected = ExpectedDesign(2, target.digest, draft.revision),
+                    )
+                val uncertain = service.plan(request)
+                val refusal = service.commit(request.copy(operation = DesignTransition.PURGE))
+                refusal.currentVersion shouldBe 1
+                refusal.designRevision shouldBe uncertain.designRevision
+                val baseline = snapshot(address)
+                shouldThrow<DatapipelinesException> { service.commit(request) }
+                snapshot(address) shouldBe baseline
+            }
+        }
+
+        @Test
+        fun `all five operations check digest and revision before changing the selection`() {
+            for (kind in listOf(DesignKind.PAGE, DesignKind.SHAPE)) {
+                val editor = commands()
+                val service = selection(editor)
+                val address = DesignAddress(workspace(), kind, UUID.randomUUID())
+                val body = if (kind == DesignKind.PAGE) PagesAuthorityFixtures.staticPage("/state") else shapeBody
+                val draft = editor.save(DesignEdit(address, actor, null), body)
+                val before = snapshot(address)
+                val baseline = expected(address)
+                for (action in listOf(DesignTransition.RELEASE, DesignTransition.PURGE)) {
+                    val request = SelectionCommand(address, action, baseline, actor)
+                    stale(service, request)
+                    val plan = service.plan(request)
+                    plan.id shouldBe address.id
+                    plan.designRevision shouldBe draft.revision + 1
+                    snapshot(address) shouldBe before
+                }
+                val live = service.commit(SelectionCommand(address, DesignTransition.RELEASE, baseline, actor))
+                live.currentVersion shouldBe 1
+                live.designRevision shouldBe draft.revision + 1
+                val next = editor.save(DesignEdit(address, actor, null), body)
+                val version = requireNotNull(source.connection.use { PostgresDesignRepository(it, admission, true).find(address, 2) })
+                val precondition = ExpectedDesign(2, version.digest, next.revision)
+                val second = service.commit(SelectionCommand(address, DesignTransition.RELEASE, precondition, actor))
+                second.currentVersion shouldBe 2
+                for ((operation, selected) in listOf(
+                    (DesignTransition.SWITCH to 1),
+                    (DesignTransition.DISCARD to 2),
+                    (DesignTransition.RESTORE to 2),
+                )) {
+                    val current = read(address).head
+                    val target = SelectionCommand(address, operation, baseline.copy(revision = current.revision), actor)
+                    stale(service, target)
+                    val state = snapshot(address)
+                    val view = service.plan(target)
+                    snapshot(address) shouldBe state
+                    service.commit(target) shouldBe view
+                    view.currentVersion shouldBe selected
+                    view.designRevision shouldBe current.revision + 1
+                    val committed = read(address).head
+                    committed.currentVersion shouldBe selected
+                    committed.revision shouldBe view.designRevision
+                }
+                val uncommitted = DesignAddress(workspace(), kind, UUID.randomUUID())
+                editor.save(DesignEdit(uncommitted, actor, null), body)
+                val removal = SelectionCommand(uncommitted, DesignTransition.PURGE, expected(uncommitted), actor)
+                stale(service, removal)
+                val finalReceipt = service.commit(removal)
+                finalReceipt.designRevision shouldBe removal.expected.revision + 1
+                finalReceipt.currentVersion shouldBe null
+                source.connection.use { PostgresDesignRepository(it, admission, true).find(uncommitted, 1) } shouldBe null
+            }
+        }
+
+        private fun stale(
+            service: SelectionService,
+            request: SelectionCommand,
+        ) {
+            val target = request.address
+            val baseline = snapshot(target)
+            val expected = request.expected
+            for (bad in listOf(expected.copy(digest = "0".repeat(64)), expected.copy(revision = expected.revision - 1))) {
+                val stale = request.copy(expected = bad)
+                val code = if (target.kind == DesignKind.PAGE) "page.conflict" else "shape.conflict"
+                shouldThrow<DatapipelinesException> { service.plan(stale) }.code shouldBe code
+                shouldThrow<DatapipelinesException> { service.commit(stale) }.code shouldBe code
+                snapshot(target) shouldBe baseline
+            }
         }
     }
 
@@ -829,7 +837,11 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
         val table = if (kind == DesignKind.PAGE) "page_versions" else "shape_versions"
         val raw = """{"definition":$changed,"pins":[],"version":1}""".toByteArray()
         val offered = PortableDesign.decode(kind, raw, 1, raw.size, 64)
-        fun install(body: String, digest: String) {
+
+        fun install(
+            body: String,
+            digest: String,
+        ) {
             jdbc.update(
                 "UPDATE $table SET body_json=?::jsonb, body_hash=? WHERE workspace_id=? AND object_id=? AND version=1 AND status='DRAFT'",
                 body,
