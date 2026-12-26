@@ -15,9 +15,20 @@ function supersede() {
   finalPage?.abort();
   finalPage = null;
 }
+let pendingHistoryVeto = null;
+function releaseHistoryVeto() {
+  pendingHistoryVeto?.removeAttribute("hx-history");
+  pendingHistoryVeto = null;
+}
 function clearPage(anchor) {
   const main = document.getElementById("app-main");
   if (!main) return;
+  // Clearing removes the section's history veto before htmx snapshots the outgoing URL.
+  // Keep it on the swap target until the next document arrives so Back rechecks access.
+  if (main.querySelector("[data-saved-pages]") && !main.hasAttribute("hx-history")) {
+    main.setAttribute("hx-history", "false");
+    pendingHistoryVeto = main;
+  }
   // htmx requires the initiating anchor to remain connected until issueRequest.
   const keep = main.contains?.(anchor) ? anchor : null;
   if (keep) { keep.hidden = true; keep.removeAttribute("aria-current"); }
@@ -117,6 +128,7 @@ document.body.addEventListener("htmx:beforeSwap", event => {
   }
 }, true);
 document.body.addEventListener("htmx:afterSwap", event => {
+  if (event.detail?.boosted) releaseHistoryVeto();
   const ticket = requests.get(event.detail?.xhr);
   if (ticket?.isPage && ticket.own === generation) {
     finalPage = null;
@@ -138,6 +150,10 @@ globalThis.addEventListener?.("pageshow", event => {
   if (event.persisted && pagePath(location.pathname, document.documentElement.dataset.dpWorkspaceId)) location.reload();
 });
 document.body.addEventListener("htmx:afterSettle", () => mountPage());
-document.body.addEventListener("htmx:historyRestore", () => mountPage());
+document.body.addEventListener("htmx:historyRestore", () => {
+  releaseHistoryVeto();
+  mountPage();
+  mountSample();
+});
 mountPage();
 mountSample();

@@ -173,6 +173,10 @@ test("a held Pages read cannot mount or swap after another selection, and a fail
     removeAttribute() { delete this.dataset.savedSample; },
     set src(value) { assert.equal(source, null); source = value; },
   };
+  const attributes = new Map();
+  main.hasAttribute = name => attributes.has(name);
+  main.setAttribute = (name, value) => attributes.set(name, value);
+  main.removeAttribute = name => attributes.delete(name);
   main.querySelector = selector => selector.includes("iframe") && frame.dataset.savedSample ? frame : null;
   main.replaceChildren = () => clear.push("pane");
   body.addEventListener("dp:pages-clear", () => clear.push("mark"));
@@ -191,7 +195,10 @@ test("a held Pages read cannot mount or swap after another selection, and a fail
     send("beforeRequest", { boosted: true, elt: link, xhr });
     return { boosted: true, xhr, serverResponse: workspace, shouldSwap: true };
   }
+  main.querySelector = selector => selector === "[data-saved-pages]" ? {} : null;
   const held = await start(1);
+  assert.equal(attributes.get("hx-history"), "false");
+  main.querySelector = selector => selector.includes("iframe") && frame.dataset.savedSample ? frame : null;
   assert.deepEqual(clear, ["pane", "mark"]);
   const current = await start(2);
   assert.equal(held.xhr.aborted, true);
@@ -201,6 +208,7 @@ test("a held Pages read cannot mount or swap after another selection, and a fail
   assert.equal(send("beforeSwap", current).defaultPrevented, false);
   assert.equal(source, null);
   send("afterSwap", current);
+  assert.equal(attributes.has("hx-history"), false);
   send("afterSwap", current);
   assert.equal(source, location.origin + destination + "/sample?version=2&hash=" + "a".repeat(64));
   const failure = await start(3);
