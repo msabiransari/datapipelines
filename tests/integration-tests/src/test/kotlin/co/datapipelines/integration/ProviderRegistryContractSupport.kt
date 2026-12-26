@@ -40,10 +40,10 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.withLock
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import kotlin.concurrent.withLock
 
 /**
  * Lightweight, real-PostgreSQL replica of the #1293 registry stack under the least-privilege
@@ -276,7 +276,10 @@ internal class MultiIssuerStubIdp(
     /** The requests the stub took, oldest first: the last [RECORD_LIMIT] of them. */
     val recentRequests: List<SeenRequest> get() = lock.withLock { seen.toList() }
 
-    fun awaitFinished(count: Int, timeoutMillis: Long): Boolean =
+    fun awaitFinished(
+        count: Int,
+        timeoutMillis: Long,
+    ): Boolean =
         lock.withLock {
             var remaining = TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
             while (finished < count && remaining > 0) {
@@ -320,7 +323,10 @@ internal class MultiIssuerStubIdp(
         }
     }
 
-    private fun respond(exchange: HttpExchange, path: String) {
+    private fun respond(
+        exchange: HttpExchange,
+        path: String,
+    ) {
         val body = bodyFor(path)
         if (body == null) {
             exchange.sendResponseHeaders(404, -1)
@@ -376,6 +382,7 @@ internal class MultiIssuerStubIdp(
         val arrivedAt: Instant,
     ) {
         @Volatile var answeredAt: Instant? = null
+
         @Volatile var failed: String? = null
 
         fun description(): String {

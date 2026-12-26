@@ -89,7 +89,10 @@ internal class MultiIssuerStubIdpTest {
         }
     }
 
-    private fun awaitRecord(idp: MultiIssuerStubIdp, count: Int) {
+    private fun awaitRecord(
+        idp: MultiIssuerStubIdp,
+        count: Int,
+    ) {
         val finished = idp.awaitFinished(count, ANSWER_LIMIT_MILLIS)
         withClue(idp.describe()) { finished shouldBe true }
     }
@@ -100,7 +103,8 @@ internal class MultiIssuerStubIdpTest {
         val target = URI(url)
         return Socket("127.0.0.1", target.port).use { client ->
             client.soTimeout = READ_TIMEOUT_MILLIS
-            val request = "GET ${target.rawPath + target.rawQuery?.let { "?$it" }.orEmpty()} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            val resource = target.rawPath + target.rawQuery?.let { "?$it" }.orEmpty()
+            val request = "GET $resource HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
             client.getOutputStream().write(request.toByteArray(StandardCharsets.US_ASCII))
             client.getOutputStream().flush()
             val reader = client.getInputStream().bufferedReader(StandardCharsets.US_ASCII)
