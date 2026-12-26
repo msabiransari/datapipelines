@@ -75,10 +75,13 @@ internal class FleetWork(
         schedules[name] = server.post("/api/v1/schedules", yearly)["id"].textValue()
     }
 
-    /** Records one run of [name] and returns its address. */
-    fun request(name: String): String {
+    /** Records one run of [name] at this server, or at [another] of the same installation, and returns its address. */
+    fun request(
+        name: String,
+        another: FleetServer = server,
+    ): String {
         val schedule = "/api/v1/schedules/${schedules.getValue(name)}"
-        return "$schedule/runs/${server.post("$schedule/run", "{}")["id"].textValue()}"
+        return "$schedule/runs/${another.post("$schedule/run", "{}")["id"].textValue()}"
     }
 
     /**
@@ -158,6 +161,14 @@ internal class FleetWork(
                 "AND execution_time > clock_timestamp() AND task_instance = '${address.substringAfterLast('/')}'",
         ) == 1
 
+    /** True once the run at [address] has been due for longer than a scheduler takes to find it, and nobody has picked it up. */
+    fun overdue(address: String): Boolean =
+        site.count(
+            "SELECT count(*) FROM public.scheduled_tasks WHERE task_name = 'schedule-run' AND NOT picked " +
+                "AND execution_time < clock_timestamp() - make_interval(secs => $CLAIM_SECONDS) " +
+                "AND task_instance = '${address.substringAfterLast('/')}'",
+        ) == 1
+
     /** The attempts of a run that waited for capacity, and whether it was ever claimed. */
     fun admissionOf(address: String): Map<String, Any?> =
         site.migrator.queryForMap(
@@ -179,6 +190,9 @@ internal class FleetWork(
 
         /** Longer than the case, and told apart from the sleeps of the other suites on this server. */
         private const val SLEEP_SECONDS = 173
+
+        /** Several rounds of the polling interval in [SCHEDULING]. */
+        private const val CLAIM_SECONDS = 5
 
         val SCHEDULING =
             mapOf(

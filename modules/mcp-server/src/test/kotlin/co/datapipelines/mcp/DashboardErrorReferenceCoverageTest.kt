@@ -367,6 +367,8 @@ class DashboardErrorReferenceCoverageTest {
             "auth.api_key.rejected" to AUDIT_EVENT + " (ApiKeyFilter: a refused key)",
             "auth.api_key.used" to AUDIT_EVENT + " (ApiKeyFilter: a key's use)",
             "auth.scope.denied" to AUDIT_EVENT + " (ApiKeyFilter, ScopeInterceptor: a refused permission)",
+            "auth.session.login_identity_inactive" to
+                AUDIT_EVENT + " (JwtAuthenticationFilter: a live session ended because its directory login is no longer active)",
             "auth.workspace.header_rejected" to AUDIT_EVENT + " (WorkspaceResolutionFilter)",
             "auth.super_admin_acting" to AUDIT_EVENT + " (ScopeInterceptor)",
             "auth.api_key.created" to AUDIT_EVENT + " (ApiKeyService's minting)",

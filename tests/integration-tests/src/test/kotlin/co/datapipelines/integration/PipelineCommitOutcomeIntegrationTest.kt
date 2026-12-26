@@ -585,14 +585,16 @@ class PipelineCommitOutcomeIntegrationTest : SharedTwoProviderOidcE2eBase() {
 
     private fun ensureAuthSeeded() {
         meta(
-            """
-            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
-            VALUES ('$ADMIN_USER_ID', '$ADMIN_EMAIL', '$ADMIN_EMAIL', 'test', 'sub-$ADMIN_USER_ID', TRUE, TRUE)
-            ON CONFLICT (id) DO NOTHING;
-            INSERT INTO workspace_members (workspace_id, user_id, role)
-            VALUES ('$DEFAULT_WORKSPACE', '$ADMIN_USER_ID', 'workspace_admin')
-            ON CONFLICT DO NOTHING
-            """.trimIndent(),
+            SharedE2e.withHumanDirectory(
+                """
+                INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
+                VALUES ('$ADMIN_USER_ID', '$ADMIN_EMAIL', '$ADMIN_EMAIL', 'test', 'sub-$ADMIN_USER_ID', TRUE, TRUE)
+                ON CONFLICT (id) DO NOTHING;
+                INSERT INTO workspace_members (workspace_id, user_id, role)
+                VALUES ('$DEFAULT_WORKSPACE', '$ADMIN_USER_ID', 'workspace_admin')
+                ON CONFLICT DO NOTHING
+                """.trimIndent(),
+            ),
         )
         // The MCP reader of the history surfaces: a workspace-admin key, so it reads executions another identity ran.
         meta(

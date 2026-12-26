@@ -2,6 +2,7 @@ package co.datapipelines.application.transition
 
 import co.datapipelines.application.admission.LateCompletionAuditor
 import co.datapipelines.application.admission.WriterHoldScope
+import co.datapipelines.auth.business.BusinessAssignmentHoldWork
 import co.datapipelines.authorization.WriteAdmissionState
 import co.datapipelines.authorization.WriterLookupOutcome
 import co.datapipelines.authorization.WriterSettlement
@@ -41,6 +42,7 @@ class WriteRecoverySweep internal constructor(
     private val lateAuditor: LateCompletionAuditor = LateCompletionAuditor.NOOP,
     val limits: WriteRecoveryLimits = WriteRecoveryLimits(),
     private val clock: Clock = Clock.systemUTC(),
+    private val heldCompletions: BusinessHoldCompletions? = null,
 ) : AutoCloseable {
     private val threadIds = AtomicInteger()
     private val pool: ExecutorService =
@@ -56,6 +58,9 @@ class WriteRecoverySweep internal constructor(
 
     @Volatile
     private var completionCursor: PendingCursor? = null
+
+    @Volatile
+    private var preferHeldCompletion: Boolean = false
 
     /** Runs one tick; never throws for a metadata or writer failure (the next tick retries). */
     fun runOnce(): WriteRecoveryTickReport =
@@ -302,13 +307,26 @@ class WriteRecoverySweep internal constructor(
         tally: Tally,
         tickEnd: Long,
     ) {
-        val c = completions ?: return
-        val ready = c.readyAfter(completionCursor, limits.maxCompletions)
-        completionCursor = if (ready.size < limits.maxCompletions) null else ready.last()
-        for (cursor in ready) {
-            if (System.nanoTime() >= tickEnd) return
-            guard(tally) { tally.completed(c.finalize(cursor.transitionId)) }
+        if (System.nanoTime() >= tickEnd) return
+        val page = completions?.readyAfter(completionCursor, limits.maxCompletions).orEmpty()
+        val ready = page.iterator()
+        var heldPage = emptyList<BusinessAssignmentHoldWork>()
+        if (System.nanoTime() < tickEnd) guard(tally) { heldPage = heldCompletions?.due(limits.maxCompletions).orEmpty() }
+        val held = heldPage.iterator()
+        for (attempt in 1..limits.maxCompletions) {
+            if (System.nanoTime() >= tickEnd || (!ready.hasNext() && !held.hasNext())) break
+            if (held.hasNext() && (preferHeldCompletion || !ready.hasNext())) {
+                val candidate = held.next()
+                preferHeldCompletion = false
+                guard(tally) { heldCompletions?.complete(candidate) }
+            } else {
+                val cursor = ready.next()
+                preferHeldCompletion = true
+                completionCursor = cursor
+                guard(tally) { tally.completed(checkNotNull(completions).finalize(cursor.transitionId)) }
+            }
         }
+        if (!ready.hasNext() && page.size < limits.maxCompletions) completionCursor = null
     }
 
     private fun alertIfNeeded(report: WriteRecoveryTickReport) {

@@ -268,7 +268,7 @@ internal class UpgradeInstallation(
         val JSON = ObjectMapper()
 
         private val migrated: SharedE2e.SharedPostgresRef by lazy {
-            ConfigurationBootDatabase("upgrade_migrated").also { it.migrateThrough("78") }.database
+            ConfigurationBootDatabase("upgrade_migrated").also { it.migrateThrough("80") }.database
         }
 
         private val released: SharedE2e.SharedPostgresRef by lazy {

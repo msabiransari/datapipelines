@@ -1109,10 +1109,12 @@ class PipelineCompositionE2eTest : SharedTwoProviderOidcE2eBase() {
         DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    """
-                    INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
-                    VALUES ('$ADMIN_USER_ID', 'e2e-composition@datapipelines.test', 'E2E Composition', 'test', 'e2e-comp-sub', TRUE, TRUE)
-                    """.trimIndent(),
+                    SharedE2e.withHumanDirectory(
+                        """
+                        INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
+                        VALUES ('$ADMIN_USER_ID', 'e2e-composition@datapipelines.test', 'E2E Composition', 'test', 'e2e-comp-sub', TRUE, TRUE)
+                        """.trimIndent(),
+                    ),
                 )
             }
         }

@@ -412,7 +412,7 @@ class ConfigurationUpgradeIntegrationTest {
         case: PreflightCase,
         copy: UpgradeInstallation,
     ) {
-        copy.database.migrateThrough("78")
+        copy.database.migrateThrough("80")
         val before = copy.stored()
         if (case.refusal != null) {
             val message = refusal { copy.open(case.shipped, case.input()) }

@@ -218,7 +218,8 @@ internal class RegistryCommandEngine(
                 correlationId = command.correlationId,
             )
         }
-        ledger.audit(command.kind, written.pin.id, RegistryAuditOutcome.ALLOWED, command.kind, locked.anchor, after)
+        val (auditTarget, auditApproval) = command.auditIdsOf(written.pin)
+        ledger.audit(command.kind, auditTarget, RegistryAuditOutcome.ALLOWED, command.kind, locked.anchor, after, auditApproval)
         return RegistryStep.Done(RegistryCommandOutcome.Applied(written.value, command.successStatus), late = null, commit = true)
     }
 
@@ -294,7 +295,15 @@ internal class RegistryCommandEngine(
                     val anchor = ledger.lockAnchor()
                     val receipt = requireNotNull(ledger.findReceipt(retryId)) { "No receipt for committed registry closure" }
                     if (ledger.settleReceipt(receipt.id, StoredReceipt.REJECTED, StoredReceipt.REJECTED_PREFIX + TRANSITION_FAILED) > 0) {
-                        ledger.audit(command.kind, command.targetUuid, RegistryAuditOutcome.CONFLICT, TRANSITION_FAILED, anchor, null)
+                        ledger.audit(
+                            command.kind,
+                            command.targetUuid,
+                            RegistryAuditOutcome.CONFLICT,
+                            TRANSITION_FAILED,
+                            anchor,
+                            null,
+                            command.auditApprovalId,
+                        )
                     }
                     RegistryReceiptAnswers.failed(ledger, receipt)
                 }
@@ -340,7 +349,15 @@ internal class RegistryCommandEngine(
     ): Boolean =
         try {
             transactions.executeWithoutResult {
-                ledger.audit(command.kind, command.targetUuid, late.outcome, late.reason, late.beforeRevision, afterRevision = null)
+                ledger.audit(
+                    command.kind,
+                    command.targetUuid,
+                    late.outcome,
+                    late.reason,
+                    late.beforeRevision,
+                    afterRevision = null,
+                    approvalId = command.auditApprovalId,
+                )
             }
             true
         } catch (ex: DataAccessException) {

@@ -3,6 +3,8 @@ package co.datapipelines.web.ui
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.DirectoryReservationConflictException
+import co.datapipelines.auth.DirectoryUnavailableException
 import co.datapipelines.auth.LocalPasswordService
 import co.datapipelines.auth.MailKind
 import co.datapipelines.auth.MailProperties
@@ -14,6 +16,7 @@ import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.auth.WorkspaceMemberRow
 import co.datapipelines.auth.WorkspaceRole
 import co.datapipelines.auth.WorkspaceService
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
@@ -471,6 +474,38 @@ class AdminUsersPartialControllerTest {
         response.headers.getFirst("HX-Reswap") shouldBe "beforeend"
         response.body shouldContain "ds-toast-danger"
         response.body shouldContain "already exists"
+    }
+
+    @Test
+    fun `a held login directory is a deliverable 503 toast that never calls the address taken`() {
+        authenticate()
+        every { localPasswordService.createLocalUser("held@example.com", "", adminPrincipal.userId) } returns
+            LocalPasswordService.CreateResult.DirectoryUnavailable
+
+        val response = refusal(partialController.createLocalUser(model, "held@example.com", ""))
+
+        response.statusCode shouldBe HttpStatus.SERVICE_UNAVAILABLE
+        response.headers.getFirst("HX-Retarget") shouldBe "#toast"
+        response.body shouldContain "ds-toast-danger"
+        response.body shouldNotContain "already exists"
+    }
+
+    @Test
+    fun `a row action the login directory refuses is a 409 toast, and a held directory a 503, without the reason code`() {
+        val conflict = DirectoryReservationConflictException("credential_unavailable", UUID.randomUUID())
+        val held = DirectoryUnavailableException("directory_readiness_held", UUID.randomUUID())
+
+        listOf(conflict to HttpStatus.CONFLICT, held to HttpStatus.SERVICE_UNAVAILABLE).forEach { (thrown, status) ->
+            val response = partialController.directoryRefused(thrown)
+
+            response.statusCode shouldBe status
+            response.headers.getFirst("HX-Retarget") shouldBe "#toast"
+            response.body.shouldNotBeNull().also {
+                it shouldContain "ds-toast-danger"
+                it shouldNotContain thrown.reasonCode
+                it shouldNotContain thrown.correlationId.toString()
+            }
+        }
     }
 
     @Test

@@ -344,12 +344,14 @@ class OverviewSchedulesE2eTest {
             """.trimIndent(),
         )
         sql(
-            """
-            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
-                ('$ADMIN_ID', 'ov-admin@e2e.test', 'OV Admin', 'test', 'ov-admin-sub', TRUE, FALSE),
-                ('$VIEWER_ID', 'ov-viewer@e2e.test', 'OV Viewer', 'test', 'ov-viewer-sub', TRUE, FALSE),
-                ('$PROMOTER_ID', 'ov-promoter@e2e.test', 'OV Promoter', 'test', 'ov-promoter-sub', TRUE, FALSE)
-            """.trimIndent(),
+            SharedE2e.withHumanDirectory(
+                """
+                INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
+                    ('$ADMIN_ID', 'ov-admin@e2e.test', 'OV Admin', 'test', 'ov-admin-sub', TRUE, FALSE),
+                    ('$VIEWER_ID', 'ov-viewer@e2e.test', 'OV Viewer', 'test', 'ov-viewer-sub', TRUE, FALSE),
+                    ('$PROMOTER_ID', 'ov-promoter@e2e.test', 'OV Promoter', 'test', 'ov-promoter-sub', TRUE, FALSE)
+                """.trimIndent(),
+            ),
         )
         sql(
             """

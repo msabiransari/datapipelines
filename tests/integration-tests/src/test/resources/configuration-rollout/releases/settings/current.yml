@@ -1,0 +1,20 @@
+# The database takes the setting over with an explicit seed.
+  - key: test.window-days
+    version: 2
+    policy: BOTH
+    value: 14
+    category: Rollout rehearsal
+    label: Rollout window
+    description: Counts drafts edited within this many days in a rollout rehearsal.
+    example: 7
+    example_help: A draft edited 10 days ago drops out with a 7-day window.
+    default: {kind: literal, value: 14}
+    minimum_reader_version: 1
+    aliases: [TEST_WINDOW_DAYS]
+    type: integer
+    unit: days
+    constraints: {min: 1, max: 36500}
+    scope: installation
+    owner: database
+    change_via: configuration
+    apply_mode: next_request

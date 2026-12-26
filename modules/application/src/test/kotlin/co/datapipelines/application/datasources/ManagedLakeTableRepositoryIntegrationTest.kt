@@ -48,9 +48,13 @@ class ManagedLakeTableRepositoryIntegrationTest {
         )
         jdbc.update(DEFAULT_PROFILE, emptyMap<String, Any>())
         userId = UUID.randomUUID()
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'T', 'google', :sub)",
-            mapOf("id" to userId, "email" to "u$userId@example.com", "sub" to "sub-$userId"),
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = userId,
+            email = "u$userId@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$userId",
         )
         listOf(LAKE, "other_lake").forEach { name ->
             jdbc.update(

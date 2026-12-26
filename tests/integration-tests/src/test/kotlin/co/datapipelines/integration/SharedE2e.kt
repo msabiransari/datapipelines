@@ -1,6 +1,8 @@
 package co.datapipelines.integration
 
 import org.springframework.context.ApplicationContext
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.wait.strategy.Wait
 import org.testcontainers.postgresql.PostgreSQLContainer
@@ -219,6 +221,225 @@ internal object SharedE2e {
         val password: String,
     )
 
+    /**
+     * Seeds one human user fixture paired with its shared-directory reservation in `public.auth_identities` (#1337).
+     * Idempotent when [onConflictDoNothing] is true and a row with the same [id] or normalized [email] already exists.
+     */
+    @Suppress("LongParameterList")
+    fun insertHumanUser(
+        jdbc: JdbcTemplate,
+        id: java.util.UUID = java.util.UUID.randomUUID(),
+        email: String,
+        displayName: String = "Test User",
+        provider: String = "oidc",
+        providerSubject: String = "sub-$id",
+        isActive: Boolean = true,
+        isAdmin: Boolean = false,
+        passwordHash: String? = null,
+        mustChangePassword: Boolean = false,
+        profilePictureUrl: String? = null,
+        onConflictDoNothing: Boolean = false,
+    ): java.util.UUID {
+        val normalized = email.trim().lowercase()
+        if (onConflictDoNothing) {
+            val existing =
+                jdbc
+                    .queryForList(
+                        "SELECT id FROM public.users WHERE id = ? OR email = ? LIMIT 1",
+                        java.util.UUID::class.java,
+                        id,
+                        normalized,
+                    ).firstOrNull()
+            if (existing != null) return existing
+        }
+        val identityId = java.util.UUID.randomUUID()
+        val state = if (isActive) "ACTIVE" else "DISABLED"
+        jdbc.update(
+            """
+            INSERT INTO public.auth_identities (
+                id, normalized_email, side, local_account_id, state, ever_active, generation, revision
+            ) VALUES (?, ?, 'system', ?, ?, TRUE, nextval('public.auth_directory_generation_seq'), 1)
+            """.trimIndent(),
+            identityId,
+            normalized,
+            id,
+            state,
+        )
+        jdbc.update(
+            """
+            INSERT INTO public.users (
+                id, email, display_name, profile_picture_url, provider, provider_subject,
+                is_active, is_admin, password_hash, must_change_password, kind,
+                auth_identity_id, auth_identity_side
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'human', ?, 'system')
+            """.trimIndent(),
+            id,
+            normalized,
+            displayName,
+            profilePictureUrl,
+            provider,
+            providerSubject,
+            isActive,
+            isAdmin,
+            passwordHash,
+            mustChangePassword,
+            identityId,
+        )
+        return id
+    }
+
+    /** Convenience overload for [NamedParameterJdbcTemplate] callers. */
+    @Suppress("LongParameterList")
+    fun insertHumanUser(
+        jdbc: NamedParameterJdbcTemplate,
+        id: java.util.UUID = java.util.UUID.randomUUID(),
+        email: String,
+        displayName: String = "Test User",
+        provider: String = "oidc",
+        providerSubject: String = "sub-$id",
+        isActive: Boolean = true,
+        isAdmin: Boolean = false,
+        passwordHash: String? = null,
+        mustChangePassword: Boolean = false,
+        profilePictureUrl: String? = null,
+        onConflictDoNothing: Boolean = false,
+    ): java.util.UUID =
+        insertHumanUser(
+            jdbc = jdbc.jdbcTemplate,
+            id = id,
+            email = email,
+            displayName = displayName,
+            provider = provider,
+            providerSubject = providerSubject,
+            isActive = isActive,
+            isAdmin = isAdmin,
+            passwordHash = passwordHash,
+            mustChangePassword = mustChangePassword,
+            profilePictureUrl = profilePictureUrl,
+            onConflictDoNothing = onConflictDoNothing,
+        )
+
+    /** Convenience overload for plain JDBC [java.sql.Connection] callers. */
+    @Suppress("LongParameterList")
+    fun insertHumanUser(
+        connection: java.sql.Connection,
+        id: java.util.UUID = java.util.UUID.randomUUID(),
+        email: String,
+        displayName: String = "Test User",
+        provider: String = "oidc",
+        providerSubject: String = "sub-$id",
+        isActive: Boolean = true,
+        isAdmin: Boolean = false,
+        passwordHash: String? = null,
+        mustChangePassword: Boolean = false,
+        profilePictureUrl: String? = null,
+        onConflictDoNothing: Boolean = false,
+    ): java.util.UUID =
+        insertHumanUser(
+            jdbc =
+                JdbcTemplate(
+                    org.springframework.jdbc.datasource
+                        .SingleConnectionDataSource(connection, true),
+                ),
+            id = id,
+            email = email,
+            displayName = displayName,
+            provider = provider,
+            providerSubject = providerSubject,
+            isActive = isActive,
+            isAdmin = isAdmin,
+            passwordHash = passwordHash,
+            mustChangePassword = mustChangePassword,
+            profilePictureUrl = profilePictureUrl,
+            onConflictDoNothing = onConflictDoNothing,
+        )
+
+    /**
+     * Rewrites a human `INSERT INTO users` (or `public.users`) fixture statement into a single-statement PostgreSQL CTE
+     * that reserves `public.auth_identities` and populates `auth_identity_id`/`auth_identity_side` (#1337).
+     *
+     * Multi-statement SQL strings are supported; non-human (`'service'`/`'system'`) inserts and unrelated statements
+     * are returned verbatim. A test that deletes a person it seeded this way must delete the directory row too (person
+     * first, then `public.auth_identities`).
+     */
+    fun withHumanDirectory(sql: String): String =
+        HUMAN_USERS_INSERT_REGEX.replace(sql) { match ->
+            val fullStmt = match.value
+            val colsRaw = match.groupValues[1]
+            val body = match.groupValues[2]
+            if (body.contains("'service'", ignoreCase = true) || body.contains("'system'", ignoreCase = true)) {
+                return@replace fullStmt
+            }
+            val cols = colsRaw.split(',').map { it.trim().lowercase() }
+            if ("email" !in cols || "provider" !in cols) return@replace fullStmt
+            rewriteHumanUsersInsert(cols, body)
+        }
+
+    private fun rewriteHumanUsersInsert(
+        cols: List<String>,
+        body: String,
+    ): String {
+        val tailMatch = ON_CONFLICT_OR_RETURNING_REGEX.find(body)
+        val valuesPart = (if (tailMatch != null) body.substring(0, tailMatch.range.first) else body).trim()
+        val tailPart = tailMatch?.value?.trim().orEmpty()
+        val hasOnConflict = tailPart.contains("ON CONFLICT", ignoreCase = true)
+        val hasId = "id" in cols
+        val hasActive = "is_active" in cols
+
+        val seedSelects =
+            buildList {
+                if (!hasId) add("gen_random_uuid() AS id")
+                cols.forEach { col -> add(typedSeedProjection(col)) }
+                if (!hasActive) add("TRUE AS _is_active")
+            }
+        val activeExpr = if (hasActive) "is_active" else "_is_active"
+        val reservedConflict = if (hasOnConflict) "ON CONFLICT DO NOTHING" else ""
+        val insertCols = (if (hasId) cols else listOf("id") + cols) + listOf("auth_identity_id", "auth_identity_side")
+        val selectCols = (if (hasId) cols else listOf("id") + cols).map { "s.$it" } + listOf("r.id", "'system'")
+
+        return buildString {
+            append("WITH raw_seed(")
+                .append(cols.joinToString(", "))
+                .append(") AS (VALUES ")
+                .append(valuesPart)
+                .append("), ")
+            append("seed AS (SELECT ").append(seedSelects.joinToString(", ")).append(" FROM raw_seed), ")
+            append("reserved AS (")
+            append("INSERT INTO public.auth_identities ")
+            append("(id, normalized_email, side, local_account_id, state, ever_active, generation, revision) ")
+            append("SELECT gen_random_uuid(), email, 'system', id, ")
+            append("CASE WHEN ").append(activeExpr).append(" THEN 'ACTIVE' ELSE 'DISABLED' END, ")
+            append("TRUE, nextval('public.auth_directory_generation_seq'), 1 FROM seed ")
+            if (reservedConflict.isNotEmpty()) append(reservedConflict).append(' ')
+            append("RETURNING id, normalized_email, local_account_id) ")
+            append("INSERT INTO public.users (").append(insertCols.joinToString(", ")).append(") ")
+            append("SELECT ").append(selectCols.joinToString(", ")).append(" FROM seed s ")
+            append("JOIN reserved r ON r.local_account_id = s.id AND r.normalized_email = s.email")
+            if (tailPart.isNotEmpty()) append(' ').append(tailPart)
+        }
+    }
+
+    private fun typedSeedProjection(col: String): String =
+        when (col) {
+            "id" -> "CAST(id AS UUID) AS id"
+            "email" -> "lower(btrim(CAST(email AS TEXT))) AS email"
+            "is_active", "is_admin", "must_change_password", "new_user_notice_pending" -> "CAST($col AS BOOLEAN) AS $col"
+            "password_changed_at", "created_at", "updated_at", "last_login_at" -> "CAST($col AS TIMESTAMPTZ) AS $col"
+            else -> "CAST($col AS TEXT) AS $col"
+        }
+
+    private val HUMAN_USERS_INSERT_REGEX =
+        Regex(
+            """INSERT\s+INTO\s+(?:public\.)?users\s*\(([^)]+)\)\s*VALUES\s*([^;]+)""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+
+    private val ON_CONFLICT_OR_RETURNING_REGEX =
+        Regex(
+            """\b(?:ON\s+CONFLICT|RETURNING)\b.*$""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+
     private inline fun withAdminConnection(
         container: PostgreSQLContainer,
         block: (java.sql.Statement) -> Unit,
@@ -299,6 +520,16 @@ internal object E2eClean {
         "INSERT INTO auth_registry_state (singleton_key, initialized, registry_revision) " +
             "VALUES (1, FALSE, 1) ON CONFLICT (singleton_key) DO NOTHING"
 
+    /** V78's required shared-directory readiness singleton row in finalized READY state on an empty DB (#1337). */
+    private const val AUTH_DIRECTORY_READINESS =
+        "INSERT INTO auth_directory_readiness (" +
+            "singleton_key, phase, checkpoint, inventory_generation, baseline_identity_digest, " +
+            "expected_system_count, observed_system_count, expected_business_count, observed_business_count, " +
+            "outstanding_conflicts, quarantined_count, business_schema_detected, hold_reason, revision" +
+            ") VALUES (1, 'READY', 'finalized_ready', 1, " +
+            "'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', 0, 0, 0, 0, 0, 0, FALSE, NULL, 2) " +
+            "ON CONFLICT (singleton_key) DO NOTHING"
+
     /**
      * V61's two built-in profiles, exactly as the migration inserts them (`production` the default, with its seed mark;
      * `development` with the whole-day window). `lake_profiles.created_by` references `users`, so the CASCADE
@@ -366,6 +597,7 @@ internal object E2eClean {
                 if ("lake_control" in tables) statement.execute(LAKE_CONTROL)
                 if ("lake_profiles" in tables) statement.execute(LAKE_PROFILES)
                 if ("auth_registry_state" in tables) statement.execute(AUTH_REGISTRY_STATE)
+                if ("auth_directory_readiness" in tables) statement.execute(AUTH_DIRECTORY_READINESS)
             }
         }
         synchronized(this) {

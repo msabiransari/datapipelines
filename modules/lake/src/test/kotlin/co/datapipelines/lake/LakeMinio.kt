@@ -12,7 +12,8 @@ import java.util.HexFormat
  *
  * The root user and password are drawn at random for every JVM (#785 security: never `minioadmin`, never a
  * committed value); they live only in this process and in the container's environment, and nothing prints them.
- * [storage] hands a suite the `storage.*` binding production reads, pointed at the container's endpoint.
+ * [storage] hands a suite the `storage.*` binding production reads, pointed at the container's endpoint. The container is
+ * handed out only once it takes a signed request ([StartingStore]).
  */
 internal object LakeMinio {
     /**
@@ -38,10 +39,16 @@ internal object LakeMinio {
             .withCommand("server", "/data")
             .withExposedPorts(PORT)
             .waitingFor(Wait.forHttp("/minio/health/ready").forPort(PORT))
-            .also { it.start() }
+            .also { started ->
+                started.start()
+                val probe = LakeS3Clients.build(binding(bucket = "unused", endpoint = endpointOf(started)))
+                probe.use { s3 -> StartingStore.awaitAccepting { s3.listBuckets() } }
+            }
     }
 
-    val endpoint: String get() = "http://${container.host}:${container.getMappedPort(PORT)}"
+    val endpoint: String get() = endpointOf(container)
+
+    private fun endpointOf(container: GenericContainer<*>): String = "http://${container.host}:${container.getMappedPort(PORT)}"
 
     /** The `storage.*` binding production reads, against this container; [bucket] is created when [create]. */
     fun storage(
@@ -50,16 +57,7 @@ internal object LakeMinio {
         create: Boolean = true,
         secretKey: String = password,
     ): LakeProperties.Storage {
-        val storage =
-            LakeProperties.Storage(
-                bucket = bucket,
-                prefix = prefix,
-                region = LakeCatalogs.DEFAULT_SIGNING_REGION,
-                endpoint = endpoint,
-                pathStyle = true,
-                accessKey = user,
-                secretKey = secretKey,
-            )
+        val storage = binding(bucket, endpoint, prefix, secretKey)
         if (create) {
             client().use { s3 ->
                 val exists = s3.listBuckets().buckets().any { it.name() == bucket }
@@ -68,6 +66,21 @@ internal object LakeMinio {
         }
         return storage
     }
+
+    private fun binding(
+        bucket: String,
+        endpoint: String,
+        prefix: String = LakeProperties.DEFAULT_PREFIX,
+        secretKey: String = password,
+    ) = LakeProperties.Storage(
+        bucket = bucket,
+        prefix = prefix,
+        region = LakeCatalogs.DEFAULT_SIGNING_REGION,
+        endpoint = endpoint,
+        pathStyle = true,
+        accessKey = user,
+        secretKey = secretKey,
+    )
 
     /** An S3 client with the root pair (built by production's [LakeS3Clients]) — for a suite's own reads. */
     fun client(): S3Client = LakeS3Clients.build(storage(bucket = "unused", create = false))

@@ -793,9 +793,13 @@ class PersistenceBatchingIntegrationTest {
                 "INSERT INTO workspaces (id, name, display_name) " +
                     "VALUES ('$DEFAULT_WORKSPACE', 'default', 'Default') ON CONFLICT DO NOTHING",
             )
-            jdbc.update(
-                "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'P', 'google', :sub)",
-                mapOf("id" to userId, "email" to "p266-$userId@example.com", "sub" to "p266-$userId"),
+            SharedPostgres.insertHumanUser(
+                jdbc,
+                id = userId,
+                email = "p266-$userId@example.com",
+                displayName = "P",
+                provider = "google",
+                providerSubject = "p266-$userId",
             )
             jdbc.update(
                 "INSERT INTO pipelines (id, name, display_name, owner_id, current_version, workspace_id) " +

@@ -4,11 +4,13 @@ import co.datapipelines.application.dashboards.RefreshEvent
 import co.datapipelines.application.dashboards.RefreshEvents
 import co.datapipelines.auth.ApiKeyRepository
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.LiveBindingPin
 import co.datapipelines.auth.LiveSessionAssurance
 import co.datapipelines.auth.LiveSessionAuthorityOutcome
 import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.PrincipalLiveness
+import co.datapipelines.auth.SharedLoginDirectoryPort
 import co.datapipelines.auth.UserService
 import co.datapipelines.auth.WorkspaceService
 import co.datapipelines.web.sse.StreamVerdict
@@ -63,6 +65,7 @@ class RefreshStream(
     private val terminal = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     private val revoked = AtomicBoolean(false)
+    private val eventWritten = AtomicBoolean(false)
 
     /** The dashboard key behind the subscriber, or null for a member or session — the key budget's identity (#1136). */
     val keyId: String? get() = subscriber.keyId
@@ -111,6 +114,7 @@ class RefreshStream(
                     .id(nextId.getAndIncrement().toString())
                     .data(mapper.writeValueAsString(project(event, executionRead)), MediaType.APPLICATION_JSON),
             )
+            eventWritten.set(true)
             lastActivityAtMillis.set(nowMillis())
             true
         } catch (e: IOException) {
@@ -123,10 +127,13 @@ class RefreshStream(
             false
         }
 
-    /** The `: heartbeat` keepalive comment; false when the client is gone or the authority refused. */
+    /**
+     * The `: heartbeat` keepalive comment; false when no event has been written yet (#1338 r8 W3),
+     * the client is gone, or the authority refused.
+     */
     @Synchronized
     fun heartbeat(): Boolean {
-        if (!connected.get() || currentAccess() == null) return false
+        if (!connected.get() || !eventWritten.get() || currentAccess() == null) return false
         return try {
             emitter.send(SseEmitter.event().comment(HEARTBEAT))
             lastActivityAtMillis.set(nowMillis())
@@ -202,7 +209,8 @@ internal fun projectRefreshPayload(
  *    from the key role's column. A key identity holds no membership, so the session path's `contextFor` cannot judge
  *    it; the credential re-check is what makes a revocation MID-REFRESH end the stream with the terminal verdict.
  * 2. for a member or session: live MFA session assurance ([LiveSessionAssurance], one uncached primary-key read per
- *    judgement of a session stream, #1237 r9 D1), the live identity (`is_admin`), and the workspace the stream OPENED
+ *    judgement of a session stream, #1237 r9 D1), for a provider session its live directory binding ([LiveBindingPin],
+ *    #1338 r6 S1), the live identity (`is_admin`), and the workspace the stream OPENED
  *    in, strictly re-resolved through the membership cache and matched by immutable workspace id;
  * 3. `dashboard.execute` — the route's own declared permission, asked of the refreshed principal.
  *
@@ -217,6 +225,8 @@ class RefreshStreamAuthority(
     /** The key store — a `dashboard` key's credential is re-checked mid-stream (L5): revoked means cut. */
     private val apiKeys: ApiKeyRepository,
     private val mfaRepository: MfaRepository,
+    /** The shared login directory; null only in slice contexts without one (then the binding is not checked). */
+    private val sharedLoginDirectory: SharedLoginDirectoryPort?,
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
     private val log = LoggerFactory.getLogger(RefreshStreamAuthority::class.java)
@@ -282,6 +292,7 @@ class RefreshStreamAuthority(
         if (LiveSessionAssurance.check(mfaRepository, subscriber.userId, subscriber.mfaEpoch) !is LiveSessionAuthorityOutcome.Valid) {
             return denied(StreamVerdict.REVOKED)
         }
+        if (!LiveBindingPin.judge(subscriber, sharedLoginDirectory).admits) return denied(StreamVerdict.REVOKED)
         val user = users.snapshot(subscriber.userId) ?: return denied(StreamVerdict.REVOKED)
         val live = subscriber.copy(superAdmin = user.isAdmin)
         val context =

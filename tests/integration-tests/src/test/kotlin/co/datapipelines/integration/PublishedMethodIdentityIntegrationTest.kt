@@ -1729,20 +1729,24 @@ class PublishedMethodIdentityIntegrationTest : SharedLocalAuthMutationsE2eBase()
             .use { connection ->
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        """
-                        INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
-                        VALUES ('$ADMIN_USER', 'mi-admin@datapipelines.test', 'MI Admin', 'test', 'mi-admin', TRUE, TRUE)
-                        """.trimIndent(),
+                        SharedE2e.withHumanDirectory(
+                            """
+                            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
+                            VALUES ('$ADMIN_USER', 'mi-admin@datapipelines.test', 'MI Admin', 'test', 'mi-admin', TRUE, TRUE)
+                            """.trimIndent(),
+                        ),
                     )
                     // The member roles of auth.md §7.6, in the default workspace the sessions act in.
                     statement.execute(
-                        """
-                        INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
-                          ('$VIEWER_USER', 'mi-viewer@datapipelines.test', 'MI Viewer', 'test', 'mi-viewer', TRUE, FALSE),
-                          ('$AUTHOR_USER', 'mi-author@datapipelines.test', 'MI Author', 'test', 'mi-author', TRUE, FALSE),
-                          ('$PROMOTER_USER', 'mi-promoter@datapipelines.test', 'MI Promoter', 'test', 'mi-promoter', TRUE, FALSE),
-                          ('$WS_ADMIN_USER', 'mi-wsadmin@datapipelines.test', 'MI Workspace Admin', 'test', 'mi-wsadmin', TRUE, FALSE)
-                        """.trimIndent(),
+                        SharedE2e.withHumanDirectory(
+                            """
+                            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
+                              ('$VIEWER_USER', 'mi-viewer@datapipelines.test', 'MI Viewer', 'test', 'mi-viewer', TRUE, FALSE),
+                              ('$AUTHOR_USER', 'mi-author@datapipelines.test', 'MI Author', 'test', 'mi-author', TRUE, FALSE),
+                              ('$PROMOTER_USER', 'mi-promoter@datapipelines.test', 'MI Promoter', 'test', 'mi-promoter', TRUE, FALSE),
+                              ('$WS_ADMIN_USER', 'mi-wsadmin@datapipelines.test', 'MI Workspace Admin', 'test', 'mi-wsadmin', TRUE, FALSE)
+                            """.trimIndent(),
+                        ),
                     )
                     statement.execute(
                         """

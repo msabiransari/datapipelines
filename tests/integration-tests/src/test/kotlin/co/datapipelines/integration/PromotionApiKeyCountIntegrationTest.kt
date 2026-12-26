@@ -68,8 +68,10 @@ class PromotionApiKeyCountIntegrationTest {
     fun seedOnce() {
         if (seeded.compareAndSet(false, true)) {
             jdbc.execute(
-                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                    "VALUES ('$ADMIN_ID', '$ADMIN_EMAIL', 'Key count', 'test', 'key-count', TRUE, TRUE) ON CONFLICT DO NOTHING",
+                SharedE2e.withHumanDirectory(
+                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                        "VALUES ('$ADMIN_ID', '$ADMIN_EMAIL', 'Key count', 'test', 'key-count', TRUE, TRUE) ON CONFLICT DO NOTHING",
+                ),
             )
             jdbc.execute(
                 "INSERT INTO workspace_members (workspace_id, user_id, role) SELECT id, '$ADMIN_ID', 'workspace_admin' " +

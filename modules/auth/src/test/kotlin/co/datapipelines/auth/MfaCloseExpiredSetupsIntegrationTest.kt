@@ -35,7 +35,7 @@ class MfaCloseExpiredSetupsIntegrationTest {
         val sealerV1 = MfaSealer(TestMfaSupport.versionedSealer(mapOf(1 to keyV1), currentVersion = 1))
         val sealerV2 = MfaSealer(TestMfaSupport.versionedSealer(mapOf(1 to keyV1, 2 to keyV2), currentVersion = 2))
         val subject = "close-${UUID.randomUUID()}"
-        val member = users.insert("$subject@example.test", "Close", null, "test", subject, isAdmin = false)
+        val member = users.insertHumanFixture("$subject@example.test", "Close", null, "test", subject, isAdmin = false)
         val v1 = sealerV1.seal(member.id, TotpEngine.generateBase32Seed())
         val v2 = sealerV2.seal(member.id, TotpEngine.generateBase32Seed())
         val consumedAt = now.minusSeconds(900)

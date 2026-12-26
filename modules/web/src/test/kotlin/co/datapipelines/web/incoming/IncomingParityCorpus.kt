@@ -32,6 +32,7 @@ import co.datapipelines.visualization.RendererSpec
 import co.datapipelines.visualization.TransformBinding
 import co.datapipelines.visualization.VisualizationBody
 import co.datapipelines.visualization.VisualizationOccurrence
+import co.datapipelines.web.SharedPostgres
 import co.datapipelines.web.incoming.IncomingParityCorpus.CorpusClass.ALL_DISCARDED
 import co.datapipelines.web.incoming.IncomingParityCorpus.CorpusClass.DISCARDED_WITH_LIVE
 import co.datapipelines.web.incoming.IncomingParityCorpus.CorpusClass.FOLLOWS_CURRENT
@@ -141,11 +142,14 @@ class IncomingParityCorpus(
     /** Empties the metadata and writes the whole corpus. */
     fun build() {
         planted.clear()
-        owner.execute("TRUNCATE users CASCADE")
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject)" +
-                " VALUES (:id, 'parity@example.com', 'T', 'google', 'parity')",
-            mapOf("id" to userId),
+        owner.execute("TRUNCATE auth_identity_bindings, auth_identities, users CASCADE")
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = userId,
+            email = "parity@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "parity",
         )
         jdbc.update(
             "INSERT INTO workspaces (id, name, display_name, created_by) VALUES (:id, 'w_parity', 'W', :owner)",

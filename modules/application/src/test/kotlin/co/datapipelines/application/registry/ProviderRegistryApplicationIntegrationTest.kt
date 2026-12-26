@@ -1,14 +1,17 @@
 package co.datapipelines.application.registry
 
+import co.datapipelines.application.SharedPostgres
 import co.datapipelines.application.business.BusinessScenario
 import co.datapipelines.application.business.BusinessTestBed
 import co.datapipelines.application.business.SampleWrite
 import co.datapipelines.application.business.Sender
+import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.AuthProviderRow
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.BusinessAuthRoutes
 import co.datapipelines.auth.BusinessBrowserPrincipal
 import co.datapipelines.auth.BusinessRequestAuthResult
 import co.datapipelines.auth.BusinessRequestAuthorizer
@@ -17,6 +20,8 @@ import co.datapipelines.auth.Permission
 import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.auth.SecretSealer
 import co.datapipelines.auth.UserRepository
+import co.datapipelines.auth.business.BusinessEntryRepository
+import co.datapipelines.auth.business.BusinessProviderBindingRow
 import co.datapipelines.auth.business.BusinessProviderRegistryRepository
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessAdminOutcome
@@ -26,6 +31,8 @@ import co.datapipelines.authorization.BusinessClientAdmissionStatus
 import co.datapipelines.authorization.BusinessClientKind
 import co.datapipelines.authorization.BusinessControlledAuthorityKind
 import co.datapipelines.authorization.BusinessError
+import co.datapipelines.authorization.BusinessGrantResolution
+import co.datapipelines.authorization.BusinessGrantResolveRequest
 import co.datapipelines.authorization.BusinessMembershipStatus
 import co.datapipelines.authorization.BusinessPrincipalKind
 import co.datapipelines.authorization.BusinessPrincipalStatus
@@ -37,11 +44,14 @@ import co.datapipelines.authorization.ProviderResolution
 import co.datapipelines.authorization.RegistrySide
 import co.datapipelines.authorization.ValidityInterval
 import co.datapipelines.authorization.VerifiedBusinessBrowserCaller
+import co.datapipelines.authorization.VerifiedEntryRequest
 import co.datapipelines.authorization.WriteAdmissionOutcome
+import co.datapipelines.authorization.WriteFenceTargets
 import co.datapipelines.authorization.WriterSettlementOutcome
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.sun.net.httpserver.HttpServer
 import io.kotest.matchers.booleans.shouldBeTrue
+import io.kotest.matchers.collections.shouldContainAll
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -51,6 +61,8 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.mock.web.MockHttpServletRequest
@@ -76,6 +88,7 @@ class ProviderRegistryApplicationIntegrationTest {
     private lateinit var mfaRepo: MfaRepository
     private lateinit var providerRegistry: JdbcProviderRegistry
     private lateinit var clientRegistry: JdbcClientRegistry
+    private lateinit var entries: EntryFixture
     private val callers = RegistryCallers(biz)
     private lateinit var systemService: SystemAuthProviderService
     private lateinit var businessService: BusinessAuthRegistryService
@@ -106,7 +119,9 @@ class ProviderRegistryApplicationIntegrationTest {
         userRepo = UserRepository(namedJdbc)
         mfaRepo = MfaRepository(namedJdbc)
         providerRegistry = JdbcProviderRegistry(providerRepo)
-        clientRegistry = JdbcClientRegistry(businessRegistryRepo)
+        val entryRepo = AuthEntryRepository(jdbc)
+        val businessEntryRepo = BusinessEntryRepository(jdbc)
+        clientRegistry = JdbcClientRegistry(businessRegistryRepo, JdbcEntryRegistry(entryRepo, businessEntryRepo))
         stubServer = startStubIdp()
         stubBase = "http://127.0.0.1:${stubServer.address.port}"
         val digester = RegistryRequestDigester(ByteArray(32) { (it + 7).toByte() })
@@ -126,6 +141,8 @@ class ProviderRegistryApplicationIntegrationTest {
                 transactionManager = bed.transactionManager,
                 authority = bed.authority,
                 digester = digester,
+                sharedLoginDirectory = bed.sharedDirectory,
+                entryRepository = entryRepo,
             )
         businessService =
             BusinessAuthRegistryService(
@@ -139,7 +156,10 @@ class ProviderRegistryApplicationIntegrationTest {
                 authority = bed.authority,
                 access = bed.runtime.registryAccess,
                 digester = digester,
+                entryRepository = businessEntryRepo,
+                entryApprovals = entryRepo,
             )
+        entries = EntryFixture(systemService, businessService)
     }
 
     @AfterAll
@@ -150,7 +170,7 @@ class ProviderRegistryApplicationIntegrationTest {
     @BeforeEach
     fun reset() {
         bed.reset()
-        bed.migrator.execute("TRUNCATE public.users CASCADE")
+        bed.migrator.execute("TRUNCATE public.auth_identity_bindings, auth_identities, users CASCADE")
     }
 
     @Test
@@ -251,6 +271,195 @@ class ProviderRegistryApplicationIntegrationTest {
             .status shouldBe 409
     }
 
+    /**
+     * #1338 A.1: an interactive client whose legacy redirect and provider lists are valid resolves only through one exact
+     * System approval plus a separately authorized binding. Crossed pairs deny with zero effects; the exact pair resolves.
+     */
+    @Test
+    @Suppress("LongMethod")
+    fun `#1338 - an interactive client enters only through its approved exact pair and bound entry`() {
+        val adminId = biz.bootstrapAdmin()
+        val caller = callers.live(adminId)
+        val superAdmin = seedSuperAdmin()
+        val providerId = UUID.fromString("00000000-0000-4000-8000-00000000a001")
+        val (one, oneBinding) = entryClient(caller, providerId, "one", ONE_ORIGIN)
+        val (two, twoBinding) = entryClient(caller, providerId, "two", TWO_ORIGIN)
+        val user = admittedUser(adminId, caller, one, two)
+        val scope = BusinessScope.tenant(BusinessSeedPins.DEFAULT_TENANT_ID)
+        val exactOne = EntryFixture.request(one, providerId, ENTRY_AUDIENCE, ONE_ORIGIN, "$ONE_ORIGIN/cb")
+        val before = effectCounts()
+
+        // Valid legacy lists alone: a four-argument caller cannot obtain interactive authority, and no entry exists yet.
+        (clientRegistry.resolve(one, ENTRY_AUDIENCE, user, scope) as ClientResolution.Denied).reason shouldBe "entry_selection_required"
+        (clientRegistry.resolve(one, ENTRY_AUDIENCE, user, scope, exactOne) as ClientResolution.Denied).reason shouldBe "entry_not_approved"
+        effectCounts() shouldBe before
+
+        // The System approval alone is not an entry.
+        val pairOne = entries.approve(superAdmin, providerId, ONE_ORIGIN, "$ONE_ORIGIN/cb")
+        val pairTwo = entries.approve(superAdmin, providerId, TWO_ORIGIN, "$TWO_ORIGIN/cb")
+        (clientRegistry.resolve(one, ENTRY_AUDIENCE, user, scope, exactOne) as ClientResolution.Denied).reason shouldBe "entry_not_approved"
+
+        // Crossed at bind: client one cannot bind the pair approved for origin two, and nothing is written.
+        businessService
+            .bindClientEntry(caller, one, entries.bindCommand(caller, one, pairTwo, oneBinding, ENTRY_AUDIENCE))
+            .shouldBeInstanceOf<RegistryCommandOutcome.Rejected>()
+            .reason shouldBe "entry_origin_mismatch"
+        bed.migrator.queryForObject("SELECT count(*) FROM business_auth.client_entries", Long::class.java) shouldBe 0L
+
+        val entryOne = entries.bind(caller, one, pairOne, oneBinding, ENTRY_AUDIENCE)
+        entries.bind(caller, two, pairTwo, twoBinding, ENTRY_AUDIENCE)
+        val bound = effectCounts()
+
+        // Crossed at use: each origin with the other's return, and each client through the other's origin, deny uniformly.
+        listOf(
+            EntryFixture.request(one, providerId, ENTRY_AUDIENCE, ONE_ORIGIN, "$TWO_ORIGIN/cb"),
+            EntryFixture.request(one, providerId, ENTRY_AUDIENCE, TWO_ORIGIN, "$ONE_ORIGIN/cb"),
+            EntryFixture.request(two, providerId, ENTRY_AUDIENCE, TWO_ORIGIN, "$ONE_ORIGIN/cb"),
+            EntryFixture.request(two, providerId, ENTRY_AUDIENCE, ONE_ORIGIN, "$ONE_ORIGIN/cb"),
+        ).forEach { crossed ->
+            (clientRegistry.resolve(crossed.clientId, ENTRY_AUDIENCE, user, scope, crossed) as ClientResolution.Denied)
+                .reason shouldBe "entry_not_approved"
+        }
+        effectCounts() shouldBe bound
+
+        // The exact pair resolves, pinned to this entry and linked to the three fences.
+        val resolved = clientRegistry.resolve(one, ENTRY_AUDIENCE, user, scope, exactOne).shouldBeInstanceOf<ClientResolution.Resolved>()
+        val entry = resolved.admission.entry.shouldNotBeNull()
+        entry.pins.entryId shouldBe entryOne.entryId
+        entry.pins.approvalId shouldBe pairOne.approvalId
+        resolved.admission.fenceTargets.shouldContainAll(
+            WriteFenceTargets.upstreamAuthority(WriteFenceTargets.SHARED_NAMESPACE, providerId.toString()),
+            WriteFenceTargets.entryApproval(pairOne.approvalId.toString()),
+            WriteFenceTargets.entryBinding("business", entryOne.entryId.toString()),
+        )
+        clientRegistry
+            .resolve(two, ENTRY_AUDIENCE, user, scope, EntryFixture.request(two, providerId, ENTRY_AUDIENCE, TWO_ORIGIN, "$TWO_ORIGIN/cb"))
+            .shouldBeInstanceOf<ClientResolution.Resolved>()
+        effectCounts() shouldBe bound
+    }
+
+    @Test
+    fun `two separately approved apps resolve one tenant role and its reduction leaves both entry graphs intact`() {
+        val admin = biz.bootstrapAdmin()
+        biz.definer(admin)
+        val caller = callers.live(admin)
+        val systemAdmin = seedSuperAdmin()
+        val provider = UUID.fromString("00000000-0000-4000-8000-00000000a001")
+        val requests =
+            listOf("one" to ONE_ORIGIN, "two" to TWO_ORIGIN).map { (code, origin) ->
+                val (client, binding) = entryClient(caller, provider, code, origin)
+                val approval = entries.approve(systemAdmin, provider, origin, "$origin/cb")
+                entries.bind(caller, client, approval, binding, ENTRY_AUDIENCE)
+                EntryFixture.request(client, provider, ENTRY_AUDIENCE, origin, "$origin/cb")
+            }
+        val user = admittedUser(admin, caller, *requests.map { it.clientId }.toTypedArray())
+        val scope = BusinessScope.tenant(BusinessSeedPins.DEFAULT_TENANT_ID)
+        val role = biz.standardRole(admin, biz.ordinaryPermission(admin))
+        val grant = biz.granted(admin, biz.grant(user, role, scope), approved = false)
+        val before = requests.map { entryFor(it, user, scope) }
+        before.map { it.appKey }.distinct().size shouldBe 2
+        requests.forEach { request ->
+            biz
+                .resolve(BusinessGrantResolveRequest(user, request.clientId, ENTRY_AUDIENCE, grant))
+                .shouldBeInstanceOf<BusinessGrantResolution.Resolved>()
+                .assignment.id shouldBe grant
+        }
+        val membership =
+            bed.repositories.identity
+                .findMembership(BusinessSeedPins.DEFAULT_TENANT_ID, user)
+                .shouldNotBeNull()
+
+        biz.applied(BusinessAdminCommand.DisableAssignment(grant, scope, 2L, "role changed"), admin)
+
+        bed.repositories.identity.findMembership(BusinessSeedPins.DEFAULT_TENANT_ID, user) shouldBe membership
+        requests.map { entryFor(it, user, scope).pins } shouldBe before.map { it.pins }
+        requests.forEach { request ->
+            biz.resolve(BusinessGrantResolveRequest(user, request.clientId, ENTRY_AUDIENCE, grant)) shouldBe
+                BusinessGrantResolution.Rejected(BusinessError.DENIED, "assignment_inactive")
+        }
+    }
+
+    private fun entryFor(
+        request: VerifiedEntryRequest,
+        user: UUID,
+        scope: BusinessScope,
+    ) = clientRegistry
+        .resolve(request.clientId, request.audience, user, scope, request)
+        .shouldBeInstanceOf<ClientResolution.Resolved>()
+        .admission.entry
+        .shouldNotBeNull()
+
+    /** One browser client at [origin] with valid legacy redirect and audience lists and one provider binding. */
+    private fun entryClient(
+        caller: BusinessBrowserPrincipal,
+        providerId: UUID,
+        code: String,
+        origin: String,
+    ): Pair<UUID, UUID> {
+        val client =
+            businessService
+                .createClient(
+                    caller,
+                    ClientCreateCmd(
+                        code = "entry-$code",
+                        displayName = "Entry $code",
+                        kind = "browser",
+                        browserOrigin = origin,
+                        redirects = listOf("$origin/cb"),
+                        audiences = listOf(ENTRY_AUDIENCE),
+                    ),
+                ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>()
+                .value.client
+        val binding =
+            businessService
+                .createProviderBinding(caller, ProviderBindingCreateCmd(providerId, client.id, ENTRY_AUDIENCE, "SSO $code"))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessProviderBindingRow>>()
+                .value
+        return client.id to binding.id
+    }
+
+    /** A member of the default tenant admitted to every client in [clients] for [ENTRY_AUDIENCE]. */
+    private fun admittedUser(
+        adminId: UUID,
+        caller: BusinessBrowserPrincipal,
+        vararg clients: UUID,
+    ): UUID {
+        val user = UUID.randomUUID()
+        biz.applied(BusinessAdminCommand.CreatePrincipal(user, BusinessPrincipalKind.HUMAN), adminId)
+        biz.applied(
+            BusinessAdminCommand.UpsertMembership(
+                UUID.randomUUID(),
+                BusinessSeedPins.DEFAULT_TENANT_ID,
+                user,
+                BusinessMembershipStatus.ACTIVE,
+                ValidityInterval(biz.now().minusSeconds(60), null),
+            ),
+            adminId,
+        )
+        clients.forEach { client ->
+            val admission =
+                businessService
+                    .createAdmission(caller, AdmissionCreateCmd(client, user, ENTRY_AUDIENCE))
+                    .shouldBeInstanceOf<RegistryCommandOutcome.Applied<co.datapipelines.auth.business.BusinessClientAdmissionRow>>()
+                    .value
+            businessService
+                .createTenantBinding(caller, TenantBindingCreateCmd(admission.id, "tenant", BusinessSeedPins.DEFAULT_TENANT_ID))
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+        }
+        return user
+    }
+
+    /** What a resolution must never create: reservations, users, admissions, sessions and success receipts. */
+    private fun effectCounts(): List<Long> =
+        listOf(
+            "public.auth_directory_inventory",
+            "public.users",
+            "business_auth.client_admissions",
+            "business_auth.sessions",
+            "business_auth.command_receipts",
+            "public.write_admissions",
+        ).map { bed.migrator.queryForObject("SELECT count(*) FROM $it", Long::class.java) ?: -1L }
+
     @Test
     @Suppress("LongMethod")
     fun `business registry service manages all five collections and client registry isolates sibling admissions`() {
@@ -290,11 +499,18 @@ class ProviderRegistryApplicationIntegrationTest {
         val bindA =
             businessService
                 .createProviderBinding(caller, ProviderBindingCreateCmd(providerId, browserClient.id, "https://api.example/a", "SSO A"))
-                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessProviderBindingRow>>()
         val bindB =
             businessService
                 .createProviderBinding(caller, ProviderBindingCreateCmd(providerId, browserClient.id, "https://api.example/b", "SSO B"))
-                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessProviderBindingRow>>()
+        // #1338: the interactive client resolves only through an approved pair and a bound entry per resource.
+        val pair = entries.approve(seedSuperAdmin(), providerId, "https://portal.example", "https://portal.example/cb")
+        entries.bind(caller, browserClient.id, pair, bindA.value.id, "https://api.example/a")
+        entries.bind(caller, browserClient.id, pair, bindB.value.id, "https://api.example/b")
+
+        fun portal(audience: String) =
+            EntryFixture.request(browserClient.id, providerId, audience, "https://portal.example", "https://portal.example/cb")
         bindA.status shouldBe RegistryCommandOutcome.HTTP_CREATED
         bindB.status shouldBe RegistryCommandOutcome.HTTP_CREATED
         businessService.listProviderBindings(caller).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
@@ -338,10 +554,10 @@ class ProviderRegistryApplicationIntegrationTest {
 
         val tenantScope = BusinessScope.tenant(BusinessSeedPins.DEFAULT_TENANT_ID)
         clientRegistry
-            .resolve(browserClient.id, "https://api.example/a", user, tenantScope)
+            .resolve(browserClient.id, "https://api.example/a", user, tenantScope, portal("https://api.example/a"))
             .shouldBeInstanceOf<ClientResolution.Resolved>()
         clientRegistry
-            .resolve(browserClient.id, "https://api.example/b", user, tenantScope)
+            .resolve(browserClient.id, "https://api.example/b", user, tenantScope, portal("https://api.example/b"))
             .shouldBeInstanceOf<ClientResolution.Resolved>()
 
         // Disable admission A -> A denied, B still resolved!
@@ -351,10 +567,10 @@ class ProviderRegistryApplicationIntegrationTest {
                 .shouldBeInstanceOf<RegistryCommandOutcome.Applied<co.datapipelines.auth.business.BusinessClientAdmissionRow>>()
                 .value
         clientRegistry
-            .resolve(browserClient.id, "https://api.example/a", user, tenantScope)
+            .resolve(browserClient.id, "https://api.example/a", user, tenantScope, portal("https://api.example/a"))
             .shouldBeInstanceOf<ClientResolution.Denied>()
         clientRegistry
-            .resolve(browserClient.id, "https://api.example/b", user, tenantScope)
+            .resolve(browserClient.id, "https://api.example/b", user, tenantScope, portal("https://api.example/b"))
             .shouldBeInstanceOf<ClientResolution.Resolved>()
 
         // Re-enable A -> resolved again
@@ -362,7 +578,7 @@ class ProviderRegistryApplicationIntegrationTest {
             .updateAdmission(caller, admA.id, AdmissionUpdateCmd(expectedRevision = disabledA.revision, status = "ACTIVE"))
             .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
         clientRegistry
-            .resolve(browserClient.id, "https://api.example/a", user, tenantScope)
+            .resolve(browserClient.id, "https://api.example/a", user, tenantScope, portal("https://api.example/a"))
             .shouldBeInstanceOf<ClientResolution.Resolved>()
 
         // Service principal + service key pin + rotation
@@ -565,69 +781,10 @@ class ProviderRegistryApplicationIntegrationTest {
     @Test
     @Suppress("LongMethod")
     fun `business request authorizer adapter verifies caller, page context, live session, and Business permissions`() {
-        val admin = biz.bootstrapAdmin()
-        val client = UUID.randomUUID()
-        val sid = UUID.randomUUID()
-        biz.applied(BusinessAdminCommand.RegisterClient(client, "admin-ui", BusinessClientKind.BROWSER, true), admin)
-        biz.applied(
-            BusinessAdminCommand.UpsertClientAdmission(
-                UUID.randomUUID(),
-                client,
-                admin,
-                BusinessScenario.AUDIENCE,
-                BusinessClientAdmissionStatus.ACTIVE,
-            ),
-            admin,
-        )
-        bed.repositories.identity.insertSession(sid, client, admin, null, null, 1L, biz.now().plusSeconds(3600))
-        val digest = Digest32.of(ByteArray(32) { 5 })
-        val port =
-            BusinessBrowserCallerPort { auth, _, _, _, _ ->
-                when (auth) {
-                    "Bearer ok" -> {
-                        BusinessBrowserCallerOutcome.Verified(
-                            VerifiedBusinessBrowserCaller(
-                                subjectPrincipalId = admin,
-                                clientId = client,
-                                audience = BusinessScenario.AUDIENCE,
-                                sessionId = sid,
-                                actorPrincipalId = null,
-                                scope = BusinessScope.BUSINESS,
-                                contextRevision = 1L,
-                                sessionRevision = 1L,
-                                pageContextDigest = digest,
-                            ),
-                        )
-                    }
-
-                    "Bearer acting" -> {
-                        BusinessBrowserCallerOutcome.Verified(
-                            VerifiedBusinessBrowserCaller(
-                                subjectPrincipalId = admin,
-                                clientId = client,
-                                audience = BusinessScenario.AUDIENCE,
-                                sessionId = sid,
-                                actorPrincipalId = UUID.randomUUID(),
-                                scope = BusinessScope.BUSINESS,
-                                contextRevision = 1L,
-                                sessionRevision = 1L,
-                                pageContextDigest = digest,
-                            ),
-                        )
-                    }
-
-                    else -> {
-                        BusinessBrowserCallerOutcome.Absent
-                    }
-                }
-            }
-        val adapter =
-            BusinessRequestAuthorizerAdapter(
-                callerPort = port,
-                installationRepo = bed.repositories.installation,
-                identityRepo = bed.repositories.identity,
-                grantRepo = bed.repositories.grants,
-            )
+        val fixture = AdapterFixture()
+        val admin = fixture.admin
+        val digest = fixture.digest
+        val adapter = fixture.adapter
         adapter.isEnabled().shouldBeTrue()
         adapter.authenticate(MockHttpServletRequest("GET", "/api/business/v1/admin/auth/clients")) shouldBe BusinessRequestAuthResult.Absent
 
@@ -651,12 +808,16 @@ class ProviderRegistryApplicationIntegrationTest {
         adapter
             .authorize(verified, Permission.BUSINESS_CLIENTS_MANAGE, missingCtx)
             .shouldBeInstanceOf<BusinessRequestAuthResult.Denied>()
-            .status shouldBe 409
+            .let { it.status to it.details["reason"] } shouldBe (409 to "page_context_missing")
+        adapter
+            .authorize(verified, Permission.BUSINESS_CLIENTS_MANAGE, PathSpelling.PLAIN.get(CLIENTS_PATH).withProof(STALE_PROOF))
+            .shouldBeInstanceOf<BusinessRequestAuthResult.Denied>()
+            .let { it.status to it.details["reason"] } shouldBe (409 to "page_context_stale")
 
         // Exercise facade factory & all 6 Business permission routes + non-business rejection
         val viaFacade =
             AuthRegistryFacade.createBusinessRequestAuthorizer(
-                callerPortBean = port,
+                callerPortBean = fixture.port,
                 installationRepo = bed.repositories.installation,
                 identityRepo = bed.repositories.identity,
                 grantRepo = bed.repositories.grants,
@@ -682,6 +843,117 @@ class ProviderRegistryApplicationIntegrationTest {
             .authorize(verified.copy(subjectPrincipalId = ungranted), Permission.BUSINESS_CLIENTS_MANAGE, okReq)
             .shouldBeInstanceOf<BusinessRequestAuthResult.Denied>()
             .status shouldBe 403
+    }
+
+    @ParameterizedTest(name = "#1331 caller port path - {0}")
+    @EnumSource(PathSpelling::class)
+    fun `#1331 - the caller port receives the decoded application path once for each spelling`(spelling: PathSpelling) {
+        val fixture = AdapterFixture()
+
+        fixture.adapter
+            .authenticate(fixture.signedIn(spelling.get(CLIENTS_PATH)))
+            .shouldBeInstanceOf<BusinessRequestAuthResult.Verified>()
+
+        fixture.resolvedPaths shouldBe listOf("/api/business/v1/admin/auth/clients")
+    }
+
+    @Test
+    fun `#1331 - the caller port receives a path decoded exactly once`() {
+        val fixture = AdapterFixture()
+
+        fixture.adapter
+            .authenticate(fixture.signedIn(MockHttpServletRequest("GET", "/fixture/%2578")))
+            .shouldBeInstanceOf<BusinessRequestAuthResult.Verified>()
+
+        fixture.resolvedPaths shouldBe listOf("/fixture/%78")
+    }
+
+    @ParameterizedTest(name = "#1331 API page proof - {0}")
+    @EnumSource(PathSpelling::class)
+    fun `#1331 - live authorization requires the current page proof on every spelling of a Business API path`(spelling: PathSpelling) {
+        val fixture = AdapterFixture()
+        val principal = fixture.principal
+        // AUTH_PROVIDERS_MANAGE never authorizes an API child, so a current proof stops at the permission check: the three
+        // reasons tell a request classified as Business API from one that skipped the proof. Compared together, so that
+        // the missing-proof answer cannot hide the stale one.
+        val child = "${BusinessAuthRoutes.BUSINESS_ADMIN_API_PREFIX}/path-fixture"
+
+        fun answer(proof: String?): Pair<Int, Any?> =
+            fixture.adapter
+                .authorize(principal, Permission.AUTH_PROVIDERS_MANAGE, spelling.get(child).withProof(proof))
+                .shouldBeInstanceOf<BusinessRequestAuthResult.Denied>()
+                .let { it.status to it.details["reason"] }
+
+        mapOf(
+            "current" to answer(fixture.digest.hex()),
+            "missing" to answer(null),
+            "stale" to answer(STALE_PROOF),
+        ) shouldBe
+            mapOf(
+                "current" to (403 to "business_permission_required"),
+                "missing" to (409 to "page_context_missing"),
+                "stale" to (409 to "page_context_stale"),
+            )
+    }
+
+    @ParameterizedTest(name = "#1331 clients read - {0}")
+    @EnumSource(PathSpelling::class)
+    fun `#1331 - the clients read stays authorized on every spelling with its permission and current proof`(spelling: PathSpelling) {
+        val fixture = AdapterFixture()
+
+        fixture.adapter
+            .authorize(
+                fixture.principal,
+                Permission.BUSINESS_CLIENTS_MANAGE,
+                spelling.get(CLIENTS_PATH).withProof(fixture.digest.hex()),
+            ).shouldBeInstanceOf<BusinessRequestAuthResult.Verified>()
+    }
+
+    @ParameterizedTest(name = "#1331 shared page - {0}")
+    @EnumSource(PathSpelling::class)
+    fun `#1331 - a Business administrator reads the shared page on every spelling`(spelling: PathSpelling) {
+        val fixture = AdapterFixture()
+
+        fixture.adapter.authorize(
+            fixture.principal,
+            Permission.AUTH_PROVIDERS_MANAGE,
+            spelling.get(BusinessAuthRoutes.SHARED_AUTH_INDEX),
+        ) shouldBe BusinessRequestAuthResult.Verified(fixture.principal.copy(grantedPermissions = SEEDED_ADMIN_CODES))
+    }
+
+    @Test
+    fun `#1331 - authenticate refuses an unreadable path without calling the caller port`() {
+        val fixture = AdapterFixture()
+        val valid = fixture.signedIn(PathSpelling.PLAIN.get(CLIENTS_PATH))
+        fixture.adapter.authenticate(valid).shouldBeInstanceOf<BusinessRequestAuthResult.Verified>()
+        val callsBefore = fixture.resolvedPaths.size
+
+        fixture.adapter.authenticate(fixture.signedIn(MockHttpServletRequest("GET", UNREADABLE_PATH))) shouldBe OFF_SURFACE
+
+        fixture.resolvedPaths.size shouldBe callsBefore
+        fixture.adapter.authenticate(valid).shouldBeInstanceOf<BusinessRequestAuthResult.Verified>()
+        fixture.resolvedPaths.size shouldBe callsBefore + 1
+    }
+
+    @Test
+    fun `#1331 - live authorization refuses an unreadable path after the installation check`() {
+        val fixture = AdapterFixture()
+        val principal = fixture.principal
+        val proof = fixture.digest.hex()
+        val unreadable = MockHttpServletRequest("GET", UNREADABLE_PATH).withProof(proof)
+        val valid = PathSpelling.PLAIN.get(CLIENTS_PATH).withProof(proof)
+
+        fixture.adapter.authorize(principal, Permission.BUSINESS_CLIENTS_MANAGE, unreadable) shouldBe OFF_SURFACE
+        fixture.adapter
+            .authorize(principal, Permission.BUSINESS_CLIENTS_MANAGE, valid)
+            .shouldBeInstanceOf<BusinessRequestAuthResult.Verified>()
+
+        // The next `bed.reset()` enables the installation again.
+        bed.migrator.update("UPDATE business_auth.installation SET service_state = 'DISABLED'") shouldBe 1
+        fixture.adapter
+            .authorize(principal, Permission.BUSINESS_CLIENTS_MANAGE, unreadable)
+            .shouldBeInstanceOf<BusinessRequestAuthResult.Denied>()
+            .details["reason"] shouldBe "business_disabled"
     }
 
     @Test
@@ -1089,19 +1361,122 @@ class ProviderRegistryApplicationIntegrationTest {
             ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
     }
 
+    /** The seeded Business administrator, its live session, and the real adapter over a port that records each path it is given. */
+    private inner class AdapterFixture {
+        val admin: UUID = biz.bootstrapAdmin()
+        val digest: Digest32 = Digest32.of(ByteArray(32) { 5 })
+        val resolvedPaths = mutableListOf<String>()
+        private val client = UUID.randomUUID()
+        private val sid = UUID.randomUUID()
+
+        val port =
+            BusinessBrowserCallerPort { auth, _, _, path, _ ->
+                resolvedPaths += path
+                when (auth) {
+                    "Bearer ok" -> BusinessBrowserCallerOutcome.Verified(caller(actor = null))
+                    "Bearer acting" -> BusinessBrowserCallerOutcome.Verified(caller(actor = UUID.randomUUID()))
+                    else -> BusinessBrowserCallerOutcome.Absent
+                }
+            }
+
+        val adapter =
+            BusinessRequestAuthorizerAdapter(
+                callerPort = port,
+                installationRepo = bed.repositories.installation,
+                identityRepo = bed.repositories.identity,
+                grantRepo = bed.repositories.grants,
+            )
+
+        init {
+            biz.applied(BusinessAdminCommand.RegisterClient(client, "admin-ui", BusinessClientKind.BROWSER, true), admin)
+            biz.applied(
+                BusinessAdminCommand.UpsertClientAdmission(
+                    UUID.randomUUID(),
+                    client,
+                    admin,
+                    BusinessScenario.AUDIENCE,
+                    BusinessClientAdmissionStatus.ACTIVE,
+                ),
+                admin,
+            )
+            bed.repositories.identity.insertSession(sid, client, admin, null, null, 1L, biz.now().plusSeconds(3600))
+        }
+
+        fun signedIn(request: MockHttpServletRequest): MockHttpServletRequest = request.apply { addHeader("Authorization", "Bearer ok") }
+
+        /** The principal the adapter's own authentication yields for the seeded session. */
+        val principal: BusinessBrowserPrincipal by lazy {
+            adapter
+                .authenticate(signedIn(PathSpelling.PLAIN.get(CLIENTS_PATH)))
+                .shouldBeInstanceOf<BusinessRequestAuthResult.Verified>()
+                .principal
+        }
+
+        private fun caller(actor: UUID?) =
+            VerifiedBusinessBrowserCaller(
+                subjectPrincipalId = admin,
+                clientId = client,
+                audience = BusinessScenario.AUDIENCE,
+                sessionId = sid,
+                actorPrincipalId = actor,
+                scope = BusinessScope.BUSINESS,
+                contextRevision = 1L,
+                sessionRevision = 1L,
+                pageContextDigest = digest,
+            )
+    }
+
+    /** The spellings of one application path a servlet container can hand the adapter (#1331). */
+    enum class PathSpelling {
+        PLAIN {
+            override fun get(path: String) = MockHttpServletRequest("GET", path)
+        },
+        PERCENT_ENCODED {
+            override fun get(path: String) =
+                MockHttpServletRequest("GET", path.map { if (it.isLetter()) "%%%02X".format(it.code) else "$it" }.joinToString(""))
+        },
+        MOUNTED_UNDER_DP {
+            override fun get(path: String) = MockHttpServletRequest("GET", "/dp$path").apply { contextPath = "/dp" }
+        }, ;
+
+        abstract fun get(path: String): MockHttpServletRequest
+    }
+
+    private fun MockHttpServletRequest.withProof(proof: String?): MockHttpServletRequest =
+        apply { proof?.let { addHeader(BusinessRequestAuthorizer.PAGE_CONTEXT_HEADER, it) } }
+
+    private companion object {
+        const val ENTRY_AUDIENCE = "https://api.example/entry"
+        const val ONE_ORIGIN = "https://one.example"
+        const val TWO_ORIGIN = "https://two.example"
+        const val CLIENTS_PATH = "/api/business/v1/admin/auth/clients"
+        const val UNREADABLE_PATH = "/fixture/a%2Fb"
+        val STALE_PROOF: String = Digest32.of(ByteArray(32) { 6 }).hex()
+        val SEEDED_ADMIN_CODES: Set<String> = BusinessSeedPins.SEEDED_ADMIN_PERMISSIONS.values.toSet()
+        val OFF_SURFACE =
+            BusinessRequestAuthResult.Denied(
+                status = 403,
+                code = "application.not_allowed",
+                message = "Business request denied: business_off_surface",
+                userMessage = "You do not have permission to perform this action.",
+                details = mapOf("reason" to "business_off_surface"),
+            )
+    }
+
     private fun seedSuperAdmin(): AuthenticatedPrincipal {
-        val id = UUID.randomUUID()
+        val id =
+            co.datapipelines.application.SharedPostgres.insertHumanUser(
+                jdbc = bed.migrator,
+                email = "admin@example.com",
+                displayName = "Admin",
+                isActive = true,
+                isAdmin = true,
+            )
         bed.migrator.update(
             """
-            INSERT INTO public.users (id, email, display_name, is_admin, is_active, kind)
-            VALUES (?, 'admin@example.com', 'Admin', TRUE, TRUE, 'human')
-            """.trimIndent(),
-            id,
-        )
-        bed.migrator.update(
-            """
-            INSERT INTO public.member_authenticators (member_id, status, epoch)
-            VALUES (?, 'ACTIVE', 1)
+            INSERT INTO public.member_authenticators (
+                member_id, status, epoch, secret_sealed, encryption_key_version, last_accepted_step, enrolled_at
+            ) VALUES (?, 'ACTIVE', 1, decode('01', 'hex'), 1, 0, NOW())
             """.trimIndent(),
             id,
         )
@@ -1116,26 +1491,7 @@ class ProviderRegistryApplicationIntegrationTest {
     }
 
     private fun ensureUserAndMfaTables() {
-        bed.migrator.execute(
-            """
-            ALTER TABLE public.users
-                ADD COLUMN IF NOT EXISTS email TEXT,
-                ADD COLUMN IF NOT EXISTS display_name TEXT,
-                ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT FALSE,
-                ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE,
-                ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'human',
-                ADD COLUMN IF NOT EXISTS password_hash TEXT,
-                ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
-                ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
-            CREATE TABLE IF NOT EXISTS public.member_authenticators (
-                member_id UUID PRIMARY KEY REFERENCES public.users(id) ON DELETE CASCADE,
-                status TEXT NOT NULL,
-                epoch INT NOT NULL DEFAULT 1
-            );
-            GRANT SELECT, INSERT, UPDATE, DELETE ON public.users, public.member_authenticators TO dp_runtime;
-            """.trimIndent(),
-        )
+        // Real public.users and public.member_authenticators are migrated by BusinessTestBed.
     }
 
     private fun startStubIdp(): HttpServer {

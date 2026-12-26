@@ -160,8 +160,10 @@ class RequestSizeCapE2eTest : SharedTwoProviderOidcE2eBase() {
                             "INSERT INTO workspaces (id, name, display_name) VALUES ('$wsId', '$WS_NAME', 'Cap 279')",
                         )
                         statement.execute(
-                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                                "('$authorId', 'author@cap279.test', 'author', 'test', 'cap279-author', TRUE, FALSE)",
+                            SharedE2e.withHumanDirectory(
+                                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                                    "('$authorId', 'author@cap279.test', 'author', 'test', 'cap279-author', TRUE, FALSE)",
+                            ),
                         )
                         statement.execute(
                             "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$wsId', '$authorId', 'author')",

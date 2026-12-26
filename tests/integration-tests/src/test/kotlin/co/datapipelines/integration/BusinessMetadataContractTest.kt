@@ -23,18 +23,28 @@ import co.datapipelines.authorization.TransitionCommand
 import co.datapipelines.authorization.TransitionError
 import co.datapipelines.authorization.TransitionOutcome
 import co.datapipelines.authorization.TransitionPins
+import co.datapipelines.authorization.ValidityInterval
 import co.datapipelines.authorization.VerifiedTransitionContext
 import co.datapipelines.authorization.WriteAdmissionOutcome
 import co.datapipelines.authorization.WriteCallerKind
 import co.datapipelines.authorization.WriteScopeKind
 import co.datapipelines.authorization.WriterSettlementOutcome
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
+import org.junit.jupiter.params.provider.ValueSource
+import org.springframework.dao.DataIntegrityViolationException
+import java.sql.SQLException
+import java.sql.Timestamp
+import java.time.Duration
 import java.util.UUID
 
 /**
@@ -83,6 +93,212 @@ class BusinessMetadataContractTest {
     ) = BusinessAdminCommand.RevokeAssignment(assignmentId, scope, sourceRevision, "left")
 
     private fun conflict(reason: String) = ContractRefusal(BusinessError.CONFLICT, reason)
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `a peer discharges a failed close without its original requester`(held: Boolean) {
+        AssignmentRecoveryContractScenario(harness).dischargeWithoutOriginalRequester(held)
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `authorized replay and peer discharge serialize in either order`(replayFirst: Boolean) {
+        AssignmentRecoveryContractScenario(harness).raceOriginalReplay(replayFirst)
+    }
+
+    @Test
+    fun `a failed protective continuation leaves the incumbent slot available to a distinct attempt`() {
+        AssignmentRecoveryContractScenario(harness).replaceFailedContinuation()
+    }
+
+    @Test
+    fun `a one completion budget serves F02 and a ready pair while another pair stays held`() {
+        AssignmentRecoveryContractScenario(harness).completeBothQueues()
+    }
+
+    @ParameterizedTest
+    @EnumSource(CompletionFailure::class)
+    fun `a held pair whose completion always fails does not keep a younger pair from its release`(failure: CompletionFailure) {
+        HeldCompletionFailureScenario(harness).failingPairDoesNotKeepTheHead(failure)
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `a locked older held episode does not keep a younger pair from its release`(concurrentReplicas: Boolean) {
+        HeldCompletionFailureScenario(harness).lockedHeadDoesNotBlockYoungerPair(concurrentReplicas)
+    }
+
+    @Test
+    fun `an older due episode of another installation does not block a ready pair`() {
+        HeldCompletionFailureScenario(harness).otherInstallationRowDoesNotBlockCurrentPair()
+    }
+
+    @Test
+    fun `a warm peer refuses the reduced role and its replacement until the old tenant grant fence settles`() {
+        onDeployment {
+            biz.applied(BusinessAdminCommand.SetMultiTenantMode(enabled = true), admin)
+            val scope = BusinessScope.tenant(biz.tenant(admin))
+            val old = holder(scope)
+            val replacement = biz.grant(old.id, biz.ordinaryRole(admin), scope)
+            resolveOnSecond(old).shouldBeInstanceOf<BusinessGrantResolution.Resolved>()
+            biz.admit(old).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+            val before = biz.revision()
+            val command = BusinessAdminCommand.DisableAssignment(old.assignmentId, scope, 2L, "replacement")
+            val sender = ContractSender(admin, revision = before)
+
+            val pending = biz.send(command, sender).shouldBeInstanceOf<BusinessAdminOutcome.Pending>()
+            resolveOnSecond(old) shouldBe BusinessGrantResolution.Rejected(BusinessError.DENIED, "assignment_inactive")
+            biz.sessionState(old.sid) shouldBe "REVOKED"
+            biz.grantFence(old.assignmentId) shouldBe (2L to true)
+            biz.refusal(biz.send(replacement, ContractSender(admin), second)) shouldBe conflict("settlement_pending")
+            biz.revision() shouldBe before + 1
+            biz.number("SELECT count(*) FROM business_auth.assignments WHERE id = '${replacement.assignmentId}'") shouldBe 0L
+
+            biz.sweep(second)
+            val replayed = biz.send(command, sender, second).shouldBeInstanceOf<BusinessAdminOutcome.Applied>().receipt
+            replayed.receiptId shouldBe pending.receipt.receiptId
+            replayed.replayed shouldBe true
+            biz.revision() shouldBe before + 1
+            biz.applied(replacement, admin)
+            biz.assignmentState(replacement.assignmentId) shouldBe "ACTIVE"
+            biz.grantFence(old.assignmentId) shouldBe (2L to true)
+            resolveOnSecond(old.copy(assignmentId = replacement.assignmentId)).shouldBeInstanceOf<BusinessGrantResolution.Resolved>()
+        }
+    }
+
+    @Test
+    fun `the other replica releases a legacy pair only after its pending grant fence settles`() {
+        onDeployment {
+            biz.applied(BusinessAdminCommand.SetMultiTenantMode(enabled = true), admin)
+            val scope = BusinessScope.tenant(biz.tenant(admin))
+            val old = holder(scope)
+            val surviving = plantLegacyOverlap(old)
+            resolveOnSecond(old) shouldBe BusinessGrantResolution.Rejected(BusinessError.DENIED, "tenant_assignment_conflict")
+            val revision = biz.revision()
+            val disable = BusinessAdminCommand.DisableAssignment(old.assignmentId, scope, 2, "reconcile")
+            val sender = ContractSender(admin, revision = revision)
+
+            val pending = biz.send(disable, sender).shouldBeInstanceOf<BusinessAdminOutcome.Pending>()
+            biz.revision() shouldBe revision + 1
+            biz.grantFence(old.assignmentId) shouldBe (2L to true)
+            biz.number("SELECT count(*) FROM business_auth.assignment_hold_members") shouldBe 3L
+            val survivor = old.copy(assignmentId = surviving.assignmentId)
+            resolveOnSecond(survivor) shouldBe BusinessGrantResolution.Rejected(BusinessError.DENIED, "tenant_assignment_conflict")
+            val refusal =
+                shouldThrow<DataIntegrityViolationException> {
+                    harness.migrator.update("UPDATE business_auth.assignments SET status = 'ACTIVE' WHERE id = ?", old.assignmentId)
+                }
+            (refusal.mostSpecificCause as SQLException).sqlState shouldBe "23503"
+            biz
+                .send(disable, sender, second)
+                .shouldBeInstanceOf<BusinessAdminOutcome.Pending>()
+                .receipt.receiptId shouldBe pending.receipt.receiptId
+
+            biz.sweep(second)
+
+            val result = biz.send(disable, sender, second).shouldBeInstanceOf<BusinessAdminOutcome.Applied>()
+            result.receipt.receiptId shouldBe pending.receipt.receiptId
+            result.receipt.replayed shouldBe true
+            biz.revision() shouldBe revision + 2
+            biz.number("SELECT count(*) FROM business_auth.assignment_hold_members") shouldBe 0L
+            resolveOnSecond(survivor).shouldBeInstanceOf<BusinessGrantResolution.Resolved>().assignment.id shouldBe surviving.assignmentId
+            resolveOnSecond(old) shouldBe BusinessGrantResolution.Rejected(BusinessError.DENIED, "assignment_inactive")
+            biz.grantFence(old.assignmentId) shouldBe (2L to true)
+        }
+    }
+
+    @Test
+    fun `a later reduction of the same held assignment preserves both receipts and leaves failed closure evidence held`() {
+        onDeployment {
+            biz.applied(BusinessAdminCommand.SetMultiTenantMode(enabled = true), admin)
+            val scope = BusinessScope.tenant(biz.tenant(admin))
+            val old = holder(scope)
+            val surviving = plantLegacyOverlap(old)
+            val disable = BusinessAdminCommand.DisableAssignment(old.assignmentId, scope, 2, "reconcile")
+            val sender = ContractSender(admin, revision = biz.revision())
+            val pending = biz.send(disable, sender).shouldBeInstanceOf<BusinessAdminOutcome.Pending>()
+            val revoked =
+                biz
+                    .send(revoke(old.assignmentId, 3, scope), ContractSender(admin), second)
+                    .shouldBeInstanceOf<BusinessAdminOutcome.Pending>()
+
+            val firstReceipt = pending.receipt.receiptId
+            val secondReceipt = revoked.receipt.receiptId
+            (firstReceipt == secondReceipt) shouldBe false
+            biz.text("SELECT result_ref FROM business_auth.command_receipts WHERE id = ?", firstReceipt) shouldBe
+                "assignment:${old.assignmentId}:DISABLED:2"
+            biz.text("SELECT result_ref FROM business_auth.command_receipts WHERE id = ?", secondReceipt) shouldBe
+                "assignment:${old.assignmentId}:REVOKED:3"
+
+            biz.sweep(second)
+            biz.sweep(second)
+
+            biz.refusal(biz.send(disable, sender, second)) shouldBe ContractRefusal(BusinessError.CONTEXT_CHANGED, "transition_failed")
+            biz.receiptState(firstReceipt) shouldBe "REJECTED"
+            biz.receiptState(secondReceipt) shouldBe "APPLIED"
+            biz.number("SELECT count(*) FROM business_auth.assignment_hold_members") shouldBe 3L
+            resolveOnSecond(old.copy(assignmentId = surviving.assignmentId)) shouldBe
+                BusinessGrantResolution.Rejected(BusinessError.DENIED, "tenant_assignment_conflict")
+            biz.grantFence(old.assignmentId) shouldBe (2L to true)
+        }
+    }
+
+    @Test
+    fun `an interrupted finalization rolls back the hold release and the committed close is replayed on a fresh peer`() {
+        onDeployment {
+            biz.applied(BusinessAdminCommand.SetMultiTenantMode(enabled = true), admin)
+            val scope = BusinessScope.tenant(biz.tenant(admin))
+            val old = holder(scope)
+            val surviving = plantLegacyOverlap(old)
+            val revision = biz.revision()
+            val command = BusinessAdminCommand.DisableAssignment(old.assignmentId, scope, 2, "reconcile")
+            val sender = ContractSender(admin, revision = revision)
+            // Discard the command response. The settling worker and retry must use the stored receipt.
+            biz.send(command, sender)
+            val receipt =
+                requireNotNull(
+                    biz.text("SELECT hold_reduction_request_id FROM business_auth.assignments WHERE id = ?", old.assignmentId),
+                )
+            val holdRows = biz.number("SELECT count(*) FROM business_auth.assignment_hold_members")
+            holdRows shouldBe 3L
+
+            harness.crashWhileWaiting(
+                holdSql = "SELECT id FROM business_auth.assignments WHERE id = '${surviving.assignmentId}' FOR UPDATE",
+                command = { biz.sweep(second) },
+            )
+
+            biz.receiptState(UUID.fromString(receipt)) shouldBe "PENDING"
+            biz.revision() shouldBe revision + 1
+            biz.number("SELECT count(*) FROM business_auth.assignment_hold_members") shouldBe holdRows
+            biz.grantFence(old.assignmentId) shouldBe (2L to true)
+            harness.openReplica().use { fresh ->
+                biz.sweep(fresh)
+                val outcome = biz.send(command, sender, fresh).shouldBeInstanceOf<BusinessAdminOutcome.Applied>()
+                outcome.receipt.receiptId.toString() shouldBe receipt
+                outcome.receipt.replayed shouldBe true
+                biz.revision() shouldBe revision + 2
+                biz.number("SELECT count(*) FROM business_auth.assignment_hold_members") shouldBe 0L
+                biz
+                    .text("SELECT hold_release_audit_id FROM business_auth.command_receipts WHERE id = ?", UUID.fromString(receipt))
+                    .shouldNotBeNull()
+            }
+        }
+    }
+
+    private fun Deployment.plantLegacyOverlap(old: ContractHolder): BusinessAdminCommand.GrantAssignment {
+        val boundary = biz.now().plus(Duration.ofHours(1))
+        harness.migrator.update(
+            "UPDATE business_auth.assignments SET valid_until = ? WHERE id = ?",
+            Timestamp.from(boundary),
+            old.assignmentId,
+        )
+        val next = biz.grant(old.id, biz.ordinaryRole(admin), old.scope, validity = ValidityInterval(boundary, null))
+        biz.applied(next, admin)
+        resolveOnSecond(old).shouldBeInstanceOf<BusinessGrantResolution.Resolved>()
+        biz.admit(old).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+        harness.stageLegacyOverlap(old.assignmentId, next.assignmentId)
+        return next
+    }
 
     @Test
     fun `a revoked grant is closed at once and its receipt is applied when the admitted write settles`() {
@@ -167,12 +383,11 @@ class BusinessMetadataContractTest {
         onDeployment {
             val person = holder()
             val other = holder()
-            val link = BusinessAdminCommand.CreatePendingIdentityLink(UUID.randomUUID(), person.id, "https://idp.example", "person-1")
-            biz.applied(link, admin)
-            biz.applied(BusinessAdminCommand.ActivateIdentityLink(link.linkId, 1L), admin)
+            val linkId = biz.stageVerifiedPendingLink(person.id, email = "person-1@example.test", subject = "person-1")
+            biz.applied(BusinessAdminCommand.ActivateIdentityLink(linkId, 1L), admin)
             val secondSession = biz.session(admin, clientId, person.id, person.assignmentId)
 
-            biz.applied(BusinessAdminCommand.RevokeIdentityLink(link.linkId, 2L, "left"), admin)
+            biz.applied(BusinessAdminCommand.RevokeIdentityLink(linkId, 2L, "left"), admin)
 
             listOf(person.sid, secondSession).map(biz::sessionState) shouldBe listOf("REVOKED", "REVOKED")
             biz.sessionState(other.sid) shouldBe "ACTIVE"

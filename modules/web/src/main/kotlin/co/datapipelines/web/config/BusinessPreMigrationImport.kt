@@ -4,6 +4,7 @@ import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderConfigImporter
 import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.ProviderMetadataHttpClient
+import co.datapipelines.auth.ProviderNamespaceAdapter
 import co.datapipelines.auth.SecretSealer
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.beans.factory.ObjectProvider
@@ -38,6 +39,7 @@ class BusinessPreMigrationImportConfiguration {
         providerMetadataHttpClient: ObjectProvider<ProviderMetadataHttpClient>,
         secretSealer: ObjectProvider<SecretSealer>,
         objectMapper: ObjectProvider<ObjectMapper>,
+        namespaceAdapter: ObjectProvider<ProviderNamespaceAdapter>,
     ): BusinessPreMigrationImport =
         BusinessPreMigrationImport { pool ->
             val properties = authProperties.getIfAvailable() ?: return@BusinessPreMigrationImport
@@ -51,6 +53,7 @@ class BusinessPreMigrationImportConfiguration {
                 secretSealer = sealer,
                 objectMapper = mapper,
                 transactionManager = DataSourceTransactionManager(pool),
+                namespaceAdapter = namespaceAdapter.getIfAvailable() ?: ProviderNamespaceAdapter.DEFAULT,
             ).importOnceOrCheckDrift()
         }
 }

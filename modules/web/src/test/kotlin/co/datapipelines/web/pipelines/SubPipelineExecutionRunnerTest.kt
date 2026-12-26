@@ -38,12 +38,12 @@ import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.pipeline.WriteMode
 import co.datapipelines.staging.H2StagingFactory
-import co.datapipelines.staging.H2StagingProperties
 import co.datapipelines.staging.Staging
 import co.datapipelines.typesystem.ColumnSchema
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.Dialect
 import co.datapipelines.typesystem.LogicalType
+import co.datapipelines.web.UnreachableStagingBudget
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.DecimalNode
 import com.fasterxml.jackson.databind.node.IntNode
@@ -88,7 +88,7 @@ class SubPipelineExecutionRunnerTest {
     private val parentCorrelationId = UUID.randomUUID()
     private val childRecordId = UUID.randomUUID()
 
-    private val staging: Staging = H2StagingFactory(H2StagingProperties()).create(parentExecutionId)
+    private val staging: Staging = H2StagingFactory(UnreachableStagingBudget.properties()).create(parentExecutionId)
 
     @AfterEach
     fun tearDown() = staging.close()
@@ -205,7 +205,7 @@ class SubPipelineExecutionRunnerTest {
             warnings = WarningSink(),
             resultTtlSeconds = 300,
             renderBudgetChars = 4096,
-            stagingMaxMemoryMb = 1024,
+            stagingMaxMemoryMb = UnreachableStagingBudget.MEGABYTES,
             tempdbDialect = Dialect.H2,
             userId = parentUserId,
             rootExecutionId = parentRootId,

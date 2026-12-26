@@ -52,17 +52,27 @@ class E2eCleanSeedRestorationTest : SharedOneProviderOidcE2eBase() {
                 }
             }
         migrated shouldHaveSize 2
+        val migratedDigest =
+            DriverManager.getConnection(fresh.jdbcUrl, fresh.username, fresh.password).use { connection ->
+                connection.createStatement().use { statement ->
+                    statement.executeQuery(READINESS_DIGEST).use { row ->
+                        check(row.next())
+                        row.getString(1)
+                    }
+                }
+            }
 
         E2eClean.beforeSeeding()
 
         jdbc.queryForList(PROFILE_ROWS, String::class.java) shouldBe migrated
+        jdbc.queryForList(READINESS_DIGEST, String::class.java) shouldBe listOf(migratedDigest)
     }
 
     /** On a database of its own. No other context reads it, so a second import cannot close the admission of a live server. */
     @Test
     fun `a migrated installation is new and a fresh context imports it once`() {
         val owned = ConfigurationBootDatabase("configuration_seed_reference")
-        owned.migrateThrough("78")
+        owned.migrateThrough("80")
         configurationSeed(owned.migrator) shouldBe listOf(listOf(1, true, null, null, null))
 
         val imported =
@@ -114,6 +124,7 @@ class E2eCleanSeedRestorationTest : SharedOneProviderOidcE2eBase() {
         const val PROFILE_ROWS =
             "SELECT name || '|' || is_default || '|' || seed_pending || '|' || (created_by IS NULL) || '|' || " +
                 "(updated_by IS NULL) || '|' || values_json::text FROM lake_profiles ORDER BY name COLLATE \"C\""
+        const val READINESS_DIGEST = "SELECT baseline_identity_digest FROM auth_directory_readiness"
         const val MIGRATION_DIR = "modules/app/src/main/resources/db/migration"
         val VERSION_PREFIX = Regex("""^V(\d+)__.*\.sql$""")
 

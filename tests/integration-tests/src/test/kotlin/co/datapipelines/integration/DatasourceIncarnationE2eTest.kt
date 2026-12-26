@@ -85,9 +85,11 @@ class DatasourceIncarnationE2eTest {
     fun seed() {
         probe = connection()
         execute(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES ('$ACTOR', 'e2e-inc874@datapipelines.test', 'E2E 874', 'test', 'e2e-inc874-sub', TRUE, TRUE) " +
-                "ON CONFLICT (id) DO NOTHING",
+            SharedE2e.withHumanDirectory(
+                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                    "VALUES ('$ACTOR', 'e2e-inc874@datapipelines.test', 'E2E 874', 'test', 'e2e-inc874-sub', TRUE, TRUE) " +
+                    "ON CONFLICT (id) DO NOTHING",
+            ),
         )
         listOf(WORKSPACE, OTHER_WORKSPACE).forEach { id ->
             execute(

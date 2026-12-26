@@ -1,5 +1,7 @@
 package co.datapipelines.auth.business
 
+import co.datapipelines.auth.SharedLoginDirectoryPort
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
@@ -39,10 +41,21 @@ class BusinessMetadataConfiguration {
     fun businessProviderRegistryRepository(jdbcTemplate: JdbcTemplate): BusinessProviderRegistryRepository =
         BusinessProviderRegistryRepository(jdbcTemplate)
 
+    /** Business applications and client entry bindings (#1338, Business V4); Business mode only. */
+    @Bean
+    fun businessEntryRepository(jdbcTemplate: JdbcTemplate): BusinessEntryRepository = BusinessEntryRepository(jdbcTemplate)
+
     @Bean
     fun businessSetupService(
         installationRepository: BusinessInstallationRepository,
         identityRepository: BusinessIdentityRepository,
         grantRepository: BusinessGrantRepository,
-    ): BusinessSetupService = BusinessSetupService(installationRepository, identityRepository, grantRepository)
+        sharedLoginDirectory: ObjectProvider<SharedLoginDirectoryPort>,
+    ): BusinessSetupService =
+        BusinessSetupService(
+            installationRepository,
+            identityRepository,
+            grantRepository,
+            sharedLoginDirectory.getIfAvailable(),
+        )
 }

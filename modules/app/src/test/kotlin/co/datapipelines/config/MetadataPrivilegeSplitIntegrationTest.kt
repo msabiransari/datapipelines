@@ -84,6 +84,54 @@ class MetadataPrivilegeSplitIntegrationTest {
         admin.execute("ALTER DEFAULT PRIVILEGES FOR ROLE ${MetadataLogins.MIGRATOR} IN SCHEMA public GRANT ALL ON SEQUENCES TO $targets")
     }
 
+    @Test
+    fun `the Business runtime can read and delete hold members but cannot manufacture or rewrite them`() {
+        val url = SharedPostgres.scratchDatabase("metadata_split_business_hold")
+        MetadataLogins.provision(url, postgres.username, postgres.password)
+        val flyway =
+            Flyway
+                .configure()
+                .dataSource(login(url, MetadataLogins.MIGRATOR))
+                .locations("classpath:db/migration", "classpath:db/downgrade-barrier")
+                .placeholders(mapOf("runtimeRole" to MetadataLogins.RUNTIME))
+                .load()
+        MetadataLoginGuard(MetadataLogins.RUNTIME, login(url, MetadataLogins.RUNTIME), businessEnabled = true).migrate(flyway)
+        val grants =
+            administrator(url).queryForList(
+                """
+            SELECT privilege_type FROM information_schema.role_table_grants
+             WHERE table_schema = 'business_auth' AND table_name = 'assignment_hold_members' AND grantee = ?
+             ORDER BY privilege_type
+            """,
+                String::class.java,
+                MetadataLogins.RUNTIME,
+            )
+        grants shouldBe listOf("DELETE", "SELECT")
+        val restoreGrants =
+            administrator(url).queryForList(
+                """
+                SELECT privilege_type FROM information_schema.role_table_grants
+                 WHERE table_schema = 'business_auth' AND table_name = 'assignment_restore_observations' AND grantee = ?
+                 ORDER BY privilege_type
+                """,
+                String::class.java,
+                MetadataLogins.RUNTIME,
+            )
+        restoreGrants shouldBe listOf("INSERT", "SELECT")
+        val runtime = runtime(url)
+        runtime.queryForObject("SELECT count(*) FROM business_auth.assignment_hold_members", Long::class.java) shouldBe 0L
+        runtime.update("DELETE FROM business_auth.assignment_hold_members WHERE FALSE") shouldBe 0
+        listOf(
+            "INSERT INTO business_auth.assignment_hold_members VALUES (gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'active')",
+            "UPDATE business_auth.assignment_hold_members SET phase = 'ended' WHERE FALSE",
+            "DELETE FROM business_auth.assignment_restore_boundaries WHERE FALSE",
+            "UPDATE business_auth.assignment_hold_recovery SET tenant_id = gen_random_uuid() WHERE FALSE",
+        ).forEach { sql ->
+            val failure = shouldThrow<DataAccessException> { runtime.execute(sql) }
+            (failure.mostSpecificCause as SQLException).sqlState shouldBe INSUFFICIENT_PRIVILEGE
+        }
+    }
+
     // ------------------------------------------------------------------ the state the migrations leave
 
     @Test
@@ -101,6 +149,7 @@ class MetadataPrivilegeSplitIntegrationTest {
                     line.startsWith("schema ") -> "USAGE"
                     line.startsWith("sequence ") -> "SELECT,USAGE"
                     line.startsWith("table public.flyway_schema_history ") -> "-"
+                    line.substringAfter(' ').substringBefore(' ') in READ_ONLY -> "SELECT"
                     line.startsWith("table public.system_config_state ") -> "SELECT,UPDATE"
                     line.substringAfter(' ').substringBefore(' ') in APPEND_ONLY -> "INSERT,SELECT"
                     line.substringAfter(' ').substringBefore(' ') in NO_DELETE -> "INSERT,SELECT,UPDATE"
@@ -238,6 +287,9 @@ class MetadataPrivilegeSplitIntegrationTest {
             "INSERT INTO flyway_schema_history SELECT * FROM flyway_schema_history",
             "UPDATE flyway_schema_history SET success = FALSE",
             "DELETE FROM flyway_schema_history",
+            "UPDATE public.auth_directory_readiness SET phase = 'READY'",
+            "DELETE FROM public.auth_directory_inventory",
+            "DELETE FROM public.auth_directory_legacy_registrations",
             "SET ROLE dp_migrator",
             "SET SESSION AUTHORIZATION dp_migrator",
             "SET session_replication_role = replica",
@@ -277,6 +329,9 @@ class MetadataPrivilegeSplitIntegrationTest {
             "CREATE TABLE customer_auth.planted (id INT)",
             "CREATE TEMPORARY TABLE planted (id INT)",
             "SELECT nextval('public.audit_log_id_seq')",
+            "SELECT public.auth_directory_subject_reserved_by_unknown_witness('probe')",
+            "SELECT public.auth_directory_placeholder_login('local', 'probe@example.test', 'probe@example.test')",
+            "SELECT public.auth_legacy_login_email_key('probe@example.test')",
         ],
     )
     @ParameterizedTest
@@ -284,6 +339,24 @@ class MetadataPrivilegeSplitIntegrationTest {
     fun `a third login, with only what PUBLIC has, is refused`(statement: String) {
         allInstallations.forEach { installation ->
             refusedTo(installation, OUTSIDER, statement)
+        }
+    }
+
+    @Test
+    @Order(2)
+    fun `the runtime login can execute the shared unknown-witness predicate and cannot write the legacy registration record`() {
+        allInstallations.forEach { installation ->
+            withClue(installation.label) {
+                runtime(installation.url).queryForObject(
+                    "SELECT public.auth_directory_subject_reserved_by_unknown_witness('probe')",
+                    Boolean::class.java,
+                ) shouldBe false
+                // #1337 r17 X3 rule 2: the one placeholder definition and the key it compares under are the runtime's to call.
+                runtime(installation.url).queryForObject(
+                    "SELECT public.auth_directory_placeholder_login('local', 'Probe@Example.test', 'probe@example.test')",
+                    Boolean::class.java,
+                ) shouldBe true
+            }
         }
     }
 
@@ -481,7 +554,6 @@ class MetadataPrivilegeSplitIntegrationTest {
         const val LEGACY_ID = "5b117000-0000-0000-0000-000000000001"
         const val DML_ID = "5b117000-0000-0000-0000-000000000002"
 
-        /** V77, #1293 round 2 R2-D10: registry tables keep their rows, and the audit and version tables are insert-only. */
         val CONFIGURATION_HISTORY =
             mapOf(
                 "public.system_config_settings" to "policy",
@@ -489,7 +561,26 @@ class MetadataPrivilegeSplitIntegrationTest {
                 "public.system_config_commands" to "actor",
                 "public.system_config_audit" to "actor",
             )
-        val APPEND_ONLY = setOf("public.auth_provider_versions", "public.auth_registry_audit") + CONFIGURATION_HISTORY.keys
-        val NO_DELETE = setOf("public.auth_registry_state", "public.auth_providers", "public.auth_registry_commands")
+
+        /** V77/V78/V79 (#1293, #1337, #1338): least-privilege runtime grants on registry and shared login directory tables. */
+        val READ_ONLY =
+            setOf(
+                "public.auth_directory_readiness",
+                "public.auth_directory_inventory",
+                "public.auth_directory_legacy_registrations",
+            )
+        val APPEND_ONLY =
+            setOf("public.auth_provider_versions", "public.auth_registry_audit", "public.auth_directory_audit") +
+                CONFIGURATION_HISTORY.keys
+        val NO_DELETE =
+            setOf(
+                "public.auth_registry_state",
+                "public.auth_providers",
+                "public.auth_registry_commands",
+                "public.auth_provider_namespaces",
+                // V79 (#1338): an approval is withdrawn and an entry ended in place, never deleted.
+                "public.auth_entry_approvals",
+                "public.auth_system_entries",
+            )
     }
 }

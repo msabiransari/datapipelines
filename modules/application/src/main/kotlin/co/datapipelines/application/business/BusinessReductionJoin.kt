@@ -39,7 +39,7 @@ internal data class ReductionTarget(
                 }
 
                 is BusinessAdminCommand.RevokeIdentityLink -> {
-                    facts.link?.let { principal(it.principalId) }
+                    (facts.link?.principalId ?: facts.intent?.principalId)?.let(::principal)
                 }
 
                 is BusinessAdminCommand.UpsertMembership -> {

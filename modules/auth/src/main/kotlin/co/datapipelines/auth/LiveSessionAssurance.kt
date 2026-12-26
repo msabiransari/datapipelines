@@ -14,6 +14,9 @@ sealed interface LiveSessionAuthorityOutcome {
 
     data object UserInactive : LiveSessionAuthorityOutcome
 
+    /** The account no longer holds its System login in the shared directory: disputed, disabled or remapped (#1337 D5). */
+    data object LoginIdentityInactive : LiveSessionAuthorityOutcome
+
     data object MfaInvalid : LiveSessionAuthorityOutcome
 }
 
@@ -21,8 +24,9 @@ sealed interface LiveSessionAuthorityOutcome {
  * The ONE live MFA session authority rule shared by [JwtAuthenticationFilter] on every HTTP request
  * and the three open-stream authorities (`ExecutionStreamAuthority`,
  * `ParameterEvaluationStreamAuthority`, `RefreshStreamAuthority`) on every write and heartbeat
- * (#1237 r9 D1): active human account, ACTIVE factor, and stored `epoch == tokenEpoch` (>= 1), read
- * uncached from primary PostgreSQL via [MfaRepository.readLiveSessionAuthority].
+ * (#1237 r9 D1): active human account, its System directory identity ACTIVE at the stored email (#1337 D5),
+ * ACTIVE factor, and stored `epoch == tokenEpoch` (>= 1), read uncached from primary PostgreSQL via
+ * [MfaRepository.readLiveSessionAuthority].
  */
 object LiveSessionAssurance {
     fun check(
@@ -47,6 +51,7 @@ object LiveSessionAssurance {
         return when {
             !authority.isHuman -> LiveSessionAuthorityOutcome.NotHuman
             !authority.isActive -> LiveSessionAuthorityOutcome.UserInactive
+            !authority.holdsDirectoryLogin -> LiveSessionAuthorityOutcome.LoginIdentityInactive
             !authority.hasActiveFactor || authority.factorEpoch != tokenEpoch -> LiveSessionAuthorityOutcome.MfaInvalid
             else -> LiveSessionAuthorityOutcome.Valid(authority)
         }

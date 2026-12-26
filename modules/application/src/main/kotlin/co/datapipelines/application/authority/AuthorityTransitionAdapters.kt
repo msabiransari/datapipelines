@@ -1,5 +1,6 @@
 package co.datapipelines.application.authority
 
+import co.datapipelines.application.business.BusinessAssignmentHoldRecovery
 import co.datapipelines.application.business.BusinessTransitionAdapters
 import co.datapipelines.application.registry.RegistryTransitionApplier
 import co.datapipelines.application.registry.RegistryTransitionEligibility
@@ -41,6 +42,9 @@ class AuthorityTransitionAdapters internal constructor(
     internal fun bindBusiness(adapters: BusinessTransitionAdapters) {
         check(business.compareAndSet(null, adapters)) { "The Business adapters are bound once" }
     }
+
+    /** Dynamically resolves the Business work source after Business binds to the shared transition service. */
+    fun businessHoldRecovery(): BusinessAssignmentHoldRecovery? = business.get()?.holdRecovery
 
     val targetResolver: TransitionTargetResolver =
         object : TransitionTargetResolver {

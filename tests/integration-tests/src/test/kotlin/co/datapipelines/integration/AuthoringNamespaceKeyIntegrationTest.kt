@@ -1212,9 +1212,11 @@ class AuthoringNamespaceKeyIntegrationTest : SharedLocalAuthMutationsKeyBudgetE2
 
     private fun seedRows() {
         sql(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                "('$ADMIN_USER', '$ADMIN_EMAIL', 'NS Admin', 'test', 'ns1111-admin', TRUE, TRUE), " +
-                "('$AUTHOR_USER', '$AUTHOR_EMAIL', 'NS Author', 'test', 'ns1111-author', TRUE, FALSE)",
+            SharedE2e.withHumanDirectory(
+                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                    "('$ADMIN_USER', '$ADMIN_EMAIL', 'NS Admin', 'test', 'ns1111-admin', TRUE, TRUE), " +
+                    "('$AUTHOR_USER', '$AUTHOR_EMAIL', 'NS Author', 'test', 'ns1111-author', TRUE, FALSE)",
+            ),
         )
         sql(
             "INSERT INTO workspaces (id, name, display_name, created_by) " +

@@ -411,8 +411,10 @@ class DependenciesGoldenE2eTest : SharedOneProviderNoSchedulerE2eBase() {
                     )
                     listOf(ADMIN to false, SUPER_ADMIN to true).forEach { (id, superAdmin) ->
                         s.execute(
-                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                                "('$id', '$id@depgolden.test', 'golden', 'test', 'depgolden-$id', TRUE, $superAdmin)",
+                            SharedE2e.withHumanDirectory(
+                                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                                    "('$id', '$id@depgolden.test', 'golden', 'test', 'depgolden-$id', TRUE, $superAdmin)",
+                            ),
                         )
                     }
                     s.execute(

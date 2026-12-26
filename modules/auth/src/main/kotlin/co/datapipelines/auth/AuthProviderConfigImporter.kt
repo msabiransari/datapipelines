@@ -21,6 +21,7 @@ class AuthProviderConfigImporter(
     private val objectMapper: ObjectMapper,
     transactionManager: PlatformTransactionManager,
     private val clock: () -> Instant = Instant::now,
+    private val namespaceAdapter: ProviderNamespaceAdapter = ProviderNamespaceAdapter.DEFAULT,
 ) : SmartInitializingSingleton {
     private val log = LoggerFactory.getLogger(AuthProviderConfigImporter::class.java)
     private val tx = TransactionTemplate(transactionManager)
@@ -37,18 +38,38 @@ class AuthProviderConfigImporter(
         importOnceOrCheckDrift()
     }
 
-    fun importOnceOrCheckDrift(): ImportSummary =
-        tx.execute {
+    fun importOnceOrCheckDrift(): ImportSummary {
+        val enabledProviders = effectiveProviders()
+        val digest = configDigest(enabledProviders)
+        // Obtain remote discovery/JWKS metadata BEFORE acquiring the registry lock (#1337 §A.1),
+        // then recheck the initialized state under the lock.
+        val prepared = if (repository.isRegistryInitialized()) null else prepare(enabledProviders)
+        return tx.execute {
             repository.ensureRegistryStateSeeded()
             val state = repository.lockRegistryStateForUpdate()
-            val enabledProviders = effectiveProviders()
-            val digest = configDigest(enabledProviders)
             if (state.initialized) {
                 handleSubsequentBoot(state, digest)
             } else {
-                handleInitialImport(enabledProviders, digest)
+                // The marker only ever moves to initialized, so a set marker that reads unset here is a damaged registry.
+                handleInitialImport(checkNotNull(prepared) { "The provider registry lost its import marker during startup" }, digest)
             }
         }
+    }
+
+    private fun prepare(providers: List<AuthProperties.Provider>): List<BuiltProvider> {
+        // #1337 r17 X3 rule 1: the validated configuration cannot name a reserved provider, and the importer is still a
+        // writer, so it inserts none (V78's trigger would refuse the row; nothing is fetched for it either).
+        val importable =
+            providers.filter { provider ->
+                (provider.name !in UserService.RESERVED_PROVIDER_NAMES).also { allowed ->
+                    if (!allowed) log.warn("OIDC provider '{}' not imported: the name is reserved", provider.name)
+                }
+            }
+        if (importable.isEmpty()) return emptyList()
+        val baseUrl = requireBaseUrl()
+        val now = clock()
+        return importable.map { buildProviderRow(it, baseUrl, now) }
+    }
 
     private fun handleSubsequentBoot(
         state: AuthRegistryStateRow,
@@ -88,10 +109,10 @@ class AuthProviderConfigImporter(
     }
 
     private fun handleInitialImport(
-        providers: List<AuthProperties.Provider>,
+        prepared: List<BuiltProvider>,
         digest: String,
     ): ImportSummary {
-        if (providers.isEmpty()) {
+        if (prepared.isEmpty()) {
             if (!authProperties.local.enabled) {
                 error(
                     "No OIDC providers configured. Set datapipelines.auth.oidc.providers in config, " +
@@ -102,12 +123,10 @@ class AuthProviderConfigImporter(
             repository.markConfigImported(digest)
             return ImportSummary(importedCount = 0, alreadyCompleted = false, driftDetected = false, configDigest = digest)
         }
-        val baseUrl = requireBaseUrl()
         val now = clock()
         var imported = 0
-        for (provider in providers) {
-            if (repository.findProviderByRegistrationId(provider.name) != null) continue
-            val built = buildProviderRow(provider, baseUrl, now)
+        for (built in prepared.filter { it.row.registrationId !in UserService.RESERVED_PROVIDER_NAMES }) {
+            if (repository.findProviderByRegistrationId(built.row.registrationId) != null) continue
             val inserted = repository.insertProvider(built.row)
             repository.insertProviderVersion(
                 providerId = inserted.id,
@@ -118,6 +137,10 @@ class AuthProviderConfigImporter(
                 validatedAt = now,
                 expiresAt = inserted.metadataExpiresAt,
             )
+            val pinned = PinnedProviderMetadata(inserted.currentVersion, built.metadataDigest, built.metadataMap["issuer"] as String?)
+            val evidence = namespaceAdapter.evidenceFor(inserted, pinned)
+            val resolution = AuthProviderNamespaceResolver.resolveNamespace(null, inserted, evidence)
+            val nsRow = repository.upsertProviderNamespace(AuthProviderNamespaceResolver.toNamespaceRow(inserted, resolution, now))
             repository.appendAudit(
                 correlationId = UUID.randomUUID(),
                 actorUserId = null,
@@ -127,7 +150,13 @@ class AuthProviderConfigImporter(
                 reasonCode = "config_imported",
                 beforeRevision = null,
                 afterRevision = inserted.revision,
-                details = mapOf("registration_id" to inserted.registrationId, "protocol" to inserted.protocol),
+                details =
+                    mapOf(
+                        "registration_id" to inserted.registrationId,
+                        "protocol" to inserted.protocol,
+                        "namespace_kind" to nsRow.namespaceKind.wire,
+                        "namespace_state" to nsRow.state,
+                    ),
             )
             imported++
         }

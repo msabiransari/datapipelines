@@ -30,18 +30,17 @@ class PreDeployScanQueriesTest {
 
     @BeforeEach
     fun setUp() {
-        SharedPostgres.ownerJdbc.execute("TRUNCATE pipelines, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE pipelines, users, auth_identities CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name) VALUES ('defa0000-0000-0000-0000-000000000001', 'default', 'Default')",
         )
         val owner =
-            checkNotNull(
-                jdbc.queryForObject(
-                    "INSERT INTO users (email, display_name, provider, provider_subject)" +
-                        " VALUES ('o@x.test', 'O', 'google', 's') RETURNING id",
-                    emptyMap<String, Any>(),
-                    UUID::class.java,
-                ),
+            SharedPostgres.insertHumanUser(
+                jdbc = jdbc.jdbcTemplate,
+                email = "o@x.test",
+                displayName = "O",
+                provider = "google",
+                providerSubject = "s",
             )
         store(owner, "test/stored_params", PARAMETERS)
         store(owner, "test/no_params", null)

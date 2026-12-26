@@ -40,7 +40,7 @@ internal class BusinessReductionIntegrationTest : BusinessPortSuite() {
 
         init {
             biz.admitted(admin, clientId, id)
-            biz.applied(BusinessAdminCommand.CreatePendingIdentityLink(linkId, id, "https://idp.example", "sub-$id"), admin)
+            biz.stageVerifiedPendingLink(id, email = "holder-$id@example.test", subject = "sub-$id", linkId = linkId)
             biz.applied(BusinessAdminCommand.ActivateIdentityLink(linkId, 1L), admin)
             sid = biz.opened(admin, biz.session(clientId, id, assignmentId))
         }

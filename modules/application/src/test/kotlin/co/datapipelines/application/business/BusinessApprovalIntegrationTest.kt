@@ -502,11 +502,10 @@ internal class BusinessApprovalIntegrationTest : BusinessPortSuite() {
 
     private fun pendingLink(
         subject: UUID,
-        caller: UUID = admin,
+        @Suppress("UNUSED_PARAMETER") caller: UUID = admin,
     ): UUID {
         val id = UUID.randomUUID()
-        biz.applied(BusinessAdminCommand.CreatePendingIdentityLink(id, subject, "https://idp.example", "subject-$id"), caller)
-        return id
+        return biz.stageVerifiedPendingLink(subject, email = "approval-$id@example.test", subject = "subject-$id", linkId = id)
     }
 
     @Test

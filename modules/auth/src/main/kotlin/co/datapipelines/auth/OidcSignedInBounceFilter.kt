@@ -16,12 +16,14 @@ import java.util.UUID
  * #1237: an unassured, reset-epoch, expired, tampered, or unavailable `dp_session` cookie must
  * NEVER bounce back to `/dashboard` (which would trap the visitor in a loop between `/dashboard`
  * and `/oauth2/authorization/{provider}`). Both the SecurityContext path and the cookie fallback
- * require full live MFA assurance.
+ * require full live MFA assurance, and a provider cookie its live directory binding (#1338 r6 S1).
  */
 class OidcSignedInBounceFilter(
     private val jwtService: JwtService,
     private val mfaRepository: MfaRepository,
     private val authProperties: AuthProperties,
+    /** #1338 r6 S1: a provider cookie whose directory binding was reset is not signed in. Null only in slice tests. */
+    private val sharedLoginDirectory: SharedLoginDirectoryPort? = null,
     private val clock: () -> Instant = Instant::now,
 ) : OncePerRequestFilter() {
     private val log = LoggerFactory.getLogger(OidcSignedInBounceFilter::class.java)
@@ -63,8 +65,9 @@ class OidcSignedInBounceFilter(
             val nowEpoch = clock().epochSecond
             val maxAge = authProperties.jwt.ttlHours * SECONDS_PER_HOUR
             if (mfaEpoch < 1 || mfaAt > nowEpoch || (nowEpoch - mfaAt) > maxAge) return false
-            val authority = mfaRepository.readLiveSessionAuthority(UUID.fromString(claims.subject)) ?: return false
-            authority.isHuman && authority.isActive && authority.hasActiveFactor && authority.factorEpoch == mfaEpoch
+            val userId = UUID.fromString(claims.subject)
+            val liveAccount = mfaRepository.readLiveSessionAuthority(userId)?.admits(mfaEpoch) ?: false
+            liveAccount && holdsLiveBinding(userId, claims)
         } catch (e: SessionExpiredException) {
             log.debug("Authorization request carries an expired session cookie; letting the login proceed", e)
             false
@@ -78,6 +81,19 @@ class OidcSignedInBounceFilter(
             log.debug("Authorization request carries a session cookie with a non-UUID subject", e)
             false
         }
+
+    /** The request filter's credential-pin rule ([LiveBindingPin]): a reset provider sign-in starts a new one. */
+    private fun holdsLiveBinding(
+        userId: UUID,
+        claims: SessionClaims,
+    ): Boolean {
+        val loginMethod = LoginMethod.fromAmr(claims[JwtService.AMR_CLAIM] as String?)
+        return LiveBindingPin.judge(userId, loginMethod, LiveBindingPin.fromClaims(claims), sharedLoginDirectory).admits
+    }
+
+    /** A live person whose directory login still maps the account (#1337 D5), holding the factor this session names. */
+    private fun LiveSessionAuthority.admits(mfaEpoch: Int): Boolean =
+        isHuman && isActive && holdsDirectoryLogin && hasActiveFactor && factorEpoch == mfaEpoch
 
     companion object {
         const val AUTHORIZATION_PREFIX = "/oauth2/authorization/"

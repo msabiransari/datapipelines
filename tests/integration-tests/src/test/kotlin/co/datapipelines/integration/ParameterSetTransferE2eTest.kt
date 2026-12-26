@@ -798,10 +798,12 @@ class ParameterSetTransferE2eTest {
             vararg names: String,
         ) {
             jdbc.execute(
-                """
-                INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
-                VALUES ('$ADMIN_USER_ID', '$ADMIN_EMAIL', 'E2E 194e', 'test', 'e2e-194e-sub', TRUE, TRUE)
-                """.trimIndent(),
+                SharedE2e.withHumanDirectory(
+                    """
+                    INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
+                    VALUES ('$ADMIN_USER_ID', '$ADMIN_EMAIL', 'E2E 194e', 'test', 'e2e-194e-sub', TRUE, TRUE)
+                    """.trimIndent(),
+                ),
             )
             names.forEach { name ->
                 val id = UUID.nameUUIDFromBytes(name.toByteArray(Charsets.UTF_8)).toString()

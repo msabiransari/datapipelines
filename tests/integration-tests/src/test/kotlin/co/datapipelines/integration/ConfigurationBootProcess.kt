@@ -31,8 +31,10 @@ internal class ConfigurationBootProcess(
             .directory(directory.toFile())
             .redirectErrorStream(true)
             .redirectOutput(output)
-            .apply { environment().putAll(environment) }
-            .start()
+            .apply {
+                PackagedLaunch.clean(environment())
+                environment().putAll(environment)
+            }.start()
 
     fun logs(): String = output.readText()
 
@@ -104,12 +106,14 @@ internal class ConfigurationBootProcess(
             properties: Map<String, String>,
             loginPassword: String,
             environment: Map<String, String> = emptyMap(),
+            jar: Path = bootJar(),
+            options: List<String> = emptyList(),
         ): ConfigurationBootProcess {
-            val jar = bootJar()
             val args = (properties - "spring.datasource.password").map { (key, value) -> "--$key=$value" }
+            val console = "--datapipelines.observability.logging.format=console"
             return ConfigurationBootProcess(
                 directory,
-                listOf("-jar", jar.toString(), "--datapipelines.observability.logging.format=console") + args,
+                PackagedLaunch.server(jar, directory, listOf(console) + args, environment, options),
                 environment + ("SPRING_DATASOURCE_PASSWORD" to loginPassword),
             )
         }

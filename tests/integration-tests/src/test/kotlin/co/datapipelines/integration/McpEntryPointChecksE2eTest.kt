@@ -257,8 +257,10 @@ class McpEntryPointChecksE2eTest : SharedOneProviderOidcE2eBase() {
         DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                        "('$creatorId', 'a20-creator@datapipelines.test', 'A20 Creator', 'test', '$creatorId', TRUE, FALSE)",
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                            "('$creatorId', 'a20-creator@datapipelines.test', 'A20 Creator', 'test', '$creatorId', TRUE, FALSE)",
+                    ),
                 )
                 // The key's own `service` identity (keys v2 A13) — live for the whole test.
                 statement.execute(
@@ -424,14 +426,19 @@ class McpEntryPointChecksE2eTest : SharedOneProviderOidcE2eBase() {
         @JvmStatic
         @BeforeAll
         fun seedAuthRows() {
+            // One instance per class: the context, and with it Flyway, has already run. A reactivation needs the
+            // shared-login directory READY, so no earlier suite's people may be left to hold it (#1337).
+            E2eClean.beforeSeeding()
             DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        """
-                        INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
-                            ('$ADMIN_USER_ID', 'e2e-139-entry@datapipelines.test', 'E2E 139 Entry', 'test',
-                             'e2e-139-entry-sub', TRUE, TRUE)
-                        """.trimIndent(),
+                        SharedE2e.withHumanDirectory(
+                            """
+                            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
+                                ('$ADMIN_USER_ID', 'e2e-139-entry@datapipelines.test', 'E2E 139 Entry', 'test',
+                                 'e2e-139-entry-sub', TRUE, TRUE)
+                            """.trimIndent(),
+                        ),
                     )
                     // Keys v2 (A13): the key acts as its own identity and holds the role chosen at
                     // creation — its member is a workspace admin, so the subset rule allows that role.

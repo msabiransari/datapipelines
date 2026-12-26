@@ -109,7 +109,13 @@ internal class FleetInstallation(
 
         /** The migrated schema and the drafts, before any server has started on it. */
         val pristine: FleetInstallation by lazy {
-            val database = ConfigurationBootDatabase("fleet_pristine").also { it.migrateThrough("78") }
+            val database = ConfigurationBootDatabase("fleet_pristine").also { it.migrateThrough("80") }
+            FleetInstallation(database).also { seed(it) }
+        }
+
+        /** The schema of the last release before managed configuration, with the same drafts. No server has started on it. */
+        val preModule: FleetInstallation by lazy {
+            val database = ConfigurationBootDatabase("fleet_pre_module").also { it.migrateThrough("77") }
             FleetInstallation(database).also { seed(it) }
         }
 

@@ -437,9 +437,13 @@ class TemplateImportAllDiscardedE2eTest : SharedOneProviderNoSchedulerE2eBase() 
                             " ('$WORKSPACE_A_ID', '$WORKSPACE_A', 'Import 883 A'), ('$WORKSPACE_B_ID', '$WORKSPACE_B', 'Import 883 B')",
                     )
                     statement.execute(
-                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
-                            " ('$ADMIN_ID', 'e2e-883-admin@datapipelines.test', 'E2E 883 admin', 'test', 'e2e-883-admin', TRUE, FALSE)," +
-                            " ('$VIEWER_ID', 'e2e-883-viewer@datapipelines.test', 'E2E 883 viewer', 'test', 'e2e-883-view', TRUE, FALSE)",
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
+                                " ('$ADMIN_ID', 'e2e-883-admin@datapipelines.test', 'E2E 883 admin'," +
+                                " 'test', 'e2e-883-admin', TRUE, FALSE)," +
+                                " ('$VIEWER_ID', 'e2e-883-viewer@datapipelines.test', 'E2E 883 viewer'," +
+                                " 'test', 'e2e-883-view', TRUE, FALSE)",
+                        ),
                     )
                     statement.execute(
                         "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES" +

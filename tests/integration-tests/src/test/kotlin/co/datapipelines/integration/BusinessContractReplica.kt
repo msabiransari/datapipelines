@@ -1,5 +1,6 @@
 package co.datapipelines.integration
 
+import co.datapipelines.application.admission.SettledWriteTestFixture
 import co.datapipelines.application.admission.WriteAdmissionDigests
 import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
@@ -10,34 +11,56 @@ import co.datapipelines.application.authority.AuthorityTransitionAdapters
 import co.datapipelines.application.authority.AuthorityTransitionRuntime
 import co.datapipelines.application.authority.AuthorityTransitionSpec
 import co.datapipelines.application.authority.BusinessRegistryRepositories
+import co.datapipelines.application.business.BusinessAssignmentEvidenceProvider
+import co.datapipelines.application.business.BusinessAssignmentScopeObserver
+import co.datapipelines.application.business.BusinessIdentityEnrollmentService
 import co.datapipelines.application.business.BusinessMetadataRuntime
 import co.datapipelines.application.business.BusinessMetadataSpec
 import co.datapipelines.application.business.BusinessOperatorFacade
 import co.datapipelines.application.business.BusinessRepositories
 import co.datapipelines.application.business.BusinessWriteAssignments
+import co.datapipelines.application.directory.SharedLoginDirectoryCoordinator
 import co.datapipelines.application.transition.WriteRecoveryAssembly
+import co.datapipelines.application.transition.WriteRecoveryLimits
 import co.datapipelines.application.transition.WriteRecoverySpec
+import co.datapipelines.auth.AuditLogger
+import co.datapipelines.auth.AuthCache
+import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRepository
+import co.datapipelines.auth.MfaRepository
+import co.datapipelines.auth.SharedLoginDirectoryRepository
+import co.datapipelines.auth.UserRepository
+import co.datapipelines.auth.UserService
+import co.datapipelines.auth.business.AttemptVerificationResult
 import co.datapipelines.auth.business.BusinessCustomRoleRepository
 import co.datapipelines.auth.business.BusinessDefinitionRepository
+import co.datapipelines.auth.business.BusinessDomainReceiptVerifier
 import co.datapipelines.auth.business.BusinessGrantRepository
+import co.datapipelines.auth.business.BusinessIdentityAttemptVerifier
+import co.datapipelines.auth.business.BusinessIdentityLinkAttemptRow
 import co.datapipelines.auth.business.BusinessIdentityRepository
 import co.datapipelines.auth.business.BusinessInstallationRepository
 import co.datapipelines.auth.business.BusinessSetupService
+import co.datapipelines.auth.business.DomainReceiptVerificationResult
+import co.datapipelines.auth.business.VerifiedBusinessEnrollmentAttempt
+import co.datapipelines.authorization.AuthorityScopeResolution
 import co.datapipelines.authorization.BusinessControlledAuthority
 import co.datapipelines.authorization.BusinessControlledAuthorityAnswer
 import co.datapipelines.authorization.BusinessControlledAuthorityKind
 import co.datapipelines.authorization.BusinessDomainOccupancy
 import co.datapipelines.authorization.BusinessScope
+import co.datapipelines.authorization.ClosureScope
 import co.datapipelines.authorization.CredentialIssuance
 import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.DomainOccupancyEvidence
 import co.datapipelines.authorization.FenceTarget
 import co.datapipelines.authorization.LiveAuthorityVerdict
 import co.datapipelines.authorization.LiveWriteAuthority
+import co.datapipelines.authorization.ResolvedTargetScope
 import co.datapipelines.authorization.TransitionCommand
 import co.datapipelines.authorization.TransitionOutcome
 import co.datapipelines.authorization.TransitionService
+import co.datapipelines.authorization.TransitionTargetResolver
 import co.datapipelines.authorization.VerifiedTransitionContext
 import co.datapipelines.authorization.WriteAdmissionCommand
 import co.datapipelines.authorization.WriterLookupOutcome
@@ -100,6 +123,22 @@ private object UntouchedWriter : WriterSettlement {
     ): WriterLookupOutcome = WriterLookupOutcome.NotFound
 }
 
+internal fun interface ContractBusinessWriter {
+    fun create(
+        factory: WriteAdmissionRuntimeFactory,
+        store: WriteAdmissionStore,
+        authority: LiveWriteAuthority,
+    ): SettledWriteTestFixture
+}
+
+/** Inputs supplied by the independent verifier and the physical writer in restore fixtures. */
+internal data class ContractBusinessRecovery(
+    val scopeObserver: BusinessAssignmentScopeObserver? = null,
+    val evidenceProvider: BusinessAssignmentEvidenceProvider? = null,
+    val writer: ContractBusinessWriter? = null,
+    val limits: WriteRecoveryLimits = WriteRecoveryLimits(),
+)
+
 /**
  * One replica: its own pool under the runtime login, its own façade, and the real admission store and transition service
  * behind Spring's transaction proxy, all on one transaction manager (#1292).
@@ -109,6 +148,7 @@ internal class BusinessContractReplica(
     private val digests: WriteAdmissionDigests,
     poolSize: Int,
     val controlled: ContractControlledAuthority,
+    private val restore: ContractBusinessRecovery = ContractBusinessRecovery(),
 ) : AutoCloseable {
     private val pool =
         HikariDataSource(
@@ -122,6 +162,12 @@ internal class BusinessContractReplica(
             },
         )
     val statements = StatementCountingDataSource(pool)
+
+    /** Drop only this scratch pool's idle connections so its live runtime reconnects after the checkpoint restore. */
+    fun reconnectAfterRestore() {
+        pool.hikariPoolMXBean.softEvictConnections()
+    }
+
     internal val dataSource: DataSource = statements
     internal val transactionManager = DataSourceTransactionManager(dataSource)
     internal val jdbc = JdbcTemplate(dataSource)
@@ -141,17 +187,47 @@ internal class BusinessContractReplica(
     /** Additional registry fence targets a write relies on (#1293, supplied by #1239 in production). */
     val extraWriteFences = ConcurrentHashMap<String, Set<FenceTarget>>()
     var afterBegin: () -> Unit = {}
+
+    /** Replaces the scopes a verified authority target resolves to (#1338): a resolver that names something else. */
+    @Volatile
+    var resolvedScopes: (ClosureScope.Authority, Set<ResolvedTargetScope>) -> Set<ResolvedTargetScope> = { _, scopes -> scopes }
     lateinit var admissionStore: WriteAdmissionStore
         private set
     lateinit var recovery: WriteRecoveryAssembly
         private set
+    var originalWriter: SettledWriteTestFixture? = null
+        private set
+
+    /** The composed resolver the transition service asks (#1338). */
+    lateinit var targetResolver: TransitionTargetResolver
+        private set
     private val named = NamedParameterJdbcTemplate(dataSource)
+    private val mapper = jacksonObjectMapper()
+    val authProviders = AuthProviderRepository(jdbc, mapper)
+    val sharedDirectoryRepository = SharedLoginDirectoryRepository(jdbc, mapper)
+    val sharedDirectory = SharedLoginDirectoryCoordinator(sharedDirectoryRepository, transactionManager)
+    val attemptVerifier = ContractBusinessIdentityAttemptVerifier()
+    val domainReceiptVerifier = ContractBusinessDomainReceiptVerifier()
+    val enrollment: BusinessIdentityEnrollmentService get() = runtime.enrollment
+    val userRepository = UserRepository(named)
+    val mfaRepository = MfaRepository(named)
+    val auditLogger = AuditLogger(named, mapper)
+
+    fun systemUserService(props: AuthProperties = AuthProperties()): UserService =
+        UserService(
+            userRepository = userRepository,
+            authCache = AuthCache(props),
+            authProperties = props,
+            auditLogger = auditLogger,
+            sharedLoginDirectory = sharedDirectory,
+            mfaRepository = mfaRepository,
+        )
 
     /** The one transition façade in its active form, as a lane registering the runtime would supply it (#1293 R2-D3). */
     val authority: AuthorityTransitionRuntime =
         AuthorityTransitionRuntime.active(
             AuthorityTransitionSpec(
-                systemRepository = AuthProviderRepository(jdbc, jacksonObjectMapper()),
+                systemRepository = authProviders,
                 business = BusinessRegistryRepositories(repositories.installation, repositories.identity),
                 metadataJdbc = named,
                 digests = digests,
@@ -172,6 +248,12 @@ internal class BusinessContractReplica(
                 controlledAuthority = controlled,
                 assignments = { selectedAssignments[it.operationId] },
                 transitions = authority::businessTransitions,
+                sharedLoginDirectory = sharedDirectory,
+                providerRepository = authProviders,
+                attemptVerifier = attemptVerifier,
+                receiptVerifier = domainReceiptVerifier,
+                assignmentScopeObserver = restore.scopeObserver,
+                assignmentEvidenceProvider = restore.evidenceProvider,
             ),
         )
 
@@ -181,7 +263,12 @@ internal class BusinessContractReplica(
 
     val operators =
         BusinessOperatorFacade(
-            BusinessSetupService(repositories.installation, repositories.identity, repositories.grants),
+            BusinessSetupService(
+                repositories.installation,
+                repositories.identity,
+                repositories.grants,
+                sharedLoginDirectory = sharedDirectory,
+            ),
             repositories.installation,
             transactionManager,
         )
@@ -203,18 +290,22 @@ internal class BusinessContractReplica(
                     }
                 }
             }
+        targetResolver = observedResolver(adapters.targetResolver)
         admissionStore = proxied(WriteAdmissionStore(repository, digests, liveAuthority, Clock.systemUTC(), hook))
+        originalWriter = restore.writer?.create(factory, admissionStore, liveAuthority)
         recovery =
             WriteRecoveryAssembly.create(
                 WriteRecoverySpec(
                     runtimeFactory = factory,
                     admissionStore = admissionStore,
                     metadataTransactionManager = transactionManager,
-                    settlement = UntouchedWriter,
+                    settlement = originalWriter?.settlement ?: UntouchedWriter,
                     eligibility = adapters.eligibility,
-                    targetResolver = adapters.targetResolver,
+                    targetResolver = targetResolver,
                     applier = adapters.applier,
                     issuance = CredentialIssuance { error("No Business reduction issues a credential") },
+                    limits = restore.limits,
+                    businessHoldRecovery = adapters::businessHoldRecovery,
                 ),
             )
         val observed =
@@ -231,6 +322,24 @@ internal class BusinessContractReplica(
         return AssembledAuthority(observed, admissionStore)
     }
 
+    private fun observedResolver(resolver: TransitionTargetResolver): TransitionTargetResolver =
+        object : TransitionTargetResolver by resolver {
+            override fun resolveAuthority(
+                authority: ClosureScope.Authority,
+                context: VerifiedTransitionContext,
+                underFenceLocks: Boolean,
+            ): AuthorityScopeResolution =
+                when (val answer = resolver.resolveAuthority(authority, context, underFenceLocks)) {
+                    is AuthorityScopeResolution.Resolved -> {
+                        AuthorityScopeResolution.Resolved(resolvedScopes(authority, answer.scopes))
+                    }
+
+                    else -> {
+                        answer
+                    }
+                }
+        }
+
     private fun proxied(store: WriteAdmissionStore): WriteAdmissionStore {
         val manager: TransactionManager = transactionManager
         val factory = ProxyFactory(store)
@@ -239,9 +348,66 @@ internal class BusinessContractReplica(
         return factory.proxy as WriteAdmissionStore
     }
 
-    override fun close() = pool.close()
+    override fun close() {
+        recovery.close()
+        originalWriter?.close()
+        pool.close()
+    }
 
     private companion object {
         const val CONNECTION_TIMEOUT_MS = 10_000L
+    }
+}
+
+/** Test-only isolated attempt verifier for integration contract suites; never packaged in main sources (#1337). */
+internal class ContractBusinessIdentityAttemptVerifier : BusinessIdentityAttemptVerifier {
+    @Volatile
+    var available: Boolean = true
+
+    private val refusedAttempts = ConcurrentHashMap<UUID, String>()
+
+    fun refuseAttempt(
+        attemptId: UUID,
+        reasonCode: String,
+    ) {
+        refusedAttempts[attemptId] = reasonCode
+    }
+
+    override fun verifyAttempt(attempt: VerifiedBusinessEnrollmentAttempt): AttemptVerificationResult {
+        if (!available) return AttemptVerificationResult.Refused("verifier_unavailable")
+        refusedAttempts[attempt.attemptId]?.let { return AttemptVerificationResult.Refused(it) }
+        return AttemptVerificationResult.Verified
+    }
+}
+
+/** Test-only isolated domain receipt verifier for integration contract suites; never packaged in main sources (#1337). */
+internal class ContractBusinessDomainReceiptVerifier : BusinessDomainReceiptVerifier {
+    @Volatile
+    var available: Boolean = true
+
+    private val allowedReceipts = ConcurrentHashMap<UUID, String>()
+
+    fun allowReceipt(
+        attemptId: UUID,
+        receiptId: String,
+    ) {
+        allowedReceipts[attemptId] = receiptId
+    }
+
+    fun revokeReceipt(attemptId: UUID) {
+        allowedReceipts.remove(attemptId)
+    }
+
+    override fun verifyCommittedReceipt(
+        attempt: BusinessIdentityLinkAttemptRow,
+        domainReceiptId: String,
+    ): DomainReceiptVerificationResult {
+        if (!available) return DomainReceiptVerificationResult.Refused("verifier_unavailable")
+        val expected = allowedReceipts[attempt.attemptId]
+        return if (expected != null && expected == domainReceiptId) {
+            DomainReceiptVerificationResult.Confirmed
+        } else {
+            DomainReceiptVerificationResult.Refused("domain_receipt_unconfirmed")
+        }
     }
 }

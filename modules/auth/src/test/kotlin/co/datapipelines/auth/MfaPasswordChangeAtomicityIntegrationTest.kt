@@ -259,7 +259,7 @@ class MfaPasswordChangeAtomicityIntegrationTest {
     private fun insertForcedUser(prefix: String): User {
         val id = UUID.randomUUID().toString().take(8)
         val email = "$prefix-$id@example.test"
-        val user = users.insert(email, "Forced Member", null, "local", email, isAdmin = false)
+        val user = users.insertHumanFixture(email, "Forced Member", null, "local", email, isAdmin = false)
         users.setPassword(user.id, hasher.hash(OLD_PASSWORD), mustChange = true)
         return users.findById(user.id).shouldNotBeNull()
     }

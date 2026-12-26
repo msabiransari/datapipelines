@@ -24239,6 +24239,105 @@
       "inapplicable": "Presentation control; the corresponding controller owns the permission and authorization."
     },
     {
+      "id": "ui|admin/auth/business.html#client-entry-bind[1]",
+      "family": "ui",
+      "source": "modules/web/src/main/resources/templates/admin/auth/business.html",
+      "discovery": "source template attribute",
+      "owner": "web",
+      "edge": "admin/auth/business.html#client-entry-bind[1]",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "system",
+      "purpose": "ui_control",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The corresponding server operation enforces its validation and bounds.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "Presentation control; the corresponding controller owns the permission and authorization."
+    },
+    {
+      "id": "ui|admin/auth/business.html#client-entry-end[1]",
+      "family": "ui",
+      "source": "modules/web/src/main/resources/templates/admin/auth/business.html",
+      "discovery": "source template attribute",
+      "owner": "web",
+      "edge": "admin/auth/business.html#client-entry-end[1]",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "system",
+      "purpose": "ui_control",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The corresponding server operation enforces its validation and bounds.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "Presentation control; the corresponding controller owns the permission and authorization."
+    },
+    {
+      "id": "ui|admin/auth/business.html#client-entry-list[1]",
+      "family": "ui",
+      "source": "modules/web/src/main/resources/templates/admin/auth/business.html",
+      "discovery": "source template attribute",
+      "owner": "web",
+      "edge": "admin/auth/business.html#client-entry-list[1]",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "system",
+      "purpose": "ui_control",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The corresponding server operation enforces its validation and bounds.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "Presentation control; the corresponding controller owns the permission and authorization."
+    },
+    {
       "id": "ui|admin/auth/providers.html#auth-provider-create[1]",
       "family": "ui",
       "source": "modules/web/src/main/resources/templates/admin/auth/providers.html",
@@ -24377,6 +24476,105 @@
       "discovery": "source template attribute",
       "owner": "web",
       "edge": "admin/auth/providers.html#auth-provider-revoke[1]",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "system",
+      "purpose": "ui_control",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The corresponding server operation enforces its validation and bounds.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "Presentation control; the corresponding controller owns the permission and authorization."
+    },
+    {
+      "id": "ui|admin/auth/providers.html#entry-approve[1]",
+      "family": "ui",
+      "source": "modules/web/src/main/resources/templates/admin/auth/providers.html",
+      "discovery": "source template attribute",
+      "owner": "web",
+      "edge": "admin/auth/providers.html#entry-approve[1]",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "system",
+      "purpose": "ui_control",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The corresponding server operation enforces its validation and bounds.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "Presentation control; the corresponding controller owns the permission and authorization."
+    },
+    {
+      "id": "ui|admin/auth/providers.html#entry-list[1]",
+      "family": "ui",
+      "source": "modules/web/src/main/resources/templates/admin/auth/providers.html",
+      "discovery": "source template attribute",
+      "owner": "web",
+      "edge": "admin/auth/providers.html#entry-list[1]",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "system",
+      "purpose": "ui_control",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The corresponding server operation enforces its validation and bounds.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "Presentation control; the corresponding controller owns the permission and authorization."
+    },
+    {
+      "id": "ui|admin/auth/providers.html#entry-withdraw[1]",
+      "family": "ui",
+      "source": "modules/web/src/main/resources/templates/admin/auth/providers.html",
+      "discovery": "source template attribute",
+      "owner": "web",
+      "edge": "admin/auth/providers.html#entry-withdraw[1]",
       "audience": "System",
       "caller_kinds": [
         "human"

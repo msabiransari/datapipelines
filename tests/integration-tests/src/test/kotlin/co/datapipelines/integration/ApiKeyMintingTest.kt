@@ -8,6 +8,7 @@ import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.response.Response
 import org.hamcrest.Matchers
+import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
@@ -462,10 +463,14 @@ class ApiKeyMintingTest {
         DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, password_hash, " +
-                        "password_changed_at, must_change_password) VALUES " +
-                        "(gen_random_uuid(), '$email', '${email.substringBefore('@')}', 'local', '$email', TRUE, '$hash', NOW(), FALSE)" +
-                        " ON CONFLICT (email) DO NOTHING",
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, password_hash, " +
+                            "password_changed_at, must_change_password) VALUES " +
+                            "(gen_random_uuid(), '$email', '${email.substringBefore(
+                                '@',
+                            )}', 'local', '$email', TRUE, '$hash', NOW(), FALSE)" +
+                            " ON CONFLICT (email) DO NOTHING",
+                    ),
                 )
                 statement.execute(
                     "INSERT INTO workspace_members (workspace_id, user_id, role) " +
@@ -626,6 +631,11 @@ class ApiKeyMintingTest {
             Base64
                 .getEncoder()
                 .encodeToString(ByteArray(32).also { random.nextBytes(it) })
+
+        /** The bootstrap admin is seeded at boot, which needs a READY shared-login directory: clear earlier suites' people first. */
+        @JvmStatic
+        @BeforeAll
+        fun clearTheSharedDatabase() = E2eClean.beforeContext()
 
         @DynamicPropertySource
         @JvmStatic

@@ -458,8 +458,10 @@ class ScheduledJobsSchedulerE2eTest {
         connection().use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                        "('$ADMIN', '$ADMIN_EMAIL', 'Scheduler 316', 'test', 'scheduler-316', TRUE, TRUE)",
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                            "('$ADMIN', '$ADMIN_EMAIL', 'Scheduler 316', 'test', 'scheduler-316', TRUE, TRUE)",
+                    ),
                 )
                 statement.execute(
                     "INSERT INTO workspace_members (workspace_id, user_id, role) " +

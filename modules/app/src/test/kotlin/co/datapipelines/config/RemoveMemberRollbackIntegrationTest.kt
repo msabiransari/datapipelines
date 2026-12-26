@@ -84,7 +84,6 @@ class RemoveMemberRollbackIntegrationTest {
 
     private val workspaceService: Any by lazy { context.getBean(WORKSPACE_SERVICE_BEAN) }
     private val apiKeyService: Any by lazy { context.getBean(API_KEY_SERVICE_BEAN) }
-    private val userRepository: Any by lazy { context.getBean(USER_REPOSITORY_BEAN) }
 
     // Every created row is tracked the moment it exists, so even a fixture that fails
     // half-built is deleted in the afterAll sweep. Never TRUNCATE in the shared context.
@@ -176,6 +175,7 @@ class RemoveMemberRollbackIntegrationTest {
             jdbc.jdbcTemplate.update("DELETE FROM workspaces WHERE id = ?", wsId)
         }
         userIds.forEach { id -> jdbc.jdbcTemplate.update("DELETE FROM users WHERE id = ?", id) }
+        userIds.forEach { id -> jdbc.jdbcTemplate.update("DELETE FROM auth_identities WHERE local_account_id = ?", id) }
         withClue("every #205 trigger must be dropped - the plant may never outlive the class") {
             triggerCount() shouldBe 0
         }
@@ -226,17 +226,13 @@ class RemoveMemberRollbackIntegrationTest {
         providerSubject: String,
         isAdmin: Boolean,
     ) {
-        invoke(
-            userRepository,
-            "insert",
-            email,
-            displayName,
-            null,
-            "google",
-            providerSubject,
-            isAdmin,
-            enumConstant(USER_KIND_CLASS, "HUMAN"),
-            false, // newUserNoticePending
+        TestHumans.insertHumanUser(
+            jdbc = jdbc.jdbcTemplate,
+            email = email,
+            displayName = displayName,
+            provider = "google",
+            providerSubject = providerSubject,
+            isAdmin = isAdmin,
         )
     }
 
@@ -400,12 +396,10 @@ class RemoveMemberRollbackIntegrationTest {
 
         private const val WORKSPACE_SERVICE_BEAN = "workspaceService"
         private const val API_KEY_SERVICE_BEAN = "apiKeyService"
-        private const val USER_REPOSITORY_BEAN = "userRepository"
 
         private const val PRINCIPAL_CLASS = "co.datapipelines.auth.AuthenticatedPrincipal"
         private const val AUTH_METHOD_CLASS = "co.datapipelines.auth.AuthMethod"
         private const val WORKSPACE_ROLE_CLASS = "co.datapipelines.auth.WorkspaceRole"
-        private const val USER_KIND_CLASS = "co.datapipelines.auth.UserKind"
         private const val API_KEY_KIND_CLASS = "co.datapipelines.auth.ApiKeyKind"
         private const val KEY_ROLE_CLASS = "co.datapipelines.auth.KeyRole"
 

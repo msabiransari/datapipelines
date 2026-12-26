@@ -24,8 +24,8 @@ import java.util.UUID
  * [materialiseFor] inserts the memberships and deletes the invitations in a single
  * data-modifying-CTE statement (the [WorkspaceRepository.create] precedent) — the
  * "same transaction" rule without an enclosing `@Transactional`. The login path
- * calls it on EVERY login ([WorkspaceService.workspaceForLogin], the one resolution
- * both credential paths share), not only the first — a no-op statement for a user
+ * calls it on EVERY login ([LoginInvitationConsumer], the one step both credential
+ * paths share, under the lock of the verified identity #1337), not only the first — a no-op statement for a user
  * with no invitations, and it is what makes the bridge self-healing if an invite
  * lands in the instant between a row's creation and its provisioning.
  */

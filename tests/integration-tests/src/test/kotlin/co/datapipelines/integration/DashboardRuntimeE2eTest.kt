@@ -748,6 +748,59 @@ class DashboardRuntimeE2eTest {
         }
     }
 
+    /**
+     * #1338 r6 S1 (C2S-2): a provider-signed-in viewer's open refresh stream is cut at its next write once a super admin
+     * resets that identity, with the account, membership and factor unchanged; the refresh still completes and the same
+     * cookie is refused at the filter.
+     */
+    @Test
+    @Order(18)
+    fun `an identity reset revokes a provider session's refresh stream while the refresh completes`() {
+        val subscriber = providerViewer()
+        val sourceLock = DriverManager.getConnection(source.jdbcUrl, source.username, source.password)
+        val refreshId = uuid()
+        try {
+            val session = subscriber.session(JWT_SECRET, WORKSPACE)
+            sourceLock.autoCommit = false
+            sourceLock.createStatement().use { it.execute("SELECT pg_advisory_xact_lock($CONTROLLED_SOURCE_LOCK)") }
+
+            val live = openRefresh(REVOKED_BOARD, session, refreshBody(configurationId(REVOKED_BOARD, session), refreshId))
+            live.await("source_started")
+            subscriber.reset(context, SUPER_ID)
+            sourceLock.commit()
+            live.done(30)
+
+            withClue("SSE comments=${live.comments()} frames=${live.frames().names()}") {
+                live.comments() shouldContain "revoked"
+            }
+            live.frames().of("source_completed").size shouldBe 0
+            live.frames().of("visualization_data").size shouldBe 0
+            awaitRefreshStatus(refreshId, timeoutSeconds = 30) shouldBe "COMPLETED"
+            awaitExecutionsEnded(refreshId)
+            subscriber.assertRefusedAtTheFilter(port, session)
+        } finally {
+            runCatching { sourceLock.rollback() }
+            sourceLock.close()
+            subscriber.cleanup()
+        }
+    }
+
+    /** A fresh viewer of the workspace signed in through a provider: its own account, so a reset touches no other case. */
+    private fun providerViewer(): StreamProviderSession {
+        val id = uuid()
+        val email = "dr-provider-${id.take(8)}@e2e.test"
+        sql(
+            SharedE2e.withHumanDirectory(
+                """
+                INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
+                    ('$id', '$email', 'DR Provider Viewer', 'google', 'sub-$id', TRUE, FALSE)
+                """.trimIndent(),
+            ),
+        )
+        sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WORKSPACE_ID', '$id', 'viewer')")
+        return StreamProviderSession.create(id, email)
+    }
+
     @Test
     @Order(20)
     fun `runtime refuses draft and discarded visualization set and transform pins before source work`() {
@@ -1187,14 +1240,16 @@ class DashboardRuntimeE2eTest {
                 "('$WORKSPACE_B_ID', '$WORKSPACE_B', 'Dashboard runtime E2E positive control')",
         )
         sql(
-            """
-            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
-                ('$SUPER_ID', 'dr-super@e2e.test', 'DR Super', 'test', 'dr-super-sub', TRUE, TRUE),
-                ('$ADMIN_ID', 'dr-admin@e2e.test', 'DR Admin', 'test', 'dr-admin-sub', TRUE, FALSE),
-                ('$VIEWER_ID', 'dr-viewer@e2e.test', 'DR Viewer', 'test', 'dr-viewer-sub', TRUE, FALSE),
-                ('$OTHER_VIEWER_ID', 'dr-viewer2@e2e.test', 'DR Viewer 2', 'test', 'dr-viewer2-sub', TRUE, FALSE),
-                ('$PROMOTER_ID', 'dr-promoter@e2e.test', 'DR Promoter', 'test', 'dr-promoter-sub', TRUE, FALSE)
-            """.trimIndent(),
+            SharedE2e.withHumanDirectory(
+                """
+                INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
+                    ('$SUPER_ID', 'dr-super@e2e.test', 'DR Super', 'test', 'dr-super-sub', TRUE, TRUE),
+                    ('$ADMIN_ID', 'dr-admin@e2e.test', 'DR Admin', 'test', 'dr-admin-sub', TRUE, FALSE),
+                    ('$VIEWER_ID', 'dr-viewer@e2e.test', 'DR Viewer', 'test', 'dr-viewer-sub', TRUE, FALSE),
+                    ('$OTHER_VIEWER_ID', 'dr-viewer2@e2e.test', 'DR Viewer 2', 'test', 'dr-viewer2-sub', TRUE, FALSE),
+                    ('$PROMOTER_ID', 'dr-promoter@e2e.test', 'DR Promoter', 'test', 'dr-promoter-sub', TRUE, FALSE)
+                """.trimIndent(),
+            ),
         )
         sql(
             """

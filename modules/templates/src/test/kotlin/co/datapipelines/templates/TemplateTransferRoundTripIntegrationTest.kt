@@ -32,10 +32,13 @@ class TemplateTransferRoundTripIntegrationTest {
 
     @org.junit.jupiter.api.BeforeAll
     fun seedActorAndTargetWorkspace() {
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject)" +
-                " VALUES (:id, 'roundtrip@example.com', 'RT', 'google', 'sub-rt') ON CONFLICT (id) DO NOTHING",
-            mapOf("id" to ACTOR_ID),
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc.jdbcTemplate,
+            email = "roundtrip@example.com",
+            displayName = "RT",
+            provider = "google",
+            providerSubject = "sub-rt",
+            id = ACTOR_ID,
         )
         jdbc.update(
             "INSERT INTO workspaces (id, name, display_name) VALUES (:id, 'rt-target', 'RT Target') ON CONFLICT (id) DO NOTHING",

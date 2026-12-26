@@ -50,7 +50,7 @@ class AuthRepositoriesIntegrationTest {
         audit = AuditLogger(jdbc, ObjectMapper())
         // The CASCADE also reaches workspaces (created_by), so the V4-seeded `default`
         // workspace ApiKeyRepository pins is re-seeded after every truncate.
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE public.auth_identity_bindings, public.auth_identities, users CASCADE")
         DefaultWorkspaceFixture.ensure(jdbc)
         jdbc.jdbcTemplate.execute(
             // Both workspaces a booted deployment have their way back: `default` (V4's
@@ -66,7 +66,7 @@ class AuthRepositoriesIntegrationTest {
     @Test
     fun `only one concurrent verified sign-in can take a pending new-user notice`() {
         val member =
-            users.insert(
+            users.insertHumanFixture(
                 "concurrent@example.test",
                 "Concurrent member",
                 null,
@@ -124,7 +124,7 @@ class AuthRepositoriesIntegrationTest {
 
     @Test
     fun `only one concurrent replacement can commit against the same authorizing authenticator epoch`() {
-        val member = users.insert("replace-race@example.test", "Replace race", null, "test", "replace-race", isAdmin = false)
+        val member = users.insertHumanFixture("replace-race@example.test", "Replace race", null, "test", "replace-race", isAdmin = false)
         val ds = checkNotNull(jdbc.jdbcTemplate.dataSource)
         val tx = TransactionTemplate(DataSourceTransactionManager(ds))
         val mfa = MfaRepository(jdbc)
@@ -190,9 +190,9 @@ class AuthRepositoriesIntegrationTest {
         val sealerV1 = MfaSealer(TestMfaSupport.versionedSealer(mapOf(1 to keyV1), currentVersion = 1))
         val sealerV2 = MfaSealer(TestMfaSupport.versionedSealer(mapOf(1 to keyV1, 2 to keyV2), currentVersion = 2))
 
-        val oldActive = users.insert("old-active@example.test", "Old Active", null, "test", "old-active", isAdmin = false)
-        val currentActive = users.insert("cur-active@example.test", "Cur Active", null, "test", "cur-active", isAdmin = false)
-        val pendingMember = users.insert("pending@example.test", "Pending", null, "test", "pending", isAdmin = false)
+        val oldActive = users.insertHumanFixture("old-active@example.test", "Old Active", null, "test", "old-active", isAdmin = false)
+        val currentActive = users.insertHumanFixture("cur-active@example.test", "Cur Active", null, "test", "cur-active", isAdmin = false)
+        val pendingMember = users.insertHumanFixture("pending@example.test", "Pending", null, "test", "pending", isAdmin = false)
 
         val oldActiveSealed = sealerV1.seal(oldActive.id, TotpEngine.generateBase32Seed())
         mfa.activateNewAuthenticator(oldActive.id, oldActiveSealed.ciphertext, oldActiveSealed.keyVersion, 1L, now)
@@ -228,8 +228,8 @@ class AuthRepositoriesIntegrationTest {
     @Test
     fun `the workspace member lifecycle round-trips - add, list, roles, rename, remove, soft-delete`() {
         val workspaces = WorkspaceRepository(jdbc)
-        val alice = users.insert("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
-        val bob = users.insert("bob@company.com", "Bob", null, "google", "sub-2", isAdmin = false)
+        val alice = users.insertHumanFixture("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
+        val bob = users.insertHumanFixture("bob@company.com", "Bob", null, "google", "sub-2", isAdmin = false)
 
         val ws = workspaces.create("acme", "Acme", isPersonal = false, createdBy = alice.id)
         workspaces.nameExists("acme").shouldBeTrue()
@@ -284,7 +284,7 @@ class AuthRepositoriesIntegrationTest {
 
     @Test
     fun `insert then findByEmail round-trips the user`() {
-        val created = users.insert("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
+        val created = users.insertHumanFixture("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
 
         val found = users.findByEmail("alice@company.com")
         found shouldBe created
@@ -295,7 +295,7 @@ class AuthRepositoriesIntegrationTest {
 
     @Test
     fun `updateIdentity relinks provider and bumps updated_at`() {
-        val u = users.insert("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
+        val u = users.insertHumanFixture("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
 
         users.updateIdentity(u.id, "Alice Wang", "http://pic", "okta", "sub-okta")
 
@@ -308,7 +308,7 @@ class AuthRepositoriesIntegrationTest {
 
     @Test
     fun `grantAdmin is idempotent - flips once then reports no change`() {
-        val u = users.insert("admin@company.com", "Admin", null, "google", "sub", isAdmin = false)
+        val u = users.insertHumanFixture("admin@company.com", "Admin", null, "google", "sub", isAdmin = false)
 
         users.grantAdmin(u.id).shouldBeTrue()
         users.grantAdmin(u.id).shouldBeFalse()
@@ -317,7 +317,7 @@ class AuthRepositoriesIntegrationTest {
 
     @Test
     fun `isActive reflects the row and updateLastLogin stamps the login`() {
-        val u = users.insert("alice@company.com", "Alice", null, "google", "sub", isAdmin = false)
+        val u = users.insertHumanFixture("alice@company.com", "Alice", null, "google", "sub", isAdmin = false)
         users.isActive(u.id) shouldBe true
 
         users.updateLastLogin(u.id)
@@ -334,10 +334,10 @@ class AuthRepositoriesIntegrationTest {
      */
     @Test
     fun `search matches LIKE metacharacters literally and keeps trim and case-folding`() {
-        users.insert("pct@company.com", "100% off", null, "google", "sub-1", isAdmin = false)
-        users.insert("pct2@company.com", "100 percent", null, "google", "sub-2", isAdmin = false)
-        users.insert("underscore@company.com", "a_b", null, "google", "sub-3", isAdmin = false)
-        users.insert("axb@company.com", "axb", null, "google", "sub-4", isAdmin = false)
+        users.insertHumanFixture("pct@company.com", "100% off", null, "google", "sub-1", isAdmin = false)
+        users.insertHumanFixture("pct2@company.com", "100 percent", null, "google", "sub-2", isAdmin = false)
+        users.insertHumanFixture("underscore@company.com", "a_b", null, "google", "sub-3", isAdmin = false)
+        users.insertHumanFixture("axb@company.com", "axb", null, "google", "sub-4", isAdmin = false)
 
         users.search("%", 0, 50).map { it.email } shouldContainExactlyInAnyOrder listOf("pct@company.com")
         users.search("_", 0, 50).map { it.email } shouldContainExactlyInAnyOrder listOf("underscore@company.com")
@@ -357,7 +357,7 @@ class AuthRepositoriesIntegrationTest {
      */
     @Test
     fun `an api key's identity, creator and role round-trip as three columns`() {
-        val owner = users.insert("owner@company.com", "Owner", null, "google", "sub", isAdmin = false)
+        val owner = users.insertHumanFixture("owner@company.com", "Owner", null, "google", "sub", isAdmin = false)
         val identity =
             users.insert(
                 "dpk_abcdefghijkl@keys.invalid",
@@ -411,7 +411,7 @@ class AuthRepositoriesIntegrationTest {
     /** V34's two CHECKs make PK3/PK5/PK6 database facts — a row the code would never write is refused anyway. */
     @Test
     fun `the database refuses a key whose role contradicts its kind and a user row of an unknown kind`() {
-        val owner = users.insert("owner@company.com", "Owner", null, "google", "sub", isAdmin = false)
+        val owner = users.insertHumanFixture("owner@company.com", "Owner", null, "google", "sub", isAdmin = false)
         keys.insert(
             "dpk_EPCHECK00001",
             owner.id,
@@ -445,8 +445,8 @@ class AuthRepositoriesIntegrationTest {
 
     @Test
     fun `revoke is the creator's, hides the key from their live keys and keeps the row`() {
-        val owner = users.insert("owner@company.com", "Owner", null, "google", "sub", isAdmin = false)
-        val stranger = users.insert("stranger@company.com", "Stranger", null, "google", "sub2", isAdmin = false)
+        val owner = users.insertHumanFixture("owner@company.com", "Owner", null, "google", "sub", isAdmin = false)
+        val stranger = users.insertHumanFixture("stranger@company.com", "Stranger", null, "google", "sub2", isAdmin = false)
         keys.insert("dpk_KEY000000001", owner.id, owner.id, "k", "hash", KeyRole.AUTHOR, null, DEFAULT_WORKSPACE_ID, ApiKeyKind.MCP)
         keys.findByUser(owner.id).filterNot { it.isRevoked } shouldHaveSize 1
 
@@ -465,7 +465,7 @@ class AuthRepositoriesIntegrationTest {
 
     @Test
     fun `touchUsage records last_used_ip as INET and the user agent`() {
-        val owner = users.insert("owner@company.com", "Owner", null, "google", "sub", isAdmin = false)
+        val owner = users.insertHumanFixture("owner@company.com", "Owner", null, "google", "sub", isAdmin = false)
         keys.insert("dpk_KEY000000002", owner.id, owner.id, "k", "hash", KeyRole.AUTHOR, null, DEFAULT_WORKSPACE_ID, ApiKeyKind.MCP)
 
         keys.touchUsage("dpk_KEY000000002", "10.0.0.5", "Claude/1.0")
@@ -480,7 +480,7 @@ class AuthRepositoriesIntegrationTest {
 
     @Test
     fun `expired key is readable with its expiry so validation can reject it`() {
-        val owner = users.insert("owner@company.com", "Owner", null, "google", "sub", isAdmin = false)
+        val owner = users.insertHumanFixture("owner@company.com", "Owner", null, "google", "sub", isAdmin = false)
         val past = Instant.now().minusSeconds(3600)
         keys.insert("dpk_KEY000000003", owner.id, owner.id, "k", "hash", KeyRole.AUTHOR, past, DEFAULT_WORKSPACE_ID, ApiKeyKind.MCP)
 
@@ -489,7 +489,7 @@ class AuthRepositoriesIntegrationTest {
 
     @Test
     fun `audit logger appends a row with a JSONB details payload`() {
-        val owner = users.insert("owner@company.com", "Owner", null, "google", "sub", isAdmin = false)
+        val owner = users.insertHumanFixture("owner@company.com", "Owner", null, "google", "sub", isAdmin = false)
 
         audit.log(event = "auth.login.success", userId = owner.id, details = mapOf("email" to "owner@company.com"))
 
@@ -515,7 +515,7 @@ class AuthRepositoriesIntegrationTest {
      */
     @Test
     fun `the sealed-copy flag round-trips and the model never carries the blob`() {
-        val owner = users.insert("owner@company.com", "Owner", null, "google", "sub", isAdmin = false)
+        val owner = users.insertHumanFixture("owner@company.com", "Owner", null, "google", "sub", isAdmin = false)
         val sealed = byteArrayOf(1, 2, 3, 4)
 
         val key =
@@ -556,8 +556,8 @@ class AuthRepositoriesIntegrationTest {
     /** #213: show-once — the open and the clear are one statement, CREATOR-scoped (keys v2). */
     @Test
     fun `the sealed copy opens exactly once for its creator - anyone else gets null and the copy survives`() {
-        val owner = users.insert("once@company.com", "Once", null, "google", "sub3", isAdmin = false)
-        val stranger = users.insert("stranger@company.com", "Stranger", null, "google", "sub4", isAdmin = false)
+        val owner = users.insertHumanFixture("once@company.com", "Once", null, "google", "sub3", isAdmin = false)
+        val stranger = users.insertHumanFixture("stranger@company.com", "Stranger", null, "google", "sub4", isAdmin = false)
         val sealed = byteArrayOf(1, 2, 3, 4)
         val key =
             keys.insert(
@@ -595,7 +595,7 @@ class AuthRepositoriesIntegrationTest {
      */
     @Test
     fun `one live key per workspace and name - the index is the arbiter, revocation frees the name`() {
-        val owner = users.insert("owner@company.com", "Owner", null, "google", "sub", isAdmin = false)
+        val owner = users.insertHumanFixture("owner@company.com", "Owner", null, "google", "sub", isAdmin = false)
         val otherWs = WorkspaceRepository(jdbc).create("other-acme", "Other Acme", isPersonal = false, createdBy = owner.id)
         keys.insert("dpk_FIRST0000001", owner.id, owner.id, "k1", "hash", KeyRole.AUTHOR, null, DEFAULT_WORKSPACE_ID, ApiKeyKind.MCP)
 
@@ -613,8 +613,8 @@ class AuthRepositoriesIntegrationTest {
 
     @Test
     fun `the workspace listing and revoke are kind-pinned and workspace-pinned`() {
-        val owner = users.insert("owner@company.com", "Owner", null, "google", "sub", isAdmin = false)
-        val other = users.insert("other@company.com", "Other", null, "google", "sub2", isAdmin = false)
+        val owner = users.insertHumanFixture("owner@company.com", "Owner", null, "google", "sub", isAdmin = false)
+        val other = users.insertHumanFixture("other@company.com", "Other", null, "google", "sub2", isAdmin = false)
         keys.insert(
             "dpk_EP0000000001",
             owner.id,
@@ -667,7 +667,7 @@ class AuthRepositoriesIntegrationTest {
 
     @Test
     fun `an OIDC-only account has no local credential until a password is set`() {
-        val u = users.insert("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
+        val u = users.insertHumanFixture("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
 
         users.findLocalCredential("alice@company.com").shouldBeNull()
         checkNotNull(users.findById(u.id)).mustChangePassword.shouldBeFalse()
@@ -686,7 +686,7 @@ class AuthRepositoriesIntegrationTest {
 
     @Test
     fun `failed logins lock at the threshold atomically and success clears the lockout`() {
-        val u = users.insert("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
+        val u = users.insertHumanFixture("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
         users.setPassword(u.id, "argon2-hash-1", mustChange = false)
 
         val first = users.recordLocalLoginFailure(u.id, maxFailures = 3, lockMinutes = 15)
@@ -707,7 +707,7 @@ class AuthRepositoriesIntegrationTest {
 
     @Test
     fun `setPassword after a lockout clears it so the new credential is usable`() {
-        val u = users.insert("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
+        val u = users.insertHumanFixture("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
         users.setPassword(u.id, "argon2-hash-1", mustChange = false)
         users.recordLocalLoginFailure(u.id, maxFailures = 1, lockMinutes = 15).lockedUntil.shouldNotBeNull()
 
@@ -721,7 +721,7 @@ class AuthRepositoriesIntegrationTest {
 
     @Test
     fun `clearPassword removes local access and reports the transition once`() {
-        val u = users.insert("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
+        val u = users.insertHumanFixture("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
         users.setPassword(u.id, "argon2-hash-1", mustChange = true)
 
         users.clearPassword(u.id).shouldBeTrue()
@@ -733,7 +733,7 @@ class AuthRepositoriesIntegrationTest {
 
     @Test
     fun `an expired lock resets the failure count instead of re-locking on the next mistake`() {
-        val u = users.insert("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
+        val u = users.insertHumanFixture("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
         users.setPassword(u.id, "argon2-hash-1", mustChange = false)
         users.recordLocalLoginFailure(u.id, maxFailures = 2, lockMinutes = 15)
         users.recordLocalLoginFailure(u.id, maxFailures = 2, lockMinutes = 15).lockedUntil.shouldNotBeNull()
@@ -749,7 +749,7 @@ class AuthRepositoriesIntegrationTest {
 
     @Test
     fun `clearLockout resets the counters and reports the transition once`() {
-        val u = users.insert("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
+        val u = users.insertHumanFixture("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
         users.setPassword(u.id, "argon2-hash-1", mustChange = false)
         users.recordLocalLoginFailure(u.id, maxFailures = 1, lockMinutes = 15)
 

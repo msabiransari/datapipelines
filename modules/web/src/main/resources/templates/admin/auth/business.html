@@ -48,6 +48,74 @@
       </form>
     </section>
 
+    <section class="ds-card u-mb-md" th:if="${canManageClients == true}" data-testid="business-client-entries-section">
+      <h2 class="ds-title">Client entries</h2>
+      <p class="u-secondary">
+        Bind a browser or native client to an entry a System administrator approved, one provider binding and one audience.
+        A bind grants no membership, admission or tenant. Change a live entry by ending it and binding again.
+      </p>
+      <form class="u-mt-sm" method="get" hx-boost="false" data-entry-form="client-entry-list"
+            data-entry-route="/api/business/v1/admin/auth/clients/" data-testid="business-client-entry-list-form">
+        <div class="u-row u-wrap u-gap-sm u-mb-sm">
+          <input type="text" name="target_id" class="ds-input" placeholder="Client ID" aria-label="Client ID" required>
+          <input type="text" name="cursor" class="ds-input" placeholder="Next page cursor (optional)" aria-label="Next page cursor (optional)">
+        </div>
+        <button type="submit" class="ds-button ds-button-sm" data-verb="client-entry-list">List entries</button>
+      </form>
+      <div class="dt-frame u-mt-sm">
+        <div class="dt-viewport" tabindex="-1">
+          <table class="ds-table" data-testid="business-client-entry-table">
+            <thead>
+              <tr>
+                <th>Entry</th>
+                <th>Revision</th>
+                <th>State</th>
+                <th>Approval</th>
+                <th>Provider binding</th>
+                <th>Application</th>
+                <th>Audience</th>
+                <th>Fixed tenant</th>
+              </tr>
+            </thead>
+            <tbody data-entry-rows="client-entry-list"
+                   data-entry-columns="entry_id entry_revision state approval_id provider_binding_id app_key audience fixed_tenant_id"></tbody>
+          </table>
+        </div>
+      </div>
+      <form class="u-mt-md" method="post" hx-boost="false" data-entry-form="client-entry-bind"
+            data-entry-route="/api/business/v1/admin/auth/clients/" data-testid="business-client-entry-bind-form">
+        <div class="u-row u-wrap u-gap-sm u-mb-sm">
+          <input type="text" name="target_id" class="ds-input" placeholder="Client ID" aria-label="Client ID" required>
+          <input type="number" name="expected_client_revision" class="ds-input" min="1" placeholder="Client revision"
+                 aria-label="Client revision" required>
+          <input type="text" name="approval_id" class="ds-input" placeholder="Approval ID" aria-label="Approval ID" required>
+          <input type="number" name="expected_approval_revision" class="ds-input" min="1" placeholder="Approval revision"
+                 aria-label="Approval revision" required>
+          <input type="text" name="provider_binding_id" class="ds-input" placeholder="Provider binding ID" aria-label="Provider binding ID" required>
+          <input type="text" name="audience" class="ds-input" placeholder="Audience" aria-label="Audience" required>
+          <input type="text" name="fixed_tenant_id" class="ds-input" placeholder="Fixed tenant ID (optional)" aria-label="Fixed tenant ID (optional)">
+          <input type="text" name="sibling_entry_id" class="ds-input" placeholder="Sibling entry ID (joining an application)"
+                 aria-label="Sibling entry ID (joining an application)">
+          <input type="number" name="expected_sibling_revision" class="ds-input" min="1" placeholder="Sibling entry revision"
+                 aria-label="Sibling entry revision">
+        </div>
+        <button type="submit" class="ds-button ds-button-sm" data-verb="client-entry-bind">Bind entry</button>
+      </form>
+      <form class="u-mt-sm" method="post" hx-boost="false" data-entry-form="client-entry-end"
+            data-entry-route="/api/business/v1/admin/auth/clients/" data-testid="business-client-entry-end-form">
+        <div class="u-row u-wrap u-gap-sm u-mb-sm">
+          <input type="text" name="target_id" class="ds-input" placeholder="Client ID" aria-label="Client ID" required>
+          <input type="number" name="expected_client_revision" class="ds-input" min="1" placeholder="Client revision"
+                 aria-label="Client revision" required>
+          <input type="text" name="entry_id" class="ds-input" placeholder="Entry ID" aria-label="Entry ID" required>
+          <input type="number" name="expected_entry_revision" class="ds-input" min="1" placeholder="Entry revision"
+                 aria-label="Entry revision" required>
+          <input type="text" name="reason" class="ds-input" maxlength="256" placeholder="Reason" aria-label="Reason" required>
+        </div>
+        <button type="submit" class="ds-button ds-button-danger ds-button-sm" data-verb="client-entry-end">End entry</button>
+      </form>
+    </section>
+
     <section class="ds-card u-mb-md" th:if="${canManageServices == true}" data-testid="business-services-section">
       <h2 class="ds-title">Services &amp; key pins</h2>
       <p class="u-secondary">Map confidential clients to service principals and rotate pinned public signing keys.</p>

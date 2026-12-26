@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DriverManagerDataSource
 import java.util.UUID
 
@@ -43,10 +44,21 @@ class LocalPasswordServiceTest {
         users = UserRepository(jdbc)
         audit = AuditLogger(jdbc, ObjectMapper())
         val cache = AuthCache(AuthProperties())
-        userService = UserService(users, cache, AuthProperties(), audit)
+        val ds = requireNotNull(jdbc.jdbcTemplate.dataSource)
+        userService = UserService(users, cache, AuthProperties(), audit, sharedLoginDirectory = SharedPostgres.testDirectoryPort(ds))
         notices = RecordingNotices()
-        service = LocalPasswordService(users, userService, hasher, cache, audit, AuthProperties(), notices)
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        service =
+            LocalPasswordService(
+                users,
+                userService,
+                hasher,
+                cache,
+                audit,
+                AuthProperties(),
+                notices,
+                DataSourceTransactionManager(ds),
+            )
+        SharedPostgres.ownerJdbc.execute("TRUNCATE public.auth_identity_bindings, public.auth_identities, users CASCADE")
         // The CASCADE takes `workspaces` with it (by constraint, not data); both go back (#146).
         DefaultWorkspaceFixture.ensure(jdbc)
         SharedPostgres.ownerJdbc.execute("TRUNCATE audit_log")
@@ -57,7 +69,7 @@ class LocalPasswordServiceTest {
         password: String,
         mustChange: Boolean = false,
     ): User {
-        val user = users.insert(email, "Local", null, UserService.LOCAL_PROVIDER, email, isAdmin = false)
+        val user = users.insertHumanFixture(email, "Local", null, UserService.LOCAL_PROVIDER, email, isAdmin = false)
         users.setPassword(user.id, hasher.hash(password), mustChange)
         return user
     }
@@ -157,7 +169,7 @@ class LocalPasswordServiceTest {
 
     @Test
     fun `an OIDC-only account has no password to change`() {
-        val user = users.insert("oidc@company.com", "Oidc", null, "google", "sub-1", isAdmin = false)
+        val user = users.insertHumanFixture("oidc@company.com", "Oidc", null, "google", "sub-1", isAdmin = false)
 
         service.changeOwn(user.id, OLD_PASSWORD, NEW_PASSWORD) shouldBe LocalPasswordService.ChangeResult.NoLocalAccount
     }
@@ -188,7 +200,7 @@ class LocalPasswordServiceTest {
 
     @Test
     fun `create hands the welcome and the new-user notice to the notifier, with the actor's email and the workspace`() {
-        val admin = users.insert("admin@company.com", "Admin", null, "google", "sub-admin", isAdmin = true)
+        val admin = users.insertHumanFixture("admin@company.com", "Admin", null, "google", "sub-admin", isAdmin = true)
 
         val result = service.createLocalUser("New@Company.com", "New User", admin.id, workspace = "acme")
 
@@ -216,6 +228,36 @@ class LocalPasswordServiceTest {
         notices.newUsers.shouldBeEmpty()
     }
 
+    /** #1337: a held directory is not a taken address. Nothing is written, audited or sent, and the answer says so. */
+    @Test
+    fun `a create the login directory cannot decide is its own answer and leaves nothing behind`() {
+        val ds = requireNotNull(jdbc.jdbcTemplate.dataSource)
+        val held =
+            object : SharedLoginDirectoryPort by SharedPostgres.testDirectoryPort(ds) {
+                override fun <T> execute(command: DirectoryReservationCommand<T>): DirectoryReservationOutcome<T> =
+                    DirectoryReservationOutcome.Impaired("directory_readiness_held", command.correlationId)
+            }
+        val cache = AuthCache(AuthProperties())
+        val heldService =
+            LocalPasswordService(
+                users,
+                UserService(users, cache, AuthProperties(), audit, sharedLoginDirectory = held),
+                hasher,
+                cache,
+                audit,
+                AuthProperties(),
+                notices,
+                DataSourceTransactionManager(ds),
+            )
+
+        heldService.createLocalUser("held@company.com", "Held", ACTOR) shouldBe LocalPasswordService.CreateResult.DirectoryUnavailable
+
+        users.findByEmail("held@company.com").shouldBeNull()
+        auditEvents("auth.user.created") shouldBe 0
+        notices.welcomes.shouldBeEmpty()
+        notices.newUsers.shouldBeEmpty()
+    }
+
     @Test
     fun `reset hands the new one-time password to the notifier under a fresh act`() {
         val user = localUser("a@company.com", OLD_PASSWORD)
@@ -237,7 +279,13 @@ class LocalPasswordServiceTest {
         val grantingService =
             LocalPasswordService(
                 users,
-                UserService(users, AuthCache(AuthProperties()), AuthProperties(bootstrapAdminEmail = "root@company.com"), audit),
+                UserService(
+                    users,
+                    AuthCache(AuthProperties()),
+                    AuthProperties(bootstrapAdminEmail = "root@company.com"),
+                    audit,
+                    sharedLoginDirectory = SharedPostgres.testDirectoryPort(requireNotNull(jdbc.jdbcTemplate.dataSource)),
+                ),
                 hasher,
                 AuthCache(AuthProperties()),
                 audit,

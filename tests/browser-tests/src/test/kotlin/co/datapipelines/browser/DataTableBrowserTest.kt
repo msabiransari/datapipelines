@@ -685,17 +685,18 @@ class DataTableBrowserTest : BrowserSuite() {
         count: Int,
     ) {
         DriverManager.getConnection(SharedBrowserE2e.jdbcUrl, SharedBrowserE2e.username, SharedBrowserE2e.password).use { connection ->
-            connection.createStatement().use { statement ->
-                for (i in 0 until count) {
-                    val email = uniqueEmail("$prefix-$i")
-                    statement.execute(
-                        """
-                        INSERT INTO users (email, display_name, provider, provider_subject, is_active, is_admin, must_change_password)
-                        VALUES ('$email', 'Table Row $i', 'local', '$email', TRUE, FALSE, FALSE)
-                        ON CONFLICT (email) DO NOTHING
-                        """.trimIndent(),
-                    )
-                }
+            for (i in 0 until count) {
+                val email = uniqueEmail("$prefix-$i")
+                insertHumanUser(
+                    connection = connection,
+                    email = email,
+                    displayName = "Table Row $i",
+                    provider = "local",
+                    providerSubject = email,
+                    isActive = true,
+                    isAdmin = false,
+                    mustChangePassword = false,
+                )
             }
         }
     }

@@ -25,13 +25,18 @@ import java.util.UUID
  * 2. `public.member_authenticators` SECOND (one row per member).
  * 3. `public.member_mfa_enrollment_authorizations` THIRD.
  */
-@Suppress("TooManyFunctions") // one focused SQL statement per persistence operation
+@Suppress("TooManyFunctions", "LargeClass") // one focused SQL statement per persistence operation
 class MfaRepository(
     private val jdbc: NamedParameterJdbcTemplate,
 ) {
     /**
      * Uncached primary-PostgreSQL session authority check used by [JwtAuthenticationFilter] and
      * [OidcSignedInBounceFilter] on every management decision.
+     *
+     * `directory_login` is the use-time half of record §2.2 (#1337 D5): the account's System directory identity is ACTIVE at
+     * exactly `users.email`, the same predicate sign-in completion checks at issuance. A disputed legacy human (no identity),
+     * a disabled identity or an address the directory no longer maps to ends every session — password or provider — on the
+     * next request on every replica.
      */
     fun readLiveSessionAuthority(userId: UUID): LiveSessionAuthority? =
         jdbc
@@ -42,7 +47,15 @@ class MfaRepository(
                        u.is_admin,
                        u.kind,
                        a.status AS factor_status,
-                       a.epoch  AS factor_epoch
+                       a.epoch  AS factor_epoch,
+                       EXISTS (
+                           SELECT 1
+                             FROM public.auth_identities i
+                            WHERE i.side = 'system'
+                              AND i.local_account_id = u.id
+                              AND i.state = 'ACTIVE'
+                              AND i.normalized_email = u.email
+                       ) AS directory_login
                   FROM public.users u
                   LEFT JOIN public.member_authenticators a ON a.member_id = u.id
                  WHERE u.id = :userId
@@ -52,11 +65,17 @@ class MfaRepository(
             ).firstOrNull()
 
     /**
-     * [readLiveSessionAuthority] inside a writing transaction (#1293 round 2, R2-D7): the user row and then the factor row
-     * are held `FOR SHARE` first, so a demotion or a factor change still in flight is waited for and then read as committed.
+     * [readLiveSessionAuthority] inside a writing transaction (#1293 round 2, R2-D7): the directory identity, the user row and
+     * then the factor row are held `FOR SHARE` first, so a disable, a demotion or a factor change still in flight is waited for
+     * and then read as committed. The identity comes first because every directory writer locks it before the account (#1337).
      */
     fun readLiveSessionAuthorityForShare(userId: UUID): LiveSessionAuthority? {
         val params = MapSqlParameterSource("userId", userId)
+        jdbc.queryForList(
+            "SELECT id FROM public.auth_identities WHERE side = 'system' AND local_account_id = :userId ORDER BY id FOR SHARE",
+            params,
+            UUID::class.java,
+        )
         jdbc.queryForList("SELECT id FROM public.users WHERE id = :userId FOR SHARE", params, UUID::class.java)
         jdbc.queryForList(
             "SELECT member_id FROM public.member_authenticators WHERE member_id = :userId FOR SHARE",
@@ -378,6 +397,7 @@ class MfaRepository(
         createdAt: Instant,
         expiresAt: Instant,
         providerPin: ProviderPin? = null,
+        bindingPin: LoginBindingPin? = null,
     ) {
         jdbc.update(
             """
@@ -385,12 +405,14 @@ class MfaRepository(
                 id, token_digest, member_id, purpose, login_method, provider,
                 primary_authenticated_at, return_to, handoff_id,
                 pending_secret_sealed, pending_encryption_key_version, authorized_factor_epoch,
-                failed_attempts, max_attempts, expires_at, created_at, provider_id, provider_revision
+                failed_attempts, max_attempts, expires_at, created_at,
+                provider_id, provider_revision, auth_binding_id, auth_binding_revision
             ) VALUES (
                 :id, :tokenDigest, :memberId, :purpose, :loginMethod, :provider,
                 :primaryAt, :returnTo, :handoffId,
                 :pendingSealed, :pendingKeyVersion, :authorizedFactorEpoch,
-                0, :maxAttempts, :expiresAt, :createdAt, :providerId, :providerRevision
+                0, :maxAttempts, :expiresAt, :createdAt,
+                :providerId, :providerRevision, :authBindingId, :authBindingRevision
             )
             """.trimIndent(),
             MapSqlParameterSource()
@@ -410,7 +432,9 @@ class MfaRepository(
                 .addValue("expiresAt", Timestamp.from(expiresAt))
                 .addValue("createdAt", Timestamp.from(createdAt))
                 .addValue("providerId", providerPin?.id)
-                .addValue("providerRevision", providerPin?.revision),
+                .addValue("providerRevision", providerPin?.revision)
+                .addValue("authBindingId", bindingPin?.id)
+                .addValue("authBindingRevision", bindingPin?.revision),
         )
     }
 
@@ -422,7 +446,7 @@ class MfaRepository(
                        primary_authenticated_at, return_to, handoff_id, enrollment_auth_id,
                        pending_secret_sealed, pending_encryption_key_version, authorized_factor_epoch,
                        failed_attempts, max_attempts, expires_at, consumed_at, created_at,
-                       provider_id, provider_revision
+                       provider_id, provider_revision, auth_binding_id, auth_binding_revision
                   FROM public.member_mfa_challenges
                  WHERE token_digest = :tokenDigest
                 """.trimIndent(),
@@ -438,7 +462,7 @@ class MfaRepository(
                        primary_authenticated_at, return_to, handoff_id, enrollment_auth_id,
                        pending_secret_sealed, pending_encryption_key_version, authorized_factor_epoch,
                        failed_attempts, max_attempts, expires_at, consumed_at, created_at,
-                       provider_id, provider_revision
+                       provider_id, provider_revision, auth_binding_id, auth_binding_revision
                   FROM public.member_mfa_challenges
                  WHERE token_digest = :tokenDigest
                    FOR UPDATE
@@ -803,6 +827,7 @@ class MfaRepository(
                     kind = UserKind.fromWire(rs.getString("kind")),
                     factorStatus = rs.getString("factor_status")?.let(MfaFactorStatus::fromWire),
                     factorEpoch = rs.getObject("factor_epoch")?.let { (it as Number).toInt() },
+                    holdsDirectoryLogin = rs.getBoolean("directory_login"),
                 )
             }
 
@@ -858,6 +883,11 @@ class MfaRepository(
                     createdAt = rs.getTimestamp("created_at").toInstant(),
                     providerPin =
                         ProviderPin.of(rs.getObject("provider_id", UUID::class.java), rs.getObject("provider_revision") as Number?),
+                    bindingPin =
+                        LoginBindingPin.of(
+                            rs.getObject("auth_binding_id", UUID::class.java),
+                            rs.getObject("auth_binding_revision") as Number?,
+                        ),
                 )
             }
     }

@@ -2,6 +2,7 @@ package co.datapipelines.browser
 
 import com.microsoft.playwright.Page
 import com.microsoft.playwright.Request
+import com.microsoft.playwright.Response
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -129,7 +130,11 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         landOnDashboard()
         val registration = "w3-denied-${suffix()}"
 
-        val (status, _) = postFromPage("/api/system/v1/admin/auth/providers", """{"registration_id":"$registration","protocol":"oidc"}""")
+        val (status, _) =
+            requestFromPage(
+                "/api/system/v1/admin/auth/providers",
+                """{"registration_id":"$registration","protocol":"oidc"}""",
+            )
 
         status shouldBe HTTP_FORBIDDEN
         providerColumns(registration, "protocol") shouldBe emptyList()
@@ -145,7 +150,7 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         val body =
             """{"registration_id":"$registration","display_name":"Stale","protocol":"oauth2","client_id":"c",""" +
                 OAUTH2_VALUES.entries.joinToString(",") { (k, v) -> "\"$k\":\"$v\"" } + ""","scopes":["read:user"]}"""
-        val (created, reply) = postFromPage("/api/system/v1/admin/auth/providers", body)
+        val (created, reply) = requestFromPage("/api/system/v1/admin/auth/providers", body)
         withClue(reply) { created shouldBe HTTP_CREATED }
         page.navigate("$baseUrl/admin/auth/providers")
         db {
@@ -166,6 +171,91 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         message.isNotBlank() shouldBe true
         page.locator("#auth-admin-feedback").textContent() shouldBe message
         providerColumns(registration, "state", "revision", "display_name") shouldBe after
+    }
+
+    @Test
+    fun `W10 - a super admin approves and lists one exact entry on the System panel, and a withdrawal is refused without the runtime`() {
+        signInAsSuperAdmin()
+        val registration = "w10-entry-${suffix()}"
+        page.navigate("$baseUrl/admin/auth/providers")
+        val body =
+            """{"registration_id":"$registration","display_name":"Entry","protocol":"oauth2","client_id":"c",""" +
+                OAUTH2_VALUES.entries.joinToString(",") { (k, v) -> "\"$k\":\"$v\"" } + ""","scopes":["read:user"]}"""
+        val (created, reply) = requestFromPage(PROVIDERS_API, body)
+        withClue(reply) { created shouldBe HTTP_CREATED }
+        val (providerId, revision) = providerColumns(registration, "id", "revision")
+        val origin = "https://$registration.example"
+        page.navigate("$baseUrl/admin/auth/providers")
+
+        val approve = "[data-testid=system-entry-approve-form]"
+        page.fill("$approve [name=target_id]", providerId)
+        page.fill("$approve [name=expected_provider_revision]", revision)
+        page.selectOption("$approve [name=side]", "system")
+        page.selectOption("$approve [name=kind]", "browser")
+        page.fill("$approve [name=origin]", origin)
+        page.fill("$approve [name=redirect]", "$origin/back")
+        val approved = entryCommand(providerId) { page.click("$approve [data-verb=entry-approve]") }
+        withClue(approved.text()) { approved.status() shouldBe HTTP_OK }
+        approved
+            .request()
+            .headerValue("Idempotency-Key")
+            .orEmpty()
+            .length shouldBe UUID_CHARS
+        val approvalId = jsonText(approved.text(), "data", "approval_id")
+        approvals(providerId) shouldBe listOf("$approvalId|system|browser|$origin|$origin/back|$revision|1|ACTIVE")
+        page.waitForCondition { page.locator(FEEDBACK).textContent() == "Saved." }
+        val managementRevision = renameEntryProvider(registration, providerId, revision)
+
+        val list = "[data-testid=system-entry-list-form]"
+        page.fill("$list [name=target_id]", providerId)
+        page.click("$list [data-verb=entry-list]")
+        page.locator("[data-testid=system-entry-table] td:text-is(\"$approvalId\")").waitFor()
+        page.locator("[data-testid=system-entry-table] tbody tr").count() shouldBe 1
+
+        val withdraw = "[data-testid=system-entry-withdraw-form]"
+        page.fill("$withdraw [name=target_id]", providerId)
+        page.fill("$withdraw [name=expected_provider_revision]", managementRevision)
+        page.fill("$withdraw [name=approval_id]", approvalId)
+        page.fill("$withdraw [name=expected_approval_revision]", "1")
+        page.fill("$withdraw [name=reason]", "w10 retired")
+        val withdrawn = entryCommand(providerId) { page.click("$withdraw [data-verb=entry-withdraw]") }
+        // A withdrawal ends authority through F02, and no deployment registers the transition runtime yet (#1327, as
+        // W8's disable): it is refused, the page shows the message, and the approval is unchanged.
+        withClue(withdrawn.text()) { withdrawn.status() shouldBe HTTP_UNAVAILABLE }
+        jsonText(withdrawn.text(), "error", "details", "reason") shouldBe "transition_runtime_unavailable"
+        page.waitForCondition { page.locator(FEEDBACK).textContent() == jsonText(withdrawn.text(), "error", "message") }
+        approvals(providerId) shouldBe listOf("$approvalId|system|browser|$origin|$origin/back|$revision|1|ACTIVE")
+        assertReplacementRefused(registration, providerId, managementRevision, revision)
+    }
+
+    private fun renameEntryProvider(
+        registration: String,
+        id: String,
+        revision: String,
+    ): String {
+        val body = """{"expected_revision":$revision,"display_name":"Renamed provider"}"""
+        val (status, reply) = requestFromPage("$PROVIDERS_API/$id", body, method = "PUT")
+        withClue(reply) { status shouldBe HTTP_OK }
+        page.reload()
+        val managementRevision = requireNotNull(page.locator("tr[data-provider-id='$id']").getAttribute("data-revision"))
+        managementRevision.toLong() shouldBe revision.toLong() + 1
+        providerColumns(registration, "revision", "trust_revision") shouldBe listOf(managementRevision, revision)
+        return managementRevision
+    }
+
+    private fun assertReplacementRefused(
+        registration: String,
+        id: String,
+        managementRevision: String,
+        trustRevision: String,
+    ) {
+        val provider = providerColumns(registration, "revision", "trust_revision", "client_id")
+        val body = """{"expected_revision":$managementRevision,"client_id":"replacement"}"""
+        val (status, reply) = requestFromPage("$PROVIDERS_API/$id", body, method = "PUT")
+        status shouldBe HTTP_CONFLICT
+        jsonText(reply, "error", "details", "reason") shouldBe "entry_approvals_must_be_withdrawn"
+        provider shouldBe listOf(managementRevision, trustRevision, "c")
+        providerColumns(registration, "revision", "trust_revision", "client_id") shouldBe provider
     }
 
     @Test
@@ -241,6 +331,48 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         page.fill("#system-provider-create-form [name=client_id]", "w8-client")
     }
 
+    @Test
+    fun `W10 - a next cursor pages the provider it came from and is never sent for another one`() {
+        signInAsSuperAdmin()
+        page.navigate("$baseUrl/admin/auth/providers")
+        val long = providerWithApprovals(EntryListPanel.PAGE_ROWS + 1)
+        val short = providerWithApprovals(SHORT_LIST)
+        page.navigate("$baseUrl/admin/auth/providers")
+        val panel =
+            EntryListPanel(
+                page,
+                PROVIDERS_API,
+                "[data-testid=system-entry-list-form]",
+                "[data-testid=system-entry-table]",
+                "entry-list",
+            )
+
+        panel.assertCursorBelongsToItsItem(long, short, SHORT_LIST)
+        panel.type("")
+        panel.assertCursorBelongsToTheItemSubmitted(long, short, SHORT_LIST)
+    }
+
+    /** A provider made through the API, with [count] approvals of its own; its ID. */
+    private fun providerWithApprovals(count: Int): String {
+        val registration = "w10-page-${suffix()}"
+        val body =
+            """{"registration_id":"$registration","display_name":"Paged","protocol":"oauth2","client_id":"c",""" +
+                OAUTH2_VALUES.entries.joinToString(",") { (k, v) -> "\"$k\":\"$v\"" } + ""","scopes":["read:user"]}"""
+        val (created, reply) = requestFromPage(PROVIDERS_API, body)
+        withClue(reply) { created shouldBe HTTP_CREATED }
+        val id = providerColumns(registration, "id").single()
+        db {
+            it.executeUpdate(
+                "INSERT INTO public.auth_entry_approvals (approval_id, side, provider_id, provider_revision, kind, origin, redirect, " +
+                    "actor_user_id) SELECT gen_random_uuid(), 'system', p.id, p.trust_revision, 'browser', " +
+                    "'https://$registration.example', " +
+                    "'https://$registration.example/' || n, (SELECT id FROM public.users WHERE kind = 'system') " +
+                    "FROM public.auth_providers p, generate_series(1, $count) n WHERE p.id = '$id'",
+            )
+        } shouldBe count
+        return id
+    }
+
     private fun countRegistrations(registration: String): Int =
         db { statement ->
             statement.connection.prepareStatement("SELECT count(*) FROM public.auth_providers WHERE registration_id = ?").use { query ->
@@ -272,18 +404,19 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
         withClue(clue) { status shouldBe expected }
     }
 
-    /** POSTs [json] from the current page with the double-submit token, as a person sending the request directly would. */
-    private fun postFromPage(
+    /** Sends [json] from the current page with its double-submit token. */
+    private fun requestFromPage(
         path: String,
         json: String,
+        method: String = "POST",
     ): Pair<Int, String> {
         val reply =
             page.evaluate(
-                """([path, body]) => fetch(path, {method: 'POST', credentials: 'same-origin',
+                """([path, body, method]) => fetch(path, {method, credentials: 'same-origin',
                   headers: {'Content-Type': 'application/json', 'DP-CSRF-Token': window.DpCsrf ? window.DpCsrf.token() :
                     decodeURIComponent((document.cookie.match(/(?:^|; )dp_csrf=([^;]*)/) || [, ''])[1])},
                   body}).then(async r => [r.status, await r.text()])""",
-                listOf(path, json),
+                listOf(path, json, method),
             ) as List<*>
         return (reply[0] as Number).toInt() to (reply[1] as String)
     }
@@ -298,6 +431,22 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
                     "SELECT ${columns.joinToString(", ") { "$it::text" }} FROM public.auth_providers " +
                         "WHERE registration_id = '$registration'",
                 ).use { rs -> if (rs.next()) columns.indices.map { rs.getString(it + 1) } else emptyList() }
+        }
+
+    /** The entry PUT the panel's script sends for [providerId], answered. */
+    private fun entryCommand(
+        providerId: String,
+        action: () -> Unit,
+    ): Response = page.waitForResponse({ it.url().endsWith("$PROVIDERS_API/$providerId") && it.request().method() == "PUT" }, action)
+
+    /** Every approval of [providerId], one pipe-joined row each, oldest first. */
+    private fun approvals(providerId: String): List<String> =
+        db { statement ->
+            statement
+                .executeQuery(
+                    "SELECT concat_ws('|', approval_id, side, kind, origin, redirect, provider_revision, approval_revision, state) " +
+                        "FROM public.auth_entry_approvals WHERE provider_id = '$providerId'::uuid ORDER BY created_at",
+                ).use { rs -> generateSequence { if (rs.next()) rs.getString(1) else null }.toList() }
         }
 
     private fun <T> db(block: (Statement) -> T): T =
@@ -321,11 +470,15 @@ class AdminAuthRegistryBrowserTest : BrowserSuite() {
             registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
         }
 
+        const val HTTP_OK = 200
         const val HTTP_CREATED = 201
         const val HTTP_FORBIDDEN = 403
         const val HTTP_CONFLICT = 409
         const val HTTP_UNAVAILABLE = 503
         const val SUFFIX = 8
+        const val SHORT_LIST = 2
+        const val UUID_CHARS = 36
+        const val FEEDBACK = "#auth-admin-feedback"
         const val PROVIDERS_API = "/api/system/v1/admin/auth/providers"
         val OAUTH2_VALUES =
             linkedMapOf(

@@ -668,16 +668,21 @@ class EndpointReleaseCascadeE2eTest {
                         "INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Cascade 786')",
                     )
                     statement.execute(
-                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
-                            " ('$ADMIN_ID', 'e2e-786-cascade@datapipelines.test', 'E2E 786', 'test', 'e2e-786-cascade-sub', TRUE, FALSE)",
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
+                                " ('$ADMIN_ID', 'e2e-786-cascade@datapipelines.test', 'E2E 786', 'test'," +
+                                " 'e2e-786-cascade-sub', TRUE, FALSE)",
+                        ),
                     )
                     statement.execute(
                         "INSERT INTO workspace_members (workspace_id, user_id, role) " +
                             "VALUES ('$WORKSPACE_ID', '$ADMIN_ID', 'workspace_admin')",
                     )
                     statement.execute(
-                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
-                            " ('$SUPER_ID', 'e2e-894-super@datapipelines.test', 'E2E 894', 'test', 'e2e-894-super-sub', TRUE, TRUE)",
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
+                                " ('$SUPER_ID', 'e2e-894-super@datapipelines.test', 'E2E 894', 'test', 'e2e-894-super-sub', TRUE, TRUE)",
+                        ),
                     )
                     statement.execute(
                         "INSERT INTO workspace_members (workspace_id, user_id, role) " +

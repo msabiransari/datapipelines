@@ -276,16 +276,20 @@ class DependenciesRouteE2eTest {
                     )
                     USERS.forEach { (role, id) ->
                         s.execute(
-                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                                "('$id', '$role@deproute.test', '$role', 'test', 'deproute-$role', TRUE, FALSE)",
+                            SharedE2e.withHumanDirectory(
+                                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                                    "('$id', '$role@deproute.test', '$role', 'test', 'deproute-$role', TRUE, FALSE)",
+                            ),
                         )
                         s.execute(
                             "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WORKSPACE_ID', '$id', '$role')",
                         )
                     }
                     s.execute(
-                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                            "('$SUPER_ADMIN', 'super_admin@deproute.test', 'super admin', 'test', 'deproute-super', TRUE, TRUE)",
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                                "('$SUPER_ADMIN', 'super_admin@deproute.test', 'super admin', 'test', 'deproute-super', TRUE, TRUE)",
+                        ),
                     )
                     val owner = USERS.getValue("workspace_admin")
                     s.execute(

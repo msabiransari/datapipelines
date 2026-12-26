@@ -52,7 +52,7 @@ class DatasourceGrantRepositoryIntegrationTest {
     fun setUp() {
         repository = DatasourceGrantRepository(jdbc)
         datasources = DatasourceRepository(jdbc)
-        SharedPostgres.ownerJdbc.execute("TRUNCATE datasource_workspaces, datasources, workspaces, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE datasource_workspaces, datasources, workspaces, users, auth_identities CASCADE")
         actor = insertUser("granter@example.com", "sub-granter")
         alpha = insertWorkspace("alpha")
         beta = insertWorkspace("beta")
@@ -305,16 +305,12 @@ class DatasourceGrantRepositoryIntegrationTest {
         email: String,
         subject: String,
     ): UUID =
-        checkNotNull(
-            jdbc.queryForObject(
-                """
-                INSERT INTO users (email, display_name, provider, provider_subject)
-                VALUES (:email, 'Granter', 'google', :subject)
-                RETURNING id
-                """.trimIndent(),
-                mapOf("email" to email, "subject" to subject),
-                UUID::class.java,
-            ),
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc.jdbcTemplate,
+            email = email,
+            displayName = "Granter",
+            provider = "google",
+            providerSubject = subject,
         )
 
     private fun insertWorkspace(name: String): UUID =

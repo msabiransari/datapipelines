@@ -12,7 +12,7 @@ import java.util.UUID
  * JDBC repository for `business_auth` principals, identity links, memberships, clients,
  * client admissions, service mappings, datasource bindings, and sessions (#1292).
  */
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LargeClass") // one focused SQL statement per Business identity operation
 class BusinessIdentityRepository(
     private val jdbc: JdbcTemplate,
 ) {
@@ -114,7 +114,7 @@ class BusinessIdentityRepository(
         jdbc
             .query(
                 """
-                SELECT id, principal_id, provider_id, issuer, subject, status, revision, source_revision, revoked_at
+                SELECT id, principal_id, provider_id, auth_binding_id, issuer, subject, status, revision, source_revision, revoked_at
                   FROM business_auth.identity_links
                  WHERE issuer = ? AND subject = ?
                 """,
@@ -128,7 +128,7 @@ class BusinessIdentityRepository(
         jdbc
             .query(
                 """
-                SELECT id, principal_id, provider_id, issuer, subject, status, revision, source_revision, revoked_at
+                SELECT id, principal_id, provider_id, auth_binding_id, issuer, subject, status, revision, source_revision, revoked_at
                   FROM business_auth.identity_links
                  WHERE id = ?
                 """,
@@ -140,7 +140,7 @@ class BusinessIdentityRepository(
         jdbc
             .query(
                 """
-                SELECT id, principal_id, provider_id, issuer, subject, status, revision, source_revision, revoked_at
+                SELECT id, principal_id, provider_id, auth_binding_id, issuer, subject, status, revision, source_revision, revoked_at
                   FROM business_auth.identity_links
                  WHERE id = ?
                    FOR UPDATE
@@ -149,6 +149,7 @@ class BusinessIdentityRepository(
                 linkId,
             ).singleOrNull()
 
+    @Suppress("LongParameterList")
     fun insertIdentityLink(
         id: UUID,
         principalId: UUID,
@@ -157,6 +158,7 @@ class BusinessIdentityRepository(
         status: String = "PENDING",
         sourceRevision: Long = 1L,
         providerId: UUID? = null,
+        authBindingId: UUID? = null,
     ): BusinessIdentityLinkRow {
         val resolvedProviderId =
             providerId
@@ -170,20 +172,28 @@ class BusinessIdentityRepository(
                     "provider_not_found",
                     "No OIDC identity provider registered for issuer '$issuer'",
                 )
+        val requiredBindingId =
+            authBindingId
+                ?: throw BusinessSetupException(
+                    "shared_binding_required",
+                    "Every bound Business identity link requires a shared directory binding ID.",
+                )
         return requireNotNull(
             jdbc
                 .query(
                     """
                     INSERT INTO business_auth.identity_links
-                        (id, principal_id, principal_kind, provider_id, provider_protocol, issuer, subject,
-                         status, revision, source_revision)
-                    VALUES (?, ?, 'human', ?, 'oidc', ?, ?, ?, 1, ?)
-                    RETURNING id, principal_id, provider_id, issuer, subject, status, revision, source_revision, revoked_at
+                        (id, principal_id, principal_kind, provider_id, provider_protocol,
+                         auth_binding_id, auth_binding_side, namespace_kind,
+                         issuer, subject, status, revision, source_revision)
+                    VALUES (?, ?, 'human', ?, 'oidc', ?, 'business', 'oidc_issuer', ?, ?, ?, 1, ?)
+                    RETURNING id, principal_id, provider_id, auth_binding_id, issuer, subject, status, revision, source_revision, revoked_at
                     """,
                     IDENTITY_LINK_MAPPER,
                     id,
                     principalId,
                     resolvedProviderId,
+                    requiredBindingId,
                     issuer,
                     subject,
                     status,
@@ -191,6 +201,261 @@ class BusinessIdentityRepository(
                 ).singleOrNull(),
         )
     }
+
+    /**
+     * Deletes the never-active link of an enrollment attempt during terminal `abortPending` (#1337 §A.2). A restore turns
+     * a waiting link QUARANTINED without ever activating it, so both states are released.
+     */
+    fun deleteNeverActivePendingIdentityLink(linkId: UUID): Boolean =
+        jdbc.update("DELETE FROM business_auth.identity_links WHERE id = ? AND status IN ('PENDING', 'QUARANTINED')", linkId) == 1
+
+    fun insertIdentityLinkIntent(
+        id: UUID,
+        principalId: UUID,
+        issuer: String,
+        subject: String,
+        sourceRevision: Long = 1L,
+    ): BusinessIdentityLinkIntentRow =
+        requireNotNull(
+            jdbc
+                .query(
+                    """
+                    INSERT INTO business_auth.identity_link_intents
+                        (id, principal_id, principal_kind, issuer, subject, status, revision, source_revision)
+                    VALUES (?, ?, 'human', ?, ?, 'PENDING', 1, ?)
+                    RETURNING id, principal_id, issuer, subject, status, revision, source_revision, revoked_at
+                    """,
+                    IDENTITY_LINK_INTENT_MAPPER,
+                    id,
+                    principalId,
+                    issuer,
+                    subject,
+                    sourceRevision,
+                ).singleOrNull(),
+        )
+
+    fun findIdentityLinkIntent(id: UUID): BusinessIdentityLinkIntentRow? =
+        jdbc
+            .query(
+                """
+                SELECT id, principal_id, issuer, subject, status, revision, source_revision, revoked_at
+                  FROM business_auth.identity_link_intents
+                 WHERE id = ?
+                """,
+                IDENTITY_LINK_INTENT_MAPPER,
+                id,
+            ).singleOrNull()
+
+    fun findIdentityLinkIntentForUpdate(id: UUID): BusinessIdentityLinkIntentRow? =
+        jdbc
+            .query(
+                """
+                SELECT id, principal_id, issuer, subject, status, revision, source_revision, revoked_at
+                  FROM business_auth.identity_link_intents
+                 WHERE id = ?
+                   FOR UPDATE
+                """,
+                IDENTITY_LINK_INTENT_MAPPER,
+                id,
+            ).singleOrNull()
+
+    /**
+     * Withdraws a raw target intent (#1337 r3 D3): the row stays as a tombstone with its reason, its revision moves on,
+     * and only a PENDING intent changes. Null when nothing changed.
+     */
+    fun revokeIdentityLinkIntent(
+        id: UUID,
+        sourceRevision: Long,
+        reason: String,
+    ): BusinessIdentityLinkIntentRow? =
+        jdbc
+            .query(
+                """
+                UPDATE business_auth.identity_link_intents
+                   SET status = 'REVOKED',
+                       revision = revision + 1,
+                       source_revision = GREATEST(source_revision, ?),
+                       revoked_at = COALESCE(revoked_at, clock_timestamp()),
+                       revoked_reason = ?,
+                       updated_at = clock_timestamp()
+                 WHERE id = ? AND status IN ('PENDING', 'CONVERTED')
+                RETURNING id, principal_id, issuer, subject, status, revision, source_revision, revoked_at
+                """,
+                IDENTITY_LINK_INTENT_MAPPER,
+                sourceRevision,
+                reason,
+                id,
+            ).singleOrNull()
+
+    /** Moves an intent between PENDING and CONVERTED (#1337 r3 D3): a verified attempt took it, or released it again. */
+    fun moveIdentityLinkIntent(
+        id: UUID,
+        from: String,
+        to: String,
+    ): Boolean =
+        jdbc.update(
+            """
+            UPDATE business_auth.identity_link_intents
+               SET status = ?, revision = revision + 1, updated_at = clock_timestamp()
+             WHERE id = ? AND status = ?
+            """,
+            to,
+            id,
+            from,
+        ) == 1
+
+    @Suppress("LongParameterList")
+    fun insertIdentityLinkAttempt(
+        attemptId: UUID,
+        linkId: UUID,
+        principalId: UUID,
+        providerId: UUID,
+        providerRevision: Long,
+        authIdentityId: UUID,
+        authBindingId: UUID,
+        generation: Long,
+        expectedPinsJson: String,
+    ): BusinessIdentityLinkAttemptRow =
+        requireNotNull(
+            jdbc
+                .query(
+                    """
+                    INSERT INTO business_auth.identity_link_attempts (
+                        attempt_id, link_id, principal_id, principal_kind,
+                        provider_id, provider_revision, auth_identity_id, auth_binding_id,
+                        generation, state, expected_pins_json
+                    ) VALUES (?, ?, ?, 'human', ?, ?, ?, ?, ?, 'PENDING', ?::jsonb)
+                    RETURNING attempt_id, link_id, principal_id, provider_id, provider_revision,
+                              auth_identity_id, auth_binding_id, generation, state,
+                              domain_receipt_id, expected_pins_json::text AS expected_pins_json
+                    """,
+                    IDENTITY_LINK_ATTEMPT_MAPPER,
+                    attemptId,
+                    linkId,
+                    principalId,
+                    providerId,
+                    providerRevision,
+                    authIdentityId,
+                    authBindingId,
+                    generation,
+                    expectedPinsJson,
+                ).singleOrNull(),
+        )
+
+    /** Reads an attempt without locking it, to learn which directory rows must be locked before the attempt is. */
+    fun findIdentityLinkAttempt(attemptId: UUID): BusinessIdentityLinkAttemptRow? =
+        jdbc
+            .query(
+                """
+                SELECT attempt_id, link_id, principal_id, provider_id, provider_revision,
+                       auth_identity_id, auth_binding_id, generation, state,
+                       domain_receipt_id, expected_pins_json::text AS expected_pins_json
+                  FROM business_auth.identity_link_attempts
+                 WHERE attempt_id = ?
+                """,
+                IDENTITY_LINK_ATTEMPT_MAPPER,
+                attemptId,
+            ).singleOrNull()
+
+    fun findIdentityLinkAttemptByIdForUpdate(attemptId: UUID): BusinessIdentityLinkAttemptRow? =
+        jdbc
+            .query(
+                """
+                SELECT attempt_id, link_id, principal_id, provider_id, provider_revision,
+                       auth_identity_id, auth_binding_id, generation, state,
+                       domain_receipt_id, expected_pins_json::text AS expected_pins_json
+                  FROM business_auth.identity_link_attempts
+                 WHERE attempt_id = ?
+                   FOR UPDATE
+                """,
+                IDENTITY_LINK_ATTEMPT_MAPPER,
+                attemptId,
+            ).singleOrNull()
+
+    /** The one live attempt of [linkId]; an aborted attempt no longer speaks for it. */
+    fun findIdentityLinkAttemptByLinkIdForUpdate(linkId: UUID): BusinessIdentityLinkAttemptRow? =
+        jdbc
+            .query(
+                """
+                SELECT attempt_id, link_id, principal_id, provider_id, provider_revision,
+                       auth_identity_id, auth_binding_id, generation, state,
+                       domain_receipt_id, expected_pins_json::text AS expected_pins_json
+                  FROM business_auth.identity_link_attempts
+                 WHERE link_id = ? AND state <> 'ABORTED'
+                   FOR UPDATE
+                """,
+                IDENTITY_LINK_ATTEMPT_MAPPER,
+                linkId,
+            ).singleOrNull()
+
+    /**
+     * Whether a bound link or a live attempt holds [linkId] (#1337 r4 E8). A plain read is enough under the installation
+     * row: every writer of links and attempts holds that row, so the answer can not change before the caller commits.
+     */
+    fun isLinkIdHeld(linkId: UUID): Boolean =
+        jdbc.queryForObject(
+            """
+            SELECT EXISTS (SELECT 1 FROM business_auth.identity_links WHERE id = ?)
+                OR EXISTS (SELECT 1 FROM business_auth.identity_link_attempts WHERE link_id = ? AND state <> 'ABORTED')
+            """,
+            Boolean::class.java,
+            linkId,
+            linkId,
+        ) == true
+
+    fun confirmIdentityLinkAttempt(
+        attemptId: UUID,
+        domainReceiptId: String,
+    ): BusinessIdentityLinkAttemptRow? =
+        jdbc
+            .query(
+                """
+                UPDATE business_auth.identity_link_attempts
+                   SET state = 'CONFIRMED',
+                       domain_receipt_id = ?,
+                       updated_at = clock_timestamp()
+                 WHERE attempt_id = ? AND state = 'PENDING'
+                RETURNING attempt_id, link_id, principal_id, provider_id, provider_revision,
+                          auth_identity_id, auth_binding_id, generation, state,
+                          domain_receipt_id, expected_pins_json::text AS expected_pins_json
+                """,
+                IDENTITY_LINK_ATTEMPT_MAPPER,
+                domainReceiptId,
+                attemptId,
+            ).singleOrNull()
+
+    fun activateIdentityLinkAttempt(attemptId: UUID): BusinessIdentityLinkAttemptRow? =
+        jdbc
+            .query(
+                """
+                UPDATE business_auth.identity_link_attempts
+                   SET state = 'ACTIVATED',
+                       updated_at = clock_timestamp()
+                 WHERE attempt_id = ? AND state = 'CONFIRMED'
+                RETURNING attempt_id, link_id, principal_id, provider_id, provider_revision,
+                          auth_identity_id, auth_binding_id, generation, state,
+                          domain_receipt_id, expected_pins_json::text AS expected_pins_json
+                """,
+                IDENTITY_LINK_ATTEMPT_MAPPER,
+                attemptId,
+            ).singleOrNull()
+
+    fun abortIdentityLinkAttempt(attemptId: UUID): BusinessIdentityLinkAttemptRow? =
+        jdbc
+            .query(
+                """
+                UPDATE business_auth.identity_link_attempts
+                   SET state = 'ABORTED',
+                       domain_receipt_id = NULL,
+                       updated_at = clock_timestamp()
+                 WHERE attempt_id = ? AND state IN ('PENDING', 'CONFIRMED')
+                RETURNING attempt_id, link_id, principal_id, provider_id, provider_revision,
+                          auth_identity_id, auth_binding_id, generation, state,
+                          domain_receipt_id, expected_pins_json::text AS expected_pins_json
+                """,
+                IDENTITY_LINK_ATTEMPT_MAPPER,
+                attemptId,
+            ).singleOrNull()
 
     fun activateIdentityLink(
         linkId: UUID,
@@ -205,7 +470,7 @@ class BusinessIdentityRepository(
                        source_revision = GREATEST(source_revision, ?),
                        updated_at = clock_timestamp()
                  WHERE id = ? AND status IN ('PENDING', 'QUARANTINED')
-                RETURNING id, principal_id, provider_id, issuer, subject, status, revision, source_revision, revoked_at
+                RETURNING id, principal_id, provider_id, auth_binding_id, issuer, subject, status, revision, source_revision, revoked_at
                 """,
                 IDENTITY_LINK_MAPPER,
                 sourceRevision,
@@ -228,7 +493,7 @@ class BusinessIdentityRepository(
                        revoked_reason = ?,
                        updated_at = clock_timestamp()
                  WHERE id = ?
-                RETURNING id, principal_id, provider_id, issuer, subject, status, revision, source_revision, revoked_at
+                RETURNING id, principal_id, provider_id, auth_binding_id, issuer, subject, status, revision, source_revision, revoked_at
                 """,
                 IDENTITY_LINK_MAPPER,
                 sourceRevision,
@@ -426,7 +691,7 @@ class BusinessIdentityRepository(
     ): BusinessReductionPin? =
         jdbc
             .query(
-                "SELECT ${target.stateExpression}, ${target.revisionColumn} FROM ${target.table} WHERE id = ?",
+                "SELECT ${target.stateExpression}, ${target.revisionColumn} FROM ${target.table} WHERE ${target.idColumn} = ?",
                 { rs, _ -> BusinessReductionPin(target, id, rs.getString(1), rs.getLong(2)) },
                 id,
             ).singleOrNull()
@@ -436,7 +701,7 @@ class BusinessIdentityRepository(
         val target = pin.target
         return jdbc
             .queryForList(
-                "SELECT ${target.stateExpression} = ? AND ${target.revisionColumn} = ? FROM ${target.table} WHERE id = ?",
+                "SELECT ${target.stateExpression} = ? AND ${target.revisionColumn} = ? FROM ${target.table} WHERE ${target.idColumn} = ?",
                 Boolean::class.javaObjectType,
                 pin.state,
                 pin.revision,
@@ -711,6 +976,38 @@ class BusinessIdentityRepository(
                     sourceRevision = rs.getLong("source_revision"),
                     revokedAt = rs.getTimestamp("revoked_at")?.toInstant(),
                     providerId = rs.getObject("provider_id", UUID::class.java),
+                    authBindingId = rs.getObject("auth_binding_id", UUID::class.java),
+                )
+            }
+
+        val IDENTITY_LINK_INTENT_MAPPER =
+            RowMapper { rs: ResultSet, _: Int ->
+                BusinessIdentityLinkIntentRow(
+                    id = rs.getObject("id", UUID::class.java),
+                    principalId = rs.getObject("principal_id", UUID::class.java),
+                    issuer = rs.getString("issuer"),
+                    subject = rs.getString("subject"),
+                    status = rs.getString("status"),
+                    revision = rs.getLong("revision"),
+                    sourceRevision = rs.getLong("source_revision"),
+                    revokedAt = rs.getTimestamp("revoked_at")?.toInstant(),
+                )
+            }
+
+        val IDENTITY_LINK_ATTEMPT_MAPPER =
+            RowMapper { rs: ResultSet, _: Int ->
+                BusinessIdentityLinkAttemptRow(
+                    attemptId = rs.getObject("attempt_id", UUID::class.java),
+                    linkId = rs.getObject("link_id", UUID::class.java),
+                    principalId = rs.getObject("principal_id", UUID::class.java),
+                    providerId = rs.getObject("provider_id", UUID::class.java),
+                    providerRevision = rs.getLong("provider_revision"),
+                    authIdentityId = rs.getObject("auth_identity_id", UUID::class.java),
+                    authBindingId = rs.getObject("auth_binding_id", UUID::class.java),
+                    generation = rs.getLong("generation"),
+                    state = rs.getString("state"),
+                    domainReceiptId = rs.getString("domain_receipt_id"),
+                    expectedPinsJson = rs.getString("expected_pins_json"),
                 )
             }
 

@@ -34,6 +34,8 @@ class JwtAuthenticationFilter(
     private val clock: () -> Instant = Instant::now,
     private val providerRepository: AuthProviderRepository? = null,
     private val businessAuthorizer: BusinessRequestAuthorizer = BusinessRequestAuthorizer.NONE,
+    private val sharedLoginDirectory: SharedLoginDirectoryPort? = null,
+    private val auditLogger: AuditLogger? = null,
 ) : OncePerRequestFilter() {
     private val log = LoggerFactory.getLogger(JwtAuthenticationFilter::class.java)
 
@@ -132,9 +134,10 @@ class JwtAuthenticationFilter(
             val claims = jwtService.validate(jwt)
             userId = UUID.fromString(claims.subject)
             val assurance = requireAssuranceClaims(claims)
-            val authority = requireLiveAuthority(userId, assurance.mfaEpoch)
+            val authority = requireLiveAuthority(userId, assurance.mfaEpoch, request)
             val pin = requireLiveProviderPin(claims)
-            val principal = buildPrincipal(userId, claims, authority, assurance).copy(providerPin = pin)
+            val bindingPin = requireLiveBindingPin(userId, claims)
+            val principal = buildPrincipal(userId, claims, authority, assurance).copy(providerPin = pin, bindingPin = bindingPin)
             SecurityContextHolder.getContext().authentication =
                 UsernamePasswordAuthenticationToken(principal, null, emptyList())
         } catch (e: SessionExpiredException) {
@@ -179,6 +182,7 @@ class JwtAuthenticationFilter(
     private fun requireLiveAuthority(
         userId: UUID,
         tokenEpoch: Int,
+        request: HttpServletRequest,
     ): LiveSessionAuthority {
         // A user the store no longer has is not live (PrincipalLiveness, auth.md §9): the same
         // `auth.principal_deactivated` a deactivated person's session answers, cookie cleared.
@@ -188,11 +192,22 @@ class JwtAuthenticationFilter(
             when (outcome) {
                 LiveSessionAuthorityOutcome.UserMissing,
                 LiveSessionAuthorityOutcome.UserInactive,
-                -> PrincipalDeactivatedException(userId)
+                -> {
+                    PrincipalDeactivatedException(userId)
+                }
 
-                LiveSessionAuthorityOutcome.NotHuman -> SessionInvalidException("Session subject is not a person")
+                LiveSessionAuthorityOutcome.NotHuman -> {
+                    SessionInvalidException("Session subject is not a person")
+                }
 
-                LiveSessionAuthorityOutcome.MfaInvalid -> MfaRequiredException("Session MFA assurance is no longer valid")
+                LiveSessionAuthorityOutcome.LoginIdentityInactive -> {
+                    auditLoginIdentityInactive(userId, request)
+                    SessionInvalidException("The login identity of this session is no longer active")
+                }
+
+                LiveSessionAuthorityOutcome.MfaInvalid -> {
+                    MfaRequiredException("Session MFA assurance is no longer valid")
+                }
             }
         throw problem
     }
@@ -216,6 +231,26 @@ class JwtAuthenticationFilter(
             throw SessionInvalidException("Identity provider bound to this session is no longer active")
         }
         return pin
+    }
+
+    /**
+     * #1337: a provider session is valid only while the shared login directory credential it came from is still ACTIVE for
+     * this person at the pinned revision, read on primary PostgreSQL. An identity reset or a disable therefore ends it on
+     * every replica at once. A provider session without the pin (issued before it existed) signs in once more. The rule is
+     * [LiveBindingPin]'s, the one every later judgement of the same session asks (#1338 r6 S1).
+     */
+    private fun requireLiveBindingPin(
+        userId: UUID,
+        claims: SessionClaims,
+    ): LoginBindingPin? {
+        val pin = LiveBindingPin.fromClaims(claims)
+        val loginMethod = LoginMethod.fromAmr(claims[JwtService.AMR_CLAIM] as String?)
+        return when (LiveBindingPin.judge(userId, loginMethod, pin, sharedLoginDirectory)) {
+            BindingPinVerdict.NOT_CHECKED -> null
+            BindingPinVerdict.LIVE -> pin
+            BindingPinVerdict.PIN_MISSING -> throw SessionInvalidException("Provider session carries no complete identity binding pin")
+            BindingPinVerdict.BINDING_INACTIVE -> throw SessionInvalidException("Identity binding for this session is no longer active")
+        }
     }
 
     private fun buildPrincipal(
@@ -260,6 +295,24 @@ class JwtAuthenticationFilter(
         )
     }
 
+    /**
+     * #1337 r11 D5: a session the account still holds ends because its directory login no longer maps it (a disputed
+     * upgraded address, a disabled identity, a moved address). The answer is the ordinary `auth.session.invalid`; only this
+     * row says why. Written once per refused request, and the refusal clears the cookie.
+     */
+    private fun auditLoginIdentityInactive(
+        userId: UUID,
+        request: HttpServletRequest,
+    ) {
+        auditLogger?.log(
+            event = SESSION_LOGIN_IDENTITY_INACTIVE,
+            userId = userId,
+            sourceIp = clientAddressResolver.clientAddressOf(request),
+            userAgent = request.getHeader("User-Agent"),
+            details = mapOf("reason" to "login_identity_inactive"),
+        )
+    }
+
     private fun failUnavailable(
         request: HttpServletRequest,
         userId: UUID?,
@@ -279,6 +332,8 @@ class JwtAuthenticationFilter(
     }
 
     companion object {
+        /** The audit event of a session ended by its directory login (#1337 r11 D5, enums §15). */
+        const val SESSION_LOGIN_IDENTITY_INACTIVE = "auth.session.login_identity_inactive"
         private const val SECONDS_PER_HOUR = 3600L
         private const val HTTP_FORBIDDEN = 403
     }

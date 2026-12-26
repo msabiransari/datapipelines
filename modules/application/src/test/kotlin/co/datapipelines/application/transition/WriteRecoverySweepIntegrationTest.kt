@@ -339,7 +339,13 @@ class WriteRecoverySweepIntegrationTest {
         val scratch = SharedPostgres.scratchDatabase("v73_seed")
         MetadataLogins.provision(scratch.jdbcUrl, scratch.username, scratch.password)
         val migrator = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password))
-        val (before, v73) = ShippedMigrations.paths().partition { !it.endsWith("V73__write_recovery.sql") }
+        // Every other migration runs first so the seed rows have today's columns, up to V79: it alters V73's own
+        // write_transitions check (#1338) and needs V73 applied, and the seed needs nothing from it.
+        val (before, v73) =
+            ShippedMigrations
+                .paths()
+                .takeWhile { !it.endsWith("V79__browser_entry_approval.sql") }
+                .partition { !it.endsWith("V73__write_recovery.sql") }
         before.forEach { migrator.execute(MetadataLogins.migration(TestRepoFiles.read(it))) }
         val admitted = UUID.randomUUID()
         val committed = UUID.randomUUID()

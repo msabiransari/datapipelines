@@ -336,20 +336,19 @@ class SampleDataBootstrapE2eTest {
         email: String,
         context: ApplicationContext = applicationContext,
     ): Pair<UUID, UUID> {
-        val userService = context.getBean("userService")
-        val user =
-            userService.javaClass
-                .getMethod(
-                    "findOrCreateByEmail",
-                    String::class.java,
-                    String::class.java,
-                    String::class.java,
-                    String::class.java,
-                    String::class.java,
-                ).invoke(userService, email, "Demo User", null, "google", "sub-${UUID.randomUUID()}")
-                // 137: findOrCreateByEmail answers Provisioned(user, created) — unwrap the row.
-                .let { provisioned -> provisioned.javaClass.getMethod("getUser").invoke(provisioned) }
-        val userId = user.javaClass.getMethod("getId").invoke(user) as UUID
+        // The account a first claim leaves behind, with its shared-directory reservation (#1337).
+        val userId =
+            DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
+                SharedE2e.insertHumanUser(
+                    connection,
+                    email = email,
+                    displayName = "Demo User",
+                    provider = "google",
+                    providerSubject = "sub-${UUID.randomUUID()}",
+                )
+            }
+        val userRepository = context.getBean("userRepository")
+        val user = userRepository.javaClass.getMethod("findById", UUID::class.java).invoke(userRepository, userId)
 
         val workspaceService = context.getBean("workspaceService")
         val context =

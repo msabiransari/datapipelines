@@ -256,8 +256,10 @@ class ChartJudgeE2eTest : SharedOneProviderOidcE2eBase() {
             c.createStatement().use { s ->
                 s.execute("INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Chart judge')")
                 s.execute(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                        "('$ADMIN', 'admin@chartjudge.test', 'judge', 'test', 'chartjudge-$ADMIN', TRUE, FALSE)",
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                            "('$ADMIN', 'admin@chartjudge.test', 'judge', 'test', 'chartjudge-$ADMIN', TRUE, FALSE)",
+                    ),
                 )
                 s.execute(
                     "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WORKSPACE_ID', '$ADMIN', 'workspace_admin')",

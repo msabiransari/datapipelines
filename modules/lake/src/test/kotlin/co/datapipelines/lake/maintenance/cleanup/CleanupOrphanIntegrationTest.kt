@@ -1,6 +1,7 @@
 package co.datapipelines.lake.maintenance.cleanup
 
 import co.datapipelines.lake.LakeTestDb
+import co.datapipelines.lake.LeaseHandle
 import co.datapipelines.lake.LeaseKind
 import co.datapipelines.lake.LeaseOutcome
 import co.datapipelines.lake.maintenance.MaintenanceHarness
@@ -12,7 +13,9 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.sql.Connection
+import java.sql.Timestamp
 import java.time.Duration
+import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -31,7 +34,8 @@ class CleanupOrphanIntegrationTest {
 
     @AfterEach
     fun close() {
-        LakeTestDb.ownerJdbc.execute("DROP TRIGGER IF EXISTS zz_test_962_hold ON iceberg_tables")
+        LakeTestDb.ownerJdbc.execute("DROP TRIGGER IF EXISTS $GATE_TRIGGER ON iceberg_tables")
+        LakeTestDb.ownerJdbc.execute("DROP TRIGGER IF EXISTS $HOLD_TRIGGER ON iceberg_tables")
         LakeTestDb.ownerJdbc.execute("DROP FUNCTION IF EXISTS test_962_hold()")
         h.close()
     }
@@ -191,24 +195,75 @@ class CleanupOrphanIntegrationTest {
         fun landed(): String = commit.get(MaintenanceHarness.WAIT_SECONDS, TimeUnit.SECONDS)
     }
 
+    /**
+     * Starts a commit of [table] and holds it past its lease's deadline, however slowly it starts (#1388).
+     *
+     * The commit's update stops twice. At the gate, before the fence, its transaction has begun but it holds no lease row:
+     * there the generous deadline is moved to the present. The fence compares the deadline with the transaction's start, so
+     * it still passes; it then share-locks the lease row, which is why the deadline cannot be moved any later. The hold
+     * comes after it.
+     */
     private fun holdLateCommit(table: MaintenanceTable): HeldCommit {
+        createStops()
+        val deadline = h.m.dbNow() + GENEROUS
+        val outcome = LakeTestDb.leases.acquire(LeaseKind.TABLE, table.leaseName, UUID.randomUUID(), GENEROUS, deadline, "test-962-late")
+        val lease = (outcome as? LeaseOutcome.Acquired)?.lease ?: error("writer lease not acquired: $outcome")
+        val lock = LakeTestDb.connect()
+        lock.createStatement().use { it.execute("SELECT pg_advisory_lock($GATE_KEY), pg_advisory_lock($HOLD_KEY)") }
+        val held = HeldCommit(lock, CompletableFuture.supplyAsync { h.appendUnder(table, lease) })
+        return runCatching {
+            awaitStoppedAt(GATE_KEY) shouldBe true
+            val passed = endLeaseNow(lease)
+            lock.createStatement().use { it.execute("SELECT pg_advisory_unlock($GATE_KEY)") }
+            awaitStoppedAt(HOLD_KEY) shouldBe true
+            h.m.awaitDbPast(passed)
+            held
+        }.onFailure { held.release() }.getOrThrow()
+    }
+
+    /**
+     * The two stops of a pointer update: a trigger that sorts before `dp_fence` and one that runs after the row is written.
+     * A stop lifts the writer's own five-second lock timeout, so a slow test cannot end the commit it is holding; the
+     * writer's statement timeout still bounds it.
+     */
+    private fun createStops() {
         LakeTestDb.ownerJdbc.execute(
             "CREATE OR REPLACE FUNCTION test_962_hold() RETURNS trigger LANGUAGE plpgsql AS " +
-                "\$\$ BEGIN PERFORM pg_advisory_xact_lock_shared($ADVISORY_KEY); RETURN NEW; END \$\$",
+                "\$\$ BEGIN PERFORM set_config('lock_timeout', '0', true); " +
+                "PERFORM pg_advisory_xact_lock_shared(TG_ARGV[0]::bigint); RETURN NEW; END \$\$",
         )
         LakeTestDb.ownerJdbc.execute(
-            "CREATE TRIGGER zz_test_962_hold AFTER UPDATE ON iceberg_tables FOR EACH ROW EXECUTE FUNCTION test_962_hold()",
+            "CREATE TRIGGER $GATE_TRIGGER BEFORE UPDATE ON iceberg_tables FOR EACH ROW EXECUTE FUNCTION test_962_hold('$GATE_KEY')",
         )
-        val lock = LakeTestDb.connect()
-        lock.createStatement().use { it.execute("SELECT pg_advisory_lock($ADVISORY_KEY)") }
-        val ttl = Duration.ofMinutes(5)
-        val deadline = h.m.dbNow() + Duration.ofSeconds(WRITER_SECONDS)
-        val outcome = LakeTestDb.leases.acquire(LeaseKind.TABLE, table.leaseName, UUID.randomUUID(), ttl, deadline, "test-962-late")
-        val lease = (outcome as? LeaseOutcome.Acquired)?.lease ?: error("writer lease not acquired: $outcome")
-        val commit = CompletableFuture.supplyAsync { h.appendUnder(table, lease) }
-        h.m.awaitWaiter("Lock") shouldBe true
-        h.m.awaitDbPast(deadline)
-        return HeldCommit(lock, commit)
+        LakeTestDb.ownerJdbc.execute(
+            "CREATE TRIGGER $HOLD_TRIGGER AFTER UPDATE ON iceberg_tables FOR EACH ROW EXECUTE FUNCTION test_962_hold('$HOLD_KEY')",
+        )
+    }
+
+    /** Moves the expiry and the deadline of [lease] to the catalog's present, and answers that instant. */
+    private fun endLeaseNow(lease: LeaseHandle): Instant =
+        requireNotNull(
+            LakeTestDb.ownerJdbc.queryForObject(
+                "UPDATE lake_leases SET expires_at = n.at, deadline_at = n.at FROM (SELECT clock_timestamp() AS at) n " +
+                    "WHERE operation_id = ? RETURNING deadline_at",
+                Timestamp::class.java,
+                lease.operationId,
+            ),
+        ).toInstant()
+
+    /** Polls `pg_locks` until a backend waits for the advisory lock [key]; the bound is only ever reached by a failure. */
+    private fun awaitStoppedAt(key: Int): Boolean {
+        val end = System.nanoTime() + START_BOUND.toNanos()
+        while (System.nanoTime() < end) {
+            val waiting =
+                LakeTestDb.ownerJdbc.queryForObject(
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND classid = 0 AND objid = $key",
+                    Int::class.java,
+                )
+            if (waiting != 0) return true
+            Thread.sleep(POLL_MILLIS)
+        }
+        return false
     }
 
     /** Polls `pg_stat_activity` on its own connection until [count] backends wait on a lock. */
@@ -229,8 +284,16 @@ class CleanupOrphanIntegrationTest {
             .use { it.executeQuery().use { rs -> rs.next().let { rs.getInt(1) } } }
 
     private companion object {
-        const val ADVISORY_KEY = 962
-        const val WRITER_SECONDS = 2L
+        const val GATE_KEY = 1388
+        const val HOLD_KEY = 962
+
+        /** Triggers of one event run in name order: this one before `dp_fence`. */
+        const val GATE_TRIGGER = "aa_test_962_gate"
+        const val HOLD_TRIGGER = "zz_test_962_hold"
+
+        /** The late writer's lease: far longer than its append can take to start. */
+        val GENEROUS: Duration = Duration.ofMinutes(5)
+        val START_BOUND: Duration = Duration.ofSeconds(60)
         const val POLL_MILLIS = 50L
         const val ORPHANS = 5_000
         const val MILLIS = 1000

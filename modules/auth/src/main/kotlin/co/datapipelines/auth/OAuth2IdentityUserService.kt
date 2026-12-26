@@ -1,5 +1,6 @@
 package co.datapipelines.auth
 
+import org.slf4j.LoggerFactory
 import org.springframework.core.ParameterizedTypeReference
 import org.springframework.http.MediaType
 import org.springframework.http.RequestEntity
@@ -33,6 +34,9 @@ import org.springframework.web.client.RestOperations
  * | `picture` | user-info `picture`, else `avatar_url` |
  * | `email`, `email_verified` | with `emails-uri`: that endpoint's PRIMARY row and its `verified` flag; else as user-info returned them |
  *
+ * With a provider registry row (#1337 r11 D2) the emails endpoint is the ROW's, the one the reviewed contract pinned: a row
+ * without one gives no `email` at all, and a configured `emails-uri` that disagrees with the row gives none either.
+ *
  * With `emails-uri` the user-info `email` is DISCARDED: GitHub's is the public profile
  * address, neither verified nor necessarily the account's — provisioning is keyed on email
  * (§4.2), so trusting it would let anyone who types a victim's address into their public
@@ -53,8 +57,11 @@ class OAuth2IdentityUserService(
         },
     private val providerRepository: AuthProviderRepository? = null,
 ) : OAuth2UserService<OAuth2UserRequest, OAuth2User> {
+    private val log = LoggerFactory.getLogger(OAuth2IdentityUserService::class.java)
+
     override fun loadUser(userRequest: OAuth2UserRequest): OAuth2User {
         val registration = userRequest.clientRegistration
+        requireVerifiedNamespace(registration.registrationId)
         val nameAttribute = registration.providerDetails.userInfoEndpoint.userNameAttributeName
         val loaded =
             try {
@@ -73,16 +80,13 @@ class OAuth2IdentityUserService(
         if (attributes["name"] == null) attributes["name"] = attributes["login"]
         if (attributes["picture"] == null) attributes["picture"] = attributes["avatar_url"]
 
-        val emailsUri =
-            providerRepository
-                ?.findProviderByRegistrationId(registration.registrationId)
-                ?.emailsUri
-                ?.takeIf { it.isNotBlank() }
-                ?: authProperties.oidcProvider(registration.registrationId)?.emailsUri?.takeIf { it.isNotBlank() }
-        if (emailsUri != null) {
+        val evidence = emailEvidence(registration.registrationId)
+        if (evidence != EmailEvidence.UserInfo) {
             attributes.remove("email")
             attributes.remove("email_verified")
-            primaryEmail(emailsUri, userRequest.accessToken)?.let { (email, verified) ->
+        }
+        if (evidence is EmailEvidence.Endpoint) {
+            primaryEmail(evidence.uri, userRequest.accessToken)?.let { (email, verified) ->
                 attributes["email"] = email
                 attributes["email_verified"] = verified
             }
@@ -91,6 +95,62 @@ class OAuth2IdentityUserService(
         // The delegate refuses a registration without a user-name attribute before it loads a user.
         val subjectAttribute = checkNotNull(nameAttribute) { "the registration names no user-name attribute" }
         return DefaultOAuth2User(user.authorities, present, subjectAttribute)
+    }
+
+    /**
+     * With a registry, the access token goes to the user-info and emails endpoints only while the registration's identity
+     * namespace is verified at its current revision (#1337 r14 N2). The error is the one Spring gives for a registration
+     * that is not available, so neither the public answer nor the audit row says why.
+     */
+    private fun requireVerifiedNamespace(registrationId: String) {
+        val repository = providerRepository ?: return
+        val row = repository.findProviderByRegistrationId(registrationId)
+        if (row != null && repository.hasVerifiedNamespace(row)) return
+        log.warn(UNVERIFIED_SIGN_IN_REFUSED, registrationId)
+        throw OAuth2AuthenticationException(OAuth2Error(REGISTRATION_UNAVAILABLE))
+    }
+
+    /**
+     * Where this sign-in's email evidence comes from (#1337 r11 D2). With a registry row, only the row's emails endpoint:
+     * a row that names none gives no evidence, and a configured endpoint that disagrees with the row gives none either
+     * (fail closed; the log line names the registration, never an address). Without a registry row (slice and unit
+     * wiring), the configured endpoint as before, else the user-info answer.
+     */
+    private fun emailEvidence(registrationId: String): EmailEvidence {
+        val configured = authProperties.oidcProvider(registrationId)?.emailsUri?.takeIf { it.isNotBlank() }
+        val row = providerRepository?.findProviderByRegistrationId(registrationId)
+        val registered = row?.emailsUri?.takeIf { it.isNotBlank() }
+        return when {
+            row == null -> {
+                configured?.let { EmailEvidence.Endpoint(it) } ?: EmailEvidence.UserInfo
+            }
+
+            configured != null && configured != registered -> {
+                log.warn("event=auth.oauth2.emails_uri_mismatch registration_id={} outcome=no_email_evidence", registrationId)
+                EmailEvidence.None
+            }
+
+            registered == null -> {
+                EmailEvidence.None
+            }
+
+            else -> {
+                EmailEvidence.Endpoint(registered)
+            }
+        }
+    }
+
+    private sealed interface EmailEvidence {
+        /** The user-info answer's own `email` and `email_verified` (no registry row and no configured endpoint). */
+        data object UserInfo : EmailEvidence
+
+        /** No email evidence at all: the first claim is refused as `missing_email`. */
+        data object None : EmailEvidence
+
+        /** The primary row of this emails endpoint. */
+        data class Endpoint(
+            val uri: String,
+        ) : EmailEvidence
     }
 
     /** The primary row of the emails endpoint as (address, verified), or null when there is none. */
@@ -156,6 +216,9 @@ class OAuth2IdentityUserService(
 
         /** Spring's own code for a malformed user-info answer, reused for the missing subject. */
         const val INVALID_USER_INFO_RESPONSE = "invalid_user_info_response"
+
+        /** Spring's own code for a callback whose registration is not available (`OAuth2LoginAuthenticationFilter`). */
+        const val REGISTRATION_UNAVAILABLE = "client_registration_not_found"
 
         private val ROWS = object : ParameterizedTypeReference<List<Any?>>() {}
     }

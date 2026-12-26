@@ -1,9 +1,9 @@
 # Observability Specification
 
-**Status:** v1.111 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
+**Status:** v1.113 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-21
+**Last updated:** 2026-12-22
 
 ---
 
@@ -642,6 +642,20 @@ A reusable result is computed once and bound to every execution that asked for i
 | WARN | `result.recovery_postponed` | One waiter or attempt could not be settled; the next tick retries it. The others of the pass go on, unless a store stopped answering | `of`, `id`, `error` |
 | WARN | `result.retention_cleanup_failed` | (#1287) The start-up or periodic recheck of retained results failed; the next one retries | `error` |
 
+#### 3.4AD The shared login directory events (#1337)
+
+Every change of the shared login directory writes its `auth_directory_audit` row ([Metadata DB §4.95](metadata-db.md#495-auth_directory_audit-1337-v78)); these lines are the operational record when the store itself did not answer. No line carries an address, a subject or the side that holds one.
+
+| Level | `event=` | When | Fields |
+|---|---|---|---|
+| WARN | `auth.directory.duplicate_key` | Two writers claimed the same address or credential at once and PostgreSQL refused the second. The caller gets the ordinary refusal | `intent`, `type` |
+| WARN | `auth.directory.unavailable` | The directory transaction failed for a reason other than a conflict; nothing was changed. **Alert on repetition:** new sign-ups and account changes are refused while it lasts | `intent`, `type` |
+| WARN | `auth.directory.audit_failed` | A refusal was decided but its audit row could not be written; the refusal stands | `intent`, `type` |
+
+Entry approvals and entries (#1338) add no log line. Each approval or withdrawal writes its `auth_registry_audit` row (`entry.approve`, `entry.withdraw`) naming the owning provider and, in `approval_id`, the approval it changed; a refusal that names an approval of another provider, or one that does not exist, records no `approval_id`. Each bind or end writes its `business_auth.audit_events` row (`client_entry.bind`, `client_entry.end`) with the client as target. The System row carries no details; the Business row's details hold only `target_id` and `approval_id`. Neither carries an origin, a return address, a credential or a login identifier.
+
+The upgrade steps write audit rows, not log lines: `provider.namespace_backfill` in `auth_registry_audit`, and `directory.reconciliation` (its details carry the expected, present and observed counts, `conflicts`, `missing_sources`, `missing_bindings` and `business_inventory_lost`, never an address or a subject) and `directory.repair` in `auth_directory_audit` ([Metadata DB §7.17](metadata-db.md#717-rolling-back-v78-publicauth_-shared-login-directory-and-business-v3-1337)).
+
 ### 3.5 Log destination
 
 - **Stdout** by default — collected by container runtime (Docker / k8s) and shipped to the operator's log aggregator (CloudWatch, Stackdriver, Loki, ELK, etc.).
@@ -893,6 +907,11 @@ The audit log captures **who did what when** for compliance / forensic purposes.
 
 A row carries `correlation_id`, `before_revision`, `after_revision`, `reason_code` ([Enums §64.1](enums.md#641-why-a-business-command-resolution-or-setup-attempt-was-refused)) and, for setup, the operator and reviewer. It never carries a setup proof, its digest, or a credential. When the row of a refusal can not be written, the caller gets `IMPAIRED`, `audit_unavailable`, and one ERROR line, `Business audit row not stored`, carries the action, the correlation id and the exception class; a refusal never turns into a success. With no `business_auth` schema there is nowhere to write, and `dp-admin` reports on stderr only.
 
+Business tenant hold reconciliation appends "business.assignment_hold.released" when the last required reduction has
+settled and the remaining intervals are disjoint. The event records the tenant and principal, surviving assignment IDs,
+the settlement receipt and the authorization revision change. The command audit and release event share the original
+correlation ID. The release event and its receipt link commit with the hold removal.
+
 ---
 
 ## 8. Error Reporting
@@ -980,6 +999,8 @@ This is a construction rule, not a filter — the redacting encoder covers logs,
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-23 | v1.113 | 1338 (#1338, browser entry approval) | **§3.4AD:** the audit rows of entry approvals and Business client entries; no new log event. |
+| 2026-12-22 | v1.112 | 1337 (#1337, shared login directory) — renumbered at merge after #1022's v1.111 | New **§3.4AD**: the three `auth.directory.*` lines, and the details of the upgrade audit rows. |
 | 2026-12-21 | v1.111 | 1022 (#1022) — renumbered at merge after #1020's v1.110 | **§3.4C** gains INFO `lake.generation_retired` (`datasource`, `generation`, `trigger` with closed 13-value cause set) emitted once per actual `LAKE` generation retirement outside the pool map lock; **§3.4A** `datasource.pool_invalidated_remotely` documents bounded comparison for foreign `projection_repair` envelopes and unconditional `peer_invalidation` retirement for all other causes. |
 | 2026-12-21 | v1.110 | 1020 (#1020) — renumbered at merge after #1019's v1.109 | **§3.4Y** gains WARN `lake.maintenance.compaction_engine_failed`: an unexpected failure of a compaction run's scratch database (its open or a group's `COPY`), with the group's input bytes, the grant, the failure's class and SQL state, and one fixed category word; never the engine's text. |
 | 2026-12-21 | v1.109 | 1019 (#1019) — renumbered at merge after #1015's v1.108 | **§3.4Y** gains WARN `lake.maintenance.compaction_unavailable`: once at startup when the enabled compaction bean is built with a zero declaration ceiling (`admission.max-delivery-bytes × staging-expansion-factor` equals `scratch-bytes`), with `ceiling_bytes`, `scratch_bytes`, `max_delivery_bytes` and `staging_expansion_factor`. |

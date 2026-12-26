@@ -1,5 +1,7 @@
 package co.datapipelines.auth
 
+import ch.qos.logback.classic.Logger
+import co.datapipelines.logcapture.SnapshotListAppender
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.longs.shouldBeLessThan
 import io.kotest.matchers.maps.shouldNotContainKey
@@ -7,16 +9,20 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
+import io.mockk.every
+import io.mockk.mockk
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.slf4j.LoggerFactory
 import org.springframework.security.oauth2.client.registration.ClientRegistration
 import org.springframework.security.oauth2.client.userinfo.OAuth2UserRequest
 import org.springframework.security.oauth2.core.AuthorizationGrantType
 import org.springframework.security.oauth2.core.OAuth2AccessToken
 import org.springframework.security.oauth2.core.OAuth2AuthenticationException
 import java.time.Instant
+import java.util.UUID
 import kotlin.time.TimeSource
 
 /**
@@ -41,16 +47,32 @@ class OAuth2IdentityUserServiceTest {
     @AfterAll
     fun close() = stub.close()
 
-    private fun service(emailsUri: String? = "${stub.base}${OAuth2ProviderStub.EMAILS}") =
-        OAuth2IdentityUserService(
-            AuthProperties(
-                oidc =
-                    AuthProperties.Oidc(
-                        listOf(AuthProperties.Provider(name = "github", protocol = "oauth2", emailsUri = emailsUri)),
-                        providerReadTimeoutSeconds = 1,
-                    ),
-            ),
-        )
+    private fun service(
+        emailsUri: String? = "${stub.base}${OAuth2ProviderStub.EMAILS}",
+        registered: AuthProviderRow? = null,
+        namespaceState: String? = AuthProviderNamespaceRow.STATE_VERIFIED,
+    ) = OAuth2IdentityUserService(
+        AuthProperties(
+            oidc =
+                AuthProperties.Oidc(
+                    listOf(AuthProperties.Provider(name = "github", protocol = "oauth2", emailsUri = emailsUri)),
+                    providerReadTimeoutSeconds = 1,
+                ),
+        ),
+        providerRepository =
+            registered?.let { row ->
+                val id = row.id
+                val revision = row.revision
+                val namespace =
+                    namespaceState?.let { state ->
+                        mockk<AuthProviderNamespaceRow> { every { isVerified } returns (state == AuthProviderNamespaceRow.STATE_VERIFIED) }
+                    }
+                mockk<AuthProviderRepository> {
+                    every { findProviderByRegistrationId("github") } returns row
+                    every { findProviderNamespace(id, revision) } returns namespace
+                }
+            },
+    )
 
     private fun request(nameAttribute: String = "id"): OAuth2UserRequest {
         val registration =
@@ -166,10 +188,82 @@ class OAuth2IdentityUserServiceTest {
         failureOf { service().loadUser(request(nameAttribute = "uuid")) } shouldBe OAuth2IdentityUserService.INVALID_USER_INFO_RESPONSE
     }
 
+    @Test
+    fun `with a registry row the email proof comes only from the row's emails endpoint (#1337 r11 D2)`() {
+        val emails = "${stub.base}${OAuth2ProviderStub.EMAILS}"
+
+        // The row's endpoint is read even when the configuration names none.
+        val pinned = service(emailsUri = null, registered = registryRow(emails)).loadUser(request())
+        pinned.attributes["email"] shouldBe "Octo-Alice@Datapipelines.CO"
+        pinned.attributes["email_verified"] shouldBe true
+        stub.requestsTo(OAuth2ProviderStub.EMAILS).size shouldBe 1
+        stub.recorded.clear()
+
+        // A row that names no emails endpoint gives no email evidence: the public user-info address is not proof.
+        val none = service(emailsUri = null, registered = registryRow(null)).loadUser(request())
+        none.attributes shouldNotContainKey "email"
+        none.attributes shouldNotContainKey "email_verified"
+        stub.requestsTo(OAuth2ProviderStub.EMAILS).size shouldBe 0
+    }
+
+    @Test
+    fun `a configured emails endpoint that disagrees with the registry row gives no email evidence and logs no address`() {
+        val emails = "${stub.base}${OAuth2ProviderStub.EMAILS}"
+        val logs = SnapshotListAppender().apply { start() }
+        val logger = LoggerFactory.getLogger(OAuth2IdentityUserService::class.java) as Logger
+        logger.addAppender(logs)
+        val user =
+            try {
+                service(emailsUri = emails, registered = registryRow("$emails/elsewhere")).loadUser(request())
+            } finally {
+                logger.detachAppender(logs)
+            }
+
+        user.attributes shouldNotContainKey "email"
+        user.attributes shouldNotContainKey "email_verified"
+        stub.requestsTo(OAuth2ProviderStub.EMAILS).size shouldBe 0
+        val line = logs.messages().single { it.contains("auth.oauth2.emails_uri_mismatch") }
+        line shouldContain "registration_id=github"
+        line shouldNotContain "@"
+    }
+
+    /** #1337 r14 N2: the access token goes nowhere, not even to user-info, while the registration's namespace is not verified. */
+    @Test
+    fun `an unverified registration gets no user-info and no emails request, and the log names the registration only`() {
+        val emails = "${stub.base}${OAuth2ProviderStub.EMAILS}"
+        val logs = SnapshotListAppender().apply { start() }
+        val logger = LoggerFactory.getLogger(OAuth2IdentityUserService::class.java) as Logger
+        logger.addAppender(logs)
+        val states = listOf(AuthProviderNamespaceRow.STATE_QUARANTINED, AuthProviderNamespaceRow.STATE_DISPUTED, null)
+        try {
+            states.forEach { state ->
+                failureOf {
+                    service(emailsUri = null, registered = registryRow(emails), namespaceState = state).loadUser(request())
+                } shouldBe OAuth2IdentityUserService.REGISTRATION_UNAVAILABLE
+            }
+        } finally {
+            logger.detachAppender(logs)
+        }
+
+        stub.recorded.size shouldBe 0
+        logs.messages() shouldBe List(states.size) { "event=auth.provider.sign_in_refused registration_id=github" }
+    }
+
+    private fun registryRow(emailsUri: String?): AuthProviderRow =
+        mockk<AuthProviderRow> {
+            every { id } returns UUID.fromString("00000000-0000-4000-8000-000000000655")
+            every { revision } returns 1L
+            every { this@mockk.emailsUri } returns emailsUri
+        }
+
     private companion object {
         const val OK = 200
         const val SERVER_ERROR = 500
-        const val DELAY_MILLIS = 3000L
-        const val BUDGET_MILLIS = 2000L
+
+        /** The stub holds its answer this long: only the client's read timeout can end the request inside [BUDGET_MILLIS]. */
+        const val DELAY_MILLIS = 30_000L
+
+        /** Far above the one-second read timeout, so a loaded machine stays inside it; far below [DELAY_MILLIS] (#1393). */
+        const val BUDGET_MILLIS = 10_000L
     }
 }

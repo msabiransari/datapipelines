@@ -37,11 +37,15 @@ class MfaConfiguration {
         mfaRepository: MfaRepository,
         workspaceService: WorkspaceService,
         userService: UserService,
+        userRepository: UserRepository,
         jwtService: JwtService,
         auditLogger: AuditLogger,
         mailNotices: MailNotices,
         @Qualifier("metadataTransactionManager") transactionManager: PlatformTransactionManager,
         providerRepository: ObjectProvider<AuthProviderRepository>,
+        sharedLoginDirectory: ObjectProvider<SharedLoginDirectoryPort>,
+        invitationRepository: WorkspaceInvitationRepository,
+        authCache: AuthCache,
     ): MfaLoginCompletion =
         MfaLoginCompletion(
             repository = mfaRepository,
@@ -52,6 +56,9 @@ class MfaConfiguration {
             mailNotices = mailNotices,
             transactionManager = transactionManager,
             signInGate = providerRepository.getIfAvailable()?.let { ProviderSignInGate(it, transactionManager) },
+            sharedLoginDirectory = sharedLoginDirectory.getIfAvailable(),
+            userRepository = userRepository,
+            invitations = LoginInvitationConsumer(invitationRepository, authCache, auditLogger),
         )
 
     @Suppress("LongParameterList") // wiring bean: every parameter is a declared @Bean reference

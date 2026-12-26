@@ -1,9 +1,9 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.99 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.111 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
-**Last updated:** 2026-12-25
+**Last updated:** 2026-12-26
 
 ---
 
@@ -33,7 +33,7 @@ This spec defines the **complete physical schema** for the app's own metadata Po
 - **Encryption** uses `BYTEA` for ciphertext (AES-256-GCM, see [Datasources spec](datasources.md#7-credential-storage)).
 - **Naming**: `snake_case` for all identifiers. Table names are plural (`users`, `pipelines`). Column names are singular (`email`, `created_at`).
 - **Foreign keys** use `ON DELETE CASCADE` for child tables that don't make sense without their parent (e.g., `pipeline_versions` without `pipelines`). Use `ON DELETE RESTRICT` (default) for reference columns (e.g., `owner_id` in `pipelines` — don't delete a user who owns pipelines).
-- **`updated_at` maintenance:** every table that has an `updated_at` column gets it set **by the application, in the `SET` clause of every `UPDATE` statement** (`updated_at = NOW()`). There are **no triggers** in this schema — no `BEFORE UPDATE` trigger, no `moddatetime` extension — with ONE named exception: V53's four on the Iceberg catalog tables ([§4.43](#443-iceberg_tables), [§4.44](#444-iceberg_namespace_properties)), the lake's lease fence and revision log, which guard writes made by a library DP does not control. Rationale: a trigger hides a write from the statement that caused it, and this schema is small enough that the discipline is a code-review item, not an operational risk. The `DEFAULT NOW()` on the column covers INSERT only. An UPDATE that forgets `updated_at` is a bug in the repository method.
+- **`updated_at` maintenance:** every table that has an `updated_at` column gets it set **by the application, in the `SET` clause of every `UPDATE` statement** (`updated_at = NOW()`). There are **no triggers** in this schema — no `BEFORE UPDATE` trigger, no `moddatetime` extension — with two named exceptions: V53's four on the Iceberg catalog tables ([§4.43](#443-iceberg_tables), [§4.44](#444-iceberg_namespace_properties)), the lake's lease fence and revision log, which guard writes made by a library DP does not control; and V78's one reserved-name guard on `auth_providers` ([§4.86](#486-auth_providers-1293-v77), #1337 r18 D1), which refuses a name and writes nothing. Rationale: a trigger hides a write from the statement that caused it, and this schema is small enough that the discipline is a code-review item, not an operational risk. The `DEFAULT NOW()` on the column covers INSERT only. An UPDATE that forgets `updated_at` is a bug in the repository method.
 - **Immutable tables carry no `updated_at`** (`execution_events`, `audit_log`) — see the per-table notes. Since V6 the version tables carry one **narrowly**: `pipeline_versions` / `template_versions` record the last DRAFT write in `updated_at`/`updated_by` (the 409 conflict details of [versioning §4.2](versioning.md)); a release or discard does not restamp it, and RELEASED/DISCARDED rows are never UPDATEd otherwise (versioning §3.1's amended immutability discipline).
 
 ---
@@ -144,14 +144,17 @@ CREATE TABLE users (
     last_login_at       TIMESTAMPTZ,
     new_user_notice_pending BOOLEAN NOT NULL DEFAULT FALSE, -- V71, first verified social sign-in
     kind                TEXT        NOT NULL DEFAULT 'human',  -- V34 (#215): 'human' | 'service' (a key's own identity) | 'system'
+    auth_identity_id    UUID,                                 -- V78 (#1337): the person's login reservation, NULL for service and system rows
+    auth_identity_side  TEXT,                                 -- V78 (#1337): always 'system' for a person
     CONSTRAINT chk_users_kind CHECK (kind IN ('human', 'service', 'system'))
+    -- V78: chk_users_human_auth_identity, chk_users_human_reserved_email, uq_users_auth_identity_id, fk_users_auth_identity
 );
 
 CREATE UNIQUE INDEX uq_users_provider_subject ON users(provider, provider_subject);
 ```
 
 **Notes:**
-- `email` is UNIQUE — one account per email, regardless of provider. If a user logs in via Google first, then Okta with the same email, the record is updated (provider switches). The UNIQUE constraint's implicit index (`users_email_key`) is the login lookup path; no separate index is created.
+- `email` is UNIQUE — one account per email, regardless of provider. A sign-in through a second provider with the same address is refused; only an identity reset re-links an account ([Auth §4.2](auth.md#42-user-provisioning)). Since V78 (#1337) a person's row also needs its reservation in `auth_identities` (`auth_identity_id`, `auth_identity_side`): the columns have no default, so a writer that does not know the directory can not insert a person, and an address held by Business can not be inserted here. The UNIQUE constraint's implicit index (`users_email_key`) is the login lookup path; no separate index is created.
 - `(provider, provider_subject)` is also UNIQUE — one record per OIDC identity.
 - `provider` is free text (no CHECK constraint) — stores whatever OIDC registration name the deployment configured, or one of two placeholders with meaning: `'bootstrap'` (pre-provisioned, never logged in — [Auth §4.4](auth.md#44-bootstrap-admin)) and `'local'` (admin-created local account — [Auth §5A.1](auth.md#5a1-accounts)). See [Auth spec §5.1](auth.md#51-provider-configuration-generic).
 - `is_active` is **read on every authenticated request**, not only at login: both the JWT filter and the API-key filter re-check it through the 60-second lookup cache described in [Auth §11.4](auth.md#114-api-key-validation-cache) (D13). Deactivating a user therefore takes effect within ~1 minute without any token revocation step. Practical consequence for this table: reads of `users` by `id` are hot and cached — do not add columns whose staleness for 60s would be unsafe.
@@ -1808,7 +1811,7 @@ CREATE TRIGGER dp_revlog_drop AFTER DELETE ON iceberg_tables FOR EACH ROW EXECUT
 - **The library's shape, byte for byte** — `VARCHAR(n)` against §2's `TEXT` rule, no `created_at`, no surrogate id — because the library reads and writes these columns and a drift is a catalog the library rejects or silently re-shapes. The boot check (`LakeBootCheck`, configuration.md §7) refuses a column list that is not this one.
 - **The fence (`dp_fence`, record §8a).** A write needs the session's `dp.lease_token` and `dp.operation_id` (else SQLSTATE `DP001`), a catalog whose `lake_control.mode` is not `restoring` (else `DP002`), and a live, undeadlined lease of THAT operation on `<namespace>.<table>`, read `FOR SHARE` in the same statement — the lock a takeover's UPDATE of the lease row waits on. A rename needs the lease on the OLD name too. The two session settings are set by `FencedJdbcClientPool` on connections it opens for one lease holder and closes at release (owner ruling 2026-11-02, record form); DP's own pool never carries them.
 - **The revision log (`dp_revlog`, `dp_revlog_drop`)** writes [§4.47](#447-lake_table_revisions) inside the commit's own transaction, so the log is complete by construction.
-- These are the schema's only triggers besides [§4.44](#444-iceberg_namespace_properties)'s fence (§2): they guard writes made by a library DP does not control, which no repository method can reach.
+- These are the schema's only triggers besides [§4.44](#444-iceberg_namespace_properties)'s fence and V78's reserved-name guard on `auth_providers` (§2): they guard writes made by a library DP does not control, which no repository method can reach.
 
 ### 4.44 `iceberg_namespace_properties`
 
@@ -2538,7 +2541,7 @@ CREATE TABLE public.write_fences (
 **Notes:**
 - `fence_key` is a 32-byte domain-separated HMAC-SHA256 digest of authority namespace, dimension (`client`, `principal`, `actor`, `session`, `grant`, `operation_binding`, `delegation`, `upstream_authority`), and stable target IDs.
 - All fence locks are acquired in unsigned byte order (`FOR SHARE` for admission, `FOR UPDATE` for closure/transitions) before touching `write_admissions`; locks are never upgraded.
-- No triggers (V53 lake catalog remains the only trigger set in the metadata database). Guarded repository updates enforce epoch-matched state transitions.
+- No triggers (V53's lake catalog set and V78's reserved-name guard on `auth_providers` remain the only triggers in the metadata database). Guarded repository updates enforce epoch-matched state transitions.
 
 ### 4.66 `write_admissions`
 
@@ -3130,7 +3133,9 @@ Singleton environment-local registry state row (`singleton_key = 1`) controlling
 
 ### 4.86 `auth_providers` (#1293, V77)
 
-Shared identity provider registry (`protocol IN ('oidc', 'oauth2')`, `state IN ('ACTIVE', 'DISABLED', 'REVOKED')`, `system_enabled`, `issuer_uri` unique for OIDC via `uq_auth_providers_oidc_issuer`, `scopes_json`, `picture_hosts_json`, `approved_redirects_json`, `approved_origins_json`, `client_secret_sealed` AES-256-GCM bound to provider ID + `credential_version`, `encryption_key_version`, `current_version`, `revision`). Applied on both standalone and Business-enabled installations with zero FKs into `business_auth`.
+Shared identity provider registry (`protocol IN ('oidc', 'oauth2')`, `state IN ('ACTIVE', 'DISABLED', 'REVOKED')`, `system_enabled`, `issuer_uri` unique for OIDC via `uq_auth_providers_oidc_issuer`, `scopes_json`, `picture_hosts_json`, `approved_redirects_json`, `approved_origins_json`, `client_secret_sealed` AES-256-GCM bound to provider ID + `credential_version`, `encryption_key_version`, `current_version`, `revision`). Applied on both standalone and Business-enabled installations with zero FKs into `business_auth`. V79 adds `trust_revision BIGINT NOT NULL CHECK (trust_revision >= 1)`, backfilled from each provider's existing `revision` and initialized to one for new providers. It advances with a committed trust replacement or provider reduction. Management writes, provider version and namespace history, management sign-in and MFA continue to use the existing revision fields.
+
+**Reserved names (#1337 r17 X3, r18 D1).** From V78 on no provider is registered under `bootstrap`, `local`, `system` or `key`, the `users.provider` values the system writes itself (every released version already refuses them in configuration). V78 adds one row trigger, `trg_auth_providers_reserved_registration_id` (`BEFORE INSERT OR UPDATE OF registration_id`, function `public.auth_providers_refuse_reserved_registration_id()`, no `EXECUTE` for the runtime login), that raises SQLSTATE `23514` (`check_violation`, constraint name `chk_auth_providers_reserved_registration_id`) when the new `registration_id` is one of the four, for every login, the migration login included. It is a trigger and not a CHECK on purpose: it judges only a statement that inserts a row or sets its `registration_id`, so V79's trust backfill and any later migration that updates every provider row pass. A row that already carries such a name (only a database written by a build before V78 can hold one) is therefore not frozen by the database but by the registry: every System provider command on it (edit, enable, disable, namespace change, revoke) answers `invalid_registration_id` before any write, `SystemProviderPlans.create` and the configuration import refuse the four names, and such a provider signs nobody in (`provider_unavailable`). A rename of such a row to a proper name by the migration login passes the trigger; no block does it.
 
 ### 4.87 `auth_provider_versions` (#1293, V77)
 
@@ -3146,24 +3151,62 @@ Idempotent command receipts for System provider registry mutations (`command_ide
 
 ### 4.89 `auth_registry_audit` (#1293, V77)
 
-Append-only audit trail for shared provider registry mutations and startup configuration drift (`action`, `outcome`, `reason_code`, `before_revision`, `after_revision`, `details_json`).
+Append-only audit trail for shared provider registry mutations and startup configuration drift (`action`, `outcome`, `reason_code`, `before_revision`, `after_revision`, `details_json`). V79 (#1338) adds `approval_id UUID NULL` (`fk_auth_registry_audit_approval` to [§4.96](#496-auth_entry_approvals-1338-v79), partial index `idx_auth_registry_audit_approval`): an entry approval event names both the owning provider (`provider_id`) and the approval it changed. A refusal that names an approval of another provider, or none that exists, records no `approval_id`; one that names a provider that does not exist records no `provider_id`.
 
 **Grants (#1293 round 2, R2-D10).** The runtime login has no `DELETE` and no `TRUNCATE` on any registry table. `auth_registry_audit` and `auth_provider_versions` are `SELECT, INSERT` only; `auth_registry_state`, `auth_providers` and `auth_registry_commands` are `SELECT, INSERT, UPDATE`.
 
-### 4.90 `system_config_state` (#1360, V78)
+### 4.90 `auth_provider_namespaces` (#1337, V78)
+
+Verified subject-space classification per `(provider_id, provider_revision)` (`namespace_kind IN ('oidc_issuer', 'oauth2_provider', 'unclassified')`, `namespace_value`, `subject_rule_id`, `evidence_revision`, `state IN ('VERIFIED', 'DISPUTED', 'QUARANTINED')`). An OIDC provider's subject space is its issuer. A plain OAuth 2.0 provider has its own, unless verified evidence says it shares an OIDC issuer's subjects. A provider change that would split or dispute the subject space of reserved credentials is refused ([Enums](enums.md)). Runtime holds `SELECT, INSERT, UPDATE` (no `DELETE`/`TRUNCATE`).
+
+### 4.91 `auth_identities` (#1337, V78)
+
+Cross-side human login email ownership (`normalized_email` unique across System and Business, `side IN ('system', 'business')`, `local_account_id`, `state IN ('PENDING', 'ACTIVE', 'DISABLED', 'QUARANTINED', 'REVOKED')`, `ever_active`, `generation` from `auth_directory_generation_seq`, `revision`, `intent_id`). Refuses reserved service/system domains (`system@system.invalid`, `*@keys.invalid`). Composite unique `(id, side, local_account_id, normalized_email)` is referenced by `public.users(auth_identity_id, auth_identity_side, id, email)` (`fk_users_auth_identity`); human `public.users` rows require non-null `auth_identity_id` and `auth_identity_side = 'system'` (`chk_users_human_auth_identity`).
+
+### 4.92 `auth_identity_bindings` (#1337, V78)
+
+Cross-side external credential ownership keyed by unique `(namespace_kind, namespace_value, subject)` (`identity_id`, `side`, `local_account_id`, `provider_id`, `provider_revision`, `state`, `ever_active`, `generation`, `revision`, `intent_id`). One active System binding per `local_account_id` (`uq_auth_identity_bindings_system_active`); Business allows multiple distinct verified bindings per principal (School A6). Referenced by `business_auth.identity_links(auth_binding_id, auth_binding_side, principal_id, namespace_kind, issuer, subject)` (`fk_business_identity_links_binding`) and pinned on `member_mfa_challenges(auth_binding_id, auth_binding_revision)`.
+
+### 4.93 `auth_directory_readiness` (#1337, V78)
+
+Singleton (`singleton_key = 1`) migration and reconciliation gate (`phase IN ('HELD', 'READY')`, `inventory_generation`, `checkpoint`, bidirectional System/Business expected and observed counts, `baseline_identity_digest` (the SHA-256 digest of the ordered staged source kinds and IDs), `outstanding_conflicts`, `quarantined_count`, `business_schema_detected`, `business_inventory_missing` (signs of an earlier Business installation without its links when V78 staged; never cleared), `hold_reason`, `revision`). Every directory writer holds this row `FOR SHARE` until it commits, and PostgreSQL requires `UPDATE` on one column for that lock, so the runtime holds `SELECT` and `UPDATE (singleton_key)`; `chk_auth_directory_readiness_singleton` pins that column to `1`, so the grant changes no value. `phase`, the counts and `hold_reason` are written only by the migration login (`dp_migrator`) through `V78__shared_login_directory_reconcile.sql`. While `HELD`, claiming an address or credential and enabling an account are refused; bound accounts still sign in, and reset, disable, link revoke and principal close still work.
+
+### 4.94 `auth_directory_inventory` (#1337, V78)
+
+Migration-staged inventory of legacy human `public.users` and `business_auth.identity_links` rows keyed by `(inventory_generation, source_kind, source_id)` with explicit reconciliation dispositions (`STAGED`, `RECONCILED`, `QUARANTINED_NO_EMAIL`, `CONFLICT_*`). `witnessed_issuer` and `witnessed_subject` hold the credential V78 found on the source, the same pair as `raw_issuer` and `raw_subject` at staging; only V78 and the restore of a lost row (runbook block E) write them. A repair may replace the `raw_*` pair (block B) or accept another one (block G), and the witnessed credential stays reserved for good all the same, unless the row settled as `source_removed` ([§7.17](#717-rolling-back-v78-publicauth_-shared-login-directory-and-business-v3-1337)). `decision_audit_id`, `decision_revision`, `decision_previous_disposition` and `decision_outcome` (`released`, `source_removed`) hold the row's latest repair decision, all four or none (`chk_auth_directory_inventory_decision`); [§7.17](#717-rolling-back-v78-publicauth_-shared-login-directory-and-business-v3-1337) says how they are accepted. `decision_accepted_issuer` and `decision_accepted_subject` hold the credential an accepted repair decision names (runbook block G), both or neither, and both only with an explicit `released` outcome, even at revision 1 (`chk_auth_directory_inventory_accepted`). For a Business link the pair is the link's issuer and subject; for a person it is `users.provider` (the registration ID) and `users.provider_subject`. A staged link, or a staged person with a directory reference, that now names another credential is held, and that credential is admitted only through them. The reconciliation never rewrites the staged `raw_issuer` and `raw_subject` of either side (#1337 r11 D4, r13 M2); only block B, an operator's repair, sets them. Runtime holds `SELECT` only, so it can neither create nor change a decision.
+
+### 4.94a `auth_directory_legacy_registrations` (#1337, V78)
+
+Pinned mapping from a legacy System registration ID (`registration_id` PK, non-blank up to 128 characters; `bootstrap` and `local` only on an operator row, `chk_auth_directory_legacy_registrations_id`) to the provider row (`provider_id` FK `ON DELETE RESTRICT` to `auth_providers`, `provider_revision >= 1`) and verified namespace (`namespace_kind IN ('oidc_issuer', 'oauth2_provider')`, `namespace_value`) that carried that ID at the upgrade cutover (`source = 'cutover'`, `decision_audit_id IS NULL`) or by an audited operator decision (`source = 'operator'`, `decision_audit_id IS NOT NULL`, `chk_auth_directory_legacy_registrations_decision`). Written once by the first reconciliation pass, and only on proof that it is the first (`checkpoint = 'v78_staged'` and no trace of a committed pass, #1337 r17 X1), from every provider whose namespace at its current revision is `VERIFIED`, never `bootstrap` or `local`; later passes add nothing, and only migration-login block H ([§7.17](#717-rolling-back-v78-publicauth_-shared-login-directory-and-business-v3-1337)) appends to it, the only way a reserved name is recorded. An `operator` row counts only while the `directory.repair` audit row its `decision_audit_id` names is there, by the migration login and naming the same registration ID, provider ID and revision; without it the directory holds (`repair_unaudited`, #1337 r17 X2). No script or runbook block updates or deletes a row. Every read of a legacy registration ID — reconciliation steps 1, 2 and 4, witnessed-credential tombstones, the `unresolved_witnesses` count, the runtime claim check (`SharedLoginDirectoryRepository.isWitnessedCredentialUnbound`) and the shared SQL predicate `public.auth_directory_subject_reserved_by_unknown_witness(TEXT)` (`GRANT EXECUTE` to runtime; reads only `auth_directory_inventory`, `auth_directory_legacy_registrations` and, through the placeholder definition, `auth_providers`) — resolves solely through this table. Runtime holds `SELECT` only.
+
+**The one definition of a placeholder (#1337 r17 X3).** `public.auth_directory_placeholder_login(issuer, subject, address)` (`GRANT EXECUTE` to runtime, as is `public.auth_legacy_login_email_key(TEXT)`, which it calls) is true only when the name is `bootstrap` or `local`, the subject is the row's own address (as stored, or under the login key, because V78 writes the key over an undisputed person's address and leaves the subject as the old binary wrote it), and no provider row carries the name. Every placeholder the system writes has that shape: the seeded and the reserved bootstrap person, an admin-created local account, an identity reset and block C. V78's staging, both witness functions, the reconciliation's sites and the runtime claim check call it; the Kotlin side is `UserService.isPlaceholderLogin`. Any other row with one of the two names is an external credential like every other.
+
+### 4.95 `auth_directory_audit` (#1337, V78)
+
+Append-only audit trail for shared login directory reservations, releases, revocations, refusals, and privileged reconciliation transitions (`actor_side IN ('system', 'business', 'migration')`, `action`, `outcome`, `reason_code`, `details_json`). `action` is the command's intent in lower case (`system_federated_claim`, `system_identity_reset`, `business_enrollment_reserve`, …) or `directory.reconciliation`; a committed change writes its row in the same transaction. A refusal undoes the command first (a savepoint when the caller has a transaction open), then writes its row in the caller's open transaction, or in its own when there is none or the caller's rolls back. It never holds an address or a subject. Runtime holds `SELECT, INSERT` only.
+
+### 4.96 `auth_entry_approvals` (#1338, V79)
+
+One exact application entry a System super admin with management MFA approved for one provider under its current trust revision (`approval_id`, `side IN ('system', 'business')`, `provider_id`, `provider_revision`, `kind IN ('browser', 'native')`, `origin`, `redirect`, `state IN ('ACTIVE', 'WITHDRAWN')`, `approval_revision`, `actor_user_id`, `created_at`, `ended_at`). A browser entry names one exact HTTPS origin (scheme, lower-case host, optional port, no path; at most 512 characters) and one exact HTTPS return; a native entry names a return and no origin (`chk_auth_entry_approvals_origin`, `chk_auth_entry_approvals_redirect`: at most 1024 characters, no wildcard, fragment or white space). One live approval per exact pair under one trust revision (`uq_auth_entry_approvals_live_browser`, `uq_auth_entry_approvals_live_native`). `uq_auth_entry_approvals_tuple` `(approval_id, side, kind, provider_id, provider_revision)` is the immutable tuple an entry binding references, so a binding can only name an approval of its own side and kind under the revision it pins. A provider's `approved_origins_json` and `approved_redirects_json` (V77) keep their meaning (outbound discovery hosts and the DP management callback) and grant no entry. An approval whose `provider_revision` is no longer the provider's `trust_revision` reads `SUPERSEDED` and admits nothing until it is approved again; a withdrawal sets `WITHDRAWN` with `ended_at`, closes only the shared `ENTRY_APPROVAL` fence of that approval (`WriteFenceTargets.entryApproval`) through the F02 transition (authority kind `entry_approval`, namespace `shared`, `chk_write_transitions_authority`) and keeps the row. Runtime holds `SELECT, INSERT, UPDATE` (no `DELETE`/`TRUNCATE`).
+
+### 4.97 `auth_system_entries` (#1338, V79)
+
+A System entry binding: one System client registration (`client_id`, `client_revision`; #1239 adds its restrictive foreign key when its table exists), one System approval (`approval_id`, `approval_side = 'system'`, `approval_kind`, `approval_revision`, `provider_id`, `provider_revision`; `fk_auth_system_entries_approval` to the §4.96 tuple), one `audience`, `status IN ('ACTIVE', 'ENDED')`, `entry_revision`, `created_at`, `ended_at`. One live entry per `(client_id, approval_id, audience)` (`uq_auth_system_entries_live`). No row is created by V79; System sessions start using it with #1239. Runtime holds `SELECT, INSERT, UPDATE` (no `DELETE`/`TRUNCATE`).
+
+### 4.98 `system_config_state` (#1360, V80)
 
 The migration seeds singleton 1 with `first_run=true` and NULL generation, head and initialization time. The completed
 marker requires all three fields and a head in its own generation. Startup locks the singleton before it reads the
 marker or resolves deployment inputs. It updates the marker and head in the transaction that appends the first revision.
 
-### 4.91 `system_config_settings` (#1360, V78)
+### 4.99 `system_config_settings` (#1360, V80)
 
 Immutable release entries keyed by `(key, version)`. Each row holds its policy, the release entry in `release_json` and
 its effective definition in `descriptor_json`. The latter carries forward the definition on a value-only step. These
 documents contain release data only. An `exact_numbers_json` map preserves decimal forms that JSONB would normalize
 to integer tokens. Installation values live in revisions.
 
-### 4.92 `system_config_revisions` (#1360, V78)
+### 4.100 `system_config_revisions` (#1360, V80)
 
 Immutable targets keyed by `(generation, revision)` with a database timestamp, actor, action and minimum reader version.
 The version map selects one installed definition per key. The typed target and origin maps hold the managed values and
@@ -3172,7 +3215,7 @@ its baseline was absent when it was created. An `exact_numbers_json` map retains
 that JSONB would normalize. Import and rotation start at revision 1. Rotation
 references the old generation's head. Upgrade, save and repair reference the preceding revision in their own generation.
 
-### 4.93 `system_config_commands` (#1360, V78)
+### 4.101 `system_config_commands` (#1360, V80)
 
 Immutable receipts keyed by `(request_generation, operation_id)`. Keep the actor, action, normalized accepted command,
 original base and result receipt. A rotation receipt names the old generation and references revision 1 of the destination.
@@ -3193,7 +3236,7 @@ Both base and result refer to durable revisions.
   can equal.
 - **Retention.** Receipts, revisions and audit rows are kept. Nothing in this module deletes them.
 
-### 4.94 `system_config_audit` (#1360, V78)
+### 4.102 `system_config_audit` (#1360, V80)
 
 Append-only events for import, upgrade, save, repair, rotate and degraded preview. Each event includes a safe actor, outcome, optional
 closed reason, affected revision when known, correlation ID and database time. Changes are an ordered JSON array with
@@ -3218,7 +3261,7 @@ actions set, reset, restore, define or both. Each element of an upgrade also hol
   the caller's expected revision. The marker is not repaired.
 - A replay writes no row, and neither does a read or a usage error.
 
-### 4.95 `system_config_instances` (#1360, V78)
+### 4.103 `system_config_instances` (#1360, V80)
 
 Local status keyed by generation and boot UUID, with instance and build labels, report sequence, applied and attempted
 revisions, observations, health and reason. A successful sample is one in which every consumer uses its target. The row distinguishes the last successful sample from the last attempt.
@@ -3270,7 +3313,7 @@ Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1
   An assignment uses `grant_revision`, and other targets use `revision`. Finalization requires an exact match
   on both values. A malformed reference or a changed target row keeps the fence closed.
   A retry reads the receipt after verifying the caller under the Business metadata locks.
-- **One lock order.** Every administration command locks the fences of its transition (only a command that ends one authority has any), then the `installation` row, the principals by id, the role codes, and last the grant rows (`assignments`, `identity_links`, `memberships`, `client_admissions`, `sessions`, `approvals`, `command_receipts`). An admission holds the `installation` row in share mode. `per_role_generation` moves only for a role whose active mapping changed; `eviction_generation` only for a manual eviction.
+- **One lock order.** Every administration command locks the fences of its transition (only a command that ends one authority has any), then the `installation` row, the shared login directory keys it changes, the principals by id, the role codes, and last the grant rows (`assignments`, `identity_links`, `memberships`, `client_admissions`, `sessions`, `approvals`, `command_receipts`). The directory keys (#1337) are the provider row, the readiness row, every login address row by id and then every credential row by id; `SetPrincipalStatus`, `ActivateIdentityLink`, `RevokeIdentityLink` and `RestoreQuarantine` take them, named from unlocked reads and compared again once the local rows are locked (`lock_set_drift` when they differ). The write itself takes no further contested lock. An admission holds the `installation` row in share mode. `per_role_generation` moves only for a role whose active mapping changed; `eviction_generation` only for a manual eviction.
 - **V2 provider & client registry extensions (`V2__business_provider_registry.sql`, #1293):** Extends `business_auth.clients` (`state`, `pkce_method`, `token_endpoint_auth_method`, `browser_origin`, `default_audience`, `revoked_at`), `business_auth.client_admissions` (`DISABLED` status + `revoked_at`), and `business_auth.identity_links` (`provider_id`), and adds five environment-local tables: `business_auth.provider_bindings` (per-`(provider, client, audience)` binding with composite FK to `clients`), `business_auth.client_redirects` (exact redirect URIs, forbidden for confidential clients), `business_auth.client_audiences` (approved audiences per client), `business_auth.admission_scopes` (per-admission tenant or Business scope bindings), and `business_auth.service_keys` (pinned public JWKs / managed JWKS with owner, non-overlap, and retirement tracking). **Startup order and the issuer backfill (#1293 round 5, R5-D9):** with Business enabled, the migration strategy (`MetadataLoginGuard`) runs the public migration, then the one-time provider configuration import (committed, on the application pool), then the Business migration, so V2's backfill of `identity_links.provider_id` finds every configured OIDC provider by issuer. A link whose issuer matches no provider stops V2 (`backfill stopped: N links have no matching OIDC provider`) and the Business history keeps V1. The backfill's "ambiguous" branch (one issuer, two providers) cannot be reached: `uq_auth_providers_oidc_issuer` admits one OIDC provider per issuer, so no fixture exists for it (asserted by U3 of `ProviderRegistryUpgradeStartupTest`).
 - **No physical delete (#1293 round 2, R2-D10):** a redirect or audience that a client `PUT` drops becomes `DISABLED` with `disabled_at` and a new row revision, and listing it again restores the same row (`chk_business_client_redirects_state`, `chk_business_client_audiences_state`: `ACTIVE`, `DISABLED`, `REVOKED`; `chk_business_client_redirects_ended`, `chk_business_client_audiences_ended` pair each state with its timestamp). The client's revoke sets its redirects and audiences `REVOKED`. The runtime login holds `SELECT, INSERT, UPDATE` on the five V2 tables, never `DELETE` or `TRUNCATE`.
 - **Managed key set digest (#1293 round 5, R5-D6):** `business_auth.service_keys.managed_jwks_digest TEXT NULL` holds the SHA-256 hex of the key set bytes fetched when a `managed_jwks` pin was added. `chk_business_service_keys_material` requires it as 64 lowercase hex for `managed_jwks` and null for `public_jwk`; `ClientRegistry.resolve` returns it with the key.
@@ -3278,6 +3321,8 @@ Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1
 - **Registry receipts.** Business registry transitions use the same terminal receipt rules as the System registry. `PENDING` and `APPLIED` retain the row's original result reference. `REJECTED` stores `rejected:transition_failed` after a failed or terminated transition.
 - **Post-settlement fence reactivation (#1325, #1293):** Ending a single tenant membership closes only `WriteFenceTargets.membership(ns, principalId, tenantId)` so sibling tenant writes survive. Reactivating a disabled principal, client, provider, binding, admission, or membership locks fences before installation/registry rows, refuses while any transition or admission on those fences remains unsettled (`409 settlement_pending`), and advances fence epochs cleanly after settlement while old sessions, admissions, and terminal rows stay closed.
 - **V1 built-in seed:** Default tenant (`00000000-0000-4000-8000-00000000b001`), singleton installation (`service_state = 'ENABLED'`, `multi_tenant_enabled = FALSE`, `setup_completed = FALSE`), reserved `business.admin` v1 (`00000000-0000-4000-8000-00000000b100`) with six administration permissions (`providers.configure`, `clients.manage`, `services.manage`, `principals.manage`, `tenants.manage`, `assignments.manage`), `(1, 1)` generation, and zero seeded principals or assignments. The role and its six permissions can not be retired, replaced or staged again. Each stored `content_digest` is the SHA-256 of the canonical form of its `content_json`.
+- **V3 shared login directory binding & enrollment staging (`V3__business_shared_login_directory.sql`, #1337):** Adds non-authenticating `business_auth.identity_link_intents` (for raw `CreatePendingIdentityLink` intents) and `business_auth.identity_link_attempts` (for #1254/#1300 verified enrollment staging, domain-receipt confirmation, and terminal abort; one attempt per link that is not `ABORTED`, by a partial unique index, so a fresh attempt can take an intent an abort returned). One link ID has one owner in both creation orders: an intent is refused `identity_link_already_claimed` while a link or a live attempt holds its ID, whatever it names, and an attempt is refused when it names another target than the intent, or `stale_source_revision` when it is older. A cancellation (`RevokeIdentityLink`) of an intent that has to wait for open work resumes on a retry with the same target, fence and receipt. The migration also extends `business_auth.identity_links` with non-defaulted `auth_binding_id`, `auth_binding_side = 'business'`, and `namespace_kind`, backfills legacy V1/V2 links idempotently into individually `QUARANTINED` email-less bindings in `public.auth_identity_bindings`, and enforces `fk_business_identity_links_binding`. Runtime holds `SELECT, INSERT, UPDATE` on the two V3 tables. **Ordered startup (#1337):** `MetadataLoginGuard` runs public migrations (leaving V78 `HELD`), then runs the one-time provider config import (populating `auth_provider_namespaces` in BOTH deployment modes), then backfills the namespace of every provider that has none, then runs optional Business V1 and V2, one committed privileged reconciliation pass that classifies both sides' credentials, and Business V3 (holding readiness throughout), and finally runs privileged `V78__shared_login_directory_reconcile.sql` on the migration login to verify bidirectional counts and release `HELD` -> `READY` (§7.17 lists the steps with their restart checkpoints).
+- **V4 applications and client entries (`V4__business_client_entries.sql`, #1338):** Adds `business_auth.applications` (`installation_id`, `app_key`, `founding_client_id`, `created_at`; `chk_business_applications_seed` keeps `app_key` equal to the founding client's UUID, so the key never changes and the founder stays recorded) and `business_auth.client_entries` (`entry_id`, `installation_id`, `app_key`, `client_id`, `client_kind`, `client_revision`, `provider_binding_id`, `provider_binding_revision`, `approval_id`, `approval_side = 'business'`, `approval_revision`, `provider_id`, `provider_revision`, `audience`, `fixed_tenant_id`, `status IN ('ACTIVE', 'ENDED')`, `entry_revision`). An application is a stable local grouping and grants nothing: no session, admission, allowance or role. An entry binds one registered browser or native client, under one Business-side approval of its own kind (`fk_business_client_entries_approval` to `public.auth_entry_approvals`, the one foreign key from `business_auth` into the V79 tables), to the exact provider binding of its provider, client and resource (`fk_business_client_entries_binding`, new key `uq_business_provider_bindings_id_tuple`) and an optional fixed tenant. One live entry per client, approval and resource with no tenant (`uq_business_client_entries_live_chooser`), one per fixed tenant (`uq_business_client_entries_live_fixed`). `uq_business_installation_id` makes the installation id referenceable. Ending an entry sets `ENDED` with `ended_at` and closes only that entry's side-local fence (`WriteFenceTargets.entryBinding`: an `OPERATION_BINDING` fence `(entry_binding, <entry_id>, entry)` in the `business` namespace) through the F02 transition. Runtime holds `SELECT, INSERT, UPDATE` on `client_entries`, `SELECT, INSERT` on `applications` plus `UPDATE (app_key)`: the entry writer locks the application row `FOR UPDATE`, which PostgreSQL allows only with an `UPDATE` privilege, and no value change can pass (the key must equal the founder column, which the runtime cannot set, and every entry references it `ON DELETE RESTRICT ON UPDATE RESTRICT`). **Lock order:** the installation row, then the approval and provider `FOR SHARE` (public), then the client, the live entries of the client, a sibling entry, and last the application `FOR UPDATE`. **Upgrade:** V2/V3 clients, redirects and provider bindings are kept and start with zero applications and zero entries; nothing is generated from them, and an interactive client admits nobody until a person binds an entry.
 
 ## 5. Index Strategy Summary
 
@@ -3526,6 +3571,39 @@ Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1
 | `auth_registry_audit` | `idx_auth_registry_audit_created` | explicit | V77 (#1293): chronological audit listing |
 | `auth_registry_audit` | `idx_auth_registry_audit_provider` | explicit (partial) | V77 (#1293): per-provider audit lookup |
 | `auth_registry_audit` | `idx_auth_registry_audit_correlation` | explicit | V77 (#1293): correlation trace lookup |
+| `auth_provider_namespaces` | `pk_auth_provider_namespaces` | via PK | V78 (#1337): one classification per provider and revision ([§4.90](#490-auth_provider_namespaces-1337-v78)) |
+| `auth_provider_namespaces` | `idx_auth_provider_namespaces_verified_ns` | explicit (partial) | V78 (#1337): verified subject space lookup |
+| `auth_identities` | `pk_auth_identities` | via PK | V78 (#1337): reservation identity ([§4.91](#491-auth_identities-1337-v78)) |
+| `auth_identities` | `uq_auth_identities_email` | via UNIQUE | V78 (#1337): one owner per login address across System and Business |
+| `auth_identities` | `uq_auth_identities_id_side_owner_email` | via UNIQUE | V78 (#1337): target of `fk_users_auth_identity` |
+| `auth_identities` | `uq_auth_identities_id_side_owner` | via UNIQUE | V78 (#1337): target of `fk_auth_identity_bindings_identity` |
+| `auth_identities` | `uq_auth_identities_system_owner` | explicit (partial, unique) | V78 (#1337): one login address per System account |
+| `auth_identities` | `idx_auth_identities_side_owner` | explicit | V78 (#1337): reservations of one account |
+| `auth_identity_bindings` | `pk_auth_identity_bindings` | via PK | V78 (#1337): credential binding identity ([§4.92](#492-auth_identity_bindings-1337-v78)) |
+| `auth_identity_bindings` | `uq_auth_identity_bindings_namespace_subject` | via UNIQUE | V78 (#1337): one owner per provider credential across System and Business |
+| `auth_identity_bindings` | `uq_auth_identity_bindings_business_ref` | via UNIQUE | V78 (#1337): target of `fk_business_identity_links_binding` |
+| `auth_identity_bindings` | `uq_auth_identity_bindings_system_active` | explicit (partial, unique) | V78 (#1337): one active credential per System account |
+| `auth_identity_bindings` | `idx_auth_identity_bindings_side_owner` | explicit | V78 (#1337): credentials of one account |
+| `auth_identity_bindings` | `idx_auth_identity_bindings_provider` | explicit | V78 (#1337): credentials of one provider by state |
+| `auth_identity_bindings` | `idx_auth_identity_bindings_identity` | explicit (partial) | V78 (#1337): credentials of one reservation |
+| `auth_directory_readiness` | `pk_auth_directory_readiness` | via PK | V78 (#1337): singleton row (`singleton_key = 1`) ([§4.93](#493-auth_directory_readiness-1337-v78)) |
+| `auth_directory_inventory` | `pk_auth_directory_inventory` | via PK | V78 (#1337): one legacy source row per generation ([§4.94](#494-auth_directory_inventory-1337-v78)) |
+| `auth_directory_inventory` | `idx_auth_directory_inventory_disp` | explicit | V78 (#1337): outstanding conflicts of a generation |
+| `auth_directory_legacy_registrations` | `pk_auth_directory_legacy_registrations` | via PK | V78 (#1337): one pinned provider and verified namespace per legacy registration ID ([§4.94a](#494a-auth_directory_legacy_registrations-1337-v78)) |
+| `auth_directory_audit` | `pk_auth_directory_audit` | via PK | V78 (#1337): append-only directory audit ([§4.95](#495-auth_directory_audit-1337-v78)) |
+| `auth_directory_audit` | `idx_auth_directory_audit_created` | explicit | V78 (#1337): chronological audit listing |
+| `auth_directory_audit` | `idx_auth_directory_audit_correlation` | explicit | V78 (#1337): correlation trace lookup |
+| `users` | `uq_users_auth_identity_id` | via UNIQUE | V78 (#1337): one System account per reservation |
+| `auth_registry_audit` | `idx_auth_registry_audit_approval` | explicit (partial) | V79 (#1338): events of one entry approval |
+| `auth_entry_approvals` | `pk_auth_entry_approvals` | via PK | V79 (#1338): approval identity ([§4.96](#496-auth_entry_approvals-1338-v79)) |
+| `auth_entry_approvals` | `uq_auth_entry_approvals_tuple` | via UNIQUE | V79 (#1338): target of the entry binding foreign keys |
+| `auth_entry_approvals` | `uq_auth_entry_approvals_live_browser` | explicit (partial, unique) | V79 (#1338): one live browser approval per exact pair and trust revision |
+| `auth_entry_approvals` | `uq_auth_entry_approvals_live_native` | explicit (partial, unique) | V79 (#1338): one live native approval per exact return and trust revision |
+| `auth_entry_approvals` | `idx_auth_entry_approvals_provider` | explicit | V79 (#1338): keyset page of one provider's approvals |
+| `auth_system_entries` | `pk_auth_system_entries` | via PK | V79 (#1338): System entry identity ([§4.97](#497-auth_system_entries-1338-v79)) |
+| `auth_system_entries` | `uq_auth_system_entries_live` | explicit (partial, unique) | V79 (#1338): one live entry per client, approval and audience |
+| `auth_system_entries` | `idx_auth_system_entries_client` | explicit | V79 (#1338): entries of one client |
+| `auth_system_entries` | `idx_auth_system_entries_approval` | explicit | V79 (#1338): entries that one withdrawal ends |
 | `system_config_state` | `pk_system_config_state` | via PK | Singleton ID |
 | `system_config_settings` | `pk_system_config_settings` | via PK | Setting key and release step |
 | `system_config_revisions` | `pk_system_config_revisions` | via PK | Generation and revision |
@@ -3654,6 +3732,15 @@ table and the test's expected-table list in the same commit.
 | `auth_provider_versions` | environment-local | AuthProviderRegistry | — | — | Immutable metadata and JWKS digest history per provider revision (#1293); environment-local discovery evidence, never promoted |
 | `auth_registry_commands` | environment-local | AuthProviderRegistry | — | — | Local idempotency command receipts and F02 transition links for System provider mutations (#1293); never promoted |
 | `auth_registry_audit` | environment-local | AuthProviderRegistry | — | — | Local append-only System provider registry audit log (#1293); never promoted |
+| `auth_provider_namespaces` | environment-local | SharedLoginDirectory | — | — | Verified per-revision subject-space classification for shared identity providers (#1337); environment-local, never promoted |
+| `auth_identities` | environment-local | SharedLoginDirectory | — | — | Cross-side human login email ownership and reservation lifecycle across System and Business (#1337); never promoted |
+| `auth_identity_bindings` | environment-local | SharedLoginDirectory | — | — | Cross-side verified external credential `(namespace_kind, namespace_value, subject)` ownership and tombstones (#1337); never promoted |
+| `auth_directory_readiness` | environment-local | SharedLoginDirectory | — | — | Singleton migration/reconciliation hold and readiness checkpoint (`HELD`/`READY`) owned by migration login (#1337); never promoted |
+| `auth_directory_inventory` | environment-local | SharedLoginDirectory | — | — | Migration-staged reconciliation inventory of legacy System users and Business identity links (#1337); never promoted |
+| `auth_directory_legacy_registrations` | environment-local | SharedLoginDirectory | — | — | Cutover and operator-recorded legacy registration ID to verified provider namespace mapping (#1337); never promoted |
+| `auth_directory_audit` | environment-local | SharedLoginDirectory | — | — | Append-only audit trail for shared login directory mutations, refusals, and reconciliation (#1337); never promoted |
+| `auth_entry_approvals` | environment-local | AuthProviderRegistry | — | — | System-approved exact browser origins and returns, and native returns, per provider trust revision (#1338); deployment-specific hosts, never promoted |
+| `auth_system_entries` | environment-local | AuthProviderRegistry | — | — | System client entry bindings to an approved entry and audience (#1338); never promoted |
 
 | `system_config_state` | environment-local | ConfigurationEngine | — | — | Local first-run marker, generation and head |
 | `system_config_settings` | environment-local | ConfigurationEngine | — | — | Immutable history of locally installed settings definitions |
@@ -3664,7 +3751,7 @@ table and the test's expected-table list in the same commit.
 
 ### 5A.1 Business schema (`business_auth`, #1292)
 
-All 34 optional `business_auth` product tables (plus Flyway's own `business_auth.flyway_schema_history`, which is unreadable by the runtime login and never promoted, mirroring `public.flyway_schema_history`). Three portable authored definition families are staged locally for **P02** cross-environment transport (`DEFERRED_PORTABLE` in `PromotionFamilyCompletenessTest`, released by `BusinessDefinitionService`); `business_auth.custom_role_versions` is explicitly `LOCAL_ONLY` and never leaves its deployment.
+All 47 optional `business_auth` product tables (plus Flyway's own `business_auth.flyway_schema_history`, which is unreadable by the runtime login and never promoted, mirroring `public.flyway_schema_history`). Three portable authored definition families are staged locally for **P02** cross-environment transport (`DEFERRED_PORTABLE` in `PromotionFamilyCompletenessTest`, released by `BusinessDefinitionService`); `business_auth.custom_role_versions` is explicitly `LOCAL_ONLY` and never leaves its deployment.
 
 | Table | Classification | Resource | Version series | Identity | Notes |
 |---|---|---|---|---|---|
@@ -3692,6 +3779,15 @@ All 34 optional `business_auth` product tables (plus Flyway's own `business_auth
 | `business_auth.client_admissions` | environment-local | BusinessClientAdmission | — | — | Local per-client principal audience admissions (#1292); never promoted |
 | `business_auth.service_mappings` | environment-local | BusinessServiceMapping | — | — | Local confidential-client to service-principal bindings (#1292); never promoted |
 | `business_auth.assignments` | environment-local | BusinessAssignment | — | — | Local role assignments, validity intervals, and revocations (#1292); never promoted |
+| `business_auth.assignment_hold_members` | environment-local | BusinessAssignmentHold | — | — | Migration inventory for disputed human tenant intervals (#1339); never promoted |
+| `business_auth.assignment_restore_boundaries` | environment-local | BusinessAssignmentRestoreBoundary | — | — | Receipt-ordered quarantine boundaries, including empty commands, and whether the V6 upgrade reconstructed them (#1339) |
+| `business_auth.assignment_births` | environment-local | BusinessAssignmentBirth | — | — | Original tenant assignment creation receipts and revisions (#1339) |
+| `business_auth.assignment_restore_observations` | environment-local | BusinessAssignmentRestoreObservation | — | — | Quarantined predecessors and their original interval, provenance, hold and revision pins (#1339) |
+| `business_auth.assignment_reduction_pins` | environment-local | BusinessAssignmentReductionPin | — | — | Original F02 assignment result pins retained through rejection (#1339) |
+| `business_auth.assignment_restore_continuations` | environment-local | BusinessAssignmentRestoreContinuation | — | — | Verified predecessor and protective close request bindings (#1339) |
+| `business_auth.assignment_restore_discharges` | environment-local | BusinessAssignmentRestoreDischarge | — | — | Separate failed-close discharges and original writer terminal references (#1339) |
+| `business_auth.assignment_hold_recovery` | environment-local | BusinessAssignmentHoldRecovery | — | — | Outstanding held-pair episodes and their unique release audit (#1339) |
+| `business_auth.assignment_hold_recovery_links` | environment-local | BusinessAssignmentHoldRecoveryLink | — | — | Release episode links to contributing quarantine and settlement receipts (#1339) |
 | `business_auth.sessions` | environment-local | BusinessSession | — | — | Local Business session rows and epoch pins (#1292); never promoted |
 | `business_auth.approvals` | environment-local | BusinessApproval | — | — | Local single-use dual-control approvals (#1292); never promoted |
 | `business_auth.setup_proofs` | environment-local | BusinessSetupProof | — | — | Local SHA-256 digests of one-time bootstrap and recovery proofs (#1292); never promoted |
@@ -3702,6 +3798,10 @@ All 34 optional `business_auth` product tables (plus Flyway's own `business_auth
 | `business_auth.client_audiences` | environment-local | BusinessClient | — | — | Local approved audiences per Business client (#1293); never promoted |
 | `business_auth.admission_scopes` | environment-local | BusinessClientAdmission | — | — | Local tenant or Business-wide scope bindings per client admission (#1293); never promoted |
 | `business_auth.service_keys` | environment-local | BusinessServiceKey | — | — | Local pinned public signing keys or managed JWKS pins for confidential service clients (#1293); never promoted |
+| `business_auth.identity_link_intents` | environment-local | BusinessIdentityLink | — | — | Non-authenticating Business operator intents staged by `CreatePendingIdentityLink` prior to verified enrollment (#1337); never promoted |
+| `business_auth.identity_link_attempts` | environment-local | BusinessIdentityLink | — | — | Verified Business enrollment attempts, provider/binding pins, and committed domain-receipt confirmations (#1337); never promoted |
+| `business_auth.applications` | environment-local | BusinessClient | — | — | Local application groupings keyed by their founding client's UUID; grant nothing (#1338); never promoted |
+| `business_auth.client_entries` | environment-local | BusinessClient | — | — | Local Business client entry bindings to an approved entry, provider binding, resource and optional fixed tenant (#1338); never promoted |
 
 ---
 
@@ -3854,7 +3954,7 @@ Three things the generator must respect:
 
 - **Only explicit indexes get a `CREATE INDEX`.** Constraint-backed indexes (§5, "via PK"/"via UNIQUE") are created by Postgres from the constraint. Emitting a `CREATE INDEX` for one of those is a duplicate index, not a safety net.
 - **Table order follows the FK graph:** `users` → `api_keys`/`audit_log` → `pipelines` → `pipeline_versions` → `pipeline_executions` → `execution_events`, and `templates` → `template_versions`; `datasources` depends only on `users`. `pipeline_executions` cannot be created before `pipeline_versions` — its composite FK targets that table's primary key.
-- **No triggers are emitted** but V53's four lake catalog triggers (§2, [§4.43](#443-iceberg_tables)). `updated_at` is application-maintained (§2). A generator that "helpfully" adds a `BEFORE UPDATE` trigger contradicts this spec; `FlywayMigrationIntegrationTest` lists the four by name and refuses any other.
+- **No triggers are emitted** but V53's four lake catalog triggers (§2, [§4.43](#443-iceberg_tables)) and V78's reserved-name guard on `auth_providers` ([§4.86](#486-auth_providers-1293-v77)). `updated_at` is application-maintained (§2). A generator that "helpfully" adds a `BEFORE UPDATE` trigger contradicts this spec; `FlywayMigrationIntegrationTest` lists the five by name and refuses any other.
 
 The §8 jobs are **not** migrations — they are scheduled statements against the live schema and never appear in a versioned migration file.
 
@@ -4131,7 +4231,7 @@ No down migration is shipped. `business_auth` lives in its own schema and histor
 2. **Disable without data loss:** set `DATAPIPELINES_BUSINESS_ENABLED=false` and restart. Startup counts the unsettled Business work and marks the service disabled in one transaction that holds the installation row `FOR UPDATE`; an admission holds that row in share mode until it commits, so none can slip in between. Startup refuses if unsettled Business work remains; when drained, `MetadataLoginGuard` marks `business_auth.installation.service_state = 'DISABLED'`, preserves all rows and history inert, and loads zero Business beans.
 3. **After restoring a checkpoint,** the database no longer knows what was revoked after the backup was taken, so it can not be the evidence. Keep the service closed and, before admitting traffic:
    1. Collect every grant and identity link revoked since the backup from a source outside this database (tickets, the audit export).
-   2. Send `RestoreQuarantine` with those ids (`revokedAssignmentIds`, `revokedLinkIds`). In one transaction it marks them `REVOKED` again, ends every session, quarantines every pending link, advances `restore_epoch` and `authorization_revision`, and leaves one receipt and one audit row. A session of an older epoch is refused even if its row still read `ACTIVE`.
+   2. Send `RestoreQuarantine` with those ids (`revokedAssignmentIds`, `revokedLinkIds`). In one transaction it marks them `REVOKED` again together with the credentials of the links, which stay reserved, ends every session, quarantines every pending link, advances `restore_epoch` and `authorization_revision`, and leaves one receipt and one audit row. A session of an older epoch is refused even if its row still read `ACTIVE`.
    3. Let people sign in again, and ask for approvals again: an approval pins the revision it was given for.
 
    Switching the installation off and on does the same for sessions, links, epoch and revision, but it revokes no grant. `RestoreBusinessMetadataContractTest` rehearses this with `pg_dump` and `pg_restore` of an isolated copy.
@@ -4152,11 +4252,542 @@ No down migration is shipped. Roll back using a verified compatible binary + Pos
 3. **Restore the verified checkpoint** (`pg_restore`) and re-apply all captured revocations so no revoked provider, client, admission, or service key is resurrected.
 4. **Verify local management recovery** (`datapipelines.auth.local.enabled=true` with an active local super admin) before reopening interactive logins.
 
+### 7.17 Rolling back V78 (`public.auth_*` shared login directory) and Business V3 (#1337)
+
+V78 ships a repeatable downgrade barrier (`R__shared_login_directory_downgrade_barrier.sql`) so any prior binary that does not resolve V78 refuses to start against V78 metadata (`Detected applied migration not resolved locally`).
+
+**Requirement: old writers are drained and excluded during the backfill.** Stop every application instance of an earlier version, and keep it stopped, before the first instance with V78 starts. V78 reads the existing people and Business links once; a row an old writer adds afterwards is not in that inventory. The barrier and the constraints on `public.users` refuse such a writer, but they do not replace the drain. This holds for every upgrade, whatever order the steps below run in.
+
+**Staging of disputed rows (r3).** V78 stages every existing person in `auth_directory_inventory` before it validates anything. The staged key of an address is the one the application's normalizer gives, on any database collation (#1337 r11, r14): the characters Kotlin's `trim()` removes (TAB, LF, VT, FF, CR, `0x1C` to `0x1F`, space, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F and U+3000) are trimmed, and `A` to `Z` and the Kelvin sign U+212A, whose lower case is the ASCII `k`, are lowercased by `translate` (`public.auth_legacy_login_email_key`), so neither PostgreSQL's `btrim` default, which trims spaces only, nor its `lower`, which follows the collation, decides a key. When the result is ASCII it is the key, and the person's stored address becomes it. Any other address certainly has a key outside ASCII: it gets none here and is staged `CONFLICT_UNREPRESENTABLE_EMAIL` with `non-ASCII address held for repair`; block A sets its proved key, already in the application's lower case. A person whose address is reserved (`system@system.invalid`, `*@keys.invalid`) is staged `CONFLICT_RESERVED_EMAIL`; two people whose addresses have one key are both staged `CONFLICT_DUPLICATE_EMAIL`. The old schema had no format rule for an address or an external subject, so an address the directory cannot hold (`chk_auth_identities_email_format`: one `@` with text on both sides, at most 320 characters, no white space or control character) is staged `CONFLICT_UNREPRESENTABLE_EMAIL`, and an external person whose subject is blank or longer than 512 characters (`chk_auth_identity_bindings_subject`) is staged `CONFLICT_UNREPRESENTABLE_CREDENTIAL`. A placeholder is known by its shape, never by its name alone (#1337 r17 X3, `public.auth_directory_placeholder_login`): a person on `bootstrap` or `local` whose subject is their own address, while no provider carries that name, is settled `RECONCILED` without a binding; any other person on one of the two names (a provider registered under `local` by a build before V78, or a subject that is not the address) is an external credential like every other and is staged. Such a row gets no `auth_identities` row and no binding, and its stored values are left byte for byte as they were; the migration never fails on them. No winner is chosen. The two `public.users` CHECKs (`chk_users_human_auth_identity`, `chk_users_human_reserved_email`) are added `NOT VALID`: PostgreSQL still enforces them on every later INSERT and UPDATE, so a direct person insert without a directory reference fails with SQLSTATE 23514 from the V78 commit on, and a disputed row cannot be updated at all (its sign-in is refused generically, before any write). The reconciliation that reaches `READY` validates both CHECKs. V78 records the expected counts and `baseline_identity_digest` for inventory generation 1. The digest includes every staged source kind and ID in deterministic order, including disputed rows. The baseline is written once. An empty inventory uses the SHA-256 digest of the empty string.
+
+**Signs of an earlier Business installation.** If the schema `business_auth` holds any relation (its `flyway_schema_history` included) but `business_auth.identity_links` is absent, Business was installed here before and its links cannot be read: a partial restore. V78 records it (`business_schema_detected = TRUE`, `business_inventory_missing = TRUE`) and the directory is `HELD` with `missing_prior_business_inventory` from the first start. No System credential is bound while it stands. With no sign at all the installation is a fresh standalone one: an empty Business inventory, no Business table created, `READY`.
+
+**Start-up order.** Each step commits before the next begins; a failed step leaves the directory `HELD`, and a restart repeats the steps from committed history with the same source IDs (restart checkpoint in brackets). **Before upgrading, every registration ID in the registry must still name the provider its people signed in with:** the first reconciliation pass writes `public.auth_directory_legacy_registrations` once from every provider whose namespace at its current revision is `VERIFIED` at that start, and later passes add nothing, whatever providers are registered or edited afterwards. **The first pass is proven, never assumed (#1337 r17 X1).** The copy runs only while `checkpoint = 'v78_staged'`, which only V78 writes (the Business-enablement hold of step 4 keeps it), **and** nothing in the database shows that a pass ever committed: no `directory.reconciliation` audit row, no `cutover` row in the record, no row in `auth_identity_bindings`, and no staged row that carries a binding, a resolved namespace or a judged provider. What the runtime may write while the directory is held before that pass (an identity reset and its audit row) is not a trace. `v78_staged` together with any of them is a contradiction (`cutover_state_contradicted`, below). On every other checkpoint the copy never runs, so a first enablement of Business after a System-only `READY`, or any later Business migration, adds nothing to the record.
+
+1. Public migrations through V78 on the migration login: stages every legacy person and Business link, classifies disputed addresses, creates reservations for the rest, commits `HELD` [`flyway_schema_history` version 78; `checkpoint = 'v78_staged'`].
+2. The one-time provider configuration import, on the application pool [`auth_registry_state.initialized`; an initialized registry only compares the configuration for drift].
+3. The namespace backfill, on the migration login: every provider with no `auth_provider_namespaces` row at its current revision gets one from the same resolver and reviewed adapter as the import and System provider management ([Auth §5.1](auth.md#51-provider-configuration-generic)); one `auth_registry_audit` row `provider.namespace_backfill` each [a provider that has its row is never rewritten].
+4. With Business enabled: Business V1 and V2 [`business_auth.flyway_schema_history` version 2].
+5. With Business enabled and V3 pending: a first privileged reconciliation pass. When it is the first pass (above), it first snapshots every verified provider into `public.auth_directory_legacy_registrations` (`source = 'cutover'`). It then resolves legacy System registration IDs solely through that record and compares the staged credentials of BOTH sides before any binding exists: every row whose namespace and subject another owner also names is `CONFLICT_DUPLICATE_CREDENTIAL` (the other owner counts from its live unsettled account or link too, so one whose own row is missing or disputed for its address still disputes the credential; settled and post-upgrade people are named by their bindings; a Business link counts by its own issuer and subject, whatever its status and whether or not its provider is known yet), any remaining `STAGED` row whose effective pair is not its own witnessed pair and whose subject an unknown witness reserves is also `CONFLICT_DUPLICATE_CREDENTIAL` (`subject reserved by a witness whose provider is not known`), a System row whose registration ID is absent from `auth_directory_legacy_registrations` is `CONFLICT_UNMAPPED_NAMESPACE` (or `CONFLICT_DISPUTED_NAMESPACE` when the live provider's namespace is disputed), and a link whose provider namespace is not a verified OIDC issuer equal to its issuer is `CONFLICT_UNMAPPED_NAMESPACE` (or `CONFLICT_DISPUTED_NAMESPACE`); System rows that are clear are bound only when the legacy inventory is complete (the paragraph after this list), and the dispositions commit [`checkpoint = 'reconciliation_held'`].
+6. Business V3 checks completeness under the readiness lock before binding every eligible `STAGED` legacy link as an individually `QUARANTINED` email-less binding, and also refuses any link whose effective pair differs from its witnessed pair when its subject is reserved by an unknown witness (`public.auth_directory_subject_reserved_by_unknown_witness`). It stops and rolls back for incomplete inventory or a disputed legacy link. The dispositions of step 5 stay committed [version 3].
+7. The final privileged reconciliation on the migration login (with Business off, this is the first pass and writes `auth_directory_legacy_registrations` once, on the same proof): checks completeness again, settles a restored Business row whose link still carries its binding onto that binding without writing a new one, counts both sides against the baseline and checks both directions of mapping, then sets `READY` (validating the two CHECKs) or keeps `HELD` with the reason [`checkpoint = 'finalized_ready'` or `'reconciliation_held'`].
+
+Before either step can write a legacy credential binding, it locks the readiness row `FOR UPDATE` and checks the staged counts and digest against the baseline. It requires readable earlier Business inventory; for **every** staged row, whatever its disposition, its person or link, or an accepted `source_removed` decision; for a settled row that records a `binding_id`, that same binding with the owner and credential the row names (a disabled person, a reset identity or a revoked link keeps its row and its binding, so none of these is a loss); a staged row or a post-V3 enrollment attempt for every Business link; and an accepted decision for every released row. Every start checks this again, also after `READY` was reached. With incomplete inventory, reconciliation can still mark disputes and record accepted removals, the phase stays `HELD`, and neither side writes a legacy credential binding.
+
+With Business disabled, steps 4 to 6 do not run. Step 7 still compares every System credential with every staged Business link before it binds one, on a V1 schema too: a credential both sides name is `CONFLICT_DUPLICATE_CREDENTIAL` on both rows and goes to neither, with complete inventory a System person nobody else names is bound, and the directory stays `HELD` (`business_schema_unreconciled`) until Business is enabled once. #1327 lifts these seven steps into its controller job.
+
+**Which restores are supported.** Two, and no other: the **complete** installation, public and Business, from the verified checkpoint, with writers excluded and §7.16's steps; or single lost rows put back by the migration login from that checkpoint with block E. The directory tables (`auth_directory_readiness`, `auth_directory_inventory`, `auth_directory_legacy_registrations`, `auth_directory_audit`, `auth_identities`, `auth_identity_bindings`) and the provider registry (`auth_providers`, `auth_provider_namespaces`) must come from the same checkpoint. A partial restore that the database itself contradicts, such as the readiness row alone put back to its V78 content beside audit rows, bindings or settled rows of a later pass, holds the directory (`cutover_state_contradicted`) and is never repaired in place. A partial restore that leaves the database consistent with itself (every directory table put back to its state before the first pass while the registry is later) cannot be seen from inside the database: it is not supported, and proving it is the restore hold's work (#1327, #1333), not this script's.
+
+**Privileged offline reconciliation (`V78__shared_login_directory_reconcile.sql`):** run `modules/app/src/main/resources/db/reconciliation/V78__shared_login_directory_reconcile.sql` **only** as the database-owning migration login (`dp_migrator`) while **all System and Business application writers are drained and excluded**, or restart the application, which runs it. The runtime login can read `auth_directory_readiness` and `auth_directory_inventory` and take the readiness row lock, and can never release a hold. The script never moves a `CONFLICT_*` row and never re-creates a missing staged row: **a restart alone changes nothing**.
+
+**Repair of a disputed row, a missing staged row or a removed source.** Only the migration login, from fresh ownership evidence (or the verified checkpoint), with writers excluded. One decision is one transaction: `BEGIN;`, the source changes the evidence decides (blocks A to E, as many as needed), block F once for **every** decided source row, `COMMIT;`. The blocks are `psql` statements: set each variable first (`\set source_id '<uuid>'`). Then restart the application (steps 1 to 7), or run the reconciliation script as above.
+
+**A. An address dispute** (`CONFLICT_DUPLICATE_EMAIL`, `CONFLICT_RESERVED_EMAIL`, `CONFLICT_UNREPRESENTABLE_EMAIL`): set the proved address on the staged row. For a non-ASCII address set the key exactly as the application normalizes it (trimmed, lower case under `Locale.ROOT`); the reconciliation keys an ASCII value itself and refuses a non-ASCII one that is not already lower case. The person's own row cannot be updated while it is disputed; the reconciliation writes the address and its directory reference together. A twin that keeps the shared address needs only block F.
+
+*Decide all non-ASCII addresses in one transaction.* Two of them may be one login, and only proved keys can be compared. While another person without a directory reference still has a non-ASCII address and no proved key, a person repaired with a non-ASCII key gets no directory row: the row is held again as `CONFLICT_UNREPRESENTABLE_EMAIL` with `another non-ASCII address is still unproved`. Run block A for every such person, with block F for each, in the one decision. A person repaired with an ASCII key does not wait.
+
+<!-- v78-repair-address:start -->
+```sql
+UPDATE public.auth_directory_inventory
+   SET normalized_email = :'email', updated_at = NOW()
+ WHERE inventory_generation = (SELECT inventory_generation FROM public.auth_directory_readiness WHERE singleton_key = 1)
+   AND source_kind = 'system_user'
+   AND source_id = :'source_id'::uuid;
+```
+<!-- v78-repair-address:end -->
+
+**B. The credential of a person with no directory reference** (`CONFLICT_UNREPRESENTABLE_CREDENTIAL`, or a person who also has an address dispute): set the proved registration and subject on the staged row. Never use it for a person who has a directory reference: their staged credential is what the checkpoint witnessed, and block G accepts another one. `provider` `bootstrap` with the address as `subject` removes the external credential. Any external registration ID named here must already be recorded in `public.auth_directory_legacy_registrations` (if it was absent or unverified at the cutover, run block H first). The reconciliation writes them to the person with the address. The block leaves `witnessed_issuer` and `witnessed_subject` alone: the credential V78 read is kept as a tombstone (the paragraph after block H), so replace it only when the evidence says the person is to lose it.
+
+<!-- v78-repair-staged-credential:start -->
+```sql
+UPDATE public.auth_directory_inventory
+   SET raw_issuer = :'provider', raw_subject = :'subject', updated_at = NOW()
+ WHERE inventory_generation = (SELECT inventory_generation FROM public.auth_directory_readiness WHERE singleton_key = 1)
+   AND source_kind = 'system_user'
+   AND source_id = :'source_id'::uuid;
+```
+<!-- v78-repair-staged-credential:end -->
+
+**C. A credential dispute, awarded to the Business link** (`CONFLICT_DUPLICATE_CREDENTIAL`): the System person keeps the address and loses the external credential. Run block F for the person and for the link, both with the outcome `released`. Block F is what records that the person gives the credential up; without it the person is held as in block G. No tombstone is written for the credential: it waits for the link, and Business V3 gives the link its binding.
+
+<!-- v78-repair-award-business:start -->
+```sql
+UPDATE public.users
+   SET provider = 'bootstrap', provider_subject = email, updated_at = NOW()
+ WHERE id = :'source_id'::uuid;
+```
+<!-- v78-repair-award-business:end -->
+
+**D. A credential dispute, awarded to the System person** (`CONFLICT_DUPLICATE_CREDENTIAL`): the losing Business link is deleted. Changing its status to `REVOKED` is not a repair: a revoked link keeps its credential, so it still disputes the System person. Run block F for the link with the outcome `source_removed`, and for the person with `released`. The staged row keeps the link's ID, owner, issuer and subject as the record of the loser.
+
+<!-- v78-repair-award-system:start -->
+```sql
+DELETE FROM business_auth.identity_links
+ WHERE id = :'source_id'::uuid;
+```
+<!-- v78-repair-award-system:end -->
+
+**E. A lost row** (`legacy_inventory_missing`, `legacy_source_missing`). There are two ways out and no third: put back exactly what was lost from the verified checkpoint, or record that the source is gone for good.
+
+*Put it back.* Write the lost rows with the checkpoint's own values and IDs, in this order: a person's directory row (`auth_identities`), the person, the person's binding (`auth_identity_bindings`); for a Business link its binding, then the link. A lost staged row is restored with the statement below and then released with block F and the outcome `released`. Give it the checkpoint's `raw_issuer` and `raw_subject`, never the ones the person or link names now: when they differ (a person may have signed in through another provider since), the released row is held `CONFLICT_AMBIGUOUS_OWNER`, and block G then accepts the current credential and settles on the binding it already has. When only the source, its directory row or its binding was lost, the staged row is still there: leave it alone, no decision is needed. Give a restored staged row the checkpoint's `witnessed_issuer` and `witnessed_subject` as well, so the credential V78 found stays reserved whatever block B or block G put in its place: they equal the `raw_*` pair unless block B ran before the checkpoint, and a row that lost that difference would free the credential the person gave up. **Never release a settled row to get past a lost binding**: a released row is judged as if it had never been bound, and its credential is bound anew under another ID.
+
+*A person staged with a dispute cannot be put back alone.* Such a person (`CONFLICT_DUPLICATE_EMAIL`, `CONFLICT_RESERVED_EMAIL`, `CONFLICT_UNREPRESENTABLE_EMAIL`, `CONFLICT_UNREPRESENTABLE_CREDENTIAL`) keeps no directory reference, so PostgreSQL refuses the insert with SQLSTATE 23514 (`chk_users_human_auth_identity` or `chk_users_human_reserved_email`), whichever login sends it. Do not drop, disable or work around either check, and do not create a directory row for the person by hand. The two ways out for that person are:
+
+- restore the **complete** installation, public and Business, from the verified checkpoint as [§7.16](#716-rolling-back-v77-publicauth_-and-business-v2-business_auth-registry-1293) does, and start again. The dispute is then as it was, and blocks A, B and F repair it;
+- or record the removal with block F and the outcome `source_removed`.
+
+*A link lost while Business was at V1, once V2 has run.* If V2 ran after the loss and V3 has yet to run, give the statement below the original link row as JSON from the verified V1 checkpoint (`link_row`). Run it as the migration login with writers excluded. The statement finds the OIDC provider by the checkpoint's issuer, just as V2 does. It must answer `INSERT 0 1`. `INSERT 0 0` means no OIDC provider holds that issuer, so nothing was written and the hold stays. Never write a provider ID by hand.
+
+<!-- v78-repair-restore-v1-link:start -->
+```sql
+INSERT INTO business_auth.identity_links (
+    id, principal_id, principal_kind, issuer, subject, status, revision, source_revision,
+    revoked_at, revoked_reason, created_at, updated_at, provider_id, provider_protocol
+)
+SELECT l.id, l.principal_id, l.principal_kind, l.issuer, l.subject, l.status, l.revision, l.source_revision,
+       l.revoked_at, l.revoked_reason, l.created_at, l.updated_at, p.id, p.protocol
+  FROM jsonb_populate_record(NULL::business_auth.identity_links, :'link_row'::jsonb) l
+  JOIN public.auth_providers p ON p.protocol = 'oidc' AND p.issuer_uri = l.issuer;
+```
+<!-- v78-repair-restore-v1-link:end -->
+
+If Business has yet to be switched on, put the link back as it was in the V1 checkpoint. A link lost after V3 has its provider and binding in the checkpoint. For a V1 link lost before V2 ran, you can also record the removal with block F and `source_removed`, or restore the complete checkpoint as for a disputed person. The warning below applies to that complete restore.
+
+*What a complete restore brings back.* Every row returns to the checkpoint, so a person who was disabled, an identity that was reset and a link that was revoked after it are usable again. Follow §7.16 steps 1 to 4: close sign-in, capture what was revoked since the checkpoint (here also `auth_directory_audit` and the disabled people in `users`), restore, apply it again, and only then reopen. A legacy binding is in the checkpoint only when the checkpoint was taken after the start that wrote it; restored from an earlier one, the next start binds the credential under a new ID.
+
+*Record the removal.* Block F with `source_removed`, when verified evidence establishes that the source is gone for good. The removal is the whole login: delete every binding of the person or the link, a tombstone included, and the person's directory row in the same decision, or the directory holds with `system_inventory_count_mismatch` or `business_bindings_unmatched`. The removed owner's address and credential are then no longer reserved: another person or link can take them. This is the only outcome that frees a witnessed credential.
+
+For the statement, `source_kind` is `system_user` or `business_identity_link`, `side` is `system` or `business`, and `email` is empty for a link.
+
+<!-- v78-repair-restore-row:start -->
+```sql
+INSERT INTO public.auth_directory_inventory (
+    inventory_generation, source_kind, source_id, side, owner_id, normalized_email, raw_issuer, raw_subject,
+    witnessed_issuer, witnessed_subject, disposition, conflict_detail
+)
+SELECT inventory_generation, :'source_kind', :'source_id'::uuid, :'side', :'owner_id'::uuid, NULLIF(:'email', ''),
+       :'raw_issuer', :'raw_subject', :'witnessed_issuer', :'witnessed_subject', 'STAGED', 'restored from the verified checkpoint'
+  FROM public.auth_directory_readiness
+ WHERE singleton_key = 1;
+```
+<!-- v78-repair-restore-row:end -->
+
+**F. Release the row and record the decision** (it must answer `INSERT 0 1`). `outcome` is `released`, or `source_removed` when the source row (a person or a link) is deleted by this decision; `ticket` is a UUID that groups the rows of one decision; `evidence` is a reference, never an address or a subject.
+
+*A person on the `bootstrap` placeholder* (`provider` `bootstrap` with the person's own address as subject, while no provider is registered as `bootstrap`: block C, or an administrator who reset the identity while the directory was held). `released` records that the person gives up the credential the checkpoint witnessed. The row settles without an active binding, its staged columns still show that credential, and the reconciliation keeps the credential's key as a `REVOKED` binding of that person, as an identity reset does: nobody else can take it, and the person cannot have it back either. **That tombstone is final.** Putting the old `provider` and `provider_subject` back and running this block again does not revive it; the person needs an ordinary new link to another credential. Run it only when the evidence says so. Until then the person is held like any other contradiction, and so is a person whose row now says `local`. While a person names another external credential, `released` alone releases nothing: the row is held again.
+
+<!-- v78-repair-release:start -->
+```sql
+WITH decided AS (
+    UPDATE public.auth_directory_inventory inv
+       SET disposition = 'STAGED',
+           conflict_detail = NULL,
+           revision = inv.revision + 1,
+           decision_audit_id = gen_random_uuid(),
+           decision_revision = inv.revision + 1,
+           decision_previous_disposition = inv.disposition,
+           decision_outcome = :'outcome',
+           decision_accepted_issuer = NULL,
+           decision_accepted_subject = NULL,
+           updated_at = NOW()
+     WHERE inv.inventory_generation = (SELECT inventory_generation FROM public.auth_directory_readiness WHERE singleton_key = 1)
+       AND inv.source_kind = :'source_kind'
+       AND inv.source_id = :'source_id'::uuid
+    RETURNING inv.*
+)
+INSERT INTO public.auth_directory_audit (
+    id, correlation_id, actor_side, actor_id, action, target_side, target_account_id,
+    before_revision, after_revision, outcome, reason_code, details_json
+)
+SELECT d.decision_audit_id, :'ticket'::uuid, 'migration', current_user, 'directory.repair', d.side, d.owner_id,
+       d.revision - 1, d.revision, 'RELEASED', 'operator_repair',
+       jsonb_build_object(
+           'source_kind', d.source_kind,
+           'source_id', d.source_id,
+           'inventory_generation', d.inventory_generation,
+           'released_revision', d.revision,
+           'previous_disposition', d.decision_previous_disposition,
+           'decision_outcome', d.decision_outcome,
+           'evidence', :'evidence'
+       )
+  FROM decided d;
+```
+<!-- v78-repair-release:end -->
+
+**G. Accept the credential a Business link or a person names now** (`CONFLICT_AMBIGUOUS_OWNER`, `link credential differs from the staged credential` or `person credential differs from the staged credential`; it must answer `INSERT 0 1`). The staged row's `raw_issuer` and `raw_subject` are what the verified checkpoint witnessed, and the reconciliation never rewrites them from the link or the person: when the live row was restored or changed to name another credential, the staged row is held with both observations readable, the staged columns and the live row, and no binding is written for either. Every start compares a row that is not settled yet; a settled row is not compared, because its credential may change after `READY`. A person without a directory reference is not compared either: the staged row is what names their login (block B).
+
+Decide from fresh evidence which credential the owner proves. To keep the witnessed one, put the link or the person's `provider` and `provider_subject` back exactly and release the row with block F. To accept the current one, run this block with `source_kind` `business_identity_link` or `system_user` and exactly the pair the live row names: the link's `issuer` and `subject`, or the person's `provider` (the registration ID) as `issuer` and `provider_subject` as `subject`. For a person, any external registration ID named here must already be recorded in `public.auth_directory_legacy_registrations` (run block H first if it was absent or unverified at the cutover). Instead of block F, it releases the row and records the accepted pair in `decision_accepted_issuer` and `decision_accepted_subject` (`chk_auth_directory_inventory_accepted`: both or neither, only on a released row). Its audit row carries `accepted_link_credential: true`, for a person as well, and never the pair. The reconciliation then accepts the live row only while it names exactly that pair; a third pair holds the row again, and the staged columns still show what the checkpoint saw. A later block F on the row clears the accepted pair. The witnessed credential the owner no longer names is kept as a tombstone of that owner, just as in block F, and is as final.
+
+<!-- v78-repair-accept-link-credential:start -->
+```sql
+WITH decided AS (
+    UPDATE public.auth_directory_inventory inv
+       SET disposition = 'STAGED',
+           conflict_detail = NULL,
+           revision = inv.revision + 1,
+           decision_audit_id = gen_random_uuid(),
+           decision_revision = inv.revision + 1,
+           decision_previous_disposition = inv.disposition,
+           decision_outcome = 'released',
+           decision_accepted_issuer = :'issuer',
+           decision_accepted_subject = :'subject',
+           updated_at = NOW()
+     WHERE inv.inventory_generation = (SELECT inventory_generation FROM public.auth_directory_readiness WHERE singleton_key = 1)
+       AND inv.source_kind = :'source_kind'
+       AND inv.source_id = :'source_id'::uuid
+       AND inv.disposition = 'CONFLICT_AMBIGUOUS_OWNER'
+    RETURNING inv.*
+)
+INSERT INTO public.auth_directory_audit (
+    id, correlation_id, actor_side, actor_id, action, target_side, target_account_id,
+    before_revision, after_revision, outcome, reason_code, details_json
+)
+SELECT d.decision_audit_id, :'ticket'::uuid, 'migration', current_user, 'directory.repair', d.side, d.owner_id,
+       d.revision - 1, d.revision, 'RELEASED', 'operator_repair',
+       jsonb_build_object(
+           'source_kind', d.source_kind,
+           'source_id', d.source_id,
+           'inventory_generation', d.inventory_generation,
+           'released_revision', d.revision,
+           'previous_disposition', d.decision_previous_disposition,
+           'decision_outcome', d.decision_outcome,
+           'accepted_link_credential', true,
+           'evidence', :'evidence'
+       )
+  FROM decided d;
+```
+<!-- v78-repair-accept-link-credential:end -->
+
+**H. Record a legacy registration ID** (`CONFLICT_UNMAPPED_NAMESPACE` with no record row, or an unknown person witness; it must answer `INSERT 0 1`). A legacy registration ID stored on a `system_user` inventory row proves an identity namespace **only** through `public.auth_directory_legacy_registrations`. Registering or verifying a provider after the cutover — under the old registration ID or a new one — never adds to that record and never resolves a legacy row. When independent evidence proves which currently registered provider (by its UUID `provider_id`, whose namespace at its current revision is `VERIFIED`) carried the historical `registration_id` before the upgrade, run this block as the migration login with writers excluded (`ticket` is a decision UUID; `evidence` is a reference, never a subject or an address). It inserts the record row with `source = 'operator'` and one `directory.repair` audit row whose ID is the row's `decision_audit_id` (carrying the registration ID, provider ID and revision, and evidence reference; never a subject or an address). It answers `INSERT 0 0` and writes nothing when the provider does not exist, its namespace at its current revision is not `VERIFIED`, the registration ID is blank, or the ID is already recorded. The record row counts only while this audit row is there and names the same registration ID, provider ID and revision (`repair_unaudited` otherwise, #1337 r17 X2). For a held row, release it with block F after this block.
+
+*A reserved name is recorded only here (#1337 r17 X3).* The cutover copy never records `bootstrap` or `local`, so a person whose `bootstrap` or `local` login is not a placeholder (a provider registered under such a name by a build before V78, or a subject that is not the person's address) is held `CONFLICT_UNMAPPED_NAMESPACE` and their subject is reserved under every namespace. Run this block with that name as `registration_id`, naming the provider whose verified namespace carried it: the reserved provider row itself, or another registration of the same namespace (an OAuth 2.0 adapter, whose namespace is its adapter ID, or an OIDC alias). Then block F binds the person under that namespace. The reserved provider signs nobody in (`provider_unavailable`), so they sign in again only through another registration of that namespace. For a plain OIDC issuer there can be none (`uq_auth_providers_oidc_issuer` admits one provider row per issuer, whatever its state): those people stay bound and protected and cannot sign in with that issuer on this installation, and no repair is built for it, because only a database written by an unreleased build can hold such a provider. A placeholder-shaped person (subject equal to the address) while a provider carries the name is held the same way; the operator decides from evidence that it is the external credential (this block, then block F) or a local account that gives the credential up (block C, then block F). For a settled unknown witness, the next start writes its tombstone under the recorded namespace and drops `unresolved_witnesses`.
+
+<!-- v78-repair-legacy-registration:start -->
+```sql
+WITH recorded AS (
+    INSERT INTO public.auth_directory_legacy_registrations (
+        registration_id, provider_id, provider_revision, namespace_kind, namespace_value, source, decision_audit_id
+    )
+    SELECT :'registration_id', p.id, ns.provider_revision, ns.namespace_kind, ns.namespace_value,
+           'operator', gen_random_uuid()
+      FROM public.auth_providers p
+      JOIN public.auth_provider_namespaces ns
+        ON ns.provider_id = p.id
+       AND ns.provider_revision = p.revision
+       AND ns.state = 'VERIFIED'
+     WHERE p.id = :'provider_id'::uuid
+       AND btrim(:'registration_id') <> ''
+       AND char_length(:'registration_id') <= 128
+    ON CONFLICT (registration_id) DO NOTHING
+    RETURNING registration_id, provider_id, provider_revision, decision_audit_id
+)
+INSERT INTO public.auth_directory_audit (
+    id, correlation_id, actor_side, actor_id, action,
+    outcome, reason_code, details_json
+)
+SELECT r.decision_audit_id, :'ticket'::uuid, 'migration', current_user, 'directory.repair',
+       'RELEASED', 'operator_repair',
+       jsonb_build_object(
+           'registration_id', r.registration_id,
+           'provider_id', r.provider_id,
+           'provider_revision', r.provider_revision,
+           'decision_outcome', 'legacy_registration_recorded',
+           'evidence', :'evidence'
+       )
+  FROM recorded r;
+```
+<!-- v78-repair-legacy-registration:end -->
+
+**A credential the upgrade witnessed is never freed by a repair.** Every external credential V78 found on a person or a link keeps one row in `auth_identity_bindings` for good: the owner's binding, the binding of the owner an audited decision awarded it to, or a tombstone (`REVOKED`, `ever_active`, with the owner who gave it up). The reconciliation writes the tombstone for a settled row, on every start and only with complete inventory, after both sides had their bindings. It waits while another owner who is not settled yet names the credential (resolving System registrations through `auth_directory_legacy_registrations`), because Business V3 stops on a key somebody else holds; the directory is then `HELD` for that other row's own reason. When the credential's legacy registration ID has no row in `auth_directory_legacy_registrations`, there is no key to write and the directory does not hold for a settled witness. A Business link's witness names its issuer itself and refuses a claim of that issuer and subject on both sides until the next start writes its tombstone. A person's external witness (any witnessed pair that is not a placeholder, `bootstrap` and `local` included) is decided solely through `public.auth_directory_legacy_registrations` in one of two states:
+
+- **Keyed by the record** (a row exists in `public.auth_directory_legacy_registrations` for the witnessed registration ID): a claim of the same subject under the recorded `(namespace_kind, namespace_value)` is refused `credential_unavailable` on both sides, for its former owner too, while no binding holds that key, and the next start writes the tombstone under that recorded namespace.
+- **Unknown** (no row exists in `public.auth_directory_legacy_registrations` for the witnessed registration ID): its subject is reserved under **every** namespace, of any kind, System or Business (shared SQL definition `public.auth_directory_subject_reserved_by_unknown_witness`). At runtime claim, any claim of that subject is refused `credential_unavailable`, for its former owner too, while no binding holds the claim's own key. In the SQL binders (reconciliation step 2 and Business V3), any `STAGED` row whose effective pair (accepted, else staged) is not its own witnessed pair is held `CONFLICT_DUPLICATE_CREDENTIAL` (`subject reserved by a witness whose provider is not known`) and nothing is bound; a row binding its own witnessed pair under a recorded registration is spared, and a person who already holds a binding keeps signing in.
+
+An operator sees the generic `credential_unavailable` refusal at claim time (never naming the witness or subject), the `CONFLICT_DUPLICATE_CREDENTIAL` hold on a repaired or accepted SQL binding, and the `unresolved_witnesses` count in `details_json` of the `directory.reconciliation` audit row on every pass with complete inventory (it never holds the directory and adds nothing to `outstanding_conflicts`). To list unknown witnesses by registration ID without printing any subject:
+
+<!-- v78-repair-unresolved-witnesses:start -->
+```sql
+SELECT inv.witnessed_issuer AS registration_id, COUNT(*) AS unresolved_witnesses
+  FROM public.auth_directory_inventory inv
+ WHERE inv.inventory_generation = (SELECT inventory_generation FROM public.auth_directory_readiness WHERE singleton_key = 1)
+   AND inv.side = 'system'
+   AND inv.disposition IN ('RECONCILED', 'QUARANTINED_NO_EMAIL')
+   AND inv.decision_outcome IS DISTINCT FROM 'source_removed'
+   AND NOT public.auth_directory_placeholder_login(inv.witnessed_issuer, inv.witnessed_subject, inv.normalized_email)
+   AND btrim(inv.witnessed_subject) <> ''
+   AND char_length(inv.witnessed_subject) <= 512
+   AND NOT EXISTS (
+       SELECT 1
+         FROM public.auth_directory_legacy_registrations lr
+        WHERE lr.registration_id = inv.witnessed_issuer
+   )
+ GROUP BY inv.witnessed_issuer
+ ORDER BY inv.witnessed_issuer;
+```
+<!-- v78-repair-unresolved-witnesses:end -->
+
+There are two ways to end an unknown witness's broad reservation, both explicit on the migration login (registering or verifying a provider later, under the old ID or another, is never one):
+
+- **Run block H** naming the verified provider UUID that carried the legacy registration ID before the upgrade: the witness becomes keyed by the record, the next start writes its tombstone under the recorded namespace and drops `unresolved_witnesses`, and the subject is free under every other namespace.
+- **Or record the source `source_removed`** with verified evidence (block F, removing any remaining bindings and directory row as block E describes): only `source_removed` frees a witnessed credential, and not while another staged row witnessed the same one.
+
+The decision is accepted from the staged row's `decision_*` columns, which only the migration login can write; the audit row they name is the record. An accepted pair, on a link or a person, requires a block G decision above revision 1 and its matching audit at the current revision. A pair without that proof holds the whole directory at any revision. A row with `revision > 1` whose columns do not describe exactly its current revision, or whose audit row is missing or names another source, generation, revision, previous disposition or outcome, or whose audit row and accepted pair disagree about block G (`accepted_link_credential` without a pair, or a pair under a block F record), holds everything (`repair_unaudited`): an audit row alone, which the runtime login could insert, releases nothing. A staged row whose person or link no longer exists, settled before or not, becomes `RECONCILED` / `source_removed` only with the outcome `source_removed`; without it the directory holds (`legacy_source_missing`) on every start. The outcome `released` does not settle it, and a disputed person's row cannot be inserted again by itself (block E).
+
+A released row whose dispute still stands (the address is still another person's, the credential still named twice, the value still cannot be held) is disputed again: the repair must remove the dispute, not only the mark. Repaired addresses are written in as many passes as they need, because one person may take an address another repaired person still stores; persons who would take each other's stored address are disputed again, so move one of them to a third address first.
+
+| `hold_reason` | What to do |
+|---|---|
+| `awaiting_directory_finalization`, `awaiting_business_reconciliation`, `business_enablement_reconciliation` | The start-up stopped before step 7. Fix what stopped it and start again. |
+| `inventory_conflicts_outstanding` | Read `auth_directory_inventory` where `disposition LIKE 'CONFLICT_%'`: `CONFLICT_AMBIGUOUS_OWNER` (a Business link or a person that now names another credential than its staged row: block G, or put the witnessed credential back and run block F; for a person whose identity was reset, block F alone when they give the credential up), `CONFLICT_DUPLICATE_EMAIL`, `CONFLICT_RESERVED_EMAIL` and `CONFLICT_UNREPRESENTABLE_EMAIL` (addresses), `CONFLICT_UNREPRESENTABLE_CREDENTIAL` (a subject the directory cannot hold), `CONFLICT_DUPLICATE_CREDENTIAL` (a credential two owners name, on either side — it goes to neither — or `subject reserved by a witness whose provider is not known`, when a repaired or accepted pair names a subject reserved by an unknown witness; resolve the witness with block H or `source_removed`, then release again), `CONFLICT_UNMAPPED_NAMESPACE` (no row in `auth_directory_legacy_registrations` for a System registration — run block H once evidence proves the provider UUID, then block F — or for a Business link, no verified OIDC provider for its issuer) and `CONFLICT_DISPUTED_NAMESPACE` (live provider namespace is `DISPUTED`; verify the provider, then for a System registration run block H and block F). Decide from fresh evidence and run the repair above. |
+| `legacy_inventory_missing` | The staged rows differ from the baseline counts or digest, a settled row's binding is gone or is no longer the one it records (`missing_bindings` in the `directory.reconciliation` audit row counts these), or a Business link has neither a staged row nor its enrollment attempt. Neither side binds a legacy credential and Business V3 stops. Restore the original staged row (blocks E and F) or the original binding (block E) from the verified checkpoint. Remove any unstaged link added by an old writer. |
+| `repair_unaudited` | A release lacks its audited decision, an accepted pair at any revision lacks a valid block G decision, or an `operator` row of `auth_directory_legacy_registrations` lacks the block H audit row its `decision_audit_id` names (or that row names another registration ID, provider or revision). Reconciliation and Business V3 stop before binding, and no subject is narrowed to the operator row's namespace. Verify ownership again. Use block F to clear the pair or block G to accept the exact current credential of a link or person held `CONFLICT_AMBIGUOUS_OWNER`; for a record row, restore its audit row from the verified checkpoint. |
+| `cutover_state_contradicted` | The readiness row says no pass has run (`checkpoint = 'v78_staged'`) while the database shows a pass committed (the start-up order above lists the traces): a partial restore. The pass copies nothing into `auth_directory_legacy_registrations`, classifies and binds nothing, leaves the checkpoint at `v78_staged` and appends its audit row, so every start finds the same contradiction; Business V3 stops. This reason is reported before every other. No block and no script lifts it: restore the **complete** installation from the verified checkpoint (the paragraph "Which restores are supported"). |
+| `legacy_source_missing` | A staged row, settled or not, names a person or a Business link that no longer exists, and no decision removed it: a partial restore, or a writer that was not drained. Business V3 stops. Block E has the two ways out: restore the source with its directory row and binding from the verified checkpoint (the complete installation when the person was staged with a dispute: PostgreSQL refuses that row alone with 23514, or the V1 link statement once V2 has run), or, if the evidence says the source is gone for good, run block F for the row with the outcome `source_removed`. |
+| `disputed_provider_namespace` | A provider with bound credentials has no verified namespace at the bound revision. Restore its previous trust configuration, rerun. |
+| `system_inventory_count_mismatch`, `business_inventory_count_mismatch`, `business_bindings_unmatched` | Rows exist on one side only (a `REVOKED` Business binding of a credential its owner's staged link witnessed needs no link and is not counted). A writer was not drained, or a restore was partial. Find the unmatched rows before anything else. |
+| `business_schema_unreconciled` | Business is installed without V3. Start once with Business enabled. |
+| `witnessed_credential_unreserved` | A settled row's witnessed credential has a verified namespace and no row in `auth_identity_bindings`, and nothing else is wrong. The reconciliation writes that row itself, so something removed it or kept it from being written. Find what did, then run the reconciliation again. |
+| `missing_prior_business_inventory` | Business was installed here and its links cannot be read: the relation went after it was inventoried, or it was already absent when V78 staged (`business_inventory_missing = TRUE`). No repair releases this and dropping the schema does not free its credentials. Restore the **complete** installation, public and Business, from the verified checkpoint and upgrade it again; when the relation went only after V78, restoring the Business schema of that same upgraded database is enough. A first enablement of Business that failed before its first migration also reads so while Business is off again: enable Business to finish it. |
+
+**Rolling back V78 (and optional Business V3) to V77** (when no migration later than V78 has been applied and all application instances are stopped):
+
+<!-- v78-rollback:start -->
+```sql
+BEGIN;
+
+DO $$
+DECLARE
+    later_versions TEXT;
+BEGIN
+    SELECT string_agg(version, ', ' ORDER BY installed_rank)
+      INTO later_versions
+      FROM public.flyway_schema_history
+     WHERE version IS NOT NULL
+       AND version ~ '^[0-9]+$'
+       AND version::INTEGER > 78;
+    IF later_versions IS NOT NULL THEN
+        RAISE EXCEPTION 'V78 rollback refused: later migrations (%) are applied', later_versions;
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF pg_catalog.to_regclass('business_auth.identity_links') IS NOT NULL THEN
+        ALTER TABLE business_auth.identity_links
+            DROP CONSTRAINT IF EXISTS fk_business_identity_links_binding,
+            DROP CONSTRAINT IF EXISTS chk_business_identity_links_binding_side,
+            DROP CONSTRAINT IF EXISTS chk_business_identity_links_ns_kind,
+            DROP COLUMN IF EXISTS auth_binding_id,
+            DROP COLUMN IF EXISTS auth_binding_side,
+            DROP COLUMN IF EXISTS namespace_kind;
+        DROP TABLE IF EXISTS business_auth.identity_link_attempts;
+        DROP TABLE IF EXISTS business_auth.identity_link_intents;
+        DELETE FROM business_auth.flyway_schema_history WHERE version = '3';
+    END IF;
+END
+$$;
+
+ALTER TABLE public.member_mfa_challenges
+    DROP CONSTRAINT IF EXISTS chk_member_mfa_challenges_binding_pin,
+    DROP COLUMN IF EXISTS auth_binding_id,
+    DROP COLUMN IF EXISTS auth_binding_revision;
+
+ALTER TABLE public.users
+    DROP CONSTRAINT IF EXISTS fk_users_auth_identity,
+    DROP CONSTRAINT IF EXISTS uq_users_auth_identity_id,
+    DROP CONSTRAINT IF EXISTS chk_users_human_reserved_email,
+    DROP CONSTRAINT IF EXISTS chk_users_human_auth_identity,
+    DROP COLUMN IF EXISTS auth_identity_id,
+    DROP COLUMN IF EXISTS auth_identity_side;
+
+DROP TRIGGER IF EXISTS trg_auth_providers_reserved_registration_id ON public.auth_providers;
+DROP FUNCTION IF EXISTS public.auth_providers_refuse_reserved_registration_id();
+
+DROP TABLE IF EXISTS public.auth_directory_audit;
+DROP FUNCTION IF EXISTS public.auth_directory_subject_reserved_by_unknown_witness(TEXT);
+DROP TABLE IF EXISTS public.auth_directory_legacy_registrations;
+DROP TABLE IF EXISTS public.auth_directory_inventory;
+DROP FUNCTION IF EXISTS public.auth_directory_inventory_facts(public.auth_directory_readiness, BOOLEAN);
+DROP FUNCTION IF EXISTS public.auth_directory_witnessed_credentials(BIGINT);
+DROP FUNCTION IF EXISTS public.auth_directory_placeholder_login(TEXT, TEXT, TEXT);
+DROP FUNCTION IF EXISTS public.auth_legacy_login_email_key(TEXT);
+DROP TABLE IF EXISTS public.auth_directory_readiness;
+DROP TABLE IF EXISTS public.auth_identity_bindings;
+DROP TABLE IF EXISTS public.auth_identities;
+DROP TABLE IF EXISTS public.auth_provider_namespaces;
+DROP SEQUENCE IF EXISTS public.auth_directory_generation_seq;
+
+DELETE FROM public.flyway_schema_history
+ WHERE version = '78'
+    OR description = 'shared login directory downgrade barrier';
+
+COMMIT;
+```
+<!-- v78-rollback:end -->
+
+`SharedLoginDirectoryReconciliationIntegrationTest` runs the reconciliation script over upgraded V77 databases with each kind of undecided row, twice, and then repairs them with the runbook above, in both directions; it also shows that a forged, missing or mismatched decision releases nothing, that a credential given up by any repair stays a tombstone through later starts and is refused to everybody, and that the staged key of an address equals the application's for every Unicode code point. `SharedLoginDirectoryLossMatrixIntegrationTest` deletes every combination of a staged row, its source, its directory row and its binding at every stage of an upgrade and takes the ways out of block E; `ProviderRegistryLossRecoveryStartupTest` does so on the start-up itself. `ProviderRegistryUpgradeStartupTest` runs the start-up order itself, with Business on and off and with a partly restored Business installation. `SharedLoginDirectoryDowngradeBarrierIntegrationTest` executes this exact fenced SQL block against PostgreSQL 16 and verifies both V77 validation after rollback and refusal when a later migration exists.
+
+### 7.18 Rolling back V79 (`public.auth_entry_approvals`, `auth_system_entries`) and Business V4 (#1338)
+
+V79 ships a repeatable downgrade barrier (`R__browser_entry_approval_downgrade_barrier.sql`, a comment on `public.auth_entry_approvals`), so a binary that does not resolve V79 refuses to start against V79 metadata (`Detected applied migration not resolved locally`). An earlier binary also knows no entry: an interactive client of such a binary admits through its legacy redirect list, which V79 no longer honours on its own, so a rollback reopens what the approvals closed.
+
+**Upgrade.** Stop every instance of an earlier version before the first V79 instance starts (the barrier refuses it afterwards). Every legacy client, redirect and provider binding is kept and starts with zero approvals and zero entries; nothing is generated from `approved_origins_json`, `approved_redirects_json` or the client redirect lists. Until a System super admin approves an exact entry and a Business client manager binds it, an interactive client is answered `entry_selection_required` and admits nobody; a confidential service client is unaffected. With Business enabled the start-up order of [§7.17](#717-rolling-back-v78-publicauth_-shared-login-directory-and-business-v3-1337) runs with V79 after V78 and Business V4 after Business V3; neither adds a step or a readiness hold.
+
+**Rollback refuses recorded entry closures.** A withdrawal or an entry end is an F02 transition whose authority (`entry_approval`, or the `entry_binding` operation binding) an earlier binary cannot decode, and the restored `chk_write_transitions_authority` would refuse the row. While any such transition is recorded the block below stops with no change; the way back is the verified checkpoint taken before V79.
+
+**Restoring a checkpoint does not reopen the installation.** This holds for every checkpoint, the one taken before V79 included. A restored checkpoint, with the Business restore quarantine applied, keeps every approval withdrawn before it withdrawn and its fence closed at the same epoch, and refuses its pins and every session issued before it. A withdrawal or an entry end made after the checkpoint is not in it: that approval or entry comes back active, as every other revocation made after the checkpoint does.
+
+1. **Fence before traffic.** Stop every former application instance and writer and keep client and browser traffic away from the restored database before anything starts on it. Do this before a planned restore replaces the database, and after an unplanned loss before any restart, even if the surviving database looks current.
+2. **Replay what was captured.** Where the old primary can still be read, capture the `entry.withdraw` rows of `public.auth_registry_audit` and the `client_entry.end` rows of `business_auth.audit_events` with the other revocations of [§7.16](#716-rolling-back-v77-publicauth_-and-business-v2-business_auth-registry-1293), and apply those withdrawals and ends again to the restored database.
+3. **Keep it closed.** The replay is necessary and never sufficient. It closes only the entries the export names; an export can miss the last committed change and looks the same as a complete one. It also says nothing about a write the old installation had admitted and not yet settled. Neither the steps above nor the last step of §7.16 is permission to reopen.
+
+Reopening needs all three of these: the fence of step 1 held since before the first traffic; a witness independent of the restored database that shows where the committed history ended, with every change up to that point accounted for; and the outcome of each admitted write settled by its original writer. If any one is missing, the installation stays quarantined, and the only other way out is the authorized retirement of the affected scope. **If the old primary is unavailable, or the export cannot be shown to be complete, the installation stays closed.** This release ships neither the independent witness nor the retirement procedure; both belong to [#1327](https://github.com/msabiransari/datapipelines/issues/1327), and until it ships no step in this document reopens a restored installation that had application entries.
+
+**Rolling back V79 (and optional Business V4) to V78** (when no migration later than V79 has been applied and all application instances are stopped):
+
+<!-- v79-rollback:start -->
+```sql
+BEGIN;
+
+DO $$
+DECLARE
+    later_versions TEXT;
+    entry_closures BIGINT;
+BEGIN
+    SELECT string_agg(version, ', ' ORDER BY installed_rank)
+      INTO later_versions
+      FROM public.flyway_schema_history
+     WHERE version IS NOT NULL
+       AND version ~ '^[0-9]+$'
+       AND version::INTEGER > 79;
+    IF later_versions IS NOT NULL THEN
+        RAISE EXCEPTION 'V79 rollback refused: later migrations (%) are applied', later_versions;
+    END IF;
+    IF pg_catalog.to_regclass('business_auth.flyway_schema_history') IS NOT NULL THEN
+        SELECT string_agg(version, ', ' ORDER BY installed_rank)
+          INTO later_versions
+          FROM business_auth.flyway_schema_history
+         WHERE version ~ '^[0-9]+$' AND version::INTEGER > 4;
+        IF later_versions IS NOT NULL THEN
+            RAISE EXCEPTION 'V79 rollback refused: later Business migrations (%) are applied', later_versions;
+        END IF;
+    END IF;
+    SELECT count(*)
+      INTO entry_closures
+      FROM public.write_transitions
+     WHERE authority_kind = 'entry_approval'
+        OR (authority_kind = 'binding' AND authority_id LIKE '13:entry\_binding|%');
+    IF entry_closures > 0 THEN
+        RAISE EXCEPTION 'V79 rollback refused: % entry closures are recorded; restore the checkpoint taken before V79',
+            entry_closures;
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF pg_catalog.to_regclass('business_auth.client_entries') IS NOT NULL THEN
+        DROP TABLE business_auth.client_entries;
+        DROP TABLE IF EXISTS business_auth.applications;
+        ALTER TABLE business_auth.provider_bindings DROP CONSTRAINT IF EXISTS uq_business_provider_bindings_id_tuple;
+        ALTER TABLE business_auth.installation DROP CONSTRAINT IF EXISTS uq_business_installation_id;
+        DELETE FROM business_auth.flyway_schema_history WHERE version = '4';
+    END IF;
+END
+$$;
+
+ALTER TABLE public.auth_registry_audit
+    DROP CONSTRAINT IF EXISTS fk_auth_registry_audit_approval,
+    DROP COLUMN IF EXISTS approval_id;
+
+DROP TABLE IF EXISTS public.auth_system_entries;
+DROP TABLE IF EXISTS public.auth_entry_approvals;
+ALTER TABLE public.auth_providers DROP COLUMN IF EXISTS trust_revision;
+
+ALTER TABLE public.write_transitions
+    DROP CONSTRAINT chk_write_transitions_authority;
+
+ALTER TABLE public.write_transitions
+    ADD CONSTRAINT chk_write_transitions_authority
+        CHECK (
+            (action IN ('grant.remove', 'authority.invalidate')
+                AND authority_namespace IS NOT NULL AND authority_kind IS NOT NULL AND authority_id IS NOT NULL
+                AND btrim(authority_namespace) <> '' AND octet_length(authority_namespace) <= 256
+                AND authority_kind IN ('principal', 'grant', 'client', 'binding', 'upstream')
+                AND btrim(authority_id) <> '' AND octet_length(authority_id) <= 512
+                AND (action <> 'grant.remove' OR authority_kind = 'grant')
+                AND (authority_namespace <> 'shared' OR authority_kind = 'upstream')
+                AND (scope NOT IN ('tenant', 'workspace') OR authority_kind <> 'upstream')
+                AND ((namespace <> 'system' AND namespace <> 'shared' AND authority_namespace = namespace)
+                    OR (namespace = 'system'
+                        AND (authority_namespace = 'system' OR (scope = 'system' AND authority_namespace = 'shared')))))
+            OR (action NOT IN ('grant.remove', 'authority.invalidate')
+                AND authority_namespace IS NULL AND authority_kind IS NULL AND authority_id IS NULL)
+        );
+
+DELETE FROM public.flyway_schema_history
+ WHERE version = '79'
+    OR description = 'browser entry approval downgrade barrier';
+
+COMMIT;
+```
+<!-- v79-rollback:end -->
+
+The constraint text is V73's (`V73__write_recovery.sql`). Dropping `approval_id` drops `idx_auth_registry_audit_approval` with it; the audit rows themselves stay. Business `command_receipts` of `client_entry.bind` and `client_entry.end` commands stay as history. `BrowserEntryApprovalDowngradeBarrierIntegrationTest` runs this exact fenced block against PostgreSQL 16: a V78 binary is refused on V79 metadata, validates after the rollback, the upgrade runs forward again, and the block refuses while a later migration or a recorded entry closure exists.
+
 ---
 
-### 7.17 Configuration first import (V78, #1360)
+### 7.19 Business V5 tenant assignment holds and downgrade
 
-The guarded application startup runs V78 and any optional Business migrations before importing the package's settings.
+Drain and exclude old Business readers and writers before V5 backfills assignment kinds and installs the exclusions.
+Take and verify a compatible pre-V5 database checkpoint. With Business enabled, startup runs the public migrations,
+the provider import and namespace backfill, then the Business migration sequence through V5 with the existing directory
+reconciliation. Startup applies the repeatable downgrade barrier through the compatible V4 target before it runs V5.
+V5 runs as the database-owning migrator and requires `btree_gist` in `business_auth`.
+The migration locks assignments against writers, preserves the original rows and assigns every active member of a
+disputed pair to the local hold inventory. Startup verifies the inventory and the unheld interval constraints before
+enabling reads.
+
+Assignments store the principal kind with a composite foreign key. Human tenant active intervals are half-open and may
+touch at a boundary. The second exclusion prevents an ordinary active row from sharing a pair with a hold marker.
+The migrator creates the inventory. The runtime may select and delete its rows. A reduction removes the ended row's
+active membership in the same transaction as its grant closure. Reconciliation releases every marker on the pair
+after its closures have settled and the remaining active intervals are disjoint. The assignment stores the reduction
+receipt and transition IDs while held. The original settlement receipt links to the release audit after reconciliation.
+
+The applied repeatable `R__tenant_role_cardinality_downgrade_barrier.sql` makes a pre-V5 Business binary refuse Flyway
+validation. To return to a compatible earlier binary, keep Business stopped and restore the verified pre-V5 checkpoint
+on an isolated database first. Reconcile reductions made after the checkpoint before reopening. Preserve the migration
+history and hold evidence for any database that stays on V5.
+
+### 7.20 Business V6 assignment restore obligations and downgrade
+
+Drain and exclude earlier Business readers and writers, then take and verify a compatible pre-V6 checkpoint. With
+Business enabled, startup retains the public migration, provider import and directory reconciliation order. It applies
+the Business repeatable downgrade marker through the V5 target before V6 runs as the database owner. V6 retains the
+original assignments, receipts, transition pins and inventory. It reconstructs quarantine boundaries from applied
+receipts and binds exact creation receipts where available. Ambiguous provenance requires independent reconciliation.
+A reconstructed boundary is marked `backfilled` and may have no provable order; one without an order governs until the
+first quarantine after the upgrade. A boundary the V6 writer appends always has its order and is later than every
+backfilled one, so the latest of those governs from then on. A grant made at or before the governing boundary, or whose
+creation has no provable order, still requires independent evidence. Startup validates the inventory, receipt bindings
+and exclusions before opening the Business runtime.
+
+The normal runtime can select and append the restore records. Only the due time, recovery pins and release audit of
+pending episode rows can be updated. The episode and its per-receipt links record the removal of the held inventory.
+The worker validates the deferred exclusion in the release transaction before any future Recovery sequence allocation.
+When an attempt at an episode fails, during its discovery or in its locked completion, a separate transaction moves the
+due time by the worker's bounded backoff and counts the attempt. Other due pairs are then served before the retry.
+
+The applied `R__assignment_restore_downgrade_barrier.sql` makes a pre-V6 Business binary refuse Flyway validation.
+Restore the verified pre-V6 checkpoint in a fenced environment to rehearse rollback. Keep Business traffic off until
+the independent authority has reconciled all removed and committed effects through the checkpoint's lost tail.
+Retain the original V5 barrier and preserve the V6 history for databases that continue to use it.
+
+### 7.21 Configuration first import (V80, #1360)
+
+The guarded application startup runs V80 and any optional Business migrations before importing the package's settings.
 The import, initial revision, audit and completion marker are one transaction. Restart reads the saved head. See
 [deployment.md §8.2](deployment.md#82-database-migrations) for the coordinated rollout and rollback procedure.
 
@@ -4315,6 +4946,8 @@ DELETE FROM execution_capture_runs
 
 The hourly retention tick's `mfa` step (`MfaRetentionPurge`, #1237) reclaims expired rows from `public.member_mfa_challenges` and `public.member_mfa_enrollment_authorizations` in bounded batches (`LIMIT 500`, up to 20 batches per tick, 25 s statement bound). Consumed/revoked rows remain retained until `expires_at <= :now` so replay checks stay authoritative through the token's full lifetime; active and inactive rows in `public.member_authenticators` are never purged. An expired authorization is deleted only when no challenge row references it; that `NOT EXISTS` probe is served by `idx_member_mfa_challenges_enrollment_auth` on `member_mfa_challenges (enrollment_auth_id)`, so it is one index lookup per candidate rather than a scan of the challenge table. Failures count on `datapipelines.scheduled_jobs.tick_failed{job=mfa_retention}`.
 
+**Credential pin (#1337, V78).** `member_mfa_challenges.auth_binding_id UUID NULL` and `auth_binding_revision BIGINT NULL` carry the directory binding of a provider sign-in; `chk_member_mfa_challenges_binding_pin` requires both null or both set with a revision of at least 1. Completion refuses unless that binding is still `ACTIVE` at that revision. There is no foreign key: a reset revokes the binding and the comparison ends the ceremony.
+
 **Provider pin (#1293 round 5, V77, R5-D3).** `member_mfa_challenges.provider_id UUID NULL` and `provider_revision BIGINT NULL` carry the provider pin of a provider sign-in from the callback to MFA completion. `chk_member_mfa_challenges_provider_pin` requires both null (a local password challenge) or both set with a revision of at least 1. There is no foreign key and no index: completion reads the provider row by this id `FOR SHARE` and refuses unless it is usable for System at exactly this revision. A provider challenge without a pin is refused. The `provider` column stays, for audit text only.
 
 Challenges carry only the current ceremony's state; `REPLACE` rows also carry `authorized_factor_epoch` (`INTEGER NULL`, constrained `>= 1` on `REPLACE` and `NULL` otherwise by `chk_member_mfa_challenges_authorized_epoch`) so completion atomically checks the authorizing authenticator's `epoch`. The member's pending first-sign-in notice lives on `public.users` (§4.1) and survives expiry or deletion of a challenge.
@@ -4347,12 +4980,24 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-24 | v1.99 | Configuration API (#1365) — renumbered at merge after #1020's v1.93 | §4.94 permits preview failures in the unreleased V78 audit table. |
-| 2026-12-23 | v1.98 | configuration refresh (#1363) — renumbered at merge after #1020's v1.93 | **§4.95** states what each time of an instance row means and which write moves it. `chk_system_config_instance_times` compares `expires_at` with `sampled_at` instead of `observed_at`, so an instance can record a failed attempt after its last sample expired. A reading that disagrees with its target is such an attempt: `observations_json` keeps it under `attempt`, apart from the last successful sample. V78 is edited in place: it has not been released. |
-| 2026-12-23 | v1.97 | configuration commands (#1362, round 3) — renumbered at merge after #1020's v1.93 | **§4.93** says a replay compares each `set` value within its JSON number kind and reads the kind from the receipt's result revision, because JSONB respells `command_json`. **§4.94** states that a refused mutation attempts one failure row where storage permits: none on a database that never started and holds no history, one with NULL target columns on an initialized copy whose completion marker is missing or reset, and none for a read or a usage error. No DDL change. |
-| 2026-12-22 | v1.96 | configuration commands (#1362) — renumbered at merge after #1020's v1.93 | **§4.93** states the transaction, replay and conflict rules of a receipt and what `command_json` and a host `actor` hold. **§4.94** states when a success and a failure row is written, and that an installation that never started gets none. No DDL change. |
-| 2026-12-22 | v1.95 | configuration upgrades (#1361) — renumbered at merge after #1020's v1.93 | **§4.92** adds `initial_absent` to the origin of a reset baseline. **§4.94** adds `policy` and `release_identity` to the elements of an upgrade event. No DDL change. |
-| 2026-12-22 | v1.94 | configuration bootstrap (#1360) — renumbered at merge after #1020's v1.93 | **§4.90–§4.95, §5, §5A and §7.17** document the six V78 configuration tables, their local scope and runtime grants, and the first-run singleton. |
+| 2026-12-24 | v1.111 | Configuration API (#1365) — renumbered at merge after #1020's v1.93 | §4.102 permits preview failures in the unreleased V80 audit table. |
+| 2026-12-23 | v1.110 | configuration refresh (#1363) — renumbered at merge after #1020's v1.93 | **§4.103** states what each time of an instance row means and which write moves it. `chk_system_config_instance_times` compares `expires_at` with `sampled_at` instead of `observed_at`, so an instance can record a failed attempt after its last sample expired. A reading that disagrees with its target is such an attempt: `observations_json` keeps it under `attempt`, apart from the last successful sample. V80 is edited in place: it has not been released. |
+| 2026-12-23 | v1.109 | configuration commands (#1362, round 3) — renumbered at merge after #1020's v1.93 | **§4.101** says a replay compares each `set` value within its JSON number kind and reads the kind from the receipt's result revision, because JSONB respells `command_json`. **§4.102** states that a refused mutation attempts one failure row where storage permits: none on a database that never started and holds no history, one with NULL target columns on an initialized copy whose completion marker is missing or reset, and none for a read or a usage error. No DDL change. |
+| 2026-12-22 | v1.108 | configuration commands (#1362) — renumbered at merge after #1020's v1.93 | **§4.101** states the transaction, replay and conflict rules of a receipt and what `command_json` and a host `actor` hold. **§4.102** states when a success and a failure row is written, and that an installation that never started gets none. No DDL change. |
+| 2026-12-22 | v1.107 | configuration upgrades (#1361) — renumbered at merge after #1020's v1.93 | **§4.100** adds `initial_absent` to the origin of a reset baseline. **§4.102** adds `policy` and `release_identity` to the elements of an upgrade event. No DDL change. |
+| 2026-12-22 | v1.106 | configuration bootstrap (#1360) — renumbered at merge after #1020's v1.93 | **§4.98–§4.103, §5, §5A and §7.21** document the six V80 configuration tables, their local scope and runtime grants, and the first-run singleton. |
+| 2026-12-26 | v1.105 | V78 (#1337 r17/r18, shared login directory) | **§4.86, §4.94a, §7.17:** the legacy registration record is copied from the registry only on a proven first pass (`checkpoint = 'v78_staged'`, which the Business-enablement hold now keeps, and no trace of a committed pass); `v78_staged` with a trace holds `cutover_state_contradicted`, before every other reason, without moving the checkpoint (`auth_directory_inventory_facts.cutover_contradicted`; `is_complete` requires it false). An `operator` record row counts only with its block H audit row (`repair_unaudited`). A placeholder is `public.auth_directory_placeholder_login` (name `bootstrap` or `local`, subject equal to the own address, no provider of that name; `GRANT EXECUTE` to runtime, as now for `auth_legacy_login_email_key`); any other such row is an external credential, held until block H, which may now record a reserved name (the record's CHECK admits one only on an `operator` row). The trigger `trg_auth_providers_reserved_registration_id` refuses inserting or renaming a provider to `bootstrap`, `local`, `system` or `key` (SQLSTATE 23514); the rollback drops it, its function and the placeholder function. New paragraph "Which restores are supported"; new hold row `cutover_state_contradicted`. |
+| 2026-12-25 | v1.104 | V78 / Business V3 (#1337 r16, shared login directory) | **§4.94a, §5, §5A, §7.17:** V78 adds `public.auth_directory_legacy_registrations` (read-only for runtime; classified environment-local in §5A; dropped by rollback) and `public.auth_directory_subject_reserved_by_unknown_witness(TEXT)` (`GRANT EXECUTE` to runtime; dropped by rollback). The first reconciliation pass snapshots every `VERIFIED` provider into the record once (`source = 'cutover'`); later passes add nothing, and only migration-login block H (`v78-repair-legacy-registration`) appends to it (`source = 'operator'`). Every legacy registration ID lookup (V78 §11, reconciliation steps 1, 2 and 4, `unresolved_witnesses`, the runtime claim check and the §7.17 query) reads solely from the record: registering or verifying a provider later never resolves a legacy row. Unknown witnesses now also hold repaired or accepted pairs in reconciliation step 2 (`CONFLICT_DUPLICATE_CREDENTIAL`, `subject reserved by a witness whose provider is not known`) and Business V3, sparing a row's own witnessed pair. |
+| 2026-12-25 | v1.103 | V78 (#1337 r15, shared login directory) | **§7.17 only, no DDL change:** a person's witnessed external credential whose registration ID has no `VERIFIED` namespace at any revision is unresolved and refuses claims of the same subject under any namespace of any kind (System or Business) until the returning provider is registered under its former registration ID with a verified namespace or the source is settled `source_removed`. The reconciliation script counts settled unresolved person witnesses into `details_json.unresolved_witnesses` of its `directory.reconciliation` audit row on every complete-inventory pass without holding; §7.17 documents the two states, the audit key, the registration-ID query (no subject printed) and both ways out. |
+| 2026-12-24 | v1.102 | V78 (#1337 r14, shared login directory) | **§4.94, §7.17:** `auth_directory_inventory` gains `witnessed_issuer` and `witnessed_subject`, the credential the upgrade found, which no repair rewrites. A credential given up by blocks B, C, F or G keeps its key for good as a `REVOKED` binding (function `public.auth_directory_witnessed_credentials`, dropped by the rollback); one whose provider is unknown is refused at the claim; new last hold reason `witnessed_credential_unreserved`. An address is keyed whenever its live key is ASCII, so a spelling with a Unicode space or the Kelvin sign is grouped with its plain twin, and a repaired non-ASCII address waits until every other one is proved. |
+| 2026-12-24 | v1.101 | Business V6 in place (#1339, restore markers) | **§7.20:** `business_auth.assignment_restore_boundaries` gains `backfilled BOOLEAN NOT NULL DEFAULT FALSE`, set only by the V6 backfill, and a CHECK that every other boundary has a revision and a restore epoch. The latest boundary written after the upgrade governs; an unordered legacy one governs only until then. A failed completion of a held episode defers it like a failed discovery. |
+| 2026-12-24 | v1.100 | V79 / Business V4 (#1338, restore) | **§7.18 only, no DDL change:** replaying captured withdrawals and entry ends after a restore is necessary and never sufficient to reopen. Reopening needs fencing before traffic, an independent end witness and settlement by the original writers; otherwise the installation stays closed. Replaces the v1.96 guidance. |
+| 2026-12-24 | v1.99 | V78 (#1337 r13, shared login directory) | **§4.94, §7.17:** a person's staged credential is the checkpoint's observation, as a Business link's already is, and the reconciliation never rewrites it. A person whose own row names another credential than the staged row is held `CONFLICT_AMBIGUOUS_OWNER`; block F settles the person without the credential once they are on the `bootstrap` placeholder, and block G, which now takes `source_kind`, accepts the credential they name now. `chk_auth_directory_inventory_accepted` admits a pair on a person too. |
+| 2026-12-24 | v1.98 | V78 (#1337 r11, shared login directory) | **§7.17 only:** a staged address is keyed as the application normalizes it on any collation, and a non-ASCII one is held for repair; a Business link that names another credential than its staged row is held `CONFLICT_AMBIGUOUS_OWNER` and released only by the new block G, which records the accepted pair in `decision_accepted_issuer` and `decision_accepted_subject`; block F clears that pair; the rollback drops `public.auth_legacy_login_email_key`. |
+| 2026-12-23 | v1.97 | #1338 | V79 adds and backfills `auth_providers.trust_revision`. Entry pins compare it and the replacement check reads completed withdrawal evidence. |
+| 2026-12-23 | v1.96 | V79 / Business V4 (#1338, restore) | **§7.18:** what a restored checkpoint keeps of withdrawn approvals and ended entries, and that a withdrawal or end made after the checkpoint is captured before the restore and applied again before the installation reopens. No schema change. |
+| 2026-12-23 | v1.95 | V79 / Business V4 (#1338, browser entry approval) | **§4.96–§4.97:** `public.auth_entry_approvals` (System-approved exact browser origin and return, or native return, per provider trust revision) and `auth_system_entries` with their grants. **§4.89:** `auth_registry_audit.approval_id`. **§4B:** Business V4 `business_auth.applications` and `client_entries`, the `UPDATE (app_key)` lock grant, the entry lock order and the upgrade (zero approvals and entries). `chk_write_transitions_authority` admits the shared `entry_approval` authority. **§5** ten index rows, **§5A/§5A.1** four environment-local rows (38 Business tables), **§7.18** rollback block and the repeatable `R__browser_entry_approval_downgrade_barrier.sql`; the block refuses while an entry closure is recorded. |
+| 2026-12-22 | v1.94 | V78 / Business V3 (#1337, shared login directory) — renumbered at merge after #1020's v1.93 | **§4.90–§4.95:** `public.auth_provider_namespaces`, `auth_identities`, `auth_identity_bindings`, `auth_directory_readiness`, `auth_directory_inventory` and `auth_directory_audit` with their grants. **§4.1:** `users.auth_identity_id` and `auth_identity_side`, required for a person. **§8.7:** the credential pin on `member_mfa_challenges`. **Business V3:** `identity_link_intents`, `identity_link_attempts` and the binding columns on `identity_links`. **§5A** classifies all of them environment-local. **§7.17:** the drain requirement, the start-up order, the hold reasons and the rollback. Round 4: addresses and subjects the directory can not hold, the comparison with Business off, a partly restored Business installation, and the audited repair with its decision columns; **§4B:** the directory keys in the one lock order, `RestoreQuarantine` included, and one owner per link ID. |
 | 2026-12-21 | v1.93 | 1020 (#1020) — renumbered at merge after #996's v1.92 | **§4.55 `lake_maintenance_runs`**: a `failed` compaction entry of `parts_json` keeps the figures and keys of the groups it had committed, so `files_touched` and `bytes_touched` count them. No DDL change, no migration. |
 | 2026-12-20 | v1.92 | #996 (dp-lake) | §4.60 `lake_storage_inventory`: a cleanup's six rows replace the stored ones only when their `measured_at` is strictly later, decided under a `FOR NO KEY UPDATE` lock on the table's `lake_tables_managed` row; at equal times the first committed rows and their `run_id` stay. No DDL change. |
 | 2026-12-18 | v1.91 | startup order (#1293 round 5) | §Business V2: the provider configuration import commits between the public and the Business migration; the issuer backfill's ambiguous branch is unreachable under `uq_auth_providers_oidc_issuer`. No DDL change. Status line corrected from v1.89 (v1.90 had not raised it). |

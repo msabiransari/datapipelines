@@ -5,8 +5,10 @@ import co.datapipelines.authorization.ClientResolution
 import co.datapipelines.authorization.FenceTarget
 import co.datapipelines.authorization.ProviderResolution
 import co.datapipelines.authorization.RegistrySide
+import co.datapipelines.authorization.VerifiedEntryRequest
 import co.datapipelines.authorization.WriteFenceTargets
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.BeforeAll
@@ -27,7 +29,8 @@ class FenceIdentityProviderRegistryContractTest {
     fun startDatabase() = harness.provisionAndMigrate()
 
     @Test
-    fun `F6 - resolve returns exactly the fence identities the race support attaches, for five kinds`() {
+    @Suppress("LongMethod")
+    fun `F6 - resolve returns exactly the fence identities the race support attaches, for six kinds`() {
         val exercised = mutableListOf<String>()
         RegistryDeployment.withDeployment(harness) {
             val provider = createProvider("f6-p")
@@ -43,14 +46,26 @@ class FenceIdentityProviderRegistryContractTest {
                 setOf(shared, WriteFenceTargets.upstreamAuthority("system", provider.id.toString()))
             exercised += "provider"
 
-            val webResolved = resolvedClient(web.client.id, aud, human.principalId)
+            val entry = enter(web.client.id, provider.id, aud)
+            val webResolved = resolvedClient(web.client.id, aud, human.principalId, entry)
             webResolved.providerBindingFenceTargets shouldBe
                 mapOf(binding.id to WriteFenceTargets.providerBinding(NS, provider.id, web.client.id, aud))
             exercised += "provider_binding"
 
             // The dependant's own identities (client audience and admission scope) are the resolve's, minus the three
             // identities no test attaches by hand (client, principal, client admission).
-            ownIdentities(webResolved.fenceTargets, web.client.id, human.principalId, aud) shouldBe human.extraFences - business
+            // #1338: the entry adds exactly the provider's shared trust, its approval and its own binding.
+            val pins = webResolved.entry.shouldNotBeNull().pins
+            val entryFences =
+                setOf(
+                    shared,
+                    WriteFenceTargets.entryApproval(pins.approvalId.toString()),
+                    WriteFenceTargets.entryBinding(NS, pins.entryId.toString()),
+                )
+            (webResolved.fenceTargets intersect entryFences) shouldBe entryFences
+            exercised += "entry"
+            ownIdentities(webResolved.fenceTargets - entryFences, web.client.id, human.principalId, aud) shouldBe
+                human.extraFences - business
             exercised += listOf("client_audience", "admission_scope")
 
             val conf = createConfidentialClient("f6-svc")
@@ -61,7 +76,8 @@ class FenceIdentityProviderRegistryContractTest {
             (WriteFenceTargets.serviceKey(NS, conf.client.id, "k-f6") in service.extraFences) shouldBe true
             exercised += "service_key"
         }
-        exercised shouldContainExactly listOf("provider", "provider_binding", "client_audience", "admission_scope", "service_key")
+        exercised shouldContainExactly
+            listOf("provider", "provider_binding", "entry", "client_audience", "admission_scope", "service_key")
     }
 
     private fun RegistryDeployment.resolvedProvider(
@@ -77,9 +93,14 @@ class FenceIdentityProviderRegistryContractTest {
         clientId: UUID,
         audience: String,
         principalId: UUID,
-    ) = r1.clientRegistry
-        .resolve(clientId, audience, principalId, BusinessScope.BUSINESS)
-        .shouldBeInstanceOf<ClientResolution.Resolved>()
+        entry: VerifiedEntryRequest? = null,
+    ) = (
+        if (entry == null) {
+            r1.clientRegistry.resolve(clientId, audience, principalId, BusinessScope.BUSINESS)
+        } else {
+            r1.clientRegistry.resolve(clientId, audience, principalId, BusinessScope.BUSINESS, entry)
+        }
+    ).shouldBeInstanceOf<ClientResolution.Resolved>()
         .admission
 
     private fun ownIdentities(
