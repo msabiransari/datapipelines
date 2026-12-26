@@ -182,7 +182,7 @@ pages_stock_boot() (
     { echo "Expected a fresh Pages lane project and loopback port" >&2; exit 2; }
   case ${PAGES_PENDING_CONTROLS:-0} in
     0) ;;
-    1|receiver|retained)
+    1|receiver|retained|upgrade)
       [[ -n ${PAGES_PEER_IMAGE:-} ]] || { echo "Admission checks need a peer image" >&2; exit 2; }
       ;;
     *) echo "Unknown Pages boot group" >&2; exit 2 ;;
@@ -299,7 +299,7 @@ if actual != expected:
 )
 
 # Reboot the launcher's effective configuration from identical database copies.
-# Use private stdin for secrets, never argv, and verify the child's actual inputs.
+# Use a private environment file for secrets, never argv, and verify the child's actual inputs.
 pages_pending_controls() {
   python3 - "$1" "$2" "$3" "$4" <<'PY'
 import hashlib
@@ -496,12 +496,73 @@ def enrollment_inputs(marker: Path) -> dict[str, str]:
             prefix + "enrollment-file": str(marker)}
 
 
+def stock_metadata(settings: dict[str, str], db: str) -> None:
+    """Use the exact packaged Flyway and private logins to build the provider baseline."""
+    local = directory / "stock"
+    local.mkdir(mode=0o755)
+    libraries = local / "lib"
+    libraries.mkdir(mode=0o755)
+    with zipfile.ZipFile("build-0.jar") as source:
+        for entry in source.namelist():
+            if entry.startswith("BOOT-INF/lib/") and entry.endswith(".jar"):
+                dest = libraries / Path(entry).name
+            elif entry.startswith("BOOT-INF/classes/db/migration/") and entry.endswith(".sql"):
+                dest = local / "db" / "migration" / Path(entry).name
+            else:
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with dest.open("xb") as target:
+                target.write(source.read(entry))
+            dest.chmod(0o444)
+    helper = local / "Stock.java"
+    helper.write_text("""
+import java.util.Map;
+import org.flywaydb.core.Flyway;
+
+/** Upgrade setup only. The application under test starts without this class on its classpath. */
+public final class Stock {
+    public static void main(String[] arguments) {
+        Flyway.configure()
+            .dataSource(System.getenv("SPRING_DATASOURCE_URL"), System.getenv("SPRING_FLYWAY_USER"),
+                        System.getenv("SPRING_FLYWAY_PASSWORD"))
+            .locations("classpath:db/migration")
+            .placeholders(Map.of("runtimeRole", System.getenv("SPRING_DATASOURCE_USERNAME")))
+            .target("77").load().migrate();
+    }
+}
+""")
+    subprocess.run(["javac", "-proc:none", "-cp", str(libraries / "*"), str(helper)], check=True, timeout=60)
+    (local / "Stock.class").chmod(0o444)
+    env = directory / "migration.env"
+    with env.open("xb") as out:
+        for key in ("SPRING_DATASOURCE_URL", "SPRING_DATASOURCE_USERNAME", "SPRING_FLYWAY_USER", "SPRING_FLYWAY_PASSWORD"):
+            if any(ch in settings[key] for ch in ("\n", "\r")):
+                sys.exit("Unsafe migration environment")
+            out.write((key + "=" + settings[key] + "\n").encode())
+    try:
+        docker("run", "--name", project + "-baseline", "--label", "pages.fixture=" + project, "--network", network,
+               "--env-file", str(env), "--mount", f"type=bind,src={local},dst=/stock,readonly",
+               "--entrypoint", "java", image, "-cp", "/stock:/stock/lib/*", "Stock")
+    finally:
+        env.unlink()
+    rows = query("SELECT version || ':' || checksum FROM flyway_schema_history WHERE version IS NOT NULL AND success "
+                 "ORDER BY installed_rank;", db).splitlines()
+    expected = sorted(int(f.name.split("__")[0][1:]) for f in (local / "db/migration").glob("V*__*.sql")
+                      if int(f.name.split("__")[0][1:]) <= 77)
+    if [int(row.split(":")[0]) for row in rows] != expected or expected[-1] != 77:
+        sys.exit("Pre-Pages migration set differs from the packaged stock history")
+    if query("SELECT to_regclass('public.pages') IS NULL AND to_regclass('public.shapes') IS NULL;", db) != "t":
+        sys.exit("Pages tables exist before upgrade")
+    print("Verified stock through V77", len(rows), hashlib.sha256("|".join(rows).encode()).hexdigest(), flush=True)
+
+
 resource = "co/datapipelines/pages/build-capabilities.json"
 def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
     db = "admission_" + case
     # TEMPLATE copies schema ownership, but defaults the new database owner to the cloning login.
-    query(f'CREATE DATABASE "{db}" OWNER "{owner}" TEMPLATE "{original}";', "postgres")
-    if history(db) != before:
+    template = "template0" if case == "upgrade" else original
+    query(f'CREATE DATABASE "{db}" OWNER "{owner}" TEMPLATE "{template}";', "postgres")
+    if case != "upgrade" and history(db) != before:
         sys.exit("Database clone differs")
     receiver = {"draft_page": "1|0|0|0|1|0", "draft_shape": "0|1|0|0|0|1",
                 "released": "0|0|1|0|1|0", "staged": "0|0|0|1|0|0"}.get(case)
@@ -526,6 +587,11 @@ def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
         sys.exit("Unexpected metadata URL")
     settings[url] = prefix.rsplit("/", 1)[0] + "/" + db + separator + query_string
     settings["SPRING_FLYWAY_LOCATIONS"] = "classpath:db/migration,classpath:db/downgrade-barrier,filesystem:/pending"
+    if case == "upgrade":
+        del settings["SPRING_FLYWAY_LOCATIONS"]
+        for key in (mode, file_key, pin):
+            del settings[key]
+        stock_metadata(settings, db)
     for key, value in (changes or {}).items():
         if value is None:
             del settings[key]
@@ -575,6 +641,12 @@ def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
         after = history(db)
         if receiver and (receiver_state(db) != receiver or private_snapshot(db) != snapshot):
             sys.exit("Ordinary or staged visibility changed")
+        if case == "upgrade":
+            migration = query("SELECT script,checksum,success FROM flyway_schema_history WHERE version='82';", db)
+            if not migration.startswith("V82__") or not migration.endswith("|t") or "999982" in after:
+                sys.exit("No successful Pages upgrade through the real application initializer")
+            print("upgrade", child, "probes", samples, "history", hashlib.sha256(after.encode()).hexdigest(), migration, flush=True)
+            return
         if diagnostic and not receiver:
             if not samples or after != before:
                 sys.exit("Missing probes or changed migration history")
@@ -587,7 +659,9 @@ def boot(case, diagnostic="", changes=None, content=baseline, packaged=None):
             docker("stop", child)
 
 
-if os.environ.get("PAGES_PENDING_CONTROLS") == "retained":
+if os.environ.get("PAGES_PENDING_CONTROLS") == "upgrade":
+    boot("upgrade", content=None)
+elif os.environ.get("PAGES_PENDING_CONTROLS") == "retained":
     boot("stock_peer")
     boot("enrolled", mode + " enrolled requires the unavailable participant verifier")
     boot("bad_retained", "Pages admission refused retained for PAGE")
