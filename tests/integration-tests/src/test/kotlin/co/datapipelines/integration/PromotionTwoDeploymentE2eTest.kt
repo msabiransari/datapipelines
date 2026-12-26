@@ -3060,6 +3060,53 @@ class PromotionTwoDeploymentE2eTest {
         }
     }
 
+    @Test
+    @Order(110)
+    fun `receiver only binding stages both new sources while an unrelated release remains eligible`() {
+        val first = "late/first"
+        val second = "late/second"
+        val other = "late/unrelated"
+        val chart = "late/chart"
+        val dashboard = "bound/sales"
+        val route = "/promo/v1/late"
+        registerDatasourceOn(portDev)
+        registerDatasourceOn(portUat)
+        createTemplateOn(portDev, "late/query", "SELECT 1 AS n")
+        press(templates = listOf("late/query"))
+        for (name in listOf(first, second, other)) createPipelineOn(portDev, name, dqlNode("read", DATASOURCE, "late/query"))
+        createReleasedVisualizationOn(portDev, chart)
+        press(visualizations = listOf(chart))
+        createReleasedDashboardOn(portDev, dashboard, List(2) { chart to chart }, listOf(first, second))
+        publishOn(portDev, route, "GET", first, 1)
+        val key = seedKindKeyOnUat("late consumer", "dashboard", "dashboard_viewer")
+        uatJdbc.execute(
+            "INSERT INTO dashboard_key_bindings(name_prefix,api_key_id,workspace_id,created_by) " +
+                "VALUES ('bound','${key.id}','$WORKSPACE_ID','$ADMIN_USER_ID')",
+        )
+        PromotionRecordingRelay(devTargetBaseUrl()).use { relay ->
+            withDevTargetAt(relay.url) {
+                press(pipelines = listOf(other, first, second), dashboards = listOf(dashboard), endpoints = listOf(route))
+            }
+            val flags =
+                relay.pushes().associate { record ->
+                    val wire = mapper.readTree(record.body)
+                    wire.path("entries").single().path("identity").first().asText() to wire.path("stage_required").booleanValue()
+                }
+            fun key(table: String, name: String) = devJdbc.scalar("SELECT id::text FROM $table WHERE name='$name'")
+            flags[key("pipelines", first)] shouldBe true
+            flags[key("pipelines", second)] shouldBe true
+            flags[key("dashboards", dashboard)] shouldBe true
+            flags[route] shouldBe true
+            flags[key("pipelines", other)] shouldBe false
+        }
+        for (name in listOf(first, second, dashboard, other)) {
+            val count = uatJdbc.scalar("SELECT count(*) FROM promotion_staged_version WHERE logical_name='$name'")
+            count shouldBe if (name == other) "0" else "1"
+        }
+        uatStagedApiVersions(route, "GET").size shouldBe 1
+        uatPipelineVersion(other) shouldBe 1
+    }
+
     private fun receiverVisibility(
         name: String,
         family: String,
@@ -4253,8 +4300,13 @@ class PromotionTwoDeploymentE2eTest {
         port: Int,
         name: String,
         pins: List<Pair<String, String>>,
+        pipelines: List<String> = listOf(CHILD),
     ) {
-        val childVersion = artifactVersion(devJdbc, "pipelines", CHILD)
+        val sources =
+            pipelines.mapIndexed { index, pipeline ->
+                val version = artifactVersion(devJdbc, "pipelines", pipeline)
+                """{"name": "src$index", "pipeline": {"name": "$pipeline", "version": $version}, "parameters": {}}"""
+            }
         val names = pins.flatMapIndexed { index, _ -> listOf("chart_${index}a", "chart_${index}b") }
         val gridRows = names + "refresh_button"
         val occurrences =
@@ -4278,9 +4330,7 @@ class PromotionTwoDeploymentE2eTest {
         val body =
             """
             {"name": "$name", "display_name": "Promotion dash", "description": "promotion round trip",
-             "sources": [
-               {"name": "src0", "pipeline": {"name": "$CHILD", "version": $childVersion}, "parameters": {}}
-             ],
+             "sources": [${sources.joinToString(",")}],
              "visualizations": [${occurrences.joinToString(",")}],
              "actions": [{"name": "refresh_overview", "type": "refresh", "scope": "targets",
                           "targets": ["${names.first()}"], "initial": true}],

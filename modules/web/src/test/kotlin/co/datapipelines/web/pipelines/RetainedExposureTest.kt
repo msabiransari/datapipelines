@@ -1,10 +1,10 @@
 package co.datapipelines.web.pipelines
 
+import co.datapipelines.application.dashboards.DashboardKeyBinding
+import co.datapipelines.application.dashboards.DashboardKeyBindingRepository
 import co.datapipelines.application.dependencies.StatementCancelled
 import co.datapipelines.application.dependencies.StatementCeiling
 import co.datapipelines.dependencies.Deadline
-import co.datapipelines.typesystem.DatapipelinesException
-import co.datapipelines.web.api.ApiErrorCatalog
 import co.datapipelines.dependencies.DeadlineExceeded
 import co.datapipelines.dependencies.DeclaredPin
 import co.datapipelines.dependencies.FamilyKey
@@ -14,18 +14,20 @@ import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.dependencies.PromotableStoragePort
 import co.datapipelines.dependencies.PromotionPinView
 import co.datapipelines.dependencies.StoredPointerState
+import co.datapipelines.typesystem.DatapipelinesException
+import co.datapipelines.web.api.ApiErrorCatalog
 import co.datapipelines.web.api.ApiException
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
-import org.junit.jupiter.api.Test
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.UUID
+import org.junit.jupiter.api.Test
 
 class RetainedExposureTest {
     private val clock = Clock.fixed(Instant.EPOCH, ZoneOffset.UTC)
@@ -107,6 +109,31 @@ class RetainedExposureTest {
                 families = mapOf(page.wire to entries),
             )
         return PromotionIdentities.fromWire(wire)
+    }
+
+    @Test
+    fun `empty negotiated roots preserve direct exposure and follow a consumer staged during propagation`() {
+        val bindings = mockk<DashboardKeyBindingRepository>()
+        every { bindings.findByWorkspace(workspaceId) } returns
+            listOf(DashboardKeyBinding("reports", "viewer", workspaceId, UUID.randomUUID(), clock.instant()))
+        val classifier = PromotionExposureClassifier(bindings)
+        val first = PlannedPin(FamilyKey.PIPELINE, "one", 1, "one", digest)
+        val second = first.copy(id = "two", key = "two")
+        val steps =
+            listOf(
+                planStep(FamilyKey.PIPELINE, "one", 1),
+                planStep(FamilyKey.PIPELINE, "two", 1),
+                planStep(FamilyKey.DASHBOARD, "private/new", 1, listOf(first, second)),
+                planStep(FamilyKey.API_ENDPOINT, "GET /query", 1, listOf(first)),
+                planStep(FamilyKey.PIPELINE, "other", 1),
+                planStep(FamilyKey.DASHBOARD, "reports/sales", 1, listOf(first)),
+                planStep(FamilyKey.PIPELINE, "dependent", 1, listOf(first)),
+            )
+        val plan = PromotionPlan(steps)
+        val empty = mapOf("available" to true, "stamp" to digest, "members" to emptyList<Any>())
+        val target = inventory(mapOf(RetainedExposure.CAPABILITY to empty))
+        classifier.classifyPlan(workspaceId, plan, inventory(), null) shouldBe listOf(true, false, true, true, false, true, true)
+        classifier.classifyPlan(workspaceId, plan, target, null) shouldBe listOf(true, true, true, true, false, true, true)
     }
 
     @Test
