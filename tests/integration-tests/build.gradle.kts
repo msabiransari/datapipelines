@@ -573,7 +573,7 @@ fun namesClass(
         it.matches(name) || it.matches(name.substringAfterLast('.'))
     }
 
-/** Whether this run of [task] can select a case of the class [name], by the shard's filter and the invocation's `--tests`. */
+/** Whether this run of [task] can select a case of the class [name], by its filter and the invocation's `--tests`. */
 fun selects(
     task: Test,
     name: String,
@@ -583,10 +583,12 @@ fun selects(
         patterns.isEmpty() || patterns.any { namesClass(it, name) || namesClass(it.substringBeforeLast('.'), name) }
     } && task.filter.excludePatterns.none { namesClass(it, name) }
 
-// A leg or a filtered run builds what its own rollout classes start, and no other run builds a release (#1367). The filter is
-// complete only when Gradle draws the task graph, so both providers read it then.
+// A leg or a filtered run builds what its own rollout classes start, and no other run builds a release (#1367). A shard stages
+// its classes and sets no filter, so its class list is read as well. The filter is complete only when Gradle draws the task
+// graph, so both providers read it then.
 tasks.named<Test>("test") {
-    val releases = provider { rolloutConsumers.filterKeys { selects(this, it) }.values.flatten().distinct() }
+    val selected = rolloutConsumers.filterKeys { shardClasses == null || it in shardClasses }
+    val releases = provider { selected.filterKeys { selects(this, it) }.values.flatten().distinct() }
     dependsOn(releases.map { names -> names.map { "configurationRelease" + it.replaceFirstChar(Char::uppercase) } })
     inputs
         .files(releases.map { names -> names.map { rolloutRoot.get().file("releases/$it/$it.jar") } })
