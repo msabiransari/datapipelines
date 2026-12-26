@@ -4,22 +4,24 @@ import co.datapipelines.auth.oauth.OauthError
 import co.datapipelines.auth.oauth.OauthTrigger
 import co.datapipelines.auth.oauth.RevokeOutcome
 import co.datapipelines.auth.oauth.RevokeRequest
+import co.datapipelines.auth.oauth.VerifiedClientAssertion
 import java.util.UUID
 
 /**
- * RFC 7009 for System tokens (#1239 §A.4). The client is authenticated first. An unknown, foreign, expired or already ended
+ * RFC 7009 for the tokens of one side (#1239 §A.4). The client is authenticated first. An unknown, foreign, expired or already ended
  * token then answers exactly like a revoked one; only a closure of the client's own token that cannot finish yet is told
  * apart, so the client knows to repeat it.
  */
-internal class SystemRevocationFlow(
-    private val parts: SystemOauthParts,
+internal class OauthRevocationFlow(
+    private val transactions: OauthTransactions,
+    private val side: RevocableSide,
     private val ending: OauthFamilyEnd,
 ) {
     fun revoke(
         request: RevokeRequest,
         correlationId: String,
     ): RevokeOutcome {
-        val owned = parts.transactions.run { Owned(ownedGrant(request, authenticate(request))) }
+        val owned = transactions.run { Owned(ownedGrant(request, authenticate(request))) }
         val step =
             when (owned) {
                 is Step.Refused -> {
@@ -51,44 +53,52 @@ internal class SystemRevocationFlow(
         }
     }
 
-    private class GrantRef(
-        val id: UUID,
-        val familyId: UUID,
-    )
-
     private class Owned(
-        val grant: GrantRef?,
+        val grant: OwnedGrantRef?,
     )
 
     /** A public client by its registration, a confidential one by an assertion for this endpoint, spent here. */
     private fun authenticate(request: RevokeRequest): UUID {
         val assertion = request.assertion ?: return publicClient(request.clientId)
-        val proved =
-            parts.assertions.verify(assertion, parts.endpoints.revoke, parts.attempts.primaryNow())
-                ?: refuse(OauthError.INVALID_CLIENT, "client_not_authenticated")
+        val proved = side.prove(assertion) ?: refuse(OauthError.INVALID_CLIENT, "client_not_authenticated")
         if (request.clientId != null && request.clientId != proved.clientId) refuse(OauthError.INVALID_CLIENT, "client_id_mismatch")
-        if (!parts.spentAssertions.consumeAssertion(proved.clientId, proved.jtiDigest, proved.expiresAt)) {
-            refuse(OauthError.INVALID_CLIENT, "assertion_replayed")
-        }
+        if (!side.spend(proved)) refuse(OauthError.INVALID_CLIENT, "assertion_replayed")
         return proved.clientId
     }
 
     private fun publicClient(clientId: UUID?): UUID {
-        val row = clientId?.let(parts.clients::find)
-        if (row == null || row.kind !in PUBLIC_KINDS) refuse(OauthError.INVALID_CLIENT, "client_not_public")
-        return row.id
+        if (clientId == null || side.kindOf(clientId) !in PUBLIC_KINDS) refuse(OauthError.INVALID_CLIENT, "client_not_public")
+        return clientId
     }
 
     private fun ownedGrant(
         request: RevokeRequest,
         clientId: UUID,
-    ): GrantRef? {
-        val token = parts.tokens.prove(request.token, parts.attempts.primaryNow()) ?: return null
-        val stored = parts.grants.find(token.claims.grantId) ?: return null
-        return GrantRef(stored.row.id, stored.row.familyId).takeIf { stored.row.clientId == clientId }
-    }
+    ): OwnedGrantRef? = side.grantOf(request.token)?.takeIf { it.clientId == clientId }
 
     private companion object {
         val PUBLIC_KINDS = setOf("browser", "native")
     }
+}
+
+/** A minted grant as its owner's revocation needs it. */
+internal class OwnedGrantRef(
+    val id: UUID,
+    val familyId: UUID,
+    val clientId: UUID,
+)
+
+/** What a revocation asks its own side; nothing here reads the other one. */
+internal interface RevocableSide {
+    /** The client that signed [assertion] for the revocation endpoint. */
+    fun prove(assertion: String): VerifiedClientAssertion?
+
+    /** False when the assertion was used before. */
+    fun spend(assertion: VerifiedClientAssertion): Boolean
+
+    /** The registered kind, or null for a client this side does not know. */
+    fun kindOf(clientId: UUID): String?
+
+    /** The grant of a token this side signed and that has not expired. */
+    fun grantOf(token: String): OwnedGrantRef?
 }

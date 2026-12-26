@@ -41,6 +41,18 @@ class BusinessCredentialRepository(
                 )
             }.singleOrNull()
 
+    /** Whether [audience] is an approved resource of [clientId] now. */
+    fun approvesAudience(
+        clientId: UUID,
+        audience: String,
+    ): Boolean =
+        jdbc.queryForObject(
+            "SELECT EXISTS (SELECT 1 FROM business_auth.client_audiences WHERE client_id = :client AND audience = :audience " +
+                "AND state = 'ACTIVE')",
+            mapOf("client" to clientId, "audience" to audience),
+            Boolean::class.java,
+        ) == true
+
     /** The exact stored key [kid] of [clientId]. A managed key names a remote document and so never proves anything here. */
     fun findServiceKey(
         clientId: UUID,

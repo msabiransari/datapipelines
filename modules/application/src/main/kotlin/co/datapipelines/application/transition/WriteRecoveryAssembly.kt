@@ -7,6 +7,7 @@ import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
 import co.datapipelines.application.admission.WriteAdmissionStore
 import co.datapipelines.application.business.BusinessAssignmentHoldRecovery
+import co.datapipelines.application.oauth.BusinessOauthActivation
 import co.datapipelines.application.oauth.IssuerKeyApplierSide
 import co.datapipelines.application.oauth.IssuerKeyAuthorityVerifier
 import co.datapipelines.application.oauth.IssuerKeyCommandApplier
@@ -24,6 +25,7 @@ import co.datapipelines.authorization.CredentialIssuance
 import co.datapipelines.authorization.OwnerEpochReader
 import co.datapipelines.authorization.SideClearanceSource
 import co.datapipelines.authorization.SystemClientAccess
+import co.datapipelines.authorization.TenantAccessState
 import co.datapipelines.authorization.TransitionEligibility
 import co.datapipelines.authorization.TransitionService
 import co.datapipelines.authorization.TransitionTargetApplier
@@ -111,6 +113,13 @@ class SystemOauthActivationSpec(
     val ownerEpochs: OwnerEpochReader,
 )
 
+/** The delivered parts Business issuance waits for; none has a permissive default. */
+class BusinessOauthActivationSpec(
+    val sideAccess: ClientSideAccess,
+    val clearance: SideClearanceSource,
+    val tenantAccess: TenantAccessState,
+)
+
 /**
  * Explicit assembly of the transition service and the recovery worker (#1286 §A.1–§A.3) for a verified runtime or a
  * test fixture. Production registers no assembly until the adapters it needs exist (#1239, #1294, #1298, #1300).
@@ -148,6 +157,13 @@ class WriteRecoveryAssembly private constructor(
         val receipts = OauthRevocationRepository(parts.admissionFactory.jdbc, OauthSide.SYSTEM)
         val closures = OauthGrantClosures(oauthClosures(receipts), OauthClosureDigests(parts.admissionDigests), OauthSide.SYSTEM)
         return SystemOauthActivation(spec.access, spec.sideAccess, spec.clearance, spec.ownerEpochs, closures)
+    }
+
+    /** Business issuance over this assembly (#1239 §A.4), under the same rules as [systemOauthActivation]. */
+    fun businessOauthActivation(spec: BusinessOauthActivationSpec): BusinessOauthActivation {
+        val receipts = OauthRevocationRepository(parts.admissionFactory.jdbc, OauthSide.BUSINESS)
+        val closures = OauthGrantClosures(oauthClosures(receipts), OauthClosureDigests(parts.admissionDigests), OauthSide.BUSINESS)
+        return BusinessOauthActivation(spec.sideAccess, spec.clearance, spec.tenantAccess, closures)
     }
 
     /**

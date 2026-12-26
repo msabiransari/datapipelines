@@ -68,6 +68,22 @@ class BusinessGrantStoresIntegrationTest {
     }
 
     @Test
+    fun `a client reaches only the exact audiences still approved for it`() {
+        val audience = "https://api.example.test/approved"
+        credentials.approvesAudience(client, audience) shouldBe false
+        owner.update(
+            "INSERT INTO business_auth.client_audiences (id, client_id, audience) VALUES (gen_random_uuid(), ?, ?)",
+            client,
+            audience,
+        )
+        credentials.approvesAudience(client, audience) shouldBe true
+        credentials.approvesAudience(client, "$audience/") shouldBe false
+        credentials.approvesAudience(UUID.randomUUID(), audience) shouldBe false
+        owner.update("UPDATE business_auth.client_audiences SET state = 'DISABLED', disabled_at = now() WHERE client_id = ?", client)
+        credentials.approvesAudience(client, audience) shouldBe false
+    }
+
+    @Test
     fun `only a stored public key inside its time is usable and a managed one is never found`() {
         key("live", "now() - INTERVAL '1 hour'", "now() + INTERVAL '1 hour'")
         key("over", "now() - INTERVAL '2 hours'", "now() - INTERVAL '1 hour'")

@@ -24,7 +24,7 @@ internal class SystemOauthRuntime(
     private val mint = SystemMint(parts)
     private val codes = SystemCodeExchange(parts, interactive, mint, SystemOrigins(parts), ending)
     private val services = SystemServiceExchange(parts, mint)
-    private val revocation = SystemRevocationFlow(parts, ending)
+    private val revocation = OauthRevocationFlow(parts.transactions, parts.revocable, ending)
 
     override fun clientBudget(
         clientId: UUID?,

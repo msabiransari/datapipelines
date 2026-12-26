@@ -16,12 +16,14 @@ import co.datapipelines.auth.oauth.SystemCodeRepository
 import co.datapipelines.auth.oauth.SystemCredentialRepository
 import co.datapipelines.auth.oauth.SystemGrantRepository
 import co.datapipelines.auth.oauth.SystemResourceTokens
+import co.datapipelines.auth.oauth.VerifiedClientAssertion
 import co.datapipelines.authorization.EntryRegistry
 import co.datapipelines.authorization.SideClearance
 import co.datapipelines.authorization.SystemActionPin
 import org.slf4j.LoggerFactory
 import java.time.Duration
 import java.time.Instant
+import java.util.UUID
 
 /** The two configurable lifetimes; a token's own 15 minutes are fixed. */
 internal data class SystemOauthLimits(
@@ -52,6 +54,21 @@ internal class SystemOauthParts(
     val limits: SystemOauthLimits,
 ) {
     val assertions = ClientAssertions(OauthSide.SYSTEM, credentials::findServiceKey)
+
+    val revocable =
+        object : RevocableSide {
+            override fun prove(assertion: String) = assertions.verify(assertion, endpoints.revoke, attempts.primaryNow())
+
+            override fun spend(assertion: VerifiedClientAssertion) =
+                spentAssertions.consumeAssertion(assertion.clientId, assertion.jtiDigest, assertion.expiresAt)
+
+            override fun kindOf(clientId: UUID) = clients.find(clientId)?.kind
+
+            override fun grantOf(token: String): OwnedGrantRef? {
+                val claims = tokens.prove(token, attempts.primaryNow())?.claims ?: return null
+                return grants.find(claims.grantId)?.row?.let { OwnedGrantRef(it.id, it.familyId, it.clientId) }
+            }
+        }
 
     /**
      * One transaction that may create or disclose a credential. Without an activation, or with the side not proven open, it

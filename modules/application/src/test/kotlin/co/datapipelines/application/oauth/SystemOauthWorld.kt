@@ -313,21 +313,7 @@ internal class SystemOauthWorld(
         seconds: Long = 120,
         key: RSAKey = serviceKey,
         header: (JWSHeader.Builder) -> JWSHeader.Builder = { it },
-    ): String {
-        val now = Instant.now()
-        val claims =
-            JWTClaimsSet
-                .Builder()
-                .issuer(clientId.toString())
-                .subject(clientId.toString())
-                .audience(audience)
-                .issueTime(Date.from(now))
-                .expirationTime(Date.from(now.plusSeconds(seconds)))
-                .jwtID(jti)
-                .build()
-        val jwsHeader = header(JWSHeader.Builder(JWSAlgorithm.RS256).type(JOSEObjectType.JWT).keyID(kid)).build()
-        return SignedJWT(jwsHeader, claims).apply { sign(RSASSASigner(key)) }.serialize()
-    }
+    ): String = ClientAssertionFixture.signed(clientId, audience, key, kid, jti, seconds, header)
 
     fun admit(
         clientId: UUID,

@@ -48,7 +48,7 @@ internal object SystemFlowPinsCodec {
 
     fun encode(pins: SystemFlowPins): String {
         val root = nodes.objectNode().put("v", VERSION)
-        pins.entry?.let { root.set<JsonNode>("entry", entryNode(it)) }
+        pins.entry?.let { root.set<JsonNode>("entry", PinsJson.entryNode(it)) }
         pins.login?.let { root.set<JsonNode>("login", loginNode(it)) }
         pins.admissionRevision?.let { root.put("admission_revision", it) }
         pins.clientKeyRevision?.let { root.put("client_key_revision", it) }
@@ -65,7 +65,7 @@ internal object SystemFlowPinsCodec {
         require(root is ObjectNode && root.path("v").asInt() == VERSION) { "Unsupported pins version" }
         require(root.fieldNames().asSequence().all { it in KEYS }) { "Pins carry an unknown field" }
         return SystemFlowPins(
-            entry = root.get("entry")?.let(::entryOf),
+            entry = root.get("entry")?.let { PinsJson.entryOf(RegistrySide.SYSTEM, it) },
             login = root.get("login")?.let(::loginOf),
             admissionRevision = root.get("admission_revision")?.longValue(),
             actions = root.get("actions")?.map(::actionOf).orEmpty(),
@@ -73,31 +73,6 @@ internal object SystemFlowPinsCodec {
             serviceRevision = root.get("service_revision")?.longValue(),
         )
     }
-
-    private fun entryNode(pins: EntryPins): ObjectNode =
-        nodes
-            .objectNode()
-            .put("entry_id", pins.entryId.toString())
-            .put("entry_revision", pins.entryRevision)
-            .put("approval_id", pins.approvalId.toString())
-            .put("approval_revision", pins.approvalRevision)
-            .put("provider_id", pins.providerId.toString())
-            .put("provider_revision", pins.providerRevision)
-            .put("client_id", pins.clientId.toString())
-            .put("client_revision", pins.clientRevision)
-
-    private fun entryOf(node: JsonNode) =
-        EntryPins(
-            side = RegistrySide.SYSTEM,
-            entryId = node.uuid("entry_id"),
-            entryRevision = node.revision("entry_revision"),
-            approvalId = node.uuid("approval_id"),
-            approvalRevision = node.revision("approval_revision"),
-            providerId = node.uuid("provider_id"),
-            providerRevision = node.revision("provider_revision"),
-            clientId = node.uuid("client_id"),
-            clientRevision = node.revision("client_revision"),
-        )
 
     private fun loginNode(login: LoginEvidence): ObjectNode {
         val node = nodes.objectNode().put("method", login.method.amr)
@@ -133,13 +108,6 @@ internal object SystemFlowPinsCodec {
             expiresAt = node.get("expires_at")?.textValue()?.let(Instant::parse),
             approvalPins = node.text("approval_pins"),
         )
-
-    private fun JsonNode.text(name: String): String = requireNotNull(get(name)?.textValue()) { "Pins lack $name" }
-
-    private fun JsonNode.uuid(name: String): UUID = UUID.fromString(text(name))
-
-    private fun JsonNode.revision(name: String): Long =
-        requireNotNull(get(name)?.takeIf { it.isIntegralNumber }) { "Pins lack $name" }.longValue()
 
     private val ACTION_ORDER = compareBy<SystemActionPin>({ it.action }, { it.grantId })
 }
