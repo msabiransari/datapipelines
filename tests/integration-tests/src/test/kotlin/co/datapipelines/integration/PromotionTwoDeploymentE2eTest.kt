@@ -2,17 +2,38 @@ package co.datapipelines.integration
 
 import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.application.promotion.DesignPromotableFamily
+import co.datapipelines.auth.AuthMethod
+import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.WorkspaceContentCheck
+import co.datapipelines.auth.WorkspaceDeletionGuard
+import co.datapipelines.auth.WorkspaceInUseException
+import co.datapipelines.auth.WorkspaceService
 import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.integration.E2eSession.asSession
+import co.datapipelines.typesystem.guard.WriterBusy
 import co.datapipelines.web.pipelines.PromotionStepOutcome
+import co.datapipelines.web.pipelines.PromotionInventoryService
+import co.datapipelines.web.pipelines.RetainedExposure
 import co.datapipelines.web.pipelines.RetainedPageRoots
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.response.Response
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.security.SecureRandom
+import java.sql.DriverManager
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import javax.sql.DataSource
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.MethodOrderer
@@ -23,18 +44,11 @@ import org.junit.jupiter.api.assertAll
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.context.ApplicationContextInitializer
 import org.springframework.context.ConfigurableApplicationContext
+import org.springframework.jdbc.core.JdbcTemplate
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.junit.jupiter.Container
 import org.testcontainers.junit.jupiter.Testcontainers
 import org.testcontainers.postgresql.PostgreSQLContainer
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
-import java.security.SecureRandom
-import java.sql.DriverManager
-import java.util.Base64
-import java.util.UUID
 
 /**
  * Promotion, end to end, across TWO real deployments (versioning §10; round 055 gates 3–5).
@@ -1952,6 +1966,167 @@ class PromotionTwoDeploymentE2eTest {
         val after = receiverDesignSnapshot()
         (after.first() != before.first()) shouldBe true
         (after.last() != before.last()) shouldBe true
+    }
+
+    @Test
+    @Order(99)
+    fun `signed staged first writes serialize with workspace removal for pages and shapes`() {
+        val sender = PagesPromotionProbe(checkNotNull(dev), WORKSPACE_ID, UUID.fromString(ADMIN_USER_ID))
+        sender.seedPrior("RaceArticle")
+        val sample = sender.releaseSample("Race")
+        val admin = AuthenticatedPrincipal(UUID.fromString(ADMIN_USER_ID), "e2e-promotion@datapipelines.test", "Race", AuthMethod.OIDC, superAdmin = true)
+        for ((family, name) in listOf("page" to "RaceArticle", "shape" to sample.name)) {
+            val raw =
+                PromotionRecordingRelay(devTargetBaseUrl()).use { relay ->
+                    relay.refusePush(1)
+                    withDevTargetAt(relay.url) { sender.promote(name, WORKSPACE) }
+                    mapper.readTree(relay.pushes().single().body) as ObjectNode
+                }
+            raw.path("family").asText() shouldBe family
+            raw.path("stage_required").asBoolean() shouldBe false
+            raw.put("stage_required", true)
+            raw.put("step_id", 1)
+            StagedArrival(raw, admin).deletionFirst()
+            StagedArrival(raw, admin).arrivalFirst()
+            StagedArrival(raw, admin).deactivationFirst()
+            StagedArrival(raw, admin).busyThenRetry()
+        }
+    }
+
+    private inner class StagedArrival(
+        private val step: ObjectNode,
+        private val principal: AuthenticatedPrincipal,
+    ) {
+        private val target = checkNotNull(uat)
+        private val workspace = UUID.randomUUID()
+        private val slug = "stage-$workspace"
+        private val family = step.path("family").asText()
+        private val service = target.getBean(WorkspaceService::class.java)
+        private val operation = UUID.randomUUID().toString()
+        private val sql = JdbcTemplate(target.getBean("dataSource", DataSource::class.java))
+        private val request: String
+
+        init {
+            uatJdbc.execute("INSERT INTO workspaces (id,name,display_name) VALUES ('$workspace','$slug','Staging')")
+            val facts = target.getBean(PromotionInventoryService::class.java).inventoryOf(slug).families.getValue("page").capabilities
+            val stamp = (facts[RetainedExposure.CAPABILITY] as Map<*, *>)["stamp"] as String
+            val push = step.deepCopy().put("workspace", slug).put("operation_id", operation).put("exposure_stamp", stamp)
+            request = PromotionEnvelopeV1Helper.signStep(push).toString()
+        }
+
+        private fun send() = pushTo(portUat, key = SERVER_KEY, body = request)
+
+        private fun snapshot() =
+            listOf("workspaces", "pages", "shapes", "page_versions", "shape_versions", "promotion_staged_version", "promotion_receive", "promotion_receipt")
+                .map { table ->
+                    val column = if (table == "workspaces") "id" else "workspace_id"
+                    uatJdbc.scalar("SELECT coalesce(jsonb_agg(to_jsonb(t)),'[]')::text FROM $table t WHERE $column='$workspace'")
+                }
+
+        private fun absent(response: HttpResponse<String>) {
+            assertEquals(404, response.statusCode(), response.body())
+            errorCodeOf(response) shouldBe "workspace.not_found"
+            snapshot().drop(1) shouldBe List(7) { "[]" }
+        }
+
+        private fun staged(response: HttpResponse<String>) {
+            assertEquals(200, response.statusCode(), response.body())
+            service.isActive(workspace) shouldBe true
+            val rows = snapshot()
+            rows.slice(1..4) shouldBe List(4) { "[]" }
+            val stored = mapper.readTree(rows[5]).single()
+            stored.path("source_operation_id").asText() shouldBe operation
+            stored.path("family").asText() shouldBe family
+            stored.path("version").asInt() shouldBe 1
+            val entry = step.path("entries").single()
+            stored.path("body_hash") shouldBe entry.path("body_hash")
+            stored.path("logical_name") shouldBe entry.path("identity").single()
+            mapper.readTree(rows.last()).single().path("operation_id").asText() shouldBe operation
+        }
+
+        private fun awaitBlocker(query: String): Int {
+            val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(GUARD_PROBE_SECONDS)
+            while (System.nanoTime() < end) {
+                val pid = uatJdbc.scalar("SELECT coalesce(($query LIMIT 1),0)")
+                if (pid != "0") return pid.toInt()
+                Thread.sleep(GUARD_PROBE_INTERVAL_MS)
+            }
+            error("The staged $family receive never reached its commit barrier")
+        }
+
+        fun deletionFirst() {
+            lateinit var reply: CompletableFuture<HttpResponse<String>>
+            target.getBean(WorkspaceDeletionGuard::class.java).locked(workspace) {
+                service.delete(principal, slug)
+                val pid = checkNotNull(sql.queryForObject("SELECT pg_backend_pid()", Int::class.java))
+                reply = CompletableFuture.supplyAsync { send() }
+                awaitBlocker("SELECT pid FROM pg_stat_activity WHERE $pid = ANY(pg_blocking_pids(pid))")
+                emptyList()
+            }
+            absent(reply.get(GUARD_WRITER_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+            service.isActive(workspace) shouldBe false
+        }
+
+        fun arrivalFirst() {
+            holder { db ->
+                val pid = db.createStatement().use { statement ->
+                    statement.execute("LOCK TABLE promotion_receipt IN SHARE MODE")
+                    statement.executeQuery("SELECT pg_backend_pid()").use {
+                        check(it.next())
+                        it.getInt(1)
+                    }
+                }
+                val pending = CompletableFuture.supplyAsync { send() }
+                val writer = awaitBlocker("SELECT pid FROM pg_stat_activity WHERE $pid = ANY(pg_blocking_pids(pid))")
+                val deletion = CompletableFuture.supplyAsync {
+                    shouldThrow<WorkspaceInUseException> { service.delete(principal, slug) }
+                }
+                awaitBlocker("SELECT pid FROM pg_stat_activity WHERE $writer = ANY(pg_blocking_pids(pid))")
+                db.commit()
+                staged(pending.get(GUARD_WRITER_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                val refused = deletion.get(GUARD_WRITER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                refused.status shouldBe 409
+                refused.code shouldBe "workspace.in_use"
+                refused.details["counts"] shouldBe mapOf("${family}s" to 1)
+            }
+        }
+
+        fun deactivationFirst() {
+            service.isActive(workspace) shouldBe true
+            service.deactivate(principal, slug)
+            val original = snapshot()
+            absent(send())
+            snapshot() shouldBe original
+        }
+
+        private fun holder(action: (java.sql.Connection) -> Unit) {
+            DriverManager.getConnection(postgresUat.jdbcUrl, postgresUat.username, postgresUat.password).use { db ->
+                db.autoCommit = false
+                try {
+                    action(db)
+                } finally {
+                    db.rollback()
+                }
+            }
+        }
+
+        fun busyThenRetry() {
+            val before = snapshot()
+            holder { db ->
+                db.prepareStatement("SELECT id FROM workspaces WHERE id = ? FOR NO KEY UPDATE").use {
+                    it.setObject(1, workspace)
+                    it.executeQuery().use { row -> row.next() shouldBe true }
+                }
+                val refusal = send()
+                assertEquals(409, refusal.statusCode(), refusal.body())
+                val error = mapper.readTree(refusal.body()).path("error")
+                error.path("code").asText() shouldBe "$family.release.busy"
+                error.path("message").asText() shouldBe WriterBusy.MESSAGE
+                error.path("details") shouldBe mapper.readTree("""{"lock_wait_seconds": 5}""")
+                snapshot() shouldBe before
+            }
+            staged(send())
+        }
     }
 
     private fun receiverDesignSnapshot(): List<String> =
