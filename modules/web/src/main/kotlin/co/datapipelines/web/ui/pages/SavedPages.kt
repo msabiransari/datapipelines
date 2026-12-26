@@ -18,7 +18,6 @@ import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
-import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
 import java.sql.Connection
@@ -60,8 +59,7 @@ data class SavedChoice(
 )
 
 /** All queries are confined to the selected workspace and its current release view. */
-@Service
-@Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+@Transactional("metadataTransactionManager", readOnly = true, isolation = Isolation.REPEATABLE_READ)
 class SavedPages(
     private val jdbc: NamedParameterJdbcTemplate,
     private val access: PrivatePageAccess,

@@ -1,12 +1,19 @@
 package co.datapipelines.web.ui.pages
 
+import co.datapipelines.application.lens.PromoterLens
+import co.datapipelines.application.pages.DesignCompatibility
+import co.datapipelines.application.pages.DesignCompilation
+import co.datapipelines.auth.AuthProviderRepository
+import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.SampleStatusWriter
 import co.datapipelines.auth.SecurityHeaders
+import co.datapipelines.auth.WorkspaceRepository
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesPresentations
 import co.datapipelines.pages.PagesTextKey
 import co.datapipelines.pages.SampleResult
 import co.datapipelines.pipeline.OrgContext
+import co.datapipelines.web.config.PagesProperties
 import jakarta.servlet.DispatcherType
 import jakarta.servlet.Filter
 import jakarta.servlet.RequestDispatcher
@@ -16,9 +23,8 @@ import org.springframework.boot.web.servlet.FilterRegistrationBean
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.core.Ordered
-import org.springframework.stereotype.Component
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 
-@Component
 class SampleDocuments(
     org: OrgContext,
 ) : SampleStatusWriter {
@@ -74,6 +80,27 @@ class SampleDocuments(
 /** Mark the original request before authentication. Only a marked request can carry this policy to /error. */
 @Configuration(proxyBeanMethods = false)
 class SampleDispatchConfiguration {
+    @Bean
+    fun sampleDocuments(org: OrgContext): SampleDocuments = SampleDocuments(org)
+
+    @Bean
+    fun privatePageAccess(
+        workspaces: WorkspaceRepository,
+        factors: MfaRepository,
+        providers: AuthProviderRepository,
+        lens: PromoterLens,
+    ): PrivatePageAccess = PrivatePageAccess(workspaces, factors, providers, lens)
+
+    @Bean
+    fun savedPages(
+        jdbc: NamedParameterJdbcTemplate,
+        access: PrivatePageAccess,
+        properties: PagesProperties,
+        compilation: DesignCompilation,
+        compatibility: DesignCompatibility,
+        documents: SampleDocuments,
+    ): SavedPages = SavedPages(jdbc, access, properties, compilation, compatibility, documents)
+
     @Bean
     fun sampleDispatch(documents: SampleDocuments): FilterRegistrationBean<Filter> =
         FilterRegistrationBean<Filter>(PagesSampleDispatchFilter(documents)).apply {

@@ -11,12 +11,10 @@ import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.WorkspaceRepository
 import co.datapipelines.web.api.currentPrincipal
-import org.springframework.stereotype.Service
 import java.time.Instant
 import java.util.UUID
 
 /** A cached selection can outlive membership. Never use an earlier role to widen the release view. */
-@Service
 class PrivatePageAccess(
     private val workspaces: WorkspaceRepository,
     private val factors: MfaRepository,
