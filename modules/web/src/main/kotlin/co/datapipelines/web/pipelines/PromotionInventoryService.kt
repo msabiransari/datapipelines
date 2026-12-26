@@ -7,6 +7,10 @@ import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.auth.WorkspaceNotFoundException
 import co.datapipelines.auth.WorkspaceRepository
 import co.datapipelines.datasources.DatasourceRegistry
+import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.pipeline.release.ReleaseRefusal
+import co.datapipelines.typesystem.DatapipelinesException
+import org.springframework.transaction.support.TransactionTemplate
 import java.util.UUID
 
 /**
@@ -25,6 +29,8 @@ class PromotionInventoryService(
     private val storedReleases: PromotionStoredReleases,
     private val receiveRepository: PromotionReceiveRepository? = null,
     private val businessEnabled: Boolean = false,
+    private val retained: RetainedPageInventory? = null,
+    private val snapshot: TransactionTemplate? = null,
 ) {
     /** Normal scoped inventory (omits `receipt`). */
     fun inventoryOf(workspaceName: String): PromotionWire.Inventory {
@@ -86,7 +92,24 @@ class PromotionInventoryService(
         workspaces.findByName(workspaceName)?.let { WorkspaceContext(it.id, it.name) }
             ?: throw WorkspaceNotFoundException(workspaceName)
 
-    private fun familiesOf(workspaceId: UUID): Map<String, PromotionWire.FamilyInventory> {
+    private fun familiesOf(workspaceId: UUID): Map<String, PromotionWire.FamilyInventory> =
+        snapshot?.execute { classify(workspaceId) } ?: classify(workspaceId)
+
+    /** Also called inside the receiver's workspace transaction, after exact receipt replay. */
+    internal fun retainedUnderLock(
+        workspaceId: UUID,
+        family: FamilyKey,
+    ): RetainedExposure.Complete? {
+        if (!storedReleases.registry.isPortable(RetainedExposure.PAGE)) return null
+        val families = classify(workspaceId)
+        return RetainedExposure.project(families) ?: throw DatapipelinesException(
+            code = PromotionFamilies.releaseCode(family, ReleaseRefusal.METADATA_UNAVAILABLE, storedReleases.registry),
+            message = "Retained releases could not be classified.",
+            details = emptyMap(),
+        )
+    }
+
+    private fun classify(workspaceId: UUID): Map<String, PromotionWire.FamilyInventory> {
         val stagedByFamily =
             storedReleases.stagedVersions
                 ?.listByWorkspace(workspaceId)
@@ -104,6 +127,21 @@ class PromotionInventoryService(
                     storedReleases = storedReleases.inventoryReleases(workspaceId, desc.key, staged),
                 )
         }
+        val page = result[RetainedExposure.PAGE.wire] ?: return result
+        val fact =
+            try {
+                retained?.fact(workspaceId, deploymentName, result, storedReleases.registry)
+            } catch (_: IllegalArgumentException) {
+                null
+            } catch (_: NoSuchElementException) {
+                null
+            } catch (_: co.datapipelines.application.dependencies.StatementBoundReached) {
+                null
+            } catch (_: org.springframework.dao.DataAccessException) {
+                null
+            }
+        val capability = RetainedExposure.CAPABILITY to (fact ?: mapOf("available" to false))
+        result[RetainedExposure.PAGE.wire] = page.copy(capabilities = page.capabilities + capability)
         return result
     }
 

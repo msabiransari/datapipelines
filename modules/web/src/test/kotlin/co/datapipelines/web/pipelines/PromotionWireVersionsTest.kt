@@ -208,6 +208,23 @@ class PromotionWireVersionsTest {
         mapper.readValue(canonical, PromotionWire.StepReceipt::class.java) shouldBe receipt
     }
 
+    @Test
+    fun `a negotiated exposure stamp binds both digests while legacy pushes retain their bytes`() {
+        val codec = PromotionWireParser
+        val original = (codec.parsePushBody(validPushJson().toByteArray()) as ParsedPushBody.DataStep).step
+        codec.writePushBytes(original).decodeToString() shouldBe validPushJson()
+        val bound = original.copy(exposureStamp = HASH)
+        (codec.parsePushBody(codec.writePushBytes(bound)) as ParsedPushBody.DataStep).step shouldBe bound
+        val changed = bound.copy(exposureStamp = "b".repeat(64))
+        (codec.payloadSha256(bound) == codec.payloadSha256(changed)) shouldBe false
+        (codec.planSha256(listOf(bound)) == codec.planSha256(listOf(changed))) shouldBe false
+        val tree = codec.parseStrictObject(codec.writePushBytes(bound))
+        for (invalid in listOf("null", "false", "1", "[]", "{}", "\"\"", "\"short\"")) {
+            tree.set<com.fasterxml.jackson.databind.JsonNode>("exposure_stamp", mapper.readTree(invalid))
+            shouldThrow<ApiException> { codec.parsePushObject(tree) }
+        }
+    }
+
     private fun validPushJson(): String =
         """{"envelope_version":1,"workspace":"acme","source_env":"dev","operation_id":"$OP_ID","step_id":1,""" +
             """"plan_sha256":"$HASH","family":"pipeline","format_version":1,"entries":[],"lake_references":[],""" +

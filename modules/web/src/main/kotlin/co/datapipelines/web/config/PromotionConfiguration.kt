@@ -33,6 +33,7 @@ import co.datapipelines.web.pipelines.PromotionStoredReleases
 import co.datapipelines.web.pipelines.PromotionTargetClient
 import co.datapipelines.web.pipelines.PromotionWebFamilyAdapter
 import co.datapipelines.web.pipelines.PromotionWireLimits
+import co.datapipelines.web.pipelines.RetainedPageInventory
 import io.micrometer.core.instrument.MeterRegistry
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -100,6 +101,8 @@ class PromotionConfiguration {
         datasources: DatasourceRegistry,
         storedReleases: PromotionStoredReleases,
         receiveRepository: PromotionReceiveRepository,
+        retained: RetainedPageInventory,
+        transactionManager: PlatformTransactionManager,
     ): PromotionInventoryService =
         PromotionInventoryService(
             workspaces = workspaces,
@@ -108,6 +111,12 @@ class PromotionConfiguration {
             authoringEnabled = authoringEnabled(environment),
             storedReleases = storedReleases,
             receiveRepository = receiveRepository,
+            retained = retained,
+            snapshot =
+                TransactionTemplate(transactionManager).apply {
+                    isReadOnly = true
+                    isolationLevel = TransactionTemplate.ISOLATION_REPEATABLE_READ
+                },
         )
 
     @Bean

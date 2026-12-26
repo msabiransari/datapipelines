@@ -60,6 +60,7 @@ data class TargetInventoryProjection(
     val datasources: List<String>,
     val lakeTableStates: Boolean,
     val families: Map<FamilyKey, TargetFamilyInfo>,
+    internal val exposure: RetainedExposure.Complete? = null,
 ) {
     val supportedFamilies: Set<FamilyKey> get() = families.keys
 
@@ -133,10 +134,11 @@ object PromotionIdentities {
             datasources = inventory.datasources,
             lakeTableStates = inventory.lakeTableStates,
             families = byFamily,
+            exposure = RetainedExposure.decode(byFamily, clock),
         )
     }
 
-    private fun familyInfoFromWire(
+    internal fun familyInfoFromWire(
         familyKey: FamilyKey,
         familyInv: PromotionWire.FamilyInventory,
         clock: PromotionPlanDeadline,

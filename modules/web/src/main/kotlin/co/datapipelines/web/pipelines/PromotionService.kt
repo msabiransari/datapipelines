@@ -244,6 +244,7 @@ class PromotionService(
         planner.checkPosture(target, selection)
         val plan = buildPlan(workspaceId, actor, lensed, selection, target, deadline, planning)
         val formats = negotiateFormatsAndCapabilities(plan, target)
+        val exposureStamp = RetainedExposure.negotiatedStamp(target, plan)
         lakeTablesQuestion?.refuseUnavailable(workspaceId, workspaceName, inventory, plan)
 
         val operationId = runIds()
@@ -259,8 +260,9 @@ class PromotionService(
             exposureClassifier.classifyPlan(workspaceId, plan, target, registry) { fam, key, ver ->
                 payloads.readDefinition(workspaceId, fam, key, ver)
             }
+        val built = executor.serializePlanSteps(workspaceId, workspaceName, operationId, plan, formats, stageFlags, exposureStamp)
         val builtPushes =
-            when (val built = executor.serializePlanSteps(workspaceId, workspaceName, operationId, plan, formats, stageFlags)) {
+            when (built) {
                 is PromotionSendExecutor.BuiltSteps.Ready -> built.pushes
                 is PromotionSendExecutor.BuiltSteps.SourceFailure -> return built.run
             }

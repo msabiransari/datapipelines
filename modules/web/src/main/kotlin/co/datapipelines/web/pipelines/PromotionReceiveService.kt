@@ -659,6 +659,13 @@ class PromotionReceiveService(
 
         fun save(): JsonNode {
             lockAndCheckReceive()?.let { return it }
+            val exposure = inventory.retainedUnderLock(workspaceId, family)
+            if (run.push.exposureStamp != null && run.push.exposureStamp != exposure?.stamp) {
+                throw PromotionReceiveHelpers.targetChanged(
+                    "The retained comparison changed.",
+                    mapOf("reason" to "exposure_changed", "family" to family.wire),
+                )
+            }
             port.lockForSave(workspaceId, run.step.ids)
             checkNamesOutsideLock(workspaceId, family, port, run.decoded)
             val looks = run.decoded.mapIndexed { idx, dec -> secondLook(dec, run.firstLook[idx]) }
@@ -668,7 +675,7 @@ class PromotionReceiveService(
                     base = RegistryPromotionPinView(run.registry, scope),
                     initialEntries = stagedVersionRepository?.toOverlayPinEntries(workspaceId).orEmpty(),
                 )
-            val effectiveStage = decideEffectiveStage(looks, lockedView)
+            val effectiveStage = decideEffectiveStage(looks, lockedView, exposure)
             val existedBefore = snapshotExistedBefore()
             val outcomesByIdentity = LinkedHashMap<LogicalObjectKey, MutableList<PromotionWire.ReceiptOutcome>>()
             run.step.identities.forEach { outcomesByIdentity[it] = ArrayList() }
@@ -681,6 +688,7 @@ class PromotionReceiveService(
         private fun decideEffectiveStage(
             looks: List<Look>,
             lockedView: LayeredPromotionPinView,
+            exposure: RetainedExposure.Complete?,
         ): Boolean {
             val incoming =
                 run.decoded.mapIndexed { idx, dec ->
@@ -701,6 +709,7 @@ class PromotionReceiveService(
                 lockedPinView = lockedView,
                 registry = run.registry,
                 senderStageRequired = run.push.stageRequired,
+                retained = exposure?.members.orEmpty().keys,
             )
         }
 
