@@ -7,6 +7,7 @@ import co.datapipelines.auth.LoginMethod
 import co.datapipelines.auth.MfaService
 import co.datapipelines.auth.MfaTokens
 import co.datapipelines.auth.UserService
+import co.datapipelines.auth.oauth.AttemptCookie
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.slf4j.LoggerFactory
@@ -62,6 +63,7 @@ class LocalLoginController(
                         user = result.user,
                         loginMethod = LoginMethod.PWD,
                         provider = UserService.LOCAL_PROVIDER,
+                        attemptLocator = AttemptCookie.read(request),
                     )
                 response.addCookie(MfaTokens.transactionCookie(started.rawToken, authProperties))
                 "redirect:${started.redirectPath}"

@@ -1,6 +1,9 @@
 package co.datapipelines.auth
 
+import co.datapipelines.auth.oauth.SignInResumption
+import co.datapipelines.auth.oauth.SystemAttemptRepository
 import co.datapipelines.auth.oauth.SystemCeremonyRepository
+import co.datapipelines.auth.oauth.SystemSignInResumption
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.context.annotation.Bean
@@ -50,6 +53,7 @@ class MfaConfiguration {
         authCache: AuthCache,
         jdbc: NamedParameterJdbcTemplate,
         authProperties: AuthProperties,
+        resumption: SignInResumption,
     ): MfaLoginCompletion =
         MfaLoginCompletion(
             repository = mfaRepository,
@@ -63,6 +67,7 @@ class MfaConfiguration {
             sharedLoginDirectory = sharedLoginDirectory.getIfAvailable(),
             userRepository = userRepository,
             invitations = LoginInvitationConsumer(invitationRepository, authCache, auditLogger),
+            resumption = resumption,
             signIns =
                 SystemSignInOpener(
                     SystemCeremonyRepository(jdbc),
@@ -86,6 +91,7 @@ class MfaConfiguration {
         authProperties: AuthProperties,
         @Qualifier("metadataTransactionManager") transactionManager: PlatformTransactionManager,
         resetHooks: ObjectProvider<MfaFactorResetHook>,
+        resumption: SignInResumption,
     ): MfaService =
         MfaService(
             repository = mfaRepository,
@@ -100,7 +106,15 @@ class MfaConfiguration {
             authProperties = authProperties,
             transactionManager = transactionManager,
             resetHooks = resetHooks.orderedStream().toList(),
+            resumption = resumption,
         )
+
+    /** Only an enabled issuer has attempts a login could continue (#1239 §A.1). */
+    @Bean
+    fun signInResumption(
+        jdbc: NamedParameterJdbcTemplate,
+        authProperties: AuthProperties,
+    ): SignInResumption = if (authProperties.oauth.enabled) SystemSignInResumption(SystemAttemptRepository(jdbc)) else SignInResumption.None
 
     private companion object {
         private val FAIL_CLOSED_SEALER =

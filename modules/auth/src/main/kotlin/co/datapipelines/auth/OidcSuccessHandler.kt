@@ -1,5 +1,6 @@
 package co.datapipelines.auth
 
+import co.datapipelines.auth.oauth.AttemptCookie
 import jakarta.servlet.http.Cookie
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
@@ -403,6 +404,7 @@ class OidcSuccessHandler(
                 provider = registrationId,
                 providerPin = pin,
                 bindingPin = provisioned.bindingPin,
+                attemptLocator = AttemptCookie.read(request),
             )
         response.addCookie(MfaTokens.transactionCookie(started.rawToken, authProperties))
         redirectStrategy.sendRedirect(request, response, started.redirectPath)

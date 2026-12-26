@@ -27,6 +27,7 @@ class MfaLoginCompletionTest {
                 updatedAt = Instant.EPOCH,
             )
         val challenge = mockk<MfaChallenge>()
+        every { challenge.id } returns UUID.randomUUID()
         every { challenge.loginMethod } returns LoginMethod.OIDC
         every { challenge.provider } returns "original-transaction-provider"
         every { challenge.primaryAuthenticatedAt } returns Instant.EPOCH

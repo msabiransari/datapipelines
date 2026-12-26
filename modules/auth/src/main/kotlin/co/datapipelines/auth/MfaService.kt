@@ -1,6 +1,7 @@
 package co.datapipelines.auth
 
 import co.datapipelines.auth.oauth.FactorChangeOrigin
+import co.datapipelines.auth.oauth.SignInResumption
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionStatus
 import org.springframework.transaction.support.TransactionTemplate
@@ -31,6 +32,7 @@ class MfaService(
     private val authProperties: AuthProperties,
     transactionManager: PlatformTransactionManager,
     private val resetHooks: List<MfaFactorResetHook> = emptyList(),
+    private val resumption: SignInResumption = SignInResumption.None,
     private val clock: () -> Instant = Instant::now,
 ) {
     private val tx = TransactionTemplate(transactionManager)
@@ -144,30 +146,38 @@ class MfaService(
 
     /**
      * Starts a bound pre-session after primary password or OIDC authentication succeeds.
-     * Checks live `must_change_password` (for local password logins) before enrollment or challenge.
+     * Checks live `must_change_password` (for local password logins) before enrollment or challenge. [attemptLocator] is the
+     * one this browser presented, if any: the application request it names waits for exactly this login (#1239 §A.1).
      */
+    @Suppress("LongParameterList") // the verified primary login and what it continues
     fun beginPrimaryLogin(
         user: User,
         loginMethod: LoginMethod,
         provider: String,
         providerPin: ProviderPin? = null,
         bindingPin: LoginBindingPin? = null,
+        attemptLocator: String? = null,
     ): PreSessionStarted {
         val now = clock()
         val liveUser = userRepository.findById(user.id) ?: error("User ${user.id} vanished after primary login")
         val purpose = nextLoginPurpose(liveUser, loginMethod)
-        return createTransaction(
-            memberId = liveUser.id,
-            purpose = purpose,
-            loginMethod = loginMethod,
-            provider = provider,
-            primaryAuthenticatedAt = now,
-            returnTo = MfaLoginCompletion.DASHBOARD_PATH,
-            handoffId = null,
-            now = now,
-            providerPin = providerPin,
-            bindingPin = bindingPin,
-        )
+        val challengeId = UUID.randomUUID()
+        val started =
+            createTransaction(
+                id = challengeId,
+                memberId = liveUser.id,
+                purpose = purpose,
+                loginMethod = loginMethod,
+                provider = provider,
+                primaryAuthenticatedAt = now,
+                returnTo = MfaLoginCompletion.DASHBOARD_PATH,
+                handoffId = null,
+                now = now,
+                providerPin = providerPin,
+                bindingPin = bindingPin,
+            )
+        attemptLocator?.let { resumption.bind(it, challengeId) }
+        return started
     }
 
     /**
@@ -183,6 +193,7 @@ class MfaService(
         val returnTo = loginCompletion.allowlistedReturnTo(requestedReturnTo)
         val primaryAt = principal.primaryAtEpochSeconds?.let(Instant::ofEpochSecond) ?: now
         return createTransaction(
+            id = UUID.randomUUID(),
             memberId = principal.userId,
             purpose = MfaChallengePurpose.STEP_UP,
             loginMethod = principal.loginMethod ?: LoginMethod.PWD,
@@ -268,8 +279,10 @@ class MfaService(
                     PasswordStepResult.MissingOrExpired
                 } else {
                     val nextPurpose = nextLoginPurpose(freshUser, challenge.loginMethod)
+                    val nextId = UUID.randomUUID()
                     val next =
                         createTransaction(
+                            id = nextId,
                             memberId = freshUser.id,
                             purpose = nextPurpose,
                             loginMethod = challenge.loginMethod,
@@ -281,6 +294,7 @@ class MfaService(
                             providerPin = challenge.providerPin,
                             bindingPin = challenge.bindingPin,
                         )
+                    resumption.move(challenge.id, nextId)
                     PasswordStepResult.Rotated(next)
                 }
             }
@@ -570,6 +584,7 @@ class MfaService(
 
     @Suppress("LongParameterList")
     private fun createTransaction(
+        id: UUID,
         memberId: UUID,
         purpose: MfaChallengePurpose,
         loginMethod: LoginMethod,
@@ -585,7 +600,7 @@ class MfaService(
         val rawToken = MfaTokens.generateOpaqueToken()
         val digest = MfaTokens.sha256Hex(rawToken)
         repository.insertChallenge(
-            id = UUID.randomUUID(),
+            id = id,
             tokenDigest = digest,
             memberId = memberId,
             purpose = purpose,

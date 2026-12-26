@@ -141,8 +141,19 @@ class SystemAttemptRepository(
     ): Boolean =
         jdbc.update(
             "UPDATE public.oauth_attempts SET challenge_id = :challenge, revision = revision + 1 " +
-                "WHERE locator_digest = :locator AND member_id IS NULL AND $PENDING",
+                "WHERE locator_digest = :locator AND member_id IS NULL AND purpose = 'ordinary' AND $PENDING",
             mapOf("challenge" to challengeId, "locator" to locatorDigest),
+        ) == 1
+
+    /** The login's pre-session [from] continues as [to]; the attempt that waited for the one waits for the other. */
+    fun moveLogin(
+        from: UUID,
+        to: UUID,
+    ): Boolean =
+        jdbc.update(
+            "UPDATE public.oauth_attempts SET challenge_id = :to, revision = revision + 1 " +
+                "WHERE challenge_id = :from AND member_id IS NULL AND $PENDING",
+            mapOf("from" to from, "to" to to),
         ) == 1
 
     /** Gives the attempt waiting for [challengeId] its verified member and sign-in; false when none waits any more. */

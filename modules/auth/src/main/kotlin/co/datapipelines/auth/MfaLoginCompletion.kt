@@ -1,5 +1,8 @@
 package co.datapipelines.auth
 
+import co.datapipelines.auth.oauth.OauthPaths
+import co.datapipelines.auth.oauth.SignInPin
+import co.datapipelines.auth.oauth.SignInResumption
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 import java.time.Instant
@@ -27,6 +30,7 @@ class MfaLoginCompletion(
     private val sharedLoginDirectory: SharedLoginDirectoryPort? = null,
     private val userRepository: UserRepository? = null,
     private val invitations: LoginInvitationConsumer? = null,
+    private val resumption: SignInResumption = SignInResumption.None,
 ) {
     private val tx = TransactionTemplate(transactionManager)
 
@@ -176,10 +180,11 @@ class MfaLoginCompletion(
                 expiresAtMillis = signIn.expiresAtMillis,
                 ceremonyId = signIn.id,
             )
+        val resumes = resumption.complete(challenge.id, SignInPin(user.id, signIn.id, factorEpoch))
         return CompletedSession(
             jwt = jwt,
             activeWorkspace = activeWorkspace,
-            returnTo = allowlistedReturnTo(challenge.returnTo),
+            returnTo = if (resumes) OauthPaths.AUTHORIZE else allowlistedReturnTo(challenge.returnTo),
         )
     }
 
