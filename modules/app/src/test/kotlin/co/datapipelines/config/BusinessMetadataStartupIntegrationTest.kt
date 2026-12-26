@@ -155,10 +155,15 @@ class BusinessMetadataStartupIntegrationTest {
 
         start(url, businessEnabled = true)
         runtime.queryForObject(
-            "SELECT state FROM business_auth.sessions WHERE sid = ? AND ended_at IS NOT NULL",
+            "SELECT state FROM business_auth.sessions WHERE sid = ? AND ended_at IS NOT NULL AND session_revision = 2",
             String::class.java,
             protocolSession,
         ) shouldBe "REVOKED"
+        runtime.queryForObject(
+            "SELECT state FROM business_auth.session_bearers WHERE session_id = ? AND closed_at IS NOT NULL",
+            String::class.java,
+            protocolSession,
+        ) shouldBe "CLOSED"
         runtime.queryForObject(
             "SELECT service_state FROM business_auth.installation WHERE singleton_key = 1",
             String::class.java,
@@ -198,6 +203,12 @@ class BusinessMetadataStartupIntegrationTest {
             "INSERT INTO business_auth.sessions (sid, client_id, restore_epoch, state, created_at, expires_at, protocol, entry_id, " +
                 "evidence_proof_id, pins_json, last_activity_at) SELECT ?, id, 1, 'UNBOUND', now(), now() + INTERVAL '1 hour', TRUE, " +
                 "gen_random_uuid(), gen_random_uuid(), '{}'::jsonb, now() FROM business_auth.clients LIMIT 1",
+            sid,
+        ) shouldBe 1
+        admin.update(
+            "INSERT INTO business_auth.session_bearers (id, session_id, client_id, bearer_digest, session_revision, context_revision, " +
+                "restore_epoch, created_at, expires_at) SELECT gen_random_uuid(), sid, client_id, sha256('bearer'), 1, 1, 1, now(), " +
+                "now() + INTERVAL '15 minutes' FROM business_auth.sessions WHERE sid = ?",
             sid,
         ) shouldBe 1
         return sid

@@ -81,8 +81,9 @@ class OauthRevocationRepository(
 
     /**
      * Settles the targets whose transition is terminal, then a sealed receipt once every target is settled; a receipt
-     * still waiting for a batch stays open even when each batch so far has settled. A transition is terminal only after each decision it recorded is, and no OAuth closure ever reopens a fence, so a superseded
-     * (failed) one settles too. Returns whether the receipt is settled.
+     * still waiting for a batch stays open even when each batch so far has settled. A transition is terminal only after each
+     * decision it recorded is, and no OAuth closure ever reopens a fence, so a superseded (failed) one settles too. Returns
+     * whether the receipt is settled.
      */
     fun reconcile(receiptId: UUID): Boolean {
         jdbc.query("SELECT 1 FROM $receipts WHERE id = :id FOR UPDATE", mapOf("id" to receiptId)) { _, _ -> true }
