@@ -1650,6 +1650,11 @@ Workspace resolution failures (§5.6) use the `workspace.*` codes — catalogued
 | `auth.user.created` | Admin created a local account (§5A.1; details carry the acting admin) |
 | `auth.user.unlocked` | Admin cleared a local account's lockout (§5A.3) |
 | `auth.logout` | User logged out (cookie cleared) |
+| `auth.oauth_issuer_key.command_accepted` | A host operator's request to rotate or revoke a token signing key was accepted, once per command id (#1239). `details`: `command_id`, `action`, `side`, `kid`, `reason_code`, `host_operator`, `correlation_id`; never key material or the operator's evidence |
+| `auth.oauth_issuer_key.rotated` | An accepted rotation took effect: a replacement signs, the old key verifies only until its last token has expired (#1239). `details`: the accepted row's fields without `action`, plus `replacement_kid` and the applying `executor` |
+| `auth.oauth_issuer_key.revoked` | An accepted revocation took effect: the key neither signs nor verifies from this commit and its private material is erased (#1239). `details`: as for a rotation; no `replacement_kid` when the replacement is still owed or none was needed |
+| `auth.oauth_issuer_key.replaced` | The replacement a revocation still owed was installed (#1239). `details`: as for a rotation |
+| `auth.oauth_issuer_key.command_conflict` | An accepted command ended without effect because the key was no longer where the command expected it (#1239). `details`: as for a rotation; `reason_code` says why it had no effect |
 | `auth.api_key.created` | New API key issued |
 | `auth.api_key.revoked` | API key revoked |
 | `auth.api_key.revoked_by_admin` | A member's login-minted key was revoked by a workspace admin or super admin (#200; roles record §3.7) — because their membership ended (`details.reason: member_removed`, the same act that removes them) or as an explicit act that keeps the member (`reason: admin_revoked`). `details` carry workspace, `target_user_id` and reason; `key_id` is the revoked key |

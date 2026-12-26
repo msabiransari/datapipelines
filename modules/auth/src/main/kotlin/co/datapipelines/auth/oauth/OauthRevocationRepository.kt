@@ -199,12 +199,14 @@ class OauthRevocationRepository(
     /**
      * Up to [limit] targets a sign-in receipt still has to close, in a stable order: every open family and live authority
      * derived from its sign-ins, and every closed one an earlier receipt still waits for, so this receipt waits as well.
-     * A receipt of another trigger names its targets when it is opened and has none here.
+     * A key retirement still has to close its command's key. A receipt of another trigger names its targets when it is
+     * opened and has none here.
      */
     fun unattachedTargets(
         receipt: OauthReceiptRow,
         limit: Int,
     ): List<OauthPendingTarget> {
+        if (receipt.trigger == OauthTrigger.SIGNING_KEY_RETIREMENT) return unattachedKey(receipt.id)
         val scope = derivedScope(receipt) ?: return emptyList()
         return jdbc.query(
             """
@@ -225,6 +227,14 @@ class OauthRevocationRepository(
             scope.params + mapOf("receipt" to receipt.id, "limit" to limit),
         ) { rs, _ -> OauthPendingTarget(OauthTargetKind.fromWire(rs.getString("kind")), rs.getString("id"), rs.getLong("revision")) }
     }
+
+    private fun unattachedKey(receiptId: UUID): List<OauthPendingTarget> =
+        jdbc.query(
+            "SELECT c.target_kid, c.expected_key_revision FROM ${side.table("oauth_issuer_key_commands")} c " +
+                "WHERE c.revocation_id = :receipt AND NOT EXISTS (SELECT 1 FROM $targets own WHERE own.revocation_id = :receipt " +
+                "AND own.target_kind = '${OauthTargetKind.SIGNING_KEY.wire}' AND own.target_id = c.target_kid)",
+            mapOf("receipt" to receiptId),
+        ) { rs, _ -> OauthPendingTarget(OauthTargetKind.SIGNING_KEY, rs.getString("target_kid"), rs.getLong("expected_key_revision")) }
 
     private class DerivedScope(
         val families: String,

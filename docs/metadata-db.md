@@ -5319,6 +5319,15 @@ Two steps of the hourly retention tick, after `mfa`, both counted as `datapipeli
 
 A grant that admitted a write therefore keeps its whole lineage. Receipts, their targets, write provenance and signing keys are never deleted; the runtime login holds no `DELETE` on them. The horizons are code constants beside the job.
 
+### 8.9 Issuer signing keys (#1239)
+
+`public.oauth_signing_keys` holds the System token signing keys; `business_auth.oauth_signing_keys` holds the Business ones when Business is installed. The private key is sealed with the current metadata encryption key and bound to its side and `kid`.
+
+- **First key.** No key exists before the first authorized mint. That mint stores the key in its own transaction; two replicas racing leave one key. Reading the public key set never creates one.
+- **States.** `SIGNING` (at most one per side) signs and verifies. A rotation makes it `VERIFYING`: its private material is erased at once and it verifies until `last_issued_expires_at`, the expiry of the last token it signed. `RETIRED` does neither; `retire_cause` says whether the key was rotated or revoked. Rows are never deleted, so a `kid` is never reused. The hourly `oauth_evidence` step marks spent verifying keys `RETIRED`; they stop verifying when their last token expires, not when the step runs.
+- **Commands.** `oauth_issuer_key_commands` holds each accepted host request once per `command_id`, with the digest of the request, the operator and the operator's evidence window. The write-recovery runtime applies it: a rotation in one transaction; a revocation by retiring the key and opening its closure receipt in one transaction, then closing every credential the key signed through the write fences. A revocation is `APPLIED` only when that receipt is settled. A revoked key is refused from the first of those commits.
+- **Encryption key change.** Before a metadata encryption key version is removed ([Datasources §7.3](datasources.md#73-key-rotation)), a `SIGNING` key sealed with it is rotated by the host command.
+
 ---
 
 ## 9. What Is NOT In This Database

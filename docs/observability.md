@@ -665,6 +665,8 @@ A logout, a factor change or a revocation leaves a durable receipt; its row is t
 | WARN | `auth.sign_out_unavailable` | `POST /logout` could not commit on the primary: the answer is 503, the cookie is kept and the person is still signed in. The same logout can be sent again | `cause` |
 | WARN | `auth.sign_out_closure_deferred` | A logout committed, but completing what derived from it failed at once; the hourly step completes it. Nothing it covers can be used meanwhile | `receipt_id`, `cause` |
 | WARN | `auth.oauth_closure_deferred` | A receipt could not be closed or settled in this turn and is due again. **Alert on repetition for one receipt:** it says work admitted before the close has not ended | `receipt_id`, `reason` |
+| WARN | `auth.issuer_key_preparation_failed` | A replacement signing key could not be generated or sealed. A rotation waits for the next tick; a revocation takes effect at once and the side signs nothing until the replacement exists. **Alert on any** | `side`, `cause` |
+| WARN | `auth.issuer_key_command_deferred` | An accepted key command failed in this tick and is tried again in the next | `cause` |
 | INFO | `auth.oauth_purged` | The hourly evidence step deleted at least one expired row ([Metadata DB §8.8](metadata-db.md#88-oauth-closure-receipts-and-expired-evidence-1239)) | one count per table step |
 
 ### 3.5 Log destination

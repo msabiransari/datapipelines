@@ -5,12 +5,13 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.time.Duration
 
 /**
- * Bounded, repeatable purge of expired System OAuth evidence (#1239 §A.4, metadata-db §8.9).
+ * Bounded, repeatable purge of expired System OAuth evidence (#1239 §A.4, metadata-db §8.8).
  *
  * Children go before the rows they name, so a parent is deleted only once nothing refers to it: a grant that admitted a
  * write keeps its provenance, its family, its sign-in and its originating action for good. A row an unsettled receipt still
  * waits for is never touched, and receipts themselves are kept (the runtime login may not delete them). Every cutoff is
- * read from the primary's clock. A failed statement is the retention step's failure; the next tick starts again.
+ * read from the primary's clock. Signing keys are never deleted; those whose last token has expired are marked retired. A
+ * failed statement is the retention step's failure; the next tick starts again.
  */
 class OauthRetentionPurge(
     private val jdbc: NamedParameterJdbcTemplate,
@@ -23,9 +24,10 @@ class OauthRetentionPurge(
         require(batchSize > 0 && maxBatchesPerTick > 0) { "a purge is bounded" }
     }
 
-    /** Runs every step once and returns how many rows each deleted, in deletion order. */
+    /** Runs every step once and returns how many rows each deleted, in deletion order, and the signing keys it retired. */
     fun purgeOnce(): Map<String, Int> {
-        val deleted = STEPS.associate { step -> step.name to drain(step) }
+        val retired = IssuerSigningKeyRepository(jdbc, OauthSide.SYSTEM).retireSpentVerifiers(batchSize)
+        val deleted = STEPS.associate { step -> step.name to drain(step) } + (KEYS_RETIRED to retired)
         if (deleted.values.any { it > 0 }) {
             LOG.info("event=auth.oauth_purged {}", deleted.entries.joinToString(" ") { "${it.key}=${it.value}" })
         }
@@ -68,6 +70,7 @@ class OauthRetentionPurge(
     companion object {
         /** How long a finished grant, code, family, originating action or sign-in stays readable after it expired. */
         val DEFAULT_EVIDENCE: Duration = Duration.ofDays(30)
+        const val KEYS_RETIRED = "signing_keys_retired"
         const val DEFAULT_BATCH_SIZE = 500
         const val DEFAULT_MAX_BATCHES = 20
         private val ATTEMPT_EVIDENCE: Duration = Duration.ofDays(1)

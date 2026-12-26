@@ -7,6 +7,13 @@ import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
 import co.datapipelines.application.admission.WriteAdmissionStore
 import co.datapipelines.application.business.BusinessAssignmentHoldRecovery
+import co.datapipelines.application.oauth.IssuerKeyApplierSide
+import co.datapipelines.application.oauth.IssuerKeyAuthorityVerifier
+import co.datapipelines.application.oauth.IssuerKeyCommandApplier
+import co.datapipelines.application.oauth.IssuerKeyLimits
+import co.datapipelines.application.oauth.IssuerKeySide
+import co.datapipelines.application.oauth.IssuerSigningKeyLifecycle
+import co.datapipelines.auth.AuditEventSink
 import co.datapipelines.auth.business.BusinessAssignmentHoldWork
 import co.datapipelines.auth.oauth.OauthRevocationRepository
 import co.datapipelines.authorization.CredentialIssuance
@@ -20,6 +27,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.PlatformTransactionManager
 import java.time.Clock
+import java.util.UUID
 import javax.sql.DataSource
 
 /**
@@ -74,6 +82,18 @@ class WriteRecoverySpec(
     val workerDataSource: DataSource? = null,
     /** Active Business registration, resolved after the shared authority runtime binds its Business adapters. */
     val businessHoldRecovery: () -> BusinessAssignmentHoldRecovery? = { null },
+    /** The issuer-key lifecycle of this assembly, resolved after it exists; the tick applies its commands first. */
+    val issuerKeys: () -> IssuerSigningKeyLifecycle? = { null },
+)
+
+/** What the issuer-key lifecycle of a running application is assembled from; one entry per installed side. */
+class IssuerKeyLifecycleSpec(
+    val deploymentId: UUID,
+    val sides: List<Pair<IssuerKeySide, OauthRevocationRepository>>,
+    val verifier: IssuerKeyAuthorityVerifier,
+    val transactionManager: PlatformTransactionManager,
+    val audit: AuditEventSink,
+    val limits: IssuerKeyLimits = IssuerKeyLimits(),
 )
 
 /**
@@ -101,6 +121,29 @@ class WriteRecoveryAssembly private constructor(
         require(repositories.distinctBy { it.side }.size == repositories.size) { "each side has one receipt store" }
         return OauthClosureMaintenance(
             repositories.map { OauthClosureWorker(oauthClosures(it), it, parts.transactions, limits) },
+        )
+    }
+
+    /**
+     * The issuer-key lifecycle of the installed sides (#1239 §A.4), able to apply accepted commands because this assembly
+     * settles what a revoked key had admitted. Give it to [WriteRecoverySpec.issuerKeys] so the recovery tick runs it.
+     */
+    fun issuerKeyLifecycle(spec: IssuerKeyLifecycleSpec): IssuerSigningKeyLifecycle {
+        val digests = OauthClosureDigests(parts.admissionDigests)
+        val applierSides =
+            spec.sides.map { (stores, receipts) ->
+                require(stores.side == receipts.side) { "an issuer key and its receipts are stored on one side" }
+                val worker = OauthClosureWorker(oauthClosures(receipts), receipts, parts.transactions, OauthClosureLimits())
+                IssuerKeyApplierSide(stores, receipts, worker)
+            }
+        val applier = IssuerKeyCommandApplier(spec.deploymentId, applierSides, digests, spec.transactionManager, spec.audit, spec.limits)
+        return IssuerSigningKeyLifecycle(
+            deploymentId = spec.deploymentId,
+            sides = spec.sides.map { it.first },
+            verifier = spec.verifier,
+            transactionManager = spec.transactionManager,
+            audit = spec.audit,
+            applier = applier,
         )
     }
 
@@ -159,6 +202,7 @@ class WriteRecoveryAssembly private constructor(
                     limits = spec.limits,
                     clock = spec.clock,
                     heldCompletions = BusinessHoldCompletions(worker.transactions, spec.businessHoldRecovery, spec.limits),
+                    beforeRecovery = { spec.issuerKeys()?.applyPending() },
                 )
             return WriteRecoveryAssembly(TransitionCoordinator(parts), WriteRecoveryRuntime.active(sweep), holds, parts)
         }

@@ -10,6 +10,7 @@ import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
 import co.datapipelines.application.admission.WriteAdmissionStore
 import co.datapipelines.application.admission.WriterSettlementVerifier
+import co.datapipelines.application.oauth.IssuerSigningKeyLifecycle
 import co.datapipelines.authorization.AuthorityKind
 import co.datapipelines.authorization.AuthorityScopeResolution
 import co.datapipelines.authorization.CanonicalValue
@@ -368,6 +369,9 @@ internal class TransitionFixture(
             refresh()
         }
     val store: WriteAdmissionStore = context.getBean(WriteAdmissionStore::class.java)
+
+    /** Set after the assembly exists, as an application does; the recovery tick then applies its commands first. */
+    var issuerKeys: IssuerSigningKeyLifecycle? = null
     val assembly =
         WriteRecoveryAssembly.create(
             WriteRecoverySpec(
@@ -384,6 +388,7 @@ internal class TransitionFixture(
                 limits = limits,
                 clock = clock,
                 workerDataSource = workerDataSource,
+                issuerKeys = { issuerKeys },
             ),
         )
     val transitions = assembly.transitions

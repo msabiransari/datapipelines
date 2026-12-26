@@ -80,6 +80,8 @@ dependencies {
     testImplementation(libs.testcontainers)
     testImplementation(libs.testcontainers.postgresql)
     testImplementation(libs.postgresql)
+    // #1239: the issuer key tests read the tokens and public keys that :modules:auth produced.
+    testImplementation(libs.nimbus.jose.jwt)
 
     // #986 (js-rendered F2, brief D2/D10): charts/JsRenderedChartEngine, the ChartEngine port's implementation, loads
     // the engine's files (the module's main resources) as ONE program for the scripting module's trusted-code entry.

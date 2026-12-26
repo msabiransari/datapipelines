@@ -137,6 +137,7 @@ class OauthRetentionPurgeIntegrationTest {
         const val CEREMONIES = "oauth_system_ceremonies"
         const val ASSERTIONS = 5
         val NOTHING =
-            listOf("assertion_ids", "grants", "codes", "attempts", "families", "origin_authorities", "sign_ins").associateWith { 0 }
+            listOf("assertion_ids", "grants", "codes", "attempts", "families", "origin_authorities", "sign_ins", "signing_keys_retired")
+                .associateWith { 0 }
     }
 }
