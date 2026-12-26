@@ -665,6 +665,7 @@ import co.datapipelines.application.pages.DesignCommands;
 import co.datapipelines.application.pages.DesignEdit;
 import co.datapipelines.pages.DesignAddress;
 import co.datapipelines.pages.DesignKind;
+import co.datapipelines.pages.ExpectedDesign;
 import co.datapipelines.pages.PagesErrorCodes;
 import co.datapipelines.typesystem.DatapipelinesException;
 import co.datapipelines.typesystem.guard.WriterBusy;
@@ -682,6 +683,11 @@ public final class PrivateSave {
             var workspace = UUID.fromString(args[0]);
             var actor = UUID.fromString(args[1]);
             var page = new DesignAddress(workspace, DesignKind.PAGE, UUID.fromString(args[2]));
+            if (args[3].startsWith("release:")) {
+                var head = real.release(page, new ExpectedDesign(1, args[3].substring(8), 1L), actor);
+                System.out.println("PRIVATE_RELEASE " + head.getRevision());
+                return;
+            }
             var edit = new DesignEdit(page, actor, args[3].equals("new") ? null : args[3]);
             var body = Files.readAllBytes(Path.of("/body.json"));
             if (args.length > 4) {
@@ -1125,8 +1131,13 @@ def writer_controls(fixture=None) -> None:
                 digest = read_back(body, 2)
                 saved.append((workspace, page, 1, digest, token, marker))
                 if suffix == "A":
-                    query(f"UPDATE page_versions SET status='RELEASED',released_at=now() WHERE object_id='{page}';"
-                          f"UPDATE pages SET current_version=1 WHERE id='{page}';", db)
+                    command("release_a", body, baseline, "release:" + digest, "PRIVATE_RELEASE 2")
+                    replacement = json.loads(json.dumps(body))
+                    replacement["demo"]["rows"]["faq"][0]["question"] = "Synthetic current"
+                    command("newer_a", replacement, baseline, "new", "PRIVATE_COMMIT 3")
+                    retained = query(f"SELECT status,body_hash,pins_json FROM page_versions WHERE object_id='{page}' AND version=1;", db)
+                    if not retained.startswith("RELEASED|" + digest + "|["):
+                        sys.exit("Pinned rollback version was lost")
             stage_copy(db, workspace, actor, operation, saved[0][1])
             return saved
         command("initial", static, narrow, "new", "PRIVATE_COMMIT 1")
@@ -1145,10 +1156,11 @@ def writer_controls(fixture=None) -> None:
 
 resource = "co/datapipelines/pages/build-capabilities.json"
 def boot(case, diagnostic="", changes=None, content=baseline, packaged=None, pins=None, source=None, private=None):
-    db = "admission_" + case
+    db = "admission_" + case.removeprefix("repair_")
     # TEMPLATE copies schema ownership, but defaults the new database owner to the cloning login.
     template = "template0" if case == "upgrade" else (source or original)
-    query(f'CREATE DATABASE "{db}" OWNER "{owner}" TEMPLATE "{template}";', "postgres")
+    if not case.startswith("repair_"):
+        query(f'CREATE DATABASE "{db}" OWNER "{owner}" TEMPLATE "{template}";', "postgres")
     if not source and case != "upgrade" and history(db) != before:
         sys.exit("Database clone differs")
     receiver = {"draft_page": "1|0|0|0|1|0", "draft_shape": "0|1|0|0|0|1",
@@ -1162,13 +1174,34 @@ def boot(case, diagnostic="", changes=None, content=baseline, packaged=None, pin
         seed_receiver(db, seed)
         if receiver_state(db) != receiver:
             sys.exit("Unexpected initial receiver inventory")
-    if case == "bad_retained":
-        query("UPDATE page_versions SET body_json='{}',body_hash=encode(sha256(convert_to('{}','UTF8')),'hex');", db)
-    if case == "bad_staged":
+    if case.startswith("repair_"):
+        control = query("SELECT json_agg(row_to_json(t)) FROM page_versions t;", source)
+        staged = query("SELECT encode(portable_bytes,'hex'),body_hash FROM promotion_staged_version WHERE family='page';", source)
+        if case == "repair_bad_retained":
+            ordinary, = [item for item in json.loads(control) if item["status"] == "RELEASED" and item["version"] == 1]
+            canonical = json.dumps(ordinary["body_json"], sort_keys=True, separators=(",", ":"))
+            if "'" in canonical:
+                sys.exit("Unexpected character in the repair body")
+            query(f"UPDATE page_versions SET body_json='{canonical}',body_hash='{ordinary['body_hash']}' "
+                  f"WHERE object_id='{ordinary['object_id']}' AND version=1;", db)
+        else:
+            payload, digest = staged.split("|")
+            query(f"UPDATE promotion_staged_version SET portable_bytes=decode('{payload}','hex'),body_hash='{digest}' "
+                  "WHERE family='page';"
+                  "UPDATE promotion_receipt SET payload_sha256=encode(sha256("
+                  "(SELECT portable_bytes FROM promotion_staged_version WHERE family='page')),'hex') WHERE family='page';", db)
+        if private_snapshot(db) != private_snapshot(source):
+            sys.exit("Repair did not restore the same private inventory")
+    if case.startswith("bad_retained"):
+        invalid = json.dumps({"demo": {}}, separators=(",", ":"))
+        query(f"UPDATE page_versions SET body_json='{invalid}',body_hash=encode(sha256(convert_to('{invalid}','UTF8')),'hex') "
+              "WHERE status='RELEASED' AND version=1;", db)
+    if case.startswith("bad_staged"):
         query("""UPDATE promotion_staged_version SET portable_bytes=convert_to('{}','UTF8'),
                  body_hash=encode(sha256(convert_to('{}','UTF8')),'hex');
                  UPDATE promotion_receipt SET payload_sha256=encode(sha256(convert_to('{}','UTF8')),'hex');""", db)
     snapshot = private_snapshot(db) if receiver else ""
+    previous_history = history(db) if private else None
     settings = base.copy()
     url = "SPRING_DATASOURCE_URL"
     prefix, separator, query_string = settings[url].partition("?")
@@ -1232,13 +1265,21 @@ def boot(case, diagnostic="", changes=None, content=baseline, packaged=None, pin
         if private:
             if diagnostic:
                 logs = docker("logs", child)
+                if previous_history == history(db):
+                    sys.exit("Missing fresh migration before the refusal")
                 if not samples or "Tomcat started on port" in logs or "Started DatapipelinesApplication" in logs:
                     sys.exit("A refused process admitted its listener")
+                if "HikariPool-2" in logs or "Started content pool" in logs or "Pages listener admitted" in logs:
+                    sys.exit("Content pool or Pages listener was admitted")
                 print(case, "private probes", samples, "migration before refusal", flush=True)
             else:
                 port = docker("port", child, "8080/tcp").split(":")[-1]
+                executions = "SELECT count(*) FROM pipeline_executions;"
+                initial = query(executions, db)
                 for sample in private:
                     private_probes(port, *sample)
+                    if query(executions, db) != initial:
+                        sys.exit("Saved sample started a pipeline execution")
                 print(case, "viewer read both private samples", flush=True)
         if case in ("explicit_stock", "implicit_stock"):
             logs = docker("logs", child)
@@ -1277,6 +1318,9 @@ if os.environ.get("PAGES_PENDING_CONTROLS") in ("writer", "races", "budget", "re
     writer_controls()
 elif os.environ.get("PAGES_PENDING_CONTROLS") == "upgrade":
     boot("upgrade", content=None)
+    upgraded = "admission_upgrade"
+    samples = writer_controls((upgraded, *seed_private(upgraded)))
+    boot("upgraded_copy", source=upgraded, private=samples)
 elif os.environ.get("PAGES_PENDING_CONTROLS") == "pins":
     enrollment = pinned_inputs()
     for case in ("explicit_stock", "implicit_stock"):
@@ -1292,8 +1336,9 @@ elif os.environ.get("PAGES_PENDING_CONTROLS") == "retained":
     boot("approved", source=retained_db, private=private)
     print("Eligible stock write", writer_controls(("admission_approved", *identity[:2])), flush=True)
     boot("stock_peer")
-    boot("bad_retained", "Pages admission refused retained for PAGE")
-    boot("bad_staged", "Pages admission refused promotion_staged_version for PAGE")
+    for case, location in (("bad_retained", "retained"), ("bad_staged", "promotion_staged_version")):
+        boot(case, f"Pages admission refused {location} for PAGE", source=retained_db, private=private)
+        boot("repair_" + case, source=retained_db, private=private)
     boot("released")
     boot("staged")
 elif os.environ.get("PAGES_PENDING_CONTROLS") == "receiver":
