@@ -3,7 +3,7 @@ package co.datapipelines.auth
 import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
-import ch.qos.logback.core.read.ListAppender
+import co.datapipelines.logcapture.capturingLogEvents
 import co.datapipelines.persistence.ScheduledJob
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.sun.net.httpserver.HttpServer
@@ -874,14 +874,7 @@ class ProviderMetadataRenewalIntegrationTest {
 
     private fun capturedLogs(block: () -> Unit): List<ILoggingEvent> {
         val logger = LoggerFactory.getLogger(ProviderMetadataRenewal::class.java) as Logger
-        val appender = ListAppender<ILoggingEvent>().apply { start() }
-        logger.addAppender(appender)
-        try {
-            block()
-        } finally {
-            logger.detachAppender(appender)
-        }
-        return appender.list.toList()
+        return capturingLogEvents(logger, block = block)
     }
 
     @Suppress("LongParameterList")
