@@ -832,6 +832,14 @@ def writer_controls() -> None:
         complete(launch("seed_b", page, static, narrow, "new", 0), "seed_b", "PRIVATE_COMMIT 1")
         old = read_back(static, 1)
         first_hash = query(f"SELECT body_hash FROM page_versions WHERE object_id='{first}';", db)
+        def first_draft():
+            return query(f"""SELECT p.revision,v.version,v.body_hash,v.pins_json FROM pages p
+                             JOIN page_versions v ON v.object_id=p.id AND v.workspace_id=p.workspace_id
+                             WHERE p.id='{first}' AND v.status='DRAFT' ORDER BY v.version;""", db)
+
+        original_draft = first_draft()
+        if not original_draft or first_hash not in original_draft:
+            sys.exit("Missing first draft before rollout")
         preserved = private_snapshot(db)
         key = int("4450504147455332", 16)
         def assert_unchanged():
@@ -978,7 +986,7 @@ def writer_controls() -> None:
                 sys.exit("Wrong deployment owner")
             complete(replacement, "replacement", "PRIVATE_COMMIT 2")
             print("Replacement committed", new_pid, read_back(sampled, 2), flush=True)
-            if query(f"SELECT body_hash FROM page_versions WHERE object_id='{first}';", db) != first_hash:
+            if first_draft() != original_draft:
                 sys.exit("Old-process save escaped shutdown")
 
     try:
