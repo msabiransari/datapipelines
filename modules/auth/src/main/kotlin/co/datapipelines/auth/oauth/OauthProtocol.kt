@@ -78,6 +78,19 @@ object OpaqueSecrets {
 
     fun assertionDigest(jti: String): ByteArray = digest("oauth-assertion-jti", jti)
 
+    /** The state this issuer sends to an upstream provider; never the client's own. */
+    fun upstreamStateDigest(value: String): ByteArray = digest("oauth-upstream-state", value)
+
+    fun openingDigest(value: String): ByteArray = digest("business-opening-grant", value)
+
+    fun sessionLocatorDigest(value: String): ByteArray = digest("business-session-locator", value)
+
+    fun sessionBearerDigest(value: String): ByteArray = digest("business-session-bearer", value)
+
+    fun pageProofDigest(value: String): ByteArray = digest("business-page-proof", value)
+
+    fun signInProofDigest(value: String): ByteArray = digest("business-sign-in-proof", value)
+
     private fun digest(
         domain: String,
         value: String,

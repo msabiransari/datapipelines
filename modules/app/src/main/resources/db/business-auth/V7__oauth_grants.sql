@@ -499,9 +499,10 @@ CREATE TABLE business_auth.oauth_codes (
     provider_binding_revision BIGINT      NOT NULL,
     entry_id                  UUID        NOT NULL,
     entry_revision            BIGINT      NOT NULL,
-    principal_id              UUID        NOT NULL,
-    identity_link_id          UUID        NOT NULL,
-    identity_link_revision    BIGINT      NOT NULL,
+    principal_id              UUID        NULL,
+    identity_link_id          UUID        NULL,
+    identity_link_revision    BIGINT      NULL,
+    evidence_proof_id         UUID        NULL,
     pins_json                 JSONB       NOT NULL,
     authorization_epoch       BIGINT      NOT NULL,
     restore_epoch             BIGINT      NOT NULL,
@@ -529,8 +530,18 @@ CREATE TABLE business_auth.oauth_codes (
         REFERENCES business_auth.principals (id) ON DELETE RESTRICT,
     CONSTRAINT fk_business_oauth_codes_link FOREIGN KEY (identity_link_id)
         REFERENCES business_auth.identity_links (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_business_oauth_codes_evidence FOREIGN KEY (evidence_proof_id)
+        REFERENCES business_auth.oauth_sign_in_proofs (id) ON DELETE RESTRICT,
     CONSTRAINT fk_business_oauth_codes_minted_family FOREIGN KEY (minted_family_id)
         REFERENCES business_auth.oauth_families (id) ON DELETE RESTRICT,
+    -- A code is either for the person behind one verified link, or for a verified identity that has no link yet and may
+    -- only reach a registered onboarding.
+    CONSTRAINT chk_business_oauth_codes_person CHECK (
+        (principal_id IS NOT NULL AND identity_link_id IS NOT NULL AND identity_link_revision IS NOT NULL
+            AND evidence_proof_id IS NULL)
+        OR (principal_id IS NULL AND identity_link_id IS NULL AND identity_link_revision IS NULL
+            AND evidence_proof_id IS NOT NULL AND origin IS NOT NULL)
+    ),
     CONSTRAINT chk_business_oauth_codes_digest CHECK (
         octet_length(code_digest) = 32 AND octet_length(browser_digest) = 32
     ),
@@ -558,6 +569,8 @@ CREATE TABLE business_auth.oauth_codes (
 CREATE INDEX idx_business_oauth_codes_expiry ON business_auth.oauth_codes (expires_at, id);
 CREATE INDEX idx_business_oauth_codes_client ON business_auth.oauth_codes (client_id, state);
 CREATE INDEX idx_business_oauth_codes_principal ON business_auth.oauth_codes (principal_id, state);
+CREATE INDEX idx_business_oauth_codes_evidence
+    ON business_auth.oauth_codes (evidence_proof_id) WHERE evidence_proof_id IS NOT NULL;
 CREATE INDEX idx_business_oauth_codes_attempt
     ON business_auth.oauth_codes (attempt_id) WHERE attempt_id IS NOT NULL;
 
@@ -571,7 +584,7 @@ CREATE TABLE business_auth.opening_grants (
     client_id      UUID        NOT NULL,
     origin         TEXT        NOT NULL,
     audience       TEXT        NOT NULL,
-    principal_id   UUID        NOT NULL,
+    principal_id   UUID        NULL,
     restore_epoch  BIGINT      NOT NULL,
     state          TEXT        NOT NULL DEFAULT 'ISSUED',
     session_id     UUID        NULL,
