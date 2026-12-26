@@ -52,7 +52,7 @@ class RetainedPageInventory(
             require(roots.visit(workspace) { key, version -> enqueue(Pin(RetainedExposure.PAGE, key, version)) })
             while (queue.isNotEmpty()) {
                 val pin = queue.removeFirst()
-                children(scope, registry, pin, ::checkTime).forEach(::enqueue)
+                visitChildren(scope, registry, pin, ::checkTime, ::enqueue)
             }
             val result = comparison(workspace, deployment, families, reached)
             checkTime()
@@ -61,24 +61,25 @@ class RetainedPageInventory(
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun children(
+    private fun visitChildren(
         scope: OwnerScope,
         registry: PromotableFamilyRegistry,
         pin: Pin,
         checkTime: () -> Unit,
-    ): List<Pin> {
+        enqueue: (Pin) -> Unit,
+    ) {
         checkTime()
         bound.ceiling.reapply()
         val provider = registry.requirePortable(pin.family) as PromotableFamily<Any>
         val store = requireNotNull(provider.storage)
         val release = requireNotNull(store.readReleased(scope, ScopedObjectKey(scope, pin.identity), pin.version))
         checkTime()
-        return provider.declaredPins(scope, release).map { edge ->
+        provider.declaredPins(scope, release).forEach { edge ->
             checkTime()
             bound.ceiling.reapply()
             val target = requireNotNull(registry.requirePortable(edge.family).storage)
             val identity = edge.directKey ?: requireNotNull(target.resolvePinTarget(scope, edge.lookupKey)).key
-            Pin(edge.family, identity, edge.version)
+            enqueue(Pin(edge.family, identity, edge.version))
         }
     }
 
@@ -93,9 +94,9 @@ class RetainedPageInventory(
         val members = linkedMapOf<Pair<FamilyKey, LogicalObjectKey>, Map<String, Any?>>()
         val closure =
             ordered.map { pin ->
-                val releases = byIdentity.getValue(pin.family.wire).getValue(pin.identity.components)
+                val releases = requireNotNull(byIdentity[pin.family.wire]?.get(pin.identity.components))
                 val admitted = releases.filter { it.visibility == PromotionWire.VISIBILITY_ELIGIBLE }
-                val exact = admitted.single { it.version == pin.version }
+                val exact = requireNotNull(admitted.singleOrNull { it.version == pin.version })
                 members.getOrPut(pin.family to pin.identity) {
                     val selected = admitted.singleOrNull { it.version == it.currentVersion }
                     val current = selected?.let { mapOf("version" to it.version, "body_hash" to it.bodyHash) }

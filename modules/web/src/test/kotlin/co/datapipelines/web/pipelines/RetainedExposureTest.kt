@@ -1,16 +1,25 @@
 package co.datapipelines.web.pipelines
 
 import co.datapipelines.application.dependencies.StatementCeiling
+import co.datapipelines.dependencies.DeclaredPin
 import co.datapipelines.dependencies.LogicalObjectKey
+import co.datapipelines.dependencies.PromotableFamily
 import co.datapipelines.dependencies.PromotableFamilyRegistry
+import co.datapipelines.dependencies.PromotableStoragePort
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
+import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import org.junit.jupiter.api.Test
+import java.time.Clock
 import java.time.Duration
+import java.time.Instant
+import java.time.ZoneOffset
 import java.util.UUID
 
 class RetainedExposureTest {
+    private val clock = Clock.fixed(Instant.EPOCH, ZoneOffset.UTC)
     private val page = RetainedExposure.PAGE
     private val key = LogicalObjectKey(listOf("Public/Index"))
     private val digest = "5".repeat(64)
@@ -58,7 +67,7 @@ class RetainedExposureTest {
 
     @Test
     fun `verified empty facts are scoped and incomplete enumeration cannot certify an empty graph`() {
-        val bound = PromotionExposureWalk.Bound(Duration.ofSeconds(1), StatementCeiling.NONE)
+        val bound = PromotionExposureWalk.Bound(Duration.ofSeconds(1), StatementCeiling.NONE, clock)
         val registry = mockk<PromotableFamilyRegistry>()
         val workspace = UUID.randomUUID()
         val reader = RetainedPageInventory(RetainedPageRoots { _, _ -> true }, bound, 1)
@@ -69,5 +78,30 @@ class RetainedExposureTest {
         (reader.fact(UUID.randomUUID(), "green", emptyMap(), registry) == fact) shouldBe false
         val unknown = RetainedPageInventory(RetainedPageRoots { _, _ -> false }, bound, 1)
         shouldThrow<IllegalArgumentException> { unknown.fact(workspace, "green", emptyMap(), registry) }
+    }
+
+    @Test
+    fun `the first excessive child ends enumeration before resolving another edge`() {
+        val registry = mockk<PromotableFamilyRegistry>()
+        val provider = mockk<PromotableFamily<String>>()
+        val storage = mockk<PromotableStoragePort<String>>()
+        every { registry.requirePortable(page) } returns provider
+        every { provider.storage } returns storage
+        every { storage.readReleased(any(), any(), 5) } returns "root"
+        val first = DeclaredPin(RetainedExposure.SHAPE, "A", 1, LogicalObjectKey(listOf("A")))
+        every { provider.declaredPins(any(), "root") } returns listOf(first, first.copy(lookupKey = "B", directKey = null))
+        every { registry.requirePortable(first.family) } returns provider
+        val roots =
+            RetainedPageRoots { _, accept ->
+                accept(key, 5)
+                accept(key, 5)
+                true
+            }
+        val bound = PromotionExposureWalk.Bound(Duration.ofSeconds(5), StatementCeiling.NONE, clock)
+        val reader = RetainedPageInventory(roots, bound, 1)
+        shouldThrow<IllegalArgumentException> { reader.fact(UUID.randomUUID(), "green", emptyMap(), registry) }
+        verify(exactly = 1) { storage.readReleased(any(), any(), 5) }
+        verify(exactly = 1) { registry.requirePortable(first.family) }
+        verify(exactly = 0) { storage.resolvePinTarget(any(), any()) }
     }
 }
