@@ -3,6 +3,7 @@ package co.datapipelines.auth.business
 import co.datapipelines.auth.AuthEntryApprovalDraft
 import co.datapipelines.auth.AuthEntryApprovalRow
 import co.datapipelines.auth.AuthEntryRepository
+import co.datapipelines.auth.SharedPostgres
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
@@ -33,7 +34,7 @@ class EntryRepositoriesIntegrationTest {
             TRUNCATE business_auth.command_receipts, public.write_transition_fences, public.write_transition_decisions,
                      public.write_transitions, public.write_fences, business_auth.client_entries,
                      business_auth.applications, public.auth_system_entries,
-                     public.auth_entry_approvals, business_auth.provider_bindings, business_auth.client_redirects,
+                     public.oauth_system_clients, public.auth_entry_approvals, business_auth.provider_bindings, business_auth.client_redirects,
                      business_auth.client_audiences, business_auth.clients CASCADE;
             UPDATE business_auth.installation SET service_state = 'ENABLED';
             """,
@@ -344,6 +345,7 @@ class EntryRepositoriesIntegrationTest {
         audience: String = AUDIENCE,
     ): UUID =
         UUID.randomUUID().also { id ->
+            systemClient(client)
             schema.migrator.update(
                 "INSERT INTO public.auth_system_entries (entry_id, client_id, client_revision, approval_id, approval_kind, " +
                     "approval_revision, provider_id, provider_revision, audience) VALUES (?, ?, 1, ?, ?, 1, ?, 1, ?)",
@@ -355,6 +357,22 @@ class EntryRepositoriesIntegrationTest {
                 audience,
             )
         }
+
+    /** The registration a System entry has to name since V81, owned by a person of its own; it is stored once. */
+    private fun systemClient(id: UUID) {
+        val known = schema.migrator.queryForObject("SELECT count(*) FROM public.oauth_system_clients WHERE id = ?", Int::class.java, id)
+        if (known == 1) return
+        val owner = SharedPostgres.insertHumanUser(schema.migrator, email = "client-owner-$id@entry.example")
+        schema.migrator.update(
+            "INSERT INTO public.oauth_system_clients (id, profile, kind, label, resource, origin, redirects_json, owner_user_id, " +
+                "owner_epoch) VALUES (?, 'serving_browser', 'browser', 'Synthetic', ?, ?, jsonb_build_array(CAST(? AS text)), ?, 1)",
+            id,
+            AUDIENCE,
+            ORIGIN,
+            "$ORIGIN/cb",
+            owner,
+        )
+    }
 
     private fun browserClient(
         code: String,

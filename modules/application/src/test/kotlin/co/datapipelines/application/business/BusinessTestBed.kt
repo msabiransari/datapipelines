@@ -415,6 +415,7 @@ internal class BusinessTestBed private constructor(
                 "db/business-auth/R__tenant_role_cardinality_downgrade_barrier.sql",
                 "db/business-auth/V6__assignment_restore_obligations.sql",
                 "db/business-auth/R__assignment_restore_downgrade_barrier.sql",
+                "db/business-auth/V7__oauth_grants.sql",
             ).forEach { path ->
                 transactions.executeWithoutResult {
                     owner.execute(MetadataLogins.migration(TestRepoFiles.read("modules/app/src/main/resources/$path")))
@@ -432,7 +433,7 @@ internal class BusinessTestBed private constructor(
                      public.auth_directory_audit, public.auth_directory_inventory,
                      public.auth_identity_bindings, public.auth_identities, public.auth_provider_namespaces,
                      public.auth_registry_audit, public.auth_registry_commands, public.auth_provider_versions,
-                     public.auth_system_entries, public.auth_entry_approvals,
+                     public.auth_system_entries, public.oauth_system_clients, public.auth_entry_approvals,
                      public.auth_providers, public.users,
                      business_auth.client_entries, business_auth.applications,
                      business_auth.provider_bindings, business_auth.client_redirects, business_auth.client_audiences,

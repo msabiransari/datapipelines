@@ -26,8 +26,8 @@ internal class EntryApprovalUpgradeStartupTest : ProviderUpgradeStartupBed() {
 
         boot(url, business = true)
 
-        publicVersions(url).last() shouldBe "80"
-        businessVersions(url) shouldContainExactly listOf("1", "2", "3", "4", "5", "6")
+        publicVersions(url).last() shouldBe "81"
+        businessVersions(url) shouldContainExactly listOf("1", "2", "3", "4", "5", "6", "7")
         ids(url, SEEDED_TABLES) shouldBe before
         assertDirectory(url)
         assertNothingApproved(url)
@@ -53,8 +53,8 @@ internal class EntryApprovalUpgradeStartupTest : ProviderUpgradeStartupBed() {
         repeat(STARTS) {
             boot(url, business = true)
 
-            publicVersions(url).last() shouldBe "80"
-            businessVersions(url) shouldContainExactly listOf("1", "2", "3", "4", "5", "6")
+            publicVersions(url).last() shouldBe "81"
+            businessVersions(url) shouldContainExactly listOf("1", "2", "3", "4", "5", "6", "7")
             rows(url) shouldBe before
             providerRevisions(url, "revision") shouldBe revisions
             providerRevisions(url, "trust_revision") shouldBe revisions
@@ -353,10 +353,19 @@ internal class EntryApprovalUpgradeStartupTest : ProviderUpgradeStartupBed() {
                 "VALUES (gen_random_uuid(), gen_random_uuid(), 'entry.approve', 'ALLOWED', 'applied', ?)",
             approvals["business"],
         )
+        val systemClient = UUID.randomUUID()
+        runtime.update(
+            "INSERT INTO public.oauth_system_clients (id, profile, kind, label, resource, origin, redirects_json, owner_user_id, " +
+                "owner_epoch) VALUES (?, 'serving_browser', 'browser', 'Synthetic', 'https://api.example', 'https://app.example', " +
+                "'[\"https://app.example/cb\"]'::jsonb, ?, 1)",
+            systemClient,
+            actor,
+        )
         runtime.update(
             "INSERT INTO public.auth_system_entries (entry_id, client_id, client_revision, approval_id, approval_kind, " +
                 "approval_revision, provider_id, provider_revision, audience) " +
-                "VALUES (gen_random_uuid(), gen_random_uuid(), 1, ?, 'browser', 1, ?, 1, 'https://api.example')",
+                "VALUES (gen_random_uuid(), ?, 1, ?, 'browser', 1, ?, 1, 'https://api.example')",
+            systemClient,
             approvals["system"],
             provider,
         )
@@ -466,6 +475,7 @@ internal class EntryApprovalUpgradeStartupTest : ProviderUpgradeStartupBed() {
                 "fk_auth_entry_approvals_actor",
                 "fk_auth_system_entries_approval",
                 "fk_auth_system_entries_provider",
+                "fk_auth_system_entries_client",
                 "fk_auth_registry_audit_approval",
                 "fk_business_applications_installation",
                 "fk_business_applications_founding_client",

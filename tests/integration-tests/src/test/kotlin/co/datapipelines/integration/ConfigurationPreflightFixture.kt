@@ -312,11 +312,13 @@ private val SCHEMA_INVENTORY =
 /** Both outcomes of an MFA bootstrap, neither of which may depend on the configuration tables. */
 internal fun UpgradeInstallation.shouldStillBootstrapMfa() {
     val member = UUID.randomUUID()
-    database.migrator.update(
+    val person =
         "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
-            "VALUES (?, 'preflight@cli.test', 'CLI User', 'local', 'preflight@cli.test', true, true, 'human')",
-        member,
-    ) shouldBe 1
+            "VALUES ('$member', 'preflight@cli.test', 'CLI User', 'local', 'preflight@cli.test', true, true, 'human')"
+    // The released schema of `preModule` predates the shared login directory (V78, #1337); a migrated one requires its row.
+    val hasDirectory =
+        database.migrator.queryForObject("SELECT to_regclass('public.auth_identities') IS NOT NULL", Boolean::class.java) == true
+    database.migrator.update(if (hasDirectory) SharedE2e.withHumanDirectory(person) else person) shouldBe 1
     val key = mapOf("datapipelines.db.encryption-key" to E2eSession.newSecret())
     val issued = DpAdminCli.run(arrayOf("mfa-bootstrap", "--member", member.toString()), database.database, key)
     issued.exitCode shouldBe 0

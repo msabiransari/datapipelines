@@ -77,6 +77,8 @@ internal class RestoreMarkerUpgradeScenario(
         val script = File(harness.root, "modules/app/src/main/resources/db/business-auth/V6__assignment_restore_obligations.sql").readText()
         val tables = Regex("""(?m)^CREATE TABLE (business_auth\.\w+)""").findAll(script).map { it.groupValues[1] }.toList()
         tables.size shouldBe V6_TABLES
+        // Business V7 (#1239) sits on top of V6; its documented rollback leaves before V6 does.
+        harness.migrator.execute(businessV7Rollback())
         harness.migrator.execute("DROP TABLE ${tables.joinToString()} CASCADE")
         harness.migrator.update(
             "DELETE FROM business_auth.flyway_schema_history WHERE version = '6' OR script = 'R__assignment_restore_downgrade_barrier.sql'",
@@ -91,6 +93,14 @@ internal class RestoreMarkerUpgradeScenario(
         ) shouldBe 1
         harness.migrateBusiness(database)
     }
+
+    private fun businessV7Rollback(): String =
+        File(harness.root, "docs/metadata-db.md")
+            .readText()
+            .substringAfter("<!-- v7-business-rollback:start -->")
+            .substringBefore("<!-- v7-business-rollback:end -->")
+            .substringAfter("```sql")
+            .substringBefore("```")
 
     /** Round 2's rule, unchanged: the unordered legacy marker governs, and no birth is provably later than it. */
     private fun onlyLegacyMarkers(
