@@ -582,28 +582,30 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
             preview.designRevision shouldBe current.revision + 1
             preview.currentVersion shouldBe 1
             snapshot(address) shouldBe before
-            val attempt = runCatching { operations.commit(request) }
+            operations.commit(request) shouldBe preview
             otherEmpty()
-            if (attempt.isFailure) {
-                snapshot(address) shouldBe before
-                read(address).status shouldBe DesignStatus.DRAFT
-                val rejection = attempt.exceptionOrNull() as DatapipelinesException
-                rejection.code shouldBe if (kind == DesignKind.PAGE) "shape.not_found" else "page.not_found"
-            } else {
-                read(address).status shouldBe DesignStatus.RELEASED
-                attempt.getOrThrow() shouldBe preview
+            read(address).status shouldBe DesignStatus.RELEASED
+            val pageCalls = if (kind == DesignKind.PAGE) 1 else 0
+            verify(exactly = pageCalls) { pages.release(address.workspaceId, address.id, request.expected, actor) }
+            verify(exactly = 1 - pageCalls) { shapes.release(address.workspaceId, address.id, request.expected, actor) }
+        }
+
+        @Test
+        fun `a missing release target refuses both families without changing the existing draft`() {
+            val service = selection(commands())
+            for (kind in DesignKind.entries) {
+                val address = DesignAddress(workspace(), kind, UUID.randomUUID())
+                val body = if (kind == DesignKind.PAGE) PagesAuthorityFixtures.staticPage("/missing") else shapeBody
+                commands().save(DesignEdit(address, actor, null), body)
+                val original = snapshot(address)
+                val release = SelectionCommand(address, DesignTransition.RELEASE, expected(address), actor)
+                val missing = release.copy(expected = release.expected.copy(version = 2))
+                val refusal = shouldThrow<DatapipelinesException> { service.commit(missing) }
+                refusal.code shouldBe if (kind == DesignKind.PAGE) "page.not_found" else "shape.not_found"
+                PagesErrorCodes.status(refusal.code) shouldBe 404
+                snapshot(address) shouldBe original
+                service.commit(release).currentVersion shouldBe 1
             }
-            val number =
-                if (attempt.isFailure) {
-                    0
-                } else if (kind == DesignKind.PAGE) {
-                    1
-                } else {
-                    0
-                }
-            verify(exactly = number) { pages.release(address.workspaceId, address.id, request.expected, actor) }
-            verify(exactly = 1 - number) { shapes.release(address.workspaceId, address.id, request.expected, actor) }
-            attempt.getOrThrow()
         }
 
         @Test

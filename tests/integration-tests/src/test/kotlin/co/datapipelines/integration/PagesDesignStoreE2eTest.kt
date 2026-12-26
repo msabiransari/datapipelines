@@ -8,6 +8,7 @@ import co.datapipelines.application.pages.DesignFleetFence
 import co.datapipelines.application.pages.DesignPinLookup
 import co.datapipelines.application.pages.DesignWriter
 import co.datapipelines.application.pages.PageReleaseService
+import co.datapipelines.application.pages.ShapeReleaseService
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.WorkspaceContentCheck
@@ -679,6 +680,48 @@ class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
         peer.prepareStatement("SELECT id FROM workspaces WHERE id = ? FOR NO KEY UPDATE").use {
             it.setObject(1, workspaceId)
             it.executeQuery().use { rows -> rows.next() shouldBe true }
+        }
+    }
+
+    @Test
+    fun `a held workspace refuses each release service and the original draft can be released after unlock`() {
+        val editor = context.getBean(DesignCommands::class.java)
+        for (kind in DesignKind.entries) {
+            val target = newWorkspace().copy(kind = kind)
+            val body =
+                if (kind == DesignKind.PAGE) {
+                    PagesAuthorityFixtures.staticPage("/held")
+                } else {
+                    """
+                    {"name":"First","fields":[{"id":"label","label":"Label","type":"STRING","nullable":false}],
+                     "projections":{"public":["label"],"editor":["label"]}}
+                    """.trimIndent().toByteArray()
+                }
+            val draft = editor.save(DesignEdit(target, actor, null), body)
+            fun version() =
+                source.connection.use { db ->
+                    requireNotNull(PostgresDesignRepository(db, admissionFor(target.workspaceId), true).find(target, 1))
+                }
+            val expected = ExpectedDesign(1, version().digest, draft.revision)
+            fun release() =
+                if (kind == DesignKind.PAGE) {
+                    PageReleaseService(editor).release(target.workspaceId, target.id, expected, actor)
+                } else {
+                    ShapeReleaseService(editor).release(target.workspaceId, target.id, expected, actor)
+                }
+            source.connection.use { peer ->
+                peer.autoCommit = false
+                try {
+                    holdWorkspace(peer, target.workspaceId)
+                    assertBusy(if (kind == DesignKind.PAGE) "page.release.busy" else "shape.release.busy") { release() }
+                    version().head shouldBe draft
+                    version().status shouldBe DesignStatus.DRAFT
+                } finally {
+                    peer.rollback()
+                }
+            }
+            release().currentVersion shouldBe 1
+            version().status shouldBe DesignStatus.RELEASED
         }
     }
 

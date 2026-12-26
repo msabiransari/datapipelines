@@ -1,6 +1,10 @@
 package co.datapipelines.web.pipelines
 
+import co.datapipelines.application.dependencies.StatementCancelled
 import co.datapipelines.application.dependencies.StatementCeiling
+import co.datapipelines.dependencies.Deadline
+import co.datapipelines.typesystem.DatapipelinesException
+import co.datapipelines.web.api.ApiErrorCatalog
 import co.datapipelines.dependencies.DeadlineExceeded
 import co.datapipelines.dependencies.DeclaredPin
 import co.datapipelines.dependencies.FamilyKey
@@ -45,6 +49,33 @@ class RetainedExposureTest {
     private val workspaceId = UUID.randomUUID()
     private val pageName = release.name
     private val shape = RetainedExposure.SHAPE
+
+    @Test
+    fun `a cancelled staged snapshot reports the selected design family before the press deadline`() {
+        val ceiling =
+            object : StatementCeiling {
+                override fun <T> within(
+                    bound: () -> Duration?,
+                    read: () -> T,
+                ): T {
+                    requireNotNull(bound()) shouldBe Duration.ofSeconds(1)
+                    throw StatementCancelled(java.sql.SQLException("statement timeout", "57014"))
+                }
+            }
+        val storage = mockk<PromotionStoredReleases>()
+        val registry = mockk<PromotableFamilyRegistry>()
+        every { storage.registry } returns registry
+        every { registry.descriptor(page) } returns null
+        every { registry.descriptor(shape) } returns null
+        val source = PromotionSourceReads(storage, mockk(), ceiling, statementLimit = Duration.ofSeconds(1)).forPress(workspaceId, UUID.randomUUID())
+        for (family in listOf(page, shape)) {
+            val deadline = Deadline.after(Duration.ofSeconds(10), clock)
+            val refusal = shouldThrow<DatapipelinesException> { source.snapshot(family, pageName, 1, deadline) }
+            refusal.code shouldBe "${family.wire}.release.metadata_unavailable"
+            ApiErrorCatalog.statusFor(refusal.code).value() shouldBe 503
+            deadline.expired() shouldBe false
+        }
+    }
 
     private fun projection(
         fact: Map<String, Any>,
