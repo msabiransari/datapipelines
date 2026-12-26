@@ -65,14 +65,17 @@ class UiLayoutChromeAdviceTest {
     /** 143 — the rail's Admin entry rides the advice, so a controller that never stamps roles still gets it right. */
     @Test
     fun `the advice stamps the Admin entry from the principal's instance authority and active membership`() {
+        advice.navConfiguration() shouldBe false
         advice.navAdminUsers() shouldBe false
         advice.navAdminMembers() shouldBe false
 
         authenticateAs(co.datapipelines.auth.WorkspaceRole.VIEWER)
+        advice.navConfiguration() shouldBe false
         advice.navAdminUsers() shouldBe false
         advice.navAdminMembers() shouldBe false
 
         authenticateAs(co.datapipelines.auth.WorkspaceRole.WORKSPACE_ADMIN)
+        advice.navConfiguration() shouldBe false
         advice.navAdminUsers() shouldBe false
         advice.navAdminMembers() shouldBe true
 

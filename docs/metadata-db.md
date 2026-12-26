@@ -1,9 +1,9 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.93 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.99 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
-**Last updated:** 2026-12-21
+**Last updated:** 2026-12-25
 
 ---
 
@@ -3150,6 +3150,113 @@ Append-only audit trail for shared provider registry mutations and startup confi
 
 **Grants (#1293 round 2, R2-D10).** The runtime login has no `DELETE` and no `TRUNCATE` on any registry table. `auth_registry_audit` and `auth_provider_versions` are `SELECT, INSERT` only; `auth_registry_state`, `auth_providers` and `auth_registry_commands` are `SELECT, INSERT, UPDATE`.
 
+### 4.90 `system_config_state` (#1360, V78)
+
+The migration seeds singleton 1 with `first_run=true` and NULL generation, head and initialization time. The completed
+marker requires all three fields and a head in its own generation. Startup locks the singleton before it reads the
+marker or resolves deployment inputs. It updates the marker and head in the transaction that appends the first revision.
+
+### 4.91 `system_config_settings` (#1360, V78)
+
+Immutable release entries keyed by `(key, version)`. Each row holds its policy, the release entry in `release_json` and
+its effective definition in `descriptor_json`. The latter carries forward the definition on a value-only step. These
+documents contain release data only. An `exact_numbers_json` map preserves decimal forms that JSONB would normalize
+to integer tokens. Installation values live in revisions.
+
+### 4.92 `system_config_revisions` (#1360, V78)
+
+Immutable targets keyed by `(generation, revision)` with a database timestamp, actor, action and minimum reader version.
+The version map selects one installed definition per key. The typed target and origin maps hold the managed values and
+initial reset baselines with their input kinds and approved aliases. Each origin also records in `initial_absent` whether
+its baseline was absent when it was created. An `exact_numbers_json` map retains decimal forms
+that JSONB would normalize. Import and rotation start at revision 1. Rotation
+references the old generation's head. Upgrade, save and repair reference the preceding revision in their own generation.
+
+### 4.93 `system_config_commands` (#1360, V78)
+
+Immutable receipts keyed by `(request_generation, operation_id)`. Keep the actor, action, normalized accepted command,
+original base and result receipt. A rotation receipt names the old generation and references revision 1 of the destination.
+Both base and result refer to durable revisions.
+
+- **One transaction (#1362).** A save, a repair and a rotation each lock the singleton, then append the revision, the
+  receipt and the success audit row and move the pointer. All of them commit or none does.
+- **Replay before comparison.** The receipt is looked up under the lock before the base is compared with the head. A caller
+  that lost the answer therefore gets the same receipt after the head has moved. Another actor, action, base, change,
+  reason or backup reference under the same key is a conflict. A `set` value compares by magnitude inside its JSON number
+  kind, so `7.0` and `7e0` are not `7`. JSONB respells a number in `command_json` (`1e1` is stored as `10`), so the
+  lookup joins the receipt to its result revision and takes each kind from that revision's `values_json` with its
+  `exact_numbers_json` (#1362).
+- **Reach of a receipt.** A save or repair receipt answers only while its generation is active. A rotation receipt is found
+  under the generation it left and answers only while its destination is active.
+- **Stored command.** `command_json` holds the action, the base and the accepted changes, and for a host command its reason
+  and backup reference. The operator is only in `actor`, as `host:<name>`, which no principal ID and no `system:` actor
+  can equal.
+- **Retention.** Receipts, revisions and audit rows are kept. Nothing in this module deletes them.
+
+### 4.94 `system_config_audit` (#1360, V78)
+
+Append-only events for import, upgrade, save, repair, rotate and degraded preview. Each event includes a safe actor, outcome, optional
+closed reason, affected revision when known, correlation ID and database time. Changes are an ordered JSON array with
+actions set, reset, restore, define or both. Each element of an upgrade also holds the step's `policy` and the
+`release_identity` of the installed release history.
+
+- **Success rows (#1362).** One for each committed revision, in the transaction that commits it. If this row cannot be
+  written the command fails (`audit_failed`) and nothing is stored. A rotation changes no value, so its list is empty.
+- **Degraded preview (#1365).** After the read transaction ends, a degraded server attempts one failure row for an
+  authorized, well-formed preview. The action is `preview`, the reason is `unavailable` and the changes are empty.
+  The database permits this action only on failures. A failed insert preserves the original refusal.
+- **Failure rows.** A refused save, repair or rotation attempts one row, in its own transaction after the command has
+  rolled back, wherever storage permits. Its reason is one of `denied`, `stale`, `conflict`, `invalid`, `incompatible`,
+  `audit_failed` and `unavailable`. It holds no submitted value. If the row cannot be written the caller still gets the
+  original refusal.
+- **Before the first start** a migrated database that holds no history gets no failure row. Startup refuses an installation
+  that has history but no completed marker, so such a row would block the first import. The database decides at the
+  insert: a completed marker, or any stored release entry or revision, admits the row. A first import that has not
+  committed is not seen, so it still gets a clean store.
+- **A damaged initialized copy** (its completion marker missing or reset while its release entries or revisions remain)
+  does get the row. Its target columns are `NULL` when no completed head could be read; the target is never taken from
+  the caller's expected revision. The marker is not repaired.
+- A replay writes no row, and neither does a read or a usage error.
+
+### 4.95 `system_config_instances` (#1360, V78)
+
+Local status keyed by generation and boot UUID, with instance and build labels, report sequence, applied and attempted
+revisions, observations, health and reason. A successful sample is one in which every consumer uses its target. The row distinguishes the last successful sample from the last attempt.
+Expiry, pruning and retirement use database timestamps. An index on generation and prune time supports retention.
+
+One row belongs to one start of one instance. `report_sequence` only grows, and a report with a sequence that is not
+higher changes nothing. The deadlines follow the last successful sample and nothing else:
+
+| Column | Meaning |
+|---|---|
+| `applied_revision` | The revision of the last successful sample. `NULL` until the first success. |
+| `sampled_at` | When every live value was last read and agreed with its target. `NULL` until the first success. |
+| `attempted_at` | When the instance last tried, whether or not it succeeded. |
+| `observed_at` | When the row was last written. It is not the time of the values in it, and the status answer's own `observed_at` is `sampled_at`. |
+| `expires_at` | `sampled_at` + the expiry timer. From then on the status is unknown. |
+| `prune_at` | `expires_at` + the retention timer, or `retired_at` + the retention timer after an orderly stop. From then on the row is not listed and may be deleted. |
+
+A failed attempt keeps `applied_revision`, `sampled_at`, `expires_at` and `prune_at`, also when the sample has already expired: the row must
+still be able to say that the instance is alive and failing. `chk_system_config_instance_times` therefore compares
+`expires_at` with `sampled_at` and not with `observed_at` (#1363). It requires `sampled_at` and `attempted_at` at or before
+`observed_at`, `expires_at` after `sampled_at`, and `prune_at` at or after `expires_at`, or at or after `retired_at` once
+the row is retired. A retired row and a row past `prune_at` accept no further report.
+
+`observations_json` holds one object per managed key:
+
+| Member | Meaning |
+|---|---|
+| `startup_input` | What this start found in its deployment input. It never changes. |
+| `result`, `actual` | The last successful sample. Only the next successful one replaces them. |
+| `attempt` | `result` and `actual` of a later attempt in which a consumer used another value than its target (`readback_mismatch`), for every key read in it. The next attempt of any outcome replaces or removes it. |
+
+A disagreement is a failed attempt. While the row has not expired and the attempt was at the head, the status shows what the
+attempt read. From `expires_at` it shows the last successful sample again, as expired.
+
+The metadata runtime login gets `SELECT, UPDATE` on state, `SELECT, INSERT` on settings, revisions, commands and audit,
+and `SELECT, INSERT, UPDATE, DELETE` on instances. The migration login owns the tables. The runtime login has no schema
+creation, truncation or history-rewrite grants on these objects.
+
 ### 4B. Optional Business schema (`business_auth`, #1292)
 
 Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1__business_metadata.sql` ONLY when `datapipelines.business.enabled=true`, under a PostgreSQL session advisory lock on the migration login, with its own `business_auth.flyway_schema_history`. Zero triggers, all timestamps `TIMESTAMPTZ`, every JSONB column suffixed `_json`, all constraints and indexes named, and zero foreign keys to `public.users` or `public.workspace_members`:
@@ -3419,6 +3526,13 @@ Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1
 | `auth_registry_audit` | `idx_auth_registry_audit_created` | explicit | V77 (#1293): chronological audit listing |
 | `auth_registry_audit` | `idx_auth_registry_audit_provider` | explicit (partial) | V77 (#1293): per-provider audit lookup |
 | `auth_registry_audit` | `idx_auth_registry_audit_correlation` | explicit | V77 (#1293): correlation trace lookup |
+| `system_config_state` | `pk_system_config_state` | via PK | Singleton ID |
+| `system_config_settings` | `pk_system_config_settings` | via PK | Setting key and release step |
+| `system_config_revisions` | `pk_system_config_revisions` | via PK | Generation and revision |
+| `system_config_commands` | `pk_system_config_commands` | via PK | Request generation and operation ID |
+| `system_config_audit` | `pk_system_config_audit` | via PK | Event ID |
+| `system_config_instances` | `pk_system_config_instances` | via PK | Generation and boot ID |
+| `system_config_instances` | `idx_system_config_instances_prune` | btree | Generation and prune time |
 
 **Deliberately absent:**
 - `uq_users_email` — this name never existed. The uniqueness rule is a `UNIQUE` *constraint* declared inline in §4, so Postgres names its index `users_email_key`. The old entry would have sent a migration author looking for a `CREATE UNIQUE INDEX` statement that was not there. (`uq_pipelines_name`/`pipelines_name_key` are gone too — V4 replaced the global rule with the explicitly named `uq_pipelines_workspace_name`.)
@@ -3540,6 +3654,13 @@ table and the test's expected-table list in the same commit.
 | `auth_provider_versions` | environment-local | AuthProviderRegistry | — | — | Immutable metadata and JWKS digest history per provider revision (#1293); environment-local discovery evidence, never promoted |
 | `auth_registry_commands` | environment-local | AuthProviderRegistry | — | — | Local idempotency command receipts and F02 transition links for System provider mutations (#1293); never promoted |
 | `auth_registry_audit` | environment-local | AuthProviderRegistry | — | — | Local append-only System provider registry audit log (#1293); never promoted |
+
+| `system_config_state` | environment-local | ConfigurationEngine | — | — | Local first-run marker, generation and head |
+| `system_config_settings` | environment-local | ConfigurationEngine | — | — | Immutable history of locally installed settings definitions |
+| `system_config_revisions` | environment-local | ConfigurationEngine | — | — | Local generation, setting targets and reset baselines |
+| `system_config_commands` | environment-local | ConfigurationEngine | — | — | Local operation identities and receipts |
+| `system_config_audit` | environment-local | ConfigurationEngine | — | — | Local configuration actions and outcomes |
+| `system_config_instances` | environment-local | ConfigurationEngine | — | — | Local boot observations, expiry and retirement |
 
 ### 5A.1 Business schema (`business_auth`, #1292)
 
@@ -4033,6 +4154,12 @@ No down migration is shipped. Roll back using a verified compatible binary + Pos
 
 ---
 
+### 7.17 Configuration first import (V78, #1360)
+
+The guarded application startup runs V78 and any optional Business migrations before importing the package's settings.
+The import, initial revision, audit and completion marker are one transaction. Restart reads the saved head. See
+[deployment.md §8.2](deployment.md#82-database-migrations) for the coordinated rollout and rollback procedure.
+
 ## 8. Operational Jobs
 
 Four scheduled jobs act on this schema (the hourly retention tick carries several steps — §8.1, [§8.5](#85-stale-parameter-evaluation-sweep) and [§8.6](#86-runtime-capture-detail)). **None of them hard-codes an interval literal.** Every retention and timeout bound is a bind parameter fed from a config key owned by [Configuration §3](configuration.md#3-optional-configuration-with-defaults) (D8) — the SQL below shows the parameterized form, because an `INTERVAL '7 days'` written into a query is a config key that silently stopped working.
@@ -4220,6 +4347,12 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-24 | v1.99 | Configuration API (#1365) — renumbered at merge after #1020's v1.93 | §4.94 permits preview failures in the unreleased V78 audit table. |
+| 2026-12-23 | v1.98 | configuration refresh (#1363) — renumbered at merge after #1020's v1.93 | **§4.95** states what each time of an instance row means and which write moves it. `chk_system_config_instance_times` compares `expires_at` with `sampled_at` instead of `observed_at`, so an instance can record a failed attempt after its last sample expired. A reading that disagrees with its target is such an attempt: `observations_json` keeps it under `attempt`, apart from the last successful sample. V78 is edited in place: it has not been released. |
+| 2026-12-23 | v1.97 | configuration commands (#1362, round 3) — renumbered at merge after #1020's v1.93 | **§4.93** says a replay compares each `set` value within its JSON number kind and reads the kind from the receipt's result revision, because JSONB respells `command_json`. **§4.94** states that a refused mutation attempts one failure row where storage permits: none on a database that never started and holds no history, one with NULL target columns on an initialized copy whose completion marker is missing or reset, and none for a read or a usage error. No DDL change. |
+| 2026-12-22 | v1.96 | configuration commands (#1362) — renumbered at merge after #1020's v1.93 | **§4.93** states the transaction, replay and conflict rules of a receipt and what `command_json` and a host `actor` hold. **§4.94** states when a success and a failure row is written, and that an installation that never started gets none. No DDL change. |
+| 2026-12-22 | v1.95 | configuration upgrades (#1361) — renumbered at merge after #1020's v1.93 | **§4.92** adds `initial_absent` to the origin of a reset baseline. **§4.94** adds `policy` and `release_identity` to the elements of an upgrade event. No DDL change. |
+| 2026-12-22 | v1.94 | configuration bootstrap (#1360) — renumbered at merge after #1020's v1.93 | **§4.90–§4.95, §5, §5A and §7.17** document the six V78 configuration tables, their local scope and runtime grants, and the first-run singleton. |
 | 2026-12-21 | v1.93 | 1020 (#1020) — renumbered at merge after #996's v1.92 | **§4.55 `lake_maintenance_runs`**: a `failed` compaction entry of `parts_json` keeps the figures and keys of the groups it had committed, so `files_touched` and `bytes_touched` count them. No DDL change, no migration. |
 | 2026-12-20 | v1.92 | #996 (dp-lake) | §4.60 `lake_storage_inventory`: a cleanup's six rows replace the stored ones only when their `measured_at` is strictly later, decided under a `FOR NO KEY UPDATE` lock on the table's `lake_tables_managed` row; at equal times the first committed rows and their `run_id` stay. No DDL change. |
 | 2026-12-18 | v1.91 | startup order (#1293 round 5) | §Business V2: the provider configuration import commits between the public and the Business migration; the issuer backfill's ambiguous branch is unreachable under `uq_auth_providers_oidc_issuer`. No DDL change. Status line corrected from v1.89 (v1.90 had not raised it). |

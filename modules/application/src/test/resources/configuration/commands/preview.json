@@ -1,0 +1,25 @@
+{
+    "generation": "00000000-0000-4000-8000-000000000001",
+    "revision": 1,
+    "changes": [
+        {
+            "key": "test.window-days",
+            "action": "set",
+            "before": {
+                "version": 1,
+                "value": 14
+            },
+            "after": {
+                "version": 1,
+                "value": 7
+            }
+        }
+    ],
+    "scope": "installation",
+    "effects": [
+        {
+            "key": "test.window-days",
+            "apply_mode": "next_request"
+        }
+    ]
+}

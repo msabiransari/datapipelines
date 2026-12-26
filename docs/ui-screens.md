@@ -1,9 +1,9 @@
 # UI Screens Inventory
 
-**Status:** v1.259
+**Status:** v1.260
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
-**Last updated:** 2026-12-18
+**Last updated:** 2026-12-25
 ---
 
 ## 1. Purpose
@@ -1957,8 +1957,8 @@ Chrome is shared: `templates/site/_layout.html` owns the `<head>`, the header an
 | `/robots.txt` | `static/robots.txt` | Allow all, plus the `Sitemap:` line. The private surface is deliberately not listed — `robots.txt` is public, and the filter chain is the control |
 | `/sitemap.xml` | `SitemapController` | Generated from `SitePages.ALL` + the docs index + every packaged doc slug. No `lastmod`, deliberately (145 §7): a build timestamp on every URL told crawlers every page had changed on every deploy |
 | `/llms.txt` | `LlmsTxtController` → `LlmsText.index` | The agent index (173 §C.1), in the llmstxt.org shape: H1, a blockquote summary (`SITE_SUMMARY`), then the four `/explore` groups as `- [title](absolute url): description` lines, docs linked at their `.md` twins, and the directory itself. `text/markdown`, the pages' 5-minute public cache. Derived from the same registries as the sitemap — `LlmsTextTest` holds every marketing `<loc>` in it and nothing beyond the sitemap |
-| `/llms-full.txt` | `LlmsTxtController` → `LlmsText.full` | The same header, then every packaged doc's link-rewritten Markdown under `# <title>` with a `Source:` line naming its `.md` address (the doc's own leading H1 is folded into the separator) |
-| `/docs/{slug}.md` — and `/docs/{slug}` with `Accept: text/markdown` | `DocsController.markdown` (one handler, two patterns; Spring's `produces` negotiation picks it only when Markdown is asked for) | The packaged Markdown itself (173 §C.2) with the §4.16 link rewrite applied to the source: a relative link to a packaged doc becomes `/docs/{slug}.md#fragment`, anything else the GitHub URL. Unknown slug → a Markdown 404 naming `/llms.txt`. The HTML page carries `<link rel="alternate" type="text/markdown" href="/docs/{slug}.md">`; `SiteDocsE2eTest` fetches every twin anonymously and walks every site-relative link in the served text to a 200 |
+| `/llms-full.txt` | `LlmsTxtController` → `LlmsText.full` | The same header, then each documentation page's link-rewritten Markdown, including the installed configuration reference, under `# <title>` with a `Source:` line naming its `.md` address. `Cache-Control: no-store` |
+| `/docs/{slug}.md` — and `/docs/{slug}` with `Accept: text/markdown` | `DocsController.markdown` (one handler, two patterns; Spring's `produces` negotiation picks it only when Markdown is asked for) | The prepared Markdown with the §4.16 link rewrite applied to the source. A relative link to a packaged doc becomes `/docs/{slug}.md#fragment`. Other relative links go to GitHub. Unknown slug → a Markdown 404 naming `/llms.txt`. The HTML page carries `<link rel="alternate" type="text/markdown" href="/docs/{slug}.md">`. `SiteDocsE2eTest` fetches every twin anonymously and walks every site-relative link in the served text to a 200 |
 
 
 
@@ -1967,13 +1967,13 @@ Chrome is shared: `templates/site/_layout.html` owns the `<head>`, the header an
 | Attribute | Value |
 |---|---|
 | URL | `GET /docs` (grouped index), `GET /docs/{slug}`; since 173 `GET /docs/{slug}.md` (the raw Markdown — §4.15a) |
-| Auth required | **No, since 073** — both routes are `permitAll`. The viewer renders Markdown packaged in the jar (`DocsCatalog`'s only collaborator is a `ClassLoader`); no principal, no workspace and no datastore is reached on either route, and the same content is already public in the AGPL repository |
-| Purpose | The operations manual and spec set for the version being run — packaged into the jar, so the docs can never describe a different server |
+| Auth required | **No, since 073**. The index and manual routes are public GETs and serve a prepared documentation view |
+| Purpose | The operations manual and specs for this build, including the installed public configuration reference |
 | Design primitives | `.ds-card` (index); `.doc-body` typography from `static/css/docs.css` (token-derived) |
 | JS | None |
 | htmx | No |
 
-Content: the packaged `docs/*.md` set (the exclusion policy — `docs/superpowers/`, `semantic-layer-research.md`, `SPEC-REVIEW-2026-08.md` — lives in `modules/web/build.gradle.kts`), grouped Operations manual / Contracts / Reference, rendered to HTML once at startup. Relative links resolve in-app to `/docs/{slug}` or rewrite to their canonical GitHub URL; heading anchors use the same slug algorithm `scripts/docs-audit.sh` validates against. Rendered markdown is inserted as data (`th:utext`) — `${...}` placeholders in config examples display verbatim.
+Content: the packaged `docs/*.md` set (the exclusion policy — `docs/superpowers/`, `semantic-layer-research.md`, `SPEC-REVIEW-2026-08.md` — lives in `modules/web/build.gradle.kts`), grouped Operations manual / Contracts / Reference. The configuration page replaces its setting tables and examples when installed definitions change. Its HTML and Markdown send `Cache-Control: no-store`. The fixed index keeps its public cache window. Relative links resolve in-app to `/docs/{slug}` or rewrite to their canonical GitHub URL; heading anchors use the same slug algorithm `scripts/docs-audit.sh` validates against. Rendered markdown is inserted as data (`th:utext`) — `${...}` placeholders in config examples display verbatim.
 
 **Two chromes, one body (073).** An anonymous request renders `docs/index-public` / `docs/doc-public` — the marketing header and footer, an SEO head (`<title>` = the doc's H1 + " — datapipelines.co docs", a meta description taken from the doc's first real paragraph, a canonical at `https://datapipelines.co/docs/{slug}`, `og:` tags and breadcrumbs) and no link into the signed-in app. A signed-in request keeps `docs/index` / `docs/doc` in the application chrome, unchanged: making the docs public must not evict a logged-in reader to the marketing site. `DocsController` chooses on the `authenticated` model attribute `UiWorkspaceAdvice` already fills, so there is one definition of "is there a principal". The meta description skips each spec's `**Status:** …` metadata block by design — it describes the file's bookkeeping, not its subject.
 
@@ -3066,7 +3066,8 @@ Released, Events.
 **Actively developed** is the strip's fourth metric: admitted pipelines holding an admitted DRAFT
 last written (`COALESCE(updated_at, created_at)`) at or after `:now` minus
 `datapipelines.ui.actively-developed-days` days (configuration §3.10, default 14, inclusive at the
-edge). A draft keeps only its last write, so this is a count today, not a history. Per-week draft
+boundary). Each request captures the database window once. A change applies to the first new
+request after this server publishes the revision. A draft keeps only its last write, so this is a count today, not a history. Per-week draft
 edits are not shown (the owner's ruling on #598). Through a promoter's lens no DRAFT is admitted, so
 it reads 0. `ChartInventory` refuses an actively developed count above the pipelines holding a
 draft, or more created in the weeks than pipelines in total, and the page then reads unavailable.
@@ -3390,6 +3391,7 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-25 | v1.260 | configuration editor (#1366) | **Configuration administration (new section):** the page behind **Admin → Configuration**: its filters, the saved target beside the observed values, preview, save, reset and restore, the repeat of a save whose reply was lost, what Back and Forward do, and what the page does when the session or the right to configure ends. **§4.25:** the activity window is read from the saved configuration once per request. |
 | 2026-12-18 | v1.258 | 1293 (#1293 round 6) | **§4.26:** one set of registry listeners per document, including after in-app navigation. |
 | 2026-12-18 | v1.259 | 1293 (#1293 round 6) | **§4.26:** registry requests use the shared sign-in redirect when the session ends. |
 | 2026-12-18 | v1.257 | 1293 (#1293, provider registry, round 5) | **§4.26:** the System register form gains the OAuth 2.0 inputs; the Business page's five create buttons become forms posted by `admin-auth.js` with the page proof. |
@@ -3654,3 +3656,23 @@ reachability gap this round left open and the one-line fix it needs.
 
 | 2026-09-19 | v1.57 | 173 (#173) SEO and AI-readiness coverage before indexing | §4.15: the `/compare/dagster-vs-airflow` editorial page; every measured search phrase pinned to a page and surface by `SiteKeywordCoverageTest` (heading renames on eleven pages, retired with reasons in the outline fixture; `/for/analysts` retargeted to "AI data analyst", owner ruling); engine `searchAliases` ("PostgreSQL", "MSSQL"); the homepage `Organization` block and the docs' `TechArticle` + `BreadcrumbList`. §4.15a: `/llms.txt`, `/llms-full.txt`, `/docs/{slug}.md` (+ `Accept: text/markdown`), and the sitemap row corrected — `lastmod` has been absent since 145. §4.16: the `.md` twin. |
 | 2026-09-18 | v1.56 | the header search becomes real (161) | **§3.4 amended — the placeholder is gone (#155)**. The shell's search is a real `<input role="combobox">` (and the same control in the drawer's head), opening a palette on focus/click or ⌘K / Ctrl+K and fetching `GET /partials/search?q=…` over htmx (`input changed delay:200ms`; a BLANK query never reaches the server — `shell.js` cancels it). `SearchController` / `SearchBrowseModel` answer Pipelines / Templates / Executions, ≤ 8 each, workspace- and role-scoped through the screens' own queries (`PipelineService.list`, `TemplateRepository.list`, the execution-history fork), every hit a link (editor / template editor / execution detail; executions show status + started-at) and a "more…" row per group to the FILTERED list page. Combobox keyboard: ↑/↓ move the active row (`aria-activedescendant`; focus stays in the input), Enter opens it, Esc / outside click / any boosted navigation close. §4.3e gains the search's read-only inventory row. Guards: `ShellRenderTest` (real input, no `aria-hidden` search), `SearchControllerTest` / `SearchPartialRenderTest`, the palette half of `shell.test.mjs`, `RoleVisibilityRenderTest`'s viewer arm, and `HeaderSearchBrowserTest` (⌘K → type → arrow → Enter → editor, screenshot). |
+
+
+### Configuration administration
+
+A System super admin with current MFA can open **Admin → Configuration** with or without a workspace.
+**Editable** shows the controls the server authorizes. **All settings** includes external settings with
+their change instructions. **Needs attention** shows pending, failed and unknown readings. Filter by
+category or search the name, key, alias and help. Clear filters to return to the entire catalog.
+
+Compare the saved target with the observed values on each reporting instance. Preview an edit, a reset
+to the first imported value or a restore from history. **Save and apply** records a revision. A saved
+revision may still be pending on other instances. Check the serving instance and the observation times.
+After a conflict, compare your draft with the refreshed target and preview it again. If the reply is lost,
+retry the original save. History shows the actor and time of each change.
+
+The browser never keeps this page in its history store: Back or Forward asks the server for it again, and
+an unsaved draft is not kept. When the server answers that the session has ended or that the person may no
+longer manage configuration, the page removes everything it shows and asks the person to sign in again,
+while a read-only setting, a revision that is no longer available, a draft made stale by another save and a
+store that cannot be reached keep the draft and say what to do next.

@@ -2,7 +2,10 @@ package co.datapipelines.web.admin
 
 import co.datapipelines.auth.MfaConfiguration
 import co.datapipelines.auth.MfaFactorResetHooksConfiguration
+import co.datapipelines.web.configuration.ConfigurationCatalogConfiguration
+import co.datapipelines.web.configuration.ConfigurationStartupFactory
 import io.kotest.matchers.collections.shouldContain
+import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
@@ -29,6 +32,25 @@ class DpAdminMainTest {
 
         webImports shouldContain MfaFactorResetHooksConfiguration::class
         cliImports shouldContain MfaFactorResetHooksConfiguration::class
+    }
+
+    @Test
+    fun `the CLI context takes the build's settings catalog without the startup beans (#1361)`() {
+        val cliImports = checkNotNull(DpAdminMain.DpAdminContext::class.java.getAnnotation(Import::class.java)).value.toList()
+
+        cliImports shouldContain ConfigurationCatalogConfiguration::class
+        cliImports shouldNotContain ConfigurationStartupFactory::class
+    }
+
+    @Test
+    fun `config-preflight takes no argument and an argument is a usage error with an empty stdout (#1361)`() {
+        for (rest in listOf("--json", "input.yml", "")) {
+            val out = ByteArrayOutputStream()
+            val err = ByteArrayOutputStream()
+            DpAdminMain.execute(arrayOf("config-preflight", rest), PrintStream(out), PrintStream(err)) shouldBe 2
+            out.size() shouldBe 0
+            err.toString(StandardCharsets.UTF_8).lines() shouldContain "  dp-admin config-preflight"
+        }
     }
 
     @Test

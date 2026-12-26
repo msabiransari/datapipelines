@@ -199,6 +199,11 @@ enum class Permission(
     BUSINESS_SERVICES_MANAGE("business.services.manage"),
     BUSINESS_PRINCIPALS_MANAGE("business.principals.manage"),
     BUSINESS_TENANTS_MANAGE("business.tenants.manage"),
+
+    // #1365 (dp-configuration §8) — the installation's managed settings: catalog, values, status, preview, save and
+    // history. A live System super admin with current MFA, interactive session only and with no workspace needed
+    // (`RolePermissions.SESSION_ONLY`, `RolePermissions.INSTANCE`).
+    CONFIGURATION_MANAGE("configuration.manage"),
     ;
 
     /** The workspace roles holding this permission — [RolePermissions]' column read as a row. A super admin is not a role (D7). */

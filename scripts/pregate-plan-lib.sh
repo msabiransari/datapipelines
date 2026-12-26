@@ -207,6 +207,7 @@ GUARDS[":modules:application"]+=" co.datapipelines.application.dependencies.Shor
 GUARDS[":modules:application"]+=" co.datapipelines.application.dependencies.StoredBodyDecodeWorkPostgresTest"  # #523: reads modules/app/src/main/resources/db/migration
 GUARDS[":modules:application"]+=" co.datapipelines.application.dependencies.StoredBodyReadsWorkPostgresTest"  # #523: reads modules/app/src/main/resources/db/migration
 GUARDS[":modules:application"]+=" co.datapipelines.application.dependencies.TemplateProviderWorkPostgresTest"  # #523: reads modules/app/src/main/resources/db/migration
+GUARDS[":modules:app"]+=" co.datapipelines.config.ConfigurationReferenceSpecDriftTest"  # reads docs/configuration.md config/settings.yml
 GUARDS[":modules:app"]+=" co.datapipelines.config.ChartLibraryRemnantGuardTest"  # walks the tree (git ls-files)
 GUARDS[":modules:app"]+=" co.datapipelines.config.ChildJvmTempDirectoryGuardTest"  # walks the tree (git ls-files)
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.AuthErrorSpecDriftTest"  # inventory 995: reads docs/pipeline-contract.md
@@ -328,6 +329,7 @@ GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.OrderedTestAn
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.ScratchDatabaseOnceGuardTest"  # inventory 995: reads modules modules/pipeline-contract
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.PublishedMethodDowngradeBarrierIntegrationTest"  # #1037: reads docs/metadata-db.md modules/app/src/main/resources/db/migration modules/app/src/main/resources/db/downgrade-barrier
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.LocalWriteCompatibilityPackagedIntegrationTest"  # 1036 r2: reads modules/app/build/libs/datapipelines-app.jar modules/app/src/main/resources/db/migration scripts/local-write-compatibility-report.sh
+GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.ConfigurationPreflightPackagedIntegrationTest"  # #1361: reads modules/app/build/libs/datapipelines-app.jar modules/app/src/main/resources/db/migration scripts/dp-admin
 # buildSrc (#1004, owner ruling 2026-11-15): each buildSrc test class that reads the repository
 # beyond buildSrc and starts no nested build runs in EVERY lane check. Found by reading each class
 # (lane 1004's evidence, A.1) and by PregateGuardInventoryTest, which scans buildSrc's tests too.

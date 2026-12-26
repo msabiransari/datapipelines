@@ -1,0 +1,69 @@
+# Four releases of one managed setting. A test ships the first of them, or all. `window-history-canonical.json` is the
+# canonical array of the whole file.
+settings:
+  - key: test.window-days
+    version: 1
+    policy: BOTH
+    category: Test editing
+    label: Test window
+    description: Counts drafts edted within this many days.
+    example: 7
+    example_help: A draft edited 10 days ago drops out.
+    default: {kind: literal, value: 14}
+    minimum_reader_version: 1
+    aliases: [TEST_WINDOW_DAYS, DP_UPGRADE_WINDOW]
+    type: integer
+    unit: days
+    constraints: {min: 1, max: 36500}
+    dependencies: []
+    scope: installation
+    owner: database
+    change_via: configuration
+    apply_mode: next_request
+
+  - key: test.window-days
+    version: 2
+    policy: DEFINITION_ONLY
+    category: Test editing
+    label: Test window
+    description: Counts drafts edited within this many days.
+    example: 7
+    example_help: A draft edited 10 days ago drops out.
+    default: {kind: literal, value: 14}
+    minimum_reader_version: 1
+    aliases: [TEST_WINDOW_DAYS, DP_UPGRADE_WINDOW]
+    type: integer
+    unit: days
+    constraints: {min: 1, max: 36500}
+    dependencies: []
+    scope: installation
+    owner: database
+    change_via: configuration
+    apply_mode: next_request
+
+  - key: test.window-days
+    version: 3
+    policy: VALUE_ONLY
+    minimum_reader_version: 1
+    value: 10
+
+  - key: test.window-days
+    version: 4
+    policy: BOTH
+    value: 12
+    category: Test editing
+    label: Test window
+    description: Counts drafts edited within this many days.
+    example: 7
+    example_help: A draft edited 10 days ago drops out.
+    default: {kind: literal, value: 21}
+    minimum_reader_version: 1
+    aliases: [TEST_WINDOW_DAYS, DP_UPGRADE_WINDOW]
+    type: integer
+    unit: days
+    constraints: {min: 1, max: 36500}
+    dependencies: []
+    scope: installation
+    owner: database
+    change_via: configuration
+    apply_mode: next_request

@@ -1,0 +1,8 @@
+spring:
+  config:
+    activate:
+      on-profile: configuration-bootstrap-test
+
+datapipelines:
+  fixture:
+    window-days: 9

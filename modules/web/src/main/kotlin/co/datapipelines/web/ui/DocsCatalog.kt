@@ -21,8 +21,8 @@ import org.springframework.core.io.support.PathMatchingResourcePatternResolver
 import java.nio.file.Paths
 
 /**
- * The in-product spec set (033): renders the packaged classpath:docs markdown set to HTML,
- * once, memoized — the docs are immutable inside a jar, so there is nothing to re-read per request.
+ * An immutable documentation view. The packaged prose is rendered once; configuration publication prepares
+ * a replacement for the one document with installed setting definitions.
  *
  * Packaging (which files land on the classpath, and the excluded set) lives in
  * `modules/web/build.gradle.kts` (`processResources`); the grouping below is the owner-approved
@@ -39,9 +39,20 @@ import java.nio.file.Paths
  * `scripts/docs-audit.sh` implements ([githubSlug], duplicate-suffixed per document).
  * `DocsRenderingTest` asserts BOTH branches stay non-vacuous.
  */
-class DocsCatalog(
-    classLoader: ClassLoader,
-) {
+class DocsCatalog private constructor(
+    private val sources: Sources,
+    prepared: Map<String, RenderedDoc>?,
+) : DocsCatalogSource {
+    constructor(classLoader: ClassLoader) : this(loadSources(classLoader), null)
+
+    /** A prepared catalog can supply its own fixed view to database-free callers. */
+    override fun capture(): DocsCatalog = this
+
+    private data class Sources(
+        val markdown: Map<String, String>,
+        val paths: Set<String>,
+    )
+
     /**
      * One index row: slug, display title (first H1), group name, and the meta description
      * the public doc page publishes (073 §C).
@@ -72,38 +83,16 @@ class DocsCatalog(
         val markdown: String,
     )
 
-    private val rendered: Map<String, RenderedDoc>
-    private val groups: List<DocGroup>
+    private val rendered = prepared ?: sources.markdown.mapValues { (slug, markdown) -> renderDoc(slug, markdown, sources.paths) }
 
-    init {
-        val resources =
-            PathMatchingResourcePatternResolver(classLoader)
-                .getResources("classpath*:docs/*.md")
-                .filter { it.filename != null }
-                .distinctBy { it.filename }
-                .sortedBy { it.filename!!.lowercase() }
-        require(resources.isNotEmpty()) {
-            "docs-in-app: no packaged docs on the classpath — processResources packaging is broken (modules/web/build.gradle.kts)"
-        }
+    private val groups = GROUPING.map { (name, slugs) -> DocGroup(name, slugs.map { rendered.getValue(it).entry }) }
 
-        val packagedPaths = resources.mapTo(mutableSetOf()) { "docs/${it.filename}" }
-        val bySlug =
-            resources.associate { res ->
-                val filename = res.filename!!
-                val slug = filename.removeSuffix(".md").lowercase()
-                val markdown = res.inputStream.readBytes().decodeToString()
-                slug to renderDoc(slug, markdown, packagedPaths)
-            }
-
-        val unknown = bySlug.keys - GROUPING.values.flatten().toSet()
-        require(unknown.isEmpty()) {
-            "docs-in-app: packaged doc(s) $unknown have no index group — grouping is a deliberate edit to GROUPING"
-        }
-        rendered = bySlug
-        groups =
-            GROUPING.map { (name, slugs) ->
-                DocGroup(name, slugs.map { bySlug.getValue(it).entry })
-            }
+    /** Replaces the configuration body while keeping the fixed index metadata. */
+    fun withConfiguration(render: (String) -> String): DocsCatalog {
+        val entry = rendered.getValue(CONFIGURATION_SLUG).entry
+        val markdown = render(sources.markdown.getValue(CONFIGURATION_SLUG))
+        val doc = renderDoc(CONFIGURATION_SLUG, markdown, sources.paths).copy(entry = entry)
+        return DocsCatalog(sources, rendered + (CONFIGURATION_SLUG to doc))
     }
 
     /** The grouped docs index for `GET /docs`. */
@@ -151,6 +140,7 @@ class DocsCatalog(
                 // was three bare placeholders in prose — `<time>`, `<main>`, `<cur>` —
                 // which the old renderer had emitted as raw TAGS; they now read as text.
                 .escapeHtml(true)
+                .sanitizeUrls(slug == CONFIGURATION_SLUG)
                 .attributeProviderFactory { HeadingIdProvider(seen, anchors) }
                 // #713: renders the [DocPart] wrappers; custom node types have no core
                 // rendering, so without this factory the wrapped runs would vanish.
@@ -170,7 +160,7 @@ class DocsCatalog(
             DocEntry(slug, title, groupOf(slug), metaDescription(document)),
             html,
             anchors,
-            rewriteMarkdownLinks(markdown, packagedPaths),
+            rewriteMarkdownLinks(markdown, packagedPaths, protectCode = slug == CONFIGURATION_SLUG),
         )
     }
 
@@ -311,6 +301,28 @@ class DocsCatalog(
     }
 
     companion object {
+        /** The public manual page that incorporates installed configuration. */
+        const val CONFIGURATION_SLUG = "configuration"
+
+        private fun loadSources(classLoader: ClassLoader): Sources {
+            val resources =
+                PathMatchingResourcePatternResolver(classLoader)
+                    .getResources("classpath*:docs/*.md")
+                    .mapNotNull { resource -> resource.filename?.let { it to resource } }
+                    .distinctBy { it.first }
+                    .sortedBy { it.first.lowercase() }
+            require(resources.isNotEmpty()) { "docs-in-app: no packaged docs on the classpath" }
+            val markdown =
+                resources.associate { (filename, resource) ->
+                    filename.removeSuffix(".md").lowercase() to resource.inputStream.use { it.readBytes().decodeToString() }
+                }
+            val unknown = markdown.keys - GROUPING.values.flatten().toSet()
+            require(unknown.isEmpty()) {
+                "docs-in-app: packaged doc(s) $unknown have no index group — grouping is a deliberate edit to GROUPING"
+            }
+            return Sources(markdown, resources.mapTo(mutableSetOf()) { "docs/${it.first}" })
+        }
+
         /**
          * The canonical public location of the repo (033 §A1): public doc access remains
          * GitHub (owner Decision 2), and the repo is AGPL-public, so every non-packaged
@@ -465,11 +477,16 @@ class DocsCatalog(
         internal fun rewriteMarkdownLinks(
             markdown: String,
             packagedPaths: Set<String>,
+            protectCode: Boolean = false,
         ): String =
-            INLINE_LINK.replace(markdown) { match ->
-                val destination = match.groupValues[1]
-                val title = match.groupValues[2]
-                "](" + markdownHref(destination, packagedPaths) + title + ")"
+            (if (protectCode) CODE_OR_INLINE_LINK else INLINE_LINK).replace(markdown) { match ->
+                val destination = match.groups["destination"]?.value
+                if (destination == null) {
+                    match.value
+                } else {
+                    val title = match.groups["title"]?.value.orEmpty()
+                    "](" + markdownHref(destination, packagedPaths) + title + ")"
+                }
             }
 
         /** [rewriteHref], then the `.md` route for a packaged slug: `/docs/x#f` becomes `/docs/x.md#f`. */
@@ -488,7 +505,10 @@ class DocsCatalog(
         private const val MARKDOWN_SUFFIX = ".md"
 
         /** `](destination)` or `](destination "title")` — the inline link tail, destination in group 1. */
-        private val INLINE_LINK = Regex("""\]\(([^)\s]+)(\s+"[^"]*")?\)""")
+        private const val INLINE_LINK_TAIL = """\]\((?<destination>[^)\s]+)(?<title>\s+"[^"]*")?\)"""
+        private val INLINE_LINK = Regex(INLINE_LINK_TAIL)
+        private const val CODE_SPAN = """(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)"""
+        private val CODE_OR_INLINE_LINK = Regex("$CODE_SPAN|$INLINE_LINK_TAIL")
 
         /** Absolute links (web, mail) pass the rewrite untouched. */
         private fun isAbsolute(href: String): Boolean {

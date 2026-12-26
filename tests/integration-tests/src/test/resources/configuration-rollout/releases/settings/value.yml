@@ -1,0 +1,6 @@
+# A replacement value alone.
+  - key: test.window-days
+    version: 3
+    policy: VALUE_ONLY
+    minimum_reader_version: 1
+    value: 10

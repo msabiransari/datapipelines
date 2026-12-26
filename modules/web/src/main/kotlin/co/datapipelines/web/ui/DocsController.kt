@@ -23,10 +23,8 @@ import java.util.concurrent.TimeUnit
  * The in-product spec set (033): `GET /docs` (grouped index) and `GET /docs/{slug}`.
  *
  * **Public since 073.** Both routes are `permitAll`, GET-only and read-only. What they serve
- * is the Markdown packaged into the jar, rendered once at startup by [DocsCatalog] — whose
- * only collaborator is a `ClassLoader`. No principal is read, no workspace is resolved, no
- * datastore is touched on either route, and the same content is already public in the AGPL
- * repository on GitHub. The change is which chrome it renders in, not what it can reach.
+ * is the prepared documentation view: packaged prose and the installed public settings.
+ * Each request captures that view once. The index lists fixed titles and descriptions.
  *
  * Anonymous requests get the PUBLIC site chrome (`docs/index-public`, `docs/doc-public`):
  * the marketing header and footer, the SEO head, and no link into the authenticated app.
@@ -41,7 +39,7 @@ import java.util.concurrent.TimeUnit
  * could disagree.
  *
  * **Raw Markdown since 173** (§C.2): `GET /docs/{slug}.md` — and `GET /docs/{slug}` with
- * `Accept: text/markdown` — serve the packaged Markdown itself, with the same relative-link
+ * `Accept: text/markdown` — serve the prepared Markdown, with the same relative-link
  * rewrite the HTML gets ([DocsCatalog.markdown]). One handler, two patterns: Spring's
  * `produces` negotiation picks it over the HTML handler only when the caller asks for
  * Markdown, so a browser on `/docs/auth` still gets the page. It is the surface an agent
@@ -50,18 +48,19 @@ import java.util.concurrent.TimeUnit
  */
 @Controller
 class DocsController(
-    private val docs: DocsCatalog,
+    private val docs: DocsCatalogSource,
 ) : ShellPage {
     @GetMapping("/docs")
     fun index(
         model: Model,
         response: HttpServletResponse,
     ): String {
-        model.addAttribute("groups", docs.index())
+        val catalog = captureDocumentation(response, docs::capture)
+        model.addAttribute("groups", catalog.index())
         if (isAuthenticated(model)) return "docs/index"
+        publicCache(response)
         publicHead(
             model,
-            response,
             title = "Documentation — datapipelines.co",
             description = INDEX_DESCRIPTION,
             path = "/docs",
@@ -75,7 +74,9 @@ class DocsController(
         model: Model,
         response: HttpServletResponse,
     ): ModelAndView {
-        val rendered = docs.render(slug.lowercase()) ?: return ModelAndView("error/404", HttpStatus.NOT_FOUND)
+        response.addHeader(HttpHeaders.VARY, HttpHeaders.ACCEPT)
+        val catalog = captureDocumentation(response, docs::capture)
+        val rendered = catalog.render(slug.lowercase()) ?: return ModelAndView("error/404", HttpStatus.NOT_FOUND)
         model.addAttribute("docTitle", rendered.entry.title)
         model.addAttribute("docGroup", rendered.entry.group)
         model.addAttribute(
@@ -88,10 +89,10 @@ class DocsController(
             rendered.html,
         )
         if (isAuthenticated(model)) return ModelAndView("docs/doc", model.asMap())
+        if (rendered.entry.slug != DocsCatalog.CONFIGURATION_SLUG) publicCache(response)
         val path = "/docs/${rendered.entry.slug}"
         publicHead(
             model,
-            response,
             title = docPageTitle(rendered.entry.title),
             description = rendered.entry.description,
             path = path,
@@ -107,37 +108,37 @@ class DocsController(
         @PathVariable slug: String,
         response: HttpServletResponse,
     ): ResponseEntity<String> {
-        val body =
-            docs.markdown(slug.lowercase())
+        response.addHeader(HttpHeaders.VARY, HttpHeaders.ACCEPT)
+        val catalog = captureDocumentation(response, docs::capture)
+        val rendered =
+            catalog.render(slug.lowercase())
                 ?: return ResponseEntity
                     .status(HttpStatus.NOT_FOUND)
                     .contentType(MediaType.parseMediaType(MARKDOWN))
-                    .body("# Not found\n\nNo packaged doc `$slug`. The index is /llms.txt.\n")
+                    .body("# Not found\n\nNo document matches this name. The index is /llms.txt.\n")
+        if (rendered.entry.slug != DocsCatalog.CONFIGURATION_SLUG) publicCache(response)
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType(MARKDOWN)).body(rendered.markdown)
+    }
+
+    private fun publicCache(response: HttpServletResponse) {
         response.setHeader(
             HttpHeaders.CACHE_CONTROL,
             CacheControl.maxAge(PublicPage.PAGE_MAX_AGE_MINUTES, TimeUnit.MINUTES).cachePublic().headerValue,
         )
-        return ResponseEntity.ok().contentType(MediaType.parseMediaType(MARKDOWN)).body(body)
     }
 
     /**
-     * The SEO head for an anonymous doc page, plus the short shared-cache window every
-     * public route carries. Deliberately NOT [PublicPage.render]: the registry rows are the
+     * The SEO head for an anonymous doc page. Deliberately NOT [PublicPage.render]: the registry rows are the
      * hand-written cluster pages, and a doc's title and description come from the packaged
      * Markdown itself — but the og:/canonical/cache contract is the same one, from the same
      * constants, so the two surfaces cannot drift apart.
      */
     private fun publicHead(
         model: Model,
-        response: HttpServletResponse,
         title: String,
         description: String,
         path: String,
     ) {
-        response.setHeader(
-            HttpHeaders.CACHE_CONTROL,
-            CacheControl.maxAge(PublicPage.PAGE_MAX_AGE_MINUTES, TimeUnit.MINUTES).cachePublic().headerValue,
-        )
         model.addAttribute("pageTitle", title)
         model.addAttribute("pageDescription", description)
         model.addAttribute("canonicalUrl", SITE_ORIGIN + path)

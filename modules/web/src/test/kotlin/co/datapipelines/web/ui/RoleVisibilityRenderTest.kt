@@ -36,6 +36,24 @@ import java.time.Instant
  */
 @Suppress("LargeClass") // the role inventory is one table (ui-screens §4.3e) and reads best as one class
 class RoleVisibilityRenderTest {
+    @Test
+    fun `configuration commands are only rendered for a super admin`() {
+        val admin = render("admin/configuration") { withRoles(isSuperAdmin = true) }
+        val member = render("admin/configuration") { withRoles(isSuperAdmin = false, canAdminWorkspace = true) }
+        listOf("preview", "save", "reset", "restore").forEach { action ->
+            admin shouldContain "data-verb=\"configuration-$action\""
+            member shouldNotContain "data-verb=\"configuration-$action\""
+        }
+    }
+
+    /** One element with the attribute keeps the whole page out of htmx's history cache. On the root it is there in every state. */
+    @Test
+    fun `the configuration page is never kept in the browser's history store`() {
+        val root = Regex("<[^>]*\\bid=\"configuration-editor\"[^>]*>")
+        val admin = render("admin/configuration") { withRoles(isSuperAdmin = true) }
+        root.findAll(admin).single().value shouldContain "hx-history=\"false\""
+    }
+
     // ------------------------------------------------------------------ the editors
 
     /**

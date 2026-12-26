@@ -98,6 +98,7 @@ class BusinessRegistryInventoryE2eTest {
             assertBusinessAndSystemBoundaryWalk(port, fixture)
             val sysJwt = E2eSession.jwt(SharedApp.jwtSecret, fixture.systemAdminId.toString(), "sysadmin@biz-inv.test", workspace = null)
             assertRegistryRequestDepth(port, fixture, sysJwt)
+            ConfigurationBusinessCallerChecks(database, sysJwt, fixture.pageContextHex) { registryMutation(port) }.run()
             // A1 g (R4-D3): GET on TransitionAudience.SYSTEM.statusUrl of a random id as super admin answers 404.
             given()
                 .port(port)

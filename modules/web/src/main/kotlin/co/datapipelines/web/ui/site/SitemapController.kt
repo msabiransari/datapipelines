@@ -1,7 +1,10 @@
 package co.datapipelines.web.ui.site
 
 import co.datapipelines.web.ui.DocsCatalog
+import co.datapipelines.web.ui.DocsCatalogSource
+import co.datapipelines.web.ui.captureDocumentation
 import jakarta.servlet.http.HttpServletResponse
+import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.http.CacheControl
 import org.springframework.http.HttpHeaders
 import org.springframework.http.MediaType
@@ -31,31 +34,38 @@ import java.util.concurrent.TimeUnit
  * agree on that (`SiteExportMain` never had a build time to give).
  */
 @Controller
-class SitemapController(
-    private val docs: DocsCatalog,
-) {
-    @GetMapping("/sitemap.xml", produces = [MediaType.APPLICATION_XML_VALUE])
-    @ResponseBody
-    fun sitemap(response: HttpServletResponse): String {
-        response.setHeader(
-            HttpHeaders.CACHE_CONTROL,
-            CacheControl.maxAge(SITEMAP_MAX_AGE_HOURS, TimeUnit.HOURS).cachePublic().headerValue,
-        )
-        return SitemapXml.render(locations(), lastmod = null)
-    }
+class SitemapController
+    @Autowired
+    constructor(
+        private val docs: DocsCatalogSource,
+    ) {
+        constructor(docs: DocsCatalog) : this(DocsCatalogSource { docs })
 
-    /**
-     * Every indexable absolute URL: the registry's pages, the docs index, and one entry per
-     * packaged doc slug. Order is registry order then docs order — stable across restarts,
-     * so a diff of two fetches shows content changes and nothing else.
-     */
-    internal fun locations(): List<String> =
-        SitePages.ALL.map { it.canonical } +
-            listOf("$SITE_ORIGIN/docs") +
-            docs.index().flatMap { group -> group.docs.map { "$SITE_ORIGIN/docs/${it.slug}" } }
+        @GetMapping("/sitemap.xml", produces = [MediaType.APPLICATION_XML_VALUE])
+        @ResponseBody
+        fun sitemap(response: HttpServletResponse): String {
+            val catalog = captureDocumentation(response, docs::capture)
+            response.setHeader(
+                HttpHeaders.CACHE_CONTROL,
+                CacheControl.maxAge(SITEMAP_MAX_AGE_HOURS, TimeUnit.HOURS).cachePublic().headerValue,
+            )
+            return SitemapXml.render(locations(catalog), lastmod = null)
+        }
 
-    private companion object {
-        /** A day: the sitemap changes only on deploy, and crawlers re-fetch it on their own schedule. */
-        const val SITEMAP_MAX_AGE_HOURS = 24L
+        /**
+         * Every indexable absolute URL: the registry's pages, the docs index, and one entry per
+         * packaged doc slug. Order is registry order then docs order — stable across restarts,
+         * so a diff of two fetches shows content changes and nothing else.
+         */
+        internal fun locations(): List<String> = locations(docs.capture())
+
+        private fun locations(catalog: DocsCatalog): List<String> =
+            SitePages.ALL.map { it.canonical } +
+                listOf("$SITE_ORIGIN/docs") +
+                catalog.index().flatMap { group -> group.docs.map { "$SITE_ORIGIN/docs/${it.slug}" } }
+
+        private companion object {
+            /** A day: the sitemap changes only on deploy, and crawlers re-fetch it on their own schedule. */
+            const val SITEMAP_MAX_AGE_HOURS = 24L
+        }
     }
-}

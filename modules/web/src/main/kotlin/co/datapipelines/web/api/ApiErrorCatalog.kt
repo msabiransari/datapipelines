@@ -422,10 +422,20 @@ object ApiErrorCatalog {
             "lake.append." to "The pipeline is not ready to append to the lake. Check its validation details.",
             "lake.definition." to "That table definition can't be changed this way. Check the definition and try again.",
             "lake." to "The lake is busy with another change to this table. Try again shortly.",
+            // #1365 §13.28 — the family line is the 400's: the edit or the address that asked for it is not valid.
+            "configuration." to "That settings request isn't valid. The details name the field and the rule.",
         )
 
     private val AUTHORED_USER_MESSAGES: Map<String, String> =
         mapOf(
+            PipelineErrorCodes.Configuration.PRECONDITION_REQUIRED to "Reload the settings and try again.",
+            PipelineErrorCodes.Configuration.READ_ONLY to "That setting can't be changed here. Its help says how it is changed.",
+            PipelineErrorCodes.Configuration.REVISION_MISSING to "That settings revision doesn't exist.",
+            PipelineErrorCodes.Configuration.STALE to "The settings changed since you loaded them. Reload, compare and try again.",
+            PipelineErrorCodes.Configuration.COMMAND_CONFLICT to
+                "That save was already used for a different change. Reload and save again.",
+            PipelineErrorCodes.Configuration.INCOMPATIBLE to "This server can't change settings until it is upgraded.",
+            PipelineErrorCodes.Configuration.UNAVAILABLE to "Settings are temporarily unavailable on this server. Try again in a moment.",
             PipelineErrorCodes.ExecutionCapture.ALREADY_ACTIVE to
                 "A capture is already active for this API method. Stop it before opening another.",
             PipelineErrorCodes.ExecutionCapture.NOT_FOUND to "No captured details exist for that capture or execution.",
@@ -1044,6 +1054,15 @@ private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
         PipelineErrorCodes.ExecutionCapture.NOT_FOUND to HttpStatus.NOT_FOUND,
         PipelineErrorCodes.ExecutionCapture.EXPIRED to HttpStatus.GONE,
         PipelineErrorCodes.ExecutionCapture.INVALID to HttpStatus.BAD_REQUEST,
+        // #1365 §13.28 — the managed settings' administration. No family default: each of the eight is explicit.
+        PipelineErrorCodes.Configuration.INVALID to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Configuration.PRECONDITION_REQUIRED to HttpStatus.PRECONDITION_REQUIRED,
+        PipelineErrorCodes.Configuration.READ_ONLY to HttpStatus.FORBIDDEN,
+        PipelineErrorCodes.Configuration.REVISION_MISSING to HttpStatus.NOT_FOUND,
+        PipelineErrorCodes.Configuration.STALE to HttpStatus.PRECONDITION_FAILED,
+        PipelineErrorCodes.Configuration.COMMAND_CONFLICT to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Configuration.INCOMPATIBLE to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Configuration.UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
         // #786 §13.14 — an unknown API version is a 404 under the version family's 409; an exact pin the caller's
         // posture does not admit, and an authoring-disabled deployment's API write, are state conflicts (409) under
         // the family's 400. `endpoint.pipeline_version.not_found` keeps the 400: the request names a version that

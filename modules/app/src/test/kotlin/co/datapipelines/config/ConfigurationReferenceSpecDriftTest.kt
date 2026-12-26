@@ -1,13 +1,19 @@
 package co.datapipelines.config
 
+import com.fasterxml.jackson.databind.JsonNode
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldNotBeEmpty
+import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
+import org.springframework.mock.env.MockEnvironment
 import java.io.File
 
 /** Whole-reference coverage complements the domain-specific default and validation guards. */
 class ConfigurationReferenceSpecDriftTest {
+    private val activityKey = co.datapipelines.web.configuration.ActivitySetting.KEY
     private val inventory = ConfigurationReferenceInventory
     private val doc by lazy { File(inventory.root, "docs/configuration.md").readText() }
     private val resourceDir = File(inventory.root, "modules/app/src/main/resources")
@@ -133,6 +139,155 @@ class ConfigurationReferenceSpecDriftTest {
         inventory.covered("datapipelines.timeouts.lake.extra", setOf("datapipelines.timeouts.<dialect>")) shouldBe false
     }
 
+    @Test
+    fun omittedBoundIdIsRejected() {
+        val bound = "datapipelines.redis.command-timeout"
+        val documented = inventory.rows(doc.substringBefore("## 4."))
+        missingFrom(documented) shouldContainExactly emptyList()
+        missingFrom(documented - bound) shouldContainExactly listOf(bound)
+        val catalog =
+            SettingsCatalogProbe
+                .settings(
+                    SettingsCatalogProbe.load(SettingsCatalogProbe.packaged().first, listOf(activityKey)),
+                ).map {
+                    it.key
+                }.toSet()
+        missingFrom(catalog - bound) shouldContainExactly listOf(bound)
+    }
+
+    @Test
+    fun packagedCatalogAndReferenceMatchSourceInventory() {
+        val (bytes, entries) = SettingsCatalogProbe.packaged()
+        entries shouldBe 1
+        bytes.contentEquals(File(inventory.root, SettingsCatalogProbe.RESOURCE).readBytes()) shouldBe true
+        shouldThrow<RuntimeException> { SettingsCatalogProbe.load(bytes) }.message.orEmpty() shouldContain "MISSING_ADAPTER $activityKey"
+        val catalog = SettingsCatalogProbe.load(bytes, listOf(activityKey))
+        SettingsCatalogProbe.settings(catalog).filter { it.editable }.map { it.key } shouldContainExactly listOf(activityKey)
+        val keys = SettingsCatalogProbe.settings(catalog).map { it.key }.toSet()
+
+        keys.sorted() shouldContainExactly inventory.rows(doc.substringBefore("## 4.")).sorted()
+        missingFrom(keys) shouldContainExactly emptyList()
+        orphansOf(keys) shouldContainExactly emptyList()
+        orphansOf(keys + "datapipelines.redis.orphan" + "spring.datasource.orphan") shouldContainExactly
+            listOf("datapipelines.redis.orphan", "spring.datasource.orphan")
+
+        val rendered = SettingsCatalogProbe.render(catalog, doc)
+        rendered.lines().zip(doc.lines()).firstOrNull { (fresh, committed) -> fresh != committed } shouldBe null
+        (rendered == doc) shouldBe true
+    }
+
+    /** #1363: a build whose database owns the setting reads no deployment text for it, and the reference stays the same. */
+    @Test
+    fun `the activity window keeps its leaf and its row whether the deployment or the database owns it`() {
+        val key = "datapipelines.ui.actively-developed-days"
+        val environment = MockEnvironment().withProperty(key, "malformed")
+
+        val raw = listOf(false, true).map { ConfigValidator.snapshotFrom(environment, activityManaged = it).uiActivelyDevelopedDays }
+
+        raw shouldContainExactly listOf("malformed", null)
+        inventory
+            .bindings()
+            .values
+            .flatten()
+            .filter { it == key } shouldContainExactly emptyList()
+        listOf(key).filterNot { it in inventory.directKeys() } shouldContainExactly emptyList()
+        missingFrom(inventory.rows(doc.substringBefore("## 4.")) - key) shouldContainExactly listOf(key)
+        shippedByPattern()[key] shouldBe listOf("\${DATAPIPELINES_UI_ACTIVELY_DEVELOPED_DAYS:14}")
+    }
+
+    @Test
+    fun sharedFixtureLoadsFromAppClasspath() {
+        val bytes = checkNotNull(javaClass.getResourceAsStream("/catalog-types.yml")).use { it.readBytes() }
+        val editable = "datapipelines.fixture.window-days"
+        val settings = SettingsCatalogProbe.settings(SettingsCatalogProbe.load(bytes, listOf(editable))).associateBy { it.key }
+        settings.values.filter { it.editable }.map { it.key } shouldContainExactly listOf(editable)
+        settings.getValue(editable).default.toString() shouldBe """{"kind":"literal","value":14}"""
+        settings.getValue("datapipelines.fixture.enabled").default.toString() shouldBe """{"kind":"literal","value":false}"""
+        settings.getValue("datapipelines.fixture.stance").default["kind"].textValue() shouldBe "profile"
+        shouldThrow<RuntimeException> { SettingsCatalogProbe.load(bytes) }.message.orEmpty() shouldContain "MISSING_ADAPTER $editable"
+    }
+
+    @Test
+    fun `catalog aliases are exactly the environment names the shipped configuration reads`() {
+        val shipped = shippedByPattern()
+        val settings = SettingsCatalogProbe.settings(SettingsCatalogProbe.load(SettingsCatalogProbe.packaged().first, listOf(activityKey)))
+        settings.map { it.key }.shouldNotBeEmpty()
+        settings.forEach { setting ->
+            val names = shipped[setting.key].orEmpty().mapNotNull { ENV_NAME.find(it)?.groupValues?.get(1) }.distinct()
+            val direct = names.filterNot { (setting.key to it) == PROFILE_USE_OF_POSTURE }
+            val expected = UNSHIPPED_ALIASES[setting.key] ?: direct
+            (setting.key to setting.aliases) shouldBe (setting.key to expected)
+        }
+        val posture = settings.filter { PROFILE_USE_OF_POSTURE.second in it.aliases }
+        posture.map { it.key } shouldContainExactly listOf("datapipelines.posture")
+        shipped.getValue(PROFILE_USE_OF_POSTURE.first) shouldContainExactly
+            listOf("\${${PROFILE_USE_OF_POSTURE.second}:\${datapipelines.posture:}}")
+    }
+
+    @Test
+    fun `typed catalog defaults agree with the shipped fallback values and posture files`() {
+        val shipped = shippedByPattern()
+        val settings = SettingsCatalogProbe.settings(SettingsCatalogProbe.load(SettingsCatalogProbe.packaged().first, listOf(activityKey)))
+        // The provider entries that ship are two examples. A provider's own defaults are its binding's, checked in auth.
+        val compared = settings.filter { it.key in shipped && !it.key.startsWith("datapipelines.auth.oidc.providers[]") }
+        compared.size shouldBeGreaterThan compared.count { it.default["kind"].textValue() != "literal" }
+        val hardened = inventory.yaml(File(resourceDir, "application-hardened.yml").readText())
+        compared.forEach { setting ->
+            val fallback = fallback(shipped.getValue(setting.key).first())
+            val problem = defaultProblem(setting, setting.default, fallback)
+            (setting.key to problem) shouldBe (setting.key to null)
+        }
+        val profiled = settings.filter { it.default["kind"].textValue() == "profile" }
+        profiled.map { it.key }.sorted() shouldContainExactly hardened.keys.sorted()
+        profiled.forEach {
+            val typed = it.default["profiles"]["hardened"]["value"].asText()
+            (it.key to typed) shouldBe (it.key to fallback(hardened.getValue(it.key)))
+        }
+    }
+
+    /** Every shipped leaf, compiled binding and direct read that [keys] does not cover. */
+    private fun missingFrom(keys: Set<String>): List<String> {
+        val inputs = declared()
+        inputs.shouldNotBeEmpty()
+        return inputs.filterNot { inventory.covered(it, keys) || it in REMOVED }.sorted()
+    }
+
+    /** Every key of [keys] that no shipped leaf, compiled binding or direct read declares. A pattern stands for its members. */
+    private fun orphansOf(keys: Set<String>): List<String> {
+        val inputs = declared()
+        return keys.filterNot { key -> inventory.covered(key, inputs) || inputs.any { inventory.covered(it, setOf(key)) } }.sorted()
+    }
+
+    private fun declared(): Set<String> =
+        inventory.yaml(File(resourceDir, "application.yml").readText()).keys +
+            inventory.bindings().values.flatten() + inventory.directKeys()
+
+    /** The shipped raw values of each key, with list positions written as `[]`. */
+    private fun shippedByPattern(): Map<String, List<String>> =
+        inventory
+            .yaml(File(resourceDir, "application.yml").readText())
+            .entries
+            .groupBy({ it.key.replace(Regex("\\[\\d+]"), "[]") }, { it.value })
+
+    private fun fallback(raw: String): String = Regex("""^\$\{[^:}]+(?::(.*))?}$""").matchEntire(raw)?.groupValues?.get(1) ?: raw
+
+    /** What is wrong with a typed [default] whose shipped fallback is [fallback], or null. */
+    private fun defaultProblem(
+        setting: SettingsCatalogProbe.Setting,
+        default: JsonNode,
+        fallback: String,
+    ): String? {
+        val agrees =
+            when (default["kind"].textValue()) {
+                "literal" -> default["value"].let { if (it.isBigDecimal) it.decimalValue().toPlainString() else it.asText() } == fallback
+                "required", "absent" -> fallback.isEmpty()
+                "derived" -> fallback.isEmpty() || fallback.startsWith("\${") || setting.key == DEMO_KEY
+                "profile" -> defaultProblem(setting, default["profiles"]["default"], fallback) == null
+                else -> false
+            }
+        return "$default does not agree with `$fallback`".takeUnless { agrees }
+    }
+
     private data class BindingFixture(
         val nested: NestedFixture,
         val children: List<NestedFixture>,
@@ -143,4 +298,26 @@ class ConfigurationReferenceSpecDriftTest {
     private data class NestedFixture(
         val timeoutSeconds: Int,
     )
+
+    private companion object {
+        val ENV_NAME = Regex("""^\$\{([A-Z][A-Z0-9_]*)[:}]""")
+
+        /** Removed settings, documented as refusals and never as rows. */
+        val REMOVED = setOf("datapipelines.workspaces.provisioning-mode", "datapipelines.workspaces.open-join")
+
+        /** The one placeholder that is a derived use of another setting's environment name, not an alias of its own. */
+        val PROFILE_USE_OF_POSTURE = "spring.profiles.active" to "DATAPIPELINES_POSTURE"
+
+        /** Environment names Spring binds by its naming rule, for settings that application.yml does not list by that name. */
+        val UNSHIPPED_ALIASES =
+            mapOf(
+                "datapipelines.executor.node-query-timeout-seconds-by-dialect.<dialect>" to
+                    listOf("DATAPIPELINES_EXECUTOR_NODE_QUERY_TIMEOUT_SECONDS_BY_DIALECT_LAKE"),
+                "datapipelines.deployment.name" to listOf("DATAPIPELINES_DEPLOYMENT_NAME"),
+                "datapipelines.db.encryption-key-current" to listOf("DATAPIPELINES_DB_ENCRYPTION_KEY_CURRENT"),
+            )
+
+        /** Its shipped value is public, and the catalog describes it in words instead of repeating it as a typed default. */
+        const val DEMO_KEY = "datapipelines.bootstrap.demo-api-key"
+    }
 }

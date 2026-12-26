@@ -1,0 +1,5 @@
+# The releases that each class of the configuration rollout starts, one class per line. A test leg builds these and no others.
+ConfigurationRolloutIntegrationTest	shipped older current value help default
+ConfigurationRolloutPackagedIntegrationTest	shipped older current narrowed additive floor
+ConfigurationRolloutStateIntegrationTest	shipped additive suspended disabled resumed
+ConfigurationRolloutBrowserTest	shipped value help

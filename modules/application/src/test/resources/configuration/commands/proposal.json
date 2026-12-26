@@ -1,0 +1,9 @@
+{
+    "changes": [
+        {
+            "key": "test.window-days",
+            "action": "set",
+            "value": 7
+        }
+    ]
+}
