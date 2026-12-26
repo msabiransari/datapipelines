@@ -117,8 +117,51 @@ class PagesSelectionBrowserTest : BrowserSuite() {
                 page.click("#app-main a[href='$detail?version=1']")
             }
         refusal.status() shouldBe 400
+        page.url() shouldBe "$baseUrl$detail?version=1"
+        page.locator("#app-main [aria-current='page']").count() shouldBe 1
         checkSheet("status")
         subrequests shouldBe emptyList<String>()
+    }
+
+    @Test
+    fun `a delayed preparation cannot supersede a newer version even if cancellation arrives too late`() {
+        val detail = openSavedPages()
+        page.click("#nav-tree-pages a[href='$detail']")
+        checkSample(2)
+        page.evaluate(
+            """() => {
+                const original = window.fetch.bind(window);
+                window.fetch = async (path, options) => {
+                    const response = await original(path, options);
+                    if (new URL(path, location.href).search === '?version=1') {
+                        const text = await response.text();
+                        await new Promise(resolve => { window.finishEarlier = resolve; });
+                        return new Response(text, {headers: {'Content-Type': 'text/html'}});
+                    }
+                    return response;
+                };
+            }""",
+        )
+        page.click("#app-main a[href='$detail?version=1']")
+        page.waitForFunction("() => typeof window.finishEarlier === 'function'")
+        page.locator("#app-main iframe, #nav-tree-pages [aria-current]").count() shouldBe 0
+        page.click("#nav-tree-pages a[href='$detail']")
+        checkSample(2)
+        page.evaluate("() => { window.finishEarlier(); return new Promise(resolve => requestAnimationFrame(() => resolve(true))); }")
+        page.url() shouldBe "$baseUrl$detail"
+        checkSample(2)
+    }
+
+    @Test
+    fun `expiring a session before the next choice leaves the shell and destroys the old sandbox`() {
+        val detail = openSavedPages()
+        page.click("#nav-tree-pages a[href='$detail']")
+        checkSample(2)
+        page.context().clearCookies()
+        page.click("#app-main a[href='$detail?version=1']")
+        page.waitForURL("**/login**")
+        page.locator("#login-email").isVisible shouldBe true
+        page.locator("iframe[data-saved-sample], #app-main iframe").count() shouldBe 0
     }
 
     private fun theme(version: Int): String =
