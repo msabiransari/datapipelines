@@ -73,6 +73,58 @@ DEFAULTS_ENV="deploy/env/defaults.env"
 SECRETS_EXAMPLE="deploy/secrets.env.example"
 LOCAL_BUILD="deploy/compose.local-build.yml"
 
+# Extract the declarations from the two local, immutable image IDs. This uses
+# only the operator-visible files, independently of the application decoder.
+pages_intersection() {
+  local first=$1 second=$2 target=$3 image index=0
+  [[ $first != "$second" ]] || { echo "Two distinct builds required" >&2; return 2; }
+  for image in "$first" "$second"; do
+    docker run --name "$APP_COMPOSE_PROJECT-inventory-$index" --label "pages.fixture=$APP_COMPOSE_PROJECT" \
+      --network none --read-only --entrypoint cat "$image" /app/datapipelines.jar >"build-$index.jar"
+    echo "Inventory $index image=$image"
+    index=$((index + 1))
+  done
+  python3 - "$target" <<'PY'
+import hashlib
+import io
+import json
+from pathlib import Path
+import sys
+import zipfile
+
+
+def inventory(index):
+    with zipfile.ZipFile(f"build-{index}.jar") as boot:
+        pages, = [path for path in boot.namelist() if path.startswith("BOOT-INF/lib/pages-") and path.endswith(".jar")]
+        with zipfile.ZipFile(io.BytesIO(boot.read(pages))) as module:
+            raw = module.read("co/datapipelines/pages/build-capabilities.json")
+    body = json.loads(raw)
+    print(f"Build {index} sha256={hashlib.sha256(raw).hexdigest()} {body}")
+    return body
+
+
+def common_ranges(left, right):
+    common = {}
+    for name in sorted(left.keys() & right.keys()):
+        low = max(left[name][0], right[name][0])
+        high = min(left[name][1], right[name][1])
+        if low <= high:
+            common[name] = [low, high]
+    return common
+
+
+first, second = inventory(0), inventory(1)
+fleet = {"catalogIds": sorted(set(first["catalogIds"]) & set(second["catalogIds"]))}
+for field in ("schemas", "writers"):
+    fleet[field] = common_ranges(first[field], second[field])
+encoded = json.dumps(fleet, separators=(",", ":")).encode()
+digest = hashlib.sha256(encoded).hexdigest()
+print(f"Independent intersection sha256={digest} {encoded.decode()}")
+Path(sys.argv[1]).write_bytes(encoded)
+Path("expected.sha256").write_text(digest + "\n")
+PY
+}
+
 # Opt-in packaged stock control. Supply a fresh project, loopback port and locally built image.
 # Keep the database for inspection. The ordinary static audit never starts Docker.
 pages_stock_boot() (
@@ -81,7 +133,7 @@ pages_stock_boot() (
   [[ $project =~ ^dp1348[b-z][a-z0-9]*$ && $port =~ ^127\.0\.0\.1:[1-9][0-9]{3,4}$ ]] ||
     { echo "Expected a fresh Pages lane project and loopback port" >&2; exit 2; }
   local volumes containers networks expected
-  volumes=$(docker volume ls -q --filter "name=^$project-")
+  volumes=$(docker volume ls -q --filter "name=$project")
   containers=$(docker ps -aq --filter "label=com.docker.compose.project=$project")
   networks=$(docker network ls -q --filter "label=com.docker.compose.project=$project")
   [[ -z $volumes$containers$networks ]] || { echo "Project already in use" >&2; exit 2; }
@@ -146,14 +198,51 @@ if not any(entry.startswith(b"PATH=") for entry in entries):
     sys.exit("Cannot verify process environment")
 if any(entry.startswith(b"DP_PAGES_") for entry in entries):
     sys.exit("Unexpected Pages override in virgin process")'
+  verify_pages_stock "$database" "$port" "$expected" virgin
+
+  if [[ -n ${PAGES_PEER_IMAGE:-} ]]; then
+    local peer path digest
+    peer=$(docker image inspect "$PAGES_PEER_IMAGE" --format '{{.Id}}')
+    path=$fixture/intersection.json
+    pages_intersection "$expected" "$peer" "$path"
+    read -r digest <expected.sha256
+    chmod 0444 "$path"
+    export DP_PAGES_ADMISSION_MODE=stock
+    export DP_PAGES_FLEET_CAPABILITIES_FILE="$path"
+    export DP_PAGES_FLEET_CAPABILITIES_SHA256="$digest"
+    ./app.sh --stop >/dev/null
+    ./app.sh --start --no-build >/dev/null
+    app=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=datapipelines)
+    [[ $(docker inspect "$app" --format '{{.Image}}') == "$expected" ]]
+    docker inspect "$app" --format '{{json .Mounts}}' | python3 -c '
+import json, sys
+path = sys.argv[1]
+matches = [m for m in json.load(sys.stdin) if m["Destination"] == path]
+if len(matches) != 1 or matches[0]["Source"] != path or matches[0]["RW"]:
+    sys.exit("Fleet mount differs from the operator input")' "$path"
+    docker exec "$app" cat "$path" | cmp - "$path"
+    docker exec "$app" cat /proc/1/environ | python3 -c '
+import sys
+actual = {item for item in sys.stdin.buffer.read().split(b"\0") if item.startswith(b"DP_PAGES_")}
+expected = {b"DP_PAGES_ADMISSION_MODE=stock",
+            b"DP_PAGES_FLEET_CAPABILITIES_FILE=" + sys.argv[1].encode(),
+            b"DP_PAGES_FLEET_CAPABILITIES_SHA256=" + sys.argv[2].encode()}
+if actual != expected:
+    sys.exit("Process differs from the operator stock inputs")' "$path" "$digest"
+    verify_pages_stock "$database" "$port" "$expected" pinned
+  fi
+)
+
+verify_pages_stock() {
+  local database=$1 port=$2 expected=$3 mode=$4
   local migration
   migration=$(docker exec -i "$database" sh -c 'psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
     <<<"SELECT script, checksum, success FROM flyway_schema_history WHERE version = '82';")
   [[ $migration =~ ^V82__page_and_shape_designs\.sql\|-?[0-9]+\|t$ ]]
   curl --fail --silent --show-error --max-time 5 "http://$port/ready" |
     python3 -c 'import json, sys; sys.exit(json.load(sys.stdin).get("status") != "UP")'
-  echo "Virgin stock ready project=$project port=$port image=$expected migration=$migration"
-)
+  echo "$mode stock ready project=$APP_COMPOSE_PROJECT port=$port image=$expected migration=$migration"
+}
 if [[ ${1:-} == --pages-stock-boot ]]; then
   pages_stock_boot
   exit 0
