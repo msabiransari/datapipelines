@@ -381,7 +381,62 @@ def probe(port):
         return False
 
 
-def observe(container, diagnostic, post_migration):
+
+def private_probes(port, root, address, version, digest, token=None, marker=None):
+    import http.client
+    base_path = f"/pages-admin/{root}/pages"
+    tree = f"/api/system/v1/workspaces/{root}/pages/tree"
+    sample = f"{base_path}/{address}/sample?version={version}&hash={digest}"
+    paths = [tree, tree + "/search?q=Fixture", base_path, f"{base_path}/{address}", sample]
+    if not token:
+        paths.extend([base_path, "/api/v1/promotion/push"])
+    for index, path in enumerate(paths):
+        connection = http.client.HTTPConnection("127.0.0.1", int(port), timeout=5 if token else 0.4)
+        try:
+            headers = {"Accept": "text/html" if index in (2, 3, 4) else "application/json"}
+            if token:
+                headers["Cookie"] = "dp_session=" + token
+            write = index >= 5
+            if write:
+                headers["Content-Type"] = "application/json"
+            connection.request("POST" if write else "GET", path, b"{}" if write else None, headers)
+            response = connection.getresponse()
+            data = response.read()
+            if token:
+                if response.status != 200 or (index == 4 and marker.encode() not in data):
+                    sys.exit(f"Viewer control failed at {index}: HTTP {response.status}")
+            elif 200 <= response.status < 300 or any(value in data for value in (b"Synthetic", b"Welcome", b"Fixture")):
+                sys.exit(f"Refused replica admitted request {index}")
+        except (OSError, http.client.HTTPException):
+            if token:
+                raise
+        finally:
+            connection.close()
+
+
+def authorize_viewer(db, workspace):
+    import base64
+    import hmac
+    identity = uuid.uuid4()
+    email = f"{identity}@example.invalid"
+    query(f"""
+        INSERT INTO users(id,email,display_name,provider,provider_subject,is_active)
+        VALUES ('{identity}','{email}','Viewer','test','{identity}',TRUE);
+        INSERT INTO workspace_members(workspace_id,user_id,role) VALUES ('{workspace}','{identity}','viewer');
+        INSERT INTO member_authenticators(member_id,status,secret_sealed,encryption_key_version,epoch,last_accepted_step,enrolled_at)
+        VALUES ('{identity}','ACTIVE',decode('01'||repeat('00',31),'hex'),1,1,0,now());
+    """, db)
+    def encode(value):
+        return base64.urlsafe_b64encode(value).rstrip(b"=")
+    now = int(time.time())
+    claims = dict(sub=str(identity), email=email, name="Viewer", iss="datapipelines", iat=now, exp=now+3600,
+                  active_workspace=f"boot-{workspace}", mfa_at=now, mfa_epoch=1, primary_at=now)
+    signed = encode(b'{"alg":"HS256","typ":"JWT"}') + b"." + encode(json.dumps(claims).encode())
+    key = base64.b64decode(base["DATAPIPELINES_JWT_SECRET"])
+    return (signed + b"." + encode(hmac.digest(key, signed, "sha256"))).decode()
+
+
+def observe(container, diagnostic, post_migration, sample=None):
     deadline = time.monotonic() + 150
     samples = 0
     # Docker drops the published mapping on exit. Capture it once while starting
@@ -400,6 +455,8 @@ def observe(container, diagnostic, post_migration):
                 sys.exit("Admission decision preceded migration")
             return samples
         samples += 1
+        if sample and diagnostic:
+            private_probes(port, *sample)
         if probe(port):
             if diagnostic:
                 sys.exit("Refused process reached readiness")
@@ -581,6 +638,10 @@ public final class Stock {
     print("Verified stock through V77", len(rows), hashlib.sha256("|".join(rows).encode()).hexdigest(), flush=True)
 
 
+from functools import cache
+
+
+@cache
 def command_fixture() -> Path:
     """Compile a private client against image bytes. The production application has no write route."""
     local = directory / "command"
@@ -720,9 +781,62 @@ def inventory_admission(session, maximum: int) -> bool:
     return max(formats) <= maximum
 
 
-def writer_controls() -> None:
+
+def seed_private(db):
+    workspace, actor, design, operation = (uuid.uuid4() for _ in range(4))
+    query(f"""
+        INSERT INTO workspaces(id,name,display_name) VALUES ('{workspace}','boot-{workspace}','Receiver');
+        INSERT INTO users(id,email,display_name,provider,provider_subject,is_active,is_admin)
+        VALUES ('{actor}','{actor}@example.invalid','Private writer','test','{actor}',true,true);
+    """, db)
+    entry = {"name": "FaqEntry", "fields": [
+        {"id": name, "label": name.title(), "type": "STRING", "nullable": False} for name in ("question", "answer")],
+        "projections": {"public": ["question", "answer"], "editor": ["question", "answer"]}}
+    canonical = json.dumps(entry, sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha256(canonical.encode()).hexdigest()
+    query(f"""
+        INSERT INTO shapes(workspace_id,id,name,next_version) VALUES ('{workspace}','{design}','FaqEntry',2);
+        INSERT INTO shape_versions(workspace_id,object_id,version,status,schema_format,body_json,body_hash,pins_json,
+            requirements_json,created_by,released_at)
+        VALUES ('{workspace}','{design}',1,'RELEASED',1,'{canonical}','{digest}','[]','[]','{actor}',now());
+        UPDATE shapes SET current_version=1 WHERE id='{design}';
+    """, db)
+    token = authorize_viewer(db, workspace)
+    return workspace, actor, operation, token
+
+
+def stage_copy(db, workspace, actor, operation, address):
+    raw = query(f"SELECT body_json,pins_json,body_hash FROM page_versions WHERE object_id='{address}' AND version=1;", db)
+    body, pins, _ = raw.split("|")
+    if len(json.loads(pins)) != 1:
+        sys.exit("Expected exactly one rollback pin")
+    definition = json.loads(body)
+    definition["name"] = "Overlay"
+    definition["route"] = "/overlay"
+    def compact(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+    portable = [dict(family=pin["family"], name=pin["name"], version=pin["version"], body_hash=pin["digest"])
+                for pin in json.loads(pins)]
+    payload = compact(dict(definition=definition, version=1, pins=portable)).encode()
+    checksum = hashlib.sha256(payload).hexdigest()
+    staged_hash = hashlib.sha256(compact(definition).encode()).hexdigest()
+    query(f"""
+        INSERT INTO promotion_receive(workspace_id,operation_id,peer_actor_id,peer_key_id,target_deployment,plan_sha256)
+        VALUES ('{workspace}','{operation}','{actor}','fixture','receiver','{checksum}');
+        INSERT INTO promotion_receipt(workspace_id,operation_id,step_id,family,format_version,payload_sha256,receipt_bytes)
+        VALUES ('{workspace}','{operation}',1,'page',2,'{checksum}',decode('01','hex'));
+        INSERT INTO promotion_staged_version(workspace_id,family,canonical_identity,logical_name,display_name,version,
+            portable_bytes,body_hash,format_version,pins_json,local_requirements_json,impact_facts_json,
+            source_operation_id,source_step_id)
+        VALUES ('{workspace}','page','7:Overlay','Overlay','Overlay',1,decode('{payload.hex()}','hex'),
+            '{staged_hash}',2,'{pins}','[]','{{}}','{operation}',1);
+    """, db)
+
+
+def writer_controls(fixture=None) -> None:
     location = command_fixture()
-    db = "admission_writes"
+    db = "admission_writes_" + str(uuid.uuid4()).replace("-", "")
     query(f'CREATE DATABASE "{db}" OWNER "{owner}" TEMPLATE "{original}";', "postgres")
     workspace, actor, page = (uuid.uuid4() for _ in range(3))
     query(f"""
@@ -993,6 +1107,28 @@ def writer_controls() -> None:
         if os.environ.get("PAGES_PENDING_CONTROLS") in ("races", "budget", "reverse", "deadline"):
             races(os.environ["PAGES_PENDING_CONTROLS"])
             return
+        if fixture and len(fixture) == 3:
+            db, workspace, actor = fixture
+            command("approved_write", dict(static, name="Eligible", route="/eligible"), baseline, "new", "PRIVATE_COMMIT 1")
+            return read_back(dict(static, name="Eligible", route="/eligible"), 1)
+        if fixture:
+            db, workspace, actor, operation, token = fixture
+            saved = []
+            for suffix in ("A", "B"):
+                page = uuid.uuid4()
+                body = {"name":"Faq","site":"community","route":"/questions","title":"Questions","metadata":{"description":"Synthetic questions","index":True},"layout":"single-column@1","theme":{"preset":"light"},"access_policy":"public-directory","slots":{"main":[{"id":"entries","component":"table@1","binding":"faq","props":{"caption":"Questions","columns":[{"field":"question","label":"Question"}]}}]},"parameters":{},"bindings":{"faq":{"type":"faq","records":"FaqEntry@1/public","cardinality":"many","required":True}},"demo":{"inputs":{},"rows":{"faq":[{"question":"Synthetic question 1347","answer":"Synthetic answer"}]}}}
+                body.update(name="Fixture" + suffix, route="/fixture-" + suffix.lower())
+                body["bindings"]["faq"]["records"] = "FaqEntry@1/public"
+                marker = "Synthetic question " + suffix
+                body["demo"]["rows"]["faq"][0]["question"] = marker
+                command("fixture_" + suffix, body, baseline, "new", "PRIVATE_COMMIT 1")
+                digest = read_back(body, 2)
+                saved.append((workspace, page, 1, digest, token, marker))
+                if suffix == "A":
+                    query(f"UPDATE page_versions SET status='RELEASED',released_at=now() WHERE object_id='{page}';"
+                          f"UPDATE pages SET current_version=1 WHERE id='{page}';", db)
+            stage_copy(db, workspace, actor, operation, saved[0][1])
+            return saved
         command("initial", static, narrow, "new", "PRIVATE_COMMIT 1")
         old = read_back(static, 1)
         snapshot = private_snapshot(db)
@@ -1008,19 +1144,21 @@ def writer_controls() -> None:
 
 
 resource = "co/datapipelines/pages/build-capabilities.json"
-def boot(case, diagnostic="", changes=None, content=baseline, packaged=None, pins=None):
+def boot(case, diagnostic="", changes=None, content=baseline, packaged=None, pins=None, source=None, private=None):
     db = "admission_" + case
     # TEMPLATE copies schema ownership, but defaults the new database owner to the cloning login.
-    template = "template0" if case == "upgrade" else original
+    template = "template0" if case == "upgrade" else (source or original)
     query(f'CREATE DATABASE "{db}" OWNER "{owner}" TEMPLATE "{template}";', "postgres")
-    if case != "upgrade" and history(db) != before:
+    if not source and case != "upgrade" and history(db) != before:
         sys.exit("Database clone differs")
     receiver = {"draft_page": "1|0|0|0|1|0", "draft_shape": "0|1|0|0|0|1",
                 "released": "0|0|1|0|1|0", "staged": "0|0|0|1|0|0"}.get(case)
     seed = {"enrolled": "released", "stock_peer": "released", "bad_retained": "released", "bad_staged": "staged"}.get(case, case)
     if seed in ("released", "staged"):
         receiver = "0|0|1|0|1|0" if seed == "released" else "0|0|0|1|0|0"
-    if receiver:
+    if private:
+        receiver = receiver_state(db)
+    elif receiver:
         seed_receiver(db, seed)
         if receiver_state(db) != receiver:
             sys.exit("Unexpected initial receiver inventory")
@@ -1090,7 +1228,18 @@ def boot(case, diagnostic="", changes=None, content=baseline, packaged=None, pin
         elif case == "stock_peer":
             if any(name.startswith("datapipelines.pages.") for name in settings):
                 sys.exit("Stock control received an enrollment pin")
-        samples = observe(child, diagnostic, bool(receiver))
+        samples = observe(child, diagnostic, bool(receiver), private[0][:4] if private else None)
+        if private:
+            if diagnostic:
+                logs = docker("logs", child)
+                if not samples or "Tomcat started on port" in logs or "Started DatapipelinesApplication" in logs:
+                    sys.exit("A refused process admitted its listener")
+                print(case, "private probes", samples, "migration before refusal", flush=True)
+            else:
+                port = docker("port", child, "8080/tcp").split(":")[-1]
+                for sample in private:
+                    private_probes(port, *sample)
+                print(case, "viewer read both private samples", flush=True)
         if case in ("explicit_stock", "implicit_stock"):
             logs = docker("logs", child)
             conflict = next(line for line in logs.splitlines() if diagnostic in line)
@@ -1134,8 +1283,15 @@ elif os.environ.get("PAGES_PENDING_CONTROLS") == "pins":
         boot(case, mode + " conflicts with configured enrollment pins", pins=enrollment)
     boot("control")
 elif os.environ.get("PAGES_PENDING_CONTROLS") == "retained":
+    retained_db = "private_inventory"
+    query(f'CREATE DATABASE "{retained_db}" OWNER "{owner}" TEMPLATE "{original}";', "postgres")
+    identity = seed_private(retained_db)
+    private = writer_controls((retained_db, *identity))
+    boot("enrolled", mode + " enrolled requires the unavailable participant verifier",
+         pins=pinned_inputs(), source=retained_db, private=private)
+    boot("approved", source=retained_db, private=private)
+    print("Eligible stock write", writer_controls(("admission_approved", *identity[:2])), flush=True)
     boot("stock_peer")
-    boot("enrolled", mode + " enrolled requires the unavailable participant verifier", pins=pinned_inputs())
     boot("bad_retained", "Pages admission refused retained for PAGE")
     boot("bad_staged", "Pages admission refused promotion_staged_version for PAGE")
     boot("released")
