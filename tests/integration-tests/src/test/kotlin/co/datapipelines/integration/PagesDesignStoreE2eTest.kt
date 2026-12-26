@@ -192,6 +192,7 @@ class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
             decision = SelectionDecision.ProviderUnavailable
             val outage = shouldThrow<DatapipelinesException> { commands.change(target, expected, DesignTransition.SWITCH, actor) }
             outage.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+            ApiErrorCatalog.statusFor(outage.code).value() shouldBe 503
             readSelected(target, 1)?.head shouldBe working
             selectionState(sql, target) shouldBe original
             decision = SelectionDecision.Allowed
