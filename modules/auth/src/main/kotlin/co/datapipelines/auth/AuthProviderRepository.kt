@@ -5,6 +5,7 @@ import co.datapipelines.auth.business.BusinessReductionTarget
 import com.fasterxml.jackson.core.type.TypeReference
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.core.PreparedStatementSetter
 import org.springframework.jdbc.core.RowMapper
 import java.sql.ResultSet
 import java.sql.Timestamp
@@ -168,6 +169,81 @@ class AuthProviderRepository(
         jdbc.query(
             "$SELECT_PROVIDER WHERE state = 'ACTIVE' AND protocol = 'oidc' AND revoked_at IS NULL ORDER BY registration_id ASC",
             providerMapper,
+        )
+
+    /**
+     * One bounded page of active, non-reserved OIDC providers whose metadata is due for renewal at or before [dueBy]
+     * (#1411 D3, D12), ordered by database `id` starting after [afterId] and wrapping to the lowest `id`.
+     */
+    fun listDueOidcProviders(
+        dueBy: Instant,
+        afterId: UUID?,
+        limit: Int = 10,
+    ): List<AuthProviderRow> {
+        val reserved = RESERVED_PROVIDER_NAMES_SORTED
+        val reservedPlaceholders = reserved.joinToString(", ") { "?" }
+        val baseWhere =
+            """
+            $SELECT_PROVIDER
+             WHERE state = 'ACTIVE'
+               AND revoked_at IS NULL
+               AND protocol = 'oidc'
+               AND metadata_expires_at IS NOT NULL
+               AND metadata_expires_at <= ?
+               AND registration_id NOT IN ($reservedPlaceholders)
+            """.trimIndent()
+        return if (afterId == null) {
+            jdbc.query(
+                "$baseWhere\n ORDER BY id ASC\n LIMIT ?",
+                PreparedStatementSetter { ps ->
+                    var idx = 1
+                    ps.setTimestamp(idx++, Timestamp.from(dueBy))
+                    reserved.forEach { ps.setString(idx++, it) }
+                    ps.setInt(idx, limit)
+                },
+                providerMapper,
+            )
+        } else {
+            jdbc.query(
+                "$baseWhere\n ORDER BY (id > ?) DESC, id ASC\n LIMIT ?",
+                PreparedStatementSetter { ps ->
+                    var idx = 1
+                    ps.setTimestamp(idx++, Timestamp.from(dueBy))
+                    reserved.forEach { ps.setString(idx++, it) }
+                    ps.setObject(idx++, afterId)
+                    ps.setInt(idx, limit)
+                },
+                providerMapper,
+            )
+        }
+    }
+
+    /**
+     * Guarded expiry-only renewal write (#1411 D5, D8): advances `metadata_expires_at` and `updated_at` only while
+     * `revision`, `metadata_expires_at` and active state still match what was observed before the outbound fetch.
+     * Leaves `revision`, `trust_revision`, `current_version`, credentials and version/namespace rows untouched.
+     */
+    fun renewProviderMetadataExpiry(
+        providerId: UUID,
+        expectedRevision: Long,
+        expectedExpiresAt: Instant,
+        newExpiresAt: Instant,
+    ): Int =
+        jdbc.update(
+            """
+            UPDATE public.auth_providers
+               SET metadata_expires_at = ?,
+                   updated_at = clock_timestamp()
+             WHERE id = ?
+               AND revision = ?
+               AND metadata_expires_at = ?
+               AND state = 'ACTIVE'
+               AND revoked_at IS NULL
+            """.trimIndent(),
+            Timestamp.from(newExpiresAt),
+            providerId,
+            expectedRevision,
+            Timestamp.from(expectedExpiresAt),
         )
 
     fun countActiveSystemProviders(): Long =
@@ -781,6 +857,7 @@ class AuthProviderRepository(
 
     private companion object {
         val STRING_LIST_TYPE = object : TypeReference<List<String>>() {}
+        val RESERVED_PROVIDER_NAMES_SORTED: List<String> = UserService.RESERVED_PROVIDER_NAMES.sorted()
 
         const val PROVIDER_COLUMNS =
             "id, registration_id, protocol, state, system_enabled, display_name, issuer_uri, " +

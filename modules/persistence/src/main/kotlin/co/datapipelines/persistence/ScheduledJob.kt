@@ -41,6 +41,9 @@ enum class ScheduledJob(
     /** Expired MFA challenges and enrollment authorizations purge (`auth`'s `MfaRetentionPurge`, hourly; #1237). */
     MFA_RETENTION("mfa_retention"),
 
+    /** Background renewal of OIDC provider metadata before expiry (`auth`'s `ProviderMetadataRenewal`, hourly; #1411). */
+    PROVIDER_METADATA_RENEWAL("provider_metadata_renewal"),
+
     /** Policy-controlled Redis result retention recheck and expiry cleanup (`dag`'s `ResultRetentionCleanup`, #1287). */
     RESULT_RETENTION("result_retention"),
     ;
