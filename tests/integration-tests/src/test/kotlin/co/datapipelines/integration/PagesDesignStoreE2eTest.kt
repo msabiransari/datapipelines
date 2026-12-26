@@ -539,16 +539,73 @@ class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
     }
 
     @Test
+    fun `a change ordered after a real first save must inspect the newly committed requirement`() {
+        val target = newWorkspace()
+        val editor = context.getBean(DesignCommands::class.java)
+        val body = PagesAuthorityFixtures.staticPage("/writer-first")
+        val edit = DesignEdit(target, admin.userId, null)
+        val change =
+            writer.locked(target) { db ->
+                val saved = editor.save(edit, body)
+                val owner =
+                    db.createStatement().use { sql ->
+                        sql.executeQuery("SELECT pg_backend_pid()").use {
+                            it.next() shouldBe true
+                            it.getInt(1)
+                        }
+                    }
+                val pending = CompletableFuture.supplyAsync { inspectAfterFence(target, saved.revision) }
+                awaitBlockedPeer(owner)
+                pending
+            }
+        change.get(15, TimeUnit.SECONDS) shouldBe "page.incompatible"
+        val fresh = JdbcTemplate(source)
+        val query = "SELECT body_hash FROM page_versions WHERE workspace_id=? AND object_id=? AND version=1"
+        val digest = requireNotNull(fresh.queryForObject(query, String::class.java, target.workspaceId, target.id))
+        editor.save(edit.copy(expectedDigest = digest), body).revision shouldBe 1L
+    }
+
+    private fun inspectAfterFence(
+        target: DesignAddress,
+        revision: Long,
+    ): String =
+        source.connection.use { peer ->
+            peer.autoCommit = false
+            try {
+                peer.createStatement().use { sql ->
+                    sql.execute("SET LOCAL lock_timeout = '10s'")
+                    sql.execute("SELECT pg_advisory_xact_lock(${DesignFleetFence.KEY})")
+                }
+                val stock = context.getBean(DesignCompatibility::class.java)
+                val store = PostgresDesignRepository(peer, stock, authoring = true)
+                val draft = requireNotNull(store.find(target, 1))
+                draft.head.revision shouldBe revision
+                draft.status shouldBe DesignStatus.DRAFT
+                stock.change(draft, DesignTransition.RELEASE, null)
+                val missing =
+                    shouldThrow<DatapipelinesException> {
+                        narrowerFleet().change(draft, DesignTransition.RELEASE, null)
+                    }
+                missing.message.orEmpty().contains("heading@1") shouldBe true
+                missing.code
+            } finally {
+                peer.rollback()
+            }
+        }
+
+    private fun narrowerFleet() =
+        DesignCompatibility(
+            PagesCapabilities.decode(
+                """{"catalogIds":["single-column@1"],"schemas":{"page":[1,1]},"writers":{"page":[1,1]}}""".toByteArray(),
+            ),
+        )
+
+    @Test
     fun `the checked deployment admits a static draft and a narrower peer rejects its catalog before identity insertion`() {
         val target = newWorkspace()
         val candidate = compile(PagesAuthorityFixtures.staticPage("/compatible"), target.workspaceId)
         val stock = context.getBean(DesignCompatibility::class.java)
-        val peer =
-            DesignCompatibility(
-                PagesCapabilities.decode(
-                    """{"catalogIds":["single-column@1"],"schemas":{"page":[1,1]},"writers":{"page":[1,1]}}""".toByteArray(),
-                ),
-            )
+        val peer = narrowerFleet()
         val refusal =
             shouldThrow<DatapipelinesException> {
                 writer.locked(target) { db ->
