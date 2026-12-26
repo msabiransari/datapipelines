@@ -148,20 +148,26 @@ internal class LostCommitReply(
         to.close()
     }
 
+    /**
+     * The answer names the COMMIT and the question may not: a connection that committed before sends its prepared statement alone,
+     * and a starting server commits on its pool before it touches the configuration.
+     */
     private inner class Session {
         @Volatile private var recorded = false
 
-        @Volatile private var committing = false
+        @Volatile private var held = false
 
         fun ask(chunk: String): Boolean {
             if (EVENT in chunk) recorded = true
-            if (recorded && COMMIT in chunk) committing = true
             return true
         }
 
         fun answers(chunk: String): Boolean {
-            if (committing && COMMIT in chunk) withheld.countDown()
-            return !committing
+            if (recorded && COMMIT in chunk) {
+                held = true
+                withheld.countDown()
+            }
+            return !held
         }
     }
 

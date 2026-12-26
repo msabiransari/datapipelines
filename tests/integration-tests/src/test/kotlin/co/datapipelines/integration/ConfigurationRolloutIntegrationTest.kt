@@ -236,7 +236,7 @@ class ConfigurationRolloutIntegrationTest {
             val backup = RolloutSites.promoted
             val old = backup.head()
             val operation = UUID.randomUUID()
-            val others = metadataFingerprint(backup.database).filterKeys { !it.startsWith("system_config") }
+            val others = metadataFingerprint(backup.database).filterKeys(::isApartFromStarts)
             val exported = command(CURRENT, backup, "config-export").payload()
             exported["values"][WINDOW].intValue() shouldBe 7
             for (edge in CommitEdge.entries) {

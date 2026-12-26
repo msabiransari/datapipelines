@@ -242,7 +242,7 @@ class ConfigurationRolloutStateIntegrationTest {
             store.damage("values_json", "jsonb_set(values_json - '$BATCH', '{$WINDOW}', '\"mistyped\"')")
             val base = broken.head()
             val valid = mapOf("TEST_WINDOW_DAYS" to "21", "TEST_BATCH_SIZE" to "80")
-            val others = metadataFingerprint(broken.database).filterKeys { !it.startsWith("system_config") }
+            val others = metadataFingerprint(broken.database).filterKeys(::isApartFromStarts)
 
             fun repair(
                 site: FleetInstallation,

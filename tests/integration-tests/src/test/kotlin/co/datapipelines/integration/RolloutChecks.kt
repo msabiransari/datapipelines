@@ -240,3 +240,7 @@ internal object RolloutHelp {
 }
 
 private const val DESCRIPTION = "- description: "
+
+/** Not a configuration table, and not one of the two in which every server start records its login directory (#1337). */
+internal fun isApartFromStarts(table: String): Boolean =
+    !table.startsWith("system_config") && table !in setOf("auth_directory_audit", "auth_directory_readiness")
