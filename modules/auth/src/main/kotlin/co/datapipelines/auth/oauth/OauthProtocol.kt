@@ -243,8 +243,8 @@ sealed interface ClientBudget {
 /** The two routes a client authenticates at; each is the only audience of an assertion presented to it. */
 enum class ClientEndpoint { TOKEN, REVOKE }
 
-/** The System half of the issuer behind the protocol routes; `application` implements it (#1239 §A.1 to §A.4). */
-interface SystemOauthBackend {
+/** The issuer behind the protocol routes; `application` implements it, one half per side (#1239 §A.1 to §A.4). */
+interface OauthBackend {
     /** Names the payer before any work: a public client by its registration, a confidential one only by a valid [assertion]. */
     fun clientBudget(
         clientId: UUID?,

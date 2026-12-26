@@ -9,13 +9,13 @@ import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.AuthorizeRequest
 import co.datapipelines.auth.oauth.ClientBudget
 import co.datapipelines.auth.oauth.ClientEndpoint
+import co.datapipelines.auth.oauth.OauthBackend
 import co.datapipelines.auth.oauth.OauthError
 import co.datapipelines.auth.oauth.OauthPaths
 import co.datapipelines.auth.oauth.PresentedSignIn
 import co.datapipelines.auth.oauth.RevokeOutcome
 import co.datapipelines.auth.oauth.RevokeRequest
 import co.datapipelines.auth.oauth.SignInPin
-import co.datapipelines.auth.oauth.SystemOauthBackend
 import co.datapipelines.auth.oauth.TokenOutcome
 import co.datapipelines.auth.oauth.TokenRequest
 import jakarta.servlet.Filter
@@ -63,7 +63,7 @@ internal class OauthExchange<out T>(
  * mechanics; the closed forms, the budgets, every decision and the shape of each answer are this issuer's.
  */
 class OauthEndpoints(
-    private val backend: SystemOauthBackend,
+    private val backend: OauthBackend,
     private val budgets: OauthBudgets,
     private val answers: OauthAnswers,
 ) {

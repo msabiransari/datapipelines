@@ -107,12 +107,12 @@ class SystemGrantStoresIntegrationTest {
         stored.row.copy(issuedAt = row.issuedAt, expiresAt = row.expiresAt) shouldBe row
         stored.usable shouldBe true
         stored.familyOpen shouldBe true
-        f.grants.findFamily(row.familyId)?.kind shouldBe OauthTargetKind.CODE_CHILD
+        f.families.findFamily(row.familyId)?.kind shouldBe OauthTargetKind.CODE_CHILD
         val authorities = f.inTransaction { f.grants.authoritiesOf(row.id) }
         authorities.map { it.action to it.live } shouldContainExactly listOf("dashboard.read" to true)
         f.inTransaction { f.grants.findForShare(row.id).shouldNotBeNull() }.revision shouldBe stored.revision
         f.grants.find(UUID.randomUUID()).shouldBeNull()
-        f.grants.findFamily(UUID.randomUUID()).shouldBeNull()
+        f.families.findFamily(UUID.randomUUID()).shouldBeNull()
     }
 
     @Test
@@ -215,10 +215,10 @@ class SystemGrantStoresIntegrationTest {
         val c = f.credentials
         val jti = OpaqueSecrets.assertionDigest("one")
         val end = f.attempts.primaryNow().plusSeconds(60)
-        c.consumeAssertion(f.service, jti, end) shouldBe true
-        c.consumeAssertion(f.service, jti, end) shouldBe false
-        c.consumeAssertion(f.browser, jti, end) shouldBe true
-        c.consumeAssertion(f.service, OpaqueSecrets.assertionDigest("late"), end.minusSeconds(120)) shouldBe false
+        f.spentAssertions.consumeAssertion(f.service, jti, end) shouldBe true
+        f.spentAssertions.consumeAssertion(f.service, jti, end) shouldBe false
+        f.spentAssertions.consumeAssertion(f.browser, jti, end) shouldBe true
+        f.spentAssertions.consumeAssertion(f.service, OpaqueSecrets.assertionDigest("late"), end.minusSeconds(120)) shouldBe false
     }
 
     @Test

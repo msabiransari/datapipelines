@@ -7,7 +7,7 @@ import co.datapipelines.auth.ClientAddressResolver
 import co.datapipelines.auth.SecurityHeaders
 import co.datapipelines.auth.oauth.IssuerEndpoints
 import co.datapipelines.auth.oauth.IssuerSigningKeys
-import co.datapipelines.auth.oauth.SystemOauthBackend
+import co.datapipelines.auth.oauth.OauthBackend
 import jakarta.servlet.Filter
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
@@ -57,7 +57,7 @@ class OauthHttpConfiguration(
         http: HttpSecurity,
         filters: AuthFilters,
         endpoints: IssuerEndpoints,
-        backend: SystemOauthBackend,
+        backend: OauthBackend,
         budgets: OauthBudgets,
     ): SecurityFilterChain {
         val answers = OauthAnswers(endpoints.issuer)
@@ -73,7 +73,7 @@ class OauthHttpConfiguration(
     fun oauthProtocolChain(
         http: HttpSecurity,
         endpoints: IssuerEndpoints,
-        backend: SystemOauthBackend,
+        backend: OauthBackend,
         budgets: OauthBudgets,
         @Qualifier(SYSTEM_KEYS) keys: IssuerSigningKeys,
     ): SecurityFilterChain {

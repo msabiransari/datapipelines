@@ -13,7 +13,7 @@ import java.util.UUID
  */
 internal class SystemRevocationFlow(
     private val parts: SystemOauthParts,
-    private val ending: SystemFamilyEnd,
+    private val ending: OauthFamilyEnd,
 ) {
     fun revoke(
         request: RevokeRequest,
@@ -67,7 +67,7 @@ internal class SystemRevocationFlow(
             parts.assertions.verify(assertion, parts.endpoints.revoke, parts.attempts.primaryNow())
                 ?: refuse(OauthError.INVALID_CLIENT, "client_not_authenticated")
         if (request.clientId != null && request.clientId != proved.clientId) refuse(OauthError.INVALID_CLIENT, "client_id_mismatch")
-        if (!parts.credentials.consumeAssertion(proved.clientId, proved.jtiDigest, proved.expiresAt)) {
+        if (!parts.spentAssertions.consumeAssertion(proved.clientId, proved.jtiDigest, proved.expiresAt)) {
             refuse(OauthError.INVALID_CLIENT, "assertion_replayed")
         }
         return proved.clientId

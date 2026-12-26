@@ -11,6 +11,9 @@ import co.datapipelines.auth.SecretSealer
 import co.datapipelines.auth.SharedLoginDirectoryPort
 import co.datapipelines.auth.oauth.IssuerEndpoints
 import co.datapipelines.auth.oauth.IssuerSigningKeys
+import co.datapipelines.auth.oauth.OauthAssertionRepository
+import co.datapipelines.auth.oauth.OauthBackend
+import co.datapipelines.auth.oauth.OauthFamilyRepository
 import co.datapipelines.auth.oauth.OauthSide
 import co.datapipelines.auth.oauth.OauthWriteProvenanceRepository
 import co.datapipelines.auth.oauth.SystemAttemptRepository
@@ -18,7 +21,6 @@ import co.datapipelines.auth.oauth.SystemCeremonyRepository
 import co.datapipelines.auth.oauth.SystemCodeRepository
 import co.datapipelines.auth.oauth.SystemCredentialRepository
 import co.datapipelines.auth.oauth.SystemGrantRepository
-import co.datapipelines.auth.oauth.SystemOauthBackend
 import co.datapipelines.auth.oauth.SystemResourceTokens
 import co.datapipelines.authorization.LiveWriteAuthority
 import co.datapipelines.authorization.SystemGrantVerifier
@@ -47,7 +49,7 @@ class SystemOauthSpec(
 
 /** Façade so `modules/web` mounts the System issuer without a module edge to `modules/authorization` (#1239 §A.1). */
 object SystemOauthFacade {
-    fun create(spec: SystemOauthSpec): SystemOauthBackend = SystemOauthRuntime(parts(spec))
+    fun create(spec: SystemOauthSpec): OauthBackend = SystemOauthRuntime(parts(spec))
 
     /** Verifies the bearers this issuer signs, for a resource route of the same application (#1240). */
     fun grantVerifier(spec: SystemOauthSpec): SystemGrantVerifier = SystemGrantVerification(parts(spec))
@@ -85,6 +87,8 @@ object SystemOauthFacade {
             codes = SystemCodeRepository(spec.jdbc),
             credentials = credentials,
             grants = SystemGrantRepository(spec.jdbc),
+            families = OauthFamilyRepository(spec.jdbc, OauthSide.SYSTEM),
+            spentAssertions = OauthAssertionRepository(spec.jdbc, OauthSide.SYSTEM),
             keys = spec.signingKeys,
             tokens = SystemResourceTokens(spec.endpoints.issuer, spec.signingKeys),
             sealer = spec.sealer,

@@ -7,7 +7,10 @@ import co.datapipelines.auth.SecretSealer
 import co.datapipelines.auth.oauth.ClientAssertions
 import co.datapipelines.auth.oauth.IssuerEndpoints
 import co.datapipelines.auth.oauth.IssuerSigningKeys
+import co.datapipelines.auth.oauth.OauthAssertionRepository
 import co.datapipelines.auth.oauth.OauthError
+import co.datapipelines.auth.oauth.OauthFamilyRepository
+import co.datapipelines.auth.oauth.OauthSide
 import co.datapipelines.auth.oauth.SystemAttemptRepository
 import co.datapipelines.auth.oauth.SystemCodeRepository
 import co.datapipelines.auth.oauth.SystemCredentialRepository
@@ -38,6 +41,8 @@ internal class SystemOauthParts(
     val codes: SystemCodeRepository,
     val credentials: SystemCredentialRepository,
     val grants: SystemGrantRepository,
+    val families: OauthFamilyRepository,
+    val spentAssertions: OauthAssertionRepository,
     val keys: IssuerSigningKeys,
     val tokens: SystemResourceTokens,
     val sealer: SecretSealer,
@@ -46,7 +51,7 @@ internal class SystemOauthParts(
     val activation: SystemOauthActivation?,
     val limits: SystemOauthLimits,
 ) {
-    val assertions = ClientAssertions(credentials::findServiceKey)
+    val assertions = ClientAssertions(OauthSide.SYSTEM, credentials::findServiceKey)
 
     /**
      * One transaction that may create or disclose a credential. Without an activation, or with the side not proven open, it
@@ -60,6 +65,13 @@ internal class SystemOauthParts(
             if (active.requireOpen() != clearance) unavailable("side_clearance_moved")
             value
         }
+
+    /** What closes a family of an open side; stops the step otherwise. */
+    fun closer(): OauthGrantClosures {
+        val active = activation ?: unavailable(INACTIVE)
+        active.requireOpen()
+        return active.closures
+    }
 
     companion object {
         const val INACTIVE = "system_issuance_inactive"

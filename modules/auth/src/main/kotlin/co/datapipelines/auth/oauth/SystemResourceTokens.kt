@@ -1,12 +1,8 @@
 package co.datapipelines.auth.oauth
 
-import com.nimbusds.jose.JOSEException
-import com.nimbusds.jose.JOSEObjectType
-import com.nimbusds.jose.JWSAlgorithm
-import com.nimbusds.jose.crypto.RSASSAVerifier
+import co.datapipelines.auth.oauth.IssuedTokenReader.Companion.closed
+import co.datapipelines.auth.oauth.IssuedTokenReader.Companion.endsAfter
 import com.nimbusds.jwt.JWTClaimsSet
-import com.nimbusds.jwt.SignedJWT
-import java.text.ParseException
 import java.time.Instant
 import java.util.Date
 import java.util.UUID
@@ -45,6 +41,8 @@ class SystemResourceTokens(
     private val issuer: String,
     private val keys: IssuerSigningKeys,
 ) {
+    private val reader = IssuedTokenReader(issuer, keys)
+
     init {
         require(keys.side == OauthSide.SYSTEM) { "System tokens are signed by the System issuer keys" }
     }
@@ -72,40 +70,15 @@ class SystemResourceTokens(
         raw: String,
         now: Instant,
     ): ProvenSystemToken? {
-        val jwt = parse(raw) ?: return null
-        val key = keys.verificationKey(jwt.header.keyID) ?: return null
-        val genuine =
-            try {
-                jwt.verify(RSASSAVerifier(key.key.toRSAPublicKey()))
-            } catch (_: JOSEException) {
-                false
-            }
-        val claims = if (genuine) closedClaims(jwt.jwtClaimsSet) else null
-        return claims?.takeIf { it.expiresAt.isAfter(now) }?.let { ProvenSystemToken(it, key.id, jwt.header.keyID) }
+        val token = reader.read(raw)?.takeIf { it.claims.endsAfter(now) } ?: return null
+        return closed { closedClaims(token.claims) }?.let { ProvenSystemToken(it, token.signingKeyId, token.kid) }
     }
 
-    private fun parse(raw: String): SignedJWT? {
-        if (raw.length > MAX_CHARS) return null
-        return try {
-            SignedJWT.parse(raw).takeIf {
-                it.header.algorithm == JWSAlgorithm.RS256 && it.header.type == TYPE && !it.header.keyID.isNullOrBlank() &&
-                    it.header.toJSONObject().keys == HEADER_KEYS && it.jwtClaimsSet != null
-            }
-        } catch (_: ParseException) {
-            null
-        }
+    private fun closedClaims(set: JWTClaimsSet): SystemTokenClaims? {
+        val workspaceScoped = WORKSPACE_ID in set.claims.keys
+        val expected = if (workspaceScoped) COMMON_CLAIMS + WORKSPACE_CLAIMS else COMMON_CLAIMS
+        return if (set.claims.keys == expected) claimsOf(set, workspaceScoped) else null
     }
-
-    private fun closedClaims(set: JWTClaimsSet): SystemTokenClaims? =
-        try {
-            val workspaceScoped = WORKSPACE_ID in set.claims.keys
-            val expected = if (workspaceScoped) COMMON_CLAIMS + WORKSPACE_CLAIMS else COMMON_CLAIMS
-            if (set.claims.keys != expected || set.issuer != issuer || set.audience.size != 1) null else claimsOf(set, workspaceScoped)
-        } catch (_: ParseException) {
-            null
-        } catch (_: IllegalArgumentException) {
-            null
-        }
 
     private fun claimsOf(
         set: JWTClaimsSet,
@@ -136,7 +109,6 @@ class SystemResourceTokens(
     companion object {
         const val WORKSPACE_SCOPE = "workspace"
         const val SYSTEM_SCOPE = "system"
-        private const val MAX_CHARS = 8_192
         private const val CLIENT_ID = "client_id"
         private const val PRINCIPAL_TYPE = "principal_type"
         private const val SCOPE = "scope"
@@ -144,8 +116,6 @@ class SystemResourceTokens(
         private const val ROLE = "role"
         private const val HUMAN = "human"
         private const val SERVICE = "service"
-        private val TYPE = JOSEObjectType(OauthSide.SYSTEM.jwtType)
-        private val HEADER_KEYS = setOf("alg", "typ", "kid")
         private val COMMON_CLAIMS = setOf("iss", "aud", CLIENT_ID, PRINCIPAL_TYPE, "sub", SCOPE, "iat", "exp", "jti")
         private val WORKSPACE_CLAIMS = setOf(WORKSPACE_ID, ROLE)
     }

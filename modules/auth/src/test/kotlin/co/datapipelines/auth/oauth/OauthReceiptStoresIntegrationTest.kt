@@ -81,7 +81,7 @@ class OauthReceiptStoresIntegrationTest {
         val receipt = revocation()
         val transition = transition("pending")
         receipts.attachTarget(receipt.id, OauthTargetKind.CODE_CHILD, "${grant.familyId}", 1, transition)
-        f.grants.hasUnsettledClosure(grant.familyId) shouldBe true
+        f.families.hasUnsettledClosure(grant.familyId) shouldBe true
         f.inTransaction { receipts.reconcile(receipt.id) } shouldBe false
         settle(transition)
         // Every target it names so far is settled, but it may still name more.
@@ -91,7 +91,7 @@ class OauthReceiptStoresIntegrationTest {
         receipts.seal(receipt.id) shouldBe 0
         f.inTransaction { receipts.reconcile(receipt.id) } shouldBe true
         receipts.find(receipt.id)?.state shouldBe OauthRevocationRepository.STATE_SETTLED
-        f.grants.hasUnsettledClosure(grant.familyId) shouldBe false
+        f.families.hasUnsettledClosure(grant.familyId) shouldBe false
     }
 
     @Test
@@ -185,7 +185,7 @@ class OauthReceiptStoresIntegrationTest {
         val kept = listOf(proof, awaited)
         (kept + old).forEach { f.age("oauth_grants", it.id, "31 days", "issued_at") }
         (kept + old).forEach { f.age("oauth_families", it.familyId, "31 days") }
-        f.credentials.consumeAssertion(f.service, OpaqueSecrets.assertionDigest("spent"), f.attempts.primaryNow().plusSeconds(1))
+        f.spentAssertions.consumeAssertion(f.service, OpaqueSecrets.assertionDigest("spent"), f.attempts.primaryNow().plusSeconds(1))
         f.owner.update(
             "UPDATE public.oauth_assertion_ids SET consumed_at = now() - INTERVAL '2 minutes', expires_at = now() - INTERVAL '1 minute'",
         )

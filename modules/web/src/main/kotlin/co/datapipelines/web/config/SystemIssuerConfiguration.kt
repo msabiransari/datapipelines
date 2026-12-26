@@ -13,8 +13,8 @@ import co.datapipelines.auth.oauth.IssuerEndpoints
 import co.datapipelines.auth.oauth.IssuerKeyFactory
 import co.datapipelines.auth.oauth.IssuerSigningKeyRepository
 import co.datapipelines.auth.oauth.IssuerSigningKeys
+import co.datapipelines.auth.oauth.OauthBackend
 import co.datapipelines.auth.oauth.OauthSide
-import co.datapipelines.auth.oauth.SystemOauthBackend
 import co.datapipelines.auth.oauth.web.OauthHttpConfiguration
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.annotation.Qualifier
@@ -54,7 +54,7 @@ class SystemIssuerConfiguration {
         entries: EntryRegistryRuntime,
         properties: AuthProperties,
         activation: ObjectProvider<SystemOauthActivation>,
-    ): SystemOauthBackend =
+    ): OauthBackend =
         SystemOauthFacade.create(
             SystemOauthSpec(
                 endpoints = endpoints,

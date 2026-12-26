@@ -5,11 +5,11 @@ import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.AuthorizeRequest
 import co.datapipelines.auth.oauth.ClientBudget
 import co.datapipelines.auth.oauth.ClientEndpoint
+import co.datapipelines.auth.oauth.OauthBackend
 import co.datapipelines.auth.oauth.OauthError
 import co.datapipelines.auth.oauth.PresentedSignIn
 import co.datapipelines.auth.oauth.RevokeOutcome
 import co.datapipelines.auth.oauth.RevokeRequest
-import co.datapipelines.auth.oauth.SystemOauthBackend
 import co.datapipelines.auth.oauth.TokenOutcome
 import co.datapipelines.auth.oauth.TokenRequest
 import java.util.UUID
@@ -17,10 +17,10 @@ import java.util.UUID
 /** The System issuer behind the protocol routes: the three flows over one set of [SystemOauthParts]. */
 internal class SystemOauthRuntime(
     private val parts: SystemOauthParts,
-) : SystemOauthBackend {
+) : OauthBackend {
     private val interactive = SystemInteractiveClients(parts.clients)
     private val authorization = SystemAuthorizationFlow(parts, interactive)
-    private val ending = SystemFamilyEnd(parts)
+    private val ending = OauthFamilyEnd(parts.transactions, parts.families, parts::closer)
     private val mint = SystemMint(parts)
     private val codes = SystemCodeExchange(parts, interactive, mint, SystemOrigins(parts), ending)
     private val services = SystemServiceExchange(parts, mint)

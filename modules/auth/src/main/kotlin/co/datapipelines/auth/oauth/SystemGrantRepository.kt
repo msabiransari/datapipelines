@@ -70,16 +70,6 @@ data class StoredSystemGrant(
     val familyRevision: Long,
 )
 
-/** One minted family. Its revision moves only when it closes. */
-data class SystemFamilyRow(
-    val id: UUID,
-    val kind: OauthTargetKind,
-    val clientId: UUID,
-    val subjectUserId: UUID,
-    val open: Boolean,
-    val revision: Long,
-)
-
 /** One originating action authority of a sign-in (#1239 D13). [live] is false once it ended or expired. */
 data class OriginAuthorityRow(
     val id: UUID,
@@ -148,31 +138,6 @@ class SystemGrantRepository(
 
     /** The grant with its family held in share mode: a closure of the family commits before or after the caller. */
     fun findForShare(id: UUID): StoredSystemGrant? = query(id, " FOR SHARE OF g, f")
-
-    fun findFamily(id: UUID): SystemFamilyRow? =
-        jdbc
-            .query(
-                "SELECT id, kind, client_id, subject_user_id, (state = 'OPEN') AS open, revision FROM public.oauth_families WHERE id = :id",
-                mapOf("id" to id),
-            ) { rs, _ ->
-                SystemFamilyRow(
-                    id = rs.getObject("id", UUID::class.java),
-                    kind = OauthTargetKind.fromWire(rs.getString("kind")),
-                    clientId = rs.getObject("client_id", UUID::class.java),
-                    subjectUserId = rs.getObject("subject_user_id", UUID::class.java),
-                    open = rs.getBoolean("open"),
-                    revision = rs.getLong("revision"),
-                )
-            }.singleOrNull()
-
-    /** Whether a closure of family [familyId] still waits for writes that were admitted under it. */
-    fun hasUnsettledClosure(familyId: UUID): Boolean =
-        jdbc.queryForObject(
-            "SELECT EXISTS (SELECT 1 FROM public.oauth_revocation_targets t JOIN public.oauth_families f ON f.id::text = t.target_id " +
-                "AND f.kind = t.target_kind WHERE f.id = :id AND t.settled_at IS NULL)",
-            mapOf("id" to familyId),
-            Boolean::class.java,
-        ) == true
 
     /**
      * The originating authorities grant [id] pinned, held in share mode and each judged now against the revision it was

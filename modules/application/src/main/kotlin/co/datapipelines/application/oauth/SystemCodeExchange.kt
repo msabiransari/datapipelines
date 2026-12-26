@@ -31,7 +31,7 @@ internal class SystemCodeExchange(
     private val interactive: SystemInteractiveClients,
     private val mint: SystemMint,
     private val origins: SystemOrigins,
-    private val ending: SystemFamilyEnd,
+    private val ending: OauthFamilyEnd,
 ) {
     fun exchange(
         request: TokenRequest.Code,

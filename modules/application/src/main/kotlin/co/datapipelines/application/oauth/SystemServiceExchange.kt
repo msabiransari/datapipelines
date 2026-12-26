@@ -99,7 +99,7 @@ internal class SystemServiceExchange(
     }
 
     private fun spend(assertion: VerifiedClientAssertion): Boolean =
-        parts.credentials.consumeAssertion(assertion.clientId, assertion.jtiDigest, assertion.expiresAt)
+        parts.spentAssertions.consumeAssertion(assertion.clientId, assertion.jtiDigest, assertion.expiresAt)
 
     private companion object {
         const val CONFIDENTIAL = "confidential"

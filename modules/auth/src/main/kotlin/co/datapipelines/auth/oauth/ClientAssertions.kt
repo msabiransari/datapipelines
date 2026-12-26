@@ -4,7 +4,12 @@ import com.nimbusds.jose.JOSEException
 import com.nimbusds.jose.JOSEObjectType
 import com.nimbusds.jose.JWSAlgorithm
 import com.nimbusds.jose.JWSHeader
+import com.nimbusds.jose.JWSVerifier
+import com.nimbusds.jose.crypto.ECDSAVerifier
 import com.nimbusds.jose.crypto.RSASSAVerifier
+import com.nimbusds.jose.jwk.Curve
+import com.nimbusds.jose.jwk.ECKey
+import com.nimbusds.jose.jwk.JWK
 import com.nimbusds.jose.jwk.RSAKey
 import com.nimbusds.jwt.JWTClaimsSet
 import com.nimbusds.jwt.SignedJWT
@@ -26,13 +31,16 @@ class VerifiedClientAssertion(
 }
 
 /**
- * `private_key_jwt` client authentication (#1239 §A.2): RS256 with the exact registered key, issuer and subject both the
- * client, the one endpoint it is presented at as its only audience, and at most five minutes of life. A key named by the
+ * `private_key_jwt` client authentication (#1239 §A.2): the one algorithm of the exact registered key, issuer and subject both
+ * the client, the one endpoint it is presented at as its only audience, and at most five minutes of life. A key named by the
  * token itself (`jwk`, `jku`, `x5u`, `x5c`) is refused, never followed. No failure says which check it failed.
  */
 class ClientAssertions(
+    side: OauthSide,
     private val keys: (clientId: UUID, kid: String) -> ClientKeyRow?,
 ) {
+    private val algorithms = algorithmsOf(side)
+
     /** [now] is the primary's clock. Null means the client is not authenticated. */
     fun verify(
         assertion: String,
@@ -67,7 +75,7 @@ class ClientAssertions(
     }
 
     private fun acceptable(header: JWSHeader): Boolean =
-        header.algorithm == JWSAlgorithm.RS256 &&
+        header.algorithm in algorithms &&
             !header.keyID.isNullOrBlank() &&
             header.keyID.length <= MAX_ID_CHARS &&
             header.jwk == null && header.jwkurl == null && header.x509CertURL == null && header.x509CertChain.isNullOrEmpty() &&
@@ -105,20 +113,49 @@ class ClientAssertions(
         key: ClientKeyRow,
     ): Boolean =
         try {
-            jwt.verify(RSASSAVerifier(RSAKey.parse(key.publicJwkJson).toRSAPublicKey()))
+            verifierOf(JWK.parse(key.publicJwkJson), jwt.header.algorithm)?.let(jwt::verify) == true
         } catch (_: ParseException) {
             false
         } catch (_: JOSEException) {
             false
         }
 
-    private companion object {
-        const val MAX_CHARS = 8_192
-        const val MAX_ID_CHARS = 128
-        val MAX_LIFETIME: Duration = Duration.ofMinutes(5)
+    /** A verifier only for the algorithm that belongs to the registered key; no key works under a second one. */
+    private fun verifierOf(
+        key: JWK,
+        algorithm: JWSAlgorithm,
+    ): JWSVerifier? =
+        when {
+            key is RSAKey && algorithm == JWSAlgorithm.RS256 -> RSASSAVerifier(key.toRSAPublicKey())
+            key is ECKey && algorithm == EC_ALGORITHMS[key.curve] -> ECDSAVerifier(key.toECPublicKey())
+            else -> null
+        }
+
+    companion object {
+        private val EC_ALGORITHMS =
+            mapOf(Curve.P_256 to JWSAlgorithm.ES256, Curve.P_384 to JWSAlgorithm.ES384, Curve.P_521 to JWSAlgorithm.ES512)
+
+        /** System clients register RSA keys only; Business services may also register the elliptic-curve keys #1293 accepts. */
+        private fun algorithmsOf(side: OauthSide): Set<JWSAlgorithm> =
+            when (side) {
+                OauthSide.SYSTEM -> setOf(JWSAlgorithm.RS256)
+                OauthSide.BUSINESS -> setOf(JWSAlgorithm.RS256) + EC_ALGORITHMS.values
+            }
+
+        /** The algorithm names a deployment with these [sides] advertises for client assertions. */
+        fun algorithmNames(sides: Set<OauthSide>): List<String> =
+            sides
+                .flatMap(::algorithmsOf)
+                .distinct()
+                .map { it.name }
+                .sorted()
+
+        private const val MAX_CHARS = 8_192
+        private const val MAX_ID_CHARS = 128
+        private val MAX_LIFETIME: Duration = Duration.ofMinutes(5)
 
         /** The client's clock may run this far ahead; its expiry is never extended. */
-        val SKEW: Duration = Duration.ofSeconds(30)
+        private val SKEW: Duration = Duration.ofSeconds(30)
     }
 }
 

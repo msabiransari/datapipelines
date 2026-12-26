@@ -129,19 +129,6 @@ class SystemCredentialRepository(
             ) { rs, _ -> rs.getBoolean("live") }
             .singleOrNull() == true
 
-    /** Records an assertion id until the assertion expires; false means it was already used on some replica. */
-    fun consumeAssertion(
-        clientId: UUID,
-        jtiDigest: ByteArray,
-        expiresAt: Instant,
-    ): Boolean =
-        jdbc.update(
-            "INSERT INTO public.oauth_assertion_ids (client_id, jti_digest, consumed_at, expires_at) " +
-                "SELECT :client, :digest, pg_catalog.clock_timestamp(), :expiresAt " +
-                "WHERE CAST(:expiresAt AS timestamptz) > pg_catalog.clock_timestamp() ON CONFLICT DO NOTHING",
-            mapOf("client" to clientId, "digest" to jtiDigest, "expiresAt" to Timestamp.from(expiresAt)),
-        ) == 1
-
     private companion object {
         const val VALID_NOW = "valid_from <= pg_catalog.clock_timestamp() AND valid_until > pg_catalog.clock_timestamp()"
     }

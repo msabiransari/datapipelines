@@ -53,6 +53,8 @@ internal class IssuerStoreFixture(
     val codes = SystemCodeRepository(jdbc)
     val credentials = SystemCredentialRepository(jdbc)
     val grants = SystemGrantRepository(jdbc)
+    val families = OauthFamilyRepository(jdbc, OauthSide.SYSTEM)
+    val spentAssertions = OauthAssertionRepository(jdbc, OauthSide.SYSTEM)
     val keys = IssuerSigningKeyRepository(jdbc, OauthSide.SYSTEM)
     val issuer = IssuerSigningKeys(keys, IssuerKeyFactory(BoundSealer, OauthSide.SYSTEM))
 

@@ -12,12 +12,12 @@ import co.datapipelines.auth.oauth.ClientEndpoint
 import co.datapipelines.auth.oauth.IssuerKeyFactory
 import co.datapipelines.auth.oauth.IssuerSigningKeyRepository
 import co.datapipelines.auth.oauth.IssuerSigningKeys
+import co.datapipelines.auth.oauth.OauthBackend
 import co.datapipelines.auth.oauth.OauthError
 import co.datapipelines.auth.oauth.OauthSide
 import co.datapipelines.auth.oauth.PresentedSignIn
 import co.datapipelines.auth.oauth.RevokeOutcome
 import co.datapipelines.auth.oauth.RevokeRequest
-import co.datapipelines.auth.oauth.SystemOauthBackend
 import co.datapipelines.auth.oauth.TokenOutcome
 import co.datapipelines.auth.oauth.TokenRequest
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -425,7 +425,7 @@ class OauthProtocolRoutesTest {
     private fun revokeForm() = mapOf("token" to "a.b.c", "client_id" to CLIENT.toString())
 
     /** Records what reaches it and answers as scripted. */
-    class ScriptedBackend : SystemOauthBackend {
+    class ScriptedBackend : OauthBackend {
         val calls = CopyOnWriteArrayList<Any>()
         val signIns = CopyOnWriteArrayList<PresentedSignIn?>()
 

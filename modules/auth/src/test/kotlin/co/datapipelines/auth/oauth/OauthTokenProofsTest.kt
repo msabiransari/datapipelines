@@ -119,7 +119,7 @@ class OauthTokenProofsTest {
     private val client = UUID.randomUUID()
     private var usable = true
     private val assertions =
-        ClientAssertions { id, kid ->
+        ClientAssertions(OauthSide.SYSTEM) { id, kid ->
             ClientKeyRow(kid, KEY.toPublicJWK().toJSONString(), 3, usable).takeIf { id == client && kid == KEY.keyID }
         }
 

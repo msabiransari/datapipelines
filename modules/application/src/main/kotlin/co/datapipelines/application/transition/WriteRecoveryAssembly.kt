@@ -13,7 +13,7 @@ import co.datapipelines.application.oauth.IssuerKeyCommandApplier
 import co.datapipelines.application.oauth.IssuerKeyLimits
 import co.datapipelines.application.oauth.IssuerKeySide
 import co.datapipelines.application.oauth.IssuerSigningKeyLifecycle
-import co.datapipelines.application.oauth.SystemGrantClosures
+import co.datapipelines.application.oauth.OauthGrantClosures
 import co.datapipelines.application.oauth.SystemOauthActivation
 import co.datapipelines.auth.AuditEventSink
 import co.datapipelines.auth.business.BusinessAssignmentHoldWork
@@ -146,7 +146,7 @@ class WriteRecoveryAssembly private constructor(
     fun systemOauthActivation(spec: SystemOauthActivationSpec): SystemOauthActivation {
         // The receipts share this assembly's connection: a closure writes them and its transition in one transaction.
         val receipts = OauthRevocationRepository(parts.admissionFactory.jdbc, OauthSide.SYSTEM)
-        val closures = SystemGrantClosures(oauthClosures(receipts), OauthClosureDigests(parts.admissionDigests))
+        val closures = OauthGrantClosures(oauthClosures(receipts), OauthClosureDigests(parts.admissionDigests), OauthSide.SYSTEM)
         return SystemOauthActivation(spec.access, spec.sideAccess, spec.clearance, spec.ownerEpochs, closures)
     }
 
