@@ -122,6 +122,38 @@ class PostgresDesignRepository(
         operation: DesignTransition,
         actor: UUID,
     ): DesignHead {
+        val planned = inspect(address, expected, operation)
+        val (rows, head, selection) = planned
+        if (!planned.changes) return head
+        // Free a referenced draft before deleting it, while preserving one revision change per command.
+        val moved = if (operation == DesignTransition.PURGE && head.currentVersion == expected.version) rows.advance(selection) else null
+        writeStatus(rows, expected.version, operation, actor)
+        return moved ?: rows.advance(selection)
+    }
+
+    /** Compute the exact post-command pointers without updating a row, even for removal. */
+    fun plan(
+        address: DesignAddress,
+        expected: ExpectedDesign,
+        operation: DesignTransition,
+    ): DesignHead {
+        val plan = inspect(address, expected, operation)
+        val head = plan.head
+        return if (plan.changes) head.copy(revision = head.revision + 1, currentVersion = plan.selection) else head
+    }
+
+    private data class TransitionPlan(
+        val rows: DesignRows,
+        val head: DesignHead,
+        val selection: Int?,
+        val changes: Boolean,
+    )
+
+    private fun inspect(
+        address: DesignAddress,
+        expected: ExpectedDesign,
+        operation: DesignTransition,
+    ): TransitionPlan {
         if (operation != DesignTransition.SWITCH) requireAuthoring(address.kind)
         val rows = writer(address)
         val head = rows.head() ?: missing(address.kind)
@@ -129,11 +161,7 @@ class PostgresDesignRepository(
         if (head.revision != expected.revision || target.digest != expected.digest) conflict(address.kind)
         val selection = selected(rows, target, operation)
         admission.change(target, operation, selection)
-        if (unchanged(target, operation, selection)) return head
-        // Free a referenced draft before deleting it, while preserving one revision change per command.
-        val moved = if (operation == DesignTransition.PURGE && head.currentVersion == target.version) rows.advance(selection) else null
-        writeStatus(rows, target.version, operation, actor)
-        return moved ?: rows.advance(selection)
+        return TransitionPlan(rows, head, selection, !unchanged(target, operation, selection))
     }
 
     private fun selected(

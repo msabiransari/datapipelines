@@ -9,6 +9,7 @@ import co.datapipelines.application.pages.DesignCompilation
 import co.datapipelines.application.pages.DesignPinLookup
 import co.datapipelines.application.pages.DesignWriter
 import co.datapipelines.application.pages.PageReleaseService
+import co.datapipelines.application.pages.SelectionService
 import co.datapipelines.application.pages.ShapeReleaseService
 import co.datapipelines.application.promotion.PromotionStagedVersionRepository
 import co.datapipelines.auth.AuthMethod
@@ -62,6 +63,13 @@ class PagesAdmissionConfiguration {
 
     @Bean
     fun shapeReleaseService(commands: DesignCommands): ShapeReleaseService = ShapeReleaseService(commands)
+
+    @Bean
+    fun selectionService(
+        commands: DesignCommands,
+        pages: PageReleaseService,
+        shapes: ShapeReleaseService,
+    ): SelectionService = SelectionService(commands, pages, shapes)
 
     @Bean
     @org.springframework.context.annotation.DependsOn("designCompatibility")

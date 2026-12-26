@@ -7,6 +7,7 @@ import co.datapipelines.pages.DesignAdmission
 import co.datapipelines.pages.DesignHead
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.DesignOperation
+import co.datapipelines.pages.DesignReferences
 import co.datapipelines.pages.DesignRepository
 import co.datapipelines.pages.DesignStatus
 import co.datapipelines.pages.DesignTransition
@@ -88,6 +89,48 @@ class DesignCommands(
         return transition(address, expected, operation, actor)
     }
 
+    /** Preview the exact private pointer change. Commit repeats admission under the same writer discipline. */
+    fun plan(
+        address: DesignAddress,
+        expected: ExpectedDesign,
+        operation: DesignTransition,
+    ): DesignHead =
+        writer.locked(address) { db ->
+            val repository = store(db)
+            val version = addressed(repository, address, expected)
+            val projected = repository.plan(address, expected, operation)
+            checkPins(db, version, operation)
+            if (operation == DesignTransition.RELEASE || operation == DesignTransition.RESTORE) validateStored(db, version)
+            if (operation == DesignTransition.SWITCH) checkDirectSelection(selection, version)
+            projected
+        }
+
+    private fun validateStored(
+        db: Connection,
+        version: DesignVersion,
+    ): CompileResult.Compiled {
+        val address = version.head.address
+        val result = compilation.compile(db, address, DesignOperation.RELEASE, BodyOrigin.STORED, version.canonical)
+        val compiled = result.requireCandidate()
+        if (compiled.design.digest != version.digest) conflict(address.kind)
+        return compiled
+    }
+
+    private fun checkPins(
+        db: Connection,
+        version: DesignVersion,
+        operation: DesignTransition,
+    ) {
+        val head = version.head
+        if (head.address.kind != DesignKind.SHAPE || operation !in REMOVALS) return
+        val references = DesignReferences(db, head.address.workspaceId)
+        if (references.pagePins("shape", head.name, version.version).isNotEmpty() ||
+            references.stagedPagePins("shape", head.name, version.version)
+        ) {
+            throw DatapipelinesException(PagesErrorCodes.SHAPE_CONFLICT, "A retained page references this version")
+        }
+    }
+
     private fun transition(
         address: DesignAddress,
         expected: ExpectedDesign,
@@ -97,10 +140,9 @@ class DesignCommands(
         writer.locked(address) { db ->
             val repository = store(db)
             val version = addressed(repository, address, expected)
+            checkPins(db, version, operation)
             if (operation == DesignTransition.RELEASE || operation == DesignTransition.RESTORE) {
-                val result = compilation.compile(db, address, DesignOperation.RELEASE, BodyOrigin.STORED, version.canonical)
-                val compiled = result.requireCandidate()
-                if (compiled.design.digest != version.digest) conflict(address.kind)
+                val compiled = validateStored(db, version)
                 if (operation == DesignTransition.RELEASE) {
                     compilation.probe(address, compiled)?.let { failure ->
                         val details = failure.binding?.let { mapOf("binding" to it) }.orEmpty()
@@ -114,7 +156,7 @@ class DesignCommands(
             repository.transition(address, expected, operation, actor)
         }
 
-    private fun store(db: Connection): DesignRepository = PostgresDesignRepository(db, admission, authoring)
+    private fun store(db: Connection): PostgresDesignRepository = PostgresDesignRepository(db, admission, authoring)
 
     /** A sender re-resolves the exact frozen pins, including for a retry after a deployment change. */
     fun portable(
@@ -161,6 +203,8 @@ class DesignCommands(
         throw DatapipelinesException(code, "The design has changed")
     }
 }
+
+private val REMOVALS = setOf(DesignTransition.DISCARD, DesignTransition.PURGE)
 
 private fun CompileResult.requireCandidate(): CompileResult.Compiled =
     when (this) {
