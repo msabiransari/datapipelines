@@ -19,6 +19,7 @@ import co.datapipelines.pages.PagesPresentation
 import co.datapipelines.pages.PipelineResolution
 import co.datapipelines.pages.ReadOutcome
 import co.datapipelines.pages.ReadRequest
+import co.datapipelines.pages.ReleaseProbe
 import co.datapipelines.pages.ShapeResolution
 import co.datapipelines.pages.SourceReader
 import co.datapipelines.pages.TemporaryReason
@@ -43,6 +44,11 @@ class DesignCompilation(
     private val limits: DesignLimits,
     private val presentation: PagesPresentation,
 ) {
+    fun probe(
+        address: DesignAddress,
+        compiled: CompileResult.Compiled,
+    ) = ReleaseProbe(reader, projectedBytes = limits.maxProjectedBytes).check(address.workspaceId.toString(), compiled)
+
     fun compile(
         db: Connection,
         address: DesignAddress,

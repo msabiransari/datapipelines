@@ -8,6 +8,10 @@ import co.datapipelines.application.pages.DesignEdit
 import co.datapipelines.application.pages.DesignWriter
 import co.datapipelines.application.pages.PageReleaseService
 import co.datapipelines.application.pages.ShapeReleaseService
+import co.datapipelines.pages.CallerKind
+import co.datapipelines.pages.ColumnFact
+import co.datapipelines.pages.DescribeOutcome
+import co.datapipelines.pages.DescribeRequest
 import co.datapipelines.pages.DesignAddress
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.DesignLimits
@@ -17,11 +21,22 @@ import co.datapipelines.pages.ExpectedDesign
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PagesPresentations
+import co.datapipelines.pages.PagesType
+import co.datapipelines.pages.PagesValue
+import co.datapipelines.pages.PipelineParameter
 import co.datapipelines.pages.PostgresDesignRepository
+import co.datapipelines.pages.ProjectedRows
 import co.datapipelines.pages.ProtectedSelectionPort
+import co.datapipelines.pages.ReadOutcome
+import co.datapipelines.pages.ReadPurpose
+import co.datapipelines.pages.ReadRequest
 import co.datapipelines.pages.SelectionDecision
 import co.datapipelines.pages.SourceReader
+import co.datapipelines.pipeline.CreateLifecycle
+import co.datapipelines.pipeline.NewPipeline
 import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.pipeline.PipelineService
+import co.datapipelines.pipeline.WriteSurface
 import co.datapipelines.typesystem.DatapipelinesException
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
@@ -201,6 +216,279 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
                 }
             }
         }
+    }
+
+    private fun seedPipeline(
+        workspace: UUID,
+        name: String,
+    ): UUID {
+        val template = "$name.sql"
+        val id = UUID.randomUUID()
+        jdbc.update(
+            """
+            INSERT INTO templates (id, name, display_name, description, current_version, workspace_id, created_by)
+            VALUES (?, ?, 'Restore', '', 1, ?, ?)
+            """.trimIndent(),
+            id,
+            template,
+            workspace,
+            actor,
+        ) shouldBe 1
+        jdbc.update(
+            """
+            INSERT INTO template_versions (template_id, version, engine, dialect, is_library, imports_json,
+                body, body_hash, status, created_by, released_by, released_at)
+            VALUES (?, 1, 'freemarker', 'POSTGRES', FALSE, '[]'::jsonb, 'SELECT 1', 'restore-hash', 'RELEASED', ?, ?, NOW())
+            """.trimIndent(),
+            id,
+            actor,
+            actor,
+        ) shouldBe 1
+        val pipeline = NewPipeline(UUID.randomUUID(), name, "Read", "", actor)
+        val body =
+            """
+            {"schema_version":1,"name":"$name","display_name":"Read","description":"",
+             "nodes":[{"id":"n1","type":"DQL","source":"tempdb","template":{"id":"$template","version":1}}]}
+            """.trimIndent()
+        context
+            .getBean(
+                PipelineRepository::class.java,
+            ).create(workspace, pipeline, body, actor, CreateLifecycle.RELEASED, WriteSurface.SESSION)
+        return pipeline.id
+    }
+
+    private val lifecycle get() = context.getBean(PipelineService::class.java)
+
+    private fun discardPipeline(
+        workspace: UUID,
+        pipeline: UUID,
+    ) {
+        val outcome =
+            shouldThrow<DatapipelinesException> {
+                lifecycle.discardVersion(workspace, pipeline, 1, actor)
+            }
+        outcome.code shouldBe "pipeline.version.pinned"
+        jdbc.update(
+            """
+            UPDATE pipeline_versions SET status='DISCARDED', discarded_at=now(), discarded_by=?
+            WHERE pipeline_id=? AND version=1 AND status='RELEASED'
+            """.trimIndent(),
+            actor,
+            pipeline,
+        ) shouldBe 1
+    }
+
+    private fun directory(
+        bindings: Map<String, Pair<String, String>>,
+        paged: Boolean,
+    ): ByteArray {
+        val paging = if (paged) ""","paging":{"size":3,"offset_input":"start","limit_input":"take","order":["rank"]}""" else ""
+        val tables =
+            bindings.keys.joinToString(",") {
+                """{"id":"table_$it","component":"table@1","binding":"$it",
+                    "props":{"caption":"Rows","columns":[{"field":"question","label":"Question"}]}}"""
+            }
+        val definitions =
+            bindings.entries.joinToString(",") { (id, pins) ->
+                """"$id":{"pipeline":"${pins.first}@1","shape":"${pins.second}@1/public","fields":{"question":"q","answer":"a"},
+                    "inputs":{},"cardinality":"many","required":true$paging}"""
+            }
+        return """
+            {"name":"Directory","site":"community","route":"/directory","title":"Directory",
+            "metadata":{"description":"Directory","index":true},"layout":"single-column@1",
+            "theme":{"preset":"light"},"access_policy":"public-directory","slots":{"main":[$tables]},
+            "parameters":{},"bindings":{$definitions}}
+            """.trimIndent().toByteArray()
+    }
+
+    private class ObservedReader(
+        private val closed: Boolean,
+        private val preparing: Boolean = false,
+    ) : SourceReader {
+        var descriptions = 0
+            private set
+        val offsets = mutableListOf<Long>()
+
+        override fun describe(request: DescribeRequest): DescribeOutcome {
+            descriptions++
+            if (closed) return ClosedDesignReader().describe(request)
+            return DescribeOutcome.Described(
+                CallerKind.SQL,
+                listOf(PipelineParameter("start", PagesType.INTEGER, false), PipelineParameter("take", PagesType.INTEGER, false)),
+                setOf("start", "take"),
+                listOf(
+                    ColumnFact("q", PagesType.STRING, false),
+                    ColumnFact("a", PagesType.STRING, false),
+                    ColumnFact("rank", PagesType.INTEGER, false),
+                ),
+            )
+        }
+
+        override fun read(request: ReadRequest): ReadOutcome {
+            offsets.add(request.offset)
+            check(preparing) { "Restore executed a pipeline" }
+            request.purpose shouldBe ReadPurpose.PROBE
+            request.rowBound shouldBe 2
+            request.order shouldBe listOf("rank")
+            request.binds["start"] shouldBe PagesValue.Integral(request.offset)
+            request.binds["take"] shouldBe PagesValue.Integral(2)
+            val schema =
+                listOf(
+                    ColumnFact("q", PagesType.STRING, false),
+                    ColumnFact("a", PagesType.STRING, false),
+                    ColumnFact("rank", PagesType.INTEGER, false),
+                )
+            return ReadOutcome.Rows(
+                schema,
+                object : ProjectedRows {
+                    private var rank = request.offset
+
+                    override fun next(): Map<String, PagesValue?>? {
+                        if (rank >= request.offset + 2) return null
+                        rank++
+                        return mapOf(
+                            "rank" to PagesValue.Integral(rank),
+                            "question" to PagesValue.Text("Q"),
+                            "answer" to PagesValue.Text("A"),
+                        )
+                    }
+
+                    override fun close() = Unit
+                },
+            )
+        }
+    }
+
+    private fun checkRestore(
+        page: DesignAddress,
+        expected: ExpectedDesign,
+        describes: Int,
+        closed: Boolean = false,
+        refusal: String? = null,
+    ) {
+        val reader = ObservedReader(closed)
+        val observing = commands(reader)
+        if (refusal == null) {
+            restore(observing, page, expected)
+        } else {
+            refuse(observing, page, expected, refusal, if (refusal == "page.unavailable") 503 else 409)
+            read(page).status shouldBe DesignStatus.DISCARDED
+        }
+        reader.descriptions shouldBe describes
+        reader.offsets shouldBe emptyList<Long>()
+    }
+
+    @Test
+    fun `a single discarded pipeline is refused before describing it under either reader`() {
+        val workspace = workspace()
+        val setup = commands(ObservedReader(false, preparing = true))
+        val pipeline = seedPipeline(workspace, "restore/one")
+        release(setup, workspace, DesignKind.SHAPE, shapeBody)
+        val page = release(setup, workspace, DesignKind.PAGE, directory(mapOf("aa" to ("restore/one" to "FaqEntry")), false))
+        discard(setup, page)
+        discardPipeline(workspace, pipeline)
+        val request = expected(page)
+        for (closed in listOf(true, false)) {
+            checkRestore(page, request, 0, closed, "page.incompatible")
+        }
+    }
+
+    @Test
+    fun `restored pipeline permits a fresh retry with describe alone even when release probed two slices`() {
+        for (paged in listOf(false, true)) {
+            withClue("paging=$paged") {
+                val workspace = workspace()
+                val reader = ObservedReader(false, preparing = true)
+                val setup = commands(reader)
+                val pipeline = seedPipeline(workspace, "restore/one")
+                release(setup, workspace, DesignKind.SHAPE, shapeBody)
+                val page = release(setup, workspace, DesignKind.PAGE, directory(mapOf("aa" to ("restore/one" to "FaqEntry")), paged))
+                reader.offsets shouldBe if (paged) listOf(0L, 1L) else emptyList()
+                discard(setup, page)
+                discardPipeline(workspace, pipeline)
+                val request = expected(page)
+                checkRestore(page, request, 0, refusal = "page.incompatible")
+                lifecycle.restoreVersion(workspace, pipeline, 1)
+                checkRestore(page, request, 1, closed = true, refusal = "page.unavailable")
+                checkRestore(page, request, 1)
+            }
+        }
+    }
+
+    @Test
+    fun `each resolvable sibling is described in either order despite another binding losing its pin`() {
+        val live = "restore/one" to "FaqEntry"
+        val lost = "restore/two" to "FaqEntry"
+        val other = "restore/one" to "OtherEntry"
+        val rows = mapOf("first pipeline" to (lost to live), "last pipeline" to (live to lost), "last shape" to (live to other))
+        for ((row, pair) in rows) {
+            withClue(row) {
+                val workspace = workspace()
+                val setup = commands(ObservedReader(false, preparing = true))
+                seedPipeline(workspace, live.first)
+                release(setup, workspace, DesignKind.SHAPE, shapeBody)
+                val missing: (Boolean) -> Unit =
+                    if (pair.second == other) {
+                        val body = shapeBody.decodeToString().replace("FaqEntry", other.second)
+                        val shape = release(setup, workspace, DesignKind.SHAPE, body.toByteArray())
+                        val setMissing: (Boolean) -> Unit = { discarded -> if (discarded) discard(setup, shape) else restore(setup, shape) }
+                        setMissing
+                    } else {
+                        val id = seedPipeline(workspace, lost.first)
+                        val setMissing: (Boolean) -> Unit = { discarded ->
+                            if (discarded) discardPipeline(workspace, id) else lifecycle.restoreVersion(workspace, id, 1)
+                        }
+                        setMissing
+                    }
+                val page = release(setup, workspace, DesignKind.PAGE, directory(mapOf("aa" to pair.first, "zz" to pair.second), false))
+                discard(setup, page)
+                missing(true)
+                val request = expected(page)
+                checkRestore(page, request, 1, closed = true, refusal = "page.unavailable")
+                checkRestore(page, request, 1, refusal = "page.incompatible")
+                missing(false)
+                checkRestore(page, request, 2)
+            }
+        }
+    }
+
+    @Test
+    fun `even optional paging needs an available probe while a static page can release`() {
+        val workspace = workspace()
+        val reader = ObservedReader(false, preparing = true)
+        val setup = commands(reader)
+        seedPipeline(workspace, "restore/one")
+        release(setup, workspace, DesignKind.SHAPE, shapeBody)
+        for (required in listOf(false, true)) {
+            val address = DesignAddress(workspace, DesignKind.PAGE, UUID.randomUUID())
+            val text =
+                directory(mapOf("aa" to ("restore/one" to "FaqEntry")), true)
+                    .decodeToString()
+                    .replace("\"required\":true", "\"required\":$required")
+                    .replace("Directory", "Probe$required")
+                    .replace("/directory", "/probe-$required")
+            val body = text.toByteArray()
+            val edit = DesignEdit(address, actor, null)
+            setup.save(edit, body)
+            val request = expected(address)
+            val before = snapshot(address)
+            val isolated =
+                commands(
+                    object : SourceReader by reader {
+                        override fun read(request: ReadRequest): ReadOutcome = ClosedDesignReader().read(request)
+                    },
+                )
+            val failure =
+                shouldThrow<DatapipelinesException> {
+                    PageReleaseService(isolated).release(workspace, address.id, request, actor)
+                }
+            failure.code shouldBe "page.unavailable"
+            PagesErrorCodes.status(failure.code) shouldBe 503
+            snapshot(address) shouldBe before
+            read(address).status shouldBe DesignStatus.DRAFT
+            reader.offsets shouldBe emptyList<Long>()
+        }
+        release(setup, workspace, DesignKind.PAGE, PagesAuthorityFixtures.staticPage("/ok"))
     }
 
     private val shapeBody =

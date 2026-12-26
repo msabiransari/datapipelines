@@ -101,6 +101,12 @@ class DesignCommands(
                 val result = compilation.compile(db, address, DesignOperation.RELEASE, BodyOrigin.STORED, version.canonical)
                 val compiled = result.requireCandidate()
                 if (compiled.design.digest != version.digest) conflict(address.kind)
+                if (operation == DesignTransition.RELEASE) {
+                    compilation.probe(address, compiled)?.let { failure ->
+                        val details = failure.binding?.let { mapOf("binding" to it) }.orEmpty()
+                        throw DatapipelinesException(failure.code, "Page release probe failed", details)
+                    }
+                }
             }
             if (operation == DesignTransition.SWITCH && version.status == DesignStatus.RELEASED) {
                 checkDirectSelection(selection, version)
