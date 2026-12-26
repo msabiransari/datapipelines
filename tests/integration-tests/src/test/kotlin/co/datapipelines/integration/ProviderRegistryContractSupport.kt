@@ -27,6 +27,7 @@ import co.datapipelines.authorization.BusinessClientKind
 import co.datapipelines.authorization.ClientRegistry
 import co.datapipelines.authorization.ProviderRegistry
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.io.IOException
@@ -36,9 +37,10 @@ import java.time.Duration
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
-import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -253,51 +255,81 @@ internal object RegistryContractFixtures {
  * Every request the handler takes goes on a bounded record of path, arrival and answer, and [describe] says in one
  * line whether a request reached the stub at all.
  */
-internal class MultiIssuerStubIdp : AutoCloseable {
+internal class MultiIssuerStubIdp(
+    private val beforeWrite: () -> Unit = {},
+    private val afterResponse: () -> Unit = {},
+) : AutoCloseable {
     private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     private val executor =
         Executors.newFixedThreadPool(THREADS) { task ->
             Thread(task, "multi-issuer-stub-idp").apply { isDaemon = true }
         }
-    private val seen = ConcurrentLinkedDeque<SeenRequest>()
-    private val arrived = AtomicInteger()
+    private val lock = ReentrantLock()
+    private val completion = lock.newCondition()
+    private val seen = ArrayDeque<SeenRequest>()
+    private var arrived = 0
+    private var finished = 0
     val baseUrl: String get() = "http://127.0.0.1:${server.address.port}"
 
     fun issuer(slug: String): String = "$baseUrl/$slug"
 
     /** The requests the stub took, oldest first: the last [RECORD_LIMIT] of them. */
-    val recentRequests: List<SeenRequest> get() = seen.toList()
+    val recentRequests: List<SeenRequest> get() = lock.withLock { seen.toList() }
 
-    /** One line for a failure message: how many requests reached the stub and what became of the last few. */
-    fun describe(): String =
-        "stub idp requests=$arrived unanswered=${recentRequests.count { it.answeredAt == null }} last=" +
-            recentRequests.takeLast(DESCRIBE_LIMIT).joinToString(prefix = "[", postfix = "]") { entry ->
-                "${entry.path} arrived=${entry.arrivedAt} answered=${entry.answeredAt}"
+    fun awaitFinished(count: Int, timeoutMillis: Long): Boolean =
+        lock.withLock {
+            var remaining = TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+            while (finished < count && remaining > 0) {
+                remaining = completion.awaitNanos(remaining)
             }
+            finished >= count
+        }
+
+    /** Include pending and failed requests even when later answers have pushed them out of the tail. */
+    fun describe(): String =
+        lock.withLock {
+            val (unanswered, answered) = seen.partition { it.answeredAt == null }
+            val entries = unanswered.take(DESCRIBE_LIMIT) + answered.takeLast((DESCRIBE_LIMIT - unanswered.size).coerceAtLeast(0))
+            "stub idp requests=$arrived unanswered=${unanswered.size} last=" +
+                entries.joinToString(prefix = "[", postfix = "]") { it.description() }
+        }
 
     init {
-        server.createContext("/") { exchange ->
-            val path = exchange.requestURI.path
-            val entry = SeenRequest(path = path, arrivedAt = Instant.now())
-            record(entry)
-            try {
-                val body = bodyFor(path)
-                if (body == null) {
-                    exchange.sendResponseHeaders(404, -1)
-                    exchange.close()
-                } else {
-                    val bytes = body.toByteArray()
-                    exchange.responseHeaders.add("Content-Type", "application/json")
-                    exchange.sendResponseHeaders(200, bytes.size.toLong())
-                    exchange.responseBody.use { it.write(bytes) }
-                }
-                entry.answeredAt = Instant.now()
-            } catch (_: IOException) {
-                // The client left before its answer was written; the request stays on the record as unanswered.
-            }
-        }
+        server.createContext("/", ::handle)
         server.setExecutor(executor)
         server.start()
+    }
+
+    private fun handle(exchange: HttpExchange) {
+        val entry = SeenRequest(path = exchange.requestURI.path, arrivedAt = Instant.now())
+        record(entry)
+        try {
+            exchange.use {
+                beforeWrite()
+                respond(it, entry.path)
+            }
+            afterResponse()
+            lock.withLock { entry.answeredAt = Instant.now() }
+        } catch (failure: IOException) {
+            lock.withLock { entry.failed = failure.javaClass.simpleName }
+        } finally {
+            lock.withLock {
+                finished++
+                completion.signalAll()
+            }
+        }
+    }
+
+    private fun respond(exchange: HttpExchange, path: String) {
+        val body = bodyFor(path)
+        if (body == null) {
+            exchange.sendResponseHeaders(404, -1)
+        } else {
+            val bytes = body.toByteArray()
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
     }
 
     private fun bodyFor(path: String): String? =
@@ -326,9 +358,11 @@ internal class MultiIssuerStubIdp : AutoCloseable {
         }
 
     private fun record(entry: SeenRequest) {
-        arrived.incrementAndGet()
-        seen.addLast(entry)
-        while (seen.size > RECORD_LIMIT) seen.pollFirst()
+        lock.withLock {
+            arrived++
+            seen.addLast(entry)
+            if (seen.size > RECORD_LIMIT) seen.removeFirst()
+        }
     }
 
     override fun close() {
@@ -340,8 +374,15 @@ internal class MultiIssuerStubIdp : AutoCloseable {
     class SeenRequest(
         val path: String,
         val arrivedAt: Instant,
-        @Volatile var answeredAt: Instant? = null,
-    )
+    ) {
+        @Volatile var answeredAt: Instant? = null
+        @Volatile var failed: String? = null
+
+        fun description(): String {
+            val failure = failed?.let { " failed=$it" }.orEmpty()
+            return "$path arrived=$arrivedAt answered=$answeredAt$failure"
+        }
+    }
 
     companion object {
         internal const val RECORD_LIMIT = 64
