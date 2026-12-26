@@ -490,6 +490,7 @@ waived-for-cost co.datapipelines.pipeline.PipelineRestorePinsIntegrationTest  st
 waived-for-cost co.datapipelines.pipeline.PipelineServiceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.PipelineVersionBodiesIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.PipelineVersionNodesIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.pages.PostgresDesignRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.PreDeployScanQueriesTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.VersionBackfillMigrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.VersionLifecycleModelTest  starts a container or context: PostgreSQLContainer

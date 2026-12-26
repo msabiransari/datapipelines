@@ -3,7 +3,7 @@
 // text ports, the renderer adapters and the §7 diagnostics. Internal edges: `components` and `styles` (rendering),
 // `typesystem` (the strict body decoder), `locale` (the private en-US/UTC formatter until P9), `dependency-contract`
 // (DeclaredPin for every resolved pin) and `pipeline-contract` (the trusted context keys and the pipeline grammar).
-// No Spring, no repository: P2 onward supply the adapters behind the ports.
+// Pages owns the JDBC design repository. Application supplies its transaction and admission checks.
 //
 // pagesApiConsumer — a separate, non-friend source set compiled against the BUILT Pages JAR and Kotlin/JDK alone,
 // so a public signature that leaks a component model, a style token or a Locale type fails to compile at the call.
@@ -17,6 +17,11 @@ dependencies {
     implementation(project(":modules:dependency-contract"))
     implementation(project(":modules:pipeline-contract"))
     testImplementation(libs.jsoup) // Inspect the rendered filter options and navigation as decoded HTML attributes.
+
+    // Exercise the version store as the runtime login against the shipped PostgreSQL migrations.
+    testImplementation(libs.testcontainers.junit.jupiter)
+    testImplementation(libs.testcontainers.postgresql)
+    testImplementation(libs.postgresql)
 }
 
 val archive = tasks.named<Jar>("jar")
