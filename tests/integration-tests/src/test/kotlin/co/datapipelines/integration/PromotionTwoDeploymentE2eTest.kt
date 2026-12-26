@@ -1886,6 +1886,46 @@ class PromotionTwoDeploymentE2eTest {
         )
     }
 
+    @Test
+    @Order(96)
+    fun `a stock receiver selects the first saved page and serves its exact sample across restart`() {
+        val sample = PagesPromotionProbe(checkNotNull(dev), WORKSPACE_ID, UUID.fromString(ADMIN_USER_ID))
+        val page = sample.releaseSample()
+        val run = sample.promote(page.name, WORKSPACE)
+        assertEquals(null, run.stopped, "each signed step committed")
+        assertEquals(listOf("shape", "page"), run.applied.map { it.step.family.wire }, "the exact child travels first")
+        val release = run.applied.last().step.releases.single()
+        assertEquals(page.digest, release.bodyHash, "the sender planned the stored sample digest")
+        assertEquals(page.version, release.version, "the sender planned the exact release")
+        val reader = UUID.randomUUID()
+        val email = "$reader@saved.test"
+        uatJdbc.execute(
+            """
+            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active)
+            VALUES ('$reader', '$email', 'Reader', 'test', '$reader', TRUE)
+            """.trimIndent(),
+        )
+        uatJdbc.execute("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WORKSPACE_ID', '$reader', 'viewer')")
+        E2eSession.seedAuthenticator(postgresUat.jdbcUrl, postgresUat.username, postgresUat.password, reader.toString())
+        val token = E2eSession.jwt(SECRET, reader.toString(), email, WORKSPACE, seedAuthenticator = false)
+        val stored = sample.verifyReceiver(checkNotNull(uat), page, token)
+        checkNotNull(uat).close()
+        uat =
+            boot(
+                postgres = postgresUat,
+                redis = redisUat,
+                name = "uat",
+                authoring = false,
+                extra =
+                    arrayOf(
+                        "--datapipelines.deployment.promotion.server-key=$SERVER_KEY",
+                        "--datapipelines.endpoints.mutations-enabled=true",
+                    ),
+            )
+        portUat = portOf(uat)
+        assertEquals(stored, sample.verifyReceiver(checkNotNull(uat), page, token), "the same local page survives restart")
+    }
+
     /** One press through a relay scoped to it: the run tree, and per recorded push the family and entry versions. */
     private class Relayed(
         val tree: Map<String, Any?>,
