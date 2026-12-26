@@ -3,6 +3,7 @@ package co.datapipelines.web.ui.pages
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
 import co.datapipelines.pages.DesignStatus
+import co.datapipelines.pages.PagesTextKey
 import co.datapipelines.web.ui.ShellPage
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
@@ -54,6 +55,7 @@ class PagesUiController(
         model: Model,
     ): String {
         response.setHeader("Cache-Control", "private, no-store")
+        model.addAttribute("sampleLabel", PagesTextKey.DEMO_SAMPLE_DATA.english)
         model.addAttribute("pagesRoot", "/pages-admin/$workspaceId/pages")
         val rows =
             try {

@@ -2,7 +2,9 @@
 <html xmlns:th="http://www.thymeleaf.org"
       th:replace="~{layouts/default :: page(~{::content})}">
 <th:block th:fragment="content">
-  <section data-saved-pages th:attr="data-pages-root=${pagesRoot}">
+  <section hx-history="false" data-saved-pages th:attr="data-pages-root=${pagesRoot}">
+    <span hidden th:if="${detail}" data-nav-current="pages"
+          th:attr="data-nav-current-id=${choices[0].id},data-nav-current-path=${choices[0].name}"></span>
     <h1 th:text="${detail ? choices[0].name : 'Pages'}">Pages</h1>
     <p th:if="${unavailable == true}" role="status">Pages are temporarily unavailable. Try again shortly.</p>
     <p th:if="${unavailable != true and choices.empty}">No pages in this workspace.</p>
@@ -14,10 +16,10 @@
       </li>
     </ul>
     <div th:if="${selected != null}">
-      <h2>Saved sample</h2>
+      <h2 th:text="${sampleLabel}">Sample data</h2>
       <iframe sandbox="" referrerpolicy="no-referrer"
-              th:title="${selected.name + ' · Saved sample · ' + selected.version}"
-              th:src="${pagesRoot + '/' + selected.id + '/sample?version=' + selected.version + '&hash=' + selected.digest}"></iframe>
+              th:title="${selected.name + ' · ' + sampleLabel + ' · ' + selected.version}"
+              th:attr="data-saved-sample=${pagesRoot + '/' + selected.id + '/sample?version=' + selected.version + '&hash=' + selected.digest}"></iframe>
     </div>
   </section>
 </th:block>

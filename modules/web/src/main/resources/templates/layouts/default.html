@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en" xmlns:th="http://www.thymeleaf.org"
       th:with="csrfToken=${_csrf?.token}"
-      th:attr="data-theme=${activeTheme},data-dp-workspace=${activeWorkspace},data-dp-workspace-id=${activeWorkspaceId},data-dp-search-max-length=${searchMaxLength}"
+      th:attr="data-theme=${activeTheme},data-dp-workspace=${activeWorkspace},data-dp-workspace-id=${activeWorkspaceId},data-pages-failure=${pagesFailure},data-dp-search-max-length=${searchMaxLength}"
       th:fragment="page(content)">
 <head>
   <!--/* The CSRF token is DEFERRED: Spring Security writes the dp_csrf cookie the first time

@@ -30,7 +30,10 @@ class PagesSampleController(
     ) {
         val started = System.nanoTime()
         val address = DesignAddress(workspaceId, DesignKind.PAGE, id)
-        when (val result = saved.sample(address, SampleSelection.parse(request), started)) {
+        val selection = SampleSelection.parse(request)
+        val result = saved.sample(address, selection, started)
+        saved.verifyDisclosure(address, selection, started)
+        when (result) {
             is SampleResult.Document -> {
                 documents.send(response, result)
             }

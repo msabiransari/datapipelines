@@ -1,6 +1,5 @@
 package co.datapipelines.web.ui.pages
 
-import co.datapipelines.application.lens.PromoterLens
 import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.pages.DesignCompilation
 import co.datapipelines.pages.BodyOrigin
@@ -14,7 +13,6 @@ import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PostgresDesignRepository
 import co.datapipelines.pages.SampleResult
 import co.datapipelines.pipeline.ReadLens
-import co.datapipelines.web.api.currentPrincipal
 import co.datapipelines.web.config.PagesProperties
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
@@ -66,7 +64,7 @@ data class SavedChoice(
 @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 class SavedPages(
     private val jdbc: NamedParameterJdbcTemplate,
-    private val lens: PromoterLens,
+    private val access: PrivatePageAccess,
     private val properties: PagesProperties,
     private val compilation: DesignCompilation,
     private val compatibility: DesignCompatibility,
@@ -117,8 +115,7 @@ class SavedPages(
         return checkNotNull(
             jdbc.jdbcOperations.execute(
                 ConnectionCallback { db ->
-                    val saved = visible(db, address, selection.version, admitted)
-                    if (selection.hash != saved.digest) throw SampleRefusal(HttpServletResponse.SC_CONFLICT)
+                    val saved = checkedVersion(db, address, selection, admitted)
                     checkTime(start)
                     val candidate = compile(db, saved)
                     checkTime(start)
@@ -137,10 +134,34 @@ class SavedPages(
         )
     }
 
+    /** The caller has returned from the render transaction. Read new grants, pins and bytes in a fresh snapshot. */
+    fun verifyDisclosure(
+        address: DesignAddress,
+        selection: SampleSelection,
+        start: Long,
+    ) {
+        val admitted = authorized(address.workspaceId)
+        jdbc.jdbcOperations.execute(
+            ConnectionCallback { db ->
+                compile(db, checkedVersion(db, address, selection, admitted))
+            },
+        )
+        checkTime(start)
+    }
+
+    private fun checkedVersion(
+        db: Connection,
+        address: DesignAddress,
+        selection: SampleSelection,
+        admitted: ReadLens,
+    ): DesignVersion {
+        val saved = visible(db, address, selection.version, admitted)
+        if (selection.hash != saved.digest) throw SampleRefusal(HttpServletResponse.SC_CONFLICT)
+        return saved
+    }
+
     private fun authorized(workspace: UUID): ReadLens {
-        val principal = currentPrincipal()
-        if (principal.workspace?.id != workspace) throw SampleRefusal(HttpServletResponse.SC_NOT_FOUND)
-        val view = lens.viewFor(principal)
+        val view = access.view(workspace) ?: throw SampleRefusal(HttpServletResponse.SC_NOT_FOUND)
         val admitted = view.pages
         if (!view.pagesAvailable) throw SampleRefusal(HttpServletResponse.SC_SERVICE_UNAVAILABLE)
         return admitted

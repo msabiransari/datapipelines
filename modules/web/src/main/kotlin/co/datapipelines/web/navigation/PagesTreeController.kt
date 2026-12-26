@@ -1,8 +1,6 @@
 package co.datapipelines.web.navigation
 
-import co.datapipelines.application.lens.PromoterLens
 import co.datapipelines.application.pages.DesignBrowser
-import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
 import co.datapipelines.pipeline.NavigationFamily
@@ -10,6 +8,7 @@ import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.api.ApiResponse
 import co.datapipelines.web.api.currentPrincipal
+import co.datapipelines.web.ui.pages.PrivatePageAccess
 import org.springframework.http.CacheControl
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.GetMapping
@@ -21,7 +20,7 @@ import java.util.UUID
 /** Production System reads use just the request's selected workspace and the promotion view of this actor. */
 @RestController
 class PagesTreeController(
-    private val lens: PromoterLens,
+    private val access: PrivatePageAccess,
     private val designs: DesignBrowser,
 ) {
     private val projection = TreeProjection()
@@ -51,8 +50,8 @@ class PagesTreeController(
         query: String?,
         cursor: String?,
     ): ResponseEntity<ApiResponse<TreePage>> {
-        val principal = verifiedSession(workspaceId)
-        val view = lens.viewFor(principal)
+        val principal = currentPrincipal()
+        val view = access.view(workspaceId) ?: throw DatapipelinesException("workspace.not_found", "Workspace not found")
         val admitted = view.pages
         if (!view.pagesAvailable) {
             throw DatapipelinesException(PipelineErrorCodes.Navigation.VIEW_UNAVAILABLE, "Navigation view is unavailable; retry")
@@ -70,16 +69,5 @@ class PagesTreeController(
                 load = designs::navigation,
             )
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.of(tree))
-    }
-
-    private fun verifiedSession(workspaceId: UUID): co.datapipelines.auth.AuthenticatedPrincipal {
-        val principal = currentPrincipal()
-        if (principal.workspace?.id != workspaceId) {
-            throw DatapipelinesException("workspace.not_found", "Workspace not found")
-        }
-        if (principal.authMethod != AuthMethod.OIDC) {
-            throw DatapipelinesException(PipelineErrorCodes.Auth.SESSION_REQUIRED, "Navigation requires an interactive session")
-        }
-        return principal
     }
 }
