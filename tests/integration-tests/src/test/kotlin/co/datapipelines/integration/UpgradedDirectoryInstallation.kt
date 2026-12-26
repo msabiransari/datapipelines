@@ -46,6 +46,71 @@ internal class UpgradedInstallation(
 
     fun reconcile() = jdbc.execute(resource("db/reconciliation/V78__shared_login_directory_reconcile.sql").readText())
 
+    /**
+     * One start of the real `MetadataLoginGuard` (#1337 r17 X1): the public migration to the latest version, [beforeBusiness]
+     * where the provider import runs, the namespace backfill of every provider without a namespace at its current revision
+     * (written VERIFIED, as a reviewed import leaves it), then the Business migration and the reconciliation passes in the
+     * guard's own order. The guard is internal to the application module, so it is reached by name, as Flyway is.
+     */
+    fun start(
+        business: Boolean,
+        beforeBusiness: () -> Unit = {},
+    ) {
+        val guardType = Class.forName("co.datapipelines.config.MetadataLoginGuard")
+        val backfill: (javax.sql.DataSource) -> Unit = { JdbcTemplate(it).update(BACKFILL_NAMESPACES) }
+        val guard =
+            guardType
+                .getConstructor(
+                    String::class.java,
+                    javax.sql.DataSource::class.java,
+                    Boolean::class.javaPrimitiveType,
+                    Function0::class.java,
+                    Function1::class.java,
+                ).newInstance(
+                    MetadataLogins.RUNTIME,
+                    DriverManagerDataSource(ref.jdbcUrl, MetadataLogins.RUNTIME, ref.password),
+                    business,
+                    beforeBusiness,
+                    backfill,
+                )
+        val flyway = flyway("db/migration", target = null, schema = null)
+        try {
+            guardType.getMethod("migrate", flyway.javaClass).invoke(guard, flyway)
+        } catch (failure: java.lang.reflect.InvocationTargetException) {
+            throw failure.targetException
+        }
+    }
+
+    /** The readiness checkpoint, which only V78 writes as `v78_staged`. */
+    fun checkpointLabel(): String? =
+        jdbc.queryForObject("SELECT checkpoint FROM public.auth_directory_readiness WHERE singleton_key = 1", String::class.java)
+
+    /** The readiness row, whole, so [restoreReadiness] can put it back alone. */
+    fun readinessRow(): String? = jdbc.queryForObject("SELECT to_jsonb(r)::text FROM public.auth_directory_readiness r", String::class.java)
+
+    fun restoreReadiness(row: String) {
+        jdbc.update("DELETE FROM public.auth_directory_readiness") shouldBe 1
+        jdbc.update(
+            "INSERT INTO public.auth_directory_readiness " +
+                "SELECT * FROM jsonb_populate_record(NULL::public.auth_directory_readiness, ?::jsonb)",
+            row,
+        ) shouldBe 1
+    }
+
+    /** Each trace of a committed pass that `auth_directory_inventory_facts` reads, and the fact itself (#1337 r17 X1). */
+    fun passTraces(): Map<String, Boolean> =
+        TRACES.mapValues { (_, sql) -> jdbc.queryForObject(sql, Boolean::class.java) == true } +
+            (
+                "cutover_contradicted" to
+                    (
+                        jdbc.queryForObject(
+                            "SELECT (public.auth_directory_inventory_facts(r, FALSE)).cutover_contradicted " +
+                                "FROM public.auth_directory_readiness r",
+                            Boolean::class.java,
+                        ) == true
+                    )
+            )
+
     private val databaseName = ref.jdbcUrl.substringAfterLast('/').substringBefore('?')
 
     /** A second database with the same rows and IDs. Nothing may be connected to this one. */
@@ -455,6 +520,15 @@ internal class UpgradedInstallation(
         target: String,
         schema: String?,
     ) {
+        val flyway = flyway(location, target, schema)
+        flyway.javaClass.getMethod("migrate").invoke(flyway)
+    }
+
+    private fun flyway(
+        location: String,
+        target: String?,
+        schema: String?,
+    ): Any {
         val flywayType = Class.forName("org.flywaydb.core.Flyway")
         val config = flywayType.getMethod("configure").invoke(null)
 
@@ -467,14 +541,13 @@ internal class UpgradedInstallation(
             .getMethod("dataSource", String::class.java, String::class.java, String::class.java)
             .invoke(config, ref.jdbcUrl, MetadataLogins.MIGRATOR, ref.password)
         set("locations", Array<String>::class.java, arrayOf("filesystem:${resource(location).absolutePath}"))
-        set("target", String::class.java, target)
+        if (target != null) set("target", String::class.java, target)
         set("placeholders", Map::class.java, mapOf("runtimeRole" to MetadataLogins.RUNTIME))
         if (schema != null) {
             set("schemas", Array<String>::class.java, arrayOf(schema))
             set("defaultSchema", String::class.java, schema)
         }
-        val flyway = config.javaClass.getMethod("load").invoke(config)
-        flywayType.getMethod("migrate").invoke(flyway)
+        return config.javaClass.getMethod("load").invoke(config)
     }
 
     private fun resource(relative: String): File {
@@ -484,6 +557,28 @@ internal class UpgradedInstallation(
 
     private companion object {
         const val ERROR_CHARS = 2_000
+
+        /** The namespace each provider without one at its current revision gets, as the reviewed import writes it. */
+        const val BACKFILL_NAMESPACES =
+            "INSERT INTO public.auth_provider_namespaces (provider_id, provider_revision, namespace_kind, namespace_value, " +
+                "subject_rule_id, evidence_revision, state) SELECT p.id, p.revision, CASE p.protocol WHEN 'oidc' THEN 'oidc_issuer' " +
+                "ELSE 'oauth2_provider' END, CASE p.protocol WHEN 'oidc' THEN p.issuer_uri ELSE p.id::text END, 'test:rule', 'test:1', " +
+                "'VERIFIED' FROM public.auth_providers p WHERE NOT EXISTS (SELECT 1 FROM public.auth_provider_namespaces n " +
+                "WHERE n.provider_id = p.id AND n.provider_revision = p.revision)"
+
+        /** The traces, one query each, in the order the fact reads them. */
+        val TRACES =
+            linkedMapOf(
+                "reconciliation audit row" to
+                    "SELECT EXISTS (SELECT 1 FROM public.auth_directory_audit WHERE action = 'directory.reconciliation')",
+                "cutover record row" to
+                    "SELECT EXISTS (SELECT 1 FROM public.auth_directory_legacy_registrations WHERE source = 'cutover')",
+                "binding" to "SELECT EXISTS (SELECT 1 FROM public.auth_identity_bindings)",
+                "settled inventory row" to
+                    "SELECT EXISTS (SELECT 1 FROM public.auth_directory_inventory inv JOIN public.auth_directory_readiness r " +
+                    "ON inv.inventory_generation = r.inventory_generation WHERE inv.binding_id IS NOT NULL " +
+                    "OR inv.namespace_kind IS NOT NULL OR inv.provider_id IS NOT NULL)",
+            )
     }
 }
 
@@ -492,9 +587,9 @@ internal class DisputedInstallation(
     val db: UpgradedInstallation,
 ) {
     // The row that keeps the shared address is judged first, while the other twin's row still stores it.
-    private val upper = db.legacyUser("Twin@Example.test", "local", "twin-upper", id = UUID(0L, 1L))
-    private val lower = db.legacyUser("twin@example.test", "local", "twin-lower", id = UUID(0L, 2L))
-    private val robot = db.legacyUser("robot@keys.invalid", "local", "robot")
+    private val upper = db.legacyUser("Twin@Example.test", "local", "Twin@Example.test", id = UUID(0L, 1L))
+    private val lower = db.legacyUser("twin@example.test", "local", "twin@example.test", id = UUID(0L, 2L))
+    private val robot = db.legacyUser("robot@keys.invalid", "local", "robot@keys.invalid")
     val local = db.legacyUser("local@example.test", "local", "local@example.test")
     val returning = db.legacyUser("returning@example.test", "corp", "subject-returning")
     val disputedPeople = Triple(upper, lower, robot)
@@ -510,9 +605,9 @@ internal class DisputedInstallation(
 internal class UnrepresentableInstallation(
     val db: UpgradedInstallation,
 ) {
-    val noAt = db.legacyUser("no-at-sign", "local", "no-at")
-    val innerSpace = db.legacyUser("Inner Space@example.test", "local", "inner")
-    val tooLong = db.legacyUser("a".repeat(TOO_LONG_EMAIL) + "@example.test", "local", "long")
+    val noAt = db.legacyUser("no-at-sign", "local", "no-at-sign")
+    val innerSpace = db.legacyUser("Inner Space@example.test", "local", "Inner Space@example.test")
+    val tooLong = "a".repeat(TOO_LONG_EMAIL).let { db.legacyUser("$it@example.test", "local", "$it@example.test") }
     val blankSubject = db.legacyUser("blank.subject@example.test", "corp", "  ")
     val longSubject = db.legacyUser("Long.Subject@example.test", "corp", "s".repeat(TOO_LONG_SUBJECT))
     val ordinary = db.legacyUser("ordinary@example.test", "local", "ordinary@example.test")

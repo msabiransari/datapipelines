@@ -76,6 +76,12 @@ class OidcSuccessHandler(
     ) {
         val claims = identityClaims(authentication.principal)
         val registrationId = (authentication as OAuth2AuthenticationToken).authorizedClientRegistrationId
+        if (registrationId in UserService.RESERVED_PROVIDER_NAMES) {
+            // #1337 r17 X3 rule 5: a provider registered under a name the system writes itself (a database written by a build
+            // before V78) signs nobody in, before any lookup or creation. The answer does not say why.
+            rejectOidc(request, response, registrationId, reason = "provider_unavailable")
+            return
+        }
         val gate = signInGate
         if (gate == null) {
             signIn(claims, registrationId, pin = null, request, response)
@@ -319,7 +325,9 @@ class OidcSuccessHandler(
                 )
             }
         } catch (e: IdentityMismatchException) {
-            val reason = if (e.storedProvider == UserService.LOCAL_PROVIDER) LOCAL_ONLY_ACCOUNT else LINKED_TO_ANOTHER_CREDENTIAL
+            // #1337 r17 X3 rule 6: `local` is a local-only account only as a placeholder (its subject is its own address).
+            val localOnly = e.storedProvider == UserService.LOCAL_PROVIDER && userService.isLocalPlaceholderAccount(e.userId)
+            val reason = if (localOnly) LOCAL_ONLY_ACCOUNT else LINKED_TO_ANOTHER_CREDENTIAL
             refuseIdentityMismatch(request, response, provider, reason, e.userId, storedProvider = e.storedProvider)
             null
         } catch (e: DirectoryReservationConflictException) {

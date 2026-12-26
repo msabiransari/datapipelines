@@ -428,11 +428,17 @@ internal class MetadataLoginGuard(
             "SELECT (pg_catalog.to_regclass('$BUSINESS_SCHEMA.installation') IS NOT NULL)::text"
         private const val DIRECTORY_READINESS_EXISTS =
             "SELECT (pg_catalog.to_regclass('public.auth_directory_readiness') IS NOT NULL)::text"
+
+        // #1337 r17 X1: `v78_staged` has one writer, V78. This hold keeps it, so the first pass is still recognised as one
+        // on a Business-enabled upgrade; it sets the phase, the reason and the revision only.
         private const val HOLD_DIRECTORY_FOR_BUSINESS_ENABLEMENT =
             """
             UPDATE public.auth_directory_readiness
                SET phase = 'HELD',
-                   checkpoint = 'business_enablement_in_progress',
+                   checkpoint = CASE
+                       WHEN checkpoint = 'v78_staged' THEN checkpoint
+                       ELSE 'business_enablement_in_progress'
+                   END,
                    hold_reason = CASE
                        WHEN business_inventory_missing THEN 'missing_prior_business_inventory'
                        ELSE 'business_enablement_reconciliation'

@@ -135,6 +135,7 @@ waived-for-cost co.datapipelines.application.registry.BusinessEntryRecheckIntegr
 waived-for-cost co.datapipelines.application.registry.EntryBoundaryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.EntryWriterIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.SystemEntryRegistryIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.registry.SystemProviderReservedNameIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.SystemRegistryBindingPinIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.ManagedKeyReplayIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.NativeRedirectApprovalIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -509,10 +510,12 @@ waived-for-cost co.datapipelines.integration.RestoreBusinessMetadataContractTest
 waived-for-cost co.datapipelines.integration.RestoreProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.SharedLoginDirectoryAcceptanceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.SharedLoginDirectoryDowngradeBarrierIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.SharedLoginDirectoryFirstPassIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.SharedLoginDirectoryLossMatrixIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.SharedLoginDirectoryPermittedChangesIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.SharedLoginDirectoryReconciliationIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.SharedLoginDirectoryRecoveryIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.SharedLoginDirectoryReservedNameIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.SharedLoginInvitationRaceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.SharedLoginRefusalScopeIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.WorkspacesRekeyMigrationTest  starts a container or context: PostgreSQLContainer

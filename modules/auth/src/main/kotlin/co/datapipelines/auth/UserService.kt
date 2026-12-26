@@ -214,10 +214,11 @@ class UserService(
         // #215 A.6 — a key identity or the System actor is never claimable by a sign-in, whatever
         // its provider says: the kind is checked before the provider, so even a row somebody
         // flipped to the bootstrap placeholder by hand stays unclaimable.
+        // #1337 r17 X3 rule 6: the bootstrap placeholder is known by its subject too (its own address), never by the name alone.
         val compatible =
             stored.isHuman &&
                 (
-                    stored.provider == BOOTSTRAP_PROVIDER ||
+                    (stored.provider == BOOTSTRAP_PROVIDER && isPlaceholderLogin(stored.provider, stored.providerSubject, stored.email)) ||
                         (stored.provider == provider && stored.providerSubject == providerSubject)
                 )
         if (!compatible) {
@@ -661,6 +662,11 @@ class UserService(
     /** Cached (D13, ~60s) `users` snapshot — backs the API-key principal without a per-request query. */
     fun snapshot(id: UUID): User? = authCache.user(id) { userRepository.findById(it) }
 
+    /** Whether the account is a local placeholder login ([isPlaceholderLogin] with [LOCAL_PROVIDER]), read fresh. */
+    fun isLocalPlaceholderAccount(id: UUID): Boolean =
+        userRepository.findById(id)?.let { it.provider == LOCAL_PROVIDER && isPlaceholderLogin(it.provider, it.providerSubject, it.email) }
+            ?: false
+
     /**
      * The row user administration may see and act on (#215 A3): a PERSON. A key identity or the
      * System actor answers null — "no such user" — on every user-admin route, before any mutation,
@@ -888,6 +894,28 @@ class UserService(
          * [SYSTEM_PROVIDER] is: an OIDC provider named `key` could otherwise link to the row.
          */
         const val KEY_PROVIDER = "key"
+
+        /**
+         * The four `users.provider` values the system writes itself. No provider is registered under one (V78 section 13,
+         * `SystemProviderPlans`, `AuthProviderConfigImporter`), and a provider that already is signs nobody in
+         * (`OidcSuccessHandler`, #1337 r17 X3).
+         */
+        val RESERVED_PROVIDER_NAMES: Set<String> = setOf(BOOTSTRAP_PROVIDER, LOCAL_PROVIDER, SYSTEM_PROVIDER, KEY_PROVIDER)
+
+        /**
+         * Whether a stored login is a placeholder the system wrote (#1337 r17 X3 rule 6, the Kotlin side of V78's
+         * `auth_directory_placeholder_login`): the name is [BOOTSTRAP_PROVIDER] or [LOCAL_PROVIDER] AND the subject is the
+         * row's own address, as stored or trimmed and lower-cased (every placeholder writer stores the normalized address). A
+         * row with one of the names and any other subject is an external credential and is never treated as a placeholder.
+         * The provider-name half of the SQL definition is the sign-in gate's: a provider under a reserved name signs nobody in.
+         */
+        fun isPlaceholderLogin(
+            provider: String,
+            providerSubject: String,
+            email: String,
+        ): Boolean =
+            (provider == BOOTSTRAP_PROVIDER || provider == LOCAL_PROVIDER) &&
+                (providerSubject == email || normalize(providerSubject) == normalize(email))
 
         /** A key identity's `users.email`: `<key id>@keys.invalid` — RFC 2606, unresolvable by construction. */
         fun identityEmail(keyId: String): String = "${keyId.lowercase()}@$KEY_IDENTITY_DOMAIN"

@@ -3854,12 +3854,13 @@ class FlywayMigrationIntegrationTest {
     }
 
     @Test
-    fun `emits no triggers but the four of the lake catalog`() {
+    fun `emits no triggers but the four of the lake catalog and the reserved-name guard`() {
         // metadata-db.md §2/§7.2: updated_at is application-maintained. A generator
         // that "helpfully" adds a BEFORE UPDATE trigger contradicts the spec.
-        // The ONE exception is V53's (#785, dp-lake design record §8a): the lease fence on both Iceberg catalog
+        // The exceptions are V53's (#785, dp-lake design record §8a): the lease fence on both Iceberg catalog
         // tables and the revision log on iceberg_tables. They guard writes made by a library DP does not control,
-        // which no application-side check can reach. Exactly these four, named; any other trigger stays red.
+        // which no application-side check can reach. And V78's reserved-name guard on auth_providers (#1337 r18 D1),
+        // which refuses a registration ID and writes nothing. Exactly these five, named; any other trigger stays red.
         val triggers =
             query(
                 """
@@ -3873,6 +3874,7 @@ class FlywayMigrationIntegrationTest {
 
         triggers shouldContainExactlyInAnyOrder
             listOf(
+                "auth_providers.trg_auth_providers_reserved_registration_id",
                 "iceberg_namespace_properties.dp_fence",
                 "iceberg_tables.dp_fence",
                 "iceberg_tables.dp_revlog",

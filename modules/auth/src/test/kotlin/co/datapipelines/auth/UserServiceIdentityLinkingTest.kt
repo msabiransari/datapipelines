@@ -53,6 +53,43 @@ class UserServiceIdentityLinkingTest {
     }
 
     @Test
+    fun `a bootstrap row stored with the address in another case is still the placeholder`() {
+        every { userRepository.findByEmail(email) } returns
+            stored(provider = UserService.BOOTSTRAP_PROVIDER, subject = " Alice@Company.COM ")
+
+        service.findOrCreateByEmail(email, "Alice", null, "keycloak", subject).created shouldBe false
+
+        verify(exactly = 1) { userRepository.updateIdentity(id = userId, any(), any(), provider = "keycloak", providerSubject = subject) }
+    }
+
+    /**
+     * #1337 r17 X3 rule 6 (U7): a row named `bootstrap` whose subject is not its own address is not a placeholder the system
+     * wrote; it is an external credential, refused like any other, and nothing is rewritten.
+     */
+    @Test
+    fun `a bootstrap row whose subject is not its own address is not claimable`() {
+        every { userRepository.findByEmail(email) } returns stored(provider = UserService.BOOTSTRAP_PROVIDER, subject = "ext-sub")
+
+        val refused =
+            shouldThrow<IdentityMismatchException> {
+                service.findOrCreateByEmail(email, "Alice", null, "keycloak", subject)
+            }
+
+        refused.storedProvider shouldBe UserService.BOOTSTRAP_PROVIDER
+        verify(exactly = 0) { userRepository.updateIdentity(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `the placeholder test reads the name and the subject together`() {
+        UserService.isPlaceholderLogin(UserService.BOOTSTRAP_PROVIDER, email, email) shouldBe true
+        UserService.isPlaceholderLogin(UserService.LOCAL_PROVIDER, "ALICE@company.com", email) shouldBe true
+        UserService.isPlaceholderLogin(UserService.LOCAL_PROVIDER, "sub-1", email) shouldBe false
+        UserService.isPlaceholderLogin(UserService.BOOTSTRAP_PROVIDER, "sub-1", email) shouldBe false
+        UserService.isPlaceholderLogin("keycloak", email, email) shouldBe false
+        UserService.isPlaceholderLogin(UserService.SYSTEM_PROVIDER, email, email) shouldBe false
+    }
+
+    @Test
     fun `the same identity refreshes the profile, exactly as before`() {
         every { userRepository.findByEmail(email) } returns stored(provider = "keycloak", subject = subject)
 
