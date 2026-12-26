@@ -81,9 +81,9 @@ class ProviderMetadataRenewalBusinessIntegrationTest {
 
         val approvals =
             rig.system
-                .listEntryApprovals(admin, sysProvider.id)
-                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<List<EntryApprovalView>>>()
-                .value
+                .listEntryApprovals(admin, sysProvider.id, cursor = null)
+                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<EntryPage<EntryApprovalView>>>()
+                .value.items
         approvals.single { it.approvalId == approval.approvalId }.state shouldBe EntryStates.ACTIVE
 
         // Business-only row resolves for BUSINESS while SYSTEM still answers provider_system_disabled.
