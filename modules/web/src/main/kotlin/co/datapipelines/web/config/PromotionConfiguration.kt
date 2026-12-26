@@ -304,7 +304,8 @@ class PromotionConfiguration {
         // L5 — the `dashboard` key's bindings: the walk's only read behind the lens.
         dashboardKeyBindings: co.datapipelines.application.dashboards.DashboardKeyBindingRepository,
         registry: PromotableFamilyRegistry,
-    ): PromotableViews = PromotableViews(storedReleases, client, dashboards, dashboardKeyBindings, registry)
+        designs: co.datapipelines.application.pages.DesignBrowser,
+    ): PromotableViews = PromotableViews(storedReleases, client, dashboards, dashboardKeyBindings, registry, designs)
 
     /**
      * #523 (§B) — the planner's reads of this server for one press: names, RELEASED numbers, one release's raw tree. The

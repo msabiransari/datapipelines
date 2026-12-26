@@ -17,6 +17,7 @@ import co.datapipelines.pages.DesignAddress
 import co.datapipelines.pages.DesignAdmission
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.DesignOperation
+import co.datapipelines.pages.DesignSlice
 import co.datapipelines.pages.DesignStatus
 import co.datapipelines.pages.DesignTransition
 import co.datapipelines.pages.DesignVersion
@@ -24,6 +25,7 @@ import co.datapipelines.pages.ExpectedDesign
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.PostgresDesignRepository
+import co.datapipelines.pages.PrivateDesignIndex
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.guard.WriterBusy
 import io.kotest.assertions.throwables.shouldThrow
@@ -122,6 +124,47 @@ class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
         val first = compile(PagesAuthorityFixtures.staticPage("/first"), target.workspaceId)
         writer.locked(target) {
             PostgresDesignRepository(it, admissionFor(target.workspaceId), authoring = true).saveDraft(target, first, null, actor)
+        }
+    }
+
+    @Test
+    fun `private design names are scoped before deriving folders counts and peer releases`() {
+        source.connection.use { db ->
+            db.autoCommit = false
+            try {
+                val store = PostgresDesignRepository(db, admissionFor(workspace), authoring = true)
+                val design = compile(PagesAuthorityFixtures.staticPage("/private"))
+                val name = store.saveDraft(address, design, null, actor).name
+                val narrow = setOf(name)
+                val search = DesignSlice("", name, "", 2)
+                PrivateDesignIndex.count(db, workspace, true) shouldBe 1
+                PrivateDesignIndex.count(db, workspace, false) shouldBe 0
+                PrivateDesignIndex.level(db, workspace, narrow, true, search) shouldBe emptyList()
+                PrivateDesignIndex.level(db, workspace, null, true, search).single().draft shouldBe 1
+                val draft = requireNotNull(store.find(address, 1))
+                val released =
+                    store.transition(
+                        address,
+                        ExpectedDesign(1, draft.digest, draft.head.revision),
+                        DesignTransition.RELEASE,
+                        actor,
+                    )
+                PrivateDesignIndex.count(db, workspace, false) shouldBe 1
+                PrivateDesignIndex.newer(db, workspace, DesignKind.PAGE, emptyMap()) shouldBe narrow
+                PrivateDesignIndex.newer(db, workspace, DesignKind.PAGE, mapOf(name to 1)) shouldBe emptySet()
+                PrivateDesignIndex.newer(db, workspace, DesignKind.SHAPE, emptyMap()) shouldBe emptySet()
+                val leaf = PrivateDesignIndex.level(db, workspace, narrow, false, search).single()
+                leaf.id shouldBe address.id
+                leaf.version shouldBe 1
+                leaf.draft shouldBe null
+                PrivateDesignIndex.level(db, UUID.randomUUID(), narrow, true, search) shouldBe emptyList()
+                PrivateDesignIndex.level(db, workspace, emptySet(), true, search.copy(search = null)) shouldBe emptyList()
+                store.transition(address, ExpectedDesign(1, draft.digest, released.revision), DesignTransition.DISCARD, actor)
+                PrivateDesignIndex.newer(db, workspace, DesignKind.PAGE, emptyMap()) shouldBe emptySet()
+                PrivateDesignIndex.level(db, workspace, narrow, true, search) shouldBe emptyList()
+            } finally {
+                db.rollback()
+            }
         }
     }
 

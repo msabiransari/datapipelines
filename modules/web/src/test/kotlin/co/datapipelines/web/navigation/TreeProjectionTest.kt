@@ -19,6 +19,21 @@ class TreeProjectionTest {
     private val actor = UUID.randomUUID()
     private val rows = List(201) { index -> NavigationRow("scope/a/match_$index", "Display $index", UUID.randomUUID(), 1, null) }
 
+    @Test
+    fun `Pages destinations carry only the selected workspace and resource and cursors remain view scoped`() {
+        val first =
+            projection.page(NavigationFamily.PAGES, workspace, actor, ReadLens.Everything, "scope", "scope", "match", null) { rows }
+        val leaves = first.nodes.filter { it.kind == "artifact" }
+        leaves.size shouldBe NavigationRequest.PAGE_SIZE
+        leaves.forEach { it.href shouldBe "/pages-admin/$workspace/pages/${it.resourceId}" }
+        val after = requireNotNull(first.nextCursor)
+        shouldThrow<DatapipelinesException> {
+            projection.page(NavigationFamily.PAGES, workspace, actor, ReadLens.NOTHING, "scope", "scope", "match", after) {
+                error("a cursor crossed views")
+            }
+        }
+    }
+
     /** #758: identical input/expected vectors live in reusable-tree.test.mjs. */
     @Test
     fun `tree query whitespace vectors reach the loader and query echo normalized`() {

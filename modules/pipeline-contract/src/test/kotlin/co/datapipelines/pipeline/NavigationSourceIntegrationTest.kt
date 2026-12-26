@@ -38,8 +38,9 @@ class NavigationSourceIntegrationTest {
         jdbc.update("DELETE FROM users WHERE id = :id", mapOf("id" to actor))
     }
 
+    // Pages uses PrivateDesignIndex over workspace-scoped keys, exercised in PagesDesignStoreE2eTest.
     @ParameterizedTest
-    @EnumSource(NavigationFamily::class)
+    @EnumSource(NavigationFamily::class, mode = EnumSource.Mode.EXCLUDE, names = ["PAGES"])
     fun `one level continues all folders and leaves past 200 without grandchildren`(family: NavigationFamily) {
         seedContext()
         repeat(LARGE_LEVEL) { index ->
@@ -58,7 +59,7 @@ class NavigationSourceIntegrationTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NavigationFamily::class)
+    @EnumSource(NavigationFamily::class, mode = EnumSource.Mode.EXCLUDE, names = ["PAGES"])
     fun `name search covers every match and display name but never description or a foreign workspace`(family: NavigationFamily) {
         seedContext()
         repeat(LARGE_LEVEL) { index -> insert(family, "scope/deep/match_${index.toString().padStart(3, '0')}") }
@@ -91,7 +92,7 @@ class NavigationSourceIntegrationTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NavigationFamily::class)
+    @EnumSource(NavigationFamily::class, mode = EnumSource.Mode.EXCLUDE, names = ["PAGES"])
     fun `narrowing excludes hidden folder metadata and drafts before paging`(family: NavigationFamily) {
         seedContext()
         insert(family, "scope/visible/leaf")
@@ -108,7 +109,7 @@ class NavigationSourceIntegrationTest {
      * `current_version` and names the draft; a narrowing view emits released metadata only.
      */
     @ParameterizedTest
-    @EnumSource(NavigationFamily::class)
+    @EnumSource(NavigationFamily::class, mode = EnumSource.Mode.EXCLUDE, names = ["PAGES"])
     fun `a released current version beside a newer draft lists the release and names the draft`(family: NavigationFamily) {
         seedContext()
         insertVersions(family, "scope/pair", listOf(1 to RELEASED, 2 to DRAFT), current = 1)
@@ -127,7 +128,7 @@ class NavigationSourceIntegrationTest {
      * draft and no current version is listed through that draft.
      */
     @ParameterizedTest
-    @EnumSource(NavigationFamily::class)
+    @EnumSource(NavigationFamily::class, mode = EnumSource.Mode.EXCLUDE, names = ["PAGES"])
     fun `an all-discarded entity is absent and a discarded release beside a draft lists the draft`(family: NavigationFamily) {
         seedContext()
         insertVersions(family, "scope/gone", listOf(1 to DISCARDED), current = null)
@@ -149,7 +150,7 @@ class NavigationSourceIntegrationTest {
      * is the escaping of the prefix, not the `ESCAPE` clause itself.)
      */
     @ParameterizedTest
-    @EnumSource(NavigationFamily::class)
+    @EnumSource(NavigationFamily::class, mode = EnumSource.Mode.EXCLUDE, names = ["PAGES"])
     fun `underscore and percent in a root or parent folder are literal`(family: NavigationFamily) {
         seedContext()
         insert(family, "scope/a_b/inside")

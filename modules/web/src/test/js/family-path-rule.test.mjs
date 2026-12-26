@@ -8,9 +8,10 @@ import { familyForPath } from "../../main/resources/static/js/tree/sidebar-state
 const require = createRequire(import.meta.url);
 const shell = require("../../main/resources/static/js/shell.js");
 const rows = JSON.parse(readFileSync(new URL("../resources/shell/family-path-rule.json", import.meta.url), "utf8"));
-const FLOOR = 96;
+const workspace = "123e4567-e89b-12d3-a456-426614174000";
+const FLOOR = 106;
 const sections = [...new Set(rows.map(row => row.section).filter(Boolean))];
-const families = ["pipelines", "templates", "dashboards", "visualizations", "parameter-sets"];
+const families = ["pipelines", "templates", "dashboards", "visualizations", "parameter-sets", "pages"];
 
 // Exercise persistent-navigation's public htmx seam, without exporting or copying its regex.
 // The DOM double has no page assets; every preparation fetch is fulfilled locally.
@@ -22,13 +23,13 @@ window.DpSession = require("../../main/resources/static/js/session.js");
 globalThis.location = new URL("http://app.test/pipelines");
 globalThis.document = {
   body,
-  documentElement: { dataset: { dpWorkspaceId: "parity" } },
+  documentElement: { dataset: { dpWorkspaceId: workspace } },
   getElementById: id => id === "app-main" ? main : null,
 };
 globalThis.DOMParser = class {
   parseFromString() {
     return { getElementById: id => id === "app-main" ? main : null,
-      documentElement: { dataset: { dpWorkspaceId: "parity" } } };
+      documentElement: { dataset: { dpWorkspaceId: workspace } } };
   }
 };
 let fetches = 0;
@@ -53,14 +54,14 @@ test("shared family path fixture has a non-vacuous coverage floor", () => {
 
 test("shell active section agrees with the shared family path fixture", () => {
   for (const row of rows) {
-    assert.deepEqual(sections.filter(section => shell.isActiveSection(section, row.path)),
+    assert.deepEqual(sections.filter(section => shell.isActiveSection(section, row.path, workspace)),
       row.section === null ? [] : [row.section], `shell path=${row.path}`);
   }
 });
 
 test("sidebar family agrees with the shared family path fixture", () => {
   for (const row of rows) {
-    assert.equal(familyForPath(row.path, families), row.family, `sidebar path=${row.path}`);
+    assert.equal(familyForPath(row.path, families, workspace), row.family, `sidebar path=${row.path}`);
   }
 });
 

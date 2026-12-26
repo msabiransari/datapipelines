@@ -32,7 +32,7 @@ class FamilyInventoryTest {
     private val workspace = UUID.randomUUID()
 
     @ParameterizedTest
-    @EnumSource(NavigationFamily::class)
+    @EnumSource(NavigationFamily::class, mode = EnumSource.Mode.EXCLUDE, names = ["PAGES"])
     fun `repository read failures are unavailable and never zeros`(family: NavigationFamily) {
         val failure = DataAccessResourceFailureException("read failed")
         every { pipelines.inventory(workspace, any()) } throws failure
@@ -57,7 +57,10 @@ class FamilyInventoryTest {
         every { visualizations.inventory(workspace, v) } returns counts
         every { sets.inventory(workspace, s) } returns counts
         val view = LensedView(p, t, parameterSets = s, visualizations = v, dashboards = d)
-        NavigationFamily.entries.forEach { service.forFamily(it, workspace, view) shouldBe InventoryResult.Available(counts) }
+        (NavigationFamily.entries - NavigationFamily.PAGES).forEach {
+            service.forFamily(it, workspace, view) shouldBe InventoryResult.Available(counts)
+        }
+        service.forFamily(NavigationFamily.PAGES, workspace, view) shouldBe InventoryResult.Unavailable(FamilyInventory.UNREADABLE)
         verify(exactly = 1) {
             pipelines.inventory(workspace, p)
             templates.inventory(workspace, t)
@@ -98,7 +101,7 @@ class FamilyInventoryTest {
      * family answered through another family's arm (or another family's repository) misses the stub and fails.
      */
     @ParameterizedTest
-    @EnumSource(NavigationFamily::class)
+    @EnumSource(NavigationFamily::class, mode = EnumSource.Mode.EXCLUDE, names = ["PAGES"])
     fun `each family's charts read its own repository with its own lens, once`(family: NavigationFamily) {
         val empty = ChartInventory.empty(NOW, ACTIVE_DAYS)
         every { pipelines.charts(workspace, P, NOW, ACTIVE_DAYS) } returns empty
@@ -121,7 +124,7 @@ class FamilyInventoryTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NavigationFamily::class)
+    @EnumSource(NavigationFamily::class, mode = EnumSource.Mode.EXCLUDE, names = ["PAGES"])
     fun `a chart read failure is unavailable and never zeros`(family: NavigationFamily) {
         val failure = DataAccessResourceFailureException("read failed")
         every { pipelines.charts(workspace, any(), any(), any()) } throws failure
@@ -170,6 +173,7 @@ class FamilyInventoryTest {
             NavigationFamily.DASHBOARDS -> dashboards to D
             NavigationFamily.VISUALIZATIONS -> visualizations to V
             NavigationFamily.PARAMETER_SETS -> sets to S
+            NavigationFamily.PAGES -> error("No public overview for Pages")
         }
 
     private companion object {

@@ -1,3 +1,4 @@
+import { pagePath } from "./tree/sidebar-state.mjs";
 import { preparePage, mountPage } from "./page-assets.mjs";
 
 // A family page or its overview (#556/#579–#582: the menu links /overview/<family>). An unmatched
@@ -20,7 +21,7 @@ function notice(message) {
 document.body.addEventListener("htmx:confirm", async event => {
   const detail = event.detail; const anchor = detail?.elt;
   const destinationURL = detail?.path ? new URL(detail.path, location.href) : null;
-  if (detail?.verb !== "get" || anchor?.tagName !== "A" || destinationURL?.origin !== location.origin || !FAMILIES.test(destinationURL.pathname) ||
+  if (detail?.verb !== "get" || anchor?.tagName !== "A" || destinationURL?.origin !== location.origin || !(FAMILIES.test(destinationURL.pathname) || pagePath(destinationURL.pathname, document.documentElement.dataset.dpWorkspaceId)) ||
       anchor.closest('[hx-boost="false"]')) return;
   event.preventDefault(); pending?.abort(); const controller = new AbortController(); pending = controller;
   const own = ++generation;

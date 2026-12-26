@@ -540,6 +540,7 @@ class OverviewDashboardsE2eTest {
                 DashboardRepository(jdbc),
                 VisualizationRepository(jdbc),
                 ParameterSetRepository(jdbc),
+                io.mockk.mockk<co.datapipelines.application.pages.DesignBrowser>(relaxed = true),
             )
     }
 

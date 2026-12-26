@@ -71,7 +71,7 @@ function mount(family) {
    if the browser is on screen. Called on load, after every settled swap and history
    restore, and when the browser is shown or hidden. */
 function sync() {
-  const family = familyForPath(location.pathname, families);
+  const family = familyForPath(location.pathname, families, workspace);
   const changed = family !== active;
   active = family;
   if (browser) browser.hidden = !family;

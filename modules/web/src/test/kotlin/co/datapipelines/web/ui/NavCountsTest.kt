@@ -34,6 +34,7 @@ class NavCountsTest {
             NavigationFamily.DASHBOARDS to 4,
             NavigationFamily.VISUALIZATIONS to 12,
             NavigationFamily.PARAMETER_SETS to 3,
+            NavigationFamily.PAGES to 17,
         )
 
     private val counts =
@@ -50,7 +51,7 @@ class NavCountsTest {
 
     @Test
     fun `every family's live catalog size lands on its own property`() {
-        counts.forWorkspace(workspace) shouldBe NavCounts.Counts(9, 27, dashboards = 4, visualizations = 12, parameterSets = 3)
+        counts.forWorkspace(workspace) shouldBe NavCounts.Counts(9, 27, dashboards = 4, visualizations = 12, parameterSets = 3, pages = 17)
         reads.map { it.first }.toSet() shouldBe NavigationFamily.entries.toSet()
         reads.map { it.second }.toSet() shouldBe setOf(workspace)
     }
@@ -121,6 +122,27 @@ class NavCountsTest {
     }
 
     @Test
+    fun `a narrowed or unavailable Pages view invokes no live design count in either overload`() {
+        val narrow = LensedView(ReadLens.Everything, ReadLens.Everything, pages = ReadLens.Only(setOf("q", "help/q")), shapes = null)
+        val absent = LensedView(ReadLens.Everything, ReadLens.Everything, pages = null, shapes = ReadLens.Everything)
+        absent.pages shouldBe ReadLens.NOTHING
+        absent.unavailableFamilies shouldBe setOf("page")
+        narrow.shapes shouldBe ReadLens.NOTHING
+        narrow.unavailableFamilies shouldBe setOf("shape")
+        counts.forWorkspace(workspace, narrow).pages shouldBe 2
+        counts.forWorkspace(workspace) { narrow }.pages shouldBe 2
+        counts.forWorkspace(workspace, absent).pages shouldBe null
+        counts.forWorkspace(workspace) { absent }.pages shouldBe null
+        val empty = LensedView(ReadLens.Everything, ReadLens.Everything, pages = ReadLens.NOTHING)
+        counts.forWorkspace(workspace, empty).pages shouldBe 0
+        counts.forWorkspace(workspace) { empty }.pages shouldBe 0
+        reads.filter { it.first == NavigationFamily.PAGES } shouldBe emptyList()
+        reads.count { it.first == NavigationFamily.PIPELINES } shouldBe 6
+        counts.forWorkspace(workspace).pages shouldBe 17
+        reads.count { it.first == NavigationFamily.PAGES } shouldBe 1
+    }
+
+    @Test
     fun `a narrowed arm answers the size of its admitted set over the live count`() {
         val view = LensedView(ReadLens.Only(setOf("a/x", "a/y")), ReadLens.Everything, dashboards = ReadLens.Only(emptySet()))
 
@@ -177,7 +199,8 @@ class NavCountsTest {
         rendered.dashboards shouldBe 0
         rendered.parameterSets shouldBe 3
         asked shouldBe 1
-        reads.size shouldBe NavigationFamily.entries.size
+        reads.map { it.first }.toSet() shouldBe
+            setOf(NavigationFamily.TEMPLATES, NavigationFamily.VISUALIZATIONS, NavigationFamily.PARAMETER_SETS)
     }
 
     @Test

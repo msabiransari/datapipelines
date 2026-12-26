@@ -68,6 +68,7 @@ class FamilyInventory(
                     NavigationFamily.TEMPLATES -> templates.inventory(workspaceId, view.templates)
                     NavigationFamily.DASHBOARDS -> dashboards.inventory(workspaceId, view.dashboards)
                     NavigationFamily.VISUALIZATIONS -> visualizations.inventory(workspaceId, view.visualizations)
+                    NavigationFamily.PAGES -> return InventoryResult.Unavailable(UNREADABLE)
                     NavigationFamily.PARAMETER_SETS -> parameterSets.inventory(workspaceId, view.parameterSets)
                 }
             InventoryResult.Available(inventory)
@@ -102,6 +103,7 @@ class FamilyInventory(
                     NavigationFamily.TEMPLATES -> templates.charts(workspaceId, view.templates, now, activeDays)
                     NavigationFamily.DASHBOARDS -> dashboards.charts(workspaceId, view.dashboards, now, activeDays)
                     NavigationFamily.VISUALIZATIONS -> visualizations.charts(workspaceId, view.visualizations, now, activeDays)
+                    NavigationFamily.PAGES -> return ChartsResult.Unavailable(UNREADABLE)
                     NavigationFamily.PARAMETER_SETS -> parameterSets.charts(workspaceId, view.parameterSets, now, activeDays)
                 }
             ChartsResult.Available(charts)

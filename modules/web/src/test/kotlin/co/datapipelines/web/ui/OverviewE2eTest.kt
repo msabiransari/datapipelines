@@ -199,9 +199,9 @@ class OverviewE2eTest {
      * released with a draft and one discarded; every object was created now.
      */
     @ParameterizedTest
-    @EnumSource(NavigationFamily::class)
+    @EnumSource(NavigationFamily::class, mode = EnumSource.Mode.EXCLUDE, names = ["PAGES"])
     fun `each family's chart group is its own seeded lifecycle, weeks and actively developed`(family: NavigationFamily) {
-        NavigationFamily.entries.forEach(::seedFamily)
+        (NavigationFamily.entries - NavigationFamily.PAGES).forEach(::seedFamily)
         val now = Instant.now()
         val fresh = family.ordinal + 1L
         val charts = familyCharts(family, ReadLens.Everything, now)

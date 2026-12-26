@@ -65,10 +65,12 @@ class AppShellAdvice(
     fun currentUser(): User? = principal()?.let { userRepository.findById(it.userId) }
 
     @ModelAttribute("crumbGroup")
-    fun crumbGroup(request: HttpServletRequest): String? = AppNav.crumbFor(request.requestURI)?.first
+    fun crumbGroup(request: HttpServletRequest): String? =
+        AppNav.crumbFor(request.requestURI, principal()?.workspace?.id?.toString())?.first
 
     @ModelAttribute("crumbPage")
-    fun crumbPage(request: HttpServletRequest): String? = AppNav.crumbFor(request.requestURI)?.second
+    fun crumbPage(request: HttpServletRequest): String? =
+        AppNav.crumbFor(request.requestURI, principal()?.workspace?.id?.toString())?.second
 
     // The palette swatches in the avatar menu: every vendored theme that is not one of the
     // three MODES the Appearance segment already offers. VendoredThemes.names() returns all

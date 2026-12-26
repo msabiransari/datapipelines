@@ -145,7 +145,7 @@ class PromotionStoredReleasesStatementCountTest {
         workspace: UUID,
         size: Int,
     ) {
-        NavigationFamily.entries.forEach { family ->
+        (NavigationFamily.entries - NavigationFamily.PAGES).forEach { family ->
             (1..size).forEach { index ->
                 val statuses = List(RELEASES) { "RELEASED" } + if (index == 1) listOf("DRAFT") else emptyList()
                 val current =

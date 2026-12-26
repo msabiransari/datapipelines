@@ -7,9 +7,15 @@
  * hosts; a family's overview (#556: `/overview/<family>`) belongs to the family. Derived,
  * never stored (record §3 rules 4–6): null on any other page.
  */
-export function familyForPath(path, families) {
+/** A design belongs only to its selected workspace and exact private parent route. */
+export function pagePath(path, workspace) {
+  const match = /^\/pages-admin\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\/pages(?:\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})?$/.exec(path.split("?")[0]);
+  return !!match && match[1] === workspace;
+}
+
+export function familyForPath(path, families, workspace) {
   if (typeof path !== "string" || !path) return null;
-  return families.find(family => ownsPath(`/${family}`, path) || ownsPath(`/overview/${family}`, path)) ?? null;
+  return families.find(family => family === "pages" ? pagePath(path, workspace) : ownsPath(`/${family}`, path) || ownsPath(`/overview/${family}`, path)) ?? null;
 }
 
 function ownsPath(prefix, path) {

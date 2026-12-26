@@ -574,5 +574,65 @@
     "section": null,
     "family": null,
     "ticketed": false
+  },
+  {
+    "path": "/pages-admin/123e4567-e89b-12d3-a456-426614174000/pages",
+    "section": "/pages",
+    "family": "pages",
+    "ticketed": true
+  },
+  {
+    "path": "/pages-admin/123e4567-e89b-12d3-a456-426614174000/pages/223e4567-e89b-12d3-a456-426614174000",
+    "section": "/pages",
+    "family": "pages",
+    "ticketed": true
+  },
+  {
+    "path": "/pages-admin/123e4567-e89b-12d3-a456-426614174000/pages/223e4567-e89b-12d3-a456-426614174000?version=2",
+    "section": "/pages",
+    "family": "pages",
+    "ticketed": true
+  },
+  {
+    "path": "/pages-admin/123e4567-e89b-12d3-a456-426614174000/pages/223e4567-e89b-12d3-a456-426614174000/sample",
+    "section": null,
+    "family": null,
+    "ticketed": false
+  },
+  {
+    "path": "/pages-admin/123e4567-e89b-12d3-a456-426614174000/pages/bad",
+    "section": null,
+    "family": null,
+    "ticketed": false
+  },
+  {
+    "path": "/pages-admin/123e4567-e89b-12d3-a456-426614174000/pages-near",
+    "section": null,
+    "family": null,
+    "ticketed": false
+  },
+  {
+    "path": "/pages-admin/223e4567-e89b-12d3-a456-426614174000/pages",
+    "section": null,
+    "family": null,
+    "ticketed": false
+  },
+  {
+    "path": "/pages/catalog",
+    "section": null,
+    "family": null,
+    "ticketed": false
+  },
+  {
+    "path": "/overview/pages",
+    "section": null,
+    "family": null,
+    "ticketed": false
+  },
+  {
+    "path": "/pages",
+    "section": null,
+    "family": null,
+    "ticketed": false
   }
 ]

@@ -183,7 +183,7 @@ class FamilyRecentE2eTest {
         counted.forFamily(NavigationFamily.PIPELINES, workspace, LensedView.EVERYTHING) shouldBe
             RecentResult.Unavailable("Recently updated could not be read.")
         // #579–#582: every family has an adapter, so every overview renders its Recently updated section.
-        NavigationFamily.entries.filterNot { counted.supports(it) } shouldBe emptyList()
+        NavigationFamily.entries.filterNot { counted.supports(it) } shouldBe listOf(NavigationFamily.PAGES)
     }
 
     /** Fact 6's parity: on one snapshot the browser header's count is the inventory's A + B + C. */
@@ -342,6 +342,7 @@ class FamilyRecentE2eTest {
                 DashboardRepository(jdbc),
                 VisualizationRepository(jdbc),
                 ParameterSetRepository(jdbc),
+                io.mockk.mockk<co.datapipelines.application.pages.DesignBrowser>(relaxed = true),
             )
     }
 }

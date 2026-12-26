@@ -104,6 +104,7 @@ class UiConfig {
         dashboards: co.datapipelines.visualization.DashboardRepository,
         visualizations: co.datapipelines.visualization.VisualizationRepository,
         parameterSets: co.datapipelines.parameters.ParameterSetRepository,
+        designs: co.datapipelines.application.pages.DesignBrowser,
     ): NavCounts =
         NavCounts(
             mapOf(
@@ -112,6 +113,7 @@ class UiConfig {
                 co.datapipelines.pipeline.NavigationFamily.DASHBOARDS to { dashboards.countAll(it) },
                 co.datapipelines.pipeline.NavigationFamily.VISUALIZATIONS to { visualizations.countAll(it) },
                 co.datapipelines.pipeline.NavigationFamily.PARAMETER_SETS to { parameterSets.countAll(it) },
+                co.datapipelines.pipeline.NavigationFamily.PAGES to { designs.count(it) },
             ),
         )
 

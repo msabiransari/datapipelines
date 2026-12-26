@@ -1,9 +1,11 @@
 package co.datapipelines.web.config
 
+import co.datapipelines.application.pages.DesignBrowser
 import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.promotion.PromotionStagedVersionRepository
 import co.datapipelines.pages.DesignInventory
 import co.datapipelines.pages.DesignKind
+import co.datapipelines.pipeline.AuthoringGuard
 import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -14,6 +16,13 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 /** The pre-migration inventory is provisional. No private Pages consumer can bypass this bean on normal boot. */
 @Configuration(proxyBeanMethods = false)
 class PagesAdmissionConfiguration {
+    @Bean
+    @org.springframework.context.annotation.DependsOn("designCompatibility")
+    fun designBrowser(
+        jdbc: NamedParameterJdbcTemplate,
+        guard: AuthoringGuard,
+    ): DesignBrowser = DesignBrowser(jdbc.jdbcOperations, guard.developmentPosture)
+
     @Bean
     @org.springframework.context.annotation.DependsOn("designCompatibility")
     fun designDraftInventory(jdbc: NamedParameterJdbcTemplate): DesignDraftInventory = DesignDraftInventory(jdbc.jdbcOperations)

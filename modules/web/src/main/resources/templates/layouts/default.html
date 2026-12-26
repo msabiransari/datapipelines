@@ -225,10 +225,10 @@
        browserFamily selects only the five tree families from that answer. Other sections
        keep their menu highlight but render the browser hidden. -->
   <div class="app-shell" th:classappend="${authenticated} ? null : 'app-shell-anon'"
-       th:with="activeItem=${T(co.datapipelines.web.ui.AppNav).INSTANCE.activeFor(currentPath)},
+       th:with="activeItem=${T(co.datapipelines.web.ui.AppNav).INSTANCE.activeFor(currentPath, activeWorkspaceId)},
                 activeSection=${activeItem?.section},
-                browserFamily=${activeSection != null and #lists.contains({'/pipelines', '/templates', '/dashboards', '/visualizations', '/parameter-sets'}, activeSection) ? #strings.substring(activeSection, 1) : null},
-                browserLabel=${browserFamily == 'pipelines' ? 'Pipelines' : (browserFamily == 'templates' ? 'Templates' : (browserFamily == 'dashboards' ? 'Dashboards' : (browserFamily == 'visualizations' ? 'Visualizations' : (browserFamily == 'parameter-sets' ? 'Parameter Sets' : 'resources'))))}">
+                browserFamily=${activeSection != null and #lists.contains({'/pipelines', '/templates', '/dashboards', '/visualizations', '/parameter-sets', '/pages'}, activeSection) ? #strings.substring(activeSection, 1) : null},
+                browserLabel=${browserFamily == 'pipelines' ? 'Pipelines' : (browserFamily == 'templates' ? 'Templates' : (browserFamily == 'dashboards' ? 'Dashboards' : (browserFamily == 'visualizations' ? 'Visualizations' : (browserFamily == 'parameter-sets' ? 'Parameter Sets' : (browserFamily == 'pages' ? 'Pages' : 'resources')))))}">
 
     <!-- 110 §A, #554: the primary menu — the SAME element at every width. 202px expanded,
          64px compact (`rail-collapsed`, the `dp-rail` preference, stamped pre-paint by
@@ -358,6 +358,10 @@
              data-nav-group="Explore" data-nav-label="Parameter Sets"
              th:classappend="${browserFamily == 'parameter-sets'} ? 'active' : null"
              th:attr="aria-current=${browserFamily == 'parameter-sets'} ? 'page' : null"><svg class="ds-icon ds-icon-sm" aria-hidden="true" focusable="false"><use href="/vendor/icons/lucide-sprite.svg#sliders-horizontal"></use></svg><span class="app-rail-label">Parameter Sets</span></a>
+          <a th:if="${activeWorkspaceId != null}" th:href="@{/pages-admin/{id}/pages(id=${activeWorkspaceId})}" class="app-nav-link" data-nav-section="/pages"
+             data-nav-group="Explore" data-nav-label="Pages"
+             th:classappend="${browserFamily == 'pages'} ? 'active' : null"
+             th:attr="aria-current=${browserFamily == 'pages'} ? 'page' : null"><svg class="ds-icon ds-icon-sm" aria-hidden="true" focusable="false"><use href="/vendor/icons/lucide-sprite.svg#file"></use></svg><span class="app-rail-label">Pages</span></a>
         </div>
 
         <div class="app-nav-group" role="group" aria-labelledby="app-nav-group-operate">
@@ -453,7 +457,8 @@
            aria-labelledby="app-browser-title"
            th:attr="hidden=${browserFamily == null} ? 'hidden' : null">
       <div class="app-browser-head">
-        <h2 class="app-browser-title" id="app-browser-title"><span data-browser-family="pipelines" th:attr="hidden=${browserFamily != 'pipelines'} ? 'hidden' : null">Pipelines</span><span data-browser-family="templates" th:attr="hidden=${browserFamily != 'templates'} ? 'hidden' : null">Templates</span><span data-browser-family="dashboards" th:attr="hidden=${browserFamily != 'dashboards'} ? 'hidden' : null">Dashboards</span><span data-browser-family="visualizations" th:attr="hidden=${browserFamily != 'visualizations'} ? 'hidden' : null">Visualizations</span><span data-browser-family="parameter-sets" th:attr="hidden=${browserFamily != 'parameter-sets'} ? 'hidden' : null">Parameter Sets</span></h2>
+        <h2 class="app-browser-title" id="app-browser-title"><span data-browser-family="pipelines" th:attr="hidden=${browserFamily != 'pipelines'} ? 'hidden' : null">Pipelines</span><span data-browser-family="templates" th:attr="hidden=${browserFamily != 'templates'} ? 'hidden' : null">Templates</span><span data-browser-family="dashboards" th:attr="hidden=${browserFamily != 'dashboards'} ? 'hidden' : null">Dashboards</span><span data-browser-family="visualizations" th:attr="hidden=${browserFamily != 'visualizations'} ? 'hidden' : null">Visualizations</span><span data-browser-family="parameter-sets" th:attr="hidden=${browserFamily != 'parameter-sets'} ? 'hidden' : null">Parameter Sets</span>
+        <span th:if="${activeWorkspaceId != null}" data-browser-family="pages" th:attr="hidden=${browserFamily != 'pages'} ? 'hidden' : null">Pages</span></h2>
         <!-- The admitted count (NavCounts: the catalog size, a lensed principal's admitted set):
              omitted, never zeroed, when it is not known (record §3). -->
         <span class="app-browser-count" data-browser-family="pipelines" th:if="${navCounts?.pipelines != null}" th:attr="hidden=${browserFamily != 'pipelines'} ? 'hidden' : null"><span th:text="${navCounts.pipelines}">0</span><span class="app-visually-hidden"> pipelines</span></span>
@@ -461,6 +466,7 @@
         <span class="app-browser-count" data-browser-family="dashboards" th:if="${navCounts?.dashboards != null}" th:attr="hidden=${browserFamily != 'dashboards'} ? 'hidden' : null"><span th:text="${navCounts.dashboards}">0</span><span class="app-visually-hidden"> dashboards</span></span>
         <span class="app-browser-count" data-browser-family="visualizations" th:if="${navCounts?.visualizations != null}" th:attr="hidden=${browserFamily != 'visualizations'} ? 'hidden' : null"><span th:text="${navCounts.visualizations}">0</span><span class="app-visually-hidden"> visualizations</span></span>
         <span class="app-browser-count" data-browser-family="parameter-sets" th:if="${navCounts?.parameterSets != null}" th:attr="hidden=${browserFamily != 'parameter-sets'} ? 'hidden' : null"><span th:text="${navCounts.parameterSets}">0</span><span class="app-visually-hidden"> parameter sets</span></span>
+        <span class="app-browser-count" data-browser-family="pages" th:if="${activeWorkspaceId != null and navCounts?.pages != null}" th:attr="hidden=${browserFamily != 'pages'} ? 'hidden' : null"><span th:text="${navCounts.pages}">0</span><span class="app-visually-hidden"> pages</span></span>
         <button type="button" id="browser-hide" class="app-icon-button app-browser-hide"
                 aria-controls="app-browser" aria-label="Hide resource browser" title="Hide resource browser">
           <svg class="ds-icon ds-icon-sm" aria-hidden="true" focusable="false"><use href="/vendor/icons/lucide-sprite.svg#chevron-left"></use></svg>
@@ -480,6 +486,8 @@
            th:attr="data-nav-workspace=${activeWorkspace},hidden=${browserFamily != 'visualizations'} ? 'hidden' : null"></div>
       <div class="app-nav-tree app-browser-tree" id="nav-tree-parameter-sets" data-nav-tree="parameter-sets" data-browser-family="parameter-sets" data-browser-label="Parameter Sets" data-browser-glyph="sliders-horizontal"
            th:attr="data-nav-workspace=${activeWorkspace},hidden=${browserFamily != 'parameter-sets'} ? 'hidden' : null"></div>
+      <div th:if="${activeWorkspaceId != null}" class="app-nav-tree app-browser-tree" id="nav-tree-pages" data-nav-tree="pages" data-browser-family="pages" data-browser-label="Pages" data-browser-glyph="file"
+           th:attr="data-nav-workspace=${activeWorkspace},hidden=${browserFamily != 'pages'} ? 'hidden' : null"></div>
       <!-- View all is the explicit catalog action (record §3 rule 1). Refresh is the tree's own,
            beside its search (tree/component.mjs), so the column carries one control of that name. -->
       <div class="app-browser-foot">
@@ -488,6 +496,7 @@
         <a th:href="@{/dashboards}" class="app-browser-all" data-browser-family="dashboards" th:attr="hidden=${browserFamily != 'dashboards'} ? 'hidden' : null"><svg class="ds-icon ds-icon-sm" aria-hidden="true" focusable="false"><use href="/vendor/icons/lucide-sprite.svg#layout-grid"></use></svg><span>View all dashboards</span></a>
         <a th:href="@{/visualizations}" class="app-browser-all" data-browser-family="visualizations" th:attr="hidden=${browserFamily != 'visualizations'} ? 'hidden' : null"><svg class="ds-icon ds-icon-sm" aria-hidden="true" focusable="false"><use href="/vendor/icons/lucide-sprite.svg#layout-grid"></use></svg><span>View all visualizations</span></a>
         <a th:href="@{/parameter-sets}" class="app-browser-all" data-browser-family="parameter-sets" th:attr="hidden=${browserFamily != 'parameter-sets'} ? 'hidden' : null"><svg class="ds-icon ds-icon-sm" aria-hidden="true" focusable="false"><use href="/vendor/icons/lucide-sprite.svg#layout-grid"></use></svg><span>View all parameter sets</span></a>
+        <a th:if="${activeWorkspaceId != null}" th:href="@{/pages-admin/{id}/pages(id=${activeWorkspaceId})}" class="app-browser-all" data-browser-family="pages" th:attr="hidden=${browserFamily != 'pages'} ? 'hidden' : null"><svg class="ds-icon ds-icon-sm" aria-hidden="true" focusable="false"><use href="/vendor/icons/lucide-sprite.svg#file"></use></svg><span>View all pages</span></a>
         <button type="button" id="browser-width-reset" class="app-icon-button"
                 aria-label="Reset resource browser width" title="Reset resource browser width">
           <svg class="ds-icon ds-icon-sm" aria-hidden="true" focusable="false"><use href="/vendor/icons/lucide-sprite.svg#rotate-ccw"></use></svg>

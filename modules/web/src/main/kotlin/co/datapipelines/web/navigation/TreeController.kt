@@ -10,6 +10,7 @@ import co.datapipelines.pipeline.NavigationRequest
 import co.datapipelines.pipeline.NavigationRow
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineService
+import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.pipeline.TemplateReviewMarks
 import co.datapipelines.templates.TemplateService
@@ -152,14 +153,7 @@ class TreeController(
         if (view.unavailable != null) {
             throw DatapipelinesException(PipelineErrorCodes.Navigation.VIEW_UNAVAILABLE, "Navigation view is unavailable; retry")
         }
-        val admitted =
-            when (family) {
-                NavigationFamily.PIPELINES -> view.pipelines
-                NavigationFamily.TEMPLATES -> view.templates
-                NavigationFamily.DASHBOARDS -> view.dashboards
-                NavigationFamily.VISUALIZATIONS -> view.visualizations
-                NavigationFamily.PARAMETER_SETS -> view.parameterSets
-            }
+        val admitted = admittedFor(family, view)
         val load: (NavigationRequest) -> List<NavigationRow> =
             when (family) {
                 NavigationFamily.PIPELINES -> pipelines::navigation
@@ -167,6 +161,7 @@ class TreeController(
                 NavigationFamily.DASHBOARDS -> dashboards::navigation
                 NavigationFamily.VISUALIZATIONS -> visualizations::navigation
                 NavigationFamily.PARAMETER_SETS -> parameters::navigation
+                NavigationFamily.PAGES -> error("Pages use the workspace-confined tree")
             }
         val needsReview: ((List<TreeNode>) -> Set<String>)? =
             if (family == NavigationFamily.TEMPLATES) { artifacts -> retired(workspace, artifacts) } else null
@@ -179,6 +174,19 @@ class TreeController(
      * listed version — the rows the lens already admitted, so a narrowing lens is asked about the
      * released versions it lists, the answer the catalog row gives the same caller.
      */
+    private fun admittedFor(
+        family: NavigationFamily,
+        view: co.datapipelines.application.lens.LensedView,
+    ): ReadLens =
+        when (family) {
+            NavigationFamily.PIPELINES -> view.pipelines
+            NavigationFamily.TEMPLATES -> view.templates
+            NavigationFamily.DASHBOARDS -> view.dashboards
+            NavigationFamily.VISUALIZATIONS -> view.visualizations
+            NavigationFamily.PARAMETER_SETS -> view.parameterSets
+            NavigationFamily.PAGES -> error("Pages use the workspace-confined tree")
+        }
+
     private fun retired(
         workspace: UUID,
         artifacts: List<TreeNode>,

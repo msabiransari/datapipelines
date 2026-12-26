@@ -69,6 +69,7 @@ object AppNav {
             // promoter through the lens), so it rides no advice boolean either. The item links the
             // flat catalog page; its lazy tree lives in the resource browser (#554).
             Item("/parameter-sets", "Parameter Sets", EXPLORE),
+            Item("/pages", "Pages", EXPLORE),
             Item("/executions", "Executions", OPERATE),
             // #9 slice 2: every member reads schedules (`schedule.read`), so unlike Executions
             // the item is drawn for every role — a promoter reads through the lens.
@@ -90,10 +91,13 @@ object AppNav {
      * (`/login`, `/settings`, an error page) — the breadcrumb then falls back to the page's
      * own title and no rail item is highlighted, which is exactly what those screens want.
      */
-    fun activeFor(path: String?): Item? {
+    fun activeFor(
+        path: String?,
+        workspaceId: String? = null,
+    ): Item? {
         if (path.isNullOrBlank()) return null
         return ITEMS
-            .filter { matches(it.section, path) }
+            .filter { matches(it.section, path, workspaceId) }
             .maxByOrNull { it.section.length }
     }
 
@@ -105,7 +109,15 @@ object AppNav {
     fun matches(
         section: String,
         path: String,
-    ): Boolean = owns(section, path) || owns(OVERVIEW_PREFIX + section, path)
+        workspaceId: String? = null,
+    ): Boolean {
+        if (section != "/pages") return owns(section, path) || owns(OVERVIEW_PREFIX + section, path)
+        val matched = designWorkspace.matchEntire(path.substringBefore('?')) ?: return false
+        return matched.groupValues[1] == workspaceId
+    }
+
+    private const val UUID_SEGMENT = "[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}"
+    private val designWorkspace = Regex("/pages-admin/($UUID_SEGMENT)/pages(?:/$UUID_SEGMENT)?")
 
     /** A prefix owns only its root and slash-delimited descendants, never a bare lookalike. */
     fun owns(
@@ -118,9 +130,12 @@ object AppNav {
      * (bold). Screens outside the rail get their group as null and their label from
      * [OFF_RAIL] — Settings is the one that matters, since the avatar menu links to it.
      */
-    fun crumbFor(path: String?): Pair<String?, String>? {
+    fun crumbFor(
+        path: String?,
+        workspaceId: String? = null,
+    ): Pair<String?, String>? {
         if (path != null && owns("/admin/auth", path)) return "Admin" to "Auth"
-        val item = activeFor(path)
+        val item = activeFor(path, workspaceId)
         if (item != null) return item.group to item.label
         val off = OFF_RAIL.entries.filter { path != null && owns(it.key, path) }.maxByOrNull { it.key.length }
         return off?.let { null to it.value }

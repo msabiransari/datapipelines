@@ -4,11 +4,14 @@ import co.datapipelines.application.dashboards.DashboardKeyAuthorizer
 import co.datapipelines.application.dashboards.DashboardKeyBindingRepository
 import co.datapipelines.application.lens.LensedView
 import co.datapipelines.application.lens.PromoterLens
+import co.datapipelines.application.pages.DesignBrowser
 import co.datapipelines.auth.ApiKeyKind
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.KeyRole
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.PromotableFamilyRegistry
+import co.datapipelines.pages.DesignFormat
+import co.datapipelines.pages.DesignKind
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.visualization.DashboardService
@@ -24,6 +27,7 @@ class PromotableViews(
     private val dashboards: DashboardService,
     private val dashboardKeyBindings: DashboardKeyBindingRepository,
     private val registry: PromotableFamilyRegistry? = null,
+    private val privateDesigns: DesignBrowser? = null,
 ) : PromoterLens {
     override fun viewFor(principal: AuthenticatedPrincipal): LensedView {
         if (principal.keyKind == ApiKeyKind.DASHBOARD && principal.keyRole == KeyRole.DASHBOARD_VIEWER) {
@@ -55,6 +59,8 @@ class PromotableViews(
             templates = families.templateLens,
             parameterSets = families.parameterSetLens,
             endpoints = families.endpointLens,
+            pages = { admittedDesigns(workspaceId, inventory, DesignKind.PAGE) },
+            shapes = { admittedDesigns(workspaceId, inventory, DesignKind.SHAPE) },
             arms = {
                 PromotableView
                     .dashboardArms(
@@ -64,6 +70,18 @@ class PromotableViews(
                     ).let { it.visualizationsLens to it.dashboardsLens }
             },
         )
+    }
+
+    private fun admittedDesigns(
+        workspaceId: UUID,
+        inventory: PromotionWire.Inventory,
+        kind: DesignKind,
+    ): ReadLens? {
+        val family = kind.name.lowercase(java.util.Locale.ROOT)
+        val target = inventory.families[family] ?: return null
+        if (target.formatVersions.none { it in DesignFormat.formats.getValue(family) }) return null
+        val latest = target.storedReleases.groupingBy { it.name }.fold(0) { version, row -> maxOf(version, row.version) }
+        return privateDesigns?.admitted(workspaceId, kind, latest)
     }
 
     private fun dashboardKeyView(principal: AuthenticatedPrincipal): LensedView {
@@ -81,7 +99,14 @@ class PromotableViews(
                         authorizer.authorize(name, workspace.id, keyId, bindings) == DashboardKeyAuthorizer.Decision.Allowed
                     }.toSet()
             }
-        return LensedView(ReadLens.Everything, ReadLens.Everything, dashboards = ReadLens.Only(admitted), endpoints = ReadLens.NOTHING)
+        return LensedView(
+            ReadLens.Everything,
+            ReadLens.Everything,
+            dashboards = ReadLens.Only(admitted),
+            endpoints = ReadLens.NOTHING,
+            pages = null,
+            shapes = null,
+        )
     }
 
     fun compute(
