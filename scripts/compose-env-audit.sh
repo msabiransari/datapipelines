@@ -72,6 +72,92 @@ COMPOSE="deploy/compose.yml"
 DEFAULTS_ENV="deploy/env/defaults.env"
 SECRETS_EXAMPLE="deploy/secrets.env.example"
 LOCAL_BUILD="deploy/compose.local-build.yml"
+
+# Opt-in packaged stock control. Supply a fresh project, loopback port and locally built image.
+# Keep the database for inspection. The ordinary static audit never starts Docker.
+pages_stock_boot() (
+  set -euo pipefail
+  local project=${APP_COMPOSE_PROJECT:?} port=${APP_HOST_PORT:?} image=${IMAGE_TAG:?}
+  [[ $project =~ ^dp1348[b-z][a-z0-9]*$ && $port =~ ^127\.0\.0\.1:[1-9][0-9]{3,4}$ ]] ||
+    { echo "Expected a fresh Pages lane project and loopback port" >&2; exit 2; }
+  local volumes containers networks expected
+  volumes=$(docker volume ls -q --filter "name=^$project-")
+  containers=$(docker ps -aq --filter "label=com.docker.compose.project=$project")
+  networks=$(docker network ls -q --filter "label=com.docker.compose.project=$project")
+  [[ -z $volumes$containers$networks ]] || { echo "Project already in use" >&2; exit 2; }
+  expected=$(docker image inspect "$image" --format '{{.Id}}')
+  # Both upstream images declare VOLUME even for the one-shot role initializer.
+  # Name those otherwise anonymous mounts in a private copy of the launcher inputs.
+  local fixture
+  fixture=$(mktemp -d)
+  trap 'rm -rf -- "$fixture"' EXIT
+  cp app.sh "$fixture/"
+  mkdir "$fixture/deploy"
+  ln -s "$PWD"/deploy/{env,postgres,sample-data,secrets.env,secrets.env.example,compose.yml,compose.pages-fleet.yml} "$fixture/deploy/"
+  cp "$LOCAL_BUILD" "$fixture/$LOCAL_BUILD"
+  cd "$fixture"
+  cat >>"$LOCAL_BUILD" <<'YAML'
+  postgres-roles:
+    volumes:
+      - role-data:/var/lib/postgresql/data
+  redis:
+    volumes:
+      - redis-data:/data
+volumes:
+  role-data:
+    name: ${COMPOSE_PROJECT_NAME:?}-role-data
+  redis-data:
+    name: ${COMPOSE_PROJECT_NAME:?}-redis-data
+YAML
+  docker compose -p "$project" -f "$COMPOSE" -f "$LOCAL_BUILD" --env-file "$DEFAULTS_ENV" \
+    --env-file deploy/secrets.env config --format json | python3 -c '
+import json, sys
+model = json.load(sys.stdin)
+project, image = sys.argv[1:]
+if model["name"] != project or model["services"]["datapipelines"]["image"] != image:
+    sys.exit("Wrong project or image")
+for key, volume in model["volumes"].items():
+    if volume.get("external") or volume["name"] != project + "-" + key:
+        sys.exit("Unexpected rendered volume: " + key)
+for key, value in model["services"]["datapipelines"]["environment"].items():
+    if key.startswith("DP_PAGES_") and value is not None:
+        sys.exit("Expected virgin stock without admission inputs: " + key)
+' "$project" "$image"
+  trap './app.sh --stop >/dev/null && rm -rf -- "$fixture"' EXIT
+  # The launcher can print a first-login credential. Keep stdout private.
+  ./app.sh --start --no-build >/dev/null
+  local app database id name
+  containers=$(docker ps -aq --filter "label=com.docker.compose.project=$project")
+  for id in $containers; do
+    volumes=$(docker inspect "$id" --format '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}')
+    for name in $volumes; do
+      [[ $name == "$project-"* ]] || { echo "Unexpected mounted volume" >&2; exit 1; }
+      echo "$id $name"
+    done
+  done
+  app=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=datapipelines)
+  database=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=postgres)
+  [[ $(docker inspect "$app" --format '{{.Image}}') == "$expected" ]]
+  # Compose preserves unresolved pass-through names in Config.Env. Check PID 1 directly.
+  docker exec "$app" sh -c 'test -r /proc/1/environ && cat /proc/1/environ' |
+    python3 -c 'import sys
+entries = sys.stdin.buffer.read().split(b"\0")
+if not any(entry.startswith(b"PATH=") for entry in entries):
+    sys.exit("Cannot verify process environment")
+if any(entry.startswith(b"DP_PAGES_") for entry in entries):
+    sys.exit("Unexpected Pages override in virgin process")'
+  local migration
+  migration=$(docker exec -i "$database" sh -c 'psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+    <<<"SELECT script, checksum, success FROM flyway_schema_history WHERE version = '82';")
+  [[ $migration =~ ^V82__page_and_shape_designs\.sql\|-?[0-9]+\|t$ ]]
+  curl --fail --silent --show-error --max-time 5 "http://$port/ready" |
+    python3 -c 'import json, sys; sys.exit(json.load(sys.stdin).get("status") != "UP")'
+  echo "Virgin stock ready project=$project port=$port image=$expected migration=$migration"
+)
+if [[ ${1:-} == --pages-stock-boot ]]; then
+  pages_stock_boot
+  exit 0
+fi
 if [[ "${1:-}" == "--self-test" ]]; then
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
