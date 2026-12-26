@@ -74,7 +74,7 @@ class SavedPages(
         workspace: UUID,
         id: UUID?,
     ): List<SavedChoice> {
-        val admitted = authorized(workspace)
+        val admitted = authorized(workspace, listing = id == null)
         val args = mutableMapOf<String, Any>("workspace" to workspace)
         val identity = if (id == null) "" else "AND h.id = :id".also { args["id"] = id }
         val names =
@@ -160,10 +160,16 @@ class SavedPages(
         return saved
     }
 
-    private fun authorized(workspace: UUID): ReadLens {
+    private fun authorized(
+        workspace: UUID,
+        listing: Boolean = false,
+    ): ReadLens {
         val view = access.view(workspace) ?: throw SampleRefusal(HttpServletResponse.SC_NOT_FOUND)
         val admitted = view.pages
-        if (!view.pagesAvailable) throw SampleRefusal(HttpServletResponse.SC_SERVICE_UNAVAILABLE)
+        if (!view.pagesAvailable) {
+            // Announce an unavailable collection without confirming any particular identity.
+            throw SampleRefusal(if (listing) HttpServletResponse.SC_SERVICE_UNAVAILABLE else HttpServletResponse.SC_NOT_FOUND)
+        }
         return admitted
     }
 

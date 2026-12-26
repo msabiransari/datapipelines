@@ -2,6 +2,8 @@ package co.datapipelines.web.pipelines
 
 import co.datapipelines.application.dashboards.DashboardKeyBindingRepository
 import co.datapipelines.application.endpoints.StoredEndpointReleaseRow
+import co.datapipelines.application.lens.LensedView
+import co.datapipelines.application.pages.DesignBrowser
 import co.datapipelines.auth.ApiKeyKind
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
@@ -9,12 +11,15 @@ import co.datapipelines.auth.KeyRole
 import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.auth.WorkspaceRole
 import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.pages.DesignKind
+import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.pipeline.release.StoredReleaseRow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import org.junit.jupiter.api.Test
 import java.util.UUID
 
@@ -25,6 +30,59 @@ import java.util.UUID
  * number and no hash is compared with anything.
  */
 class PromotableViewTest {
+    @Test
+    fun `a viewer never contacts the peer and a promoter recovers each private inventory arm independently`() {
+        val scope = UUID.randomUUID()
+
+        fun session(role: WorkspaceRole) =
+            AuthenticatedPrincipal(
+                UUID.randomUUID(),
+                "reader@e.test",
+                "Reader",
+                AuthMethod.OIDC,
+                workspace = WorkspaceContext(scope, "acme", role),
+            )
+        val peer = mockk<PromotionTargetClient>()
+        every { peer.targetBaseUrl } returns "https://target.example.test"
+        val records = mockk<PromotionStoredReleases>()
+        PromotionFamilies.ALL.forEach { key -> every { records.rowsOf(scope, key) } returns emptyList() }
+        val designs = mockk<DesignBrowser>()
+        val views = PromotableViews(records, peer, mockk(), mockk(), privateDesigns = designs)
+        val viewer = views.viewFor(session(WorkspaceRole.VIEWER))
+        viewer.pages shouldBe ReadLens.Everything
+        viewer.shapes shouldBe ReadLens.Everything
+        verify(exactly = 0) { peer.cachedInventory(any()) }
+        val promoter = session(WorkspaceRole.PROMOTER)
+        val names = ReadLens.Only(setOf("Guide"))
+        every { designs.admitted(scope, DesignKind.PAGE, emptyMap()) } returns names
+        every { designs.admitted(scope, DesignKind.SHAPE, emptyMap()) } returns names
+        val both = mapOf("page" to PromotionWire.FamilyInventory(), "shape" to PromotionWire.FamilyInventory())
+
+        fun answer(arms: Map<String, PromotionWire.FamilyInventory>): LensedView {
+            val inventory = emptyInventory().copy(families = emptyFamilies() + arms)
+            every { peer.cachedInventory("acme") } returns PromotionTargetClient.CachedInventory.Present(inventory)
+            return views.viewFor(promoter)
+        }
+        every { peer.cachedInventory("acme") } returns PromotionTargetClient.CachedInventory.Unreachable("connect_refused", "x")
+        val outage = views.viewFor(promoter)
+        outage.unavailableFamilies shouldBe both.keys
+        outage.pages shouldBe ReadLens.NOTHING
+        outage.shapes shouldBe ReadLens.NOTHING
+        val unsupported = PromotionWire.FamilyInventory(formatVersions = listOf(99))
+        for (wire in both.keys) {
+            for (peerArms in listOf(both - wire, both + (wire to unsupported))) {
+                val partial = answer(peerArms)
+                partial.unavailableFamilies shouldBe setOf(wire)
+                partial.pages shouldBe if (wire == "page") ReadLens.NOTHING else names
+                partial.shapes shouldBe if (wire == "shape") ReadLens.NOTHING else names
+                val live = answer(both)
+                live.unavailableFamilies shouldBe emptySet<String>()
+                live.pages shouldBe names
+                live.shapes shouldBe names
+            }
+        }
+    }
+
     @Test
     fun `per family - N above T is listed, N equal to T is not, equal content at a higher number is listed`() {
         FAMILIES.forEach { family ->
