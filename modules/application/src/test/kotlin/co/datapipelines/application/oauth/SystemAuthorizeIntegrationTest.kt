@@ -6,6 +6,7 @@ import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.OauthError
 import co.datapipelines.auth.oauth.OpaqueSecrets
 import co.datapipelines.auth.oauth.SignInPin
+import co.datapipelines.auth.oauth.TokenOutcome
 import co.datapipelines.authorization.ClientSideVerdict
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
@@ -81,6 +82,20 @@ class SystemAuthorizeIntegrationTest {
             world.ownerEpoch = 2
             world.replicaA.backend.authorize(world.authorizeRequest(), signIn) shouldBe returned(OauthError.ACCESS_DENIED)
             world.assertNothingWritten()
+        }
+    }
+
+    @Test
+    fun `an entry and its approval cannot change between their check and the code or grant they allow`() {
+        SystemOauthWorld().use { world ->
+            val held = mutableListOf<Boolean>()
+            world.registryHeld() shouldBe false
+            world.access.onMint = { held += world.registryHeld() }
+            val code = world.code()
+            world.replicaB.backend
+                .token(world.codeRequest(code), "corr")
+                .shouldBeInstanceOf<TokenOutcome.Issued>()
+            held shouldBe listOf(true, true)
         }
     }
 

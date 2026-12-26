@@ -223,6 +223,19 @@ class AuthEntryRepository(
             redirect,
         )
 
+    /**
+     * Holds the System registry in share mode until the caller's transaction ends. Every registry change takes the same row
+     * exclusively before it writes, so entries, approvals and providers read afterwards cannot change under the caller.
+     */
+    fun holdSystemRegistry() {
+        val held =
+            jdbc.queryForList(
+                "SELECT singleton_key FROM public.auth_registry_state WHERE singleton_key = 1 FOR SHARE",
+                Int::class.java,
+            )
+        check(held.size == 1) { "public.auth_registry_state singleton row is missing" }
+    }
+
     /** The one System entry an earlier resolution pinned, joined as [matchSystemEntries] joins it. */
     fun findSystemEntry(entryId: UUID): SystemEntryMatchRow? =
         jdbc.query("$SYSTEM_MATCH_SELECT WHERE e.entry_id = ?", SYSTEM_MATCH_MAPPER, entryId).singleOrNull()

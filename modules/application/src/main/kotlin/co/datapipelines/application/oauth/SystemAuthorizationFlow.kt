@@ -262,6 +262,7 @@ internal class SystemAuthorizationFlow(
         wanted: Wanted,
         entry: () -> EntryPins,
     ): Admitted {
+        parts.approvals.holdSystemRegistry()
         val login = LoginEvidence.of(signIn)
         val denied = OauthError.ACCESS_DENIED
         val ceremony = parts.checks.requireLiveSignIn(signIn.pin, login, denied)

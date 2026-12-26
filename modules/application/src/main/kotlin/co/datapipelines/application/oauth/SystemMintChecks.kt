@@ -35,7 +35,9 @@ internal class SystemMintRequest(
 
 /**
  * The live checks a System code, grant or use shares (#1239 §A.1/§A.2). Each reads primary and, inside a transaction, holds
- * the row it relied on in share mode, so a revocation commits either before the check or after the effect. The order is
+ * the row it relied on in share mode, so a revocation commits either before the check or after the effect. An entry has no
+ * lock of its own: the caller holds the whole System registry first, with `AuthEntryRepository.holdSystemRegistry` or, to
+ * mint, with `IssuerSigningKeys.openForMint`, which may have to take the same row exclusively. The order is registry,
  * member, then client and owner, then admission; no caller may change it.
  */
 internal class SystemMintChecks(

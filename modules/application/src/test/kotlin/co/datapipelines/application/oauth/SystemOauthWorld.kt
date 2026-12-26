@@ -47,10 +47,12 @@ import com.nimbusds.jose.jwk.RSAKey
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator
 import com.nimbusds.jwt.JWTClaimsSet
 import com.nimbusds.jwt.SignedJWT
+import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 import java.security.MessageDigest
+import java.sql.SQLException
 import java.time.Duration
 import java.time.Instant
 import java.util.Base64
@@ -340,6 +342,16 @@ internal class SystemOauthWorld(
         where: String = "TRUE",
     ): Int = requireNotNull(owner.queryForObject("SELECT count(*) FROM public.$table WHERE $where", Int::class.java))
 
+    /** Whether another connection would have to wait to change the System registry, and so an entry or its approval, now. */
+    fun registryHeld(): Boolean =
+        try {
+            owner.queryForList("SELECT singleton_key FROM public.auth_registry_state FOR UPDATE NOWAIT")
+            false
+        } catch (e: DataAccessException) {
+            if ((e.rootCause as? SQLException)?.sqlState != LOCK_NOT_AVAILABLE) throw e
+            true
+        }
+
     fun audits(event: String): Int = count("audit_log", "event = '$event' AND details_json ->> 'client_id' IN ('$browser', '$service')")
 
     private fun enroll(user: UUID) {
@@ -465,6 +477,7 @@ internal class SystemOauthWorld(
         val KEY: RSAKey = RSAKeyGenerator(2048).keyID("service-key-1").generate()
         val STRANGER_KEY: RSAKey = RSAKeyGenerator(2048).keyID("service-key-1").generate()
         private const val SLUG_CHARS = 8
+        private const val LOCK_NOT_AVAILABLE = "55P03"
 
         fun action(
             name: String,
