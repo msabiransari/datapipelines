@@ -1,13 +1,7 @@
 package co.datapipelines.application.oauth
 
-import co.datapipelines.application.admission.WriteAdmissionDigests
 import co.datapipelines.application.admission.WriteAdmissionHook
-import co.datapipelines.application.admission.WriteAdmissionRepository
-import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
 import co.datapipelines.application.business.uuidOrNull
-import co.datapipelines.auth.oauth.OauthSide
-import co.datapipelines.auth.oauth.OauthWriteProvenance
-import co.datapipelines.auth.oauth.OauthWriteProvenanceRepository
 import co.datapipelines.auth.oauth.StoredSystemGrant
 import co.datapipelines.auth.oauth.SystemGrantRepository
 import co.datapipelines.authorization.Digest32
@@ -22,8 +16,6 @@ import co.datapipelines.authorization.VerifiedSystemGrant
 import co.datapipelines.authorization.WriteAdmissionCommand
 import co.datapipelines.authorization.WriteAdmissionRecord
 import co.datapipelines.authorization.WriteAuthorityContext
-import org.springframework.transaction.support.TransactionSynchronizationManager
-import java.security.MessageDigest
 import java.util.UUID
 
 /**
@@ -36,9 +28,7 @@ import java.util.UUID
 internal class SystemLiveWriteAuthority(
     private val parts: SystemOauthParts,
     private val targets: SystemWriteTargetResolver,
-    private val admissions: WriteAdmissionRepository,
-    private val provenance: OauthWriteProvenanceRepository,
-    private val digests: WriteAdmissionDigests,
+    private val origins: OauthWriteOrigins,
 ) : LiveWriteAuthority {
     private val judge = SystemGrantJudge(parts)
 
@@ -46,7 +36,7 @@ internal class SystemLiveWriteAuthority(
         command: WriteAdmissionCommand,
         lockedEpochs: Map<Digest32, Long>,
     ): LiveAuthorityVerdict =
-        decide {
+        parts.transactions.verdict {
             parts.approvals.holdSystemRegistry()
             val authority = command.authority
             val presented = judged(authority, requireReference(authority), GrantBasis.PRESENTED)
@@ -61,25 +51,13 @@ internal class SystemLiveWriteAuthority(
         authority: WriteAuthorityContext,
         decisionId: UUID,
     ): LiveAuthorityVerdict =
-        decide {
+        parts.transactions.verdict {
             val presented = judged(authority, requireReference(authority), GrantBasis.PRESENTED)
-            val origin = provenance.find(decisionId) ?: refuse(DENIED, "oauth_provenance_missing")
-            val admitted = admissions.findByDecisionId(decisionId) ?: refuse(DENIED, "admission_missing")
-            if (admitted.authority != authority.copy(oauthGrant = null)) refuse(DENIED, "original_context_mismatch")
-            if (admissions.hasAnyClosedFence(decisionId)) refuse(DENIED, "admission_fence_closed")
+            val origin = origins.requireOriginal(authority, decisionId, DENIED)
             val original = judged(authority, OauthGrantReference(RegistrySide.SYSTEM, origin.grantId), GrantBasis.ORIGINAL)
-            if (!origin.pinsDigest.contentEquals(pinsDigest(original.stored))) refuse(DENIED, "original_pins_changed")
-            requireSameFences(admitted, original.grant)
+            origins.requireUnchanged(origin, pinsDigest(original.stored), original.grant.fencesFor(origin.admitted.authority), DENIED)
             LiveAuthorityVerdict.Current(presented.grant.fencesFor(authority))
         }
-
-    private fun requireSameFences(
-        admitted: WriteAdmissionRecord,
-        original: VerifiedSystemGrant,
-    ) {
-        val now = original.fencesFor(admitted.authority).map(digests::fenceKey).toSet()
-        if (now != admitted.fenceEpochs.keys) refuse(DENIED, "original_fences_changed")
-    }
 
     private class Judged(
         val stored: StoredSystemGrant,
@@ -121,59 +99,22 @@ internal class SystemLiveWriteAuthority(
             )
         }
 
-    /**
-     * An admission already runs in the store's transaction, whose budget and rollback are the store's own: a refusal here
-     * must not mark it, and a metadata failure is the store's to report. A disclosure outside one gets its own.
-     */
-    private fun decide(block: () -> LiveAuthorityVerdict): LiveAuthorityVerdict {
-        val step =
-            if (TransactionSynchronizationManager.isActualTransactionActive()) {
-                try {
-                    Step.Done(block())
-                } catch (e: StepStopped) {
-                    e.step
-                }
-            } else {
-                parts.transactions.run(block)
-            }
-        return when (step) {
-            is Step.Done -> step.value
-            is Step.Refused -> LiveAuthorityVerdict.Denied(step.reason)
-            is Step.Unavailable -> LiveAuthorityVerdict.Unavailable(step.reason)
-        }
-    }
-
     companion object {
         private val DENIED = SystemGrantJudge.UNCOVERED
 
-        /** What the grant was pinned to, as one digest; a stored grant whose pins were altered no longer matches it. */
         fun pinsDigest(stored: StoredSystemGrant): ByteArray =
-            MessageDigest
-                .getInstance("SHA-256")
-                .digest("${stored.row.id}\u0000${stored.revision}\u0000${stored.row.pinsJson}".toByteArray(Charsets.UTF_8))
-
-        fun over(
-            parts: SystemOauthParts,
-            factory: WriteAdmissionRuntimeFactory,
-            targets: SystemWriteTargetResolver,
-        ) = SystemLiveWriteAuthority(
-            parts,
-            targets,
-            factory.repository,
-            OauthWriteProvenanceRepository(factory.jdbc, OauthSide.SYSTEM),
-            factory.digests,
-        )
+            OauthWriteOrigins.pinsDigest(stored.row.id, stored.revision, stored.row.pinsJson)
     }
 }
 
 /** Records, in the admission's own transaction, which System grant admitted a write; another caller's write has none. */
 internal class SystemWriteProvenanceHook(
     private val grants: SystemGrantRepository,
-    private val provenance: OauthWriteProvenanceRepository,
+    private val origins: OauthWriteOrigins,
 ) : WriteAdmissionHook {
     override fun onAdmitted(record: WriteAdmissionRecord) {
         val reference = record.authority.oauthGrant?.takeIf { it.side == RegistrySide.SYSTEM } ?: return
         val stored = checkNotNull(grants.find(reference.grantId)) { "an admitted grant is stored" }
-        provenance.insert(OauthWriteProvenance(record.decisionId, reference.grantId, SystemLiveWriteAuthority.pinsDigest(stored)))
+        origins.record(record.decisionId, reference.grantId, SystemLiveWriteAuthority.pinsDigest(stored))
     }
 }

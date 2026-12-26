@@ -15,7 +15,6 @@ import co.datapipelines.auth.oauth.OauthAssertionRepository
 import co.datapipelines.auth.oauth.OauthBackend
 import co.datapipelines.auth.oauth.OauthFamilyRepository
 import co.datapipelines.auth.oauth.OauthSide
-import co.datapipelines.auth.oauth.OauthWriteProvenanceRepository
 import co.datapipelines.auth.oauth.SystemAttemptRepository
 import co.datapipelines.auth.oauth.SystemCeremonyRepository
 import co.datapipelines.auth.oauth.SystemCodeRepository
@@ -85,12 +84,12 @@ object SystemOauthFacade {
         require(spec.jdbc.jdbcTemplate.dataSource === factory.jdbc.jdbcTemplate.dataSource) {
             "The System write authority reads inside the admission's own transaction"
         }
-        return SystemLiveWriteAuthority.over(parts(spec), factory, targets)
+        return SystemLiveWriteAuthority(parts(spec), targets, OauthWriteOrigins(OauthSide.SYSTEM, factory))
     }
 
     /** Stores which grant admitted a write; the admission store of [factory] needs it before it admits an OAuth write. */
     fun provenanceHook(factory: WriteAdmissionRuntimeFactory): WriteAdmissionHook =
-        SystemWriteProvenanceHook(SystemGrantRepository(factory.jdbc), OauthWriteProvenanceRepository(factory.jdbc, OauthSide.SYSTEM))
+        SystemWriteProvenanceHook(SystemGrantRepository(factory.jdbc), OauthWriteOrigins(OauthSide.SYSTEM, factory))
 
     internal fun parts(spec: SystemOauthSpec): SystemOauthParts {
         val clients = OauthSystemClientRepository(spec.jdbc.jdbcTemplate)

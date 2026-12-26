@@ -41,6 +41,7 @@ class AuthorityTransitionAdapters internal constructor(
 ) {
     private val business = AtomicReference<BusinessTransitionAdapters?>(null)
     private val systemWrites = AtomicReference<LiveWriteAuthority?>(null)
+    private val businessOauthWrites = AtomicReference<LiveWriteAuthority?>(null)
 
     /** Binds `#1292`'s adapters once, during assembly, before the first command. */
     internal fun bindBusiness(adapters: BusinessTransitionAdapters) {
@@ -50,6 +51,15 @@ class AuthorityTransitionAdapters internal constructor(
     /** Binds the authority of writes under System OAuth grants once, during assembly (#1239 §A.4); it needs no Business. */
     fun bindSystemWrites(authority: LiveWriteAuthority) {
         check(systemWrites.compareAndSet(null, authority)) { "The System write authority is bound once" }
+    }
+
+    /**
+     * Binds the authority of Business writes under OAuth grants once, during assembly and after Business itself (#1239 §A.4).
+     * [over] gets the authority #1292 delivered, which keeps every write without such a grant.
+     */
+    fun bindBusinessWrites(over: (LiveWriteAuthority) -> LiveWriteAuthority) {
+        val ordinary = checkNotNull(business.get()) { "Business is bound before its OAuth writes" }.liveAuthority
+        check(businessOauthWrites.compareAndSet(null, over(ordinary))) { "The Business OAuth write authority is bound once" }
     }
 
     /** Dynamically resolves the Business work source after Business binds to the shared transition service. */
@@ -144,7 +154,7 @@ class AuthorityTransitionAdapters internal constructor(
     private fun ownerOf(authority: WriteAuthorityContext): LiveWriteAuthority? =
         when (authority.scope) {
             WriteScopeKind.SYSTEM, WriteScopeKind.WORKSPACE -> systemWrites.get()
-            WriteScopeKind.BUSINESS, WriteScopeKind.TENANT -> business.get()?.liveAuthority
+            WriteScopeKind.BUSINESS, WriteScopeKind.TENANT -> businessOauthWrites.get() ?: business.get()?.liveAuthority
         }
 
     private fun isRegistry(transition: TransitionView): Boolean = transition.targetRef.startsWith(REGISTRY_TARGET_PREFIX)

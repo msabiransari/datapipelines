@@ -1,5 +1,7 @@
 package co.datapipelines.application.oauth
 
+import co.datapipelines.application.admission.WriteAdmissionHook
+import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
 import co.datapipelines.application.business.BusinessMetadataRuntime
 import co.datapipelines.application.registry.JdbcClientRegistry
 import co.datapipelines.application.registry.JdbcEntryRegistry
@@ -27,8 +29,10 @@ import co.datapipelines.auth.oauth.OauthAssertionRepository
 import co.datapipelines.auth.oauth.OauthBackend
 import co.datapipelines.auth.oauth.OauthFamilyRepository
 import co.datapipelines.auth.oauth.OauthSide
+import co.datapipelines.authorization.CredentialIssuance
 import co.datapipelines.authorization.EntryRegistry
 import co.datapipelines.authorization.GrantVerifier
+import co.datapipelines.authorization.LiveWriteAuthority
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
@@ -62,6 +66,30 @@ object BusinessOauthFacade {
 
     /** Verifies the Business bearers this issuer signs (#1295, #1298). */
     fun grantVerifier(spec: BusinessOauthSpec): GrantVerifier = parts(spec).let { BusinessGrantVerification(it, BusinessGrantJudge(it)) }
+
+    /**
+     * The live authority of Business writes under these grants, for `AuthorityTransitionAdapters.bindBusinessWrites`, which
+     * hands over the [ordinary] one of #1292. It joins the admission's transaction, so [spec] must read through the same
+     * DataSource as [factory].
+     */
+    fun writeAuthority(
+        spec: BusinessOauthSpec,
+        factory: WriteAdmissionRuntimeFactory,
+        ordinary: LiveWriteAuthority,
+    ): LiveWriteAuthority {
+        require(spec.jdbc.jdbcTemplate.dataSource === factory.jdbc.jdbcTemplate.dataSource) {
+            "The Business write authority reads inside the admission's own transaction"
+        }
+        return BusinessOauthWriteAuthority(parts(spec), ordinary, OauthWriteOrigins(OauthSide.BUSINESS, factory))
+    }
+
+    /** Stores which grant admitted a write; the admission store of [factory] needs it before it admits an OAuth write. */
+    fun provenanceHook(factory: WriteAdmissionRuntimeFactory): WriteAdmissionHook =
+        BusinessWriteProvenanceHook(BusinessOauthGrantRepository(factory.jdbc), OauthWriteOrigins(OauthSide.BUSINESS, factory))
+
+    /** For `WriteRecoverySpec.issuance`: authorizes the one issuance of a completed context switch (#1294). */
+    fun credentialIssuance(spec: BusinessOauthSpec): CredentialIssuance =
+        parts(spec).let { BusinessCredentialIssuance(it, BusinessSessionReader(it, BusinessPeople(it))) }
 
     internal fun parts(spec: BusinessOauthSpec): BusinessOauthParts {
         val jdbc = spec.jdbc.jdbcTemplate

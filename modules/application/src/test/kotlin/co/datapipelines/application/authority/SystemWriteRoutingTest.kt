@@ -23,6 +23,7 @@ class SystemWriteRoutingTest {
     private val adapters = AuthorityTransitionAdapters(registry, mockk(), mockk())
     private val system = answering("system")
     private val business = answering("business")
+    private val oauth = answering("oauth")
     private val unbound = LiveAuthorityVerdict.Unavailable(AuthorityTransitionAdapters.NOT_OWNED)
 
     @Test
@@ -39,6 +40,19 @@ class SystemWriteRoutingTest {
     }
 
     @Test
+    fun `the Business OAuth authority wraps the bound one, once, and never answers for System`() {
+        withoutBusiness { adapters.bindBusinessWrites { oauth } }
+        adapters.bindSystemWrites(system)
+        bindBusiness()
+        adapters.bindBusinessWrites { ordinary -> oauth.also { ordinary shouldBe business } }
+        disclosure(TENANT) shouldBe LiveAuthorityVerdict.Denied("oauth")
+        disclosure(TENANT.copy(scope = WriteScopeKind.BUSINESS, tenantId = null)) shouldBe LiveAuthorityVerdict.Denied("oauth")
+        disclosure(WORKSPACE) shouldBe LiveAuthorityVerdict.Denied("system")
+        disclosure(INSTANCE) shouldBe LiveAuthorityVerdict.Denied("system")
+        shouldThrow<IllegalStateException> { adapters.bindBusinessWrites { oauth } }
+    }
+
+    @Test
     fun `Business records the closes it owns and never those of a System OAuth closure`() {
         bindBusiness()
         val transition = UUID.randomUUID()
@@ -47,6 +61,12 @@ class SystemWriteRoutingTest {
         OauthClosing.of(OauthSide.BUSINESS) { adapters.liveAuthority.invalidateOnClose(transition, emptyMap()) }
         adapters.liveAuthority.invalidateOnClose(transition, emptyMap())
         verify(exactly = 2) { business.invalidateOnClose(transition, emptyMap()) }
+    }
+
+    /** Nothing to wrap yet, and a refused binding leaves the place free. */
+    private fun withoutBusiness(bind: () -> Unit) {
+        shouldThrow<IllegalStateException>(bind)
+        disclosure(TENANT) shouldBe unbound
     }
 
     private fun bindBusiness() = adapters.bindBusiness(mockk<BusinessTransitionAdapters> { every { liveAuthority } returns business })

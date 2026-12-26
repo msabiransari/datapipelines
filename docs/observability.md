@@ -925,6 +925,12 @@ settled and the remaining intervals are disjoint. The event records the tenant a
 the settlement receipt and the authorization revision change. The command audit and release event share the original
 correlation ID. The release event and its receipt link commit with the hold removal.
 
+The Business OAuth issuer (#1239) appends one `ALLOWED` row in the transaction that creates the credential:
+"business.oauth_code.issued" when a person's sign-in returns a code to an application, "business.session.opened" when the
+code's opening credential becomes a session, and "business.oauth_grant.issued" for each resource token of a person, a
+service or a delegation backend. A row names who, for which application and under which grant or session; it never carries
+a token, a code or an assertion. The issuer's routes are closed in production until #1327 and #1328 activate them.
+
 ---
 
 ## 8. Error Reporting
