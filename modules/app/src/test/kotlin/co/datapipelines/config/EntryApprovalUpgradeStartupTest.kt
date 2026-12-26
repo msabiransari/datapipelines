@@ -9,6 +9,7 @@ import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
 import org.springframework.dao.DataIntegrityViolationException
+import org.springframework.jdbc.core.JdbcTemplate
 import java.sql.SQLException
 import java.util.UUID
 
@@ -353,22 +354,7 @@ internal class EntryApprovalUpgradeStartupTest : ProviderUpgradeStartupBed() {
                 "VALUES (gen_random_uuid(), gen_random_uuid(), 'entry.approve', 'ALLOWED', 'applied', ?)",
             approvals["business"],
         )
-        val systemClient = UUID.randomUUID()
-        runtime.update(
-            "INSERT INTO public.oauth_system_clients (id, profile, kind, label, resource, origin, redirects_json, owner_user_id, " +
-                "owner_epoch) VALUES (?, 'serving_browser', 'browser', 'Synthetic', 'https://api.example', 'https://app.example', " +
-                "'[\"https://app.example/cb\"]'::jsonb, ?, 1)",
-            systemClient,
-            actor,
-        )
-        runtime.update(
-            "INSERT INTO public.auth_system_entries (entry_id, client_id, client_revision, approval_id, approval_kind, " +
-                "approval_revision, provider_id, provider_revision, audience) " +
-                "VALUES (gen_random_uuid(), ?, 1, ?, 'browser', 1, ?, 1, 'https://api.example')",
-            systemClient,
-            approvals["system"],
-            provider,
-        )
+        systemEntry(runtime, actor, provider, approvals["system"])
         val binding = UUID.randomUUID()
         runtime.update(
             "INSERT INTO business_auth.provider_bindings (id, provider_id, client_id, audience, label) " +
@@ -392,6 +378,31 @@ internal class EntryApprovalUpgradeStartupTest : ProviderUpgradeStartupBed() {
             client,
             binding,
             approvals["business"],
+            provider,
+        )
+    }
+
+    /** The System registration the approval names, since V81, and its entry. */
+    private fun systemEntry(
+        runtime: JdbcTemplate,
+        actor: UUID?,
+        provider: UUID?,
+        approval: UUID?,
+    ) {
+        val systemClient = UUID.randomUUID()
+        runtime.update(
+            "INSERT INTO public.oauth_system_clients (id, profile, kind, label, resource, origin, redirects_json, owner_user_id, " +
+                "owner_epoch) VALUES (?, 'serving_browser', 'browser', 'Synthetic', 'https://api.example', 'https://app.example', " +
+                "'[\"https://app.example/cb\"]'::jsonb, ?, 1)",
+            systemClient,
+            actor,
+        )
+        runtime.update(
+            "INSERT INTO public.auth_system_entries (entry_id, client_id, client_revision, approval_id, approval_kind, " +
+                "approval_revision, provider_id, provider_revision, audience) " +
+                "VALUES (gen_random_uuid(), ?, 1, ?, 'browser', 1, ?, 1, 'https://api.example')",
+            systemClient,
+            approval,
             provider,
         )
     }

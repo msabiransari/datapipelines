@@ -510,8 +510,9 @@ internal class MetadataLoginGuard(
             """
             UPDATE $BUSINESS_SCHEMA.sessions
                SET state = 'REVOKED',
-                   updated_at = clock_timestamp()
-             WHERE state IN ('ACTIVE', 'PENDING_TRANSITION')
+                   updated_at = clock_timestamp(),
+                   ended_at = CASE WHEN protocol THEN clock_timestamp() ELSE ended_at END
+             WHERE state IN ('UNBOUND', 'NO_ACCESS', 'CHOOSING', 'ACTIVE', 'ACTING', 'PENDING_TRANSITION')
             """
         private const val QUARANTINE_PENDING_LINKS_ON_REENABLE =
             """

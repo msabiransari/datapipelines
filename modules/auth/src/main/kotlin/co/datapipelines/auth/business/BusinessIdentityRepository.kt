@@ -929,10 +929,11 @@ class BusinessIdentityRepository(
         jdbc.update(
             """
             UPDATE business_auth.sessions
-               SET state = 'REVOKED', session_revision = session_revision + 1, updated_at = clock_timestamp()
+               SET state = 'REVOKED', session_revision = session_revision + 1, updated_at = clock_timestamp(),
+                   $ENDED_AT
              WHERE sid IN (
                    SELECT s.sid FROM business_auth.sessions s
-                    WHERE s.state IN ('ACTIVE', 'PENDING_TRANSITION') AND $condition
+                    WHERE s.state IN ($LIVE_SESSION_STATES) AND $condition
                     ORDER BY s.sid
                       FOR UPDATE
              )
@@ -944,12 +945,19 @@ class BusinessIdentityRepository(
         jdbc.update(
             """
             UPDATE business_auth.sessions
-               SET state = 'REVOKED', session_revision = session_revision + 1, updated_at = clock_timestamp()
-             WHERE state IN ('ACTIVE', 'PENDING_TRANSITION')
+               SET state = 'REVOKED', session_revision = session_revision + 1, updated_at = clock_timestamp(),
+                   $ENDED_AT
+             WHERE state IN ($LIVE_SESSION_STATES)
             """,
         )
 
     private companion object {
+        /** Every state a session can still be used in. A closing statement that lists fewer leaves a session behind (#1239). */
+        const val LIVE_SESSION_STATES = "'UNBOUND', 'NO_ACCESS', 'CHOOSING', 'ACTIVE', 'ACTING', 'PENDING_TRANSITION'"
+
+        /** A closed protocol session records when it ended; a session older than Business V7 has no such column value. */
+        const val ENDED_AT = "ended_at = CASE WHEN protocol THEN clock_timestamp() ELSE ended_at END"
+
         const val SELECTED_IN_TENANT =
             "EXISTS (SELECT 1 FROM business_auth.assignments a WHERE a.id = s.selected_assignment_id AND a.tenant_id = ?)"
 

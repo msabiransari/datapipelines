@@ -1,6 +1,6 @@
 # Enumerations Reference
 
-**Status:** v1.92 (living document — updated as enums evolve)
+**Status:** v1.93 (living document — updated as enums evolve)
 **Owner:** datapipelines.co core
 **Purpose:** Single source of truth for every enum value used across the system. Prevents spelling drift across specs and across the codebase.
 
@@ -1467,7 +1467,7 @@ The `floor` of a cleanup part's `parts_json` entry and of `lake.cleanup.stopped`
 | `BusinessDefinitionStatus` | `DRAFT`, `RELEASED`, `DISCARDED` | Immutable version lifecycle status for portable and custom role definitions |
 | `BusinessAssignmentStatus` | `ACTIVE`, `DISABLED`, `REVOKED` | Lifecycle status of a Business role assignment |
 | `BusinessCustomRoleStatus` | `ACTIVE`, `DISABLED`, `RETIRED` | Lifecycle status of a local custom role |
-| `BusinessSessionState` | `ACTIVE`, `PENDING_TRANSITION`, `REVOKED`, `EXPIRED` | Lifecycle status of a Business session row |
+| `BusinessSessionState` | `UNBOUND`, `NO_ACCESS`, `CHOOSING`, `ACTIVE`, `ACTING`, `PENDING_TRANSITION`, `ENDED`, `REVOKED`, `EXPIRED` | Lifecycle status of a Business session row. A session opened through OAuth ([Metadata DB §7.22](metadata-db.md)) uses all nine; an older one uses only `ACTIVE`, `PENDING_TRANSITION`, `REVOKED` and `EXPIRED` |
 | `BusinessTenantStatus` | `ACTIVE`, `DISABLED` | Lifecycle status of a Business tenant (built-in default tenant cannot be disabled) |
 | `BusinessControlledAuthorityKind` | `approval`, `definition`, `acting`, `cache_eviction` | A power the built-in role does not include and that no stored permission grants. Until the lane that owns it supplies an implementation, the answer is unavailable and the command ends `IMPAIRED` with `<kind>_authority_unconfigured` |
 | `AuditOutcome` (`business_auth.audit_events.outcome`) | `ALLOWED`, `DENIED`, `IMPAIRED`, `REPEATED`, `PENDING` | How one attempt ended ([Observability §7](observability.md#7-audit-log)). Every attempt leaves exactly one row |

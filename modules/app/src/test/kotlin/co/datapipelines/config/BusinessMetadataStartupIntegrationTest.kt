@@ -151,8 +151,14 @@ class BusinessMetadataStartupIntegrationTest {
             String::class.java,
         ) shouldBe "DISABLED"
         runtime.queryForObject("SELECT count(*) FROM business_auth.principals", Int::class.java) shouldBe 1
+        val protocolSession = seedUnboundProtocolSession(url)
 
         start(url, businessEnabled = true)
+        runtime.queryForObject(
+            "SELECT state FROM business_auth.sessions WHERE sid = ? AND ended_at IS NOT NULL",
+            String::class.java,
+            protocolSession,
+        ) shouldBe "REVOKED"
         runtime.queryForObject(
             "SELECT service_state FROM business_auth.installation WHERE singleton_key = 1",
             String::class.java,
@@ -175,6 +181,26 @@ class BusinessMetadataStartupIntegrationTest {
         val auditTypes = runtime.queryForList("SELECT action FROM business_auth.audit_events", String::class.java)
         auditTypes shouldContain "business.disabled"
         auditTypes shouldContain "business.reenabled"
+    }
+
+    /**
+     * A sign-in the OAuth protocol opened without a chosen identity (#1239, Business V7). Its entry and proof are not under
+     * test, so their two foreign keys are dropped in this scratch database.
+     */
+    private fun seedUnboundProtocolSession(url: String): UUID {
+        val sid = UUID.randomUUID()
+        val admin = adminJdbc(url)
+        admin.execute(
+            "ALTER TABLE business_auth.sessions DROP CONSTRAINT fk_business_sessions_entry, " +
+                "DROP CONSTRAINT fk_business_sessions_evidence",
+        )
+        admin.update(
+            "INSERT INTO business_auth.sessions (sid, client_id, restore_epoch, state, created_at, expires_at, protocol, entry_id, " +
+                "evidence_proof_id, pins_json, last_activity_at) SELECT ?, id, 1, 'UNBOUND', now(), now() + INTERVAL '1 hour', TRUE, " +
+                "gen_random_uuid(), gen_random_uuid(), '{}'::jsonb, now() FROM business_auth.clients LIMIT 1",
+            sid,
+        ) shouldBe 1
+        return sid
     }
 
     @Test
