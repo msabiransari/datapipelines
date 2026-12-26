@@ -577,6 +577,7 @@ waived-for-cost co.datapipelines.application.oauth.SystemRevocationIntegrationTe
 waived-for-cost co.datapipelines.application.oauth.SystemServiceExchangeIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.oauth.SystemWriteAuthorityIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.oauth.web.OauthProtocolRoutesTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.oauth.web.BusinessProtocolRoutesTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.OauthPublicContractE2eTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.SystemSignInResumeE2eTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.oauth.SystemGrantStoresIntegrationTest  starts a container or context: PostgreSQLContainer

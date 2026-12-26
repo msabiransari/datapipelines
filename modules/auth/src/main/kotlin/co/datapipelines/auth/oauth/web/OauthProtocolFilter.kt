@@ -34,6 +34,7 @@ class OauthProtocolFilter(
         try {
             if (route.isForm) requireForm(request)
             if (route == OauthRoute.AUTHORIZE || route == OauthRoute.REVOKE) budgets.chargeAddress(request)
+            if (route.isDocument) OauthBrowserOrigin.anyone(response)
             filterChain.doFilter(request, response)
         } catch (e: OauthRefusal) {
             refuse(request, response, e)

@@ -12,6 +12,9 @@ import org.springframework.http.HttpHeaders
 internal object OauthBrowserOrigin {
     private const val READER = "co.datapipelines.auth.oauth.reader"
 
+    /** The issuer's public documents name nobody, so any page may read them, always without credentials. */
+    fun anyone(response: HttpServletResponse) = response.setHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+
     fun remember(
         request: HttpServletRequest,
         payer: ClientBudget.Registered,

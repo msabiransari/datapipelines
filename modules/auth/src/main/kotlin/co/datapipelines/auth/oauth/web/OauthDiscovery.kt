@@ -1,8 +1,11 @@
 package co.datapipelines.auth.oauth.web
 
+import co.datapipelines.auth.oauth.BusinessResourceTokens
+import co.datapipelines.auth.oauth.ClientAssertions
 import co.datapipelines.auth.oauth.IssuerEndpoints
 import co.datapipelines.auth.oauth.IssuerSigningKeys
 import co.datapipelines.auth.oauth.OauthPaths
+import co.datapipelines.auth.oauth.OauthSide
 import com.nimbusds.jose.jwk.source.JWKSource
 import com.nimbusds.jose.proc.SecurityContext
 import jakarta.servlet.Filter
@@ -14,12 +17,16 @@ import org.springframework.security.oauth2.server.authorization.web.OAuth2Author
 import org.springframework.security.oauth2.server.resource.web.OAuth2ProtectedResourceMetadataFilter
 
 /**
- * The three public documents of the System issuer (#1239 §A.2). Every address comes from the configured origin, never from
- * the request. The library adds capabilities this issuer does not have, so the issuer document is written as a closed set.
+ * The public documents of the issuer (#1239 §A.2). Every address comes from the configured origin, never from the request. The
+ * library adds capabilities this issuer does not have, so each document is written as a closed set. Business appears in them
+ * only where [sides] holds it.
  */
 class OauthDiscovery(
     private val endpoints: IssuerEndpoints,
+    private val sides: Set<OauthSide>,
 ) {
+    private val business = OauthSide.BUSINESS in sides
+
     fun issuer(): Filter =
         OAuth2AuthorizationServerMetadataEndpointFilter().apply {
             setAuthorizationServerMetadataCustomizer { document ->
@@ -42,31 +49,40 @@ class OauthDiscovery(
             OAuth2AuthorizationServerMetadataClaimNames.GRANT_TYPES_SUPPORTED to listOf("authorization_code", "client_credentials"),
             OAuth2AuthorizationServerMetadataClaimNames.CODE_CHALLENGE_METHODS_SUPPORTED to listOf("S256"),
             OAuth2AuthorizationServerMetadataClaimNames.TOKEN_ENDPOINT_AUTH_METHODS_SUPPORTED to clientProofs,
-            TOKEN_ALGORITHMS to SIGNING,
+            TOKEN_ALGORITHMS to ClientAssertions.algorithmNames(sides),
             OAuth2AuthorizationServerMetadataClaimNames.REVOCATION_ENDPOINT_AUTH_METHODS_SUPPORTED to clientProofs,
-            REVOCATION_ALGORITHMS to SIGNING,
-            OAuth2AuthorizationServerMetadataClaimNames.SCOPES_SUPPORTED to SCOPES,
+            REVOCATION_ALGORITHMS to ClientAssertions.algorithmNames(sides),
+            OAuth2AuthorizationServerMetadataClaimNames.SCOPES_SUPPORTED to SCOPES + if (business) BUSINESS_SCOPES else emptyList(),
             ISS_IN_ANSWER to true,
-            RESOURCES to listOf(endpoints.systemResource),
+            RESOURCES to listOfNotNull(endpoints.systemResource, endpoints.businessResource.takeIf { business }),
         )
     }
 
-    fun systemResource(): Filter =
+    fun systemResource(): Filter = resource(endpoints.systemResource, SCOPES)
+
+    fun businessResource(): Filter = resource(endpoints.businessResource, BUSINESS_SCOPES)
+
+    private fun resource(
+        address: String,
+        scopes: List<String>,
+    ): Filter =
         OAuth2ProtectedResourceMetadataFilter().apply {
             setProtectedResourceMetadataCustomizer { document ->
                 document.claims { claims ->
                     claims.clear()
-                    claims["resource"] = endpoints.systemResource
+                    claims["resource"] = address
                     claims["authorization_servers"] = listOf(endpoints.issuer)
-                    claims["scopes_supported"] = SCOPES
+                    claims["scopes_supported"] = scopes
                     claims["bearer_methods_supported"] = listOf("header")
                 }
             }
         }
 
     /** Reading the key set never creates a key: before the first token it is an empty set. */
-    fun systemKeys(keys: IssuerSigningKeys): Filter =
-        NimbusJwkSetEndpointFilter(JWKSource<SecurityContext> { selector, _ -> selector.select(keys.publicKeys()) }, OauthPaths.SYSTEM_KEYS)
+    fun keys(
+        path: String,
+        keys: IssuerSigningKeys,
+    ): Filter = NimbusJwkSetEndpointFilter(JWKSource<SecurityContext> { selector, _ -> selector.select(keys.publicKeys()) }, path)
 
     /** What the library's issuer document filter reads; it is never derived from a request. */
     fun context(): AuthorizationServerContext {
@@ -91,7 +107,7 @@ class OauthDiscovery(
         const val REVOCATION_ALGORITHMS = "revocation_endpoint_auth_signing_alg_values_supported"
         const val ISS_IN_ANSWER = "authorization_response_iss_parameter_supported"
         const val RESOURCES = "protected_resources"
-        val SIGNING = listOf("RS256")
         val SCOPES = listOf("workspace", "system")
+        val BUSINESS_SCOPES = listOf(BusinessResourceTokens.SESSION_SCOPE)
     }
 }

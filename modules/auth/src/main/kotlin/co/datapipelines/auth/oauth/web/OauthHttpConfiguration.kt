@@ -4,10 +4,11 @@ import co.datapipelines.auth.AuthAdmissionLimiter
 import co.datapipelines.auth.AuthFilters
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.ClientAddressResolver
-import co.datapipelines.auth.SecurityHeaders
 import co.datapipelines.auth.oauth.IssuerEndpoints
 import co.datapipelines.auth.oauth.IssuerSigningKeys
 import co.datapipelines.auth.oauth.OauthBackend
+import co.datapipelines.auth.oauth.OauthPaths
+import co.datapipelines.auth.oauth.OauthSide
 import jakarta.servlet.Filter
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
@@ -15,14 +16,11 @@ import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.core.Ordered
 import org.springframework.core.annotation.Order
+import org.springframework.core.env.Environment
 import org.springframework.security.config.annotation.web.builders.HttpSecurity
-import org.springframework.security.config.http.SessionCreationPolicy
 import org.springframework.security.web.SecurityFilterChain
 import org.springframework.security.web.access.intercept.AuthorizationFilter
 import org.springframework.security.web.authentication.logout.LogoutFilter
-import org.springframework.security.web.csrf.CsrfFilter
-import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter.ReferrerPolicy
-import org.springframework.security.web.header.writers.StaticHeadersWriter
 import org.springframework.security.web.util.matcher.OrRequestMatcher
 
 /**
@@ -39,7 +37,12 @@ import org.springframework.security.web.util.matcher.OrRequestMatcher
 @ConditionalOnProperty(name = ["datapipelines.auth.oauth.enabled"], havingValue = "true")
 class OauthHttpConfiguration(
     private val authProperties: AuthProperties,
+    environment: Environment,
 ) {
+    /** Business appears in the public documents exactly when its own rows are mounted. */
+    private val sides =
+        setOfNotNull(OauthSide.SYSTEM, OauthSide.BUSINESS.takeIf { BusinessOauthHttpConfiguration.isMounted(environment) })
+
     @Bean
     fun issuerEndpoints(): IssuerEndpoints =
         IssuerEndpoints(requireNotNull(authProperties.baseUrl) { "The issuer needs datapipelines.auth.base-url" })
@@ -61,7 +64,8 @@ class OauthHttpConfiguration(
         budgets: OauthBudgets,
     ): SecurityFilterChain {
         val answers = OauthAnswers(endpoints.issuer)
-        common(http, endpoints, budgets)
+        http
+            .protocolChain(door(endpoints, OauthDiscovery(endpoints, sides), budgets))
             .securityMatcher(OauthRoute.AUTHORIZE)
             .addFilterBefore(filters.jwt, LogoutFilter::class.java)
             .addFilterBefore(OauthEndpoints(backend, budgets, answers).authorize(), AuthorizationFilter::class.java)
@@ -78,35 +82,22 @@ class OauthHttpConfiguration(
         @Qualifier(SYSTEM_KEYS) keys: IssuerSigningKeys,
     ): SecurityFilterChain {
         val protocol = OauthEndpoints(backend, budgets, OauthAnswers(endpoints.issuer))
-        val discovery = OauthDiscovery(endpoints)
-        common(http, endpoints, budgets)
+        val discovery = OauthDiscovery(endpoints, sides)
+        http
+            .protocolChain(door(endpoints, discovery, budgets))
             .securityMatcher(OrRequestMatcher(OauthRoute.entries - OauthRoute.AUTHORIZE))
             .csrf { it.ignoringRequestMatchers(OauthRoute.TOKEN, OauthRoute.REVOKE) }
-        listOf(protocol.token(), protocol.revoke(), discovery.issuer(), discovery.systemResource(), discovery.systemKeys(keys))
+        val documents = listOf(discovery.issuer(), discovery.systemResource(), discovery.keys(OauthPaths.SYSTEM_KEYS, keys))
+        (listOf(protocol.token(), protocol.revoke()) + documents)
             .forEach { endpoint: Filter -> http.addFilterBefore(endpoint, AuthorizationFilter::class.java) }
         return http.build()
     }
 
-    /** No session, no saved request, no anonymous caller and no handler behind the endpoint filters. */
-    private fun common(
-        http: HttpSecurity,
+    private fun door(
         endpoints: IssuerEndpoints,
+        discovery: OauthDiscovery,
         budgets: OauthBudgets,
-    ): HttpSecurity =
-        http
-            .sessionManagement { it.sessionCreationPolicy(SessionCreationPolicy.STATELESS) }
-            .requestCache { it.disable() }
-            .logout { it.disable() }
-            .headers { headers ->
-                headers.referrerPolicy { it.policy(ReferrerPolicy.NO_REFERRER) }
-                headers.permissionsPolicyHeader { it.policy(SecurityHeaders.PERMISSIONS_POLICY) }
-                headers.httpStrictTransportSecurity { it.disable() }
-                headers.addHeaderWriter(StaticHeadersWriter(SecurityHeaders.CSP_HEADER, PROTOCOL_CSP))
-            }.authorizeHttpRequests { it.anyRequest().denyAll() }
-            .addFilterBefore(
-                OauthProtocolFilter(OauthDiscovery(endpoints).context(), budgets, OauthAnswers(endpoints.issuer)),
-                CsrfFilter::class.java,
-            )
+    ) = OauthProtocolFilter(discovery.context(), budgets, OauthAnswers(endpoints.issuer))
 
     companion object {
         const val SYSTEM_KEYS = "systemIssuerSigningKeys"

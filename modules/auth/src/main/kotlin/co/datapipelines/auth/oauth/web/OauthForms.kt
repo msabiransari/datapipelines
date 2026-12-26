@@ -112,8 +112,10 @@ internal object OauthForms {
 
     /** The one `Origin` of the request; several are no origin at all, and never a match. */
     fun originOf(request: HttpServletRequest): String? {
-        val sent = request.getHeaders(HttpHeaders.ORIGIN)?.toList().orEmpty()
+        val sent = origins(request)
         if (sent.size > 1) refuseRequest()
         return sent.singleOrNull()
     }
+
+    fun origins(request: HttpServletRequest): List<String> = request.getHeaders(HttpHeaders.ORIGIN)?.toList().orEmpty()
 }

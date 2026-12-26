@@ -5,7 +5,11 @@ import co.datapipelines.auth.oauth.BusinessCallback
 import co.datapipelines.auth.oauth.BusinessOpenOutcome
 import co.datapipelines.auth.oauth.BusinessOpenRequest
 import co.datapipelines.auth.oauth.BusinessSignInBackend
+import co.datapipelines.auth.oauth.ClientBudget
+import co.datapipelines.auth.oauth.OpaqueSecrets
 import co.datapipelines.auth.oauth.OpenedSelection
+import co.datapipelines.auth.oauth.OpeningGrantRow
+import co.datapipelines.auth.oauth.OriginStanding
 import co.datapipelines.auth.oauth.ProvidersOutcome
 import co.datapipelines.auth.oauth.SignInProvider
 import co.datapipelines.authorization.InteractiveClientResolution
@@ -60,6 +64,33 @@ internal class BusinessSignInRuntime(
     }
 
     override fun callback(callback: BusinessCallback): AuthorizeOutcome = callbacks.complete(callback)
+
+    override fun openingClient(openingGrant: String): ClientBudget {
+        val bound =
+            parts.transactions.read {
+                BoundClient(
+                    parts.signIn.openings
+                        .findByDigest(OpaqueSecrets.openingDigest(openingGrant))
+                        ?.row,
+                )
+            }
+        return when (bound) {
+            is Step.Done -> bound.value.row?.let { ClientBudget.Registered(it.clientId, it.origin) } ?: ClientBudget.Unknown
+            is Step.Refused -> ClientBudget.Unknown
+            is Step.Unavailable -> ClientBudget.Unavailable
+        }
+    }
+
+    private class BoundClient(
+        val row: OpeningGrantRow?,
+    )
+
+    override fun origin(origin: String): OriginStanding =
+        when (val known = parts.transactions.read { parts.credentials.hasBrowserAt(origin) }) {
+            is Step.Done -> if (known.value) OriginStanding.REGISTERED else OriginStanding.UNKNOWN
+            is Step.Refused -> OriginStanding.UNKNOWN
+            is Step.Unavailable -> OriginStanding.UNAVAILABLE
+        }
 
     override fun open(request: BusinessOpenRequest): BusinessOpenOutcome {
         val opening = SessionOpenRequest(request.openingGrant, request.origin, request.sessionLocators, request.attemptLocator)

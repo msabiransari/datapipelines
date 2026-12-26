@@ -47,6 +47,15 @@ class BusinessCredentialRepository(
                 )
             }.singleOrNull()
 
+    /** Whether a live browser client is registered at exactly [origin]. */
+    fun hasBrowserAt(origin: String): Boolean =
+        jdbc.queryForObject(
+            "SELECT EXISTS (SELECT 1 FROM business_auth.clients WHERE browser_origin = :origin AND enabled AND state = 'ACTIVE' " +
+                "AND revoked_at IS NULL)",
+            mapOf("origin" to origin),
+            Boolean::class.java,
+        ) ?: false
+
     /** Whether [audience] is an approved resource of [clientId] now. */
     fun approvesAudience(
         clientId: UUID,

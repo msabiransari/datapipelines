@@ -87,6 +87,9 @@ sealed interface BusinessOpenOutcome {
     data object Unavailable : BusinessOpenOutcome
 }
 
+/** Whether some live browser application is registered at an origin. */
+enum class OriginStanding { REGISTERED, UNKNOWN, UNAVAILABLE }
+
 /** The Business routes a person's sign-in needs beside the shared issuer; mounted only where Business is enabled (#1239 §A.2). */
 interface BusinessSignInBackend {
     fun providers(
@@ -95,6 +98,12 @@ interface BusinessSignInBackend {
     ): ProvidersOutcome
 
     fun callback(callback: BusinessCallback): AuthorizeOutcome
+
+    /** Who pays for an opening: the client the credential is bound to. An invented credential names nobody. */
+    fun openingClient(openingGrant: String): ClientBudget
+
+    /** Answers a browser's preflight, which names an origin and no client. */
+    fun origin(origin: String): OriginStanding
 
     fun open(request: BusinessOpenRequest): BusinessOpenOutcome
 }

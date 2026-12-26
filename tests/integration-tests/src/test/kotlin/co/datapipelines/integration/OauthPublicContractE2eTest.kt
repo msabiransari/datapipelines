@@ -37,6 +37,15 @@ class OauthPublicContractE2eTest {
         val operation: String,
         val method: String,
         val path: String,
+    ) {
+        /** A concrete address of the row: a provider segment stands for any registration. */
+        val address: String get() = path.replace("{provider}", "corp")
+    }
+
+    private data class Preflight(
+        val status: Int,
+        val origin: String?,
+        val credentials: String?,
     )
 
     private data class Row(
@@ -52,6 +61,8 @@ class OauthPublicContractE2eTest {
     private val key = RegistryContractReplica.newKeyBase64()
     private val doc = RoleMatrixDocE2e.read()
     private val rows = table()
+    private val shared = rows.filter { it.condition == CONDITION }
+    private val businessOnly = rows.filter { it.condition == BUSINESS_CONDITION }
     private lateinit var off: App
     private lateinit var on: App
     private lateinit var business: App
@@ -73,40 +84,42 @@ class OauthPublicContractE2eTest {
     }
 
     @Test
-    fun `the table names the catalog's System protocol operations, for no role`() {
-        rows.map { it.route } shouldContainExactlyInAnyOrder catalog("standalone")
+    fun `the table names the protocol operations of both catalogs that are built, for no role`() {
+        rows.size shouldBe shared.size + businessOnly.size
+        shared.map { it.route } shouldContainExactlyInAnyOrder catalog("standalone")
         withClue(
             "the Business catalog changes no System row",
         ) { (catalog("standalone") - catalog("business").toSet()) shouldBe emptyList() }
-        rows.map { it.condition }.toSet() shouldBe setOf(CONDITION)
+        businessOnly.map { it.route } shouldContainExactlyInAnyOrder catalog("business") - catalog("standalone").toSet()
         rows.map { it.roles }.toSet() shouldBe setOf("none")
-        rows.filter { it.csrf.startsWith("exempt") }.map { it.route.path } shouldContainExactlyInAnyOrder listOf(TOKEN, REVOKE)
+        rows.filter { it.csrf.startsWith("exempt") }.map { it.route.path } shouldContainExactlyInAnyOrder listOf(TOKEN, REVOKE, OPEN)
     }
 
     @Test
     fun `the issuer's chains match the rows and nothing else, ahead of an unchanged management chain`() {
         val management = managementFilters(off).single()
-        listOf(on, business).forEach { app ->
+        mapOf(on to OAUTH_CHAINS, business to OAUTH_CHAINS + 1).forEach { (app, issuer) ->
             val chains = managementFilters(app)
-            chains.size shouldBe OAUTH_CHAINS + 1
+            chains.size shouldBe issuer + 1
             chains.last() shouldBe management
         }
         // No handler method serves one of these paths in any profile: the only way in is the chain.
         listOf(off, on, business).forEach { app ->
-            val paths = EntryDiscovery.handlerMethods(app.context).map { it.pattern }
-            paths.filter { pattern -> rows.any { it.route.path == pattern.trimEnd('/') || it.route.path == pattern } } shouldBe emptyList()
+            val paths = EntryDiscovery.handlerMethods(app.context).map { it.pattern.trimEnd('/') }
+            paths.filter { pattern -> rows.any { it.route.path.trimEnd('/') == pattern } } shouldBe emptyList()
         }
     }
 
     @Test
-    fun `each row answers an anonymous request as documented, and is not there with the issuer off`() {
+    fun `each row answers an anonymous request as documented, and is not there without its condition`() {
         val problems =
             rows.flatMap { row ->
-                val answers = listOf(on, business).map { probe(it, row.route.method, row.route.path) }
-                val absent = probe(off, row.route.method, row.route.path)
+                val (present, missing) = listOf(off, on, business).partition { it in installed(row) }
+                val answers = present.map { probe(it, row.route.method, row.route.address) }
+                val absent = missing.map { probe(it, row.route.method, row.route.address) }
                 answers.filter { it.statusCode() != row.answer }.map { "${row.route}: ${it.statusCode()}, documented ${row.answer}" } +
                     answers.filter { cookies(it).isNotEmpty() }.map { "${row.route}: sets ${cookies(it)}" } +
-                    listOfNotNull("${row.route}: ${absent.statusCode()} with the issuer off".takeIf { absent.statusCode() !in ABSENT })
+                    absent.filter { it.statusCode() !in ABSENT }.map { "${row.route}: ${it.statusCode()} without its condition" }
             }
         problems.joinToString("\n") shouldBe ""
     }
@@ -115,19 +128,35 @@ class OauthPublicContractE2eTest {
     fun `every other method and spelling of a row is answered by management as with the issuer off`() {
         val requests =
             rows.flatMap { row ->
-                METHODS.filter { it != row.route.method }.map { it to row.route.path } +
-                    aliases(row.route.path).map { row.route.method to it }
+                METHODS.filter { it != row.route.method }.map { it to row.route.address } +
+                    aliases(row.route).map { row.route.method to it }
             }
         val problems =
-            requests.flatMap { (method, path) ->
+            requests.filter { it != PREFLIGHT }.flatMap { (method, path) ->
                 val expected = seen(probe(off, method, path))
-                listOf(
-                    on,
-                    business,
-                ).map { seen(probe(it, method, path)) }.filter { it != expected }.map { "$method $path: $it, off $expected" }
+                listOf(on, business)
+                    .map { seen(probe(it, method, path)) }
+                    .filter { it != expected }
+                    .map { "$method $path: $it, off $expected" }
             }
         println("event=oauth.public.contract rows=${rows.size} aliases=${requests.size}")
         problems.joinToString("\n") shouldBe ""
+    }
+
+    /** The one registered preflight. It reaches the issuer past the container's own cross-origin filter, and names no other origin. */
+    @Test
+    fun `the opening's preflight is answered to a registered origin where Business is on, and by management elsewhere`() {
+        harness.migrator.update(
+            "INSERT INTO business_auth.clients (id, code, kind, display_name, pkce_method, browser_origin) " +
+                "VALUES (?, 'preflight', 'browser', 'Preflight', 'S256', ?)",
+            UUID.randomUUID(),
+            ORIGIN,
+        )
+        preflight(business, ORIGIN) shouldBe Preflight(NO_CONTENT, ORIGIN, "true")
+        preflight(business, "https://other.example.test") shouldBe Preflight(FORBIDDEN, null, null)
+        preflight(business, "$ORIGIN.example") shouldBe Preflight(FORBIDDEN, null, null)
+        preflight(on, ORIGIN) shouldBe preflight(off, ORIGIN)
+        preflight(on, ORIGIN).origin shouldBe null
     }
 
     @Test
@@ -151,7 +180,7 @@ class OauthPublicContractE2eTest {
     }
 
     @Test
-    fun `the documents name the configured issuer whatever the request says about itself, and offer no Business`() {
+    fun `the documents name the configured issuer whatever the request says about itself, and offer Business only where it is on`() {
         listOf(on, business).forEach { app ->
             val issuer =
                 given()
@@ -163,7 +192,10 @@ class OauthPublicContractE2eTest {
             issuer.statusCode shouldBe OK
             issuer.jsonPath().getString("issuer") shouldBe OauthLiveApp.BASE_URL
             issuer.jsonPath().getString("token_endpoint") shouldBe OauthLiveApp.BASE_URL + TOKEN
-            issuer.jsonPath().getList<String>("protected_resources") shouldBe listOf(OauthLiveClient.RESOURCE)
+            val businessResource = listOf(OauthLiveApp.BASE_URL + "/api/business/v1/").takeIf { app === business }.orEmpty()
+            issuer.jsonPath().getList<String>("protected_resources") shouldBe listOf(OauthLiveClient.RESOURCE) + businessResource
+            issuer.jsonPath().getList<String>("scopes_supported") shouldBe
+                listOf("workspace", "system") + listOf("business:session").takeIf { app === business }.orEmpty()
             issuer.header("Cache-Control").orEmpty() shouldContain "no-store"
         }
     }
@@ -173,6 +205,26 @@ class OauthPublicContractE2eTest {
     private fun boot(shape: LiveRegistryApp.Shape): App {
         val live = LiveRegistryApp(database, key, emptyList(), shape = shape)
         return App(live.port, live.started())
+    }
+
+    private fun installed(row: Row): List<App> = if (row in businessOnly) listOf(business) else listOf(on, business)
+
+    private fun preflight(
+        app: App,
+        origin: String,
+    ): Preflight {
+        val request =
+            HttpRequest
+                .newBuilder(URI("http://localhost:${app.port}$OPEN"))
+                .method("OPTIONS", HttpRequest.BodyPublishers.noBody())
+                .header("Origin", origin)
+                .header("Access-Control-Request-Method", "POST")
+                .header("Access-Control-Request-Headers", "authorization, content-type")
+                .build()
+        val answer = http.send(request, HttpResponse.BodyHandlers.discarding())
+
+        fun header(name: String): String? = answer.headers().firstValue(name).orElse(null)
+        return Preflight(answer.statusCode(), header("Access-Control-Allow-Origin"), header("Access-Control-Allow-Credentials"))
     }
 
     /** The filters of every security chain of [app], in order; the issuer's own chains come first. */
@@ -212,10 +264,12 @@ class OauthPublicContractE2eTest {
             .filterNot { it.endsWith("=") }
             .map { it.substringBefore('=') }
 
-    /** Other spellings a proxy or a framework might fold into [path]. */
-    private fun aliases(path: String): List<String> {
+    /** Other spellings a proxy or a framework might fold into [route]. A provider's own id may contain a dot. */
+    private fun aliases(route: Route): List<String> {
+        val path = route.address
         val toggled = if (path.endsWith("/")) path.dropLast(1) else "$path/"
-        return listOf(toggled, "$path.json", path.uppercase(), "$path/extra", path.replaceFirst("/", "//"), "$path;v=1", "$path%2F")
+        val suffixed = "$path.json".takeIf { path == route.path }
+        return listOfNotNull(toggled, suffixed, path.uppercase(), "$path/extra", path.replaceFirst("/", "//"), "$path;v=1", "$path%2F")
     }
 
     // ------------------------------------------------------------------ the two sources
@@ -239,20 +293,37 @@ class OauthPublicContractE2eTest {
             }.toList()
     }
 
-    /** The System protocol operations of a committed catalog, read from the source tree and not through the application. */
+    /** The protocol operations of a committed catalog that #1239 owns, read from the source tree and not through the application. */
     private fun catalog(mode: String): List<Route> {
         val file = File(harness.root, "modules/authorization/src/main/resources/auth-contracts/v1/$mode.json")
         return ObjectMapper()
             .readTree(file)
             .path("operations")
-            .filter { it.path("purpose").asText() == "protocol" && !it.path("route").asText().contains("business") }
+            .filter { it.path("purpose").asText() == "protocol" && it.path("operation_id").asText() !in LATER }
             .map { Route(it.path("operation_id").asText(), it.path("method").asText(), it.path("route").asText()) }
     }
 
     private companion object {
         const val MARKER = "**The conditional route inventory:**"
         const val CONDITION = "datapipelines.auth.oauth.enabled=true"
+        const val BUSINESS_CONDITION = "$CONDITION, datapipelines.business.enabled=true"
         const val TOKEN = "/oauth2/token"
+        const val OPEN = "/api/business/v1/open"
+        const val ORIGIN = "https://preflight.example.test"
+        val PREFLIGHT = "OPTIONS" to OPEN
+
+        /** The session's own operations: the catalog names them, and #1294, #1295 and #1300 build them. */
+        val LATER =
+            setOf(
+                "session.bootstrap",
+                "context.list",
+                "context.select",
+                "session.token",
+                "session.logout",
+                "acting.end",
+                "transition.status",
+                "transition.complete",
+            )
         const val REVOKE = "/oauth2/revoke"
         const val DISCOVERY = "/.well-known/oauth-authorization-server"
         const val HEADER_LINES = 2
@@ -263,6 +334,8 @@ class OauthPublicContractE2eTest {
         const val OK = 200
         const val FOUND = 302
         const val BAD_REQUEST = 400
+        const val NO_CONTENT = 204
+        const val FORBIDDEN = 403
         val BODILESS = setOf("GET", "HEAD", "OPTIONS")
 
         /** How management answers a path nobody registered to an anonymous caller. */

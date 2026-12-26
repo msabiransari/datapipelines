@@ -19,7 +19,7 @@ import java.util.UUID
 class SidedOauthBackendTest {
     private val system = mockk<OauthBackend>()
     private val business = mockk<OauthBackend>()
-    private val sided = SidedOauthBackend(system, business, SystemOauthWorld.RESOURCE)
+    private val sided = SidedOauthBackend(system, business, RESOURCE)
     private val client = UUID.randomUUID()
 
     @Test
@@ -28,9 +28,9 @@ class SidedOauthBackendTest {
         val fromBusiness = TokenOutcome.Refused(OauthError.INVALID_TARGET)
         every { system.token(any(), any()) } returns fromSystem
         every { business.token(any(), any()) } returns fromBusiness
-        sided.token(request(SystemOauthWorld.RESOURCE), "c") shouldBe fromSystem
+        sided.token(request(RESOURCE), "c") shouldBe fromSystem
         verify(exactly = 0) { business.token(any(), any()) }
-        listOf(SystemOauthWorld.RESOURCE.dropLast(1), SystemOauthWorld.RESOURCE + "x", "https://api.example.test/school").forEach {
+        listOf(RESOURCE.dropLast(1), RESOURCE + "x", "https://api.example.test/school").forEach {
             sided.token(request(it), "c") shouldBe fromBusiness
         }
         verify(exactly = 1) { system.token(any(), any()) }
@@ -63,4 +63,8 @@ class SidedOauthBackendTest {
     }
 
     private fun request(resource: String) = TokenRequest.ClientCredentials(client, "assertion", resource, null, null)
+
+    private companion object {
+        const val RESOURCE = "https://dp.example.test/api/system/v1/"
+    }
 }

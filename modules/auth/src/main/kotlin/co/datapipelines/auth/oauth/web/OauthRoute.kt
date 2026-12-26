@@ -24,6 +24,9 @@ enum class OauthRoute(
     /** The client proves itself with the form it posts; no cookie or header authenticates there. */
     val isForm: Boolean get() = method == "POST"
 
+    /** A public document that names nobody. */
+    val isDocument: Boolean get() = this == ISSUER_METADATA || this == SYSTEM_METADATA || this == SYSTEM_KEYS
+
     override fun matches(request: HttpServletRequest): Boolean = request.method == method && request.appPath() == path
 
     companion object {

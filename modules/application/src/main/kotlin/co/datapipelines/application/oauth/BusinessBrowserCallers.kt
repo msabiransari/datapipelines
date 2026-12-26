@@ -1,5 +1,6 @@
 package co.datapipelines.application.oauth
 
+import co.datapipelines.auth.oauth.BusinessSessionCookie
 import co.datapipelines.auth.oauth.StoredProtocolSession
 import co.datapipelines.authorization.BusinessBrowserCallerOutcome
 import co.datapipelines.authorization.BusinessBrowserCallerPort
@@ -8,32 +9,6 @@ import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.VerifiedBusinessBrowserCaller
 import java.util.HexFormat
 import java.util.UUID
-
-/** The session cookie of a Business browser client. Each client has its own, so two applications never share a session. */
-internal object SessionCookies {
-    const val PREFIX = "__Host-dpa-"
-
-    /** The locators in a `Cookie` header, by client. A cookie sent twice proves nothing and is left out. */
-    fun locators(cookieHeader: String?): Map<UUID, String> =
-        cookieHeader
-            .orEmpty()
-            .split(';')
-            .map(String::trim)
-            .filter { it.startsWith(PREFIX) }
-            .mapNotNull(::parsed)
-            .groupBy({ it.first }, { it.second })
-            .filterValues { it.size == 1 }
-            .mapValues { it.value.single() }
-
-    private fun parsed(cookie: String): Pair<UUID, String>? {
-        val client = cookie.removePrefix(PREFIX).substringBefore('=', "")
-        val locator = cookie.substringAfter('=', "")
-        return if (CLIENT.matches(client) && LOCATOR.matches(locator)) UUID.fromString(client) to locator else null
-    }
-
-    private val CLIENT = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-    private val LOCATOR = Regex("[A-Za-z0-9_-]{43}")
-}
 
 /**
  * Resolves the browser caller of a protected Business route from its session (#1239 §A.2, for #1295, which registers it).
@@ -54,7 +29,7 @@ internal class BusinessBrowserCallers(
         requestPath: String,
         requestMethod: String,
     ): BusinessBrowserCallerOutcome {
-        val locators = SessionCookies.locators(cookieHeader)
+        val locators = BusinessSessionCookie.locators(cookieHeader)
         val bearer = authorizationHeader?.let(::sessionBearer)
         // Another kind of bearer is another caller's credential; a browser session never stands in for it.
         if (authorizationHeader != null && bearer == null) return BusinessBrowserCallerOutcome.Absent

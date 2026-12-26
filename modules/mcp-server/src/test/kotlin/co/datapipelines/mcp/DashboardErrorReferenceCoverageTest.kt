@@ -214,6 +214,8 @@ class DashboardErrorReferenceCoverageTest {
             "LoginRateLimitFilter" to "only the sign-in prefixes (METERED_PREFIXES)",
             "SystemSignOutFilter" to "only POST /logout (isLogout)",
             "OauthProtocolFilter" to "only the issuer's own conditional chain (OauthRoutes); it answers in OAuth terms",
+            "BusinessProtocolFilter" to "only the issuer's own conditional Business chain (BusinessRoute)",
+            "BusinessEndpoints" to "only the issuer's own conditional Business chain (BusinessRoute)",
             "PromotionServerKeyFilter" to "only the promotion prefix (isPromotionRoute)",
             "McpAuthFilter" to "only the MCP servlet — another surface",
             "FontErrorCacheFilter" to "only font files (SecurityHeaders.isFontFile); it adds headers, refuses nothing",

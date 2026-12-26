@@ -13,6 +13,7 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldStartWith
 import org.junit.jupiter.api.Test
+import org.springframework.mock.env.MockEnvironment
 import org.springframework.mock.web.MockFilterChain
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpServletResponse
@@ -89,7 +90,7 @@ class ConfigurationAdmissionFilterTest {
     @Test
     fun `the latch runs after the correlation id and before cors and the body cap`() {
         ConfigurationAdmissionFilter.ORDER shouldBe CorrelationIdFilter.ORDER + 1
-        WebCorsConfiguration(AuthProperties()).corsFilterRegistration(UrlBasedCorsConfigurationSource()).order shouldBe
+        WebCorsConfiguration(AuthProperties()).corsFilterRegistration(UrlBasedCorsConfigurationSource(), MockEnvironment()).order shouldBe
             CorrelationIdFilter.ORDER + 2
         RequestBodyCapFilter.ORDER shouldBe CorrelationIdFilter.ORDER + 3
     }
