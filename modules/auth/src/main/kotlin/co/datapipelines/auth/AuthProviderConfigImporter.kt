@@ -125,8 +125,7 @@ class AuthProviderConfigImporter(
         }
         val now = clock()
         var imported = 0
-        for (built in prepared) {
-            if (built.row.registrationId in UserService.RESERVED_PROVIDER_NAMES) continue
+        for (built in prepared.filter { it.row.registrationId !in UserService.RESERVED_PROVIDER_NAMES }) {
             if (repository.findProviderByRegistrationId(built.row.registrationId) != null) continue
             val inserted = repository.insertProvider(built.row)
             repository.insertProviderVersion(

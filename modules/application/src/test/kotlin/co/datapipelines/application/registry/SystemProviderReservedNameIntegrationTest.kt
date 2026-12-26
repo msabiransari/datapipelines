@@ -88,7 +88,9 @@ class SystemProviderReservedNameIntegrationTest {
         rig.count("public.auth_providers", "registration_id = ?", "corp-again") shouldBe 0L
 
         // D2: the next migration's backfill in small still passes over the reserved row; the guard judges only the name.
-        rig.bed.migrator.update("UPDATE public.auth_providers SET updated_at = updated_at").toLong() shouldBe
+        rig.bed.migrator
+            .update("UPDATE public.auth_providers SET updated_at = updated_at")
+            .toLong() shouldBe
             rig.count("public.auth_providers")
         rig.providerRow(provider.id) shouldBe before
     }

@@ -151,7 +151,6 @@ internal class SystemProviderPlans(
         locked: Boolean,
     ): RegistryPlan<ProviderView> {
         val current = find(providerId, locked) ?: return RegistryPlan.Refuse(SystemRegistryErrors.notFound(PROVIDER_NOT_FOUND))
-        if (current.registrationId in UserService.RESERVED_PROVIDER_NAMES) return RegistryPlan.Refuse(reservedRegistrationId())
         updateRefusal(current, cmd, refresh)?.let { return RegistryPlan.Refuse(it) }
         val candidate = changed(current, cmd, refresh)
         val replacingTrust = replacesEntryTrust(current, candidate)
@@ -247,6 +246,11 @@ internal class SystemProviderPlans(
         refresh: MetadataRefresh,
     ): RegistryCommandOutcome.Rejected? =
         when {
+            // #1337 r17 X3 rule 1: a provider already registered under a reserved name is frozen, before any other answer.
+            current.registrationId in UserService.RESERVED_PROVIDER_NAMES -> {
+                reservedRegistrationId()
+            }
+
             current.isRevoked -> {
                 SystemRegistryErrors.conflict("provider_revoked_is_terminal", "A revoked provider cannot be changed")
             }

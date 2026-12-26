@@ -86,13 +86,13 @@ internal class UpgradedInstallation(
         jdbc.queryForObject("SELECT checkpoint FROM public.auth_directory_readiness WHERE singleton_key = 1", String::class.java)
 
     /** The readiness row, whole, so [restoreReadiness] can put it back alone. */
-    fun readinessRow(): String? =
-        jdbc.queryForObject("SELECT to_jsonb(r)::text FROM public.auth_directory_readiness r", String::class.java)
+    fun readinessRow(): String? = jdbc.queryForObject("SELECT to_jsonb(r)::text FROM public.auth_directory_readiness r", String::class.java)
 
     fun restoreReadiness(row: String) {
         jdbc.update("DELETE FROM public.auth_directory_readiness") shouldBe 1
         jdbc.update(
-            "INSERT INTO public.auth_directory_readiness SELECT * FROM jsonb_populate_record(NULL::public.auth_directory_readiness, ?::jsonb)",
+            "INSERT INTO public.auth_directory_readiness " +
+                "SELECT * FROM jsonb_populate_record(NULL::public.auth_directory_readiness, ?::jsonb)",
             row,
         ) shouldBe 1
     }
