@@ -26,7 +26,7 @@ class BusinessOauthIssuer internal constructor(
     private val browser = BrowserProofs(parts)
     private val writer = OAuthBrowserSessionWriter(parts)
     private val mint = BusinessMint(parts)
-    private val proofs = BusinessSignInProofs(parts, evidence, people)
+    private val proofs = BusinessSignInProofs(parts, evidence, people, reader)
 
     internal val business: OauthBackend = BusinessOauthRuntime(parts, people, selections, BusinessNativeGrant(parts, writer, mint))
 

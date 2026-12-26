@@ -29,9 +29,12 @@ import java.util.UUID
 internal class BusinessSignInProofs(
     private val parts: BusinessOauthParts,
     private val evidence: BusinessEvidence,
-    private val people: BusinessPeople,
+    people: BusinessPeople,
+    private val reader: BusinessSessionReader,
 ) : SignInProofIssuer,
     SignInProofVerifier {
+    private val standing = SignInProofStanding(parts, people, reader)
+
     override fun issue(
         attemptId: UUID,
         binding: SignInProofBinding,
@@ -42,7 +45,7 @@ internal class BusinessSignInProofs(
             parts.gated { operation ->
                 parts.holdInstallation()
                 val attempt = requireAttempt(operation, attemptId, binding)
-                requireTarget(operation, attempt, identity, target)
+                standing.require(operation, attempt, identity, target)
                 val value = PREFIX + OpaqueSecrets.generate()
                 val notAfter = identity.authenticatedAt.plus(BusinessEvidence.LIFE)
                 val stored = evidence.store(attempt, identity, target, value, notAfter)
@@ -65,52 +68,10 @@ internal class BusinessSignInProofs(
         val sameClient = binding.side == RegistrySide.BUSINESS && attempt.request.clientId == binding.clientId
         val sameBrowser = MessageDigest.isEqual(attempt.browserDigest, OpaqueSecrets.locatorDigest(binding.browser))
         if (!sameClient || !sameBrowser || attempt.request.origin != binding.origin) refuse(DENIED, "attempt_binding_mismatch")
-        val consumed = attempt.consumedAt ?: refuse(DENIED, "attempt_not_completed")
+        // A refused attempt has an end as well; only a completed one proves that somebody signed in.
+        val consumed = attempt.consumedAt?.takeIf { attempt.state == COMPLETED } ?: refuse(DENIED, "attempt_not_completed")
         if (!consumed.plus(BusinessEvidence.LIFE).isAfter(parts.grants.primaryNow())) refuse(DENIED, "attempt_not_fresh")
-        val entry = requireNotNull(BusinessFlowPinsCodec.decode(attempt.pinsJson).entry) { "an attempt pins its entry" }
-        people.requireEntry(entry, DENIED)
         return attempt
-    }
-
-    private fun requireTarget(
-        operation: BusinessOperation,
-        attempt: BusinessAttempt,
-        identity: VerifiedUpstreamIdentity,
-        target: SignInProofTarget,
-    ) {
-        val link = parts.identity.findIdentityLinkByIssuerSubject(identity.issuer, identity.subject)
-        when (target) {
-            is SignInProofTarget.ManagedOnboarding -> {
-                if (link != null) refuse(DENIED, "identity_already_linked")
-                if (!operation.active.onboarding.isRegistered(attempt.request.clientId, attempt.request.resource)) {
-                    refuse(DENIED, "onboarding_not_registered")
-                }
-            }
-
-            is SignInProofTarget.IdentityLink -> {
-                requireSession(attempt, target.subject)
-            }
-
-            is SignInProofTarget.TransitionStatus -> {
-                if (link == null || link.id != target.identityLinkId ||
-                    link.principalId != target.principalId
-                ) {
-                    refuse(DENIED, "link_mismatch")
-                }
-                people.requireUsable(link, attempt.request.entry.providerId, DENIED)
-            }
-        }
-    }
-
-    /** The signed-in session the second identity is for, unchanged since the person asked for the link. */
-    private fun requireSession(
-        attempt: BusinessAttempt,
-        subject: LinkProofSubject,
-    ) {
-        val stored = parts.signIn.sessions.findForShare(subject.sessionId)
-        val row = stored?.takeIf { it.live }?.row ?: refuse(DENIED, "session_not_live")
-        val same = row.subjectPrincipalId == subject.principalId && row.sessionRevision == subject.sessionRevision
-        if (!same || row.clientId != attempt.request.clientId || row.origin != attempt.request.origin) refuse(DENIED, "session_mismatch")
     }
 
     override fun consume(
@@ -120,24 +81,25 @@ internal class BusinessSignInProofs(
     ): SignInProofVerdict =
         joined { operation ->
             if (purpose == SignInProofPurpose.TRANSITION_STATUS) refuse(DENIED, "status_proof_is_read_only")
+            parts.holdInstallation()
             val stored = requireProof(operation, proof, purpose, binding)
+            val verified = requireStanding(operation, stored)
             if (!parts.signIn.proofs.consume(stored.row.id)) refuse(DENIED, "proof_spent")
-            opened(stored)
+            verified
         }
 
     override fun consumeEvidence(session: VerifiedBusinessSession): SignInProofVerdict =
         joined { operation ->
-            val row =
-                parts.signIn.sessions
-                    .findForUpdate(session.sid)
-                    ?.takeIf { it.live }
-                    ?.row ?: refuse(DENIED, "session_not_live")
+            parts.holdInstallation()
+            val live = reader.requireLive(operation, parts.signIn.sessions.findForUpdate(session.sid), DENIED)
+            val row = live.stored.row
             val same = row.sessionRevision == session.sessionRevision && row.clientId == session.clientId
             if (!same || row.state != BusinessSessionState.UNBOUND.wire) refuse(DENIED, "session_not_unbound")
             val stored = row.evidenceProofId?.let(parts.signIn.proofs::find) ?: refuse(DENIED, "evidence_missing")
             requireUsable(operation, stored, SignInProofPurpose.MANAGED_ONBOARDING)
+            val verified = requireStanding(operation, stored)
             if (!parts.signIn.proofs.consume(stored.row.id)) refuse(DENIED, "proof_spent")
-            opened(stored)
+            verified
         }
 
     override fun readStatus(
@@ -149,7 +111,7 @@ internal class BusinessSignInProofs(
             parts.gated { operation ->
                 val stored = requireProof(operation, proof, SignInProofPurpose.TRANSITION_STATUS, binding)
                 if (stored.row.transitionId != transitionId) refuse(DENIED, "another_transition")
-                opened(stored)
+                requireStanding(operation, stored)
             }
         return verdict(step)
     }
@@ -192,6 +154,36 @@ internal class BusinessSignInProofs(
         operation.epochs.requireSame(stored.row.epochs.authorization, stored.row.epochs.restore, DENIED)
     }
 
+    /** What the proof was issued for is asked again when it is used: minutes passed, and any of it may have ended. */
+    private fun requireStanding(
+        operation: BusinessOperation,
+        stored: StoredSignInProof,
+    ): VerifiedSignInProof {
+        val attempt = parts.signIn.attempts.find(stored.row.attemptId) ?: refuse(DENIED, "attempt_unknown")
+        val verified = opened(stored)
+        standing.require(operation, attempt, verified.identity, verified.target())
+        return verified
+    }
+
+    private fun VerifiedSignInProof.target(): SignInProofTarget =
+        when (purpose) {
+            SignInProofPurpose.MANAGED_ONBOARDING -> {
+                SignInProofTarget.ManagedOnboarding
+            }
+
+            SignInProofPurpose.IDENTITY_LINK -> {
+                SignInProofTarget.IdentityLink(requireNotNull(link) { "a link proof names its session" })
+            }
+
+            SignInProofPurpose.TRANSITION_STATUS -> {
+                SignInProofTarget.TransitionStatus(
+                    requireNotNull(transitionId) { "a status proof names its transition" },
+                    requireNotNull(principalId) { "a status proof names its person" },
+                    requireNotNull(identityLinkId) { "a status proof names its link" },
+                )
+            }
+        }
+
     private fun opened(stored: StoredSignInProof): VerifiedSignInProof {
         val row = stored.row
         val identity = SealedIdentity.decode(parts.signIn.sealer.open(stored.evidenceSealed, SealedIdentity.context(row.id)))
@@ -224,6 +216,7 @@ internal class BusinessSignInProofs(
 
     companion object {
         const val PREFIX = "dpa_proof_"
+        private const val COMPLETED = "CONSUMED"
         private val FORM = Regex("$PREFIX[A-Za-z0-9_-]{43}")
         private val DENIED = OauthError.ACCESS_DENIED
     }

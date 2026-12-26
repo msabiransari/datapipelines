@@ -1,11 +1,14 @@
 package co.datapipelines.application.oauth
 
 import co.datapipelines.application.registry.EntryWorld
+import co.datapipelines.application.registry.ProviderBindingUpdateCmd
+import co.datapipelines.application.registry.RegistryCommandOutcome
 import co.datapipelines.application.registry.RegistryRig
 import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.BusinessOpenOutcome
 import co.datapipelines.auth.oauth.TokenOutcome
 import co.datapipelines.authorization.BrowserSessionVerdict
+import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessBrowserCallerOutcome
 import co.datapipelines.authorization.BusinessError
 import co.datapipelines.authorization.BusinessSessionState
@@ -149,6 +152,74 @@ class BusinessSignInEvidenceIntegrationTest {
     }
 
     @Test
+    fun `a sign-in that was refused proves nothing`() {
+        val world = BusinessPeopleWorld(rig)
+        val person = world.member()
+        val session = world.verify(world.session(person)).shouldBeInstanceOf<BrowserSessionVerdict.Active>().session
+        val browser = world.begin()
+        world.callback(browser, world.upstream.signsIn(world.issuer, "nobody")).shouldBeInstanceOf<AuthorizeOutcome.Return>()
+        world.count("oauth_attempts", "state = 'REFUSED'") shouldBe 1
+        val subject = LinkProofSubject(person.principalId, UUID.randomUUID(), session.sid, session.sessionRevision)
+        world.linkProof(browser, subject) shouldBe SignInProofIssue.Denied("attempt_not_completed")
+    }
+
+    @Test
+    fun `a link proof ends with the session, the link or the entry it was issued under`() {
+        val ended =
+            listOf<Pair<String, BusinessPeopleWorld.(LinkedPerson, String) -> Unit>>(
+                "a replayed code" to { _, code -> exchange(codeRequest(code)).shouldBeInstanceOf<TokenOutcome.Refused>() },
+                "a session on its way out" to { _, _ -> rig.bed.migrator.update(PENDING) shouldBe 1 },
+                "the person's link" to { person, _ ->
+                    biz.applied(BusinessAdminCommand.RevokeIdentityLink(person.linkId, 2L, "ended"), entries.admin)
+                },
+                "the entry" to { _, _ ->
+                    rig.business
+                        .updateProviderBinding(
+                            entries.operator,
+                            pair.binding.id,
+                            ProviderBindingUpdateCmd(pair.binding.revision, state = "DISABLED"),
+                        ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+                },
+            )
+        ended.forEach { (what, end) ->
+            withClue(what) {
+                val world = BusinessPeopleWorld(rig)
+                val person = world.member()
+                val code = world.code(person)
+                val opening = world.exchange(world.codeRequest(code)).shouldBeInstanceOf<TokenOutcome.Issued>().accessToken
+                val opened = world.open(opening).shouldBeInstanceOf<BusinessOpenOutcome.Opened>()
+                val session = world.verify(opened).shouldBeInstanceOf<BrowserSessionVerdict.Active>().session
+                val browser = world.begin()
+                world.code(person, browser = browser)
+                val subject = LinkProofSubject(person.principalId, UUID.randomUUID(), session.sid, session.sessionRevision)
+                val proof =
+                    world
+                        .linkProof(browser, subject)
+                        .shouldBeInstanceOf<SignInProofIssue.Issued>()
+                        .proof.value
+                world.end(person, code)
+                val proofs = world.replicaB.issuer.proofVerifier
+                transactions
+                    .execute { proofs.consume(proof, SignInProofPurpose.IDENTITY_LINK, world.binding(browser)) }
+                    .shouldBeInstanceOf<SignInProofVerdict.Denied>()
+                world.count("oauth_sign_in_proofs", "consumed_at IS NULL") shouldBe 1
+                world.linkProof(browser, subject).shouldBeInstanceOf<SignInProofIssue.Denied>()
+            }
+        }
+    }
+
+    private fun BusinessPeopleWorld.linkProof(
+        browser: Browser,
+        subject: LinkProofSubject,
+    ): SignInProofIssue =
+        replicaA.issuer.proofIssuer.issue(
+            requireNotNull(attemptOf(this)),
+            binding(browser),
+            VerifiedUpstreamIdentity(issuer, "second-identity", Instant.now()),
+            SignInProofTarget.IdentityLink(subject),
+        )
+
+    @Test
     fun `a protected route takes its browser from the session cookie, and a change also needs the bearer`() {
         val world = BusinessPeopleWorld(rig)
         val person = world.member()
@@ -196,4 +267,8 @@ class BusinessSignInEvidenceIntegrationTest {
         rig.bed.migrator
             .queryForList("SELECT to_jsonb(p) - 'evidence_sealed' FROM business_auth.oauth_sign_in_proofs p", String::class.java)
             .joinToString()
+
+    private companion object {
+        const val PENDING = "UPDATE business_auth.sessions SET state = 'PENDING_TRANSITION' WHERE entry_id IS NOT NULL"
+    }
 }
