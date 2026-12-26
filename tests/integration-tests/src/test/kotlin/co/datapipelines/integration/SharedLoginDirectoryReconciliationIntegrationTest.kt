@@ -134,8 +134,8 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
     @Test
     fun `a disputed person is refused like an unknown one by password and by provider and nothing about them changes`() {
         val db = v77("reconcile_disputed_sign_in_1337")
-        val twin = db.legacyUser("twin@example.test", "local", "twin-lower")
-        db.legacyUser("Twin@Example.test", "local", "twin-upper")
+        val twin = db.legacyUser("twin@example.test", "local", "twin@example.test")
+        db.legacyUser("Twin@Example.test", "local", "Twin@Example.test")
         val settled = db.legacyUser("settled@example.test", "local", "settled@example.test")
         val federated = db.legacyUser("federated@example.test", "corp", "subject-disputed")
         listOf(twin, settled).forEach { db.jdbc.update("UPDATE public.users SET password_hash = ? WHERE id = ?", TestHasher.HASH, it) }
@@ -173,10 +173,10 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
     @Test
     fun `two repaired persons who each take the other's stored address stay disputed and the script still ends`() {
         val db = v77("reconcile_swapped_addresses_1337")
-        val oneUpper = db.legacyUser("One@Example.test", "local", "one-upper", id = UUID(0L, 1L))
-        val oneLower = db.legacyUser("one@example.test", "local", "one-lower", id = UUID(0L, 2L))
-        val twoUpper = db.legacyUser("Two@Example.test", "local", "two-upper", id = UUID(0L, 3L))
-        val twoLower = db.legacyUser("two@example.test", "local", "two-lower", id = UUID(0L, 4L))
+        val oneUpper = db.legacyUser("One@Example.test", "local", "One@Example.test", id = UUID(0L, 1L))
+        val oneLower = db.legacyUser("one@example.test", "local", "one@example.test", id = UUID(0L, 2L))
+        val twoUpper = db.legacyUser("Two@Example.test", "local", "Two@Example.test", id = UUID(0L, 3L))
+        val twoLower = db.legacyUser("two@example.test", "local", "two@example.test", id = UUID(0L, 4L))
         db.migratePublic("78")
         db.repair(oneUpper, correctedEmail = "one.upper@example.test")
         db.repair(twoUpper, correctedEmail = "two.upper@example.test")
@@ -362,7 +362,7 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
     @Test
     fun `a person whose address a service row already stores is disputed and never stops the upgrade`() {
         val db = v77("reconcile_service_address_1337")
-        val person = db.legacyUser("Service@example.test", "local", "service-twin")
+        val person = db.legacyUser("Service@example.test", "local", "Service@example.test")
         db.jdbc.update(
             "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
                 "VALUES (gen_random_uuid(), 'service@example.test', 'Service', 'local', 'service', TRUE, FALSE, 'service')",
@@ -439,8 +439,8 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
     @Test
     fun `a decision is accepted only when the staged row and its audit row describe the same release`() {
         val db = v77("reconcile_decision_evidence_1337")
-        val person = db.legacyUser("person@keys.invalid", "local", "person")
-        val other = db.legacyUser("other@keys.invalid", "local", "other")
+        val person = db.legacyUser("person@keys.invalid", "local", "person@keys.invalid")
+        val other = db.legacyUser("other@keys.invalid", "local", "other@keys.invalid")
         db.migratePublic("78")
         db.repair(other, correctedEmail = "other@example.test")
         db.repair(person, correctedEmail = "person@example.test")
@@ -496,7 +496,7 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
     @Test
     fun `an audit row the runtime login writes about itself releases nothing`() {
         val db = v77("reconcile_forged_evidence_1337")
-        val person = db.legacyUser("person@keys.invalid", "local", "person")
+        val person = db.legacyUser("person@keys.invalid", "local", "person@keys.invalid")
         db.migratePublic("78")
         db.jdbc.update(
             "UPDATE public.auth_directory_inventory SET disposition = 'STAGED', revision = 2, normalized_email = 'person@example.test' " +
@@ -635,8 +635,8 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
     @Test
     fun `a password session issued before the upgrade ends for a disputed person and survives for an undisputed one`() {
         val db = v77("reconcile_session_use_1337")
-        val twin = db.legacyUser("twin@example.test", "local", "twin-lower")
-        val upperTwin = db.legacyUser("Twin@Example.test", "local", "twin-upper")
+        val twin = db.legacyUser("twin@example.test", "local", "twin@example.test")
+        val upperTwin = db.legacyUser("Twin@Example.test", "local", "Twin@Example.test")
         val settled = db.legacyUser("settled@example.test", "local", "settled@example.test")
         listOf(twin, upperTwin, settled).forEach(db::legacyFactor)
         val sessions =
@@ -704,7 +704,7 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
     fun `a workspace add never picks a disputed person by stored spelling and only a mapped person is added`() {
         val db = v77("reconcile_workspace_add_1337")
         val twins =
-            listOf(db.legacyUser("twin@example.test", "local", "twin-lower"), db.legacyUser("Twin@Example.test", "local", "twin-upper"))
+            listOf(db.legacyUser("twin@example.test", "local", "twin@example.testlegacyUser("Twin@Example.test", "local", "Twin@Example.test"-upper"))
         val mapped = db.legacyUser("mapped@example.test", "local", "mapped@example.test")
         val admin = db.legacyUser("ws-admin@example.test", "local", "ws-admin@example.test")
         db.migratePublic("78")
@@ -761,7 +761,7 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         withClue(collation ?: "default") {
             val db = v77("reconcile_email_key_${collation?.filter(Char::isLetter) ?: "default"}_1337")
             collation?.let { db.jdbc.execute("ALTER TABLE public.users ALTER COLUMN email TYPE TEXT COLLATE \"$it\"") }
-            val people = emailVectors().mapIndexed { index, raw -> db.legacyUser(raw, "local", "vector-$index") to raw }
+            val people = emailVectors().mapIndexed { index, raw -> db.legacyUser(raw, "local", raw) to raw }
             db.migratePublic("78")
             db.reconcile()
             val second = db.secondConnection()
@@ -857,8 +857,8 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
     @ValueSource(strings = ["\u212Aelvin@example.test", "\u00A0kelvin@example.test"])
     fun `an ASCII person and a twin whose spelling has the same live key are both disputed`(spelling: String) {
         val db = v77("reconcile_unicode_twin_${spelling.first().code}_1337")
-        val plain = db.legacyUser("kelvin@example.test", "local", "plain")
-        val twin = db.legacyUser(spelling, "local", "twin")
+        val plain = db.legacyUser("kelvin@example.test", "local", "kelvin@example.test")
+        val twin = db.legacyUser(spelling, "local", spelling)
         val admin = db.legacyUser("ws-admin@example.test", "local", "ws-admin@example.test")
         db.legacyFactor(plain)
         val session = LegacySessions.password(plain, "kelvin@example.test")
@@ -885,9 +885,9 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
     @Test
     fun `a repaired non-ASCII address waits for the other unproved one and an ASCII repair does not`() {
         val db = v77("reconcile_non_ascii_twins_1337")
-        val upper = db.legacyUser("JOS\u00C9@EXAMPLE.TEST", "local", "upper")
-        val lower = db.legacyUser("jos\u00E9@example.test", "local", "lower")
-        val plain = db.legacyUser("no-at-sign", "local", "plain")
+        val upper = db.legacyUser("JOS\u00C9@EXAMPLE.TEST", "local", "JOS\u00C9@EXAMPLE.TEST")
+        val lower = db.legacyUser("jos\u00E9@example.test", "local", "jos\u00E9@example.test")
+        val plain = db.legacyUser("no-at-sign", "local", "no-at-sign")
         db.migratePublic("78")
         db.reconcile()
         val second = db.secondConnection()
@@ -929,7 +929,7 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
     fun `a single tab-trailing address with no rival reaches READY under the live normalizer's key`() {
         val db = v77("reconcile_tab_trailing_1337")
         val raw = "Solo.Person@Example.test\t"
-        val person = db.legacyUser(raw, "local", "solo")
+        val person = db.legacyUser(raw, "local", raw)
         db.migratePublic("78")
         db.reconcile()
         db.readiness() shouldBe "READY:-"

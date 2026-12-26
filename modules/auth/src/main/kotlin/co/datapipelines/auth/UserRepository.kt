@@ -98,10 +98,10 @@ class UserRepository(
     fun findSeededBootstrapActor(): User? =
         jdbc
             .query(
-                "SELECT * FROM users WHERE provider = :provider ORDER BY created_at LIMIT 1",
+                "SELECT * FROM users WHERE provider = :provider ORDER BY created_at",
                 MapSqlParameterSource("provider", UserService.BOOTSTRAP_PROVIDER),
                 ::map,
-            ).firstOrNull()
+            ).firstOrNull { UserService.isPlaceholderLogin(it.provider, it.providerSubject, it.email) }
 
     fun findById(id: UUID): User? =
         jdbc

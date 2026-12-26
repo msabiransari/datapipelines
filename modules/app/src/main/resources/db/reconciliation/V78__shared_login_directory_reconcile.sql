@@ -9,15 +9,24 @@
 -- so it can never run this script, write the legacy registration record, or
 -- release a HELD readiness row.
 --
--- One locked transaction (#1337 A.1, r3 D1, r4 E1 to E6, r16 W1 to W3):
---   0. Lock `public.auth_directory_readiness` FOR UPDATE. On the first
---      reconciliation pass (`checkpoint = 'v78_staged'`, or
---      `checkpoint = 'business_enablement_in_progress'` with no prior
---      `directory.reconciliation` audit row), snapshot every provider whose
---      namespace at its current revision is `VERIFIED` into
---      `public.auth_directory_legacy_registrations` (`source = 'cutover'`).
---      Later passes add nothing, whatever the live registry holds; only
---      operator block H appends to it. Read the Business
+-- One locked transaction (#1337 A.1, r3 D1, r4 E1 to E6, r16 W1 to W3, r17 X1 to X3):
+--   0. Lock `public.auth_directory_readiness` FOR UPDATE and read the inventory
+--      facts. The registry is copied into `public.auth_directory_legacy_registrations`
+--      (`source = 'cutover'`: every provider whose namespace at its current
+--      revision is `VERIFIED`, never `bootstrap` or `local`) in exactly one
+--      situation: `checkpoint = 'v78_staged'` (which only V78 writes; the guard
+--      keeps it) and nothing in the database shows that a pass ever committed
+--      (`cutover_contradicted`: a `directory.reconciliation` or runtime audit row,
+--      a `cutover` record row, any binding, a Business identity, a staged row with
+--      a binding, namespace or judged provider, Business V3's columns). Nothing
+--      absent ever permits the copy. `v78_staged` with any such trace is a
+--      contradiction: this pass copies nothing, classifies and binds nothing,
+--      leaves the checkpoint at `v78_staged` and holds
+--      (`cutover_state_contradicted`, before every other reason) on every start
+--      until the complete installation is restored. On every other checkpoint the
+--      registry is never copied; only operator block H appends, and an operator
+--      row counts only with the block H audit row it names (`repair_unaudited`
+--      otherwise). Read the Business
 --      side: relations of an earlier installation without its link relation hold
 --      everything (`missing_prior_business_inventory`) and nobody is bound.
 --      A row released more than once at its source (`revision > 1`) needs an
@@ -107,6 +116,8 @@ DECLARE
     staged_email          TEXT;
     login_provider        TEXT;
     login_subject         TEXT;
+    login_address         TEXT;
+    login_is_placeholder  BOOLEAN;
     waiting_rows          BIGINT := 0;
     settled_rows          BIGINT := 0;
     waiting_is_final      BOOLEAN := FALSE;
@@ -138,18 +149,16 @@ BEGIN
         RAISE EXCEPTION 'auth_directory_readiness singleton row is missing';
     END IF;
 
-    -- Record the verified provider namespaces standing at the cutover, once, before anything is classified (#1337 r16 W1).
-    -- V78 writes checkpoint = 'v78_staged'; MetadataLoginGuard may move it to 'business_enablement_in_progress' before the
-    -- first reconciliation pass on a Business-enabled upgrade, still with zero prior directory.reconciliation audit rows.
-    -- Every reconciliation pass finishes on another checkpoint and appends a directory.reconciliation audit row, so later
-    -- passes add nothing, whatever the live registry holds.
-    IF readiness.checkpoint = 'v78_staged'
-       OR (
-           readiness.checkpoint = 'business_enablement_in_progress'
-           AND NOT EXISTS (
-               SELECT 1 FROM public.auth_directory_audit a WHERE a.action = 'directory.reconciliation'
-           )
-       ) THEN
+    expected_sys := readiness.expected_system_count;
+    expected_biz := readiness.expected_business_count;
+
+    -- Read before the copy below: the copy's own rows are a trace of a committed pass.
+    SELECT * INTO STRICT inventory FROM public.auth_directory_inventory_facts(readiness, FALSE);
+
+    -- Record the verified provider namespaces standing at the cutover, once, before anything is classified (#1337 r16 W1,
+    -- r17 X1). Only V78 writes `v78_staged` and the start-up guard keeps it; every pass that is not contradicted ends on
+    -- another checkpoint. The copy needs positive proof of a first pass: `v78_staged` and no trace of a committed one.
+    IF readiness.checkpoint = 'v78_staged' AND NOT inventory.cutover_contradicted THEN
         INSERT INTO public.auth_directory_legacy_registrations (
             registration_id, provider_id, provider_revision, namespace_kind, namespace_value, source, decision_audit_id
         )
@@ -163,10 +172,6 @@ BEGIN
         ON CONFLICT (registration_id) DO NOTHING;
     END IF;
 
-    expected_sys := readiness.expected_system_count;
-    expected_biz := readiness.expected_business_count;
-
-    SELECT * INTO STRICT inventory FROM public.auth_directory_inventory_facts(readiness, FALSE);
     IF inventory.business_exists THEN
         SELECT EXISTS (
             SELECT 1 FROM information_schema.columns
@@ -181,9 +186,10 @@ BEGIN
     END IF;
 
     -- -----------------------------------------------------------------------
-    -- 0. A released row must carry its accepted repair decision
+    -- 0. A released row (and an operator record row) must carry its accepted repair decision; a contradicted first pass
+    --    classifies nothing
     -- -----------------------------------------------------------------------
-    IF inventory.unaudited_repairs = 0 THEN
+    IF inventory.unaudited_repairs = 0 AND NOT inventory.cutover_contradicted THEN
         -- The decision removed the source: nothing is left to own a key, and the staged row stays as the record.
         UPDATE public.auth_directory_inventory inv
            SET disposition = 'RECONCILED', conflict_detail = 'source_removed', updated_at = NOW()
@@ -211,7 +217,7 @@ BEGIN
                 COALESCE(inv.decision_accepted_subject, inv.raw_subject)) IS DISTINCT FROM (u.provider, u.provider_subject)
            AND NOT (
                u.provider = 'bootstrap'
-               AND u.provider_subject = u.email
+               AND public.auth_directory_placeholder_login(u.provider, u.provider_subject, u.email)
                AND inv.revision > 1
                AND inv.decision_outcome IS NOT DISTINCT FROM 'released'
                AND inv.decision_accepted_subject IS NULL
@@ -259,13 +265,20 @@ BEGIN
                 -- or accepted credential, or the placeholder a release settles.
                 login_provider := rec.provider;
                 login_subject := rec.provider_subject;
+                login_address := rec.email;
                 IF person_identity_id IS NULL THEN
                     login_provider := rec.staged_provider;
                     login_subject := rec.staged_subject;
+                    -- The address this row is given below: the staged (or block A's repaired) key.
+                    login_address := rec.staged_email;
                 END IF;
+                -- A placeholder is decided by its subject too, never by the name alone (V78 section 6b, r17 X3). The address is
+                -- the row's own: as the old binary stored it (a disputed person's row is left as it was), or the key it is given.
+                login_is_placeholder := public.auth_directory_placeholder_login(login_provider, login_subject, rec.email)
+                                        OR public.auth_directory_placeholder_login(login_provider, login_subject, login_address);
 
                 IF login_provider IS NULL OR login_subject IS NULL
-                   OR (login_provider NOT IN ('bootstrap', 'local')
+                   OR (NOT login_is_placeholder
                        AND NOT (btrim(login_subject) <> '' AND char_length(login_subject) <= 512)) THEN
                     -- Same predicate as chk_auth_identity_bindings_subject.
                     UPDATE public.auth_directory_inventory
@@ -411,7 +424,7 @@ BEGIN
                     person_identity_id := new_identity_id;
                 END IF;
 
-                IF login_provider IN ('bootstrap', 'local') THEN
+                IF login_is_placeholder THEN
                     -- No binding goes with this login. One the row recorded before it was released stays in the directory for
                     -- its owner, but is no longer what this row settled on.
                     UPDATE public.auth_directory_inventory
@@ -484,7 +497,7 @@ BEGIN
                 -- A Business link can only be bound under the OIDC namespace equal to its issuer, so its own columns are its key.
                 -- A person's stored namespace may come from an earlier pass that judged another registration: it is a key only
                 -- when the legacy registration record maps the registration that goes with the subject to that namespace (r16 W2 R3).
-                SELECT inv.source_kind, inv.source_id, inv.side, inv.owner_id, inv.disposition, pair.issuer,
+                SELECT inv.source_kind, inv.source_id, inv.side, inv.owner_id, inv.disposition, inv.normalized_email, pair.issuer,
                        CASE
                            WHEN inv.side = 'business' THEN 'oidc_issuer'
                            WHEN EXISTS (
@@ -516,6 +529,7 @@ BEGIN
                   FROM staged st
                   JOIN public.auth_directory_legacy_registrations lr ON lr.registration_id = st.issuer
                  WHERE st.side = 'system'
+                   AND NOT public.auth_directory_placeholder_login(st.issuer, st.subject, st.normalized_email)
                 UNION ALL
                 SELECT b.namespace_kind, b.namespace_value, b.subject, b.side, b.local_account_id
                   FROM public.auth_identity_bindings b
@@ -527,6 +541,7 @@ BEGIN
                   FROM public.users u
                   JOIN public.auth_directory_legacy_registrations lr ON lr.registration_id = u.provider
                  WHERE u.kind = 'human'
+                   AND NOT public.auth_directory_placeholder_login(u.provider, u.provider_subject, u.email)
                    AND NOT EXISTS (
                        SELECT 1
                          FROM public.auth_directory_inventory uinv
@@ -570,7 +585,14 @@ BEGIN
                updated_at = NOW()
          WHERE inv.inventory_generation = readiness.inventory_generation
            AND inv.disposition = 'STAGED'
-           AND (inv.side = 'business' OR COALESCE(inv.decision_accepted_issuer, inv.raw_issuer) NOT IN ('bootstrap', 'local'))
+           AND (
+               inv.side = 'business'
+               OR NOT public.auth_directory_placeholder_login(
+                   COALESCE(inv.decision_accepted_issuer, inv.raw_issuer),
+                   COALESCE(inv.decision_accepted_subject, inv.raw_subject),
+                   inv.normalized_email
+               )
+           )
            AND (COALESCE(inv.decision_accepted_issuer, inv.raw_issuer),
                 COALESCE(inv.decision_accepted_subject, inv.raw_subject))
                IS DISTINCT FROM (inv.witnessed_issuer, inv.witnessed_subject)
@@ -700,7 +722,10 @@ BEGIN
                      ) AS pair (issuer, subject)
                      WHERE inv.inventory_generation = $1
                        AND inv.disposition NOT IN ('RECONCILED', 'QUARANTINED_NO_EMAIL')
-                       AND (inv.side = 'business' OR pair.issuer NOT IN ('bootstrap', 'local'))
+                       AND (
+                           inv.side = 'business'
+                           OR NOT public.auth_directory_placeholder_login(pair.issuer, pair.subject, inv.normalized_email)
+                       )
                 )
                 INSERT INTO public.auth_identity_bindings (
                     id, identity_id, side, local_account_id,
@@ -766,7 +791,7 @@ BEGIN
                AND inv.side = 'system'
                AND inv.disposition IN ('RECONCILED', 'QUARANTINED_NO_EMAIL')
                AND inv.decision_outcome IS DISTINCT FROM 'source_removed'
-               AND inv.witnessed_issuer NOT IN ('bootstrap', 'local')
+               AND NOT public.auth_directory_placeholder_login(inv.witnessed_issuer, inv.witnessed_subject, inv.normalized_email)
                -- Same predicate as chk_auth_identity_bindings_subject.
                AND btrim(inv.witnessed_subject) <> ''
                AND char_length(inv.witnessed_subject) <= 512
@@ -876,6 +901,7 @@ BEGIN
 
     next_hold_reason :=
         CASE
+            WHEN inventory.cutover_contradicted THEN 'cutover_state_contradicted'
             WHEN inventory.inventory_lost THEN 'missing_prior_business_inventory'
             WHEN inventory.unaudited_repairs > 0 THEN 'repair_unaudited'
             WHEN inventory.missing_sources > 0 THEN 'legacy_source_missing'
@@ -895,15 +921,17 @@ BEGIN
     -- 6. Commit HELD or READY and record append-only audit row
     -- -----------------------------------------------------------------------
     IF next_hold_reason IS NOT NULL THEN
+        -- A contradicted first pass does not move the checkpoint: every restart finds the same contradiction (r17 X1).
         UPDATE public.auth_directory_readiness
            SET phase = 'HELD',
-               checkpoint = 'reconciliation_held',
+               checkpoint = CASE WHEN inventory.cutover_contradicted THEN checkpoint ELSE 'reconciliation_held' END,
                observed_system_count = observed_sys,
                observed_business_count = observed_biz,
                outstanding_conflicts = inventory.unaudited_repairs + inventory.missing_sources + inventory.missing_bindings
                                        + conflict_rows + disputed_bound + unmatched_sys_users
                                        + orphan_sys_identities + inventory.unaccounted_biz_links + unmatched_biz_links
-                                       + orphan_biz_bindings + unreserved_witnesses,
+                                       + orphan_biz_bindings + unreserved_witnesses
+                                       + CASE WHEN inventory.cutover_contradicted THEN 1 ELSE 0 END,
                quarantined_count = quarantined_rows,
                business_schema_detected = (inventory.business_exists OR inventory.inventory_lost OR readiness.business_schema_detected),
                hold_reason = next_hold_reason,
@@ -960,6 +988,7 @@ BEGIN
             'missing_sources', inventory.missing_sources,
             'missing_bindings', inventory.missing_bindings,
             'business_inventory_lost', inventory.inventory_lost,
+            'cutover_contradicted', inventory.cutover_contradicted,
             'unaccounted_business_links', inventory.unaccounted_biz_links,
             'witness_tombstones', witness_tombstones,
             'unreserved_witnesses', unreserved_witnesses,

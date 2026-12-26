@@ -11,6 +11,7 @@ import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.auth.ProviderNamespaceAdapter
 import co.datapipelines.auth.SecretSealer
 import co.datapipelines.auth.UserRepository
+import co.datapipelines.auth.UserService
 import co.datapipelines.auth.business.BusinessReductionPin
 import co.datapipelines.auth.business.BusinessReductionTarget
 import co.datapipelines.authorization.AuthorityKind
@@ -68,6 +69,10 @@ internal class SystemProviderPlans(
         when {
             !REGISTRATION_ID_REGEX.matches(cmd.registrationId.trim()) -> {
                 SystemRegistryErrors.invalid("invalid_registration_id", "registration_id must match ^[a-z0-9][a-z0-9._-]{0,63}$")
+            }
+
+            cmd.registrationId.trim() in UserService.RESERVED_PROVIDER_NAMES -> {
+                reservedRegistrationId()
             }
 
             cmd.displayName.isBlank() || cmd.clientId.isBlank() -> {
@@ -146,6 +151,7 @@ internal class SystemProviderPlans(
         locked: Boolean,
     ): RegistryPlan<ProviderView> {
         val current = find(providerId, locked) ?: return RegistryPlan.Refuse(SystemRegistryErrors.notFound(PROVIDER_NOT_FOUND))
+        if (current.registrationId in UserService.RESERVED_PROVIDER_NAMES) return RegistryPlan.Refuse(reservedRegistrationId())
         updateRefusal(current, cmd, refresh)?.let { return RegistryPlan.Refuse(it) }
         val candidate = changed(current, cmd, refresh)
         val replacingTrust = replacesEntryTrust(current, candidate)
@@ -352,6 +358,7 @@ internal class SystemProviderPlans(
         locked: Boolean,
     ): RegistryPlan<ProviderView> {
         val current = find(providerId, locked) ?: return RegistryPlan.Refuse(SystemRegistryErrors.notFound(PROVIDER_NOT_FOUND))
+        if (current.registrationId in UserService.RESERVED_PROVIDER_NAMES) return RegistryPlan.Refuse(reservedRegistrationId())
         val revoked =
             current.copy(
                 state = AuthProviderRow.STATE_REVOKED,
@@ -457,6 +464,14 @@ internal class SystemProviderPlans(
     }
 
     private fun refuseConflict(reason: String) = RegistryPlan.Refuse(SystemRegistryErrors.conflict(reason, reason))
+
+    /**
+     * #1337 r17 X3 rule 1: no provider is registered under a name the system writes itself, and one that already is (a
+     * database written by a build before V78) is frozen: every command on it is refused before any write, never with a
+     * database error. V78's trigger refuses the insert and the rename to every login as well.
+     */
+    private fun reservedRegistrationId() =
+        SystemRegistryErrors.invalid("invalid_registration_id", "registration_id is reserved for logins the system writes itself")
 
     private fun metadataMap(pinned: PinnedOidcMetadata): Map<String, Any?> =
         mapOf(

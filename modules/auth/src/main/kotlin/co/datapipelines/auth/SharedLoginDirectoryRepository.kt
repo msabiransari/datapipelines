@@ -296,8 +296,10 @@ class SharedLoginDirectoryRepository(
      * not recorded as gone for good (#1337 r14 N1, r15 U1, r16 W2/W3). The reconciliation writes a tombstone for every
      * keyed witness; this covers a keyed witness whose tombstone has not been written yet and any unknown person witness.
      *
-     * A person's external witness (not `bootstrap` or `local`) is in one of two states, decided solely through
-     * `public.auth_directory_legacy_registrations`:
+     * A person's external witness is in one of two states, decided solely through `public.auth_directory_legacy_registrations`.
+     * A witness is external unless `public.auth_directory_placeholder_login` calls it a placeholder: the name is `bootstrap` or
+     * `local`, the subject is the row's own address, and no provider carries the name (#1337 r17 X3 rule 2); every other
+     * `bootstrap` or `local` witness reserves like any other:
      * - **Keyed by the record**: a row exists for the witnessed registration ID — refuses a claim of the same subject
      *   under the recorded `(namespace_kind, namespace_value)` while no binding holds that key.
      * - **Unknown**: no row exists for the witnessed registration ID (shared definition
@@ -318,7 +320,8 @@ class SharedLoginDirectoryRepository(
                               AND inv.decision_outcome IS DISTINCT FROM 'source_removed'
                               AND CASE inv.side
                                       WHEN 'business' THEN ? = 'oidc_issuer' AND inv.witnessed_issuer = ?
-                                      ELSE inv.witnessed_issuer NOT IN ('bootstrap', 'local')
+                                      ELSE NOT public.auth_directory_placeholder_login(
+                                                   inv.witnessed_issuer, inv.witnessed_subject, inv.normalized_email)
                                           AND EXISTS (
                                               SELECT 1
                                                 FROM public.auth_directory_legacy_registrations lr

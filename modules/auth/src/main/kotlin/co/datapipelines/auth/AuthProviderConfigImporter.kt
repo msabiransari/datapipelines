@@ -57,10 +57,18 @@ class AuthProviderConfigImporter(
     }
 
     private fun prepare(providers: List<AuthProperties.Provider>): List<BuiltProvider> {
-        if (providers.isEmpty()) return emptyList()
+        // #1337 r17 X3 rule 1: the validated configuration cannot name a reserved provider, and the importer is still a
+        // writer, so it inserts none (V78's trigger would refuse the row; nothing is fetched for it either).
+        val importable =
+            providers.filter { provider ->
+                (provider.name !in UserService.RESERVED_PROVIDER_NAMES).also { allowed ->
+                    if (!allowed) log.warn("OIDC provider '{}' not imported: the name is reserved", provider.name)
+                }
+            }
+        if (importable.isEmpty()) return emptyList()
         val baseUrl = requireBaseUrl()
         val now = clock()
-        return providers.map { buildProviderRow(it, baseUrl, now) }
+        return importable.map { buildProviderRow(it, baseUrl, now) }
     }
 
     private fun handleSubsequentBoot(
@@ -118,6 +126,7 @@ class AuthProviderConfigImporter(
         val now = clock()
         var imported = 0
         for (built in prepared) {
+            if (built.row.registrationId in UserService.RESERVED_PROVIDER_NAMES) continue
             if (repository.findProviderByRegistrationId(built.row.registrationId) != null) continue
             val inserted = repository.insertProvider(built.row)
             repository.insertProviderVersion(

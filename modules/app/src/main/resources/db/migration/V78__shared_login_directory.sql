@@ -4,9 +4,10 @@
 -- metadata-db.md §4.90–§4.95 / §5A)
 --
 -- Always-on environment-local tables in `public`, applied on both standalone
--- and Business-enabled installations under V70's privilege split. No triggers,
--- no foreign keys into `business_auth`, TIMESTAMPTZ only, `_json` suffix on
--- JSONB columns, explicitly named constraints and indexes.
+-- and Business-enabled installations under V70's privilege split. One row
+-- trigger only (section 13: no provider is inserted under, or renamed to, a
+-- reserved name), no foreign keys into `business_auth`, TIMESTAMPTZ only,
+-- `_json` suffix on JSONB columns, explicitly named constraints and indexes.
 --
 -- Cutover invariant:
 --   1. Public V78 stages legacy human `public.users` and (if present) legacy
@@ -365,10 +366,11 @@ CREATE TABLE public.auth_directory_legacy_registrations (
     CONSTRAINT pk_auth_directory_legacy_registrations PRIMARY KEY (registration_id),
     CONSTRAINT fk_auth_directory_legacy_registrations_provider FOREIGN KEY (provider_id)
         REFERENCES public.auth_providers (id) ON DELETE RESTRICT,
+    -- A reserved name is recorded only by the operator (block H): the cutover copy never records one (#1337 r17 X3 rule 3).
     CONSTRAINT chk_auth_directory_legacy_registrations_id CHECK (
         btrim(registration_id) <> ''
         AND char_length(registration_id) <= 128
-        AND registration_id NOT IN ('bootstrap', 'local')
+        AND (registration_id NOT IN ('bootstrap', 'local') OR source = 'operator')
     ),
     CONSTRAINT chk_auth_directory_legacy_registrations_provider_rev CHECK (provider_revision >= 1),
     CONSTRAINT chk_auth_directory_legacy_registrations_ns_kind CHECK (
@@ -476,6 +478,40 @@ AS $key$
 $key$;
 
 REVOKE ALL ON FUNCTION public.auth_legacy_login_email_key(TEXT) FROM PUBLIC, "${runtimeRole}";
+-- The runtime claim reads a placeholder through section 6b, which keys both sides with this function. It reads nothing.
+GRANT EXECUTE ON FUNCTION public.auth_legacy_login_email_key(TEXT) TO "${runtimeRole}";
+
+-- ---------------------------------------------------------------------------
+-- 6b. The one definition of a placeholder login (#1337 r17 X3 rule 2)
+--
+-- A placeholder is a login the system itself writes: the seeded or reserved bootstrap person, an admin-created local
+-- account, an identity reset and repair block C all store `bootstrap` or `local` with the person's own address as the
+-- subject. So a login is a placeholder only when its name is `bootstrap` or `local`, its subject is the row's own address,
+-- and no provider carries that name. The address is compared as stored, or under the key of section 6a, because V78 writes
+-- the key over an undisputed person's stored address (section 7) and leaves the subject as the old binary wrote it. Any
+-- other login with one of the two names is an external credential like every other (rule 3): it is staged, reserved and
+-- resolved only through the legacy registration record. Every test of the two names in V78, the reconciliation script and
+-- the runtime claim calls this function.
+-- ---------------------------------------------------------------------------
+
+CREATE FUNCTION public.auth_directory_placeholder_login(login_issuer TEXT, login_subject TEXT, login_address TEXT)
+    RETURNS BOOLEAN
+    LANGUAGE sql STABLE
+    SET search_path = pg_catalog
+AS $placeholder$
+    SELECT COALESCE(
+               login_issuer IN ('bootstrap', 'local')
+               AND (
+                   login_subject = login_address
+                   OR public.auth_legacy_login_email_key(login_subject) = public.auth_legacy_login_email_key(login_address)
+               )
+               AND NOT EXISTS (SELECT 1 FROM public.auth_providers p WHERE p.registration_id = login_issuer),
+               FALSE
+           )
+$placeholder$;
+
+REVOKE ALL ON FUNCTION public.auth_directory_placeholder_login(TEXT, TEXT, TEXT) FROM PUBLIC, "${runtimeRole}";
+GRANT EXECUTE ON FUNCTION public.auth_directory_placeholder_login(TEXT, TEXT, TEXT) TO "${runtimeRole}";
 
 -- ---------------------------------------------------------------------------
 -- 7. Stage legacy inventory, classify disputed addresses, backfill the rest, commit HELD
@@ -583,7 +619,7 @@ BEGIN
      WHERE inventory_generation = 1
        AND source_kind = 'system_user'
        AND disposition = 'STAGED'
-       AND raw_issuer NOT IN ('bootstrap', 'local')
+       AND NOT public.auth_directory_placeholder_login(raw_issuer, raw_subject, normalized_email)
        AND NOT (btrim(raw_subject) <> '' AND char_length(raw_subject) <= 512);
 
     -- Undisputed humans only: store the staged key so the composite FK to normalized_email matches.
@@ -627,11 +663,12 @@ BEGIN
        AND ai.local_account_id = u.id
        AND ai.normalized_email = u.email;
 
-    -- Local/bootstrap humans are reconciled; external-provider humans await namespace binding reconciliation.
+    -- Placeholder humans (section 6b; the stored address is the key by now) are reconciled; every other human, a
+    -- `bootstrap` or `local` login that is not a placeholder included, awaits namespace binding reconciliation (r17 X3).
     UPDATE public.auth_directory_inventory inv
        SET identity_id = u.auth_identity_id,
            disposition = CASE
-               WHEN u.provider IN ('bootstrap', 'local') THEN 'RECONCILED'
+               WHEN public.auth_directory_placeholder_login(u.provider, u.provider_subject, u.email) THEN 'RECONCILED'
                ELSE 'STAGED'
            END,
            updated_at = NOW()
@@ -824,6 +861,7 @@ CREATE FUNCTION public.auth_directory_inventory_facts(
     unaudited_repairs BIGINT,
     missing_sources BIGINT,
     missing_bindings BIGINT,
+    cutover_contradicted BOOLEAN,
     is_complete BOOLEAN
 )
 LANGUAGE plpgsql STABLE
@@ -831,6 +869,7 @@ SET search_path = pg_catalog
 AS $inventory$
 DECLARE
     identity_digest TEXT;
+    unproven_registrations BIGINT;
 BEGIN
     -- A replacement relation for Business links V78 could never inventory is not the original inventory.
     business_exists := to_regclass('business_auth.identity_links') IS NOT NULL AND NOT readiness.business_inventory_missing;
@@ -844,6 +883,35 @@ BEGIN
     business_v3_present := FALSE;
     gone_links := '{}';
     unaccounted_biz_links := 0;
+
+    -- The legacy registration record is copied from the registry only on a first pass, and a first pass is proven, never
+    -- assumed (#1337 r17 X1): `v78_staged` while anything a committed pass or the runtime after it writes is present is a
+    -- contradiction (a partial restore). No row is copied, nothing is bound, the checkpoint stays and the directory holds
+    -- (`cutover_state_contradicted`) until the complete installation is restored. Nothing absent ever permits the copy.
+    -- V78 itself writes none of these; the provider import, the namespace backfill and the repair blocks write none either.
+    cutover_contradicted := readiness.checkpoint = 'v78_staged' AND (
+        -- every pass appends one; the runtime audits on either side only after a pass
+        EXISTS (
+            SELECT 1 FROM public.auth_directory_audit a
+             WHERE a.action = 'directory.reconciliation' OR a.actor_side <> 'migration'
+        )
+        -- the first pass's copy
+        OR EXISTS (SELECT 1 FROM public.auth_directory_legacy_registrations lr WHERE lr.source = 'cutover')
+        -- a pass binds or tombstones; the runtime binds only after READY; Business V3 binds only after a pass
+        OR EXISTS (SELECT 1 FROM public.auth_identity_bindings)
+        OR EXISTS (SELECT 1 FROM public.auth_identities ai WHERE ai.side = 'business')
+        -- a pass records a binding, a resolved namespace or the provider it judged on a staged row
+        OR EXISTS (
+            SELECT 1 FROM public.auth_directory_inventory inv
+             WHERE inv.inventory_generation = readiness.inventory_generation
+               AND (inv.binding_id IS NOT NULL OR inv.namespace_kind IS NOT NULL OR inv.provider_id IS NOT NULL)
+        )
+        -- Business V3 runs only after a pass
+        OR EXISTS (
+            SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'business_auth' AND table_name = 'identity_links' AND column_name = 'auth_binding_id'
+        )
+    );
 
     IF business_exists THEN
         -- V3 has added columns by the time its own guard runs. During that backfill there can be no enrollment.
@@ -932,10 +1000,28 @@ BEGIN
       INTO present_sys, present_biz, identity_digest, unaudited_repairs, missing_sources, missing_bindings
       FROM decisions;
 
+    -- An operator's row of the legacy registration record counts only with the decision it names (#1337 r17 X2): the
+    -- block H audit row, by the migration login, naming the same registration ID, provider and revision. A `cutover` row
+    -- has no audit row of its own; X1 above protects it.
+    SELECT COUNT(*)
+      INTO unproven_registrations
+      FROM public.auth_directory_legacy_registrations lr
+     WHERE lr.source = 'operator'
+       AND NOT EXISTS (
+           SELECT 1 FROM public.auth_directory_audit a
+            WHERE a.id = lr.decision_audit_id
+              AND a.action = 'directory.repair'
+              AND a.actor_side = 'migration'
+              AND a.details_json ->> 'registration_id' = lr.registration_id
+              AND a.details_json ->> 'provider_id' = lr.provider_id::text
+              AND a.details_json ->> 'provider_revision' = lr.provider_revision::text
+       );
+    unaudited_repairs := unaudited_repairs + unproven_registrations;
+
     baseline_matches := present_sys = readiness.expected_system_count
                         AND present_biz = readiness.expected_business_count
                         AND identity_digest = readiness.baseline_identity_digest;
-    is_complete := NOT inventory_lost AND baseline_matches
+    is_complete := NOT inventory_lost AND baseline_matches AND NOT cutover_contradicted
                    AND missing_sources = 0 AND missing_bindings = 0
                    AND unaccounted_biz_links = 0 AND unaudited_repairs = 0;
     RETURN NEXT;
@@ -949,7 +1035,7 @@ FROM PUBLIC, "${runtimeRole}";
 -- 11. The external credentials V78 witnessed, by the key that reserves them (#1337 r14 N1, r16 W2)
 --
 --     One row per staged source, not recorded as gone for good, whose witnessed pair is an external credential the
---     directory can hold and whose namespace is known:
+--     directory can hold (not a placeholder, section 6b) and whose namespace is known:
 --       - a person's registration ID is resolved ONLY through `public.auth_directory_legacy_registrations` (the
 --         namespace, provider and revision recorded at cutover or by operator block H); no record row, no key here;
 --       - a Business link names its issuer itself and joins the OIDC provider whose VERIFIED namespace at its current
@@ -986,7 +1072,7 @@ AS $witnessed$
      WHERE inv.inventory_generation = generation
        AND inv.side = 'system'
        AND inv.decision_outcome IS DISTINCT FROM 'source_removed'
-       AND inv.witnessed_issuer NOT IN ('bootstrap', 'local')
+       AND NOT public.auth_directory_placeholder_login(inv.witnessed_issuer, inv.witnessed_subject, inv.normalized_email)
        -- Same predicate as chk_auth_identity_bindings_subject.
        AND btrim(inv.witnessed_subject) <> ''
        AND char_length(inv.witnessed_subject) <= 512
@@ -1019,8 +1105,10 @@ FROM PUBLIC, "${runtimeRole}";
 --
 --     Called by the reconciliation script (step 2), Business V3, and the runtime claim
 --     (`SharedLoginDirectoryRepository.isWitnessedCredentialUnbound`). Reads only
---     `public.auth_directory_inventory` and `public.auth_directory_legacy_registrations`,
---     both of which `${runtimeRole}` already holds SELECT on.
+--     `public.auth_directory_inventory`, `public.auth_directory_legacy_registrations` and,
+--     through section 6b, `public.auth_providers`, all of which `${runtimeRole}` already
+--     holds SELECT on. A `bootstrap` or `local` witness that is not a placeholder (6b) is
+--     an external witness like any other (#1337 r17 X3).
 -- ---------------------------------------------------------------------------
 
 CREATE FUNCTION public.auth_directory_subject_reserved_by_unknown_witness(candidate_subject TEXT) RETURNS BOOLEAN
@@ -1036,7 +1124,7 @@ AS $unknown_witness$
             WHERE inv.source_kind = 'system_user'
               AND (inv.disposition <> 'RECONCILED' OR inv.decision_outcome IS DISTINCT FROM 'source_removed')
               AND inv.witnessed_issuer IS NOT NULL
-              AND inv.witnessed_issuer NOT IN ('bootstrap', 'local')
+              AND NOT public.auth_directory_placeholder_login(inv.witnessed_issuer, inv.witnessed_subject, inv.normalized_email)
               AND inv.witnessed_subject = candidate_subject
               AND NOT EXISTS (
                   SELECT 1
@@ -1050,3 +1138,36 @@ REVOKE ALL ON FUNCTION public.auth_directory_subject_reserved_by_unknown_witness
 FROM PUBLIC, "${runtimeRole}";
 GRANT EXECUTE ON FUNCTION public.auth_directory_subject_reserved_by_unknown_witness(TEXT)
 TO "${runtimeRole}";
+
+-- ---------------------------------------------------------------------------
+-- 13. No provider is registered under a reserved name, from this commit on (#1337 r17 X3 rule 1, r18 D1)
+--
+--     `bootstrap`, `local`, `system` and `key` are `users.provider` values the system writes itself; every released
+--     version refuses them in configuration. A row trigger, not a CHECK: it judges an INSERT and an UPDATE that sets
+--     `registration_id`, for every login, the migration login included, and nothing else. A statement that leaves the
+--     name alone (V79's trust backfill, any later migration's backfill) is not judged, so a row that already carries such
+--     a name stays readable and migratable. Its freeze is the registry's (`SystemProviderPlans` refuses every command on
+--     it with `invalid_registration_id`) and it signs nobody in (`OidcSuccessHandler`). The message names no subject,
+--     address or provider.
+-- ---------------------------------------------------------------------------
+
+CREATE FUNCTION public.auth_providers_refuse_reserved_registration_id() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $reserved$
+BEGIN
+    IF NEW.registration_id IN ('bootstrap', 'local', 'system', 'key') THEN
+        RAISE EXCEPTION 'registration_id is reserved'
+            USING ERRCODE = 'check_violation',
+                  SCHEMA = 'public', TABLE = 'auth_providers',
+                  CONSTRAINT = 'chk_auth_providers_reserved_registration_id';
+    END IF;
+    RETURN NEW;
+END
+$reserved$;
+
+REVOKE ALL ON FUNCTION public.auth_providers_refuse_reserved_registration_id() FROM PUBLIC, "${runtimeRole}";
+
+CREATE TRIGGER trg_auth_providers_reserved_registration_id
+    BEFORE INSERT OR UPDATE OF registration_id ON public.auth_providers
+    FOR EACH ROW EXECUTE FUNCTION public.auth_providers_refuse_reserved_registration_id();

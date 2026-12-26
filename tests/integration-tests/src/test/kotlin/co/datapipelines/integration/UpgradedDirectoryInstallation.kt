@@ -492,9 +492,9 @@ internal class DisputedInstallation(
     val db: UpgradedInstallation,
 ) {
     // The row that keeps the shared address is judged first, while the other twin's row still stores it.
-    private val upper = db.legacyUser("Twin@Example.test", "local", "twin-upper", id = UUID(0L, 1L))
-    private val lower = db.legacyUser("twin@example.test", "local", "twin-lower", id = UUID(0L, 2L))
-    private val robot = db.legacyUser("robot@keys.invalid", "local", "robot")
+    private val upper = db.legacyUser("Twin@Example.test", "local", "Twin@Example.test", id = UUID(0L, 1L))
+    private val lower = db.legacyUser("twin@example.test", "local", "twin@example.test", id = UUID(0L, 2L))
+    private val robot = db.legacyUser("robot@keys.invalid", "local", "robot@keys.invalid")
     val local = db.legacyUser("local@example.test", "local", "local@example.test")
     val returning = db.legacyUser("returning@example.test", "corp", "subject-returning")
     val disputedPeople = Triple(upper, lower, robot)
@@ -510,9 +510,9 @@ internal class DisputedInstallation(
 internal class UnrepresentableInstallation(
     val db: UpgradedInstallation,
 ) {
-    val noAt = db.legacyUser("no-at-sign", "local", "no-at")
-    val innerSpace = db.legacyUser("Inner Space@example.test", "local", "inner")
-    val tooLong = db.legacyUser("a".repeat(TOO_LONG_EMAIL) + "@example.test", "local", "long")
+    val noAt = db.legacyUser("no-at-sign", "local", "no-at-sign")
+    val innerSpace = db.legacyUser("Inner Space@example.test", "local", "Inner Space@example.test")
+    val tooLong = "a".repeat(TOO_LONG_EMAIL).let { db.legacyUser("$it@example.test", "local", "$it@example.test") }
     val blankSubject = db.legacyUser("blank.subject@example.test", "corp", "  ")
     val longSubject = db.legacyUser("Long.Subject@example.test", "corp", "s".repeat(TOO_LONG_SUBJECT))
     val ordinary = db.legacyUser("ordinary@example.test", "local", "ordinary@example.test")

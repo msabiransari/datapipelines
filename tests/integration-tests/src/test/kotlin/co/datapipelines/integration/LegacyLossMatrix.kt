@@ -225,9 +225,9 @@ internal class LegacyLossBed {
                 ADDRESS_DUPLICATE -> "Subject@Example.test"
                 else -> "subject@example.test"
             }
-        if (state.condition == ADDRESS_DUPLICATE) db.legacyUser("subject@example.test", "local", "twin")
+        if (state.condition == ADDRESS_DUPLICATE) db.legacyUser("subject@example.test", "local", "subject@example.test")
         if (state.condition == CREDENTIAL_DUPLICATE) db.legacyUser("rival@example.test", ALIAS, SUBJECT)
-        if (state.kind == LOCAL) return db.legacyUser(email, "local", "subject-login")
+        if (state.kind == LOCAL) return db.legacyUser(email, "local", email)
         return when (state.condition) {
             NAMESPACE_UNMAPPED -> db.legacyUser(email, UNMAPPED, SUBJECT)
             NAMESPACE_DISPUTED -> db.legacyUser(email, DISPUTED, SUBJECT)
