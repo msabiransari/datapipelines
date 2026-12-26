@@ -1,5 +1,7 @@
 package co.datapipelines.web.ui
 
+import co.datapipelines.pipeline.PageBlockers
+import co.datapipelines.pipeline.PageVersionPin
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.web.ui.ReleaseDialogFixtures.blocking
 import co.datapipelines.web.ui.ReleaseDialogFixtures.draft
@@ -9,6 +11,8 @@ import co.datapipelines.web.ui.ReleaseDialogFixtures.root
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import java.time.Instant
+import java.util.UUID
 import org.junit.jupiter.api.Test
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpServletResponse
@@ -17,8 +21,6 @@ import org.thymeleaf.context.WebContext
 import org.thymeleaf.spring6.SpringTemplateEngine
 import org.thymeleaf.templateresolver.ClassLoaderTemplateResolver
 import org.thymeleaf.web.servlet.JakartaServletWebApplication
-import java.time.Instant
-import java.util.UUID
 
 /**
  * The lifecycle DIALOGS' render contract (ui-screens §4.3d, 102) — Thymeleaf, no Spring
@@ -801,6 +803,40 @@ class PipelineLifecycleDialogRenderTest {
             fallback = "v1 becomes current.",
             pinnerPipelines = emptyList(),
         )
+
+    @Test
+    fun `each removal form hides concealed pins and displays only visible private addresses`() {
+        val ref = PageVersionPin(UUID.randomUUID(), 7)
+        val visible = PageBlockers(listOf(ref))
+        val concealed = PageBlockers(concealed = true)
+        val cases =
+            listOf(
+                "discard" to { pins: PageBlockers -> discardDialog().copy(pageBlockers = pins) },
+                "purge" to { pins: PageBlockers -> purgeDialog(0).copy(pageBlockers = pins) },
+                "purge-entity" to { pins: PageBlockers ->
+                    PipelineLifecycleDialogModel.PurgeEntityDialog(
+                        LEAF_ID, "nyc/mobility/probe", "probe", 1, emptyList(), "nyc/mobility/probe", null,
+                        pageBlockers = pins,
+                    )
+                },
+            )
+        for ((action, dialog) in cases) {
+            fun sheet(blockers: PageBlockers) =
+                render("partials/pipeline-lifecycle-$action") {
+                    setVariable("dlg", dialog(blockers))
+                    setVariable("from", "editor")
+                }
+            val shown = sheet(visible)
+            shown shouldContain ref.pageId.toString()
+            shown shouldContain "v7"
+            shown shouldNotContain "<form"
+            val hidden = sheet(concealed)
+            hidden shouldContain "A protected reference prevents this change."
+            hidden shouldNotContain ref.pageId.toString()
+            hidden shouldNotContain "data-page-reference"
+            hidden shouldNotContain "<form"
+        }
+    }
 
     private fun renderDiscard(
         isCurrent: Boolean = true,

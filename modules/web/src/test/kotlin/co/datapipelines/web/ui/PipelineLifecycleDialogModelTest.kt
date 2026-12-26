@@ -470,6 +470,15 @@ class PipelineLifecycleDialogModelTest {
         pinnedByApiVersions += onDraft
         pinnedByApiVersions += onRelease
 
+        val page = PageVersionPin(UUID.randomUUID(), 6)
+        references = PageBlockers(listOf(page))
+        model.purge(WS, ID, 2).pageBlockers.visible shouldBe listOf(page)
+        references = PageBlockers(concealed = true)
+        val hidden = model.purge(WS, ID, 2)
+        hidden.blocked shouldBe true
+        hidden.pageBlockers.visible shouldBe emptyList()
+        hidden.toString().contains(page.pageId.toString()) shouldBe false
+        references = PageBlockers()
         model.purge(WS, ID, 2).pinnerApiVersions shouldBe listOf(onDraft)
 
         every { repository.listVersions(WS, ID) } returns
@@ -489,6 +498,15 @@ class PipelineLifecycleDialogModelTest {
         every { repository.findLiveParentsPinningVersion(WS, "test/probe", 1) } returns emptyList()
         runBySchedules += co.datapipelines.pipeline.SchedulePin("reports/waiting", null)
 
+        val pin = PageVersionPin(UUID.randomUUID(), 1)
+        references = PageBlockers(listOf(pin))
+        model.purgeEntity(WS, ID).pageBlockers.visible shouldBe listOf(pin)
+        references = PageBlockers(concealed = true)
+        val hidden = model.purgeEntity(WS, ID)
+        hidden.blocked shouldBe true
+        hidden.pageBlockers.visible shouldBe emptyList()
+        hidden.toString().contains(pin.pageId.toString()) shouldBe false
+        references = PageBlockers()
         val dialog = model.purgeEntity(WS, ID)
 
         dialog.pinnerSchedules shouldBe listOf(co.datapipelines.pipeline.SchedulePin("reports/waiting", null))
