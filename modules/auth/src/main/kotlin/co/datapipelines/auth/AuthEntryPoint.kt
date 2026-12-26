@@ -47,6 +47,7 @@ class AuthEntryPoint(
         response: HttpServletResponse,
         authException: AuthenticationException,
     ) {
+        if (SecurityHeaders.refuseSample(request, response, HttpServletResponse.SC_UNAUTHORIZED)) return
         val recorded = request.getAttribute(AuthAttributes.AUTH_ERROR) as? AuthException
         val serverFault =
             recorded is SecretVerificationUnavailableException ||

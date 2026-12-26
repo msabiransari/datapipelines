@@ -62,6 +62,7 @@ class ForcedPasswordChangeInterceptor(
                 principal.loginMethod != LoginMethod.OIDC &&
                 userService.snapshot(principal.userId)?.mustChangePassword == true
         if (!gated) return true
+        if (SecurityHeaders.refuseSample(request, response, HttpServletResponse.SC_FORBIDDEN)) return false
 
         val path = request.appPath()
         when {

@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <section data-saved-pages th:attr="data-pages-root=${pagesRoot}">
+    <h1 th:text="${detail ? choices[0].name : 'Pages'}">Pages</h1>
+    <p th:if="${unavailable == true}" role="status">Pages are temporarily unavailable. Try again shortly.</p>
+    <p th:if="${unavailable != true and choices.empty}">No pages in this workspace.</p>
+    <ul>
+      <li th:each="choice : ${choices}">
+        <a th:href="${pagesRoot + '/' + choice.id + (detail ? '?version=' + choice.version : '')}"
+           th:attr="aria-current=${choice == selected ? 'page' : null}"
+           th:text="${detail ? 'Version ' + choice.version + ' · ' + choice.status : choice.name}"></a>
+      </li>
+    </ul>
+    <div th:if="${selected != null}">
+      <h2>Saved sample</h2>
+      <iframe sandbox="" referrerpolicy="no-referrer"
+              th:title="${selected.name + ' · Saved sample · ' + selected.version}"
+              th:src="${pagesRoot + '/' + selected.id + '/sample?version=' + selected.version + '&hash=' + selected.digest}"></iframe>
+    </div>
+  </section>
+</th:block>
+</html>

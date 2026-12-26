@@ -398,6 +398,7 @@ class DashboardErrorReferenceCoverageTest {
      */
     private val producerCannotReach: Map<String, String> =
         mapOf(
+            "auth.session.required" to "ScopeInterceptor refuses non-session credentials only on the two matched System Pages tree GETs",
             "pipeline.node.timeout" to "DashboardTestResult uses this delegated code to classify the MCP test summary's timed_out state",
             "auth.role_required" to
                 "ScopeMatrix raises it when a role cell lacks the route's permission, and ApiKeyService when minting: " +

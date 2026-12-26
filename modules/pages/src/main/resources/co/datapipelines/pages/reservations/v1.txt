@@ -45,6 +45,8 @@
 /api/system/v1/pipelines/{}/cache
 /api/system/v1/pipelines/{}/cache/invalidate
 /api/system/v1/transitions/{}
+/api/system/v1/workspaces/{}/pages/tree
+/api/system/v1/workspaces/{}/pages/tree/search
 /api/v1/auth/api-keys
 /api/v1/auth/api-keys/{}
 /api/v1/auth/me
@@ -251,6 +253,9 @@
 /overview/templates
 /overview/visualizations
 /pages-admin/**
+/pages-admin/{}/pages
+/pages-admin/{}/pages/{}
+/pages-admin/{}/pages/{}/sample
 /parameter-sets
 /parameter-sets/{}
 /partials/**

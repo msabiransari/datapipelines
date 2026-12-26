@@ -1,0 +1,103 @@
+package co.datapipelines.web.ui.pages
+
+import co.datapipelines.auth.SampleStatusWriter
+import co.datapipelines.auth.SecurityHeaders
+import co.datapipelines.pages.Pages
+import co.datapipelines.pages.PagesPresentations
+import co.datapipelines.pages.PagesTextKey
+import co.datapipelines.pages.SampleResult
+import co.datapipelines.pipeline.OrgContext
+import jakarta.servlet.DispatcherType
+import jakarta.servlet.Filter
+import jakarta.servlet.RequestDispatcher
+import jakarta.servlet.http.HttpServletRequest
+import jakarta.servlet.http.HttpServletResponse
+import org.springframework.boot.web.servlet.FilterRegistrationBean
+import org.springframework.context.annotation.Bean
+import org.springframework.context.annotation.Configuration
+import org.springframework.core.Ordered
+import org.springframework.stereotype.Component
+
+@Component
+class SampleDocuments(org: OrgContext) : SampleStatusWriter {
+    val presentation = PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String)
+
+    override fun write(
+        response: HttpServletResponse,
+        status: Int,
+    ) = refuse(response, status, null)
+
+    fun refuse(
+        response: HttpServletResponse,
+        status: Int,
+        setting: String?,
+    ) {
+        val title =
+            when (status) {
+                400 -> PagesTextKey.STATUS_BAD_REQUEST
+                401 -> PagesTextKey.STATUS_UNAUTHORIZED
+                403 -> PagesTextKey.STATUS_FORBIDDEN
+                404 -> PagesTextKey.STATUS_NOT_FOUND
+                409 -> PagesTextKey.STATUS_CHANGED
+                413 -> PagesTextKey.STATUS_LIMIT_EXCEEDED
+                503 -> PagesTextKey.STATUS_UNAVAILABLE
+                else -> PagesTextKey.STATUS_FAULT
+            }
+        send(response, Pages.statusDocuments().render(status, title, title, setting, presentation))
+    }
+
+    fun send(
+        response: HttpServletResponse,
+        document: SampleResult.Document,
+    ) {
+        if (response.isCommitted) return
+        response.resetBuffer()
+        response.status = document.status
+        response.setHeader("Location", null)
+        response.setHeader("HX-Redirect", null)
+        response.setHeader("Content-Security-Policy", document.contentSecurityPolicy)
+        response.setHeader("Cache-Control", "no-store")
+        response.setHeader("X-Frame-Options", "SAMEORIGIN")
+        response.setHeader("Referrer-Policy", "no-referrer")
+        response.setHeader("X-Content-Type-Options", "nosniff")
+        response.setHeader("X-Robots-Tag", "noindex")
+        response.contentType = "text/html;charset=UTF-8"
+        val bytes = document.body
+        response.setContentLength(bytes.size)
+        response.outputStream.write(bytes)
+        response.flushBuffer()
+    }
+}
+
+/** Mark the original request before authentication. Only a marked request can carry this policy to /error. */
+@Configuration(proxyBeanMethods = false)
+class SampleDispatchConfiguration {
+    @Bean
+    fun sampleDispatch(documents: SampleDocuments): FilterRegistrationBean<Filter> {
+        return FilterRegistrationBean<Filter>(PagesSampleDispatchFilter(documents)).apply {
+            order = Ordered.HIGHEST_PRECEDENCE + 1
+            setDispatcherTypes(DispatcherType.REQUEST, DispatcherType.ERROR, DispatcherType.FORWARD)
+        }
+    }
+}
+
+class PagesSampleDispatchFilter(
+    private val documents: SampleDocuments,
+) : Filter {
+    override fun doFilter(
+        request: jakarta.servlet.ServletRequest,
+        response: jakarta.servlet.ServletResponse,
+        chain: jakarta.servlet.FilterChain,
+    ) {
+        val http = request as HttpServletRequest
+        val reply = response as HttpServletResponse
+        if (http.dispatcherType == DispatcherType.REQUEST) SecurityHeaders.markSample(http, documents)
+        if (http.dispatcherType == DispatcherType.REQUEST || !SecurityHeaders.isSample(http)) {
+            chain.doFilter(request, response)
+        } else {
+            val error = request.getAttribute(RequestDispatcher.ERROR_STATUS_CODE) as? Int
+            val status = if (http.dispatcherType == DispatcherType.ERROR) error else reply.status
+            documents.write(reply, status?.takeIf { it in 400..599 } ?: 500)
+        }
+    }
+}

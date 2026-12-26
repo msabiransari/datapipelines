@@ -1418,6 +1418,35 @@ object PipelineErrorCodes {
         const val WRITE_BUSY = "workspace.write.busy"
     }
 
+    /** §13.28 — private page operations. */
+    object Page {
+        const val INVALID_DESIGN = "page.invalid_design"
+        const val RESERVED_SELECTOR = "page.reserved_selector"
+        const val INVALID_REQUEST = "page.invalid_request"
+        const val UNSAFE_HTML = "page.unsafe_html"
+        const val INVALID_ASSET = "page.invalid_asset"
+        const val AUTHORING_DISABLED = "page.authoring_disabled"
+        const val NOT_FOUND = "page.not_found"
+        const val LIMIT_EXCEEDED = "page.limit_exceeded"
+        const val CONFLICT = "page.conflict"
+        const val REQUIREMENT_MISSING = "page.requirement_missing"
+        const val INCOMPATIBLE = "page.incompatible"
+        const val RECOVERY_HOLD = "page.recovery_hold"
+        const val UNAVAILABLE = "page.unavailable"
+        const val RELEASE_BUSY = "page.release.busy"
+        const val RELEASE_METADATA_UNAVAILABLE = "page.release.metadata_unavailable"
+    }
+
+    /** §13.29 — private shape operations. */
+    object Shape {
+        const val INVALID_DESIGN = "shape.invalid_design"
+        const val AUTHORING_DISABLED = "shape.authoring_disabled"
+        const val NOT_FOUND = "shape.not_found"
+        const val CONFLICT = "shape.conflict"
+        const val RELEASE_BUSY = "shape.release.busy"
+        const val RELEASE_METADATA_UNAVAILABLE = "shape.release.metadata_unavailable"
+    }
+
     /**
      * §13.13 — the draft/release version lifecycle and environment promotion
      * (versioning.md). Semantics live there; this object is the constant spelling.

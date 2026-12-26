@@ -165,6 +165,27 @@ object SecurityHeaders {
     fun isUnpolicedRoute(request: HttpServletRequest): Boolean = request.appPath() == SITEMAP_PATH
 
     /** The methods a resource handler answers; any other method on a font path is refused, and keeps the headers. */
+    private val samplePath = Regex("/pages-admin/[^/]+/pages/[^/]+/sample")
+    private const val SAMPLE_WRITER = "co.datapipelines.auth.sampleWriter"
+
+    fun markSample(request: HttpServletRequest, writer: SampleStatusWriter) {
+        if (request.method == "GET" && samplePath.matches(request.appPath())) {
+            request.setAttribute(SAMPLE_WRITER, writer)
+        }
+    }
+
+    fun isSample(request: HttpServletRequest): Boolean = request.getAttribute(SAMPLE_WRITER) is SampleStatusWriter
+
+    fun refuseSample(
+        request: HttpServletRequest,
+        response: jakarta.servlet.http.HttpServletResponse,
+        status: Int,
+    ): Boolean {
+        val writer = request.getAttribute(SAMPLE_WRITER) as? SampleStatusWriter ?: return false
+        if (!response.isCommitted) writer.write(response, status)
+        return true
+    }
+
     private val FONT_FILE_METHODS = setOf("GET", "HEAD")
 
     /**
@@ -194,4 +215,9 @@ object SecurityHeaders {
             DelegatingRequestMatcherHeaderWriter(everythingButSitemap, StaticHeadersWriter(CSP_HEADER, CSP_POLICY)),
         )
     }
+}
+
+/** Web binds the Pages standalone document without making Auth depend on a renderer. */
+fun interface SampleStatusWriter {
+    fun write(response: jakarta.servlet.http.HttpServletResponse, status: Int)
 }

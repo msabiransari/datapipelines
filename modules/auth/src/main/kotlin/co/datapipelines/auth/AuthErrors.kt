@@ -264,6 +264,8 @@ object AuthErrorCodes {
             "result." to "1310-result-retrieval",
             "rate_limit." to "1311-rate-limiting--idempotency",
             "idempotency." to "1311-rate-limiting--idempotency",
+            "page." to "1328-private-page-designs",
+            "shape." to "1329-private-shape-designs",
             "workspace." to "1312-workspace-resolution",
             "endpoint." to "1314-published-endpoints",
             "semantics." to "1315-learned-semantics",

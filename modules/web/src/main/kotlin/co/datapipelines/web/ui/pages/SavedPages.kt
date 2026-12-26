@@ -1,0 +1,170 @@
+package co.datapipelines.web.ui.pages
+
+import co.datapipelines.application.lens.PromoterLens
+import co.datapipelines.application.pages.DesignCompatibility
+import co.datapipelines.application.pages.DesignCompilation
+import co.datapipelines.pages.BodyOrigin
+import co.datapipelines.pages.CompileResult
+import co.datapipelines.pages.DesignAddress
+import co.datapipelines.pages.DesignKind
+import co.datapipelines.pages.DesignOperation
+import co.datapipelines.pages.DesignStatus
+import co.datapipelines.pages.DesignVersion
+import co.datapipelines.pages.Pages
+import co.datapipelines.pages.PostgresDesignRepository
+import co.datapipelines.pages.SampleResult
+import co.datapipelines.pipeline.ReadLens
+import co.datapipelines.web.api.currentPrincipal
+import co.datapipelines.web.config.PagesProperties
+import jakarta.servlet.http.HttpServletRequest
+import org.springframework.jdbc.core.ConnectionCallback
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Isolation
+import org.springframework.transaction.annotation.Transactional
+import java.sql.Connection
+import java.util.UUID
+
+data class SampleSelection(
+    val version: Int,
+    val hash: String,
+) {
+    companion object {
+        private val digest = Regex("[0-9a-f]{64}")
+
+        fun parse(request: HttpServletRequest): SampleSelection {
+            val args = request.parameterMap
+            if (args.keys != setOf("version", "hash")) throw SampleRefusal(400)
+            val number = args.getValue("version").singleOrNull()
+            val version = number?.toIntOrNull()?.takeIf { it > 0 && it.toString() == number } ?: throw SampleRefusal(400)
+            val hash = args.getValue("hash").singleOrNull()?.takeIf(digest::matches) ?: throw SampleRefusal(400)
+            return SampleSelection(version, hash)
+        }
+    }
+}
+
+class SampleRefusal(
+    val status: Int,
+    val setting: String? = null,
+) : RuntimeException()
+
+data class SavedChoice(
+    val id: UUID,
+    val name: String,
+    val version: Int,
+    val status: DesignStatus,
+    val digest: String,
+    val current: Boolean,
+)
+
+/** All queries are confined to the selected workspace and its current release view. */
+@Service
+@Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+class SavedPages(
+    private val jdbc: NamedParameterJdbcTemplate,
+    private val lens: PromoterLens,
+    private val properties: PagesProperties,
+    private val compilation: DesignCompilation,
+    private val compatibility: DesignCompatibility,
+    private val documents: SampleDocuments,
+) {
+    fun choices(
+        workspace: UUID,
+        id: UUID?,
+    ): List<SavedChoice> {
+        val admitted = authorized(workspace)
+        val args = mutableMapOf<String, Any>("workspace" to workspace)
+        val identity = if (id == null) "" else "AND h.id = :id".also { args["id"] = id }
+        val names =
+            if (admitted is ReadLens.Only) {
+                if (admitted.names.isEmpty()) return emptyList()
+                args["names"] = admitted.names
+                "AND h.name IN (:names)"
+            } else {
+                ""
+            }
+        val states = if (admitted.isEverything) "v.status <> 'DISCARDED'" else "v.status = 'RELEASED'"
+        val sql =
+            """
+            SELECT h.id, h.name, h.current_version, v.version, v.status, v.body_hash
+              FROM pages h JOIN page_versions v ON v.workspace_id = h.workspace_id AND v.object_id = h.id
+             WHERE h.workspace_id = :workspace $identity $names AND $states
+             ORDER BY h.name COLLATE "C", v.version DESC
+            """.trimIndent()
+        return jdbc.query(sql, args) { row, _ ->
+            val version = row.getInt("version")
+            SavedChoice(
+                row.getObject("id", UUID::class.java),
+                row.getString("name"),
+                version,
+                DesignStatus.valueOf(row.getString("status")),
+                row.getString("body_hash"),
+                row.getInt("current_version") == version,
+            )
+        }
+    }
+
+    fun sample(
+        address: DesignAddress,
+        selection: SampleSelection,
+        start: Long,
+    ): SampleResult {
+        val admitted = authorized(address.workspaceId)
+        return checkNotNull(
+            jdbc.jdbcOperations.execute(
+                ConnectionCallback { db ->
+                    val saved = visible(db, address, selection.version, admitted)
+                    if (selection.hash != saved.digest) throw SampleRefusal(409)
+                    checkTime(start)
+                    val candidate = compile(db, saved)
+                    checkTime(start)
+                    val result =
+                        Pages.sampleRenderer().render(
+                            candidate.design,
+                            documents.presentation,
+                            null,
+                            saved.version,
+                            properties.maxResponseBytes,
+                        )
+                    checkTime(start)
+                    result
+                },
+            ),
+        )
+    }
+
+    private fun authorized(workspace: UUID): ReadLens {
+        val principal = currentPrincipal()
+        if (principal.workspace?.id != workspace) throw SampleRefusal(404)
+        val view = lens.viewFor(principal)
+        val admitted = view.pages
+        if (!view.pagesAvailable) throw SampleRefusal(503)
+        return admitted
+    }
+
+    private fun visible(
+        db: Connection,
+        address: DesignAddress,
+        number: Int,
+        admitted: ReadLens,
+    ): DesignVersion {
+        val row = PostgresDesignRepository(db, compatibility, false).find(address, number) ?: throw SampleRefusal(404)
+        if (!admitted.admits(row.head.name) || row.status == DesignStatus.DISCARDED) throw SampleRefusal(404)
+        if (!admitted.isEverything && row.status != DesignStatus.RELEASED) throw SampleRefusal(404)
+        return row
+    }
+
+    private fun compile(
+        db: Connection,
+        saved: DesignVersion,
+    ): CompileResult.Compiled {
+        val result = compilation.compile(db, saved.head.address, DesignOperation.VALIDATE, BodyOrigin.STORED, saved.canonical)
+        if (result is CompileResult.LimitRefused) throw SampleRefusal(413, result.setting.key)
+        if (result !is CompileResult.Compiled || result.pins != saved.pins) throw SampleRefusal(409)
+        return result
+    }
+
+    private fun checkTime(start: Long) {
+        if (System.nanoTime() - start >= properties.deadlineMs * 1_000_000L) throw SampleRefusal(503)
+    }
+}

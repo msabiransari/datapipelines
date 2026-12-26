@@ -2030,6 +2030,37 @@ A workspace administrator's temporary capture of a published mutation's declared
 | `execution.capture.invalid` | 400 | The start is refused before anything is written: the route is a `GET` (`details.reason` = `method_not_capturable`), the correlation filter is not one UUID (`correlation_id_invalid`), or the body cannot be read: not JSON, or past the [§13.21](#1321-request-limits) bounds (`malformed_json`) |
 
 ---
+### 13.28 Private page designs
+
+| Code | HTTP | Description |
+|---|---|---|
+| `page.invalid_design` | 400 | The design does not satisfy its schema or pin constraints. |
+| `page.reserved_selector` | 400 | The submitted selector conflicts with the reserved namespace. |
+| `page.invalid_request` | 400 | The selector or version parameters are malformed. |
+| `page.unsafe_html` | 400 | The design contains forbidden markup. |
+| `page.invalid_asset` | 400 | The submitted asset is invalid. |
+| `page.authoring_disabled` | 403 | Authoring is disabled on this receiver. |
+| `page.not_found` | 404 | The addressed object or version is missing or outside the admitted view. |
+| `page.limit_exceeded` | 413 | The request exceeds the named private limit. |
+| `page.conflict` | 409 | The addressed revision or body digest changed. |
+| `page.requirement_missing` | 409 | A displayed value requires a missing local setting. |
+| `page.incompatible` | 409 | The stored body or its exact pins are incompatible. |
+| `page.recovery_hold` | 409 | Recovery verification has put the deployment on hold. |
+| `page.unavailable` | 503 | A required provider or metadata check is unavailable. |
+| `page.release.busy` | 409 | The workspace writer exhausted its lock wait. |
+| `page.release.metadata_unavailable` | 503 | The release metadata could not be checked. |
+
+### 13.29 Private shape designs
+
+| Code | HTTP | Description |
+|---|---|---|
+| `shape.invalid_design` | 400 | The design does not satisfy its schema or pin constraints. |
+| `shape.authoring_disabled` | 403 | Authoring is disabled on this receiver. |
+| `shape.not_found` | 404 | The addressed object or version is missing or outside the admitted view. |
+| `shape.conflict` | 409 | The addressed revision or body digest changed. |
+| `shape.release.busy` | 409 | The workspace writer exhausted its lock wait. |
+| `shape.release.metadata_unavailable` | 503 | The release metadata could not be checked. |
+
 ## 14. Pipeline Lifecycle Operations
 
 This section sketches the CRUD operations. Full HTTP details are in the [REST API spec](rest-api.md).
