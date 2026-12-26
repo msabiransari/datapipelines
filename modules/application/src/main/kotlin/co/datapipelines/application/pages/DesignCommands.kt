@@ -225,8 +225,19 @@ private fun CompileResult.requireCandidate(): CompileResult.Compiled =
             throw DatapipelinesException(code, "Design limit exceeded", mapOf("setting" to setting.key, "limit" to limit))
         }
 
-        is CompileResult.Invalid -> throw DesignRefusal(code, issues)
-        is CompileResult.Conflict -> throw DesignRefusal(code, issues)
-        is CompileResult.Incompatible -> throw DesignRefusal(code, issues)
-        else -> throw DatapipelinesException(checkNotNull(code), "Design refused")
+        is CompileResult.Invalid -> {
+            throw DesignRefusal(code, issues)
+        }
+
+        is CompileResult.Conflict -> {
+            throw DesignRefusal(code, issues)
+        }
+
+        is CompileResult.Incompatible -> {
+            throw DesignRefusal(code, issues)
+        }
+
+        else -> {
+            throw DatapipelinesException(checkNotNull(code), "Design refused")
+        }
     }

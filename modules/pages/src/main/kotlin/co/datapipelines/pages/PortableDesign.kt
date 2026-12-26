@@ -5,6 +5,7 @@ import co.datapipelines.typesystem.body.StructuredBody
 import co.datapipelines.typesystem.body.StructuredBodyDecoder
 import co.datapipelines.typesystem.body.StructuredBodyDecoding
 import co.datapipelines.typesystem.body.StructuredBodyLimits
+import co.datapipelines.typesystem.body.StructuredBodyRefusalReason
 import java.security.MessageDigest
 
 /** The workspace and physical identity are supplied by the receiver. No local grant or compiled plan travels. */
@@ -49,10 +50,10 @@ class PortableDesign private constructor(
     val digest: String = MessageDigest.getInstance("SHA-256").digest(canonical).joinToString("") { "%02x".format(it) }
 
     fun encode(format: Int): ByteArray {
+        require(format in DesignFormat.formats.getValue(kind.name.lowercase()))
         if (format < schemaFormat) {
             throw DatapipelinesException(PagesErrorCodes.PAGE_INCOMPATIBLE, "This release needs page format 2")
         }
-        require(format in DesignFormat.formats.getValue(kind.name.lowercase()))
         return payload.copyOf()
     }
 
@@ -63,6 +64,7 @@ class PortableDesign private constructor(
     }
 
     companion object {
+        private const val MAX_MEMBER_LENGTH = 64
         private val PAGE_KEYS =
             setOf("name", "site", "route", "title", "metadata", "layout", "theme", "slots", "parameters", "bindings", "access_policy")
         private val SHAPE_KEYS = setOf("name", "fields", "projections")
@@ -85,7 +87,11 @@ class PortableDesign private constructor(
         ): PortableDesign {
             require(format in DesignFormat.formats.getValue(kind.name.lowercase()))
             val root = objectBody(payload, StructuredBodyLimits(maxBytes.toLong(), maxDepth.coerceAtMost(StructuredBodyLimits.MAX_DEPTH)))
-            require(root.keys == setOf("version", "definition", "pins"))
+            val expected = setOf("version", "definition", "pins")
+            require(root.keys == expected) {
+                val member = (root.keys - expected).firstOrNull()?.take(MAX_MEMBER_LENGTH)?.filter { it.isLetterOrDigit() || it == '_' }
+                "Unexpected design member: $member"
+            }
             val version = Math.toIntExact(requireNotNull(root["version"] as? Long))
             val body = requireNotNull(root["definition"] as? Map<*, *>)
             val pins = requireNotNull(root["pins"] as? List<*>).map(::pin)
@@ -125,7 +131,14 @@ class PortableDesign private constructor(
             limits: StructuredBodyLimits,
         ): Map<String, Any?> {
             val decoded = StructuredBodyDecoder(limits).decode(bytes)
-            val body = (decoded as? StructuredBodyDecoding.Decoded)?.body
+            require(decoded is StructuredBodyDecoding.Decoded) {
+                when ((decoded as StructuredBodyDecoding.Refused).refusal.reason) {
+                    StructuredBodyRefusalReason.TOO_MANY_BYTES -> "Design exceeds bytes limit"
+                    StructuredBodyRefusalReason.TOO_DEEP -> "Design exceeds depth limit"
+                    else -> "Invalid design body"
+                }
+            }
+            val body = decoded.body
             return requireNotNull((body as? StructuredBody.ObjectRoot)?.members)
         }
 

@@ -45,7 +45,14 @@ class PagesBuildCapabilitiesParityTest {
                 val bytes = changed.toByteArray()
                 PagesCapabilities.decode(bytes)
                 val failure = assertThrows(IllegalArgumentException::class.java) { PagesCapabilities.verifyBuild(bytes) }
-                val section = if (name.endsWith("writer")) "writer" else if (name.endsWith("schema")) "schema" else "catalog"
+                val section =
+                    if (name.endsWith("writer")) {
+                        "writer"
+                    } else if (name.endsWith("schema")) {
+                        "schema"
+                    } else {
+                        "catalog"
+                    }
                 assertEquals("Packaged Pages $section mismatch", failure.message)
             }
         }
