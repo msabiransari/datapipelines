@@ -125,6 +125,54 @@ Path("expected.sha256").write_text(digest + "\n")
 PY
 }
 
+# Use the rendered pod's image, policy and file projection. The database, proxy,
+# secret inputs and loopback mapping belong to the disposable local stack.
+pages_chart_inputs() {
+  local helm=$1 chart=$2 path=${3:-} digest=${4:-}
+  local -a args=(--set existingSecret=isolated --set-string "image.repository=${IMAGE_TAG%:*}" --set-string "image.tag=${IMAGE_TAG##*:}")
+  if [[ -n $path ]]; then
+    args+=(--set pages.admissionMode=stock --set pages.fleetConfigMap=checked-pages
+      --set-string "pages.fleetCapabilitiesFile=$path" --set-string "pages.fleetCapabilitiesSha256=$digest")
+  fi
+  "$helm" template dp "$chart" "${args[@]}" >release.yaml
+  python3 - "$LOCAL_BUILD" "$IMAGE_TAG" "$path" <<'PY'
+import json
+from pathlib import Path
+import sys
+import yaml
+
+overlay, image, path = sys.argv[1:]
+pods = [doc["spec"]["template"]["spec"] for doc in yaml.safe_load_all(Path("release.yaml").read_text())
+        if doc and doc["kind"] == "Deployment"]
+pod, = [spec for spec in pods if any(c["image"] == image for c in spec["containers"])]
+app, = [c for c in pod["containers"] if c["image"] == image]
+inputs = [entry for entry in app["env"] if entry["name"].startswith("DP_PAGES_")]
+policy = {entry["name"]: entry["value"] for entry in inputs}
+if len(inputs) != len(policy) or bool(path) != bool(policy):
+    sys.exit("Ambiguous rendered admission policy")
+mounts = [mount for mount in app["volumeMounts"] if mount["name"] == "pages-fleet"]
+volumes = [volume for volume in pod["volumes"] if volume["name"] == "pages-fleet"]
+target = Path(overlay)
+model = yaml.safe_load(target.read_text())
+service = model["services"]["datapipelines"]
+service["image"] = app["image"]
+service["environment"].update(policy)
+if path:
+    mount, = mounts
+    volume, = volumes
+    config = volume["configMap"]
+    if config["name"] != "checked-pages" or config["items"] != [{"key": "inventory.json", "path": mount["subPath"]}]:
+        sys.exit("Wrong chart inventory projection")
+    if not mount["readOnly"] or mount["mountPath"] != path:
+        sys.exit("Unexpected chart mount")
+    service["volumes"] = [{"type": "bind", "source": path, "target": mount["mountPath"], "read_only": mount["readOnly"]}]
+elif mounts or volumes:
+    sys.exit("Unexpected virgin Pages mount")
+target.write_text(json.dumps(model))
+print("Rendered admission inputs:", sorted(policy))
+PY
+}
+
 # Opt-in packaged stock control. Supply a fresh project, loopback port and locally built image.
 # Keep the database for inspection. The ordinary static audit never starts Docker.
 pages_stock_boot() (
@@ -161,6 +209,9 @@ volumes:
   redis-data:
     name: ${COMPOSE_PROJECT_NAME:?}-redis-data
 YAML
+  if [[ -n ${1:-} ]]; then
+    pages_chart_inputs "$1" "$2"
+  fi
   docker compose -p "$project" -f "$COMPOSE" -f "$LOCAL_BUILD" --env-file "$DEFAULTS_ENV" \
     --env-file deploy/secrets.env config --format json | python3 -c '
 import json, sys
@@ -207,10 +258,14 @@ if any(entry.startswith(b"DP_PAGES_") for entry in entries):
     pages_intersection "$expected" "$peer" "$path"
     read -r digest <expected.sha256
     chmod 0444 "$path"
-    export DP_PAGES_ADMISSION_MODE=stock
-    export DP_PAGES_FLEET_CAPABILITIES_FILE="$path"
-    export DP_PAGES_FLEET_CAPABILITIES_SHA256="$digest"
     ./app.sh --stop >/dev/null
+    if [[ -n ${1:-} ]]; then
+      pages_chart_inputs "$1" "$2" "$path" "$digest"
+    else
+      export DP_PAGES_ADMISSION_MODE=stock
+      export DP_PAGES_FLEET_CAPABILITIES_FILE="$path"
+      export DP_PAGES_FLEET_CAPABILITIES_SHA256="$digest"
+    fi
     ./app.sh --start --no-build >/dev/null
     app=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=datapipelines)
     [[ $(docker inspect "$app" --format '{{.Image}}') == "$expected" ]]
@@ -244,7 +299,7 @@ verify_pages_stock() {
   echo "$mode stock ready project=$APP_COMPOSE_PROJECT port=$port image=$expected migration=$migration"
 }
 if [[ ${1:-} == --pages-stock-boot ]]; then
-  pages_stock_boot
+  pages_stock_boot "${@:2}"
   exit 0
 fi
 if [[ "${1:-}" == "--self-test" ]]; then

@@ -399,6 +399,12 @@ KUBECONFORM="$WORK/kubeconform/kubeconform"
 [ -x "$KUBECONFORM" ] || { echo "helm-check: FAIL — $KC_ASSET did not contain kubeconform at its root (packaging layout changed?)" >&2; exit 2; }
 KC_CACHE="$WORK/kubeconform-cache"
 
+# Opt in to the packaged deployment probe only after verifying the chart toolchain.
+if [[ ${1:-} == --pages-stock-boot ]]; then
+  bash scripts/compose-env-audit.sh --pages-stock-boot "$HELM" "$CHART_DIR"
+  exit 0
+fi
+
 fails=0
 verdict() {  # verdict <case-label> <ok:0|1> <the assertion that decided it>
   if [ "$2" -eq 0 ]; then
