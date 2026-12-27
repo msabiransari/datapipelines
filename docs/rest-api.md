@@ -436,7 +436,7 @@ for it (dashboards §4.3). The audit row carries the same word, never the column
 
 A private page reference also refuses removal with `409 pipeline.version.pinned`. A version check matches the
 exact pin. Entity removal checks every version. Only visible private versions appear in
-`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty. A concealed reference adds only `details.pins_hidden: true`.
+`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty. A site exposure grant that pins the pipeline also blocks it; `details.referencing_site_grants` lists `{site_id, grant_id}` only for grants the caller may see, and before site management exists every grant is concealed. A concealed reference adds only `details.pins_hidden: true`.
 Concealed and staged references still block removal. Their identities and counts stay private.
 
 
@@ -466,7 +466,7 @@ precedes all deletion and preserves executions, hash and pointer.
 
 A private page reference also refuses removal with `409 pipeline.version.pinned`. A version check matches the
 exact pin. Entity removal checks every version. Only visible private versions appear in
-`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty. A concealed reference adds only `details.pins_hidden: true`.
+`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty. A site exposure grant that pins the pipeline also blocks it; `details.referencing_site_grants` lists `{site_id, grant_id}` only for grants the caller may see, and before site management exists every grant is concealed. A concealed reference adds only `details.pins_hidden: true`.
 Concealed and staged references still block removal. Their identities and counts stay private.
 
 
@@ -507,7 +507,7 @@ Response: `200 OK` with the pipeline's full shape.
 
 A private page reference also refuses removal with `409 pipeline.version.pinned`. A version check matches the
 exact pin. Entity removal checks every version. Only visible private versions appear in
-`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty. A concealed reference adds only `details.pins_hidden: true`.
+`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty. A site exposure grant that pins the pipeline also blocks it; `details.referencing_site_grants` lists `{site_id, grant_id}` only for grants the caller may see, and before site management exists every grant is concealed. A concealed reference adds only `details.pins_hidden: true`.
 Concealed and staged references still block removal. Their identities and counts stay private.
 
 
@@ -583,7 +583,7 @@ read.
 
 A private page reference also refuses removal with `409 pipeline.version.pinned`. A version check matches the
 exact pin. Entity removal checks every version. Only visible private versions appear in
-`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty. A concealed reference adds only `details.pins_hidden: true`.
+`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty. A site exposure grant that pins the pipeline also blocks it; `details.referencing_site_grants` lists `{site_id, grant_id}` only for grants the caller may see, and before site management exists every grant is concealed. A concealed reference adds only `details.pins_hidden: true`.
 Concealed and staged references still block removal. Their identities and counts stay private.
 
 
