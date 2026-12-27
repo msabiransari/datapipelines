@@ -8,6 +8,7 @@ import co.datapipelines.application.transition.TransitionFixture
 import co.datapipelines.auth.AuditLogger
 import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.LoginMethod
+import co.datapipelines.auth.ManagementMfaMode
 import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.OauthSystemClientRepository
 import co.datapipelines.auth.oauth.AuthorizeOutcome
@@ -200,11 +201,15 @@ internal class SystemOauthWorld(
         replicaB = Replica(active)
     }
 
-    /** One server: its own connections, transactions and signing-key cache-free reads over the shared primary. */
+    /**
+     * One server: its own connections, transactions and signing-key cache-free reads over the shared primary. [mode] is whether
+     * it requires an authenticator at sign-in (#1417), fixed for its life; every existing caller keeps the required default.
+     */
     inner class Replica(
         active: Boolean,
+        mode: ManagementMfaMode = ManagementMfaMode.REQUIRED,
     ) {
-        val spec = specOver(NamedParameterJdbcTemplate(wire), DataSourceTransactionManager(wire), active)
+        val spec = specOver(NamedParameterJdbcTemplate(wire), DataSourceTransactionManager(wire), active, mode)
         val parts = SystemOauthFacade.parts(spec)
         val backend = SystemOauthRuntime(parts)
     }
@@ -214,6 +219,7 @@ internal class SystemOauthWorld(
         jdbc: NamedParameterJdbcTemplate,
         transactions: PlatformTransactionManager,
         active: Boolean = true,
+        mode: ManagementMfaMode = ManagementMfaMode.REQUIRED,
     ): SystemOauthSpec {
         val clients = OauthSystemClientRepository(jdbc.jdbcTemplate)
         val issuer = IssuerKeyReplica(jdbc, transactions, OauthSide.SYSTEM)
@@ -224,7 +230,7 @@ internal class SystemOauthWorld(
             signingKeys = issuer.keys,
             sealer = issuer.sealer,
             audit = AuditLogger(jdbc, ObjectMapper()),
-            mfa = MfaRepository(jdbc),
+            mfa = MfaRepository(jdbc, mode),
             directory = null,
             entries = EntryRegistryRuntime.create(AuthEntryRepository(jdbc.jdbcTemplate), null, clients),
             attemptTtl = Duration.ofMinutes(10),
