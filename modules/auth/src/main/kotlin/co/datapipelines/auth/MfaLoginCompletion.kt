@@ -10,7 +10,8 @@ import java.time.Instant
  *
  * Workspace resolution (`workspaceForLogin`, invitation materialization, demo join), new-user
  * notices, `last_login_at`, `auth.login.success`, and `dp_session` minting are ALL deferred
- * here until TOTP verification succeeds.
+ * here until TOTP verification succeeds. Where MFA is not required (#1417) they run after the primary step instead, and
+ * the session records that no authenticator was verified.
  */
 @Suppress("LongParameterList")
 class MfaLoginCompletion(
@@ -55,21 +56,46 @@ class MfaLoginCompletion(
      * 2. the workspace is resolved with no transaction and no pooled connection held (#1293);
      * 3. a second transaction verifies the identity again. The notice claim, last login, success audit and session are
      *    issued only there, so a change during step 2 refuses the completion before those writes.
+     *
+     * [factorEpoch] is the epoch of the factor whose code was verified. It may be null only where MFA is not required, and
+     * then [revocationEpoch] ([MemberAuthenticator.revocationEpoch] read at the primary step) must be given (#1417).
      */
     fun completeLogin(
         user: User,
         challenge: MfaChallenge,
-        factorEpoch: Int,
+        factorEpoch: Int?,
         now: Instant,
         sourceIp: String?,
         userAgent: String?,
+        revocationEpoch: Int? = null,
     ): CompletedSession {
+        val assurance = issuableAssurance(factorEpoch, revocationEpoch, now)
         val proved = underLiveIdentity(user, challenge) { live -> live.also { invitations?.consume(it) } }
         val workspace = workspaceService.workspaceForLogin(proved, proved.email, challenge.loginMethod)?.name
         return underLiveIdentity(proved, challenge) { live ->
-            issueLogin(live, challenge, factorEpoch, now, sourceIp, userAgent, workspace)
+            issueLogin(live, challenge, assurance, sourceIp, userAgent, workspace)
         }
     }
+
+    /** The claims the session will carry: MFA proof for a verified factor, otherwise its absence, only where that is allowed. */
+    private fun issuableAssurance(
+        factorEpoch: Int?,
+        revocationEpoch: Int?,
+        now: Instant,
+    ): SessionAssuranceClaims =
+        when {
+            factorEpoch != null && factorEpoch >= 1 -> {
+                SessionAssuranceClaims(now.epochSecond, factorEpoch, revocationEpoch = null)
+            }
+
+            factorEpoch == null && revocationEpoch != null && repository.mode == ManagementMfaMode.NOT_REQUIRED -> {
+                SessionAssuranceClaims(mfaAt = null, mfaEpoch = null, revocationEpoch = revocationEpoch)
+            }
+
+            else -> {
+                throw MfaRequiredException("A sign-in without a verified authenticator is not issued a session")
+            }
+        }
 
     /** Runs [work] in one transaction that holds the user row, and for a provider sign-in the provider row, unchanged. */
     private fun <T> underLiveIdentity(
@@ -139,8 +165,7 @@ class MfaLoginCompletion(
     private fun issueLogin(
         user: User,
         challenge: MfaChallenge,
-        factorEpoch: Int,
-        now: Instant,
+        assurance: SessionAssuranceClaims,
         sourceIp: String?,
         userAgent: String?,
         activeWorkspace: String?,
@@ -157,6 +182,7 @@ class MfaLoginCompletion(
                     "email" to user.email,
                     "provider" to challenge.provider,
                     "active_workspace" to activeWorkspace,
+                    AUTHENTICATOR_VERIFIED_DETAIL to (assurance.mfaEpoch != null),
                 ),
         )
         val jwt =
@@ -164,13 +190,14 @@ class MfaLoginCompletion(
                 user = user,
                 activeWorkspace = activeWorkspace,
                 loginMethod = challenge.loginMethod,
-                mfaAtEpochSeconds = now.epochSecond,
-                mfaEpoch = factorEpoch,
+                mfaAtEpochSeconds = assurance.mfaAt,
+                mfaEpoch = assurance.mfaEpoch,
                 primaryAtEpochSeconds = challenge.primaryAuthenticatedAt.epochSecond,
                 providerId = challenge.providerPin?.id,
                 providerRevision = challenge.providerPin?.revision,
                 bindingId = challenge.bindingPin?.id,
                 bindingRevision = challenge.bindingPin?.revision,
+                revocationEpoch = assurance.revocationEpoch,
             )
         return CompletedSession(
             jwt = jwt,
@@ -226,5 +253,8 @@ class MfaLoginCompletion(
     companion object {
         const val DASHBOARD_PATH = "/dashboard"
         const val CONSENT_PATH = "/auth/oauth/consent"
+
+        /** `auth.login.success` detail: whether an authenticator code was verified for the session (auth.md §10.1, #1417). */
+        const val AUTHENTICATOR_VERIFIED_DETAIL = "authenticator_verified"
     }
 }

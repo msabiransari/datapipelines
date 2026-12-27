@@ -48,6 +48,8 @@ x-app-common: &app-common
     DATAPIPELINES_AUTH_LOCAL_BOOTSTRAP_PASSWORD: "mi036-onetime"
     DATAPIPELINES_AUTH_BOOTSTRAP_ADMIN_EMAIL: "mi-admin@example.com"
     DATAPIPELINES_AUTH_ALLOWLIST_DOMAINS: ""
+    # A local development stack signs in without an authenticator unless asked (#1417); this harness proves MFA.
+    DATAPIPELINES_AUTH_MFA_REQUIRED: "true"
 
     # 075: the two variables. `local` + `development` is what these instances ARE — a
     # harness stack on loopback Testcontainers-shaped infrastructure — and stating them

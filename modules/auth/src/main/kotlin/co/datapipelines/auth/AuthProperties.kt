@@ -59,6 +59,8 @@ data class AuthProperties(
      * `Boolean?` bound from an empty environment variable is a binder failure, not a null.
      */
     val cookieSecure: String? = null,
+    /** Configuration §3.4 (#1417): the raw setting; [ManagementMfaMode] is the decision the application acts on. */
+    val mfa: Mfa = Mfa(),
     /**
      * `datapipelines.auth.allow-local-only` (Configuration §3.4, 075): the operator's
      * explicit acknowledgement that a HARDENED deployment runs on local password accounts
@@ -217,9 +219,14 @@ data class AuthProperties(
         val durationMinutes: Long = 15,
     )
 
+    data class Mfa(
+        /** `true`, `false` or blank for the derived default: a String for the reason [cookieSecure] is one. */
+        val required: String? = null,
+    )
+
     /**
      * `datapipelines.auth.oauth.*` (#1237, dp-auth-spec §4): OAuth feature toggle and shared MFA
-     * per-account rate limit (5/min, range 1–10000). Management MFA is enforced regardless of
+     * per-account rate limit (5/min, range 1–10000). [Mfa] is independent of
      * [enabled]; only enabling OAuth requires an HTTPS [baseUrl] origin.
      */
     data class OAuth(
