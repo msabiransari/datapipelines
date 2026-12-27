@@ -1,9 +1,9 @@
 # Environments — naming them, and telling the product how careful to be
 
-**Status:** v1.10 (normative)
+**Status:** v1.11 (normative)
 **Owner:** datapipelines.co core
 **Depends on:** [Configuration](configuration.md) · [Deployment](deployment.md) · [Auth](auth.md)
-**Last updated:** 2026-12-17
+**Last updated:** 2026-12-27
 
 ---
 
@@ -40,7 +40,7 @@ prod     ->  hardened
 
 Another organisation maps `dev` to `hardened` because their dev environment holds real customer data. Both are right, because the mapping is yours.
 
-**A named environment with no posture does not start.** If `DATAPIPELINES_ENV` is anything but `local`, `DATAPIPELINES_POSTURE` is required and the app refuses to boot without it, naming both variables. That refusal is deliberate: the product cannot infer a stance from a name it is forbidden to read, and guessing `development` for something called `prod` is the failure this design exists to prevent. The one exception is the environment named `local` — a laptop — which resolves to `development`.
+**A named environment with no posture does not start.** If `DATAPIPELINES_ENV` is anything but `local`, `DATAPIPELINES_POSTURE` is required and the app refuses to boot without it, naming both variables. That refusal is deliberate: the product cannot infer a stance from a name it is forbidden to read, and guessing `development` for something called `prod` is the failure this design exists to prevent. The one exception is the environment named `local` — a laptop — which resolves to `development`. `local` is also one of the three conditions under which sign-in needs no authenticator (§2).
 
 ---
 
@@ -56,11 +56,12 @@ This is normative. Everything the posture means is here.
 | Loopback metadata database / Redis | allowed | **refused** at boot |
 | Passwordless Redis off loopback (`DATAPIPELINES_REDIS_PASSWORD` empty) | allowed, with a WARN at boot | **refused** at boot, naming the variable and the host (#189) |
 | Session cookie `Secure` (`DATAPIPELINES_AUTH_COOKIE_SECURE`) | derived from `DATAPIPELINES_AUTH_BASE_URL`'s scheme — an explicit `http://` drops the flag so local login works | **on** |
+| Authenticator at sign-in (`DATAPIPELINES_AUTH_MFA_REQUIRED`) | required, except where the environment is `local` and `DATAPIPELINES_AUTH_BASE_URL` names a loopback host; `true` requires it there too, and `false` anywhere else is **refused** at boot ([Auth §5B](auth.md#5b-management-authenticator-mfa-1237), #1417) | **required**; `false` is **refused** at boot |
 | OIDC | optional | **required unless `DATAPIPELINES_AUTH_ALLOW_LOCAL_ONLY=true`** — an explicit acknowledgement, which is logged |
 | Outbound mail, when configured (`DATAPIPELINES_MAIL_*`, [Configuration §3.27](configuration.md#327-mail)) | STARTTLS may be off (a laptop's local mail sink) | **`DATAPIPELINES_MAIL_STARTTLS` must be `true`, and a `DATAPIPELINES_MAIL_USERNAME` needs a `DATAPIPELINES_MAIL_PASSWORD`** — refused at boot; inert while mail is unconfigured |
 | Boot line | `event=config.posture env=<env> posture=development authoring=on demo=nyc,trade` | same shape |
 
-Two rows are **defaults** (authoring, cookie `Secure`); six are **refusals** you cannot override. Authoring can be switched off under `development`, but switching it on under `hardened` is the seventh refusal (#786). A refusal names the variable and the posture in its message, so the log line tells you which line of which file to change.
+Two rows are **defaults** (authoring, cookie `Secure`); the others are **refusals** you cannot override. Authoring can be switched off under `development`, but switching it on under `hardened` is a refusal too (#786). A refusal names the variable and the posture in its message, so the log line tells you which line of which file to change.
 
 The refusals exist because a deployment that asked for the hardened stance and quietly got a relaxed one is worse than a deployment that did not start.
 
@@ -353,6 +354,7 @@ To evaluate the product instead, on a laptop, the whole thing is one line — `.
 
 | Date | Version | Change |
 |---|---|---|
+| 2026-12-27 | v1.11 | §1, §2 (#1417): only a local development app on a loopback base URL signs in without an authenticator. |
 | 2026-12-17 | v1.10 | §7 (#1291): the two servers speak one wire, envelope v1, in place of the two promotion levels; a new API arrives staged. |
 | 2026-12-11 | v1.9 | §4, §6, §9 (#1236): the metadata database has a runtime login and a migration login; the administrator's and the sample loader's passwords stay out of the application's environment. |
 | 2026-12-04 | v1.8 | §7: an API is promoted only to a level-2 target, as its own row with the same version numbers; against a level-1 target no API is listed. |

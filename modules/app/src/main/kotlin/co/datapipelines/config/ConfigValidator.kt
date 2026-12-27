@@ -1,6 +1,7 @@
 package co.datapipelines.config
 
 import co.datapipelines.web.config.DeploymentEnv
+import co.datapipelines.web.config.ManagementMfaDecision
 import jakarta.annotation.PostConstruct
 import org.slf4j.LoggerFactory
 import org.springframework.boot.context.properties.bind.Bindable
@@ -98,8 +99,9 @@ class ConfigValidator(
          * 64 since #1363 added `ConfigurationTimerRules.checkConfigurationReconcileSeconds`,
          * `checkConfigurationExpirySeconds`, `checkConfigurationPollSeconds` and `checkConfigurationRetentionSeconds`
          * (§3.38 / §7). The §3.10 activity window is judged only while the deployment owns it.
+         * 65 since #1417 added `ManagementMfaRules.checkManagementMfaRequired` (§3.4 / §7 — MFA off only on a local app).
          */
-        internal const val CHECK_COUNT = 64
+        internal const val CHECK_COUNT = 65
 
         /**
          * `users.provider` values the system writes itself (`UserService.BOOTSTRAP_PROVIDER`,
@@ -170,6 +172,7 @@ class ConfigValidator(
             checkLocalAuth(snapshot, violations)
             AuthOAuthRules.checkOAuthMfaLimit(snapshot, violations)
             AuthOAuthRules.checkOAuthOrigin(snapshot, violations)
+            ManagementMfaRules.checkManagementMfaRequired(snapshot, violations, warnings)
             checkExecutorConcurrencyAlias(snapshot, violations, warnings)
             checkStagingBudgetPressure(snapshot, warnings)
             ExecutorRules.checkExecutorQueryTimeoutByDialect(snapshot, violations)
@@ -879,6 +882,7 @@ class ConfigValidator(
                 authBaseUrl = environment.getProperty("datapipelines.auth.base-url"),
                 oauthEnabled = environment.getProperty("datapipelines.auth.oauth.enabled", Boolean::class.java) ?: false,
                 oauthMfaPerAccount = environment.getProperty("datapipelines.auth.oauth.mfa-per-account"),
+                authMfaRequired = environment.getProperty(ManagementMfaDecision.KEY),
                 providerReadTimeoutSeconds = environment.getProperty("datapipelines.auth.oidc.provider-read-timeout-seconds"),
                 // 050/R2 §7 — the executor concurrency alias pair (raw values; presence is the signal).
                 executorMaxConcurrentGlobal = environment.getProperty("datapipelines.executor.max-concurrent-executions-global"),
@@ -1173,6 +1177,8 @@ internal data class ConfigSnapshot(
     val oauthEnabled: Boolean = false,
     /** §3.4 (#1237) — raw so malformed MFA per-account budgets produce a named startup violation. */
     val oauthMfaPerAccount: String? = null,
+    /** §3.4 (#1417) — raw `datapipelines.auth.mfa.required`; empty = derived, anything but `true`/`false` is a violation. */
+    val authMfaRequired: String? = null,
     /** §3.4 — raw so malformed provider timeouts produce a named startup violation. */
     val providerReadTimeoutSeconds: String? = null,
     /** §3.2/§7 — raw values; ALIAS presence is the deprecation signal (050/R2). */
@@ -1321,6 +1327,7 @@ internal data class ConfigSnapshot(
             "authBaseUrl=$authBaseUrl, " +
             "oauthEnabled=$oauthEnabled, " +
             "oauthMfaPerAccount=$oauthMfaPerAccount, " +
+            "authMfaRequired=$authMfaRequired, " +
             "executorMaxConcurrentGlobal=$executorMaxConcurrentGlobal, " +
             "executorMaxConcurrentPerInstance=$executorMaxConcurrentPerInstance, " +
             "executorNodeQueryTimeoutMaxSeconds=$executorNodeQueryTimeoutMaxSeconds, " +

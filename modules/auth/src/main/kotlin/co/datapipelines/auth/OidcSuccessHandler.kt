@@ -20,7 +20,8 @@ import java.util.UUID
  * step (`/auth/mfa/enroll` or `/auth/mfa/challenge`). It never issues `dp_session` directly:
  * workspace resolution, invitation materialisation, the first-login ops notice, `last_login_at`,
  * `auth.login.success`, and assured `dp_session` minting wait for verified TOTP completion in
- * [MfaLoginCompletion] (#1237).
+ * [MfaLoginCompletion] (#1237). Where MFA is not required (#1417) that same completion runs right after the callback's
+ * own transaction and issues the session.
  *
  * `SameSite=Lax`, not Strict, stays on both `dp_mfa_tx` and the post-MFA `dp_session` (T33,
  * observed live 2026-08-28): the callback arrives over the cross-site redirect chain from the IdP,
@@ -84,7 +85,7 @@ class OidcSuccessHandler(
         }
         val gate = signInGate
         if (gate == null) {
-            signIn(claims, registrationId, pin = null, request, response)
+            signIn(claims, registrationId, pin = null, request, response)?.let { finish(it, registrationId, request, response) }
             return
         }
         // The pin, provisioning and challenge creation share one transaction under the provider row's share lock.
@@ -93,10 +94,37 @@ class OidcSuccessHandler(
                 request.getAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_ID) as? String,
                 request.getAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_REVISION) as? String,
             )
-        val decision = gate.underPin(pin, registrationId) { signIn(claims, registrationId, pin, request, response) }
+        var completed: MfaService.PrimaryOnlyLogin? = null
+        val decision = gate.underPin(pin, registrationId) { completed = signIn(claims, registrationId, pin, request, response) }
         if (decision is ProviderSignInGate.Decision.Refused) {
             rejectOidc(request, response, registrationId, reason = "provider_unavailable")
+            return
         }
+        // After the gate's transaction: the completion resolves the workspace with no lock and no connection held (#1293).
+        completed?.let { finish(it, registrationId, request, response) }
+    }
+
+    /**
+     * #1417: finishes a sign-in that owes no authenticator step. The completion checks the account, its directory identity,
+     * the provider and the binding again, so a change since the callback began refuses it here.
+     */
+    private fun finish(
+        login: MfaService.PrimaryOnlyLogin,
+        registrationId: String,
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+    ) {
+        val session =
+            try {
+                mfaService.completePrimaryOnly(login, clientAddressResolver.clientAddressOf(request), request.getHeader("User-Agent"))
+            } catch (e: SessionInvalidException) {
+                logger.info("Provider sign-in refused at completion: ${e.message}")
+                response.addCookie(MfaTokens.clearedSessionCookie(authProperties))
+                rejectOidc(request, response, registrationId, reason = "sign_in_no_longer_valid")
+                return
+            }
+        response.addCookie(sessionCookie(session.jwt, authProperties))
+        redirectStrategy.sendRedirect(request, response, session.returnTo)
     }
 
     @Suppress("ReturnCount") // each refusal answers the browser itself and ends the sign-in
@@ -106,30 +134,30 @@ class OidcSuccessHandler(
         pin: ProviderPin?,
         request: HttpServletRequest,
         response: HttpServletResponse,
-    ) {
+    ): MfaService.PrimaryOnlyLogin? {
         val providerSubject = (claims["sub"] as? String)?.takeIf { it.isNotBlank() }
         if (providerSubject == null) {
             rejectOidc(request, response, registrationId, reason = "missing_subject")
-            return
+            return null
         }
         val credential = resolveVerifiedCredential(registrationId, pin, providerSubject)
         if (sharedLoginDirectory != null && providerRepository != null) {
             if (credential == null) {
                 rejectOidc(request, response, registrationId, reason = "provider_namespace_unverified")
-                return
+                return null
             }
-            signInWithSharedDirectory(claims, registrationId, pin, credential, request, response)
-            return
+            return signInWithSharedDirectory(claims, registrationId, pin, credential, request, response)
         }
         // Slice/unit-test path without a shared directory: enforce A13 verification rules on unknown OIDC claims.
-        val email = validatedEmailOrReject(claims, registrationId, request, response) ?: return
+        val email = validatedEmailOrReject(claims, registrationId, request, response) ?: return null
         val displayName = claims["name"] as String? ?: email
         val pictureUrl = claims["picture"] as String?
         val provisioned =
-            provisionOrRedirect(email, displayName, pictureUrl, registrationId, providerSubject, null, request, response) ?: return
-        completePrimaryLogin(provisioned, registrationId, pin, request, response)
+            provisionOrRedirect(email, displayName, pictureUrl, registrationId, providerSubject, null, request, response) ?: return null
+        return completePrimaryLogin(provisioned, registrationId, pin, request, response)
     }
 
+    @Suppress("ReturnCount") // each refusal answers the browser itself and ends the sign-in
     private fun signInWithSharedDirectory(
         claims: Map<String, Any>,
         registrationId: String,
@@ -137,7 +165,7 @@ class OidcSuccessHandler(
         credential: VerifiedCredentialInput,
         request: HttpServletRequest,
         response: HttpServletResponse,
-    ) {
+    ): MfaService.PrimaryOnlyLogin? {
         val dir = requireNotNull(sharedLoginDirectory)
         // R6.1/A13: look up trusted namespace and exact subject FIRST.
         val existingBinding =
@@ -146,18 +174,18 @@ class OidcSuccessHandler(
             // #1337 r11 D1: the person's subject is bound through another registration of the same OAuth2 service. A second
             // sign-in method needs an explicit same-account link, so the credential is neither re-bound nor accepted here.
             refuseIdentityMismatch(request, response, registrationId, CROSS_REGISTRATION, existingBinding.localAccountId)
-            return
+            return null
         }
         if (existingBinding != null) {
-            handleReturningBoundCredential(existingBinding, claims, registrationId, pin, credential, request, response)
-            return
+            return handleReturningBoundCredential(existingBinding, claims, registrationId, pin, credential, request, response)
         }
-        val email = validatedEmailOrReject(claims, registrationId, request, response) ?: return
+        val email = validatedEmailOrReject(claims, registrationId, request, response) ?: return null
         val displayName = claims["name"] as String? ?: email
         val pictureUrl = claims["picture"] as String?
         val provisioned =
-            provisionOrRedirect(email, displayName, pictureUrl, registrationId, credential.subject, credential, request, response) ?: return
-        completePrimaryLogin(provisioned, registrationId, pin, request, response)
+            provisionOrRedirect(email, displayName, pictureUrl, registrationId, credential.subject, credential, request, response)
+                ?: return null
+        return completePrimaryLogin(provisioned, registrationId, pin, request, response)
     }
 
     @Suppress("ReturnCount") // each refusal answers the browser itself and ends the sign-in
@@ -169,22 +197,22 @@ class OidcSuccessHandler(
         credential: VerifiedCredentialInput,
         request: HttpServletRequest,
         response: HttpServletResponse,
-    ) {
+    ): MfaService.PrimaryOnlyLogin? {
         val identity = sharedLoginDirectory?.findSystemIdentityByAccount(binding.localAccountId)
         if (DirectoryReservationState.DISABLED in listOf(binding.state, identity?.state)) {
             refuseInactive(binding.localAccountId, request, response)
-            return
+            return null
         }
         if (binding.state != DirectoryReservationState.ACTIVE) {
             rejectOidc(request, response, registrationId, reason = "identity_binding_inactive")
-            return
+            return null
         }
         if (identity == null || identity.state != DirectoryReservationState.ACTIVE) {
             rejectOidc(request, response, registrationId, reason = "identity_inactive")
-            return
+            return null
         }
         // Known active credentials retain their UUID and canonical email on contact change, under current domain checks.
-        if (domainRefused(identity.normalizedEmail, request, response)) return
+        if (domainRefused(identity.normalizedEmail, request, response)) return null
         val displayName = claims["name"] as String? ?: identity.normalizedEmail
         val pictureUrl = claims["picture"] as String?
         val provisioned =
@@ -192,9 +220,9 @@ class OidcSuccessHandler(
                 userService.refreshReturningFederated(credential, displayName, pictureUrl)
             } catch (e: DirectoryReservationConflictException) {
                 rejectDirectoryRefusal(request, response, registrationId, e, binding.localAccountId)
-                return
+                return null
             }
-        completePrimaryLogin(provisioned, registrationId, pin, request, response)
+        return completePrimaryLogin(provisioned, registrationId, pin, request, response)
     }
 
     private fun resolveVerifiedCredential(
@@ -381,7 +409,8 @@ class OidcSuccessHandler(
     }
 
     /**
-     * Hands off a verified primary OIDC/OAuth2 login into the bound MFA pre-session (#1237, #1337).
+     * Hands off a verified primary OIDC/OAuth2 login into the bound MFA pre-session (#1237, #1337), or returns the login for
+     * [finish] when no authenticator step follows (#1417).
      */
     private fun completePrimaryLogin(
         provisioned: UserService.Provisioned,
@@ -389,12 +418,13 @@ class OidcSuccessHandler(
         pin: ProviderPin?,
         request: HttpServletRequest,
         response: HttpServletResponse,
-    ) {
+    ): MfaService.PrimaryOnlyLogin? {
         val user = provisioned.user
         if (!user.isActive) {
             refuseInactive(user.id, request, response)
-            return
+            return null
         }
+        mfaService.primaryOnlyLogin(user, LoginMethod.OIDC, registrationId, pin, provisioned.bindingPin)?.let { return it }
         response.addCookie(MfaTokens.clearedSessionCookie(authProperties))
         val started =
             mfaService.beginPrimaryLogin(
@@ -406,6 +436,7 @@ class OidcSuccessHandler(
             )
         response.addCookie(MfaTokens.transactionCookie(started.rawToken, authProperties))
         redirectStrategy.sendRedirect(request, response, started.redirectPath)
+        return null
     }
 
     /** The person proved the credential of a deactivated account: they are told so, as before the directory (§4.2). */
