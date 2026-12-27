@@ -362,7 +362,11 @@ open class WorkspaceService(
         // reached before the 404 would confirm the workspace exists.
         val workspace = read(principal, name)
         requireInstancePermission(principal, Permission.WORKSPACE_LIFECYCLE)
-        if (!lifecycleFence.around(workspace.id) { workspaceRepository.deactivate(workspace.id, principal.userId) }) {
+        val changed =
+            fenced(principal, workspace, "workspace.deactivated", expectActive = false) {
+                workspaceRepository.deactivate(workspace.id, principal.userId)
+            }
+        if (!changed) {
             throw WorkspaceInactiveException(name)
         }
         invalidateEveryone(workspace)
@@ -380,7 +384,9 @@ open class WorkspaceService(
         // reached before the 404 would confirm the workspace exists.
         val workspace = read(principal, name)
         requireInstancePermission(principal, Permission.WORKSPACE_LIFECYCLE)
-        if (!lifecycleFence.around(workspace.id) { workspaceRepository.reactivate(workspace.id) }) {
+        val changed =
+            fenced(principal, workspace, "workspace.reactivated", expectActive = true) { workspaceRepository.reactivate(workspace.id) }
+        if (!changed) {
             // Already active: the same 404 body, because "it was not deactivated" is not a
             // fact this surface owes a caller who could not have addressed it wrongly.
             throw WorkspaceNotFoundException(name)
@@ -402,7 +408,7 @@ open class WorkspaceService(
         val workspace = read(principal, name)
         requireInstancePermission(principal, Permission.WORKSPACE_LIFECYCLE)
         val members =
-            lifecycleFence.around(workspace.id) {
+            fencedDelete(principal, workspace) {
                 deletionGuard.locked(workspace.id) {
                     val counts = contentCheck.nonDeletedCounts(workspace.id).filterValues { it > 0 }
                     if (counts.isNotEmpty()) throw WorkspaceInUseException(name, counts)
@@ -430,6 +436,48 @@ open class WorkspaceService(
             )
         }
     }
+
+    /**
+     * Runs a lifecycle statement inside the Pages fence. When the fence fails after the statement committed (the Pages
+     * settlement or a concurrent hold), the change is still in force: evict and audit it before rethrowing, so no
+     * committed deactivation stays cached and none goes unaudited.
+     */
+    @Suppress("TooGenericExceptionCaught") // Observes the committed state and always rethrows the original failure.
+    private fun fenced(
+        principal: AuthenticatedPrincipal,
+        workspace: Workspace,
+        event: String,
+        expectActive: Boolean,
+        statement: () -> Boolean,
+    ): Boolean =
+        try {
+            lifecycleFence.around(workspace.id, statement)
+        } catch (failure: RuntimeException) {
+            val now = workspaceRepository.findById(workspace.id)
+            if (workspace.isActive != expectActive && now?.isActive == expectActive) {
+                invalidateEveryone(workspace)
+                audit(principal, event, workspace.name, mapOf("workspace" to workspace.name, "pages_settlement" to "unconfirmed"))
+            }
+            throw failure
+        }
+
+    /** As [fenced], for deletion: a deletion that committed before the Pages fence failed is evicted and audited. */
+    @Suppress("TooGenericExceptionCaught") // Observes the committed state and always rethrows the original failure.
+    private fun fencedDelete(
+        principal: AuthenticatedPrincipal,
+        workspace: Workspace,
+        delete: () -> List<WorkspaceMemberRow>,
+    ): List<WorkspaceMemberRow> =
+        try {
+            lifecycleFence.around(workspace.id, delete)
+        } catch (failure: RuntimeException) {
+            if (workspaceRepository.findById(workspace.id) == null) {
+                authCache.invalidateWorkspace(workspace)
+                val details = mapOf("workspace" to workspace.name, "pages_settlement" to "unconfirmed")
+                audit(principal, "auth.workspace.deleted", workspace.name, details)
+            }
+            throw failure
+        }
 
     /** The member listing: any member of the workspace, or a super admin. */
     open fun members(
