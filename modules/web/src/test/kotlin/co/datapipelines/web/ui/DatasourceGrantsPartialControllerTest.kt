@@ -12,6 +12,7 @@ import co.datapipelines.datasources.Datasource
 import co.datapipelines.datasources.DatasourceAuditEvents
 import co.datapipelines.datasources.DatasourceErrorCodes
 import co.datapipelines.datasources.DatasourceGrant
+import co.datapipelines.datasources.DatasourceGrantFence
 import co.datapipelines.datasources.DatasourceGrantRepository
 import co.datapipelines.datasources.DatasourceProperties
 import co.datapipelines.datasources.DatasourceRegistry
@@ -49,7 +50,8 @@ class DatasourceGrantsPartialControllerTest {
     private val grants = mockk<DatasourceGrantRepository>()
     private val actorNames = mockk<ActorNames>()
     private val auditLogger = mockk<AuditLogger>(relaxed = true)
-    private val controller = DatasourceGrantsPartialController(datasources, workspaces, grants, actorNames, auditLogger)
+    private val controller =
+        DatasourceGrantsPartialController(datasources, workspaces, grants, actorNames, auditLogger, DatasourceGrantFence.NONE)
 
     private val userId = UUID.randomUUID()
     private val acmeId = UUID.randomUUID()

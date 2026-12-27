@@ -603,6 +603,12 @@ class DomainConfiguration {
         co.datapipelines.application.pages
             .PagesWorkspaceLifecycleFence(designWriter)
 
+    /** #1349 A2: Pages continuity around the REST and UI datasource grant and revoke (no-op until enrolled). */
+    @Bean
+    fun datasourceGrantFence(designWriter: DesignWriter): co.datapipelines.datasources.DatasourceGrantFence =
+        co.datapipelines.application.pages
+            .PagesDatasourceGrantFence(designWriter)
+
     @Bean
     fun designWorkspaceContent(
         jdbc: NamedParameterJdbcTemplate,

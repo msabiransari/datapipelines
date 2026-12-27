@@ -7,6 +7,7 @@ import co.datapipelines.pages.OperationOutcome
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.guard.MetadataWriterGuard
+import co.datapipelines.typesystem.guard.PrerequisiteKey
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
 import org.springframework.transaction.support.TransactionOperations
@@ -118,11 +119,35 @@ class DesignWriter(
     fun <T : Any> lifecycle(
         workspaceId: UUID,
         work: () -> T,
+    ): T = platform(workspaceId, { lock(workspaceId, PagesErrorCodes.PAGE_RELEASE_BUSY) }, work)
+
+    /**
+     * An explicit grant or revoke of [datasourceName] to [workspaceId] (A2 platform roots), with [lifecycle]'s refusals
+     * and nonmember path. The guard follows the platform order: the fleet fence, the datasource's prerequisite key, then
+     * the workspace row, all with the datasource writers' busy code, so the grant writer's own key and workspace
+     * acquisition inside the effect re-enters locks this transaction already holds.
+     */
+    fun <T : Any> grant(
+        datasourceName: String,
+        workspaceId: UUID,
+        busyCode: String,
+        work: () -> T,
+    ): T =
+        platform(workspaceId, {
+            fleet.acquire(busyCode, System.nanoTime())
+            writer.prerequisites(listOf(PrerequisiteKey.datasource(datasourceName)), busyCode)
+            writer.workspaces(listOf(workspaceId), busyCode)
+        }, work)
+
+    private fun <T : Any> platform(
+        workspaceId: UUID,
+        guard: (Connection) -> Unit,
+        work: () -> T,
     ): T {
         val coordinator = settlement ?: return work()
         if (checkNotNull(continuity).pin(workspaceId).ready == null) return work()
         return writer.withinOneDeadline(fleet.budget) {
-            settled(coordinator, workspaceId, { lock(workspaceId, PagesErrorCodes.PAGE_RELEASE_BUSY) }, {}, { work() }) { null }
+            settled(coordinator, workspaceId, guard, {}, { work() }) { null }
         }
     }
 
