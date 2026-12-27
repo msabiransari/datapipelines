@@ -41,6 +41,7 @@ import co.datapipelines.pipeline.PageBlockers
 import co.datapipelines.pipeline.PageVersionPin
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.ReadLens
+import co.datapipelines.pipeline.SiteGrantPin
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.guard.WriterBusy
 import co.datapipelines.web.api.ApiErrorCatalog
@@ -60,6 +61,7 @@ import java.util.concurrent.TimeUnit
 import javax.sql.DataSource
 
 /** PostgreSQL state, with the downstream admission decision isolated from the transaction under test. */
+@Suppress("LargeClass") // one design-store suite over the shared context; #1349 P-11 added the site grant pin case
 class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
     @Autowired
     private lateinit var context: ApplicationContext
@@ -787,6 +789,50 @@ class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
         open.pins(key, "reports/confined", 7) shouldBe concealed
         open.pins(key, "reports/confined", 8) shouldBe PageBlockers()
         open.pins(key, "reports/confined", null) shouldBe concealed
+    }
+
+    @Test
+    fun `1349 P-11 - a site grant pinning a pipeline blocks it, concealed without site manage authority and exact with it`() {
+        val target = newWorkspace()
+        val key = target.workspaceId
+        val sql = JdbcTemplate(source)
+        val site = UUID.randomUUID()
+        val shape = UUID.randomUUID()
+        val grant = UUID.randomUUID()
+        sql.update("INSERT INTO shapes(id, workspace_id, name, next_version) VALUES (?, ?, 'Grant', 2)", shape, key) shouldBe 1
+        sql.update(
+            "INSERT INTO shape_versions(workspace_id, object_id, version, status, schema_format, body_json, body_hash, pins_json, " +
+                "requirements_json, created_by, released_at, released_by) VALUES (?, ?, 1, 'RELEASED', 1, '{}'::jsonb, ?, '[]'::jsonb, " +
+                "'[]'::jsonb, ?, now(), ?)",
+            key,
+            shape,
+            "b".repeat(64),
+            actor,
+            actor,
+        ) shouldBe 1
+        sql.update(
+            "INSERT INTO sites(id, workspace_id, name, enabled, revision, policies_json, branding_json) " +
+                "VALUES (?, ?, 'granted', false, 1, '{}'::jsonb, '{}'::jsonb)",
+            site,
+            key,
+        ) shouldBe 1
+        sql.update(
+            "INSERT INTO site_exposure_grants VALUES (?, ?, ?, '[]', NULL, ?, 1, '[]', ?::jsonb, '{}', 'anonymous', false, 1)",
+            key,
+            site,
+            grant,
+            shape,
+            """{"family":"pipeline","name":"reports/granted","version":3}""",
+        ) shouldBe 1
+        val hidden = DesignPinLookup(sql, true) { ReadLens.Everything }
+        val manager = DesignPinLookup(sql, true, { it == key }) { ReadLens.Everything }
+        val concealed = PageBlockers(concealed = true)
+        hidden.pins(key, "reports/granted", 3) shouldBe concealed
+        hidden.pins(key, "reports/granted", null) shouldBe concealed
+        hidden.pins(key, "reports/granted", 4) shouldBe PageBlockers()
+        hidden.pins(key, "reports/other", null) shouldBe PageBlockers()
+        manager.pins(key, "reports/granted", 3) shouldBe PageBlockers(siteGrants = listOf(SiteGrantPin(site, grant)))
+        manager.pins(UUID.randomUUID(), "reports/granted", 3) shouldBe PageBlockers()
     }
 
     private fun stage(

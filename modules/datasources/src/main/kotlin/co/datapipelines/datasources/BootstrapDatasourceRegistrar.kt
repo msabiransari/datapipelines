@@ -1,5 +1,6 @@
 package co.datapipelines.datasources
 
+import co.datapipelines.typesystem.DatapipelinesException
 import org.slf4j.LoggerFactory
 import org.springframework.dao.DuplicateKeyException
 import java.nio.file.Path
@@ -127,46 +128,28 @@ class BootstrapDatasourceRegistrar(
         val resynced = mutableListOf<String>()
         val broken = mutableListOf<String>()
         val lakeSeeded = mutableListOf<String>()
+        val deferred = sortedMapOf<String, String>()
         entries.forEach { entry ->
-            val datasource = entry.datasource
-            if (repository.existsIncludingDeleted(datasource.name)) {
-                skipped += datasource.name
-                log.info(
-                    "event=datasource.bootstrap_skipped name={} reason=already_present " +
-                        "message=\"a datasource with this name already exists (soft-deleted rows count); " +
-                        "bootstrap never updates an existing row\"",
-                    datasource.name,
-                )
-                // Rule 3: the row stays the operator's, but a credential that no longer
-                // authenticates is not an edit worth preserving. Only a difference gets here,
-                // and only a probe decides what happens next.
-                reconcileCredential(entry, resynced, broken)
-            } else {
-                try {
-                    registry.save(datasource, actor)
-                    registered += datasource.name
-                    log.info(
-                        "event=datasource.bootstrap_registered name={} dialect={} readonly={} scope=global",
-                        datasource.name,
-                        datasource.dialect.wire,
-                        datasource.isReadonly,
-                    )
-                } catch (duplicate: DuplicateKeyException) {
-                    // Two instances bootstrapping one fresh database race here: both pass the
-                    // existence check, one wins the insert. Losing is the EXPECTED outcome on a
-                    // multi-instance first boot — the row the winner wrote is exactly what rule 1
-                    // ("never update") says to keep, so the loser behaves as if the row had
-                    // already been there. Same catch-and-reread shape as LocalPasswordService.
-                    skipped += datasource.name
-                    log.info(
-                        "event=datasource.bootstrap_skipped name={} reason=concurrent_registration " +
-                            "message=\"another instance registered this datasource first; keeping its row\"",
-                        datasource.name,
-                    )
-                    log.debug("bootstrap lost the race for {}", datasource.name, duplicate)
-                }
+            // #1349 A2: an entry is one indivisible definition write over its owner and grantees. A workspace-scoped Pages
+            // refusal defers the whole entry and its dependent lake seed; independent entries continue.
+            try {
+                registerEntry(entry, actor, Outcomes(registered, skipped, resynced, broken, lakeSeeded))
+            } catch (refusal: DatapipelinesException) {
+                if (refusal.code !in Summary.PAGES_REFUSALS) throw refusal
+                deferred[entry.datasource.name] = refusal.code
+                listOf(registered, skipped, resynced, broken, lakeSeeded).forEach { it.remove(entry.datasource.name) }
             }
-            seedLakeRegistry(entry, actor, lakeSeeded)
+        }
+        this.deferred = deferred.keys.toSet()
+        if (deferred.isNotEmpty()) {
+            log.warn(
+                "event=datasource.bootstrap_deferred entries={} codes={} names={} " +
+                    "message=\"bootstrap entries deferred by a Pages workspace hold or unavailable continuity; nothing of " +
+                    "them was written. After reconciliation or recovery of the workspaces, restart to rerun them\"",
+                deferred.size,
+                deferred.values.toSortedSet().joinToString(","),
+                deferred.keys.joinToString(","),
+            )
         }
         log.info(
             "event=datasource.bootstrap_complete file={} registered={} skipped={} resynced={} broken={} lake_seeded={}",
@@ -177,7 +160,75 @@ class BootstrapDatasourceRegistrar(
             broken.size,
             lakeSeeded.size,
         )
-        return Summary(registered = registered, skipped = skipped, resynced = resynced, broken = broken, lakeSeeded = lakeSeeded)
+        return Summary(
+            registered = registered,
+            skipped = skipped,
+            resynced = resynced,
+            broken = broken,
+            lakeSeeded = lakeSeeded,
+            deferred = deferred.keys.toList(),
+        )
+    }
+
+    /** The entry names the last [register] pass deferred (#1349 A2); a new demo workspace waits while any is. */
+    @Volatile
+    var deferred: Set<String> = emptySet()
+        private set
+
+    private class Outcomes(
+        val registered: MutableList<String>,
+        val skipped: MutableList<String>,
+        val resynced: MutableList<String>,
+        val broken: MutableList<String>,
+        val lakeSeeded: MutableList<String>,
+    )
+
+    private fun registerEntry(
+        entry: BootstrapDatasource,
+        actor: UUID,
+        outcomes: Outcomes,
+    ) {
+        val registered = outcomes.registered
+        val skipped = outcomes.skipped
+        val datasource = entry.datasource
+        if (repository.existsIncludingDeleted(datasource.name)) {
+            skipped += datasource.name
+            log.info(
+                "event=datasource.bootstrap_skipped name={} reason=already_present " +
+                    "message=\"a datasource with this name already exists (soft-deleted rows count); " +
+                    "bootstrap never updates an existing row\"",
+                datasource.name,
+            )
+            // Rule 3: the row stays the operator's, but a credential that no longer
+            // authenticates is not an edit worth preserving. Only a difference gets here,
+            // and only a probe decides what happens next.
+            reconcileCredential(entry, outcomes.resynced, outcomes.broken)
+        } else {
+            try {
+                registry.save(datasource, actor)
+                registered += datasource.name
+                log.info(
+                    "event=datasource.bootstrap_registered name={} dialect={} readonly={} scope=global",
+                    datasource.name,
+                    datasource.dialect.wire,
+                    datasource.isReadonly,
+                )
+            } catch (duplicate: DuplicateKeyException) {
+                // Two instances bootstrapping one fresh database race here: both pass the
+                // existence check, one wins the insert. Losing is the EXPECTED outcome on a
+                // multi-instance first boot — the row the winner wrote is exactly what rule 1
+                // ("never update") says to keep, so the loser behaves as if the row had
+                // already been there. Same catch-and-reread shape as LocalPasswordService.
+                skipped += datasource.name
+                log.info(
+                    "event=datasource.bootstrap_skipped name={} reason=concurrent_registration " +
+                        "message=\"another instance registered this datasource first; keeping its row\"",
+                    datasource.name,
+                )
+                log.debug("bootstrap lost the race for {}", datasource.name, duplicate)
+            }
+        }
+        seedLakeRegistry(entry, actor, outcomes.lakeSeeded)
     }
 
     /**
@@ -294,5 +345,12 @@ class BootstrapDatasourceRegistrar(
         val broken: List<String> = emptyList(),
         /** 089 §E: entries whose dp-lake seed ran (registered, skipped or race-lost — never soft-deleted). */
         val lakeSeeded: List<String> = emptyList(),
-    )
+        /** #1349 A2: entries deferred whole by a Pages workspace refusal; a restart after recovery reruns them. */
+        val deferred: List<String> = emptyList(),
+    ) {
+        companion object {
+            /** The B 439 workspace-scoped refusals (page.recovery_hold, page.unavailable) that defer one entry. */
+            val PAGES_REFUSALS = setOf("page.recovery_hold", "page.unavailable")
+        }
+    }
 }

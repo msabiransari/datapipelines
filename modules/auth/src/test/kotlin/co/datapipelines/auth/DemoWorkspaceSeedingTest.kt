@@ -52,6 +52,74 @@ class DemoWorkspaceSeedingTest {
     }
 
     @Test
+    fun `1349 - a Pages refusal or a deferred bootstrap entry defers the new demo whole, and a nonmember is fenced once`() {
+        every { workspaces.findByName("demo") } returns null
+        every { workspaces.createSystemWorkspace(demoId, "demo", "Demo") } returns demo()
+        val grantsMade = mutableListOf<UUID>()
+        for (code in listOf("page.recovery_hold", "page.unavailable")) {
+            val refusing =
+                object : WorkspaceLifecycleFence {
+                    override fun <T : Any> around(
+                        workspaceId: UUID,
+                        lifecycle: () -> T,
+                    ): T = error("the demo has no row to lock yet")
+
+                    override fun <T : Any> creation(
+                        workspaceId: UUID,
+                        create: () -> T,
+                    ): T = throw co.datapipelines.typesystem.DatapipelinesException(code, "refused")
+                }
+            DemoWorkspaceSeeder(workspaces, auditLogger, userService, { id, actor -> seeded += id to actor }, refusing) { id, _ ->
+                grantsMade += id
+                1
+            }.ensureDemoWorkspace() shouldBe null
+        }
+        val deferredGrants =
+            object : InstanceDatasourceGrants {
+                override fun grantAllTo(
+                    workspaceId: UUID,
+                    grantedBy: UUID,
+                ): Int = error("a deferred bootstrap entry grants nothing")
+
+                override fun deferred(): Boolean = true
+            }
+        DemoWorkspaceSeeder(
+            workspaces,
+            auditLogger,
+            userService,
+            { id, actor -> seeded += id to actor },
+            instanceDatasourceGrants = deferredGrants,
+        ).ensureDemoWorkspace() shouldBe null
+        seeded shouldBe emptyList()
+        grantsMade shouldBe emptyList()
+        verify(exactly = 0) { workspaces.createSystemWorkspace(any(), any(), any()) }
+
+        val fenced = mutableListOf<UUID>()
+        val passing =
+            object : WorkspaceLifecycleFence {
+                override fun <T : Any> around(
+                    workspaceId: UUID,
+                    lifecycle: () -> T,
+                ): T = error("the demo has no row to lock yet")
+
+                override fun <T : Any> creation(
+                    workspaceId: UUID,
+                    create: () -> T,
+                ): T {
+                    fenced += workspaceId
+                    return create()
+                }
+            }
+        DemoWorkspaceSeeder(workspaces, auditLogger, userService, { id, actor -> seeded += id to actor }, passing) { id, _ ->
+            grantsMade += id
+            1
+        }.ensureDemoWorkspace()?.name shouldBe "demo"
+        fenced shouldBe listOf(demoId)
+        grantsMade shouldBe listOf(demoId)
+        seeded shouldBe listOf(demoId to systemActorId)
+    }
+
+    @Test
     fun `a restart finds demo and seeds NOTHING - the content import is a creation-time act`() {
         every { workspaces.findByName("demo") } returns demo()
 

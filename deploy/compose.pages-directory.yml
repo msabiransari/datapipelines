@@ -1,0 +1,10 @@
+# Host route to the independently owned transition service. The journal is never writable by the app.
+services:
+  datapipelines:
+    volumes:
+      - type: bind
+        source: ${DP_PAGES_RUNTIME_DIRECTORY:?provide the protected directory witness}
+        target: ${DP_PAGES_RUNTIME_DIRECTORY:?use its original absolute path}
+        read_only: true
+        bind:
+          create_host_path: false

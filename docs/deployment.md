@@ -254,9 +254,213 @@ Give each its own password. What each may do, and what startup checks about them
 
 Where the operator's own practice is to create roles another way, do that instead: what matters is the state, and the application refuses to start, naming what is wrong, when it is not the one [Metadata DB §7.9](metadata-db.md#79-the-privilege-split-v70-1236) lists.
 
+**Pages enrollment reader.** After metadata migration V83, run `deploy/postgres/provision-roles.sh pages-enrollment-reader` on the custodian host before first enrollment. Use the installed operator distribution in `DP_PAGES_STORE_HOME`, an absolute `DP_PAGES_STORE_PROFILE` and the administrator's `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and `PGPASSWORD`. Set the runtime and migration names from the sample loader instructions below. The administrator must be able to set session authorization and inspect cluster and role identities. Protect the registry directory from other accounts.
+
+Keep the metadata primary on a trusted network. The stock check, provisioning command and enrollment reader use the PostgreSQL JDBC default (`sslmode=prefer`). They can connect without TLS on the shipped Compose network and do not authenticate the server certificate when TLS is available.
+
+Choose a distinct `DP_PAGES_ENROLLMENT_READER_USER` for each database on the server (default `dp_pages_enrollment_reader`). Set that same name independently on the one-shot reader. Mount its JSON login under `/run/secrets/dp-pages/metadata-reader/<reader_credential_ref>`. Compose uses the same `APP_COMPOSE_PROJECT` as the launcher. For Helm set `DP_PAGES_CUSTODY_LOCK_FILE` to the absolute installation lock in the operator-only release directory. Use the same override on every host entry if configured.
+
+To rotate, replace the protected login file, run the same step under exclusion and distribute the new reader mount. Rerun after a metadata restore. Preserve the adjacent `.metadata-reader.json` ownership record outside the restore. A pending creation with an existing role requires operator reconciliation before retry. Check the recorded target and administrator audit history before any manual recovery. Stock deployments skip this command.
+
+**One-shot requirements scan.** Hold host custody through admission. After migration and writer drain, supply `DP_PAGES_INSTALLATION_ID`, a separately pinned `DP_PAGES_ENROLLMENT_READER_USER` and `DP_PAGES_ENROLLMENT_COORDINATES` as closed JSON with host, port, database, public schema and `reader_credential_ref`. Give the reader only the file named by that last reference. Feed a single attempt request over stdin. Send stdout directly to the protected exchange and discard failures.
+
+- Compose uses `docker compose run --rm --no-deps -T pages-enrollment-reader` with the selected project and serving file set. Set `DP_PAGES_ENROLLMENT_READER_MOUNT` to a private directory containing that reference alone. For serving, layer `deploy/compose.pages-enrolled.yml` on the serving files and set `DP_PAGES_RUNTIME_REGISTRY` and `DP_PAGES_RUNTIME_FLEET` to the verified peer copies. Both bind mounts require preexisting sources.
+- Helm renders only `templates/pages-enrollment-reader.yaml` with the protected pages.enrollmentReader values. Pin the release to one immutable build with `image.digest` (`sha256:` and 64 lower-case hex digits; the chart then renders `repository:tag@digest`). The launcher refuses a tag-only reference, because a tag can resolve to a different build after enrollment, and requires the first `PAGES_SERVING_IMAGES` entry to equal that repository and digest. Check the Pod UID, actual image ID and the one projected reader key before the private exec. Remove the disposable Pod after the exchange. For serving, set `pages.enrollmentConfigMap` to an immutable generation containing `enrollment.json` and `enrollment.json.admission` and `pages.enrollmentFile` to the peer path. Replace replicas and verify every mounted copy before permitting joins. A running subPath mount retains the previous bytes.
+
+**Enrollment under custody.** From the fenced release checkout run
+`deploy/pages/enroll --installation "$DP_PAGES_INSTALLATION_ID"` as the designated
+custodian. Keep every join and writer excluded until distribution and readback
+finish. Use Bash, Linux, Python 3.11+ at `/usr/bin/python3`, system PyYAML for the
+chart, and a Java 21 `JAVA_HOME`. Set `PAGES_STORE_HOME` to the absolute canonical
+installDist directory containing `bin/dp-pages-store`. Set `DP_PAGES_STORE_PROFILE`
+to the protected operator profile. Keep the profile, lock settings, cluster
+credentials and image approvals under the custodian's exclusive control.
+Set `DP_PAGES_FLEET_CAPABILITIES_FILE` to the absolute read-only candidate
+inventory and set `DP_PAGES_FLEET_CAPABILITIES_SHA256` independently. Pin the
+complete proposed serving set in `PAGES_SERVING_IMAGES` as a JSON array, with
+the build selected for the reader first. The host obtains each inventory from
+that build's packaged reader in inventory mode. The operator uses its own
+strict decoder to check the proposed intersection before releasing a request.
+
+- Set `PAGES_DEPLOYMENT=compose` for the local Docker socket and pin
+  `APP_COMPOSE_PROJECT`, `IMAGE_TAG` and the corresponding immutable local image IDs
+  (`sha256:` plus 64 lowercase hex digits). Use the app launcher's project and
+  defaults and secrets files. Verify the resolved image again before admitting
+  the pinned serving container. Place only the credential file in the dedicated
+  mount directory. Grant the reader group read access to that file.
+- Set `PAGES_DEPLOYMENT=helm` for a fenced release. Pin the same absolute
+  `PAGES_RELEASE_LOCK` and `DP_PAGES_CUSTODY_LOCK_FILE` for this cluster, namespace
+  and release. Provide the absolute `PAGES_KUBECTL` and private `KUBECONFIG`,
+  `PAGES_CONTEXT`, `PAGES_NAMESPACE`, `PAGES_NAMESPACE_UID` and `PAGES_READER_SECRET`.
+  Point `PAGES_RENDERED_READER` and `PAGES_RENDERED_DEPLOYMENT` at separate single
+  YAML documents from the same chart render. Use verified platform references
+  of the form `repository@sha256:<digest>` in the protected serving set. Keep
+  the image staging record through peer admission. The cluster must report
+  the same immutable reference for the running reader. Fence Pod replacement
+  and service changes throughout the exchange.
+
 **The demo's sample loader has a login of its own,** `SAMPLE_PG_PROVISION_USER` (`dp_sample_loader`) and `SAMPLE_PG_PROVISION_PASSWORD`. It may create databases and roles, because it restores the sample database and its read-only login, and it has no rights in the metadata database. The service `sample-data-roles` runs `deploy/postgres/provision-roles.sh sample` before the load, and hands it a sample database loaded before the split. Running `provision-roles.sh sample` by hand requires the administrator `PG*` variables, both metadata login names (`SPRING_DATASOURCE_USERNAME` and `SPRING_FLYWAY_USER` — names only, never their passwords), `SAMPLE_PG_PROVISION_USER`, `SAMPLE_PG_PROVISION_PASSWORD`, `SAMPLE_PG_DB` and `SAMPLE_DB_USER`. Before changing any role, membership or owner, the step refuses if either metadata login name is missing, if the loader or the reader matches `SPRING_DATASOURCE_USERNAME`, `SPRING_FLYWAY_USER` or `PGUSER` or matches each other, if `SAMPLE_PG_DB` is `PGDATABASE` or is owned by a metadata login, if an existing loader or reader is a member (directly or transitively) of any of those three protected identities, or if an existing reader holds `SUPERUSER`, `CREATEDB`, `CREATEROLE`, `REPLICATION` or `BYPASSRLS`; a sample database owned by the administrator stays accepted for pre-split hand-over. It relies on PostgreSQL 16, where a login that may create roles may not change roles it did not create; on an older server, do not run the demo beside a metadata database you care about.
 
 A datasource may not reach this database or use the first two logins ([Datasources §5.10](datasources.md#510-the-metadata-database-is-never-a-datasource)). If the database's host answers to more than one name, list the others in `DATAPIPELINES_DATASOURCES_METADATA_HOST_ALIASES`.
+
+#### Peer registry verification
+
+After reading back the durable active generation, publish the exact checked bytes on each serving peer. The independently controlled adjacent file uses the enrollment filename with `.admission` appended. Project both files read-only. Pin `format` 1, the registry’s positive `generation` and lower-case SHA-256 `digest`, the installation and witness UUID strings as `installation_id` and `witness_id`, credential-free `witness_target`, current `epoch` and the original compatibility seed’s `admission` generation. Verify the independent digest before distribution. Use a fresh immutable publication on each generation. Keep ingress drained while coordinates, checksums or peer readbacks differ.
+
+For the dedicated primary set `serving_role` in the protected operator authority, distinct from the witness operator login. The operator emits `role` (the serving login), `system_identifier` and the distinct `participant_primaries` array of protected decimal system identifiers. Determine these from the independent primaries before issuing the file. The runtime reference resolves only inside `/run/secrets/dp-pages/witness`. Mount the named JSON login and the serving process’s trusted TLS roots. The primary probe checks role, storage identity, privileges, durability, head, hash chain and the enrolled requirements. For the single-operator directory, expose the authorized serving view outside the deployment participant restore paths. Admission uses the shared locked read. Keep unmediated custody writes outside serving authority.
+
+For Compose set `DP_PAGES_ADMISSION_MODE=enrolled` independently and use
+`DP_PAGES_RUNTIME_REGISTRY` for the protected local peer copy. The launcher
+uses the registry and its adjacent receipt, the exact protected fleet and one
+serving-only projection. Use `DP_PAGES_RUNTIME_DIRECTORY` for the read-only
+journal with its host-owned ordinary socket, or `DP_PAGES_RUNTIME_WITNESS` for
+the PostgreSQL login directory. Grant no runtime access to the operator profile,
+the authoritative registry or the custody credentials. Keep this selection in
+the same deployment records for start, status and stop. Verify both the read-only
+mounts and actual serving image ID before restoring ingress.
+
+For Helm on the independent primary set `pages.servingWitnessSecret` to a
+deployment-owned immutable Secret containing only `runtime.json` and `root.crt`.
+The chart projects the former under the nonsecret `credential_ref` of the
+runtime target, which must identify the restricted ordinary role. Keep the
+certificate for this exact host separate from metadata restore inputs. Change
+enrollment generation or rotate either file only under exclusion. Replace the
+projections for all peers and recheck the peer copy and live primary before joins.
+
+
+#### Before placing a Pages recovery hold
+
+**A shared restore permanently closes ordinary private design access for each affected workspace without a site on this installation.** Inventory every affected workspace first. Include workspaces that never joined and those that joined by saving a private design but have never had a site. Tell their owners before starting. Both stay held across restart. Ordinary design reads and otherwise eligible saves return HTTP 409 `page.recovery_hold`. Reconciliation needs a recovered site in that same workspace. Evidence alone cannot release it, a site in a different workspace cannot release it and the hold prevents creating the first site. This installation has no supported release procedure for either site-less case.
+
+Fence traffic, stop joins and drain participating leases and writers. Keep the same custodian lock through the protected operation. Issue `dp-pages-store hold --workspace <uuid>` for each affected workspace. Verify the hold generation from another peer before taking any restore action. Preserve outstanding operation IDs and the original evidence outside all participant backups. An interrupted or refused command requires continued fencing. Never remove continuity rows or invent a membership to regain access.
+
+#### Boot maintenance deferred by a Pages hold
+
+On an installation enrolled for Pages, a boot or scheduled datasource write that touches a workspace under a recovery hold, or one whose continuity is pending or unverifiable, is deferred rather than failing the boot. Independent work continues. Each deferral logs one line per pass:
+
+- `event=datasource.bootstrap_deferred` names the bootstrap entries deferred whole, each with its credential resync and lake seed.
+- `event=auth.workspace.demo_deferred` means the demo workspace was not created. Its grants, content seed and published endpoints were not created either, so the demo is not advertised. This also happens when a bootstrap entry was deferred.
+- `event=lake.managed_sync_deferred` means the managed lake's definition write was deferred, together with its registry backfill and the bulk grant repair. A new workspace still receives the stored managed datasource.
+- `event=lake.managed_grant_deferred` lists the Pages members whose missing managed grant waits for a later freshness tick.
+
+To retry, reconcile or recover the affected workspaces first (see the sections around this one). Then restart every replica: the restart reruns the full lake sync, the bootstrap entries and the deferred demo creation. The freshness tick retries missing managed grants only.
+
+#### Pages retirement and journal reconstruction
+
+Keep the authoritative registry and custody history outside every restore domain. Preserve replica copies as independent files. The deployment isolation controller alone publishes the protected operator readback for retirement. The operator command checks the readback against the exact closing registry digest, generation, installation, admission generation, fence and complete peer and binding inventories. Keep the ingress block, revoked writer access and metadata quarantine in force. The controller must verify actual isolation independently before issuing its evidence reference. A failure leaves admission closed. Reissue `dp-pages-store retire --installation <uuid>` with the original operator and target. Retain the permanent receipt, including the original witness coordinates and all reserved participant coordinates in the same generation. Never reuse the retired UUID or a quarantined target.
+
+For loss of derived indexes, use `dp-pages-store restore-witness --installation <uuid>` under a newer custody fence only after isolation and drainage. An interrupted rebuild retains its original held generation. Keep serving peers excluded until their registry copies and journal agree with custody. Successful reconstruction leaves workspaces held. See the independent readback below before any human reconciliation.
+
+#### Pages witness readback for a fenced restore
+
+Run this check as the deployment custodian on the protected operator host. Keep ingress,
+joins and writers fenced. Obtain the expected installation, witness and storage identities
+from custody outside both participant restore domains. A successful read tells you which
+head the configured witness currently selects. Only the independent custody comparison
+can establish whether that head predates a restore.
+
+Use the operator distribution built with `:modules:pages-store:installDist`. Mount the
+profile and pins read-only. The separate JVM entry below has no enrollment or repair
+operation. Its sole argument is an absolute path to the protected pin file. Substitute
+the independently recorded values in this directory example.
+
+```json
+{
+  "installation_id": "525896d1-be94-401e-bfd4-519bc88a010a",
+  "witness_id": "cb46736d-0014-401d-b941-1967d82c098f",
+  "witness_target": {"kind": "directory", "path": "/srv/witness"}
+}
+```
+
+On the original custodian host, keep the real path identical to the protected operator
+profile. Give the probe read access to the permanent `writer.lock`, `head`, and the
+digest-named records in that directory. It takes a shared lock, checks the selected
+record’s SHA-256 and both identities, and ignores orphan records. Keep other principals out of that directory
+except for the read-only runtime projection below.
+
+**Single-host transition service.** The witness must live outside the participant
+restore domains. Use a separate Linux writer account and a distinct serving account.
+Use a local filesystem supporting advisory locks, atomic rename and directory fsync.
+Provision a writer-owned setgid directory (2750) with a dedicated serving group,
+writer-owned permanent `writer.lock` and umask 0027 on all custody commands. Grant
+the serving group read-only access to the records and search on that directory.
+Give Web a read-only bind of the same canonical path. Keep the rollback fence,
+operator profile, custody login and mutation rights outside the serving account.
+The runtime uses the protected shared lock for readback and a Unix socket for
+ordinary membership, reservation and settlement only. A socket alone confers no
+custody rights. Under this model every serving process belongs to the same host.
+
+Compare the selected committed head against the independently protected head
+before opening the writer. In the protected copy of the five-field probe output
+add `witness_target` from the operator profile. Pass that absolute file name and the
+serving principal's host login name to the deployment supervisor. Run as the
+witness owner with umask 0177 for startup only if the publisher inherits an ACL
+granting the reader access to new regular files. Otherwise use umask 0027.
+Keep both the directory and its parent protected from rename by serving users.
+
+```bash
+umask 0027
+"$JAVA_HOME/bin/java" -cp "$PAGES_STORE_HOME/lib/*" \
+  co.datapipelines.pages.store.DirectoryWriter "$checked_head" "$runtime_user"
+```
+
+The service replays the protected prefix and checks both UUIDs, sequence, epoch
+and digest before binding `ordinary.sock`. Grant only the designated serving
+group socket write permission. The service checks Linux peer credentials on each
+connection and accepts a single bounded successor with the exact predecessor
+and fence. A lost acknowledgement requires independent readback. After an unclean
+shutdown, exclude all access, verify the writer has stopped, remove only its
+stale socket under custody and repeat the independent history comparison.
+Keep the verified installation closed if prefix, epoch, primary or lock identity
+is in doubt. Enable no traffic until both ordinary access and denied operator
+access have been proven as the actual serving account.
+
+
+For PostgreSQL, use a separate control database on a primary with independent durable
+storage. The schema owner installs the versioned bootstrap from the operator archive
+(`witness/v1/bootstrap.sql`) once after verifying role separation, target identity,
+schema ownership and server durability. It is outside platform Flyway. Use a
+dedicated custody login, the protected profile’s witness credential reference and a
+server certificate valid for the configured witness host. Never pass a password
+on the command line. Both the operator and serving process use `sslmode=verify-full`.
+Install the same witness CA in the custodian account’s `~/.postgresql/root.crt`
+and in the serving process’s read-only witness mount as `root.crt`.
+Use the actual schema and primary control-system IDs. The participant list includes
+metadata and all content servers. The credential reference belongs only in the
+deployment profile. The probe opens a read-only transaction and joins the committed
+selector and its journal row in one query.
+
+```json
+{
+  "installation_id": "525896d1-be94-401e-bfd4-519bc88a010a",
+  "witness_id": "cb46736d-0014-401d-b941-1967d82c098f",
+  "witness_target": {
+    "kind": "postgres",
+    "host": "primary.example.invalid",
+    "port": 5432,
+    "database": "witness",
+    "schema": "authority"
+  },
+  "role": "pages_custodian",
+  "system_identifier": "135544000001",
+  "participant_primaries": ["135544000002", "135544000003"]
+}
+```
+
+Use the same protected process entry for either backend. Set the first path to the
+actual installation directory containing the operator's `lib/` directory.
+
+```bash
+export DP_PAGES_STORE_PROFILE=/etc/dp-pages/operator.json
+java -cp '/opt/dp-pages-store/lib/*' co.datapipelines.pages.store.WitnessReadback /etc/dp-pages/authority-pin.json
+```
+
+An exit of 0 reports one JSON record with `installation_id`, `witness_id`, `fence`,
+`sequence` and lowercase `digest`. Compare the entire record against the independently
+retained latest head before proceeding. Keep the deployment fenced if any value differs,
+the selector or its committed record is missing, the command fails or current history
+cannot be proven. An error returns exit 1 with `page.unavailable` on stderr and no
+head on stdout. The check has no power to release a hold or reopen ingress.
 
 ### 4.2 Redis (result store and coordination)
 

@@ -236,6 +236,17 @@ assemble_compose() {
   if [[ -n ${DP_PAGES_FLEET_CAPABILITIES_FILE-$(from_files DP_PAGES_FLEET_CAPABILITIES_FILE)} ]]; then
     COMPOSE+=(-f deploy/compose.pages-fleet.yml)
   fi
+  if [[ ${DP_PAGES_ADMISSION_MODE-$(from_files DP_PAGES_ADMISSION_MODE)} == enrolled ]]; then
+    COMPOSE+=(-f deploy/compose.pages-enrolled.yml)
+    local directory login
+    directory="${DP_PAGES_RUNTIME_DIRECTORY-$(from_files DP_PAGES_RUNTIME_DIRECTORY)}"
+    login="${DP_PAGES_RUNTIME_WITNESS-$(from_files DP_PAGES_RUNTIME_WITNESS)}"
+    if [[ -n $directory && -z $login ]]; then
+      COMPOSE+=(-f deploy/compose.pages-directory.yml)
+    elif [[ -n $login && -z $directory ]]; then
+      COMPOSE+=(-f deploy/compose.pages-postgres.yml)
+    fi
+  fi
   ((DEMO_NYC)) && COMPOSE+=(--profile demo-nyc)
   ((DEMO_TRADE)) && COMPOSE+=(--profile demo-trade)
   ((DEMO_LAKE)) && COMPOSE+=(--profile demo-lake)
@@ -691,6 +702,20 @@ validate_pages_inputs() {
   digest="${DP_PAGES_FLEET_CAPABILITIES_SHA256-$(from_files DP_PAGES_FLEET_CAPABILITIES_SHA256)}"
   if [[ -v DP_PAGES_ADMISSION_MODE || -n $mode ]]; then
     [[ $mode == stock || $mode == enrolled ]] || die "DP_PAGES_ADMISSION_MODE must be stock or enrolled"
+  fi
+  if [[ $mode == enrolled ]]; then
+    local directory login
+    directory="${DP_PAGES_RUNTIME_DIRECTORY-$(from_files DP_PAGES_RUNTIME_DIRECTORY)}"
+    login="${DP_PAGES_RUNTIME_WITNESS-$(from_files DP_PAGES_RUNTIME_WITNESS)}"
+    if [[ -n $directory && -z $login ]]; then
+      [[ $directory == /* && $directory != / && -d $directory && ! -L $directory && -S $directory/ordinary.sock ]] ||
+        die "DP_PAGES_RUNTIME_DIRECTORY requires a protected directory with its ordinary transition service"
+    elif [[ -n $login && -z $directory ]]; then
+      [[ $login == /* && $login != / && -d $login && ! -L $login && -r $login/root.crt ]] ||
+        die "DP_PAGES_RUNTIME_WITNESS requires an absolute serving-only mount with a trust anchor"
+    else
+      die "Supply exactly one Pages runtime witness mount"
+    fi
   fi
   if [[ $mode == enrolled || -n $path || -n $digest ]]; then
     [[ $path == /* && -f $path && -r $path && $digest =~ ^[0-9a-f]{64}$ ]] ||

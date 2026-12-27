@@ -436,7 +436,7 @@ for it (dashboards §4.3). The audit row carries the same word, never the column
 
 A private page reference also refuses removal with `409 pipeline.version.pinned`. A version check matches the
 exact pin. Entity removal checks every version. Only visible private versions appear in
-`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty.
+`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty. A site exposure grant that pins the pipeline also blocks it; `details.referencing_site_grants` lists `{site_id, grant_id}` only for grants the caller may see, and before site management exists every grant is concealed. A concealed reference adds only `details.pins_hidden: true`.
 Concealed and staged references still block removal. Their identities and counts stay private.
 
 
@@ -466,7 +466,7 @@ precedes all deletion and preserves executions, hash and pointer.
 
 A private page reference also refuses removal with `409 pipeline.version.pinned`. A version check matches the
 exact pin. Entity removal checks every version. Only visible private versions appear in
-`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty.
+`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty. A site exposure grant that pins the pipeline also blocks it; `details.referencing_site_grants` lists `{site_id, grant_id}` only for grants the caller may see, and before site management exists every grant is concealed. A concealed reference adds only `details.pins_hidden: true`.
 Concealed and staged references still block removal. Their identities and counts stay private.
 
 
@@ -507,7 +507,7 @@ Response: `200 OK` with the pipeline's full shape.
 
 A private page reference also refuses removal with `409 pipeline.version.pinned`. A version check matches the
 exact pin. Entity removal checks every version. Only visible private versions appear in
-`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty.
+`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty. A site exposure grant that pins the pipeline also blocks it; `details.referencing_site_grants` lists `{site_id, grant_id}` only for grants the caller may see, and before site management exists every grant is concealed. A concealed reference adds only `details.pins_hidden: true`.
 Concealed and staged references still block removal. Their identities and counts stay private.
 
 
@@ -583,7 +583,7 @@ read.
 
 A private page reference also refuses removal with `409 pipeline.version.pinned`. A version check matches the
 exact pin. Entity removal checks every version. Only visible private versions appear in
-`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty.
+`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty. A site exposure grant that pins the pipeline also blocks it; `details.referencing_site_grants` lists `{site_id, grant_id}` only for grants the caller may see, and before site management exists every grant is concealed. A concealed reference adds only `details.pins_hidden: true`.
 Concealed and staged references still block removal. Their identities and counts stay private.
 
 
@@ -1507,7 +1507,7 @@ Content-Type: application/json
 
 `introspection_include_schemas` (optional, [Datasources §3.3](datasources.md#33-field-reference)) exempts exact schema names from the §9.7 system-schema exclusion; entries are legal schema identifiers — letters, digits, `_`, `$`, `#`, lowercase (entries outside the alphabet — wildcards, quoted identifiers, qualified `db.schema` names — are rejected with `400 datasource.validation.properties_invalid`), and the stored list is normalized on save — trim, lowercase, drop blank-after-trim entries, deduplicate (first-seen order) — so what a GET projects always survives an unmodified PUT round-trip. Omitted from the response when empty.
 
-**Ownership (workspaces D8; RBAC design §4, D-R7):** the optional `global` (boolean — `true` requires super admin and registers an INSTANCE datasource, owned by no workspace; `false` is accepted on create below super admin) and `workspace` (string, the OWNING workspace — one the caller can access) fields set the owner; with neither, the ACTIVE workspace owns it. Ownership is not visibility: a workspace-owned registration is granted to its owner in the same transaction, while an instance datasource is granted to no workspace until a super admin grants it (`/api/v1/datasources/{name}/grants`, [Auth §7.6](auth.md#76-operation-matrix--the-permission-catalog-authoritative) `datasource.grant`). `readonly` (boolean, default `false`) forbids the three write-shaped pipeline uses ([Datasources §5.7](datasources.md#57-readonly-datasources-flag-semantics-and-enforcement-layers)). Anyone below super admin sending `global: true`, naming a workspace they cannot access, or writing while `member-datasources-enabled` is off — and anyone sending `global: true` with `workspace` — is `400 datasource.validation.workspace_forbidden`. Datasource NAMES stay a flat global namespace: a collision with another workspace's datasource is still `409 datasource.validation.duplicate_name` (by design — `name` is the PK and the pool-registry key).
+**Ownership (workspaces D8; RBAC design §4, D-R7):** the optional `global` (boolean — `true` requires super admin and registers an INSTANCE datasource, owned by no workspace; `false` is accepted on create below super admin) and `workspace` (string, the OWNING workspace — one the caller can access) fields set the owner; with neither, the ACTIVE workspace owns it. Ownership is not visibility: a workspace-owned registration is granted to its owner in the same transaction, while an instance datasource is granted to no workspace until a super admin grants it (`/api/v1/datasources/{name}/grants`, [Auth §7.6](auth.md#76-operation-matrix--the-permission-catalog-authoritative) `datasource.grant`). On an installation enrolled for Pages, an explicit grant or revoke to a workspace that has joined Pages continuity answers `409 page.recovery_hold` while that workspace is held and `503 page.unavailable` while its continuity is pending or unverifiable, with no grant change and no audit; the managed lake's `409 datasource.managed` revoke refusal comes first. The same two refusals apply to registering, updating and deleting a datasource (REST and the UI form) when its owner or any workspace it is granted to has joined Pages: the definition change, and a registration's grant to its owner, are one change reserved for every such workspace, and nothing is written when any of them refuses. A registration and its owner grant commit together or not at all. `readonly` (boolean, default `false`) forbids the three write-shaped pipeline uses ([Datasources §5.7](datasources.md#57-readonly-datasources-flag-semantics-and-enforcement-layers)). Anyone below super admin sending `global: true`, naming a workspace they cannot access, or writing while `member-datasources-enabled` is off — and anyone sending `global: true` with `workspace` — is `400 datasource.validation.workspace_forbidden`. Datasource NAMES stay a flat global namespace: a collision with another workspace's datasource is still `409 datasource.validation.duplicate_name` (by design — `name` is the PK and the pool-registry key).
 
 Response: `201 Created` with the datasource entity (excluding password).
 
@@ -2107,7 +2107,7 @@ GET /workspaces/{name}
 POST /workspaces
 {"name": "team-etl", "display_name": "Team ETL"}
 ```
-`display_name` optional (defaults to `name`). **Super admins only** (D-R11): provisioning modes were retired with round 1, and with them `workspace.creation_forbidden` — a non-super-admin is refused by the matrix's own `auth.role_required`. The creator takes NO membership row: a super admin is an implicit member of every workspace (D-R8), and an explicit one would be indistinguishable from a granted membership in the audit. Errors: `400 workspace.validation.name_invalid` (`[a-z0-9_-]+`, 1–63), `409 workspace.validation.duplicate_name` (global namespace, soft-deleted included).
+`display_name` optional (defaults to `name`). **Super admins only** (D-R11): provisioning modes were retired with round 1, and with them `workspace.creation_forbidden` — a non-super-admin is refused by the matrix's own `auth.role_required`. The creator takes NO membership row: a super admin is an implicit member of every workspace (D-R8), and an explicit one would be indistinguishable from a granted membership in the audit. Errors: `400 workspace.validation.name_invalid` (`[a-z0-9_-]+`, 1–63), `409 workspace.validation.duplicate_name` (global namespace, soft-deleted included). On an installation enrolled for Pages a new workspace has not joined Pages continuity, so creation takes no Pages reservation; its managed-lake grant commits in the creation transaction as the system actor, also while a boot deferred the managed lake's definition sync (the grant uses the stored managed datasource), and a grant that fails rolls the creation back.
 
 ### 17.4 Update workspace
 
@@ -2123,10 +2123,13 @@ Renames the display name; `name` is immutable v1. An absent `display_name` keeps
 DELETE /workspaces/{name}
 ```
 The owner or a global admin can soft-delete an empty workspace. Under the workspace writer lock,
-the server checks pipelines, templates, live schedules, workspace datasources, pages and shapes.
+the server checks pipelines, templates, live schedules, workspace datasources, pages, shapes,
+sites (`sites`) and Pages content-store bindings (`store_bindings`, retired ones included).
 A positive count returns `409 workspace.in_use`. The `details.counts` object includes only positive
 counts. Each of `pages` and `shapes` counts an identity once across ordinary and staged storage,
-even if only staged releases remain. If the lock wait expires, the server returns
+even if only staged releases remain. When any Pages content is counted (`pages`, `shapes`, `sites`
+or `store_bindings`) the message is "Deactivate this workspace to preserve its content."; otherwise
+the existing guidance stands. If the lock wait expires, the server returns
 `409 workspace.write.busy` with `details.lock_wait_seconds` and leaves the workspace intact.
 
 ### 17.5a Deactivate / reactivate a workspace
@@ -2136,6 +2139,12 @@ POST /workspaces/{name}/deactivate
 POST /workspaces/{name}/reactivate
 ```
 Super admin (`workspace.lifecycle`). Deactivate, never delete (D-R10): nothing is purged; the workspace stops being selectable, its published endpoints become unknown paths to every caller, keys pinned to it answer `404 auth.key_workspace_inactive` and a server key pinned to it is refused by the promotion peer — all within the ~60 s liveness window ([Auth §11A.3](auth.md#11a3-deactivation)). Returns the §17.2 record (`active: false`, `deactivated_at` set). Reactivate restores every credential; reactivating an already-active workspace is `404 workspace.not_found` (the 404 rule: the surface owes no "it was not deactivated"). Both are audited (`workspace.deactivated` / `workspace.reactivated`).
+
+On an installation enrolled for Pages, a workspace that has joined Pages continuity is reserved before deactivate, reactivate or delete changes it. A workspace under a recovery hold answers `409 page.recovery_hold`, and one whose continuity is pending or cannot be verified answers `503 page.unavailable`; either way nothing changes and nothing is audited. A workspace that never joined, and every workspace on an installation without Pages, behaves as described above.
+
+On such an installation deactivate, reactivate and delete are judged again under the workspace lock before anything
+changes. When that lock cannot be taken in time the answer is `409 workspace.write.busy` with
+`details.lock_wait_seconds`; nothing changed, and the request can be sent again.
 
 ### 17.6 List members
 
@@ -2316,6 +2325,12 @@ successful answer yield `502 pipeline.promotion.target_unreachable` with reason
 
 **Receipt lookup (`operation_id` and `step_id`, #1291).** The two optional query parameters travel together and ask one more question: did this receiver save that step of that operation? The answer is the inventory above plus `receipt`: the stored receipt of §18.2, byte for byte, or `null`, written. It is the receipt only when the operation is bound to the calling peer and to this deployment; for another peer's operation it is `null`, the same answer as for one that does not exist. The lookup reads fresh on both sides. A request without the pair has no `receipt` member. One parameter without the other, an `operation_id` that is not the canonical text of a UUID, or a `step_id` below 1 is `400 pipeline.execution.invalid_parameter_type`.
 
+**On a receiver enrolled for Pages (#1349)** both forms of this answer, the ordinary inventory and the receipt lookup,
+are given only when the workspace's Pages continuity is verified before the first read and unchanged after the last one.
+A workspace under a recovery hold answers `409 page.recovery_hold`; one whose continuity is pending, cannot be verified
+or changed during the read answers `503 page.unavailable`. The whole response is withheld, the families other than
+`page` and `shape`, the datasource names and the `receipt` included.
+
 **The sender caches this answer (178).** The promoter lens evaluates §10.2 on every read a promoter makes, so the sender reads this endpoint through a per-workspace cache (`datapipelines.deployment.promotion.inventory-cache-ttl-seconds`, default 60 s; [Configuration §3.19](configuration.md#319-deployment)); an unreachable answer is remembered for the same window, a successful push invalidates the entry, and the push path itself always reads fresh (§10.3).
 
 Workspaces are addressed by **name**, because names are a global namespace and ids are not: a name is the one identifier that means the same thing on both deployments. An unknown name is `404 workspace.not_found`, not the no-oracle `403` an ordinary caller gets (§17): the peer is a trusted deployment, and "you do not have that workspace" is the answer its operator needs.
@@ -2325,6 +2340,8 @@ Workspaces are addressed by **name**, because names are a global namespace and i
 | `auth.promotion.key_invalid` | 401 | Any credential failure on this prefix, including no key configured here |
 | `workspace.not_found` | 404 | This deployment has no workspace with that name |
 | `pipeline.execution.invalid_parameter_type` | 400 | `operation_id` or `step_id` sent without the other, or one of them malformed |
+| `page.recovery_hold` | 409 | An enrolled receiver holds this workspace's pages for recovery. No part of the inventory or of the receipt is returned |
+| `page.unavailable` | 503 | An enrolled receiver cannot verify this workspace's Pages continuity now. No part of the inventory or of the receipt is returned |
 
 ### 18.2 Promotion push
 
@@ -2420,6 +2437,16 @@ One pipeline, two releases (the payloads are cut short, so their hashes are only
 | 23 | `pins` that are not exactly what the payload pins: a pin without a row, or a row without a pin | `step_malformed` (400) | `reason` `pins_mismatch`; `family`, `version` |
 
 Rows 17 to 20 are checked entry by entry in the order sent; then row 21, then row 22. **Row 21's tie:** an entry is tied to the identity of one of its `pins` rows when that row's family is the step's family and the step carries an entry with that identity and that `version`; a step of two or more identities passes only when every one reaches every other along such ties. Row 21 reads the `pins` as sent; under the guard the receiver counts the tie a second time from verified rows and answers the same row when that count fails. Rows 9 to 12 are judged again under the guard, where a step other than the operation's next expected one is also refused (`409 pipeline.promotion.target_changed`, `details.expected_step`).
+
+**A page or shape step on a receiver enrolled for Pages (#1349)** needs the workspace's Pages continuity. The receiver
+asks for it after the replay of row 10, after the peer, conflict and stopped-step rows (9, 11 and 12) and after the
+checks of the step as it was sent (rows 13 to 18 and 20 to 22, and the parts of row 19 that need no reading of a
+payload), and before it reads a payload or looks up an ordinary or staged release. A workspace under a recovery hold
+answers `409 page.recovery_hold`; one whose continuity is pending or cannot be verified answers `503 page.unavailable`.
+The step then reserves the workspace, and the same state is compared again under the workspace lock before the first
+write, with the same two answers. A refused step saves nothing, writes no accepted audit row and can be sent again. A
+step already saved is still answered with its receipt, because row 10 comes first. A step of another family is not
+checked against Pages continuity.
 
 **The bounds of the canonical form (#1291).** A step larger than this deployment's `datapipelines.web.max-request-bytes` in canonical form, nested deeper than 64 levels, with a number of more than 1,024 digits, with a string holding an unpaired surrogate, or with a value JSON cannot express is row 7; `details.limit` is `max_request_bytes`, `max_depth`, `max_numeric_digits`, `unpaired_surrogate` or `unsupported_node`. The sender measures every planned step against the same bounds before its first push and refuses the press itself ([Pipeline Contract §13.13](pipeline-contract.md#1313-versioning--draft-release-lifecycle--promotion), `pipeline.promotion.plan_limit_exceeded`), so a current sender meets row 7 only where the two servers' caps differ.
 
@@ -2568,6 +2595,9 @@ These eight members, all required, and no other; rows 1 to 6, 8, 9 and 11 above 
 
 From then on every data step of that operation is row 12. A settlement of a step that is neither saved, stopped nor the next expected one is `409 pipeline.promotion.target_changed`.
 
+So a push that was still on its way when its step was settled as stopped is refused with
+`409 pipeline.promotion.target_changed` and `details.stopped_step`, a page or shape step included, and saves nothing.
+
 | Error | HTTP | When |
 |---|---|---|
 | `auth.promotion.key_invalid` | 401 | Any credential failure on this prefix, or an authenticated peer that does not match the bound peer of `operation_id` |
@@ -2589,9 +2619,27 @@ From then on every data step of that operation is row 12. A settlement of a step
 | `parameter.validation.*` | 400 | A pushed set failed its validation on this deployment (the selector probe included — it runs BEFORE the step's transaction, on this deployment's own datasources); `details.failures[]` lists every one |
 | `parameter.version.conflict` | 409 | A pushed set's landing refused: the id held by another workspace (`details.reason = id_taken`), a hash mismatch, or a taken version number |
 | `<family>.release.busy` | 409 | The workspace writer guard's wait ran out; nothing of the step was written |
+| `page.recovery_hold` | 409 | A page or shape step on an enrolled receiver whose workspace is under a recovery hold (above); nothing was written |
+| `page.unavailable` | 503 | A page or shape step on an enrolled receiver that cannot verify the workspace's Pages continuity (above); nothing was written, and the same step can be sent again |
 | `<family>.release.metadata_unavailable` | 503 | Deciding whether the step's releases reach a schedule or a caller took longer than `datapipelines.release.dependencies.metadata-timeout-seconds` ([Configuration §3.35](configuration.md)); `Retry-After` is sent, nothing was written, and the same step can be sent again (#1291) |
 
 The step rolls back whole on any of the above; the steps saved before it stay. The sender's own refusals — `pipeline.promotion.steps_unsupported` for a target that does not speak envelope v1 or does not declare what a release needs, `.not_released`, `.not_newer`, `.plan_limit_exceeded`, `.cannot_be_ordered`, `.name_held`, `.pin_name_unknown`, `.missing_datasources` and `.target_is_authoring` — happen before the first push and never reach this endpoint. So, since #792, does a `pipeline.promotion.lake_table_unavailable` the SENDER raises from the answer of §18.3 — with the offenders envelope (`total`, `listed`, `offenders`) and not this endpoint's `details.unavailable`; the row above is this endpoint's own end of the same guard, and it stays the authority for what a step saves.
+
+**A sender enrolled for Pages (#1349)** checks its own workspace too. The promotion listing, and a press or resume that
+has a page or shape step to send, read those releases only while the source workspace's Pages continuity is verified.
+Immediately before each page or shape step is handed over, the sender checks again that the actor may promote in this
+workspace and that the continuity has not changed; if it changed, the saved digests are compared with what is stored now
+before the step goes. The refusals are `409 page.recovery_hold`, `503 page.unavailable` and `403 auth.role_required`.
+A refusal before the operation is saved sends and saves nothing. A later one leaves the operation paused, with
+`details.operation_id` and `details.paused_step`: that step was not handed over, the steps before it stay on the target,
+and the operation can be resumed.
+
+A page or shape push that got no answer keeps its pending state through such a refusal. When it is resumed the sender
+asks §18.1 for the receipt first, and a receipt found there ends the step with no check of the source. With no receipt,
+a step that passes the checks is sent again, and one whose source or prerequisites changed is settled with
+`reconcile_only`: the answer is the receipt if the push had been saved, or `stopped`. While the target withholds its
+inventory the step stays uncertain. Steps of the other families are not checked against Pages continuity, and a press
+without a page or shape reads no page or shape release.
 
 ### 18.3 Promotion lake question
 
@@ -3733,6 +3781,11 @@ deriving folders. The 200-node limit, query length, cursor binding and response 
 below also apply to Pages. Follow `next_cursor` with the same inputs until null and discard a continuation
 when that view changes. A temporarily unavailable view returns `503 navigation.view.unavailable`.
 
+On an installation enrolled for Pages (#1349) both reads need the workspace's Pages continuity before the first row is
+read and again before the answer is sent. A workspace under a recovery hold answers `409 page.recovery_hold`; one whose
+continuity is pending, cannot be verified or changed during the read answers `503 page.unavailable`. Both use the JSON
+error envelope and carry no folder, name or count of what was withheld.
+
 `GET /api/v1/<family>/tree` and `GET /api/v1/<family>/tree/search` are literal session-only
 reads for `pipelines`, `templates`, `dashboards`, `visualizations` and `parameter-sets`.
 Each declares its existing read permission and derives the workspace from the principal.
@@ -4040,6 +4093,7 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-27 | v2.160 | #1349 | §§17.5a, 18.1, 18.2 and 24 give the enrolled Pages refusals of workspace changes, the promotion inventory, page and shape steps, the sender and the Pages tree. |
 | 2026-12-26 | v2.159 | #1348 | §§17.5, 18 and 24 cover workspace deletion, retained releases and the Pages tree. |
 | 2026-12-25 | v2.158 | #1348 | §§5.6, 5.11, 5.12 and 5.14 describe private page pin refusals. |
 | 2026-12-18 | v2.157 | 1293 (#1293 round 6) | **§16.5:** request-only key checks preserve the public JWK write order under the installation lock. |

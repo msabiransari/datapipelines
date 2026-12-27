@@ -3,8 +3,12 @@ package co.datapipelines.web.config
 import co.datapipelines.pages.DesignLimits
 import co.datapipelines.pages.LimitSetting
 import co.datapipelines.pages.RenderRequest
+import co.datapipelines.pages.witness.WitnessCoordinates
+import co.datapipelines.pages.witness.WitnessTarget
 import org.springframework.boot.context.properties.ConfigurationProperties
 import org.springframework.core.env.Environment
+import java.nio.file.Path
+import java.util.UUID
 
 /** Private design and sample budgets. Each byte limit applies to a different representation. */
 @ConfigurationProperties(prefix = "datapipelines.pages")
@@ -16,7 +20,24 @@ data class PagesProperties(
     val maxProjectedBytes: Long = LimitSetting.MAX_PROJECTED_BYTES.ceiling,
     val maxResponseBytes: Long = RenderRequest.MAX_RESPONSE_BYTES,
     val deadlineMs: Long = MAX_DEADLINE_MS,
+    val installationId: String? = null,
+    val witnessTarget: String? = null,
+    val enrollmentFile: String? = null,
 ) {
+    fun enrollment(): EnrollmentPins? {
+        val pins = listOf(installationId, witnessTarget, enrollmentFile)
+        if (pins.all { it.isNullOrBlank() }) return null
+        require(pins.none { it.isNullOrBlank() })
+        val id = UUID.fromString(installationId)
+        require(id.toString() == installationId)
+        val target = WitnessCoordinates.protectedTarget(WitnessCoordinates.document(checkNotNull(witnessTarget).toByteArray()))
+        val file = Path.of(checkNotNull(enrollmentFile))
+        require(file.isAbsolute && file.parent != null && file.normalize() == file && file.toString() == enrollmentFile)
+        return EnrollmentPins(id, target, file)
+    }
+
+    override fun toString(): String = "PagesProperties"
+
     internal fun designLimits() =
         DesignLimits(
             maxComponents = maxComponents,
@@ -42,3 +63,10 @@ data class PagesProperties(
             }
     }
 }
+
+/** Typed deployment coordinates. Only the operator can publish the enrollment file. */
+class EnrollmentPins(
+    val installation: UUID,
+    val target: WitnessTarget,
+    val file: Path,
+)

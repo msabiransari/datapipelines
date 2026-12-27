@@ -122,9 +122,32 @@ class PipelinePurgePinGuardTest {
         whole.code shouldBe PipelineErrorCodes.Versioning.PINNED
         whole.details.containsKey("referencing_pages") shouldBe false
         whole.message.orEmpty().contains(page.toString()) shouldBe false
-        (exact.details - "referencing_pages") shouldBe whole.details
+        // #1349 P-11: only the concealed refusal carries pins_hidden, and nothing else differs.
+        whole.details["pins_hidden"] shouldBe true
+        exact.details.containsKey("pins_hidden") shouldBe false
+        (exact.details - "referencing_pages") shouldBe (whole.details - "pins_hidden")
         every { pipelines.findLiveParentsPinningVersion(WORKSPACE, NAME, 3) } returns emptyList()
         guarded.refuseIfPinned(WORKSPACE, record, 3)
+    }
+
+    @Test
+    fun `1349 P-11 - a visible site grant is disclosed exactly, a concealed one only as pins_hidden, one or several alike`() {
+        every { pipelines.findLiveParentsPinningVersion(WORKSPACE, NAME, 2) } returns emptyList()
+        val site = UUID.randomUUID()
+        val grant = UUID.randomUUID()
+        var blockers = PageBlockers(siteGrants = listOf(SiteGrantPin(site, grant)))
+        val guarded = PipelinePurgePinGuard(pipelines, NoDashboards, NoApiVersionPins, NoSchedulePins) { _, _, _ -> blockers }
+        val visible = shouldThrow<DatapipelinesException> { guarded.refuseIfPinned(WORKSPACE, record, 2) }
+        visible.details["referencing_site_grants"] shouldBe listOf(mapOf("site_id" to site.toString(), "grant_id" to grant.toString()))
+        visible.details.containsKey("pins_hidden") shouldBe false
+        visible.message.orEmpty() shouldContain "a protected reference"
+        blockers = PageBlockers(concealed = true)
+        val one = shouldThrow<DatapipelinesException> { guarded.refuseIfPinned(WORKSPACE, record, 2) }
+        one.details.containsKey("referencing_site_grants") shouldBe false
+        one.details["pins_hidden"] shouldBe true
+        one.message.orEmpty().contains(site.toString()) shouldBe false
+        (visible.details - "referencing_site_grants") shouldBe (one.details - "pins_hidden")
+        visible.message shouldBe one.message
     }
 
     @Test

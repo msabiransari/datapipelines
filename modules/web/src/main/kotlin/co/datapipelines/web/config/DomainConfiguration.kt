@@ -5,6 +5,7 @@ import co.datapipelines.application.datasources.DatasourceUpdateService
 import co.datapipelines.application.dependencies.DatasourceReferencesAdapter
 import co.datapipelines.application.dependencies.RegistryIncomingRows
 import co.datapipelines.application.pages.ClosedDesignReader
+import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.pages.DesignFleetFence
 import co.datapipelines.application.pages.DesignWriter
 import co.datapipelines.application.promotion.DesignWorkspaceContent
@@ -121,12 +122,16 @@ class DomainConfiguration {
         jdbc: NamedParameterJdbcTemplate,
         transactionManager: org.springframework.transaction.PlatformTransactionManager,
         writeGuard: co.datapipelines.typesystem.guard.MetadataWriterGuard,
+        grantFence: ObjectProvider<co.datapipelines.datasources.DatasourceGrantFence>,
     ): DatasourceWriteGuarding =
         DatasourceWriteGuarding(
             jdbc,
             org.springframework.transaction.support
                 .TransactionTemplate(transactionManager),
             writeGuard,
+            // #1349 A2: the outermost definition write is one Pages operation; resolved per call (the Pages writer is
+            // built after this bean).
+            { grantFence.getIfAvailable { co.datapipelines.datasources.DatasourceGrantFence.NONE } },
         )
 
     @Bean
@@ -272,9 +277,16 @@ class DomainConfiguration {
     @Bean
     fun instanceDatasourceGrants(
         grants: co.datapipelines.datasources.DatasourceGrantRepository,
+        bootstrap: ObjectProvider<co.datapipelines.datasources.BootstrapDatasourceRegistrar>,
     ): co.datapipelines.auth.InstanceDatasourceGrants =
-        co.datapipelines.auth.InstanceDatasourceGrants { workspaceId, grantedBy ->
-            grants.grantAllInstanceDatasourcesTo(workspaceId, grantedBy)
+        object : co.datapipelines.auth.InstanceDatasourceGrants {
+            override fun grantAllTo(
+                workspaceId: java.util.UUID,
+                grantedBy: java.util.UUID,
+            ): Int = grants.grantAllInstanceDatasourcesTo(workspaceId, grantedBy)
+
+            // #1349 A2: a deferred bootstrap entry defers a new demo's creation.
+            override fun deferred(): Boolean = bootstrap.ifAvailable?.deferred?.isNotEmpty() == true
         }
 
     /**
@@ -567,6 +579,7 @@ class DomainConfiguration {
         writer: co.datapipelines.typesystem.guard.MetadataWriterGuard,
         jdbc: NamedParameterJdbcTemplate,
         bounds: ReleaseBounds,
+        compatibility: DesignCompatibility,
     ): DesignWriter =
         DesignWriter(
             writer,
@@ -574,6 +587,7 @@ class DomainConfiguration {
                 .TransactionTemplate(metadataTransactionManager),
             jdbc.jdbcOperations,
             DesignFleetFence(jdbc.jdbcOperations, bounds.lockWaitSeconds),
+            compatibility,
         )
 
     @Bean
@@ -593,6 +607,18 @@ class DomainConfiguration {
             }
         }
     }
+
+    /** #1349 A2: Pages continuity around workspace deactivate, reactivate and delete (no-op until enrolled). */
+    @Bean
+    fun workspaceLifecycleFence(designWriter: DesignWriter): co.datapipelines.auth.WorkspaceLifecycleFence =
+        co.datapipelines.application.pages
+            .PagesWorkspaceLifecycleFence(designWriter)
+
+    /** #1349 A2: Pages continuity around the REST and UI datasource grant and revoke (no-op until enrolled). */
+    @Bean
+    fun datasourceGrantFence(designWriter: DesignWriter): co.datapipelines.datasources.DatasourceGrantFence =
+        co.datapipelines.application.pages
+            .PagesDatasourceGrantFence(designWriter)
 
     @Bean
     fun designWorkspaceContent(

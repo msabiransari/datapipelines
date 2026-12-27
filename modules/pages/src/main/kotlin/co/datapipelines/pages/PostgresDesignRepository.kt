@@ -46,12 +46,20 @@ class PostgresDesignRepository(
         return rows
     }
 
-    override fun saveDraft(
+    /** Enrolled preflight checks ordinary authoring and the exact draft before first membership or reservation. */
+    fun planDraft(
         address: DesignAddress,
         candidate: CompileResult.Compiled,
         expectedDigest: String?,
-        actor: UUID,
-    ): DesignHead {
+    ) {
+        verifyDraft(address, candidate, expectedDigest)
+    }
+
+    private fun verifyDraft(
+        address: DesignAddress,
+        candidate: CompileResult.Compiled,
+        expectedDigest: String?,
+    ): DraftTarget {
         requireAuthoring(address.kind)
         val rows = writer(address)
         val head = rows.head()
@@ -60,6 +68,23 @@ class PostgresDesignRepository(
         val draft = rows.draft()?.let(rows::version)
         if (draft?.digest != expectedDigest) conflict(address.kind)
         admission.save(address, candidate)
+        return DraftTarget(rows, head, draft)
+    }
+
+    private data class DraftTarget(
+        val rows: DesignRows,
+        val head: DesignHead?,
+        val draft: DesignVersion?,
+    )
+
+    override fun saveDraft(
+        address: DesignAddress,
+        candidate: CompileResult.Compiled,
+        expectedDigest: String?,
+        actor: UUID,
+    ): DesignHead {
+        val (rows, head, draft) = verifyDraft(address, candidate, expectedDigest)
+        val design = candidate.design
         if (draft != null && draft.digest == design.digest && draft.pins == candidate.pins) return draft.head
         if (head == null) {
             rows.create(design.name)
@@ -159,6 +184,9 @@ class PostgresDesignRepository(
         val head = rows.head() ?: missing(address.kind)
         val target = rows.version(expected.version) ?: missing(address.kind)
         if (head.revision != expected.revision || target.digest != expected.digest) conflict(address.kind)
+        // #1349 A3: a version a site retains (route, editor mapping or exposure grant) is never removed under it.
+        val removal = operation == DesignTransition.DISCARD || operation == DesignTransition.PURGE
+        if (removal && SiteRetention.retains(transaction, address, expected.version)) conflict(address.kind)
         val selection = selected(rows, target, operation)
         admission.change(target, operation, selection)
         return TransitionPlan(rows, head, selection, !unchanged(target, operation, selection))

@@ -20784,6 +20784,37 @@
       "inapplicable": "Internal write recovery (#1286): settles admitted writes only from proven writer outcomes and finalizes pending access transitions ([Metadata DB §5A](metadata-db.md#5a-promotion-classification)). Inactive — no statement, no writer lease, no activation — until a verified runtime adapter is registered; no installation registers one yet."
     },
     {
+      "id": "scheduled|PagesRecoveryScheduler#sweep | fixedDelay | every PT30S",
+      "family": "scheduled",
+      "source": "docs/auth.md §8.6.1",
+      "discovery": "registered runtime entry",
+      "owner": "PagesRecoveryScheduler#sweep",
+      "edge": "every PT30S",
+      "audience": "System",
+      "caller_kinds": [
+        "scheduler"
+      ],
+      "channels": [
+        "job"
+      ],
+      "scope": "system",
+      "purpose": "maintenance",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "One bounded batch of at most 100 joined workspaces per tick in identifier order, continued on the next tick; a reservation is recovered only when seen pending again at least twice the writer lock budget (and at least one tick) after its first sighting; one workspace failure defers only that workspace; on `dp-scheduled`.",
+      "errors": [],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "No request dispatch.",
+      "replacement": "named_system_workload",
+      "inapplicable": "Pages reservation recovery (#1349 A3): recovers a workspace reservation a writer left pending, competing on the marker row so a late writer loses. Reads nothing on an installation without enrolled continuity."
+    },
+    {
       "id": "scheduler-task|schedule-dispatcher | recurring | every PT10S",
       "family": "scheduler-task",
       "source": "docs/auth.md §8.6.1",

@@ -6,6 +6,7 @@ import co.datapipelines.pipeline.PageBlockers
 import co.datapipelines.pipeline.PageVersionPin
 import co.datapipelines.pipeline.PipelinePageReferences
 import co.datapipelines.pipeline.ReadLens
+import co.datapipelines.pipeline.SiteGrantPin
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
 import java.util.UUID
@@ -14,6 +15,12 @@ import java.util.UUID
 class DesignPinLookup(
     private val jdbc: JdbcOperations,
     private val authoring: Boolean,
+    /**
+     * #1349 P-11: whether the caller presents verified site.manage authority for the workspace's site grants. P8 supplies
+     * the transport permission; until then, and whenever the permission context is missing, every grant is concealed.
+     * Kept before [scope], which callers pass as the trailing lambda.
+     */
+    private val siteGrantsVisible: (UUID) -> Boolean = { false },
     private val scope: (UUID) -> ReadLens,
 ) : PipelinePageReferences {
     override fun pins(
@@ -33,7 +40,20 @@ class DesignPinLookup(
                             val draft = authoring && lens.isEverything && hit.status == DesignStatus.DRAFT
                             lens.admits(hit.name) && (hit.status == DesignStatus.RELEASED || draft)
                         }
-                    PageBlockers(visible.map { PageVersionPin(it.objectId, it.version) }, staged || visible.size != hits.size)
+                    val grants = references.siteGrantPins(name, version)
+                    val shown =
+                        if (grants.isNotEmpty() &&
+                            siteGrantsVisible(workspace)
+                        ) {
+                            grants.map { (site, grant) -> SiteGrantPin(site, grant) }
+                        } else {
+                            emptyList()
+                        }
+                    PageBlockers(
+                        visible.map { PageVersionPin(it.objectId, it.version) },
+                        staged || visible.size != hits.size || shown.size != grants.size,
+                        shown,
+                    )
                 },
             ),
         )

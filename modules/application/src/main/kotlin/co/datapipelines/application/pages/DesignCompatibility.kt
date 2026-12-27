@@ -10,9 +10,12 @@ import co.datapipelines.pages.DesignInventory
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.DesignTransition
 import co.datapipelines.pages.DesignVersion
+import co.datapipelines.pages.OperationalInventory
 import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PortableDesign
+import co.datapipelines.pages.WorkspaceContinuity
+import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
@@ -21,7 +24,14 @@ import java.util.Locale
 /** Compile the same requirements for admission and for edits, including dormant historical versions. */
 class DesignCompatibility(
     private val fleet: PagesCapabilities,
+    val continuity: WorkspaceContinuity? = null,
+    val authority: WorkspaceAuthority? = null,
 ) : DesignAdmission {
+    /** Deployment history must independently establish stock eligibility before this local check. */
+    fun verifyStock(jdbc: JdbcOperations) {
+        jdbc.execute(ConnectionCallback { db -> OperationalInventory.requireEmpty(db) })
+    }
+
     fun verifyRetained(
         jdbc: JdbcOperations,
         staged: PromotionStagedVersionRepository,

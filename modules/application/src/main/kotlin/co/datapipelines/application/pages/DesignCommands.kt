@@ -54,23 +54,35 @@ class DesignCommands(
         edit: DesignEdit,
         body: ByteArray,
     ): DesignHead =
-        writer.locked(edit.address) { db ->
-            val candidate = compilation.compile(db, edit.address, DesignOperation.SAVE, BodyOrigin.SUBMITTED, body).requireCandidate()
-            store(db).saveDraft(edit.address, candidate, edit.expectedDigest, edit.actor)
+        writer.mutate(edit.address, { db ->
+            store(db).planDraft(edit.address, draft(db, edit.address, body), edit.expectedDigest)
+        }) { db ->
+            store(db).saveDraft(edit.address, draft(db, edit.address, body), edit.expectedDigest, edit.actor)
         }
+
+    private fun draft(
+        db: Connection,
+        address: DesignAddress,
+        body: ByteArray,
+    ): CompileResult.Compiled = compilation.compile(db, address, DesignOperation.SAVE, BodyOrigin.SUBMITTED, body).requireCandidate()
 
     /** Validate received bytes in their destination workspace before the caller may materialize or stage the version. */
     fun receive(
         address: DesignAddress,
         body: ByteArray,
         insert: (Connection, CompileResult.Compiled) -> DesignHead,
-    ): DesignHead =
-        writer.locked(address) { db ->
-            val decoded = compilation.compile(db, address, DesignOperation.RECEIVE, BodyOrigin.SUBMITTED, body)
-            val candidate = decoded.requireCandidate()
-            admission.save(address, candidate)
-            insert(db, candidate)
-        }
+    ): DesignHead = writer.mutate(address, { db -> incoming(db, address, body) }) { db -> insert(db, incoming(db, address, body)) }
+
+    private fun incoming(
+        db: Connection,
+        address: DesignAddress,
+        body: ByteArray,
+    ): CompileResult.Compiled {
+        val decoded = compilation.compile(db, address, DesignOperation.RECEIVE, BodyOrigin.SUBMITTED, body)
+        val candidate = decoded.requireCandidate()
+        admission.save(address, candidate)
+        return candidate
+    }
 
     /** Recheck the addressed bytes and revision under the same lock as the write. */
     @DesignReleaseEntry
@@ -95,16 +107,22 @@ class DesignCommands(
         address: DesignAddress,
         expected: ExpectedDesign,
         operation: DesignTransition,
-    ): DesignHead =
-        writer.locked(address) { db ->
-            val repository = store(db)
-            val version = addressed(repository, address, expected)
-            val projected = repository.plan(address, expected, operation)
-            checkPins(db, version, operation)
-            if (operation == DesignTransition.RELEASE || operation == DesignTransition.RESTORE) validateStored(db, version)
-            if (operation == DesignTransition.SWITCH) checkDirectSelection(selection, version)
-            projected
-        }
+    ): DesignHead = writer.locked(address) { db -> inspect(db, address, expected, operation) }
+
+    private fun inspect(
+        db: Connection,
+        address: DesignAddress,
+        expected: ExpectedDesign,
+        operation: DesignTransition,
+    ): DesignHead {
+        val repository = store(db)
+        val version = addressed(repository, address, expected)
+        val projected = repository.plan(address, expected, operation)
+        checkPins(db, version, operation)
+        if (operation == DesignTransition.RELEASE || operation == DesignTransition.RESTORE) validateStored(db, version)
+        if (operation == DesignTransition.SWITCH) checkDirectSelection(selection, version)
+        return projected
+    }
 
     private fun validateStored(
         db: Connection,
@@ -138,7 +156,7 @@ class DesignCommands(
         operation: DesignTransition,
         actor: UUID,
     ): DesignHead =
-        writer.locked(address) { db ->
+        writer.mutate(address, { db -> inspect(db, address, expected, operation) }) { db ->
             val repository = store(db)
             val version = addressed(repository, address, expected)
             checkPins(db, version, operation)

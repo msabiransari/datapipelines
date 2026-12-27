@@ -63,6 +63,35 @@ class DesignReferences(
         }
     }
 
+    /**
+     * #1349 P-11: the site exposure grants of this workspace whose pipeline pin names [name] (at [version] when not null),
+     * as (site id, grant id) in site and grant order. A grant's `pipeline_pin_json` uses the page pin element shape:
+     * family, name, version.
+     */
+    fun siteGrantPins(
+        name: String,
+        version: Int?,
+    ): List<Pair<UUID, UUID>> {
+        val query =
+            """
+            SELECT site_id, grant_id FROM site_exposure_grants
+             WHERE workspace_id = ? AND pipeline_pin_json->>'family' = 'pipeline' AND pipeline_pin_json->>'name' = ?
+               AND (?::int IS NULL OR (pipeline_pin_json->>'version')::int = ?)
+             ORDER BY site_id, grant_id
+            """.trimIndent()
+        return db.prepareStatement(query).use { statement ->
+            statement.setObject(1, workspaceId)
+            statement.setString(2, name)
+            statement.setObject(ENTITY_ONLY_ARG - 1, version)
+            statement.setObject(VERSION_ARG - 1, version)
+            statement.executeQuery().use { rows ->
+                buildList {
+                    while (rows.next()) add(rows.getObject(1, UUID::class.java) to rows.getObject(2, UUID::class.java))
+                }
+            }
+        }
+    }
+
     /** Include drafts and retained pins. A null [version] checks the entire named entity. */
     fun pagePins(
         family: String,

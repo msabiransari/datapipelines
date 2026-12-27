@@ -54,6 +54,23 @@
           "default": 3000,
           "description": "Milliseconds per private operation"
         },
+        "installationId": {
+          "type": ["null", "string"],
+          "description": "Deployment UUID in canonical lowercase notation"
+        },
+        "witnessTarget": {
+          "type": ["null", "string"],
+          "description": "Tagged JSON string with runtime credential reference only"
+        },
+        "servingWitnessSecret": {
+          "type": ["null", "string"],
+          "description": "Deployment-pinned Secret with runtime.json and the independent primary root.crt",
+          "pattern": "^[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]$"
+        },
+        "enrollmentFile": {
+          "type": ["null", "string"],
+          "description": "Absolute read-only operator registry path"
+        },
         "admissionMode": {
           "type": [
             "null",

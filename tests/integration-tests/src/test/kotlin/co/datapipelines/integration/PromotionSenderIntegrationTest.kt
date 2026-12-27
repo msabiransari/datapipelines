@@ -3480,7 +3480,9 @@ class PromotionSenderIntegrationTest {
 
         /** One more than the builder's default depth bound (`max-depth` 32) plus the root: a chain the walk cannot finish. */
         private const val DEPTH_CHAIN = 34
-        private const val PROJECTION_STATEMENTS = 7
+
+        /** One read per portable family (page and shape since #1348), and the staged rows. */
+        private const val PROJECTION_STATEMENTS = 9
         private const val CANCEL_RUNS = 10
         private const val LATE_DEADLINE_SECONDS = 2L
         private const val ALLOWANCE_SECONDS = 5L
@@ -3506,6 +3508,8 @@ class PromotionSenderIntegrationTest {
                 "visualization_versions",
                 "dashboard_versions",
                 "published_endpoint_versions",
+                "page_versions",
+                "shape_versions",
             )
 
         /** Envelope v1: an API entry payload's members, in the order the codec writes them (pins sit on StepEntry). */

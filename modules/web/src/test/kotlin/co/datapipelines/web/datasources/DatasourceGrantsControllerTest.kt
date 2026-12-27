@@ -11,6 +11,7 @@ import co.datapipelines.auth.WorkspaceService
 import co.datapipelines.datasources.Datasource
 import co.datapipelines.datasources.DatasourceAuditEvents
 import co.datapipelines.datasources.DatasourceErrorCodes
+import co.datapipelines.datasources.DatasourceGrantFence
 import co.datapipelines.datasources.DatasourceGrantRepository
 import co.datapipelines.datasources.DatasourceProperties
 import co.datapipelines.datasources.DatasourceRegistry
@@ -43,7 +44,21 @@ class DatasourceGrantsControllerTest {
     private val workspaces = mockk<WorkspaceService>()
     private val grants = mockk<DatasourceGrantRepository>()
     private val auditLogger = mockk<AuditLogger>(relaxed = true)
-    private val controller = DatasourceGrantsController(datasources, workspaces, grants, auditLogger)
+    private val fenced = mutableListOf<Pair<String, UUID>>()
+    private var refusal: DatapipelinesException? = null
+    private val fence =
+        object : DatasourceGrantFence {
+            override fun <T : Any> around(
+                datasourceName: String,
+                workspaceId: UUID,
+                change: () -> T,
+            ): T {
+                fenced += datasourceName to workspaceId
+                refusal?.let { throw it }
+                return change()
+            }
+        }
+    private val controller = DatasourceGrantsController(datasources, workspaces, grants, auditLogger, fence)
 
     private val userId = UUID.randomUUID()
     private val globexId = UUID.randomUUID()
@@ -79,6 +94,30 @@ class DatasourceGrantsControllerTest {
         }
     }
 
+    /**
+     * #1349 A2: the grant and the revoke each run inside the Pages fence for the addressed workspace, and a Pages refusal
+     * leaves the grant unwritten and unaudited.
+     */
+    @Test
+    fun `grant and revoke run inside the Pages fence and a refusal writes and audits nothing (#1349)`() {
+        authenticate()
+        every { datasources.get("pg-prod") } returns datasource("pg-prod")
+        every { workspaces.read(any(), "globex") } returns workspace("globex")
+        every { grants.grant("pg-prod", globexId, userId) } returns true
+        every { grants.revoke("pg-prod", globexId) } returns true
+
+        controller.grant("pg-prod", "globex")
+        controller.revoke("pg-prod", "globex")
+        fenced shouldBe listOf("pg-prod" to globexId, "pg-prod" to globexId)
+
+        refusal = DatapipelinesException("page.recovery_hold", "held")
+        shouldThrow<DatapipelinesException> { controller.grant("pg-prod", "globex") }.code shouldBe "page.recovery_hold"
+        shouldThrow<DatapipelinesException> { controller.revoke("pg-prod", "globex") }.code shouldBe "page.recovery_hold"
+        verify(exactly = 1) { grants.grant(any(), any(), any()) }
+        verify(exactly = 1) { grants.revoke(any(), any()) }
+        verify(exactly = 2) { auditLogger.log(any(), any(), any(), any(), any(), any()) }
+    }
+
     /** #823 — red at the base: the handler answered 204 and the grant was gone. */
     @Test
     fun `revoking the managed lake's grant is refused datasource_managed, deletes nothing and audits nothing (#823)`() {
@@ -95,6 +134,7 @@ class DatasourceGrantsControllerTest {
         refusal.message.orEmpty() shouldNotContain "duckdb"
         verify(exactly = 0) { grants.revoke(any(), any()) }
         verify(exactly = 0) { auditLogger.log(any(), any(), any(), any(), any(), any()) }
+        fenced shouldBe emptyList()
     }
 
     /** The refusal is about the managed lake's grant: its absence from a workspace that was never granted is the same 409. */

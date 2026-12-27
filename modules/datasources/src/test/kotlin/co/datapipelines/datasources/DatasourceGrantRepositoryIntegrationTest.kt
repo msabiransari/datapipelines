@@ -250,6 +250,30 @@ class DatasourceGrantRepositoryIntegrationTest {
         generationOf("shared") shouldBe start + 1
     }
 
+    /**
+     * #1349 A2: a planned repair discovers, locks and grants only its planned workspaces; its recheck, run under their
+     * locks, can still drop one (a workspace that joined Pages after planning), which stays ungranted for the next pass.
+     */
+    @Test
+    fun `a planned repair grants only its planned workspaces and drops the ones its locked recheck refuses`() {
+        register("shared", owner = null)
+        repository.ungranted("shared").toSet() shouldBe setOf(alpha, beta)
+
+        repository.grantToEveryWorkspace("shared", actor, planned = setOf(beta)) shouldBe 1
+        repository.isGranted("shared", alpha) shouldBe false
+        repository.isGranted("shared", beta) shouldBe true
+
+        val rechecked = mutableListOf<List<UUID>>()
+        budgeted(Duration.ofSeconds(REPAIR_BUDGET_SECONDS))
+            .grantToEveryWorkspace("shared", actor, planned = setOf(alpha)) { ids -> emptyList<UUID>().also { rechecked += ids } } shouldBe
+            0
+        rechecked shouldBe listOf(listOf(alpha))
+        repository.ungranted("shared") shouldBe listOf(alpha)
+
+        budgeted(Duration.ofSeconds(REPAIR_BUDGET_SECONDS)).grantToEveryWorkspace("shared", actor, planned = setOf(alpha)) shouldBe 1
+        repository.isGranted("shared", alpha) shouldBe true
+    }
+
     @Test
     fun `granting every instance datasource advances exactly the datasources that gained a grant`() {
         register("fresh", owner = null)

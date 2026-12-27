@@ -61,7 +61,7 @@ class DatasourceGrantRepository(
      * [grantToEveryWorkspace] — its lock waits, its discovery read and its INSERT together — so the repair holds the
      * jobs' shared `dp-scheduled` thread at most one statement bound, as it did before it took the writer guard.
      */
-    private val repairBudget: Duration? = null,
+    val repairBudget: Duration? = null,
     /** The monotonic clock [repairBudget] is measured on. */
     private val nanoTime: () -> Long = System::nanoTime,
 ) {
@@ -220,19 +220,27 @@ class DatasourceGrantRepository(
      * inside the budget, an INSERT queued behind a table lock is cancelled (`57014`) at the deadline, and either way
      * the transaction rolls back, nothing is written and the next tick retries. A budget spent before a statement
      * refuses with [TransactionTimedOutException] and issues none.
+     *
+     * #1349 A2 — with [planned], only those workspaces (the caller's verified nonmembers) are discovered, locked and
+     * granted, and [recheck] runs under their row locks inside the transaction and may drop any of them (one that joined
+     * Pages after planning); every other workspace waits for the caller's own fenced grant or the next pass.
      */
     fun grantToEveryWorkspace(
         datasourceName: String,
         grantedBy: UUID,
+        planned: Set<UUID>? = null,
+        recheck: (List<UUID>) -> Collection<UUID> = { it },
     ): Int {
-        val budget = repairBudget?.takeIf { writes.isGuarded } ?: return repair(datasourceName, grantedBy, deadline = null)
+        val plan = RepairPlan(planned, recheck)
+        val budget =
+            repairBudget?.takeIf { writes.isGuarded } ?: return repair(datasourceName, grantedBy, deadline = null, plan)
         val deadline = RepairDeadline(nanoTime() + budget.toNanos())
         return writes.guard.withinOneDeadline(Duration.ofNanos(maxOf(1L, deadline.at - nanoTime()))) {
             writes.inTransaction {
                 // The transaction's first statement, on this repository's template: the connection now carries the
                 // template's socket bound for every later statement of the transaction, the guard's included.
                 deadline.serverSetting = currentStatementTimeout()
-                repair(datasourceName, grantedBy, deadline)
+                repair(datasourceName, grantedBy, deadline, plan)
             }
         }
     }
@@ -242,11 +250,17 @@ class DatasourceGrantRepository(
         datasourceName: String,
         grantedBy: UUID,
         deadline: RepairDeadline?,
+        plan: RepairPlan,
     ): Int {
         var locked: List<UUID> = emptyList()
-        val discover = { within(deadline) { ungrantedWorkspaceIds(datasourceName).also { locked = it } } }
+        val discover = { within(deadline) { plan.restrict(ungrantedWorkspaceIds(datasourceName)).also { locked = it } } }
         return writes.grant(datasourceName, discover) {
-            val params = MapSqlParameterSource().addValue("name", datasourceName).addValue("by", grantedBy)
+            if (plan.planned != null && writes.isGuarded) locked = plan.recheck(locked).toList()
+            val params =
+                MapSqlParameterSource()
+                    .addValue("name", datasourceName)
+                    .addValue("by", grantedBy)
+                    .addValue("planned", plan.planned.orEmpty().ifEmpty { setOf(NO_WORKSPACE) })
             within(deadline) {
                 changedRows(
                     advancingGeneration(
@@ -255,6 +269,7 @@ class DatasourceGrantRepository(
                         SELECT :name, w.id, :by
                           FROM workspaces w
                          WHERE w.is_deleted = FALSE
+                        ${if (plan.planned != null) "AND w.id IN (:planned)" else ""}
                         ${if (writes.isGuarded) "AND w.id IN (:locked)" else ""}
                         ON CONFLICT (datasource_name, workspace_id) DO NOTHING
                         """,
@@ -299,12 +314,23 @@ class DatasourceGrantRepository(
         )
     }
 
+    /** #1349 A2 — a repair limited to [planned] workspaces (null: every workspace), rechecked under their locks. */
+    private class RepairPlan(
+        val planned: Set<UUID>?,
+        val recheck: (List<UUID>) -> Collection<UUID>,
+    ) {
+        fun restrict(ungranted: List<UUID>): List<UUID> = if (planned == null) ungranted else ungranted.filter { it in planned }
+    }
+
     /** One budgeted repair's deadline on [nanoTime], and the server's `statement_timeout` its statements restore. */
     private class RepairDeadline(
         val at: Long,
     ) {
         var serverSetting: String = "0"
     }
+
+    /** The live workspaces [datasourceName] is not granted to; a short read with no lock, for planning only. */
+    fun ungranted(datasourceName: String): List<UUID> = ungrantedWorkspaceIds(datasourceName)
 
     /** Framework 7 types each element nullable; `workspaces.id` is the primary key, so a null is an invariant failure (#834). */
     private fun ungrantedWorkspaceIds(datasourceName: String): List<UUID> =

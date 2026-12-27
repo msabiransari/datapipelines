@@ -1,0 +1,63 @@
+{{- with .Values.pages.enrollmentReader }}
+{{- if .enabled }}
+{{- $reference := required "provide the enrollment reader reference" .credentialRef }}
+{{- if not (regexMatch "^[A-Za-z0-9_-]+$" $reference) }}
+{{- fail "invalid enrollment reader reference" }}
+{{- end }}
+{{- $location := required "provide the metadata reader coordinates" .coordinates }}
+{{- if ne $location.reader_credential_ref $reference }}
+{{- fail "the enrollment reader reference differs from its metadata target" }}
+{{- end }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ printf "%s-enrollment-reader" (include "datapipelines.fullname" $) | trunc 63 | trimSuffix "-" }}
+  labels:
+    datapipelines.co/role: pages-enrollment-reader
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 120
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  terminationGracePeriodSeconds: 2
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 999
+    runAsGroup: 999
+    fsGroup: 999
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: reader
+      image: {{ include "datapipelines.image" $ }}
+      command: ["sleep", "110"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        limits:
+          cpu: "1"
+          memory: 1Gi
+      env:
+        - name: DP_PAGES_INSTALLATION_ID
+          value: {{ required "provide the installation UUID" $.Values.pages.installationId | quote }}
+        - name: DP_PAGES_ENROLLMENT_READER_USER
+          value: {{ required "provide the separate reader login" .username | quote }}
+        - name: DP_PAGES_ENROLLMENT_COORDINATES
+          value: {{ $location | mustToJson | quote }}
+      volumeMounts:
+        - name: metadata-reader
+          mountPath: /run/secrets/dp-pages/metadata-reader
+          readOnly: true
+  volumes:
+    - name: metadata-reader
+      secret:
+        secretName: {{ required "provide the enrollment reader Secret name" .secretName | quote }}
+        defaultMode: 0440
+        items:
+          - key: {{ $reference | quote }}
+            path: {{ $reference | quote }}
+{{- end }}
+{{- end }}

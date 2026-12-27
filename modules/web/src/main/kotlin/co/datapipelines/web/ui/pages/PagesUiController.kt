@@ -19,7 +19,7 @@ private const val COLLECTION = "/pages-admin/{workspaceId}/pages"
 
 @Controller
 class PagesUiController(
-    private val saved: SavedPages,
+    private val saved: PrivateDisclosure,
 ) : ShellPage {
     @GetMapping(COLLECTION)
     @RequiredScope(Permission.PAGE_READ)

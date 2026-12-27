@@ -9,6 +9,7 @@ import co.datapipelines.auth.WorkspaceRepository
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.dependencies.DeadlineExceeded
 import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.pages.WorkspaceContinuity
 import co.datapipelines.pipeline.release.ReleaseRefusal
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.transaction.support.TransactionTemplate
@@ -30,22 +31,26 @@ class PromotionInventoryService(
     private val storedReleases: PromotionStoredReleases,
     private val receiveRepository: PromotionReceiveRepository? = null,
     private val businessEnabled: Boolean = false,
+    /** Present on an enrolled deployment only (#1349 A2): the witness the whole answer is pinned to. */
+    private val continuity: WorkspaceContinuity? = null,
     private val retained: RetainedPageInventory? = null,
     private val snapshot: TransactionTemplate? = null,
 ) {
     /** Normal scoped inventory (omits `receipt`). */
     fun inventoryOf(workspaceName: String): PromotionWire.Inventory {
         val workspaceId = workspaceIdOf(workspaceName)
-        return PromotionWire.Inventory(
-            envelopeVersion = PromotionWire.ENVELOPE_VERSION,
-            deployment = deploymentName,
-            workspace = workspaceName,
-            authoringEnabled = authoringEnabled,
-            businessEnabled = businessEnabled,
-            datasources = datasourceNames(workspaceId),
-            lakeTableStates = true,
-            families = familiesOf(workspaceId),
-        )
+        return pinned(workspaceId) {
+            PromotionWire.Inventory(
+                envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+                deployment = deploymentName,
+                workspace = workspaceName,
+                authoringEnabled = authoringEnabled,
+                businessEnabled = businessEnabled,
+                datasources = datasourceNames(workspaceId),
+                lakeTableStates = true,
+                families = familiesOf(workspaceId),
+            )
+        }
     }
 
     /**
@@ -60,26 +65,45 @@ class PromotionInventoryService(
         peer: AuthenticatedPrincipal,
     ): PromotionWire.InventoryLookup {
         val workspaceId = workspaceIdOf(workspaceName)
-        val receiptNode =
-            receiveRepository
-                ?.findReceive(workspaceId, operationId)
-                ?.takeIf {
-                    it.peerActorId == peer.userId &&
-                        it.peerKeyId == peerKeyIdOf(peer) &&
-                        it.targetDeployment == deploymentName
-                }?.let { receiveRepository.findReceipt(workspaceId, operationId, stepId) }
-                ?.let { PromotionPayloadJson.tree(it.receiptBytes) }
-        return PromotionWire.InventoryLookup(
-            envelopeVersion = PromotionWire.ENVELOPE_VERSION,
-            deployment = deploymentName,
-            workspace = workspaceName,
-            authoringEnabled = authoringEnabled,
-            businessEnabled = businessEnabled,
-            datasources = datasourceNames(workspaceId),
-            lakeTableStates = true,
-            families = familiesOf(workspaceId),
-            receipt = receiptNode,
-        )
+        return pinned(workspaceId) {
+            val receiptNode =
+                receiveRepository
+                    ?.findReceive(workspaceId, operationId)
+                    ?.takeIf {
+                        it.peerActorId == peer.userId &&
+                            it.peerKeyId == peerKeyIdOf(peer) &&
+                            it.targetDeployment == deploymentName
+                    }?.let { receiveRepository.findReceipt(workspaceId, operationId, stepId) }
+                    ?.let { PromotionPayloadJson.tree(it.receiptBytes) }
+            PromotionWire.InventoryLookup(
+                envelopeVersion = PromotionWire.ENVELOPE_VERSION,
+                deployment = deploymentName,
+                workspace = workspaceName,
+                authoringEnabled = authoringEnabled,
+                businessEnabled = businessEnabled,
+                datasources = datasourceNames(workspaceId),
+                lakeTableStates = true,
+                families = familiesOf(workspaceId),
+                receipt = receiptNode,
+            )
+        }
+    }
+
+    /**
+     * The enrolled read fence of the whole answer (#1349 A2). On an enrolled deployment that carries the page family, the
+     * workspace is pinned before the first read and proved unchanged after the snapshot transaction has closed, so no
+     * witness read holds a metadata connection. A confirmed hold (409 page.recovery_hold) or pending or unverifiable
+     * continuity (503 page.unavailable) withholds everything [read] produced, the receipt included.
+     */
+    private fun <T> pinned(
+        workspaceId: UUID,
+        read: () -> T,
+    ): T {
+        val witness = continuity?.takeIf { storedReleases.registry.isPortable(RetainedExposure.PAGE) } ?: return read()
+        val pin = witness.pin(workspaceId)
+        val answer = read()
+        witness.revalidate(pin)
+        return answer
     }
 
     /** The names of the datasources [workspaceId] may use here, sorted. */
@@ -96,7 +120,10 @@ class PromotionInventoryService(
     private fun familiesOf(workspaceId: UUID): Map<String, PromotionWire.FamilyInventory> =
         snapshot?.execute { classify(workspaceId) } ?: classify(workspaceId)
 
-    /** Also called inside the receiver's workspace transaction, after exact receipt replay. */
+    /**
+     * Called inside the receiver's workspace transaction, after exact receipt replay. It asks the witness nothing: a page
+     * or shape step runs under its own reservation, and a step of another family is not checked against Pages continuity.
+     */
     internal fun retainedUnderLock(
         workspaceId: UUID,
         family: FamilyKey,

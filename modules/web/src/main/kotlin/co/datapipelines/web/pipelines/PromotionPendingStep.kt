@@ -39,13 +39,19 @@ internal class PromotionPendingStep(
         savedPush: PromotionSendState.StoredPush,
         allReceipts: LinkedHashMap<Int, PromotionWire.StepReceipt>,
         totalSteps: Int,
+        admission: PromotionSendAdmission?,
     ): PendingResult =
         if (record.pendingIntent == PromotionSendRecord.INTENT_SETTLE) {
             settleStep(workspaceId, record, savedPush, allReceipts, totalSteps)
         } else {
-            reconcileUncertainSend(workspaceId, workspaceName, record, savedPush, allReceipts, totalSteps)
+            reconcileUncertainSend(workspaceId, workspaceName, record, savedPush, allReceipts, totalSteps, admission)
         }
 
+    /**
+     * A page or shape step is sent again only as [admission] allows. Its refusal leaves here before any write, so the record
+     * keeps the pending send of the unanswered push exactly as it was (#1349 D-2).
+     */
+    @Suppress("LongParameterList")
     private fun reconcileUncertainSend(
         workspaceId: UUID,
         workspaceName: String,
@@ -53,6 +59,7 @@ internal class PromotionPendingStep(
         savedPush: PromotionSendState.StoredPush,
         allReceipts: LinkedHashMap<Int, PromotionWire.StepReceipt>,
         totalSteps: Int,
+        admission: PromotionSendAdmission?,
     ): PendingResult {
         val lookup =
             try {
@@ -69,6 +76,8 @@ internal class PromotionPendingStep(
         if (foundReceipt != null && !foundReceipt.isNull) {
             return acceptFoundReceipt(workspaceId, workspaceName, record, savedPush, foundReceipt, allReceipts, totalSteps)
         }
+        val fenced = admission?.takeIf { PromotionSendFence.covers(savedPush) }
+        fenced?.admit()
         val drift =
             rechecks.recheckStepPrerequisites(
                 workspaceId,
@@ -76,7 +85,7 @@ internal class PromotionPendingStep(
                 lookup.toInventory(),
                 listOf(savedPush),
                 allReceipts.values,
-            )
+            ) ?: fenced?.handOver { rechecks.savedDrift(workspaceId, savedPush) }
         if (drift == null) {
             return resubmitUnansweredStep(workspaceId, workspaceName, record, savedPush, allReceipts, totalSteps)
         }

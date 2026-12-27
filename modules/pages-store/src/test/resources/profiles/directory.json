@@ -1,0 +1,41 @@
+{
+  "installation_id": "525896d1-be94-401e-bfd4-519bc88a010a",
+  "enrollment_file": "/srv/fixture/enrollment.json",
+  "operator_secret_ref": "test_operator",
+  "witness_target": {
+    "kind": "directory",
+    "path": "/srv/witness"
+  },
+  "metadata_target": {
+    "host": "metadata.invalid",
+    "port": 5432,
+    "database": "core",
+    "schema": "public",
+    "credential_ref": "test_admin",
+    "reader_credential_ref": "test_reader",
+    "replication_secret_ref": "meta_backup"
+  },
+  "targets": {
+    "orders": {
+      "host": "content.invalid",
+      "port": 5432,
+      "database": "content",
+      "schema": "orders",
+      "reader_role": "orders_ro",
+      "writer_role": "orders_rw",
+      "settlement_version": 1,
+      "reader_secret_ref": "read_orders",
+      "writer_secret_ref": "write_orders",
+      "replication_secret_ref": "orders_backup"
+    }
+  },
+  "archive_target": {
+    "kind": "directory",
+    "path": "/srv/archive"
+  },
+  "backup_signer_ref": "fixture_key",
+  "backup_key_id": "current",
+  "backup_verification_keys": {
+    "current": "MCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+  }
+}

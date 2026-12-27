@@ -300,6 +300,97 @@ class WorkspaceCrudServiceTest {
     }
 
     @Test
+    fun `a lifecycle change that committed before its Pages fence failed is still evicted and audited`() {
+        val failing =
+            object : WorkspaceLifecycleFence {
+                override fun <T : Any> creation(
+                    workspaceId: UUID,
+                    create: () -> T,
+                ): T = error("no creation here")
+
+                override fun <T : Any> around(
+                    workspaceId: UUID,
+                    lifecycle: () -> T,
+                ): T {
+                    lifecycle()
+                    error("settlement failed after commit")
+                }
+            }
+        val refusing =
+            object : WorkspaceLifecycleFence {
+                override fun <T : Any> creation(
+                    workspaceId: UUID,
+                    create: () -> T,
+                ): T = error("no creation here")
+
+                override fun <T : Any> around(
+                    workspaceId: UUID,
+                    lifecycle: () -> T,
+                ): T = error("held before the statement")
+            }
+        val gone = ws.copy(deactivatedAt = Instant.now())
+        every { repository.findByName("acme") } returns ws
+        every { repository.deactivate(ws.id, any()) } returns true
+        every { repository.findById(ws.id) } returns gone
+        shouldThrow<IllegalStateException> { fencedService(failing).deactivate(superAdmin(), "acme") }
+        verify(exactly = 1) { auditLogger.log("workspace.deactivated", any(), null, null, null, any()) }
+
+        every { repository.findById(ws.id) } returns ws
+        shouldThrow<IllegalStateException> { fencedService(refusing).deactivate(superAdmin(), "acme") }
+        verify(exactly = 1) { auditLogger.log("workspace.deactivated", any(), null, null, null, any()) }
+        verify(exactly = 1) { repository.deactivate(ws.id, any()) }
+
+        every { repository.findById(ws.id) } returns null
+        every { repository.softDelete(ws.id) } returns true
+        shouldThrow<IllegalStateException> { fencedService(failing).delete(superAdmin(), "acme") }
+        verify(exactly = 1) { auditLogger.log("auth.workspace.deleted", any(), null, null, null, any()) }
+
+        every { repository.findById(ws.id) } throws IllegalArgumentException("re-read failed")
+        val original = shouldThrow<IllegalStateException> { fencedService(failing).deactivate(superAdmin(), "acme") }
+        original.message shouldBe "settlement failed after commit"
+        original.suppressed.single().message shouldBe "re-read failed"
+        verify(exactly = 1) { auditLogger.log("workspace.deactivated", any(), null, null, null, any()) }
+    }
+
+    @Test
+    fun `a committed lifecycle change whose fence fails with a checked witness exception is still evicted and audited`() {
+        val failing =
+            object : WorkspaceLifecycleFence {
+                override fun <T : Any> creation(
+                    workspaceId: UUID,
+                    create: () -> T,
+                ): T = error("no creation here")
+
+                override fun <T : Any> around(
+                    workspaceId: UUID,
+                    lifecycle: () -> T,
+                ): T {
+                    lifecycle()
+                    throw java.io.IOException("unreadable journal after commit")
+                }
+            }
+        every { repository.findByName("acme") } returns ws
+        every { repository.deactivate(ws.id, any()) } returns true
+        every { repository.findById(ws.id) } returns ws.copy(deactivatedAt = Instant.now())
+        shouldThrow<java.io.IOException> { fencedService(failing).deactivate(superAdmin(), "acme") }
+        verify(exactly = 1) { auditLogger.log("workspace.deactivated", any(), null, null, null, any()) }
+    }
+
+    private fun fencedService(fence: WorkspaceLifecycleFence) =
+        WorkspaceService(
+            repository,
+            mockk(relaxed = true),
+            userRepository,
+            AuthCache(AuthProperties()),
+            null,
+            auditLogger,
+            invitationRepository,
+            AuthProperties(),
+            contentCheck,
+            lifecycleFence = fence,
+        )
+
+    @Test
     fun `a workspace admin cannot deactivate their own workspace - it is an instance verb`() {
         every { repository.findByName("acme") } returns ws
         shouldThrow<RoleRequiredException> { service.deactivate(wsAdmin(), "acme") }

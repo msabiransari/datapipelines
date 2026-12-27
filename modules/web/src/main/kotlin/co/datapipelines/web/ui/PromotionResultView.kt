@@ -3,6 +3,7 @@ package co.datapipelines.web.ui
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.web.pipelines.PromotionMessages
 import co.datapipelines.web.pipelines.PromotionRun
+import co.datapipelines.web.pipelines.PromotionSendFence
 import co.datapipelines.web.pipelines.PromotionWire
 
 /**
@@ -85,7 +86,7 @@ data class PromotionResultView(
             return PromotionResultView(
                 state = STATE_REFUSED,
                 operationId = null,
-                toast = Toast("danger", "Nothing was promoted", REFUSAL_SENTENCES[refusal.code] ?: refusal.message),
+                toast = refusedToast(refusal),
                 plannedSteps = 0,
                 plannedReleases = 0,
                 applied = emptyList(),
@@ -102,6 +103,14 @@ data class PromotionResultView(
                     ),
             )
         }
+
+        /** A step withheld from the target pauses its operation: steps before it may be saved there, so the toast claims neither. */
+        private fun refusedToast(refusal: PromotionRunFlash.Content.Refusal): Toast =
+            if (refusal.details.containsKey(PromotionSendFence.PAUSED_STEP)) {
+                Toast("warning", "Promotion paused", refusal.message)
+            } else {
+                Toast("danger", "Nothing was promoted", REFUSAL_SENTENCES[refusal.code] ?: refusal.message)
+            }
 
         private fun ofRun(tree: Map<String, Any?>): PromotionResultView {
             val state = tree["state"] as String

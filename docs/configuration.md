@@ -877,6 +877,11 @@ neither is a LAKE datasource other than the managed one; leave room for them in 
 | `datapipelines.pages.max-projected-bytes` | `1048576` | Combined projected JSON bytes before formatting. Range 1 through 1048576 inclusive. Environment `DATAPIPELINES_PAGES_MAX_PROJECTED_BYTES`. |
 | `datapipelines.pages.max-response-bytes` | `1048576` | Escaped sample document bytes including CSS and images. Range 1 through 1048576 inclusive. Environment `DATAPIPELINES_PAGES_MAX_RESPONSE_BYTES`. |
 | `datapipelines.pages.deadline-ms` | `3000` | Milliseconds per private operation. Range 1 through 3000 inclusive. Environment `DATAPIPELINES_PAGES_DEADLINE_MS`. |
+| `datapipelines.pages.installation-id` | empty | Deployment UUID in canonical lowercase notation. Environment `DATAPIPELINES_PAGES_INSTALLATION_ID`. |
+| `datapipelines.pages.witness-target` | empty | Tagged JSON string with runtime credential reference only. Environment `DATAPIPELINES_PAGES_WITNESS_TARGET`. |
+| `datapipelines.pages.enrollment-file` | empty | Absolute read-only operator registry path. Environment `DATAPIPELINES_PAGES_ENROLLMENT_FILE`. |
+
+Stock treats blank settings as absent and refuses any configured enrollment pin. Enrolled admission requires all three pins, the protected fleet inventory and an independent digest. The registry must match both identity and location. Keep the operator write mount separate from serving replicas. Use a directory target such as `{"kind":"directory","path":"/srv/pages/witness"}` on a single host. For a PostgreSQL target use `kind`, `host`, integer TCP `port`, `database`, `schema` and the runtime `credential_ref` only.
 
 ## 4. Precedence
 
@@ -1322,6 +1327,9 @@ datapipelines:
     max-projected-bytes: ${DATAPIPELINES_PAGES_MAX_PROJECTED_BYTES:1048576}
     max-response-bytes: ${DATAPIPELINES_PAGES_MAX_RESPONSE_BYTES:1048576}
     deadline-ms: ${DATAPIPELINES_PAGES_DEADLINE_MS:3000}
+    installation-id: ${DATAPIPELINES_PAGES_INSTALLATION_ID:}
+    witness-target: ${DATAPIPELINES_PAGES_WITNESS_TARGET:}
+    enrollment-file: ${DATAPIPELINES_PAGES_ENROLLMENT_FILE:}
 
 db-scheduler:
   threads: ${datapipelines.scheduler.threads}
@@ -1600,6 +1608,12 @@ The following launcher controls are read from the **invoking process environment
 |---|---|---|
 | `DP_PAGES_ADMISSION_MODE` | omitted | Deployment configuration records enrollment and must be kept outside database backups and restores. Only a deployment independently known never to have enrolled may omit the mode and use the stock default. An absent mode is not evidence that the deployment never enrolled. Recover the history from your records before choosing a mode, since missing pins cannot undo enrollment. A stock start carrying an enrollment pin is refused. See §10.4. |
 | `DP_PAGES_FLEET_CAPABILITIES_FILE` | omitted | Absolute path of the read-only fleet intersection, required with its independent digest on every enrolled or multi-build replica. See §10.4. |
+| `DP_PAGES_ENROLLMENT_COORDINATES` | omitted | Host-projected credential-free metadata host, port, database, schema and reader reference for the enrollment scan only. |
+| `DP_PAGES_ENROLLMENT_READER_MOUNT` | omitted | Absolute protected Compose directory containing only the role-specific credential file. Project it read-only into the optional reader. |
+| `DP_PAGES_ENROLLMENT_READER_USER` | omitted | Independently selected metadata reader login. The provisioner and serving-image reader must agree on the same dedicated principal. |
+| `DP_PAGES_INSTALLATION_ID` | omitted | Canonical installation UUID delivered only to the one-shot metadata reader. The launcher takes it from the verified protected profile. |
+| `DP_PAGES_RUNTIME_DIRECTORY` | omitted | Compose deployment directory outside restores, mounted read-only at the same absolute path for directory witness verification and its ordinary transition socket. Set only for enrolled directory custody. |
+| `DP_PAGES_RUNTIME_WITNESS` | omitted | Compose deployment directory mounted read-only at `/run/secrets/dp-pages/witness`. Project only the serving PostgreSQL login file under the target reference and its independent `root.crt`. Set only for enrolled primary custody. |
 | `DP_PAGES_FLEET_CAPABILITIES_SHA256` | omitted | SHA-256 of the exact checked file bytes as 64 lowercase hexadecimal characters, stored independently of the mount. See §10.4. |
 | `APP_COMPOSE_PROJECT` | `dp` | Passed as Compose `-p`; scopes containers, network and volumes. A non-default project requires an explicitly supplied `APP_HOST_PORT`. |
 | `APP_HOST_PORT` | `8080` | Host publication of the fixed container port `8080`; accepts a port or address-and-port such as `127.0.0.1:8080`. Also determines the launcher's health URL and the base URL written when scaffolding new secrets. It does not change `server.port`. |

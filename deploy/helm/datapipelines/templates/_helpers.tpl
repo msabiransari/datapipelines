@@ -26,7 +26,15 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- define "datapipelines.image" -}}
-{{- printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) -}}
+{{- $reference := printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) -}}
+{{- $digest := toString (.Values.image.digest | default "") -}}
+{{- if $digest -}}
+{{- if not (regexMatch "^sha256:[0-9a-f]{64}$" $digest) -}}
+{{- fail "image.digest must be a lower-case sha256: digest (deployment.md, Pages enrollment)" -}}
+{{- end -}}
+{{- $reference = printf "%s@%s" $reference $digest -}}
+{{- end -}}
+{{- $reference -}}
 {{- end -}}
 
 {{/*

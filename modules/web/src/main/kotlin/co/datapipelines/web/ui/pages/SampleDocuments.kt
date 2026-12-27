@@ -104,6 +104,12 @@ class SampleDispatchConfiguration {
     ): SavedPages = SavedPages(jdbc, access, properties, compilation, compatibility, documents, guard.developmentPosture)
 
     @Bean
+    fun privateDisclosure(
+        saved: SavedPages,
+        compatibility: DesignCompatibility,
+    ): PrivateDisclosure = PrivateDisclosure(saved, compatibility.continuity)
+
+    @Bean
     fun sampleDispatch(documents: SampleDocuments): FilterRegistrationBean<Filter> =
         FilterRegistrationBean<Filter>(PagesSampleDispatchFilter(documents)).apply {
             order = Ordered.HIGHEST_PRECEDENCE + 1

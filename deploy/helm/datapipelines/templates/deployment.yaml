@@ -107,6 +107,18 @@ spec:
             - name: DATAPIPELINES_PAGES_DEADLINE_MS
               value: {{ . | quote }}
             {{- end }}
+            {{- if ne .Values.pages.installationId nil }}
+            - name: DATAPIPELINES_PAGES_INSTALLATION_ID
+              value: {{ .Values.pages.installationId | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.witnessTarget nil }}
+            - name: DATAPIPELINES_PAGES_WITNESS_TARGET
+              value: {{ .Values.pages.witnessTarget | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.enrollmentFile nil }}
+            - name: DATAPIPELINES_PAGES_ENROLLMENT_FILE
+              value: {{ .Values.pages.enrollmentFile | quote }}
+            {{- end }}
             {{- if ne .Values.pages.admissionMode nil }}
             - name: DP_PAGES_ADMISSION_MODE
               value: {{ .Values.pages.admissionMode | quote }}
@@ -217,6 +229,21 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
+            {{- if .Values.pages.servingWitnessSecret }}
+            - name: witness-login
+              mountPath: /run/secrets/dp-pages/witness
+              readOnly: true
+            {{- end }}
+            {{- if .Values.pages.enrollmentConfigMap }}
+            - name: pages-registry
+              mountPath: {{ required "pages.enrollmentFile must name the registry copy" .Values.pages.enrollmentFile | quote }}
+              subPath: enrollment.json
+              readOnly: true
+            - name: pages-registry
+              mountPath: {{ printf "%s.admission" .Values.pages.enrollmentFile | quote }}
+              subPath: enrollment.json.admission
+              readOnly: true
+            {{- end }}
             {{- if .Values.pages.fleetCapabilitiesFile }}
             - name: pages-fleet
               mountPath: {{ .Values.pages.fleetCapabilitiesFile | quote }}
@@ -231,6 +258,32 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- if .Values.pages.servingWitnessSecret }}
+        {{- $witness := mustFromJson (required "the serving witness requires pages.witnessTarget" .Values.pages.witnessTarget) }}
+        {{- $key := required "the serving witness requires a runtime reference" $witness.credential_ref }}
+        {{- if not (and (eq .Values.pages.admissionMode "enrolled") (eq $witness.kind "postgres") (regexMatch "^[A-Za-z0-9_-]+$" $key)) }}
+        {{- fail "use a PostgreSQL runtime coordinate on an enrolled deployment" }}
+        {{- end }}
+        - name: witness-login
+          secret:
+            secretName: {{ .Values.pages.servingWitnessSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: runtime.json
+                path: {{ $key | quote }}
+              - key: root.crt
+                path: root.crt
+        {{- end }}
+        {{- if .Values.pages.enrollmentConfigMap }}
+        - name: pages-registry
+          configMap:
+            name: {{ .Values.pages.enrollmentConfigMap | quote }}
+            items:
+              - key: enrollment.json
+                path: enrollment.json
+              - key: enrollment.json.admission
+                path: enrollment.json.admission
+        {{- end }}
         {{- if .Values.pages.fleetCapabilitiesFile }}
         - name: pages-fleet
           configMap:

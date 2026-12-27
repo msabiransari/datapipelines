@@ -1,5 +1,7 @@
 package co.datapipelines.pages
 
+import co.datapipelines.pages.internal.DesignRows
+import co.datapipelines.pages.internal.DesignStorage
 import co.datapipelines.pages.internal.DesignTables
 import java.sql.Connection
 import java.util.UUID
@@ -51,6 +53,34 @@ object DesignInventory {
         }
     }
 
+    /** Scan every workspace in the caller's single enrollment snapshot, including drafts and restorable releases. */
+    fun visitEnrollmentVersions(
+        db: Connection,
+        kind: DesignKind,
+        visit: (DesignVersion) -> Unit,
+    ) {
+        val tables = DesignTables.of(kind)
+        val sql =
+            """
+            SELECT h.workspace_id, h.id, h.name, h.revision, h.current_version, v.version, v.status,
+                   v.schema_format, v.body_hash, v.body_json, v.pins_json, v.requirements_json
+              FROM ${tables.versions} v
+              JOIN ${tables.heads} h ON h.workspace_id = v.workspace_id AND h.id = v.object_id
+             ORDER BY h.workspace_id, h.id, v.version
+            """.trimIndent()
+        db.prepareStatement(sql).use { query ->
+            query.fetchSize = INVENTORY_BATCH
+            query.executeQuery().use { records ->
+                while (records.next()) {
+                    val key =
+                        DesignAddress(records.getObject("workspace_id", UUID::class.java), kind, records.getObject("id", UUID::class.java))
+                    val head = DesignRows(db, key).headOf(records)
+                    visit(DesignStorage.decode(head, records))
+                }
+            }
+        }
+    }
+
     fun names(
         db: Connection,
         workspaceId: UUID,
@@ -66,4 +96,6 @@ object DesignInventory {
             }
         }
     }
+
+    private const val INVENTORY_BATCH = 128
 }

@@ -123,6 +123,14 @@ class DatasourceCreateService(
         // #841 (G0): the registration and the grant it implies commit together, under the datasource's prerequisite
         // key and the owning workspace (the registry's and the grant's own guarded writes join this transaction).
         return writes.definition(datasource.name, listOf(datasource.ownerWorkspaceId)) {
+            // #1349: rechecked under the datasource key this block holds, so a concurrent registration of the name loses here.
+            if (datasources.exists(datasource.name)) {
+                throw DatapipelinesException(
+                    PipelineErrorCodes.Datasource.DUPLICATE_NAME,
+                    "A datasource named '${datasource.name}' already exists.",
+                    mapOf("datasource_name" to datasource.name),
+                )
+            }
             val saved = datasources.save(datasource, principal.userId)
             // D-R7: visibility is the grant, and registering a datasource you then cannot see would
             // be a bug wearing a rule's clothes. A workspace-owned datasource is granted to its own

@@ -41,6 +41,12 @@ fun interface InstanceDatasourceGrants {
         grantedBy: UUID,
     ): Int
 
+    /**
+     * #1349 A2: whether a bootstrap datasource entry was deferred by a Pages refusal at this boot; a NEW demo workspace
+     * then defers its creation before the first seed write.
+     */
+    fun deferred(): Boolean = false
+
     companion object {
         /** For contexts with no datasource layer (auth-only test slices). */
         val NONE = InstanceDatasourceGrants { _, _ -> 0 }

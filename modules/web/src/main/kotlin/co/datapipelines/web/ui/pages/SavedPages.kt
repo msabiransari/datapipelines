@@ -69,6 +69,18 @@ class SavedPages(
     private val documents: SampleDocuments,
     private val authoring: Boolean,
 ) {
+    /** Establish addressed visibility without fetching private bodies or reporting admission of a hidden object. */
+    fun audience(
+        workspace: UUID,
+        id: UUID?,
+        version: Int?,
+    ): ReadLens {
+        if (id == null) return authorized(workspace, listing = true)
+        val permitted = choices(workspace, id)
+        if (permitted.none { version == null || it.version == version }) throw SampleRefusal(HttpServletResponse.SC_NOT_FOUND)
+        return ReadLens.Only(permitted.mapTo(mutableSetOf()) { it.name })
+    }
+
     fun choices(
         workspace: UUID,
         id: UUID?,
@@ -202,7 +214,7 @@ class SavedPages(
         return result
     }
 
-    private fun checkTime(start: Long) {
+    fun checkTime(start: Long) {
         if (System.nanoTime() - start >= TimeUnit.MILLISECONDS.toNanos(properties.deadlineMs)) {
             throw SampleRefusal(HttpServletResponse.SC_SERVICE_UNAVAILABLE)
         }

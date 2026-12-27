@@ -1,0 +1,46 @@
+{
+  "installation_id": "da88edb0-0dd2-412c-b574-0460f1381b78",
+  "enrollment_file": "/srv/fixture/enrollment.json",
+  "operator_secret_ref": "test_operator",
+  "witness_target": {
+    "kind": "directory",
+    "path": "/custody/witness"
+  },
+  "metadata_target": {
+    "host": "metadata.invalid",
+    "port": 5432,
+    "database": "core",
+    "schema": "public",
+    "credential_ref": "test_admin",
+    "reader_credential_ref": "test_reader",
+    "replication_secret_ref": "meta_backup"
+  },
+  "targets": {
+    "store_0": {
+      "host": "db1.invalid",
+      "port": 5432,
+      "database": "content",
+      "schema": "protected",
+      "reader_role": "orders_ro",
+      "writer_role": "orders_rw"
+    },
+    "store_1": {
+      "host": "db2.invalid",
+      "port": 5432,
+      "database": "content",
+      "schema": "protected",
+      "reader_role": "orders_ro",
+      "writer_role": "orders_rw",
+      "settlement_version": 1
+    }
+  },
+  "archive_target": {
+    "kind": "directory",
+    "path": "/srv/archive"
+  },
+  "backup_signer_ref": "fixture_key",
+  "backup_key_id": "current",
+  "backup_verification_keys": {
+    "current": "MCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+  }
+}

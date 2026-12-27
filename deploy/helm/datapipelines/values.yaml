@@ -8,6 +8,9 @@ image:
   repository: ghcr.io/datapipelines/datapipelines
   # Defaults to the chart's appVersion when empty.
   tag: ""
+  # Optional immutable build, "sha256:<64 hex>"; renders repository:tag@digest. Pages enrollment
+  # requires it: the launcher refuses a tag-only reference (deployment.md, Pages enrollment reader).
+  digest: ""
   pullPolicy: IfNotPresent
 
 # REQUIRED. Name of an operator-created Secret holding the §5.1 startup
@@ -42,6 +45,13 @@ extraEnv: {}
 
 # Private Pages budgets inherit the application's ceilings unless set individually.
 pages: {}
+  # Render the reader Pod separately while deployment admission is fenced.
+  # enrollmentReader:
+  #   enabled: true
+  #   username: dp_pages_enrollment_reader
+  #   secretName: pages-reader
+  #   credentialRef: read_inventory
+  #   coordinates: {host: metadata, port: 5432, database: core, schema: public, reader_credential_ref: read_inventory}
   # maxComponents: 32  # Component instances
   # maxBindings: 4  # Design bindings
   # maxRows: 100  # Rows per binding
@@ -49,6 +59,12 @@ pages: {}
   # maxProjectedBytes: 1048576  # Combined projected JSON bytes before formatting
   # maxResponseBytes: 1048576  # Escaped sample document bytes including CSS and images
   # deadlineMs: 3000  # Milliseconds per private operation
+  # installationId: ""  # Deployment UUID in canonical lowercase notation
+  # witnessTarget: ""  # Tagged JSON string with runtime credential reference only
+  # Operator-created immutable peer copy. Project enrollment.json and enrollment.json.admission together.
+  # enrollmentConfigMap: pages-admission-generation-2
+  # servingWitnessSecret: pages-serving-witness  # Only runtime.json and root.crt on the independent primary
+  # enrollmentFile: ""  # Absolute read-only operator registry path
   # Deployment-owned. Only independently verified virgin stock can rely on the stock default.
   # admissionMode: stock
   # Absolute read-only mount supplied by the operator. Set the digest independently.

@@ -161,7 +161,7 @@ GUARDS[":modules:web"]="co.datapipelines.web.api.ApiErrorCatalogSpecDriftTest co
 # 2026-10-02: 328's batch gate went red on the shipped-migrations pin; no lane pregate selects it
 # from a migration diff (FlywayMigrationIntegrationTest pins the exact V-list a lane adding a
 # migration must extend).
-GUARDS[":tests:integration-tests"]="co.datapipelines.integration.ArchitectureGuardTest co.datapipelines.integration.EntryInventoryE2eTest co.datapipelines.integration.LakeEnabledEntryInventoryE2eTest co.datapipelines.integration.PublicContractE2eTest co.datapipelines.integration.RequestNestingDepthE2eTest co.datapipelines.integration.DependencyGuardsE2eTest co.datapipelines.integration.FlywayMigrationIntegrationTest co.datapipelines.integration.ElvisBoundMatcherGuardTest"
+GUARDS[":tests:integration-tests"]="co.datapipelines.integration.ArchitectureGuardTest co.datapipelines.integration.EntryInventoryE2eTest co.datapipelines.integration.LakeEnabledEntryInventoryE2eTest co.datapipelines.integration.PublicContractE2eTest co.datapipelines.integration.RequestNestingDepthE2eTest co.datapipelines.integration.DependencyGuardsE2eTest co.datapipelines.integration.FlywayMigrationIntegrationTest co.datapipelines.integration.ElvisBoundMatcherGuardTest co.datapipelines.integration.PagesPlatformRootInventoryTest"
 
 # inventory 995 (2026-11-15): every test class that reads beyond its own module, found by
 # PregateGuardInventoryTest (modules/mcp-server, itself registered below). A class that starts a
@@ -207,6 +207,19 @@ GUARDS[":modules:application"]+=" co.datapipelines.application.dependencies.Shor
 GUARDS[":modules:application"]+=" co.datapipelines.application.dependencies.StoredBodyDecodeWorkPostgresTest"  # #523: reads modules/app/src/main/resources/db/migration
 GUARDS[":modules:application"]+=" co.datapipelines.application.dependencies.StoredBodyReadsWorkPostgresTest"  # #523: reads modules/app/src/main/resources/db/migration
 GUARDS[":modules:application"]+=" co.datapipelines.application.dependencies.TemplateProviderWorkPostgresTest"  # #523: reads modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.pages.WorkspaceSettlementPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.pages.DatasourceGrantFencePostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.pages.DatasourceDefinitionFencePostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.pages.SiteReconciliationPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.pages.WorkspaceContentCountsPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.pages.DesignReceiveFencePostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.pages.EnrolledLifecycleVerbsPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.pages.FormatOnePeerPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.pages.PagesRecoverySweepPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.pages.SiteCommandsPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.pages.SitelessHoldPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.pages.WorkspaceLifecycleFencePostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.pages.EnrolledPeersPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:app"]+=" co.datapipelines.config.ChartLibraryRemnantGuardTest"  # walks the tree (git ls-files)
 GUARDS[":modules:app"]+=" co.datapipelines.config.ChildJvmTempDirectoryGuardTest"  # walks the tree (git ls-files)
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.AuthErrorSpecDriftTest"  # inventory 995: reads docs/pipeline-contract.md
@@ -300,6 +313,7 @@ GUARDS[":modules:datasources"]+=" co.datapipelines.datasources.BootstrapDatasour
 GUARDS[":modules:datasources"]+=" co.datapipelines.datasources.DatasourceAuditEventsSpecDriftTest"  # inventory 995: reads docs/enums.md
 GUARDS[":modules:datasources"]+=" co.datapipelines.datasources.DatasourceErrorCodesSpecDriftTest"  # inventory 995: reads docs/pipeline-contract.md
 GUARDS[":modules:datasources"]+=" co.datapipelines.datasources.ManagedLakeErrorCodesSpecDriftTest"  # inventory 995: reads docs/pipeline-contract.md
+GUARDS[":modules:datasources"]+=" co.datapipelines.datasources.DatasourceDefinitionFenceIntegrationTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:datasources"]+=" co.datapipelines.datasources.ReadOnlyEnforcementSpecDriftTest"  # inventory 995: reads docs/dag-executor.md
 GUARDS[":modules:datasources"]+=" co.datapipelines.datasources.LocalWriteQualificationSpecDriftTest"  # 1036: reads docs/dag-executor.md
 GUARDS[":modules:dag"]="co.datapipelines.executor.StaleSweepCommitEvidenceIntegrationTest"  # reads the Flyway migrations under modules/app (1035 r2): the sweep classifies on the real schema
@@ -325,6 +339,16 @@ GUARDS[":modules:web"]+=" co.datapipelines.web.ui.site.SiteEngineFactsGuardTest"
 GUARDS[":modules:web"]+=" co.datapipelines.web.ui.site.SiteFaqCitationTest"  # inventory 995: reads docs docs/[A-Za-z0-9._/-]+\.md
 GUARDS[":modules:web"]+=" co.datapipelines.web.config.ResultSharingOffGuardTest"  # #1288: scans every module's main sources for a sharing decision
 GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.RegistryTablesEnvironmentLocalTest"  # #1293 r5 U6: reads docs/metadata-db.md section 5A
+GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.SiteRouteRootsPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:web"]+=" co.datapipelines.web.datasources.DatasourceGrantsEnrolledHttpPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.PromotionContinuityPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:web"]+=" co.datapipelines.web.pages.PlatformWriterGuardPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:web"]+=" co.datapipelines.web.pages.PagesRecoverySchedulerPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:web"]+=" co.datapipelines.web.ui.PipelineRemovalConcealmentPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.PromotionSendContinuityPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:pages"]="co.datapipelines.pages.PagesBuildCapabilitiesParityTest"  # #1349: V83 and the independently packaged witness DDL
+GUARDS[":modules:pages-store"]="co.datapipelines.pages.store.OperatorPackageTest"  # #1349: reads modules/application/src/main/resources/write-settlement/v1
+GUARDS[":modules:pages-store"]+=" co.datapipelines.pages.store.BindingCustodyTest"  # #1349: reads protected registry fixtures shared with P4
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.OrderedTestAnnotationGuardTest"  # inventory 995: reads modules modules/pipeline-contract
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.ScratchDatabaseOnceGuardTest"  # inventory 995: reads modules modules/pipeline-contract
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.PublishedMethodDowngradeBarrierIntegrationTest"  # #1037: reads docs/metadata-db.md modules/app/src/main/resources/db/migration modules/app/src/main/resources/db/downgrade-barrier

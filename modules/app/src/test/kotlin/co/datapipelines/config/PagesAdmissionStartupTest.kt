@@ -56,7 +56,7 @@ class PagesAdmissionStartupTest {
             valid.keys.flatMap { key ->
                 listOf(
                     dynamicTest("missing $key") { verify("enrolled", valid - key, setOf(key)) },
-                    dynamicTest("malformed $key") { verify("enrolled", valid + (key to malformed.getValue(key)), emptySet()) },
+                    dynamicTest("malformed $key") { invalidPin(key, malformed.getValue(key)) },
                 )
             }
 
@@ -71,6 +71,32 @@ class PagesAdmissionStartupTest {
                 assertFalse(markers.any(message::contains))
             }
         }
+
+    @TestFactory
+    fun closedCoordinates() =
+        listOf(
+            installation to valid.getValue(installation).uppercase(),
+            witness to """{"kind":"directory","path":"/private-marker","credential_ref":"leak-marker"}""",
+            witness to """{"kind":"postgres","host":"db","port":5432,"database":"test","schema":"private"}""",
+            witness to """{"kind":"directory","path":"/private-marker","path":"/other"}""",
+            file to "/protected/../marker",
+            file to "/",
+        ).mapIndexed { index, (key, input) ->
+            dynamicTest("enrolled rejects malformed coordinates $index") { invalidPin(key, input) }
+        }
+
+    private fun invalidPin(
+        key: String,
+        input: String,
+    ) {
+        val env = MockEnvironment().withProperty(modeKey, "enrolled")
+        (valid + (key to input)).forEach(env::setProperty)
+        val violations = ConfigValidator.validate(ConfigValidator.snapshotFrom(env)).violations
+        val refusal = violations.single { modeKey in it && "canonical" in it }
+        assertFalse(violations.any { line -> markers.any(line::contains) })
+        assertFalse(refusal.contains(input))
+        assertTrue(refusal.contains("absolute enrollment path"))
+    }
 
     private fun stockCase(
         mode: String?,

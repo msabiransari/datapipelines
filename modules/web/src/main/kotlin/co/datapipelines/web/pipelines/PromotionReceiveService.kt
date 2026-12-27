@@ -3,6 +3,7 @@ package co.datapipelines.web.pipelines
 import co.datapipelines.application.lake.LakePromotionCheck
 import co.datapipelines.application.lake.LakeTableReference
 import co.datapipelines.application.lake.PromotionRoutes
+import co.datapipelines.application.promotion.DesignReceiveFence
 import co.datapipelines.application.promotion.PipelineReleasedDef
 import co.datapipelines.application.promotion.PromotionPayloadJson
 import co.datapipelines.application.promotion.PromotionReceiveRecord
@@ -66,6 +67,7 @@ class PromotionReceiveService(
     private val stagingValidation: PromotionStagingValidation? = null,
     private val stagedLakeScan: PromotionStagedLakeScan? = null,
     private val wireLimits: PromotionWireLimits = PromotionWireLimits(),
+    private val designFence: DesignReceiveFence? = null,
 ) {
     private val log = LoggerFactory.getLogger(PromotionReceiveService::class.java)
 
@@ -94,17 +96,12 @@ class PromotionReceiveService(
         val registry = requireNotNull(families.registry) { "PromotableFamilyRegistry is required for envelope v1 receive" }
         val promotable = portableFamily(registry, familyKey, push.formatVersion)
         val step = PromotionStepShape.check(push, promotable.descriptor)
+        // #1349 A2: an enrolled receiver admits a fresh page or shape step before its first ordinary or staged lookup.
+        designFence?.admit(workspace.id, familyKey)
         val port = families.of(familyKey)
         val decoded = decodeAndVerifyEntries(workspace.id, registry, promotable, port, step)
-
-        // A2 step 2: first look across live + staged outside transaction; run customer prechecks for ABSENT only.
         val firstLook = decoded.map { classify(workspace.id, familyKey, port, it) }
-        decoded.zip(firstLook).firstOrNull { it.second == Look.CONFLICT }?.let { throw conflictOf(workspace.id, familyKey, port, it.first) }
-        val absentIndexes = firstLook.indices.filter { firstLook[it] == Look.ABSENT }
-        val absentDecoded = absentIndexes.map { decoded[it] }
-        refuseMissingDatasources(workspace.id, promotable, absentDecoded)
-        checkNamesOutsideLock(workspace.id, familyKey, port, decoded)
-        val preparedDecoded = runAbsentPrechecks(workspace.id, port, decoded, absentIndexes, peer.userId)
+        val preparedDecoded = precheckOutsideLock(workspace.id, promotable, port, decoded, firstLook, peer.userId)
 
         val run =
             PushRun(
@@ -121,12 +118,16 @@ class PromotionReceiveService(
                 decoded = preparedDecoded,
                 firstLook = firstLook,
             )
-        return checkNotNull(
-            transactionTemplate.execute {
-                guard.acquireWorkspace(workspace.id, PromotionFamilies.releaseCode(familyKey, ReleaseRefusal.BUSY, registry))
-                StepSave(run).save()
-            },
-        )
+        val save = {
+            checkNotNull(
+                transactionTemplate.execute {
+                    guard.acquireWorkspace(workspace.id, PromotionFamilies.releaseCode(familyKey, ReleaseRefusal.BUSY, registry))
+                    StepSave(run).save()
+                },
+            )
+        }
+        // A2: a page or shape step on an enrolled receiver runs whole inside one workspace reservation.
+        return designFence?.around(workspace.id, familyKey, save) ?: save()
     }
 
     /**
@@ -607,6 +608,23 @@ class PromotionReceiveService(
                 )
             }
         }
+    }
+
+    /** A2 step 2: the first look across live + staged outside the transaction; customer prechecks run for ABSENT only. */
+    private fun precheckOutsideLock(
+        workspaceId: UUID,
+        promotable: PromotableFamily<*>,
+        port: PromotionStepPort,
+        decoded: List<DecodedEntry>,
+        firstLook: List<Look>,
+        actor: UUID,
+    ): List<DecodedEntry> {
+        val family = promotable.descriptor.key
+        decoded.zip(firstLook).firstOrNull { it.second == Look.CONFLICT }?.let { throw conflictOf(workspaceId, family, port, it.first) }
+        val absentIndexes = firstLook.indices.filter { firstLook[it] == Look.ABSENT }
+        refuseMissingDatasources(workspaceId, promotable, absentIndexes.map { decoded[it] })
+        checkNamesOutsideLock(workspaceId, family, port, decoded)
+        return runAbsentPrechecks(workspaceId, port, decoded, absentIndexes, actor)
     }
 
     private fun runAbsentPrechecks(

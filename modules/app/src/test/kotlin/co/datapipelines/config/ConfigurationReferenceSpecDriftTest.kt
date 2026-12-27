@@ -124,9 +124,27 @@ class ConfigurationReferenceSpecDriftTest {
         val keys = Regex("""DP_PAGES_[A-Z0-9_]+""")
         val section = doc.substringAfter("### 10.2 ").substringBefore("### 10.3 ")
         val rows = Regex("""(?m)^\| `(DP_PAGES_[A-Z0-9_]+)` \|""").findAll(section).map { it.groupValues[1] }.toList()
-        val expected = listOf("DP_PAGES_ADMISSION_MODE", "DP_PAGES_FLEET_CAPABILITIES_FILE", "DP_PAGES_FLEET_CAPABILITIES_SHA256")
-        rows.sorted() shouldContainExactly expected
-        for (file in listOf("app.sh", "deploy/compose.yml", "deploy/helm/datapipelines/templates/deployment.yaml")) {
+        val shared = listOf("DP_PAGES_ADMISSION_MODE", "DP_PAGES_FLEET_CAPABILITIES_FILE", "DP_PAGES_FLEET_CAPABILITIES_SHA256")
+        val reader =
+            listOf(
+                "DP_PAGES_ENROLLMENT_COORDINATES",
+                "DP_PAGES_ENROLLMENT_READER_MOUNT",
+                "DP_PAGES_ENROLLMENT_READER_USER",
+                "DP_PAGES_INSTALLATION_ID",
+            )
+        val launchers =
+            mapOf(
+                "app.sh" to shared + listOf("DP_PAGES_RUNTIME_DIRECTORY", "DP_PAGES_RUNTIME_WITNESS"),
+                "deploy/compose.yml" to (shared + reader).sorted(),
+                "deploy/helm/datapipelines/templates/deployment.yaml" to shared,
+            )
+        val allNames =
+            launchers.values
+                .flatten()
+                .distinct()
+                .sorted()
+        rows.sorted() shouldContainExactly allNames
+        for ((file, expected) in launchers) {
             val text = File(inventory.root, file).readLines().filterNot { it.trimStart().startsWith("#") }.joinToString("\n")
             keys
                 .findAll(text)

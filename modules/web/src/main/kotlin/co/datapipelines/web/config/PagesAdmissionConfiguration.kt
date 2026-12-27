@@ -8,6 +8,7 @@ import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.pages.DesignCompilation
 import co.datapipelines.application.pages.DesignPinLookup
 import co.datapipelines.application.pages.DesignWriter
+import co.datapipelines.application.pages.EnrolledStartup
 import co.datapipelines.application.pages.PageReleaseService
 import co.datapipelines.application.pages.SelectionService
 import co.datapipelines.application.pages.ShapeReleaseService
@@ -76,7 +77,8 @@ class PagesAdmissionConfiguration {
     fun designBrowser(
         jdbc: NamedParameterJdbcTemplate,
         guard: AuthoringGuard,
-    ): DesignBrowser = DesignBrowser(jdbc.jdbcOperations, guard.developmentPosture)
+        compatibility: DesignCompatibility,
+    ): DesignBrowser = DesignBrowser(jdbc.jdbcOperations, guard.developmentPosture, compatibility.continuity)
 
     @Bean
     @org.springframework.context.annotation.DependsOn("designCompatibility")
@@ -101,12 +103,26 @@ class PagesAdmissionConfiguration {
     @DependsOnDatabaseInitialization
     fun designCompatibility(
         startup: PagesStartup,
+        properties: PagesProperties,
         jdbc: NamedParameterJdbcTemplate,
         staged: PromotionStagedVersionRepository,
     ): DesignCompatibility {
-        check(!startup.enrolled) { "DP_PAGES_ADMISSION_MODE enrolled requires the unavailable participant verifier." }
-        val admission = DesignCompatibility(startup.verified())
-        admission.verifyRetained(jdbc.jdbcOperations, staged)
+        val supported = startup.verified()
+        val admission =
+            if (startup.enrolled) {
+                val pins = checkNotNull(properties.enrollment())
+                val authority = EnrolledStartup(pins.installation, pins.target, pins.file)
+                val continuity = authority.continuity(supported, jdbc.jdbcOperations)
+                val enrolled = DesignCompatibility(supported, continuity, authority.authority())
+                authority.verify(supported, jdbc.jdbcOperations) { enrolled.verifyRetained(jdbc.jdbcOperations, staged) }
+                enrolled
+            } else {
+                check(properties.enrollment() == null)
+                DesignCompatibility(supported).also {
+                    it.verifyStock(jdbc.jdbcOperations)
+                    it.verifyRetained(jdbc.jdbcOperations, staged)
+                }
+            }
         return admission
     }
 }

@@ -2,12 +2,15 @@ package co.datapipelines.pages
 
 import co.datapipelines.components.ComponentTemplate
 import co.datapipelines.components.LayoutTemplate
+import co.datapipelines.pages.witness.WitnessFrames
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.DynamicTest.dynamicTest
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestFactory
+import java.nio.file.Files
+import java.nio.file.Path
 
 class PagesBuildCapabilitiesParityTest {
     private val resource = requireNotNull(javaClass.getResourceAsStream(PagesCapabilities.RESOURCE)).use { it.readBytes() }
@@ -21,12 +24,31 @@ class PagesBuildCapabilitiesParityTest {
         val build = PagesCapabilities.verifyBuild(resource)
         assertEquals(templates.size, templates.toSet().size)
         assertEquals(templates.sorted(), build.catalogIds.sorted())
-        assertEquals(expected, build.schemas)
-        assertEquals(expected, build.writers)
+        assertEquals(expected + mapOf("site-metadata" to 1..1, "witness-journal" to 1..1), build.schemas)
+        assertEquals(expected + ("workspace-continuity" to 1..1), build.writers)
         for (decode in listOf(PagesCapabilities.Companion::decode, PagesCapabilities.Companion::verifyBuild)) {
             assertEquals(build.schemas, decode(resource).schemas)
             assertEquals(build.writers, decode(resource).writers)
         }
+    }
+
+    @Test
+    fun operationalProtocols() {
+        val root =
+            generateSequence(Path.of("").toAbsolutePath()) { it.parent }
+                .first { Files.isRegularFile(it.resolve("settings.gradle.kts")) }
+        val migrations = root.resolve("modules/app/src/main/resources/db/migration")
+        val migration = Files.list(migrations).use { paths -> paths.toList().single { it.fileName.toString().startsWith("V83__") } }
+        val ddl = Files.readString(migration)
+        val tables = Regex("CREATE TABLE public\\.([a-z_]+)").findAll(ddl).map { it.groupValues[1] }.toSet()
+        assertEquals(11, tables.size)
+        assertEquals(tables, OperationalInventory.tables.toSet())
+        val sql = Files.readString(root.resolve("modules/pages-store/src/main/resources/witness/v1/bootstrap.sql"))
+        val build = PagesCapabilities.verifyBuild(resource)
+        val version = build.schemas.getValue("witness-journal").single()
+        assertEquals(WitnessFrames.FORMAT, version)
+        assertEquals(true, "CHECK (protocol = $version)" in sql && "AND protocol = $version" in sql)
+        assertEquals(WorkspaceJournal.WRITER, build.writers.getValue("workspace-continuity").single())
     }
 
     @TestFactory
@@ -37,8 +59,11 @@ class PagesBuildCapabilitiesParityTest {
             "invented layout" to json.replace("\"table@1\"", "\"supplement@1\", \"table@1\""),
             "understated schema" to json.replaceFirst("[1, 2]", "[1, 1]"),
             "overstated schema" to json.replaceFirst("[1, 2]", "[1, 3]"),
-            "understated writer" to json.replaceAfter("\"writers\":", """ {"page":[1,1],"shape":[1,1]}}"""),
-            "overstated writer" to json.replaceAfter("\"writers\":", """ {"page":[1,3],"shape":[1,1]}}"""),
+            "understated writer" to json.replaceAfter("\"writers\":", json.substringAfter("\"writers\":").replace("[1, 2]", "[1, 1]")),
+            "overstated writer" to json.replaceAfter("\"writers\":", json.substringAfter("\"writers\":").replace("[1, 2]", "[1, 3]")),
+            "omitted metadata schema" to json.replace(""", "site-metadata": [1, 1]""", ""),
+            "invented witness schema" to json.replace("witness-journal", "unknown-journal"),
+            "overstated continuity writer" to json.replace(""""workspace-continuity": [1, 1]""", """"workspace-continuity": [1, 2]"""),
         ).map { (name, changed) ->
             dynamicTest(name) {
                 assertNotEquals(json, changed)

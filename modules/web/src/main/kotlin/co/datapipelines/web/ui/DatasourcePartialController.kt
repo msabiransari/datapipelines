@@ -176,13 +176,24 @@ class DatasourcePartialController(
             if (datasources.exists(datasource.name)) {
                 return refused("A datasource named '${datasource.name}' already exists.")
             }
-            datasources.save(datasource, principal.userId)
-            // The registration grant (see the constructor KDoc). Read off the row we BUILT, not
-            // the one save returned: the owner and the name are this method's own decisions, and
-            // a grant that depended on the round trip would be a second place they could differ.
-            // An INSTANCE datasource (no owner) is granted to nothing — a super admin grants it
-            // explicitly, which is the decision D-R7 wants made out loud.
-            datasource.ownerWorkspaceId?.let { owner -> grants.grantOnRegistration(datasource.name, owner, principal.userId) }
+            // #1349 A2: the registration and its grant are ONE definition write (one Pages operation over the owner, one
+            // metadata transaction), as in DatasourceCreateService: a failure between them commits neither.
+            grants.writes.definition(datasource.name, listOf(datasource.ownerWorkspaceId)) {
+                // Rechecked under the datasource key this block holds: a concurrent registration of the same name loses here.
+                if (datasources.exists(datasource.name)) {
+                    throw co.datapipelines.typesystem.DatapipelinesException(
+                        co.datapipelines.pipeline.PipelineErrorCodes.Datasource.DUPLICATE_NAME,
+                        "A datasource named '${datasource.name}' already exists.",
+                    )
+                }
+                datasources.save(datasource, principal.userId)
+                // The registration grant (see the constructor KDoc). Read off the row we BUILT, not
+                // the one save returned: the owner and the name are this method's own decisions, and
+                // a grant that depended on the round trip would be a second place they could differ.
+                // An INSTANCE datasource (no owner) is granted to nothing — a super admin grants it
+                // explicitly, which is the decision D-R7 wants made out loud.
+                datasource.ownerWorkspaceId?.let { owner -> grants.grantOnRegistration(datasource.name, owner, principal.userId) }
+            }
             // No HX-Redirect: a full-page navigation would discard the toast. The success
             // node lands in #register-result (its arrival closes the modal, 022/F9); the
             // refreshed list and the toast ride along out-of-band (Shape A, §5.1).

@@ -7,7 +7,9 @@ import co.datapipelines.application.promotion.DesignPromotableFamily
 import co.datapipelines.application.promotion.DesignTransferStorage
 import co.datapipelines.application.promotion.DesignWorkspaceContent
 import co.datapipelines.application.promotion.PageDependencyProvider
+import co.datapipelines.application.promotion.PromotionReceiveRepository
 import co.datapipelines.application.promotion.PromotionStagedVersionRepository
+import co.datapipelines.application.promotion.StagedVersionRecord
 import co.datapipelines.dependencies.Authority
 import co.datapipelines.dependencies.CodecLimits
 import co.datapipelines.dependencies.Deadline
@@ -36,6 +38,12 @@ import co.datapipelines.pages.PagesPresentations
 import co.datapipelines.pages.PortableDesign
 import co.datapipelines.pages.PostgresDesignRepository
 import co.datapipelines.pages.RefusingProtectedSelectionPort
+import co.datapipelines.pages.ServingParticipants
+import co.datapipelines.pages.WorkspaceContinuity
+import co.datapipelines.pages.witness.DirectoryWitness
+import co.datapipelines.pages.witness.WitnessCoordinates
+import co.datapipelines.pages.witness.WitnessIdentity
+import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.pipeline.NavigationRequest
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineRepository
@@ -47,14 +55,24 @@ import io.kotest.matchers.shouldBe
 import io.mockk.mockk
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.jdbc.datasource.DriverManagerDataSource
 import org.springframework.transaction.support.TransactionTemplate
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.Path
+import java.time.Instant
 import java.util.UUID
 
 /** Commands and ingress share the shipped schema but use distinct workspace identities and writer transactions. */
 class DesignCommandsPostgresTest {
+    @TempDir
+    lateinit var protectedDirectory: Path
+
     private val source = SharedPostgres.dataSource()
     private val jdbc = JdbcTemplate(source)
     private val named = NamedParameterJdbcTemplate(jdbc)
@@ -111,6 +129,196 @@ class DesignCommandsPostgresTest {
         landed shouldBe preview
         landed.currentVersion shouldBe 1
         return commands.portable(address, 1)
+    }
+
+    @Test
+    fun `the shared shape and page writer reserves outside JDBC and checks enrollment again before draft disclosure`() {
+        val id = WitnessIdentity(UUID.randomUUID(), UUID.randomUUID())
+        val directory = Files.createDirectory(protectedDirectory.resolve("journal"))
+        Files.createFile(directory.resolve("writer.lock"))
+        val history = DirectoryWitness(directory, id)
+        history.provision(1L, "enrolled".toByteArray())
+        val peer = WorkspaceAuthority(history)
+        val admission =
+            WorkspaceContinuity(
+                id.installation,
+                peer::observe,
+                { key ->
+                    val snapshot = ConnectionCallback { db -> ServingParticipants.captured(db, id.installation, key.workspaceId) }
+                    checkNotNull(jdbc.execute(snapshot))
+                },
+            )
+        val rules = DesignCompatibility(PagesCapabilities.verifyBuild(capabilities), admission, peer)
+        val replica = DesignWriter(MetadataWriterGuard.NONE, transaction, jdbc, DesignFleetFence(jdbc, 4), rules)
+        val operations = DesignCommands(replica, compilation, rules, true, RefusingProtectedSelectionPort())
+        val scope = admission.pin(sender).scope
+        val edit = DesignEdit(shape, actor, null)
+        val virgin = history.read().head
+        (operations.validate(shape, shapeBody) is CompileResult.Compiled) shouldBe true
+        shouldThrow<DatapipelinesException> { operations.save(edit, byteArrayOf(0)) }
+        history.read().head shouldBe virgin
+        operations.save(edit, shapeBody)
+        val first = peer.ready(scope)
+        first.markers.metadata.committedSequence shouldBe 1L
+        ShapeReleaseService(operations).release(sender, shape.id, expected(shape), actor)
+        operations.save(DesignEdit(page, actor, null), faq)
+        val current = peer.ready(scope)
+        current.markers.metadata.committedSequence shouldBe 3L
+        val checked = expected(page)
+        val head = history.read().head
+        shouldThrow<DatapipelinesException> { operations.save(edit.copy(expectedDigest = "a".repeat(64)), shapeBody) }
+        history.read().head shouldBe head
+        val closed = peer.close(peer.observe(scope))
+        val denied = shouldThrow<DatapipelinesException> { operations.save(DesignEdit(page, actor, checked.digest), faq) }
+        denied.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+        shouldThrow<DatapipelinesException> { operations.validate(page, faq) }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+        expected(page) shouldBe checked
+        history.read().head shouldBe closed.deployment
+    }
+
+    @Test
+    fun `a held enrollment rejects a previously readable projection without disturbing the stock reader`() {
+        release(shape, shapeBody)
+        release(page, faq)
+        val authorityId = WitnessIdentity(UUID.randomUUID(), UUID.randomUUID())
+        val root = Files.createDirectory(protectedDirectory.resolve("history"))
+        Files.createFile(root.resolve("writer.lock"))
+        val history = DirectoryWitness(root, authorityId)
+        history.provision(1L, "enrolled".toByteArray())
+        val independent = WorkspaceAuthority(history)
+        val continuity = WorkspaceContinuity(authorityId.installation, independent::observe, { emptyMap() })
+        val browser = DesignBrowser(jdbc, true, continuity)
+        val request = NavigationRequest(sender, ReadLens.Everything, "", "", null)
+        val stable = history.read().head
+        browser.navigation(request).single().id shouldBe page.id
+        browser.count(sender) shouldBe 1
+        history.read().head shouldBe stable
+        val scope = continuity.pin(sender).scope
+        val closed = independent.close(independent.observe(scope))
+        shouldThrow<DatapipelinesException> { browser.navigation(request) }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+        shouldThrow<DatapipelinesException> { browser.count(sender) }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+        val failure = shouldThrow<DatapipelinesException> { browser.admitted(sender, page.kind, emptyMap()) }
+        failure.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+        history.read().head shouldBe closed.deployment
+        browser.count(receiver) shouldBe 0
+        DesignBrowser(jdbc, true).navigation(request).single().id shouldBe page.id
+    }
+
+    @Test
+    fun `the enrollment snapshot covers a staged-only receiver alongside a release and an unselected edit`() {
+        val child = release(shape, shapeBody)
+        val published = release(page, faq)
+        val editable = page.copy(id = UUID.randomUUID())
+        commands.save(DesignEdit(editable, actor, null), staticPage("/other"))
+        val family = provider(DesignKind.PAGE)
+        val operation = UUID.randomUUID()
+        val receipts = PromotionReceiveRepository(named)
+        receipts.insertReceive(receiver, operation, actor, "fixture", "prod", published.digest)
+        receipts.insertReceipt(receiver, operation, 1, "page", 1, published.digest, """{"step":1}""".toByteArray())
+        val encoded = family.encode(published, published.schemaFormat)
+        val staged =
+            StagedVersionRecord(
+                workspaceId = receiver,
+                family = BuiltInPromotableFamilies.PAGE.key,
+                canonicalIdentity = family.identity(OwnerScope.Workspace(receiver), published).key,
+                logicalName = published.name,
+                displayName = published.name,
+                version = published.version,
+                portableBytes = encoded,
+                bodyHash = published.digest,
+                formatVersion = published.schemaFormat,
+                pinsJson = "[]",
+                localRequirementsJson = "[]",
+                impactFactsJson = "{}",
+                sourceOperationId = operation,
+                sourceStepId = 1,
+                stagedAt = Instant.EPOCH,
+            )
+        held.insertStaged(staged)
+        val inventory = readEnrollment()
+        inventory.requireCoveredBy(PagesCapabilities.verifyBuild(capabilities))
+        inventory.active.single { it.workspace == sender && it.family == "shape" }.digest shouldBe child.digest
+        val selected = inventory.active.single { it.workspace == sender && it.family == "page" }
+        selected.digest shouldBe published.digest
+        selected.dependencies.single().digest shouldBe child.digest
+        inventory.retained.single { it.workspace == receiver } shouldBe selected.copy(workspace = receiver)
+        inventory.retained.any { it.workspace == sender && it.name != selected.name } shouldBe true
+        inventory.catalog.contains("table@1") shouldBe true
+        assertFloorRefusals(inventory)
+        try {
+            jdbc.update("UPDATE promotion_staged_version SET body_hash = repeat('f', 64) WHERE workspace_id = ?", receiver) shouldBe 1
+            shouldThrow<IllegalArgumentException> { readEnrollment() }
+        } finally {
+            jdbc.update("DELETE FROM promotion_staged_version WHERE workspace_id = ? AND source_operation_id = ?", receiver, operation)
+        }
+    }
+
+    private fun assertFloorRefusals(inventory: EnrollmentInventory) {
+        val build = capabilities.decodeToString()
+        val changes =
+            listOf(
+                build.replace("table@1", "table@9"),
+                build.replaceFirst("[1, 2]", "[2, 2]"),
+                build.replaceAfter("\"writers\":", """ {"page":[2,2],"shape":[1,1]}}"""),
+            )
+        changes.forEach { restricted ->
+            check(restricted != build)
+            shouldThrow<IllegalStateException> { inventory.requireCoveredBy(PagesCapabilities.decode(restricted.toByteArray())) }
+        }
+    }
+
+    private fun verifyFramedReply(
+        login: String,
+        password: String,
+    ) {
+        val database = URI(requireNotNull(source.url).removePrefix("jdbc:"))
+        val installation = UUID.randomUUID()
+        val pin =
+            mapOf(
+                "host" to database.host,
+                "port" to database.port.toLong(),
+                "database" to database.path.removePrefix("/"),
+                "schema" to "public",
+                "reader_credential_ref" to "dedicated",
+            )
+        val environment =
+            mapOf(
+                "DP_PAGES_INSTALLATION_ID" to installation.toString(),
+                "DP_PAGES_ENROLLMENT_READER_USER" to login,
+                "DP_PAGES_ENROLLMENT_COORDINATES" to WitnessCoordinates.encode(pin).decodeToString(),
+            )
+        val attempt = UUID.randomUUID()
+        val request = """{"format":1,"installation_id":"$installation","attempt_id":"$attempt","predecessor_digest":null}"""
+        val secret = WitnessCoordinates.encode(mapOf("username" to login, "password" to password))
+        Files.write(protectedDirectory.resolve("dedicated"), secret)
+        val frame = EnrollmentRequirementsMain.derive(environment, (request + "\n").byteInputStream(), protectedDirectory)
+        val fields = WitnessCoordinates.document(frame.takeWhile { it != '\n'.code.toByte() }.toByteArray())
+        fields["attempt_id"] shouldBe attempt.toString()
+        (fields["active_pins"] as List<*>).isNotEmpty() shouldBe true
+        (fields["rollback_pins"] as List<*>).isNotEmpty() shouldBe true
+        val peer = environment + ("DP_PAGES_ENROLLMENT_READER_USER" to "other")
+        shouldThrow<IllegalArgumentException> {
+            EnrollmentRequirementsMain.derive(peer, (request + "\n").byteInputStream(), protectedDirectory)
+        }
+    }
+
+    private fun readEnrollment(): EnrollmentInventory {
+        val user = "seed_" + UUID.randomUUID().toString().replace("-", "")
+        val key = UUID.randomUUID().toString()
+        val admin = SharedPostgres.ownerJdbc
+        admin.execute("CREATE ROLE $user LOGIN PASSWORD '$key'")
+        try {
+            admin.execute("GRANT USAGE ON SCHEMA public TO $user")
+            val relations = "public.pages, public.shapes, public.page_versions, public.shape_versions, public.promotion_staged_version"
+            admin.execute("GRANT SELECT ON $relations TO $user")
+            val privateLogin = DriverManagerDataSource(requireNotNull(source.url), user, key)
+            val snapshot = EnrollmentScanner.read(privateLogin, user)
+            verifyFramedReply(user, key)
+            return snapshot
+        } finally {
+            admin.execute("DROP OWNED BY $user")
+            admin.execute("DROP ROLE $user")
+        }
     }
 
     @Test

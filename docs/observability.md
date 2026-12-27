@@ -1,9 +1,9 @@
 # Observability Specification
 
-**Status:** v1.111 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
+**Status:** v1.112 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-21
+**Last updated:** 2026-12-27
 
 ---
 
@@ -642,6 +642,17 @@ A reusable result is computed once and bound to every execution that asked for i
 | WARN | `result.recovery_postponed` | One waiter or attempt could not be settled; the next tick retries it. The others of the pass go on, unless a store stopped answering | `of`, `id`, `error` |
 | WARN | `result.retention_cleanup_failed` | (#1287) The start-up or periodic recheck of retained results failed; the next one retries | `error` |
 
+#### 3.4AD Boot maintenance deferred by a Pages hold (#1349)
+
+On an installation enrolled for Pages, a boot or scheduled datasource write that touches a workspace under a recovery hold, or one whose continuity is pending or unverifiable, is deferred instead of failing the boot ([Deployment](deployment.md#boot-maintenance-deferred-by-a-pages-hold)). Each deferral logs one line per pass. The lines carry datasource names, workspace counts and the refusal codes (`page.recovery_hold`, `page.unavailable`), never a credential or a workspace's content.
+
+| Level | `event=` | When | Fields |
+|---|---|---|---|
+| WARN | `datasource.bootstrap_deferred` | Bootstrap entries were deferred whole, each with its credential resync and lake seed; nothing of them was written. A restart after reconciliation reruns them | `entries`, `codes`, `names` |
+| WARN | `auth.workspace.demo_deferred` | The demo workspace was not created, so its grants, content seed and published endpoints were not either and the demo is not advertised. `reason=bootstrap_entry_deferred` when a bootstrap entry was deferred, otherwise the refusal code | `reason` |
+| WARN | `lake.managed_sync_deferred` | The managed lake's definition write was deferred, with its registry backfill and the bulk grant repair. A restart reruns the sync | `datasource`, `code` |
+| WARN | `lake.managed_grant_deferred` | Pages members whose missing managed grant was deferred; the next freshness tick retries them | `datasource`, `workspaces`, `codes` |
+
 ### 3.5 Log destination
 
 - **Stdout** by default — collected by container runtime (Docker / k8s) and shipped to the operator's log aggregator (CloudWatch, Stackdriver, Loki, ELK, etc.).
@@ -980,6 +991,7 @@ This is a construction rule, not a filter — the redacting encoder covers logs,
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-27 | v1.112 | 1349 (#1349) | **§3.4AD** (new) catalogues the boot maintenance a Pages hold defers: WARN `datasource.bootstrap_deferred`, `auth.workspace.demo_deferred`, `lake.managed_sync_deferred` and `lake.managed_grant_deferred` |
 | 2026-12-21 | v1.111 | 1022 (#1022) — renumbered at merge after #1020's v1.110 | **§3.4C** gains INFO `lake.generation_retired` (`datasource`, `generation`, `trigger` with closed 13-value cause set) emitted once per actual `LAKE` generation retirement outside the pool map lock; **§3.4A** `datasource.pool_invalidated_remotely` documents bounded comparison for foreign `projection_repair` envelopes and unconditional `peer_invalidation` retirement for all other causes. |
 | 2026-12-21 | v1.110 | 1020 (#1020) — renumbered at merge after #1019's v1.109 | **§3.4Y** gains WARN `lake.maintenance.compaction_engine_failed`: an unexpected failure of a compaction run's scratch database (its open or a group's `COPY`), with the group's input bytes, the grant, the failure's class and SQL state, and one fixed category word; never the engine's text. |
 | 2026-12-21 | v1.109 | 1019 (#1019) — renumbered at merge after #1015's v1.108 | **§3.4Y** gains WARN `lake.maintenance.compaction_unavailable`: once at startup when the enabled compaction bean is built with a zero declaration ceiling (`admission.max-delivery-bytes × staging-expansion-factor` equals `scratch-bytes`), with `ceiling_bytes`, `scratch_bytes`, `max_delivery_bytes` and `staging_expansion_factor`. |

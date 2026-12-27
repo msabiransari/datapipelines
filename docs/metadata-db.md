@@ -3206,6 +3206,25 @@ instant and the update, release and discard actors and instants. A DRAFT has no 
 keeps its release time through discard and restore. Only DISCARDED versions have a discard time. Runtime DML
 includes delete for a checked draft purge.
 
+### 4.94 Pages deployment state (#1349, V83)
+
+Each `sites` row belongs to one workspace. Names are unique there. A site starts disabled.
+`site_origins` reserves a normalized authority across sites. `site_routes` pins an exact
+page version and reserves its active skeleton within the site. `site_editor_shapes` pins
+one shape version per editor type. Both version references include the workspace.
+
+`site_assets` holds verified immutable bytes. `site_release_assets` pins a hash for a
+specific release or branding revision. Remove pins before collection. `site_static_sizes`
+caches either an exact count or overflow for each route version and input digest. Remove
+obsolete measurements before changing the route version. Deleting the route clears its cache.
+`site_exposure_grants` stores the local authorization inputs for a pinned shape.
+
+`site_content_stores` reserves a database and schema for one workspace. Keep retired
+bindings. `site_continuity` identifies the installation and records the committed sequence,
+metadata epoch and optional binding and generation. Under its workspace lock, append a
+`site_operations` receipt for each consumed sequence. The runtime login can read and
+insert receipts. It cannot delete sites, bindings or continuity markers.
+
 ## 5. Index Strategy Summary
 
 **This table is generated from §4 and must contain nothing §4 does not create.** Two kinds of entry appear:
@@ -3346,6 +3365,27 @@ includes delete for a checked draft purge.
 | `page_versions` | `pk_page_versions` | via PK | object and version |
 | `page_versions` | `uq_page_versions_scope` | via UNIQUE | workspace, object and version for current pointer |
 | `page_versions` | `uq_page_versions_draft` | partial unique | one draft per workspace and object |
+| `site_assets` | `site_assets_pkey` | via PK | pkey |
+| `site_content_stores` | `site_content_stores_binding_id_key` | via UNIQUE | binding id |
+| `site_content_stores` | `site_content_stores_database_identity_schema_name_key` | via UNIQUE | database identity schema name |
+| `site_content_stores` | `site_content_stores_pkey` | via PK | pkey |
+| `site_content_stores` | `site_content_stores_workspace_id_binding_id_key` | via UNIQUE | workspace id binding id |
+| `site_continuity` | `site_continuity_pkey` | via PK | pkey |
+| `site_editor_shapes` | `site_editor_shapes_pkey` | via PK | pkey |
+| `site_exposure_grants` | `site_exposure_grants_pkey` | via PK | pkey |
+| `site_operations` | `site_operations_pkey` | via PK | pkey |
+| `site_operations` | `site_operations_workspace_id_reserved_sequence_key` | via UNIQUE | workspace id reserved sequence |
+| `site_origins` | `idx_site_origins_site` | explicit | idx site origins site |
+| `site_origins` | `site_origins_pkey` | via PK | pkey |
+| `site_release_assets` | `uq_site_release_assets_owner` | via UNIQUE | uq site release assets owner |
+| `site_routes` | `idx_site_routes_page` | explicit | idx site routes page |
+| `site_routes` | `site_routes_pkey` | via PK | pkey |
+| `site_routes` | `site_routes_site_id_page_id_exposed_version_key` | via UNIQUE | site id page id exposed version |
+| `site_routes` | `uq_site_routes_active` | partial unique | uq site routes active |
+| `site_static_sizes` | `site_static_sizes_pkey` | via PK | pkey |
+| `sites` | `sites_pkey` | via PK | pkey |
+| `sites` | `sites_workspace_id_id_key` | via UNIQUE | workspace id id |
+| `sites` | `sites_workspace_id_name_key` | via UNIQUE | workspace id name |
 | `dashboard_versions` | `dashboard_versions_pkey` | via PK | `(dashboard_id, version)` — every version read |
 | `dashboard_versions` | `uq_dashboard_versions_one_draft` | explicit (partial, unique) | V42: the one-DRAFT rule ([§4.31](#431-dashboard_versions)) |
 | `dashboard_versions` | `idx_dashboard_versions_pins` | explicit (GIN, expression) | V46 (#331): the pins path the containment probe reads — `body_json -> 'visualizations' @> :probe` — as a bitmap index scan (the visualization purge/discard/restore guards and `visualizations_get`'s `used_by`); the batched page answer reads the pins whole and does not use it |
@@ -3547,6 +3587,17 @@ table and the test's expected-table list in the same commit.
 | `shape_versions` | promotable | Shape | exact released version | `(object_id, version)` | Transfer released bytes and pins only. Release through `ShapeReleaseService`. |
 | `pages` | promotable | Page | scoped permanent name | `(workspace_id, name)` | The receiver owns current selection and revision. Release through `PageReleaseService`. |
 | `page_versions` | promotable | Page | exact released version | `(object_id, version)` | Transfer released bytes and pins only. Release through `PageReleaseService`. |
+| `site_content_stores` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
+| `sites` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
+| `site_origins` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
+| `site_routes` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
+| `site_editor_shapes` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
+| `site_static_sizes` | derived | Site | — | — | Deployment-specific Pages state (V83). |
+| `site_assets` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
+| `site_release_assets` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
+| `site_exposure_grants` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
+| `site_continuity` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
+| `site_operations` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
 | `dashboard_versions` | promotable | Dashboard | per-dashboard `version` — global identity, preserved on import (D5) | `(id, version)` | The artifacts; an export carries its pinned visualizations and REFERENCES its pipelines and set (spec §12) |
 | `visualization_test_runs` | environment-local | Visualization | — | — | Test evidence qualifies a release in the environment that ran it; the released version travels, its evidence does not |
 | `visualization_test_screenshots` | environment-local | Visualization | — | — | A run's image — the run's classification |
@@ -3935,7 +3986,9 @@ A pre-V69 binary does not ignore bindings whose key belongs to another workspace
 
 ### 7.9 The privilege split (V70, #1236)
 
-Two logins use this database. Anything that could run SQL as the first used to be able to drop a table, disable a trigger or rewrite the migration history; now it can read and write rows and nothing else.
+The optional Pages enrollment reader has CONNECT, public schema USAGE and SELECT on exactly `pages`, `shapes`, `page_versions`, `shape_versions` and `promotion_staged_version`. The administrator verifies effective grants as the reader before rotating its password. Keep the PostgreSQL system identifier, target and role OID in the operator record across restore. Follow deployment §4.1.1 for initial provisioning and rotation.
+
+Two logins serve the application and its migrations. Anything that could run SQL as the first used to be able to drop a table, disable a trigger or rewrite the migration history; now it can read and write rows and nothing else.
 
 | Login | Key | Signs in | May |
 |---|---|---|---|

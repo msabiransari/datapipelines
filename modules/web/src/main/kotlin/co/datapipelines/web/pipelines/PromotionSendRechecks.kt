@@ -93,6 +93,7 @@ internal class PromotionSendRechecks(
             try {
                 step.releases.map { payloads.stepEntryOf(workspaceId, step.family, it, formatVersion) }
             } catch (e: DatapipelinesException) {
+                if (PromotionSendFence.withholds(e)) throw e
                 val stopped =
                     PromotionRun.StoppedStep(idx + 1, step, PromotionStepOutcome.SourceFailed(e.code, e.message ?: e.code))
                 return DraftOutcome.Failed(
@@ -241,6 +242,7 @@ internal class PromotionSendRechecks(
             try {
                 payloads.stepEntryOf(workspaceId, family, unplanned, formatVersion)
             } catch (e: DatapipelinesException) {
+                if (PromotionSendFence.withholds(e)) throw e
                 return PromotionStepOutcome.SourceFailed(e.code, e.message ?: e.code)
             }
         val what =
@@ -296,10 +298,22 @@ internal class PromotionSendRechecks(
             try {
                 payloads.stepEntryOf(workspaceId, step.family, release, savedPush.step.formatVersion)
             } catch (e: DatapipelinesException) {
+                if (PromotionSendFence.withholds(e)) throw e
                 return PromotionStepOutcome.SourceFailed(e.code, e.message ?: e.code)
             }
         }
         return null
+    }
+
+    /** The saved digests and pins of [savedPush] against what this source stores now (#1349: its pin changed since planning). */
+    fun savedDrift(
+        workspaceId: UUID,
+        savedPush: PromotionSendState.StoredPush,
+    ): PromotionStepOutcome.SourceFailed? {
+        val family = FamilyKey(savedPush.step.family)
+        return savedPush.step.entries.firstNotNullOfOrNull { entry ->
+            sourceDrift(workspaceId, family, savedPush.step.formatVersion, LogicalObjectKey(entry.identity), entry)
+        }
     }
 
     private companion object {
