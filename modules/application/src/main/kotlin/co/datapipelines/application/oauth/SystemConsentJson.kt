@@ -18,6 +18,10 @@ import java.time.Instant
 internal object SystemConsentJson {
     private val mapper = ObjectMapper()
     private val nodes = JsonNodeFactory.instance
+    private const val FACTOR_EPOCH = "factor_epoch"
+    private const val REVOCATION_EPOCH = "revocation_epoch"
+
+    /** The keys of a confirmation besides the sign-in's account, which is exactly one of the two keys above. */
     private val CONSENT_KEYS =
         setOf(
             "authorization_id",
@@ -25,7 +29,6 @@ internal object SystemConsentJson {
             "family_id",
             "member_id",
             "ceremony_id",
-            "factor_epoch",
             "selectors",
             "audience",
             "origin_authority_id",
@@ -51,12 +54,13 @@ internal object SystemConsentJson {
                 .put("family_id", consent.familyId.toString())
                 .put("member_id", consent.member.userId.toString())
                 .put("ceremony_id", consent.member.ceremonyId.toString())
-                .put("factor_epoch", consent.member.factorEpoch)
                 .put("audience", consent.audience)
                 .put("origin_authority_id", consent.originAuthorityId.toString())
                 .put("origin_authority_revision", consent.originAuthorityRevision)
                 .put("backend_key_revision", consent.backendKeyRevision)
                 .put("expires_at", consent.expiresAt.toString())
+        consent.member.factorEpoch?.let { node.put(FACTOR_EPOCH, it) }
+        consent.member.revocationEpoch?.let { node.put(REVOCATION_EPOCH, it) }
         node.set<JsonNode>("selectors", selectorNode(consent.selectors))
         node.set<JsonNode>("origin", partyNode(consent.origin))
         node.set<JsonNode>("backend", partyNode(consent.backend))
@@ -64,12 +68,13 @@ internal object SystemConsentJson {
     }
 
     fun of(node: JsonNode): LockedSystemConsent {
-        node.requireClosed(CONSENT_KEYS)
+        val account = if (node.has(FACTOR_EPOCH)) FACTOR_EPOCH else REVOCATION_EPOCH
+        node.requireClosed(CONSENT_KEYS + account)
         return LockedSystemConsent(
             authorizationId = node.uuid("authorization_id"),
             authorizationRevision = node.revision("authorization_revision"),
             familyId = node.uuid("family_id"),
-            member = SystemSubject.Member(node.uuid("member_id"), node.uuid("ceremony_id"), node.count("factor_epoch")),
+            member = memberOf(node, account),
             selectors = selectorsOf(node.path("selectors")),
             audience = node.text("audience"),
             originAuthorityId = node.uuid("origin_authority_id"),
@@ -131,6 +136,20 @@ internal object SystemConsentJson {
     }
 
     private fun JsonNode.count(name: String): Int = Math.toIntExact(revision(name))
+
+    private fun memberOf(
+        node: JsonNode,
+        account: String,
+    ): SystemSubject.Member {
+        val epoch = node.count(account)
+        val verified = account == FACTOR_EPOCH
+        return SystemSubject.Member(
+            node.uuid("member_id"),
+            node.uuid("ceremony_id"),
+            factorEpoch = epoch.takeIf { verified },
+            revocationEpoch = epoch.takeUnless { verified },
+        )
+    }
 
     private fun JsonNode.requireClosed(keys: Set<String>) {
         require(isObject && fieldNames().asSequence().toSet() == keys) { "A pinned confirmation is complete and closed" }

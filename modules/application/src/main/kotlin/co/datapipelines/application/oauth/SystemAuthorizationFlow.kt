@@ -20,7 +20,6 @@ import co.datapipelines.authorization.RegistrySide
 import co.datapipelines.authorization.SideClearance
 import co.datapipelines.authorization.SystemGrantScope
 import co.datapipelines.authorization.SystemMintAuthority
-import co.datapipelines.authorization.SystemSubject
 import co.datapipelines.authorization.VerifiedEntryRequest
 import java.time.Instant
 import java.util.UUID
@@ -279,7 +278,7 @@ internal class SystemAuthorizationFlow(
         val client = parts.checks.requireClient(wanted.clientId, wanted.incarnation, active.ownerEpochs, denied)
         val pins = entry()
         parts.checks.requireProvider(login, pins, denied)
-        val member = SystemSubject.Member(signIn.pin.memberId, signIn.pin.ceremonyId, signIn.pin.factorEpoch)
+        val member = signIn.pin.member()
         val authority = active.access.resolveForMint(client, member, wanted.resource, wanted.workspaceId).orStop(denied)
         parts.checks.requireAdmission(authority, SystemMintRequest(client, member, wanted.workspaceId), denied)
         if (authority.scope != SystemGrantScope.WORKSPACE) refuse(denied, "scope_not_interactive")

@@ -238,7 +238,9 @@ ALTER TABLE public.auth_system_entries
 -- 2. System sign-in ceremonies and the authorities they originate
 -- ---------------------------------------------------------------------------
 
--- One completed management MFA sign-in. Every reissue of its cookie keeps this id and this absolute expiry.
+-- One completed management sign-in. It proved a verified authenticator at its factor epoch or, where MFA is not required
+-- (#1417), no authenticator, with the member's revocation epoch at the primary step (0 with no factor row). Exactly one of
+-- the two is set and never changes. Every reissue of its cookie keeps this id, this account and this absolute expiry.
 CREATE TABLE public.oauth_system_ceremonies (
     id                UUID        NOT NULL,
     member_id         UUID        NOT NULL,
@@ -246,7 +248,8 @@ CREATE TABLE public.oauth_system_ceremonies (
     login_method      TEXT        NOT NULL,
     provider_id       UUID        NULL,
     provider_revision BIGINT      NULL,
-    factor_epoch      INTEGER     NOT NULL,
+    factor_epoch      INTEGER     NULL,
+    revocation_epoch  INTEGER     NULL,
     state             TEXT        NOT NULL DEFAULT 'LIVE',
     revision          BIGINT      NOT NULL DEFAULT 1,
     created_at        TIMESTAMPTZ NOT NULL,
@@ -272,8 +275,12 @@ CREATE TABLE public.oauth_system_ceremonies (
         OR (state = 'CLOSED' AND closed_at IS NOT NULL AND receipt_id IS NOT NULL
             AND close_cause IN ('logout', 'factor_replaced', 'factor_reset', 'expired'))
     ),
+    CONSTRAINT chk_oauth_system_ceremonies_account CHECK (
+        num_nulls(factor_epoch, revocation_epoch) = 1
+        AND (factor_epoch IS NULL OR factor_epoch >= 1) AND (revocation_epoch IS NULL OR revocation_epoch >= 0)
+    ),
     CONSTRAINT chk_oauth_system_ceremonies_revisions CHECK (
-        factor_epoch >= 1 AND revision >= 1 AND (provider_revision IS NULL OR provider_revision >= 1)
+        revision >= 1 AND (provider_revision IS NULL OR provider_revision >= 1)
     ),
     CONSTRAINT chk_oauth_system_ceremonies_expiry CHECK (expires_at > created_at)
 );
@@ -419,11 +426,12 @@ CREATE TABLE public.oauth_attempts (
     workspace_id           UUID        NULL,
     pins_json              JSONB       NOT NULL,
     selectors_json         JSONB       NULL,
-    -- The login this attempt waits for: its MFA pre-session, then the verified member and sign-in.
+    -- The login this attempt waits for: its pre-session, then the member and the sign-in with its account.
     challenge_id           UUID        NULL,
     member_id              UUID        NULL,
     ceremony_id            UUID        NULL,
     factor_epoch           INTEGER     NULL,
+    revocation_epoch       INTEGER     NULL,
     authorization_epoch    BIGINT      NOT NULL,
     state                  TEXT        NOT NULL DEFAULT 'PENDING',
     revision               BIGINT      NOT NULL DEFAULT 1,
@@ -462,8 +470,9 @@ CREATE TABLE public.oauth_attempts (
             OR (jsonb_typeof(selectors_json) = 'object' AND octet_length(selectors_json::text) <= 4096))
     ),
     CONSTRAINT chk_oauth_attempts_member CHECK (
-        (member_id IS NULL AND ceremony_id IS NULL AND factor_epoch IS NULL)
-        OR (member_id IS NOT NULL AND ceremony_id IS NOT NULL AND factor_epoch IS NOT NULL AND factor_epoch >= 1)
+        (member_id IS NULL AND ceremony_id IS NULL AND num_nulls(factor_epoch, revocation_epoch) = 2)
+        OR (member_id IS NOT NULL AND ceremony_id IS NOT NULL AND num_nulls(factor_epoch, revocation_epoch) = 1
+            AND (factor_epoch IS NULL OR factor_epoch >= 1) AND (revocation_epoch IS NULL OR revocation_epoch >= 0))
     ),
     CONSTRAINT chk_oauth_attempts_state CHECK (
         (state = 'PENDING' AND consumed_at IS NULL)
@@ -493,6 +502,7 @@ CREATE TABLE public.oauth_families (
     subject_user_id        UUID        NOT NULL,
     ceremony_id            UUID        NULL,
     factor_epoch           INTEGER     NULL,
+    revocation_epoch       INTEGER     NULL,
     authority_id           UUID        NULL,
     authorization_id       UUID        NULL,
     authorization_revision BIGINT      NULL,
@@ -520,14 +530,14 @@ CREATE TABLE public.oauth_families (
     CONSTRAINT fk_oauth_families_backend FOREIGN KEY (backend_client_id)
         REFERENCES public.oauth_system_clients (id) ON DELETE RESTRICT,
     CONSTRAINT chk_oauth_families_kind CHECK (
-        (kind = 'code_child' AND ceremony_id IS NOT NULL AND factor_epoch IS NOT NULL
+        (kind = 'code_child' AND ceremony_id IS NOT NULL AND num_nulls(factor_epoch, revocation_epoch) = 1
             AND authority_id IS NULL AND authorization_id IS NULL AND authorization_revision IS NULL
             AND backend_client_id IS NULL AND generation = 0 AND subject_token_id IS NULL)
-        OR (kind = 'consent' AND ceremony_id IS NOT NULL AND factor_epoch IS NOT NULL
+        OR (kind = 'consent' AND ceremony_id IS NOT NULL AND num_nulls(factor_epoch, revocation_epoch) = 1
             AND authority_id IS NOT NULL AND authorization_id IS NOT NULL AND authorization_revision IS NOT NULL
             AND backend_client_id IS NOT NULL AND generation >= 0
             AND (generation = 0) = (subject_token_id IS NULL))
-        OR (kind = 'service' AND ceremony_id IS NULL AND factor_epoch IS NULL
+        OR (kind = 'service' AND ceremony_id IS NULL AND num_nulls(factor_epoch, revocation_epoch) = 2
             AND authority_id IS NULL AND authorization_id IS NULL AND authorization_revision IS NULL
             AND backend_client_id IS NULL AND generation = 0 AND subject_token_id IS NULL)
     ),
@@ -539,7 +549,7 @@ CREATE TABLE public.oauth_families (
             'sign_in_closed', 'expired'))
     ),
     CONSTRAINT chk_oauth_families_revisions CHECK (
-        revision >= 1 AND (factor_epoch IS NULL OR factor_epoch >= 1)
+        revision >= 1 AND (factor_epoch IS NULL OR factor_epoch >= 1) AND (revocation_epoch IS NULL OR revocation_epoch >= 0)
         AND (authorization_revision IS NULL OR authorization_revision >= 1)
     ),
     CONSTRAINT chk_oauth_families_expiry CHECK (expires_at > created_at)
@@ -568,7 +578,8 @@ CREATE TABLE public.oauth_codes (
     entry_id            UUID        NOT NULL,
     member_id           UUID        NOT NULL,
     ceremony_id         UUID        NOT NULL,
-    factor_epoch        INTEGER     NOT NULL,
+    factor_epoch        INTEGER     NULL,
+    revocation_epoch    INTEGER     NULL,
     workspace_id        UUID        NOT NULL,
     admission_id        UUID        NOT NULL,
     -- Pickup codes only: the confirmation whose generation the redemption advances.
@@ -621,8 +632,12 @@ CREATE TABLE public.oauth_codes (
         OR (state = 'CONSUMED' AND consumed_at IS NOT NULL AND (purpose <> 'ordinary' OR minted_family_id IS NOT NULL))
         OR (state = 'CLOSED' AND consumed_at IS NOT NULL AND minted_family_id IS NULL)
     ),
+    CONSTRAINT chk_oauth_codes_account CHECK (
+        num_nulls(factor_epoch, revocation_epoch) = 1
+        AND (factor_epoch IS NULL OR factor_epoch >= 1) AND (revocation_epoch IS NULL OR revocation_epoch >= 0)
+    ),
     CONSTRAINT chk_oauth_codes_revisions CHECK (
-        client_incarnation >= 1 AND factor_epoch >= 1 AND authorization_epoch >= 1 AND revision >= 1
+        client_incarnation >= 1 AND authorization_epoch >= 1 AND revision >= 1
     ),
     CONSTRAINT chk_oauth_codes_expiry CHECK (
         expires_at > created_at AND expires_at <= created_at + INTERVAL '10 minutes'
@@ -657,6 +672,7 @@ CREATE TABLE public.oauth_grants (
     admission_revision  BIGINT      NOT NULL,
     ceremony_id         UUID        NULL,
     factor_epoch        INTEGER     NULL,
+    revocation_epoch    INTEGER     NULL,
     entry_id            UUID        NULL,
     provider_id         UUID        NULL,
     client_kid          TEXT        NULL,
@@ -700,16 +716,16 @@ CREATE TABLE public.oauth_grants (
     CONSTRAINT chk_oauth_grants_type CHECK (
         (grant_type IN ('authorization_code', 'delegation_subject')
             AND code_id IS NOT NULL AND parent_grant_id IS NULL AND principal_type = 'human'
-            AND ceremony_id IS NOT NULL AND factor_epoch IS NOT NULL AND entry_id IS NOT NULL
+            AND ceremony_id IS NOT NULL AND num_nulls(factor_epoch, revocation_epoch) = 1 AND entry_id IS NOT NULL
             AND provider_id IS NOT NULL AND client_kid IS NULL
             AND (grant_type = 'delegation_subject') = (generation IS NOT NULL))
         OR (grant_type = 'token_exchange'
             AND code_id IS NULL AND parent_grant_id IS NOT NULL AND principal_type = 'human'
-            AND ceremony_id IS NOT NULL AND factor_epoch IS NOT NULL AND entry_id IS NOT NULL
+            AND ceremony_id IS NOT NULL AND num_nulls(factor_epoch, revocation_epoch) = 1 AND entry_id IS NOT NULL
             AND provider_id IS NOT NULL AND client_kid IS NOT NULL AND generation IS NOT NULL)
         OR (grant_type = 'client_credentials'
             AND code_id IS NULL AND parent_grant_id IS NULL AND principal_type = 'service'
-            AND ceremony_id IS NULL AND factor_epoch IS NULL AND entry_id IS NULL
+            AND ceremony_id IS NULL AND num_nulls(factor_epoch, revocation_epoch) = 2 AND entry_id IS NULL
             AND provider_id IS NULL AND client_kid IS NOT NULL AND generation IS NULL)
     ),
     CONSTRAINT chk_oauth_grants_scope CHECK (
@@ -729,7 +745,8 @@ CREATE TABLE public.oauth_grants (
     ),
     CONSTRAINT chk_oauth_grants_revisions CHECK (
         client_incarnation >= 1 AND owner_epoch >= 1 AND admission_revision >= 1 AND authorization_epoch >= 1
-        AND revision >= 1 AND (factor_epoch IS NULL OR factor_epoch >= 1) AND (generation IS NULL OR generation >= 1)
+        AND revision >= 1 AND (factor_epoch IS NULL OR factor_epoch >= 1)
+        AND (revocation_epoch IS NULL OR revocation_epoch >= 0) AND (generation IS NULL OR generation >= 1)
     ),
     CONSTRAINT chk_oauth_grants_expiry CHECK (
         expires_at > issued_at AND expires_at <= issued_at + INTERVAL '15 minutes'

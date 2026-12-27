@@ -97,7 +97,7 @@ class ExecutionStreamAuthorityTest {
     ) {
         every { users.isActive(userId) } returns true
         every { users.snapshot(userId) } returns userRow(isAdmin)
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } returns
             LiveSessionAuthority(
                 userId = userId,
                 isActive = true,
@@ -384,7 +384,9 @@ class ExecutionStreamAuthorityTest {
         liveUser(factorStatus = MfaFactorStatus.ACTIVE, factorEpoch = 1)
         authority().verdict(subscriberAtOpen(mfaEpoch = null), executionId) shouldBe StreamVerdict.REVOKED
 
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } throws DataAccessResourceFailureException("primary down")
+        every {
+            mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any())
+        } throws DataAccessResourceFailureException("primary down")
         authority().verdict(subscriberAtOpen(mfaEpoch = 1), executionId) shouldBe StreamVerdict.REVOKED
     }
 

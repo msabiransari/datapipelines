@@ -425,7 +425,9 @@ class OidcSuccessHandler(
             refuseInactive(user.id, request, response)
             return null
         }
-        mfaService.primaryOnlyLogin(user, LoginMethod.OIDC, registrationId, pin, provisioned.bindingPin)?.let { return it }
+        mfaService
+            .primaryOnlyLogin(user, LoginMethod.OIDC, registrationId, pin, provisioned.bindingPin, AttemptCookie.read(request))
+            ?.let { return it }
         response.addCookie(MfaTokens.clearedSessionCookie(authProperties))
         val started =
             mfaService.beginPrimaryLogin(

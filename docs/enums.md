@@ -1,6 +1,6 @@
 # Enumerations Reference
 
-**Status:** v1.95 (living document — updated as enums evolve)
+**Status:** v1.96 (living document — updated as enums evolve)
 **Owner:** datapipelines.co core
 **Purpose:** Single source of truth for every enum value used across the system. Prevents spelling drift across specs and across the codebase.
 
@@ -1553,6 +1553,7 @@ Stored without a constant of their own:
 | `oauth_revocations.state` | `PENDING`, `SETTLED`, `CONFLICT` |
 | `oauth_revocations.origin_kind` | System: `client`, `member`, `administrator`, `host`. Business: `client`, `human`, `host` |
 | `oauth_system_ceremonies.state`, `oauth_system_origin_authorities.state` | `LIVE`, `CLOSED`; `LIVE`, `ENDED` |
+| The sign-in account: `factor_epoch`, `revocation_epoch` of `oauth_system_ceremonies`, `oauth_attempts`, `oauth_families`, `oauth_codes`, `oauth_grants` | Exactly one on a member's row: `factor_epoch` (1 or more) when an authenticator code was verified, or `revocation_epoch` (0 or more) when none was, because MFA was not required (#1417). Neither on a service row |
 | `oauth_system_origin_authorities.end_cause` | `member_withdrawal`, `sign_in_closed`, `factor_changed`, `pin_changed` |
 | `oauth_system_clients.kind` | `browser`, `native`, `confidential`, `delegation` |
 | `oauth_system_clients.profile` | `serving_browser`, `serving_native`, `serving_service`, `serving_delegation`, `mcp_browser`, `mcp_native`, `mcp_service`, `promotion_peer` (reserved) |
@@ -1587,6 +1588,7 @@ The closed set of `datapipelines.scheduled_jobs.tick_failed` ([Observability §4
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-27 | v1.96 | 1239 round 3 (#1239) | §65: the two kinds of sign-in account a record and its rows hold, and that a record without a verified code holds `revocation_epoch`. |
 | 2026-12-27 | v1.95 | local sign-in (#1417) | §15: `auth.login.success` carries `authenticator_verified` (`true`/`false`) in its details. |
 | 2026-12-27 | v1.94 | 1239 round 2 (#1239, OAuth grants) | **§65** names the two purposes of a Business sign-in attempt and where the shapes of `oauth_internal` are listed. **§66** gains `provider_metadata_renewal` (#1411), missing since the two changes met. |
 | 2026-12-26 | v1.93 | 1239 (#1239, OAuth grants) | New **§65**: the states, causes, triggers and origins of the OAuth tables, with the stored-only `oauth_internal` proof kind. New **§66** `ScheduledJob`, with `oauth_retention`. §15 gains the OAuth audit events; §64 the protocol session states. |

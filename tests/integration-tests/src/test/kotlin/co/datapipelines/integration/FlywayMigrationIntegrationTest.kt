@@ -3758,6 +3758,8 @@ class FlywayMigrationIntegrationTest {
                 "chk_oauth_attempts_request",
                 "chk_oauth_attempts_revisions",
                 "chk_oauth_attempts_state",
+                // #1239 round 3 — a code holds exactly one account of its sign-in: a factor or a revocation epoch.
+                "chk_oauth_codes_account",
                 "chk_oauth_codes_digest",
                 "chk_oauth_codes_expiry",
                 "chk_oauth_codes_pins",
@@ -3809,6 +3811,8 @@ class FlywayMigrationIntegrationTest {
                 "chk_oauth_system_admissions_revision",
                 "chk_oauth_system_admissions_scope",
                 "chk_oauth_system_admissions_state",
+                // #1239 round 3 — a sign-in record holds exactly one account: a factor or a revocation epoch.
+                "chk_oauth_system_ceremonies_account",
                 "chk_oauth_system_ceremonies_closed",
                 "chk_oauth_system_ceremonies_expiry",
                 "chk_oauth_system_ceremonies_method",

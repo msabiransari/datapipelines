@@ -106,7 +106,7 @@ internal class SystemGrantJudge(
             val login = requireNotNull(pins.login) { "a member's grant pins its login" }
             requireNotNull(pins.entry) { "a member's grant pins its entry" }
             val ceremony = parts.checks.requireLiveSignIn(entry.signIn, login, DEAD)
-            return Holder(SystemSubject.Member(entry.signIn.memberId, entry.signIn.ceremonyId, entry.signIn.factorEpoch), ceremony)
+            return Holder(entry.signIn.member(), ceremony)
         }
         val service =
             SystemSubject.Service(

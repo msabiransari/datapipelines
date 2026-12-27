@@ -103,20 +103,27 @@ internal class OauthLiveDelegation(
     private fun confirm() {
         val authority =
             installation.owner.queryForMap(
-                "SELECT a.id, a.revision, a.ceremony_id, c.factor_epoch FROM public.oauth_system_origin_authorities a " +
+                "SELECT a.id, a.revision, a.ceremony_id, c.factor_epoch, c.revocation_epoch " +
+                    "FROM public.oauth_system_origin_authorities a " +
                     "JOIN public.oauth_system_ceremonies c ON c.id = a.ceremony_id " +
                     "WHERE a.member_id = ? AND a.client_id = ? AND a.action = ? AND a.state = 'LIVE'",
                 person.id,
                 person.client,
                 OauthLiveInstallation.WRITE,
             )
-        val pin = SignInPin(person.id, authority["ceremony_id"] as UUID, authority["factor_epoch"] as Int)
+        val pin =
+            SignInPin(
+                person.id,
+                authority["ceremony_id"] as UUID,
+                authority["factor_epoch"] as Int?,
+                authority["revocation_epoch"] as Int?,
+            )
         val consent =
             LockedSystemConsent(
                 authorizationId = UUID.randomUUID(),
                 authorizationRevision = 1,
                 familyId = UUID.randomUUID(),
-                member = SystemSubject.Member(pin.memberId, pin.ceremonyId, pin.factorEpoch),
+                member = SystemSubject.Member(pin.memberId, pin.ceremonyId, pin.factorEpoch, pin.revocationEpoch),
                 selectors = selectors,
                 audience = OauthLiveClient.RESOURCE,
                 originAuthorityId = authority["id"] as UUID,

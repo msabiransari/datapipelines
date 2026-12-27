@@ -5,6 +5,7 @@ import org.springframework.jdbc.core.namedparam.MapSqlParameterSource
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.sql.ResultSet
 import java.sql.Timestamp
+import java.sql.Types
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.UUID
@@ -60,9 +61,10 @@ class SystemConsentFamilyRepository(
             )
         if (linked != 1) return false
         jdbc.update(
-            "INSERT INTO public.oauth_families (id, kind, client_id, subject_user_id, ceremony_id, factor_epoch, authority_id, " +
-                "authorization_id, authorization_revision, backend_client_id, created_at, expires_at) VALUES (:id, 'consent', :client, " +
-                ":member, :ceremony, :epoch, :authority, :authorization, :authorizationRevision, :backend, " +
+            "INSERT INTO public.oauth_families (id, kind, client_id, subject_user_id, ceremony_id, factor_epoch, revocation_epoch, " +
+                "authority_id, authorization_id, authorization_revision, backend_client_id, created_at, expires_at) VALUES (:id, " +
+                "'consent', :client, :member, :ceremony, :epoch, :revocationEpoch, :authority, :authorization, :authorizationRevision, " +
+                ":backend, " +
                 "pg_catalog.clock_timestamp(), :expiresAt)",
             parameters(family),
         )
@@ -82,7 +84,7 @@ class SystemConsentFamilyRepository(
         jdbc
             .query(
                 "SELECT id, authorization_id, authorization_revision, authority_id, client_id, backend_client_id, subject_user_id, " +
-                    "ceremony_id, factor_epoch, generation, subject_token_id, expires_at, " +
+                    "ceremony_id, factor_epoch, revocation_epoch, generation, subject_token_id, expires_at, " +
                     "(state = 'OPEN' AND expires_at > pg_catalog.clock_timestamp()) AS live FROM public.oauth_families WHERE $where",
                 mapOf("id" to id),
                 MAPPER,
@@ -138,7 +140,8 @@ class SystemConsentFamilyRepository(
             .addValue("backend", family.backendClientId)
             .addValue("member", family.signIn.memberId)
             .addValue("ceremony", family.signIn.ceremonyId)
-            .addValue("epoch", family.signIn.factorEpoch)
+            .addValue("epoch", family.signIn.factorEpoch, Types.INTEGER)
+            .addValue("revocationEpoch", family.signIn.revocationEpoch, Types.INTEGER)
             .addValue("expiresAt", Timestamp.from(family.expiresAt))
 
     private companion object {
@@ -151,12 +154,7 @@ class SystemConsentFamilyRepository(
                     authorityId = rs.getObject("authority_id", UUID::class.java),
                     originClientId = rs.getObject("client_id", UUID::class.java),
                     backendClientId = rs.getObject("backend_client_id", UUID::class.java),
-                    signIn =
-                        SignInPin(
-                            memberId = rs.getObject("subject_user_id", UUID::class.java),
-                            ceremonyId = rs.getObject("ceremony_id", UUID::class.java),
-                            factorEpoch = rs.getInt("factor_epoch"),
-                        ),
+                    signIn = SignInPin.read(rs, "subject_user_id", "ceremony_id"),
                     generation = rs.getLong("generation"),
                     subjectTokenId = rs.getObject("subject_token_id", UUID::class.java),
                     live = rs.getBoolean("live"),

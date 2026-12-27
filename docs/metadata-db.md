@@ -1,6 +1,6 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.112 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.113 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
 **Last updated:** 2026-12-26
@@ -3316,7 +3316,7 @@ none of the others until its activation.
 | `oauth_system_service_keys` | One pinned RSA public key of a confidential registration | One row per client and `kid`; a public key only. |
 | `oauth_system_delegation_keys` | One pinned RSA public key of a delegation registration | As the row above, for the delegation profile. |
 | `oauth_system_admissions` | What one person or service may reach through a client: one workspace under a role ceiling, or the System scope | One live admission per client, subject and scope. |
-| `oauth_system_ceremonies` | One completed System sign-in with its management factor, by login method and time | `LIVE` until logout, a factor replacement or reset, or its expiry closes it with the cause. Its `expires_at` is the session cookie's `exp` and is never extended. A logout has a receipt of its own (`uq_oauth_system_ceremonies_receipt`, only for the `logout` cause); one factor change names one receipt for every sign-in it ends. |
+| `oauth_system_ceremonies` | One completed System sign-in with the account it proved, by login method and time | Exactly one account (`chk_oauth_system_ceremonies_account`): `factor_epoch` (at least 1) when it verified an authenticator code, or `revocation_epoch` (at least 0, the member's `member_authenticators` revocation epoch) when MFA was not required and no code was verified. `LIVE` until logout, a factor replacement or reset, or its expiry closes it with the cause. Its `expires_at` is the session cookie's `exp` and is never extended. A logout has a receipt of its own (`uq_oauth_system_ceremonies_receipt`, only for the `logout` cause); one factor change names one receipt for every sign-in it ends. |
 | `oauth_system_origin_authorities` | One originating action authority: the member, client, scope and ceremony a grant came from | `LIVE` until a member withdrawal, a sign-in closure, a factor change or a pin change ends it. |
 | `oauth_signing_keys` | One issuer signing key of the System side (`kid` `system-<uuid>`) | At most one `SIGNING` key per token type. Only a `SIGNING` row holds sealed private bytes. |
 | `oauth_attempts` | One authorization attempt between its request and its code | Digests of locator and state only, the exact request pins, one bounded expiry. |
@@ -3329,6 +3329,13 @@ none of the others until its activation.
 | `oauth_revocation_targets` | One authority that command closes, with the F02 transition that closes it | One row per command and target. |
 | `oauth_issuer_key_commands` | One issuer key lifecycle command and its progress | A command that closes authorities names its one closure (`uq_oauth_issuer_key_commands_revocation`). |
 | `oauth_write_provenance` | The immutable actor, subject, client and grant of one admitted write | Append-only: runtime holds `SELECT, INSERT`. |
+
+**The sign-in account (#1239 round 3).** A sign-in record, and every attempt, code, family and grant pinned to it, holds the
+same one account the session cookie carries: `factor_epoch`, or `revocation_epoch` when no authenticator code was verified. It
+is copied from the record when the row is written, never recomputed and never upgraded; each table's CHECK admits exactly one
+of the two on a member row and neither on a service row (`chk_oauth_attempts_member`, `chk_oauth_codes_account`,
+`chk_oauth_families_kind`, `chk_oauth_grants_type`). A factor reset or replacement at epoch e closes every live record of the
+member below e on either column, so a record without a verified code ends with the authenticator change that makes it stale.
 
 V81 also adds `uq_users_id_kind` on `users (id, kind)`, so a reference can name a person or a service and never the other, and
 `fk_auth_system_entries_client` from [§4.97](#497-auth_system_entries-1338-v79) to the registration, `ON DELETE RESTRICT`.
@@ -5381,6 +5388,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-27 | v1.113 | V81 (#1239 round 3, edited in place) | **§4.104:** a sign-in record and every row pinned to it hold exactly one account of the sign-in: `factor_epoch`, or the new `revocation_epoch` column of `oauth_system_ceremonies`, `oauth_attempts`, `oauth_families`, `oauth_codes` and `oauth_grants` for a sign-in that verified no authenticator code (#1417). New `chk_oauth_system_ceremonies_account` and `chk_oauth_codes_account`; the member checks of attempts, families and grants admit either account. No index changes. |
 | 2026-12-26 | v1.112 | V81 / Business V7 (#1239, OAuth grants) | **§4.104, §4B, §5, §5A, §5A.1 and §7.22** add the eighteen System and seventeen Business tables of the OAuth authorization server, the protocol columns of `business_auth.sessions`, the restrictive client reference of [§4.97](#497-auth_system_entries-1338-v79), `uq_users_id_kind`, the stored-only `oauth_internal` transition proof kind and the tested rollback blocks. **§8.7** adds `member_mfa_challenges.ceremony_id`, the recorded sign-in a step-up belongs to. No existing row changes. |
 | 2026-12-24 | v1.111 | Configuration API (#1365) — renumbered at merge after #1020's v1.93 | §4.102 permits preview failures in the unreleased V80 audit table. |
 | 2026-12-23 | v1.110 | configuration refresh (#1363) — renumbered at merge after #1020's v1.93 | **§4.103** states what each time of an instance row means and which write moves it. `chk_system_config_instance_times` compares `expires_at` with `sampled_at` instead of `observed_at`, so an instance can record a failed attempt after its last sample expired. A reading that disagrees with its target is such an attempt: `observations_json` keeps it under `attempt`, apart from the last successful sample. V80 is edited in place: it has not been released. |

@@ -40,12 +40,26 @@ data class SystemClientPins(
 sealed interface SystemSubject {
     val userId: UUID
 
-    /** A member inside one live management sign-in at one factor epoch. */
+    /**
+     * A member inside one live management sign-in, with the account that sign-in proved, copied from its record and never
+     * recomputed: exactly one of a verified [factorEpoch] (at least 1) or, for a sign-in without an authenticator step, the
+     * member's [revocationEpoch] (at least 0) when it completed (#1239 round 3).
+     */
     data class Member(
         override val userId: UUID,
         val ceremonyId: UUID,
-        val factorEpoch: Int,
-    ) : SystemSubject
+        val factorEpoch: Int?,
+        val revocationEpoch: Int?,
+    ) : SystemSubject {
+        /** A sign-in that verified an authenticator code at [factorEpoch]. */
+        constructor(userId: UUID, ceremonyId: UUID, factorEpoch: Int) : this(userId, ceremonyId, factorEpoch, null)
+
+        init {
+            val verified = factorEpoch != null && factorEpoch >= 1 && revocationEpoch == null
+            val unverified = factorEpoch == null && revocationEpoch != null && revocationEpoch >= 0
+            require(verified || unverified) { "A member's sign-in proved exactly one account" }
+        }
+    }
 
     /** The dedicated service identity of a client, authenticated by one exact registered key. */
     data class Service(

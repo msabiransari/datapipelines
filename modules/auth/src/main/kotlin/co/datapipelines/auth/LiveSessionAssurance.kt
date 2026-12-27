@@ -33,7 +33,9 @@ sealed interface LiveSessionAuthorityOutcome {
  * (#1237 r9 D1): active human account, its System directory identity ACTIVE at the stored email (#1337 D5),
  * ACTIVE factor, and stored `epoch == tokenEpoch` (>= 1), read uncached from primary PostgreSQL via
  * [MfaRepository.readLiveSessionAuthority]. The session's server-side sign-in (`ceremonyId`, #1239) must be live too, so a
- * logout ends every copy of its cookie; a session issued before sign-ins were recorded names none and is refused.
+ * logout ends every copy of its cookie, and recorded with the very account the session presents (#1239 r3): a verified
+ * factor epoch or a revocation epoch, never one read as the other. A session issued before sign-ins were recorded names
+ * none and is refused.
  *
  * A session that verified no authenticator has no `tokenEpoch` and carries a `revocationEpoch` instead (#1417). It is
  * refused as [LiveSessionAuthorityOutcome.MfaInvalid] while MFA is required ([MfaRepository.mode]). While it is not, the
@@ -50,7 +52,9 @@ object LiveSessionAssurance {
         revocationEpoch: Int?,
         ceremonyId: UUID?,
     ): LiveSessionAuthorityOutcome =
-        decide(mfaRepository, tokenEpoch, revocationEpoch, ceremonyId) { it.readLiveSessionAuthority(userId, ceremonyId) }
+        decide(mfaRepository, tokenEpoch, revocationEpoch, ceremonyId) {
+            it.readLiveSessionAuthority(userId, ceremonyId, tokenEpoch, revocationEpoch)
+        }
 
     /** The same rule inside a writing transaction, read under share locks (#1293 round 2, R2-D9). */
     fun checkForShare(
@@ -60,7 +64,9 @@ object LiveSessionAssurance {
         revocationEpoch: Int?,
         ceremonyId: UUID?,
     ): LiveSessionAuthorityOutcome =
-        decide(mfaRepository, tokenEpoch, revocationEpoch, ceremonyId) { it.readLiveSessionAuthorityForShare(userId, ceremonyId) }
+        decide(mfaRepository, tokenEpoch, revocationEpoch, ceremonyId) {
+            it.readLiveSessionAuthorityForShare(userId, ceremonyId, tokenEpoch, revocationEpoch)
+        }
 
     private fun decide(
         mfaRepository: MfaRepository,

@@ -41,12 +41,15 @@ class MfaRepository(
      * a disabled identity or an address the directory no longer maps to ends every session — password or provider — on the
      * next request on every replica.
      *
-     * [ceremonyId] is the sign-in the session names (#1239): it must be LIVE, unexpired on this server's clock and of the same
-     * member and factor epoch. A session that names none holds none.
+     * [ceremonyId] is the sign-in the session names (#1239): it must be LIVE, unexpired on this server's clock, of the same
+     * member and recorded with the account the session presents, [factorEpoch] or [revocationEpoch], compared as stored. A
+     * session that names none holds none. Whether the presented account is still good is not decided here.
      */
     fun readLiveSessionAuthority(
         userId: UUID,
         ceremonyId: UUID?,
+        factorEpoch: Int?,
+        revocationEpoch: Int?,
     ): LiveSessionAuthority? =
         jdbc
             .query(
@@ -73,13 +76,17 @@ class MfaRepository(
                               AND c.member_id = u.id
                               AND c.state = 'LIVE'
                               AND c.expires_at > pg_catalog.clock_timestamp()
-                              AND c.factor_epoch = a.epoch
+                              AND c.factor_epoch IS NOT DISTINCT FROM CAST(:factorEpoch AS integer)
+                              AND c.revocation_epoch IS NOT DISTINCT FROM CAST(:revocationEpoch AS integer)
                        ) AS sign_in_live
                   FROM public.users u
                   LEFT JOIN public.member_authenticators a ON a.member_id = u.id
                  WHERE u.id = :userId
                 """.trimIndent(),
-                MapSqlParameterSource("userId", userId).addValue("ceremonyId", ceremonyId, Types.OTHER),
+                MapSqlParameterSource("userId", userId)
+                    .addValue("ceremonyId", ceremonyId, Types.OTHER)
+                    .addValue("factorEpoch", factorEpoch, Types.INTEGER)
+                    .addValue("revocationEpoch", revocationEpoch, Types.INTEGER),
                 AUTHORITY_MAPPER,
             ).firstOrNull()
 
@@ -92,6 +99,8 @@ class MfaRepository(
     fun readLiveSessionAuthorityForShare(
         userId: UUID,
         ceremonyId: UUID?,
+        factorEpoch: Int?,
+        revocationEpoch: Int?,
     ): LiveSessionAuthority? {
         val params = MapSqlParameterSource("userId", userId).addValue("ceremonyId", ceremonyId, Types.OTHER)
         jdbc.queryForList(
@@ -108,7 +117,7 @@ class MfaRepository(
         if (ceremonyId != null) {
             jdbc.queryForList("SELECT id FROM public.oauth_system_ceremonies WHERE id = :ceremonyId FOR SHARE", params, UUID::class.java)
         }
-        return readLiveSessionAuthority(userId, ceremonyId)
+        return readLiveSessionAuthority(userId, ceremonyId, factorEpoch, revocationEpoch)
     }
 
     /** Clears the pending notice flag and returns true for exactly one completing sign-in. */
@@ -131,6 +140,24 @@ class MfaRepository(
                        last_accepted_step, enrolled_at, reset_at, created_at, updated_at
                   FROM public.member_authenticators
                  WHERE member_id = :memberId
+                """.trimIndent(),
+                MapSqlParameterSource("memberId", memberId),
+                AUTHENTICATOR_MAPPER,
+            ).firstOrNull()
+
+    /**
+     * The factor row held `FOR SHARE`, for a sign-in that records the member's revocation epoch (#1239): a reset, bootstrap
+     * or replacement of a member who has a row waits until that sign-in has committed, and then ends it.
+     */
+    fun findAuthenticatorForShare(memberId: UUID): MemberAuthenticator? =
+        jdbc
+            .query(
+                """
+                SELECT member_id, status, epoch, secret_sealed, encryption_key_version,
+                       last_accepted_step, enrolled_at, reset_at, created_at, updated_at
+                  FROM public.member_authenticators
+                 WHERE member_id = :memberId
+                   FOR SHARE
                 """.trimIndent(),
                 MapSqlParameterSource("memberId", memberId),
                 AUTHENTICATOR_MAPPER,

@@ -1,6 +1,6 @@
 # Auth & Security Specification
 
-**Status:** v3.135 (revised — see Change Log)
+**Status:** v3.136 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
 **Last updated:** 2026-12-27
@@ -793,6 +793,8 @@ After primary authentication and verified TOTP completion (§5B), the server min
   A sign-in that verified no code (§5B, "Local development") has neither `mfa_at` nor `mfa_epoch`. It carries
   `revocation_epoch` instead, the member's authenticator epoch when the primary step succeeded (0 when the member had
   no authenticator row). A workspace switch copies it. A token with either MFA claim is judged by those claims alone.
+  Such a sign-in is recorded too (#1239 round 3): its row holds that `revocation_epoch` and no `factor_epoch`, and every
+  attempt, code, family and grant issued under it copies the same account. Nothing recomputes it or turns it into the other kind.
 - **Signing secret:** `DATAPIPELINES_JWT_SECRET` env var (≥ 32 bytes random, base64). Required at startup.
 
 **No authority rides the token.** What a session may do is its membership's role in the active workspace, resolved per request (§11A), plus the user row's `is_admin` re-read through the §11.4 cache — never a claim, so a demotion or a revoked super admin takes effect within one TTL rather than at token expiry. A `scopes` claim a pre-round-1 token may still carry is ignored (scopes were removed entirely in #215).
@@ -818,7 +820,7 @@ surfaces, so each is also a second line behind the kind confinement, §7.7.)
 
 Every management HTTP request (`JwtAuthenticationFilter`) and every write or heartbeat judgement of an open human session stream (`ExecutionStreamAuthority`, `ParameterEvaluationStreamAuthority`, and `RefreshStreamAuthority` for session subscribers; transport-key streams do not read it) checks the live factor epoch through the shared `LiveSessionAssurance.check` over an uncached primary-PostgreSQL primary-key read (`MfaRepository.readLiveSessionAuthority`): active human user, `ACTIVE` authenticator, stored `epoch == mfa_epoch`, and the session's recorded sign-in live. A session with `revocation_epoch` and no MFA claim is admitted only where an authenticator is not required (§5B, "Local development"), and only while no recovery, bootstrap or replacement has advanced the stored epoch since; a first enrollment does not end it. A provider session's credential pin is checked at the same places (below).
 
-**The recorded sign-in on every request (#1239).** The same read requires the sign-in that `sign_in` names to be `LIVE`, unexpired on the database clock, and of the same member and factor epoch. A sign-in that ended (a logout, another copy of whose cookie is presented here) is refused as `auth.session.invalid`. A session that names none was issued before sign-ins were recorded: it gets `auth.mfa_required` and that person signs in once more after the upgrade, a local password session included. The three stream authorities, the System registry and the configuration editor ask the same question.
+**The recorded sign-in on every request (#1239).** The same read requires the sign-in that `sign_in` names to be `LIVE`, unexpired on the database clock, and of the same member and the same account: the factor epoch for a session with MFA claims, the revocation epoch for one without (round 3); a record of the other kind is refused as an ended sign-in. A sign-in that ended (a logout, another copy of whose cookie is presented here) is refused as `auth.session.invalid`. A session that names none was issued before sign-ins were recorded: it gets `auth.mfa_required` and that person signs in once more after the upgrade, a local password session included. The three stream authorities, the System registry and the configuration editor ask the same question.
 
 The filter reads `dp_session` when the security context is empty and a preceding filter has not rejected a credential. It validates the JWT and assurance claims, checks live authority, and installs the principal only after all checks pass. An expired, invalid, deactivated or unassured session clears the session cookie and records the corresponding authentication error on the request. On a data access failure, it clears the security context and records `auth.authorization_unavailable` on the request while preserving the session cookie. The chain continues, and the authentication entry point uses the recorded error to return 503 when the route requires authentication.
 
@@ -2112,6 +2114,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-27 | v3.136 | sign-in account (#1239 round 3) | **§6.1, §6.3:** a sign-in without an authenticator step is recorded with its `revocation_epoch` and no factor epoch; the request check requires the record's account to be the session's own; codes, families and grants under it copy that account. A factor reset or replacement ends it as it ends a record with MFA. **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** |
 | 2026-12-27 | v3.135 | local sign-in (#1417), merged into #1239 | **§7.6: no row added or removed, no cell changed; no new route, tool or permission.** **§5.5, §5A.6, §5B, §6.1, §6.3, §8.6.1:** a local development app on a loopback base URL signs in without an authenticator; its sessions carry `revocation_epoch` and are refused wherever an authenticator is required. **§10.1:** `auth.login.success` says whether a code was verified. |
 | 2026-12-27 | v3.134 | issuer verification order (#1239) | **§8.6:** the same-site rule of Business browser applications; the authorize row states when the management session is read, the revoke row what charges a client. **§12.2:** the public suffix list. No route is added. **§7.6: no row added or removed, no cell changed.** |
 | 2026-12-26 | v3.133 | delegated Business operations (#1239) | **§8.6.1:** the token row states that a Business backend's exchange follows the same rules. No route is added. **§7.6: no row added or removed, no cell changed.** |

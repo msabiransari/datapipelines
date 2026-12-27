@@ -71,11 +71,11 @@ class SystemCodeRepository(
             """
             INSERT INTO public.oauth_codes (
                 id, code_digest, purpose, attempt_id, client_id, client_incarnation, resource, redirect_uri, code_challenge,
-                provider_id, entry_id, member_id, ceremony_id, factor_epoch, workspace_id, admission_id, pins_json,
+                provider_id, entry_id, member_id, ceremony_id, factor_epoch, revocation_epoch, workspace_id, admission_id, pins_json,
                 family_id, authorization_epoch, created_at, expires_at)
             VALUES (
                 :id, :digest, :purpose, :attempt, :client, :incarnation, :resource, :redirect, :challenge,
-                :provider, :entry, :member, :ceremony, :epoch, :workspace, :admission, CAST(:pins AS jsonb),
+                :provider, :entry, :member, :ceremony, :epoch, :revocationEpoch, :workspace, :admission, CAST(:pins AS jsonb),
                 :family, :authorizationEpoch, :createdAt, :expiresAt)
             """.trimIndent(),
             MapSqlParameterSource()
@@ -93,7 +93,8 @@ class SystemCodeRepository(
                 .addValue("entry", attempt.entryId)
                 .addValue("member", code.signIn.memberId)
                 .addValue("ceremony", code.signIn.ceremonyId)
-                .addValue("epoch", code.signIn.factorEpoch)
+                .addValue("epoch", code.signIn.factorEpoch, Types.INTEGER)
+                .addValue("revocationEpoch", code.signIn.revocationEpoch, Types.INTEGER)
                 .addValue("workspace", code.workspaceId)
                 .addValue("admission", code.admissionId)
                 .addValue("pins", code.pinsJson)
@@ -142,7 +143,8 @@ class SystemCodeRepository(
     private companion object {
         const val COLUMNS =
             "id, purpose, client_id, client_incarnation, resource, redirect_uri, code_challenge, provider_id, entry_id, member_id, " +
-                "ceremony_id, factor_epoch, workspace_id, admission_id, pins_json::text AS pins, authorization_epoch, state, " +
+                "ceremony_id, factor_epoch, revocation_epoch, workspace_id, admission_id, pins_json::text AS pins, authorization_epoch, " +
+                "state, " +
                 "minted_family_id, family_id, (expires_at > pg_catalog.clock_timestamp()) AS current"
 
         val MAPPER =
@@ -157,12 +159,7 @@ class SystemCodeRepository(
                     codeChallenge = rs.getString("code_challenge"),
                     providerId = rs.getObject("provider_id", UUID::class.java),
                     entryId = rs.getObject("entry_id", UUID::class.java),
-                    signIn =
-                        SignInPin(
-                            memberId = rs.getObject("member_id", UUID::class.java),
-                            ceremonyId = rs.getObject("ceremony_id", UUID::class.java),
-                            factorEpoch = rs.getInt("factor_epoch"),
-                        ),
+                    signIn = SignInPin.read(rs, "member_id", "ceremony_id"),
                     workspaceId = rs.getObject("workspace_id", UUID::class.java),
                     admissionId = rs.getObject("admission_id", UUID::class.java),
                     pinsJson = rs.getString("pins"),

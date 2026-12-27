@@ -22,18 +22,43 @@ data class SessionSignIn(
 
 /**
  * Records one server-side sign-in per completed management sign-in (#1239 §A.1), in the caller's transaction. Its expiry is
- * the session cookie's `exp`, at the same second, and nothing extends it.
+ * the session cookie's `exp`, at the same second, and nothing extends it. The record holds what the sign-in proved, as the
+ * cookie does: a verified factor epoch ([open]) or, where MFA is not required, the member's revocation epoch
+ * ([openWithoutFactor], #1417).
  */
 class SystemSignInOpener(
     private val ceremonies: SystemCeremonyRepository,
     private val origin: String,
     private val lifetime: Duration,
 ) {
+    /** A sign-in that verified the member's factor at [factorEpoch]; refused when that factor is no longer active there. */
     fun open(
         memberId: UUID,
         loginMethod: LoginMethod,
         providerPin: ProviderPin?,
         factorEpoch: Int,
+        now: Instant,
+    ): SessionSignIn = record(memberId, loginMethod, providerPin, factorEpoch, revocationEpoch = null, now)
+
+    /**
+     * A sign-in that verified no authenticator, recorded at the member's [revocationEpoch]. The caller has decided, holding
+     * the member's factor row, that no reset or replacement has committed since that epoch was read.
+     */
+    fun openWithoutFactor(
+        memberId: UUID,
+        loginMethod: LoginMethod,
+        providerPin: ProviderPin?,
+        revocationEpoch: Int,
+        now: Instant,
+    ): SessionSignIn = record(memberId, loginMethod, providerPin, factorEpoch = null, revocationEpoch, now)
+
+    @Suppress("LongParameterList")
+    private fun record(
+        memberId: UUID,
+        loginMethod: LoginMethod,
+        providerPin: ProviderPin?,
+        factorEpoch: Int?,
+        revocationEpoch: Int?,
         now: Instant,
     ): SessionSignIn {
         val created = Instant.ofEpochSecond(now.epochSecond)
@@ -48,6 +73,7 @@ class SystemSignInOpener(
                     loginMethod = loginMethod,
                     providerPin = providerPin,
                     factorEpoch = factorEpoch,
+                    revocationEpoch = revocationEpoch,
                     createdAt = created,
                     expiresAt = expires,
                 ),

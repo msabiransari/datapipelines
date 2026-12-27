@@ -154,11 +154,11 @@ class ScriptedSessions(
 
     private fun answer(read: () -> LiveSessionAuthority) {
         clearMocks(store)
-        every { store.readLiveSessionAuthority(member, signIn) } answers { read() }
+        every { store.readLiveSessionAuthority(member, signIn, any(), any()) } answers { read() }
     }
 
     /** How often the store was asked about the sign-in since it was scripted. */
-    fun verifyReads(times: Int) = verify(exactly = times) { store.readLiveSessionAuthority(any(), any()) }
+    fun verifyReads(times: Int) = verify(exactly = times) { store.readLiveSessionAuthority(any(), any(), any(), any()) }
 
     private fun authority(holdsSignIn: Boolean) =
         LiveSessionAuthority(

@@ -58,7 +58,7 @@ internal class SystemMintChecks(
         login: LoginEvidence,
         denied: OauthError,
     ): SystemCeremony {
-        val live = LiveSessionAssurance.checkForShare(mfa, pin.memberId, pin.factorEpoch, null, pin.ceremonyId)
+        val live = LiveSessionAssurance.checkForShare(mfa, pin.memberId, pin.factorEpoch, pin.revocationEpoch, pin.ceremonyId)
         if (live !is LiveSessionAuthorityOutcome.Valid) refuse(denied, "sign_in_not_live")
         if (!LiveBindingPin.judge(pin.memberId, login.method, login.bindingPin, directory).admits) {
             refuse(denied, "login_binding_inactive")

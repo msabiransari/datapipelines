@@ -19,7 +19,6 @@ import co.datapipelines.authorization.SystemDelegationConsents
 import co.datapipelines.authorization.SystemDelegationParty
 import co.datapipelines.authorization.SystemDelegationSelectors
 import co.datapipelines.authorization.SystemGrantVerdict
-import co.datapipelines.authorization.SystemSubject
 import co.datapipelines.authorization.SystemUseTarget
 import co.datapipelines.authorization.WriteChannel
 import com.nimbusds.jose.jwk.RSAKey
@@ -98,7 +97,7 @@ internal class SystemDelegationWorld : AutoCloseable {
                 authorizationId = UUID.randomUUID(),
                 authorizationRevision = 1,
                 familyId = UUID.randomUUID(),
-                member = SystemSubject.Member(signIn.pin.memberId, signIn.pin.ceremonyId, signIn.pin.factorEpoch),
+                member = signIn.pin.member(),
                 selectors = SystemDelegationSelectors(base.workspace, backendId, KID, resourceId, OPERATION, 3, WriteChannel.REST, ACTION),
                 audience = SystemOauthWorld.RESOURCE,
                 originAuthorityId = authority["id"] as UUID,

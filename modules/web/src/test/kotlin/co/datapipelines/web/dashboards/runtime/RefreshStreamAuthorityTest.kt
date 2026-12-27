@@ -54,7 +54,7 @@ class RefreshStreamAuthorityTest {
         factorEpoch: Int? = 1,
     ) {
         every { liveness.check(userId, null) } returns null
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } returns
             LiveSessionAuthority(
                 userId = userId,
                 isActive = true,
@@ -154,7 +154,9 @@ class RefreshStreamAuthorityTest {
         establishLiveSubscriber(factorStatus = MfaFactorStatus.ACTIVE, factorEpoch = 1)
         authority.access(subscriber.copy(mfaEpoch = null)).verdict shouldBe StreamVerdict.REVOKED
 
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } throws DataAccessResourceFailureException("primary down")
+        every {
+            mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any())
+        } throws DataAccessResourceFailureException("primary down")
         authority.access(subscriber).verdict shouldBe StreamVerdict.REVOKED
     }
 
@@ -190,7 +192,7 @@ class RefreshStreamAuthorityTest {
         every { liveness.check(userId, PrincipalLiveness.Pin(opening.id, opening.name)) } returns null
 
         authority.access(keySubscriber) shouldBe RefreshStreamAccess(StreamVerdict.ALLOWED, executionRead = false)
-        verify(exactly = 0) { mfaRepository.readLiveSessionAuthority(any(), any()) }
+        verify(exactly = 0) { mfaRepository.readLiveSessionAuthority(any(), any(), any(), any()) }
         verify(exactly = 0) { directory.port.findBindingForSide(any(), any()) }
     }
 

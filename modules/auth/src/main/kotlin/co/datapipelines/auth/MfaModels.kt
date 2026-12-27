@@ -58,6 +58,22 @@ data class MemberAuthenticator(
 
         /** What a session that verified no authenticator records at sign-in ([LiveSessionAuthority.unrevokedSince], #1417). */
         fun revocationEpoch(stored: MemberAuthenticator?): Int = stored?.epoch ?: NO_FACTOR_EPOCH
+
+        /**
+         * The one statement of whether no recovery, host bootstrap or replacement has committed since a sign-in recorded
+         * [revocationEpoch] (#1417): [currentEpoch] is the member's stored epoch (null with no factor row) and [everReset]
+         * whether `reset_at` is set. Each of the three advances the stored epoch, or writes the member's first row with
+         * `reset_at` set. A first enrolment also writes epoch 1, but never sets `reset_at`; it ends no session.
+         */
+        fun unrevokedSince(
+            currentEpoch: Int?,
+            everReset: Boolean,
+            revocationEpoch: Int,
+        ): Boolean {
+            val current = currentEpoch ?: NO_FACTOR_EPOCH
+            val firstEnrolment = revocationEpoch == NO_FACTOR_EPOCH && current == FIRST_FACTOR_EPOCH && !everReset
+            return current == revocationEpoch || firstEnrolment
+        }
     }
 
     override fun toString(): String =
@@ -130,7 +146,11 @@ data class LiveSessionAuthority(
     val factorEpoch: Int?,
     /** The account's System directory identity is ACTIVE at exactly its stored email, read with the row (#1337 D5). */
     val holdsDirectoryLogin: Boolean,
-    /** Whether the session named a sign-in that is live, unexpired and of this member and factor epoch (#1239). */
+    /**
+     * Whether the session named a sign-in that is live, unexpired, of this member and recorded with exactly the account the
+     * session presents: the same verified factor epoch, or the same revocation epoch (#1239). Whether that account is still
+     * good is [LiveSessionAssurance]'s question, asked of the presented values.
+     */
     val holdsSignIn: Boolean,
     /** A recovery or `dp-admin mfa-bootstrap` has reset this member's factor at least once (`reset_at` is set). */
     val factorEverReset: Boolean = true,
@@ -140,18 +160,9 @@ data class LiveSessionAuthority(
 
     /**
      * Whether no recovery, host bootstrap or replacement has committed since a session recorded [revocationEpoch]
-     * ([MemberAuthenticator.revocationEpoch] at sign-in, #1417). Each of the three advances the stored epoch, or writes
-     * the member's first row with `reset_at` set. A first enrolment also writes epoch 1, but never sets `reset_at`; it
-     * ends no session.
+     * ([MemberAuthenticator.revocationEpoch] at sign-in, #1417); the rule is [MemberAuthenticator.unrevokedSince].
      */
-    fun unrevokedSince(revocationEpoch: Int): Boolean {
-        val current = factorEpoch ?: MemberAuthenticator.NO_FACTOR_EPOCH
-        val firstEnrolment =
-            revocationEpoch == MemberAuthenticator.NO_FACTOR_EPOCH &&
-                current == MemberAuthenticator.FIRST_FACTOR_EPOCH &&
-                !factorEverReset
-        return current == revocationEpoch || firstEnrolment
-    }
+    fun unrevokedSince(revocationEpoch: Int): Boolean = MemberAuthenticator.unrevokedSince(factorEpoch, factorEverReset, revocationEpoch)
 }
 
 /**

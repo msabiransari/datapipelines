@@ -18,7 +18,6 @@ import co.datapipelines.authorization.InteractiveClientResolution
 import co.datapipelines.authorization.SideClearance
 import co.datapipelines.authorization.SystemActionPin
 import co.datapipelines.authorization.SystemMintAuthority
-import co.datapipelines.authorization.SystemSubject
 import java.time.Instant
 import java.util.UUID
 
@@ -85,7 +84,7 @@ internal class SystemCodeExchange(
         val ceremony = parts.checks.requireLiveSignIn(code.signIn, login, denied)
         val client = parts.checks.requireClient(code.clientId, code.clientIncarnation, active.ownerEpochs, denied)
         parts.checks.requireEntry(entryPins, denied)
-        val member = SystemSubject.Member(code.signIn.memberId, code.signIn.ceremonyId, code.signIn.factorEpoch)
+        val member = code.signIn.member()
         val authority = active.access.resolveForMint(client, member, code.resource, code.workspaceId).orStop(denied)
         parts.checks.requireAdmission(authority, SystemMintRequest(client, member, code.workspaceId), denied)
         if (authority.admissionId != code.admissionId || authority.admissionRevision != pins.admissionRevision) {

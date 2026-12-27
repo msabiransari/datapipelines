@@ -122,8 +122,9 @@ class SystemGrantRepository(
     ) {
         require(type.familyKind != OauthTargetKind.CONSENT) { "A confirmation opens its own family" }
         jdbc.update(
-            "INSERT INTO public.oauth_families (id, kind, client_id, subject_user_id, ceremony_id, factor_epoch, created_at, expires_at) " +
-                "VALUES (:id, :kind, :client, :subject, :ceremony, :epoch, :createdAt, :expiresAt)",
+            "INSERT INTO public.oauth_families (id, kind, client_id, subject_user_id, ceremony_id, factor_epoch, revocation_epoch, " +
+                "created_at, expires_at) " +
+                "VALUES (:id, :kind, :client, :subject, :ceremony, :epoch, :revocationEpoch, :createdAt, :expiresAt)",
             MapSqlParameterSource()
                 .addValue("id", id)
                 .addValue("kind", type.familyKind.wire)
@@ -131,6 +132,7 @@ class SystemGrantRepository(
                 .addValue("subject", subjectUserId)
                 .addValue("ceremony", signIn?.ceremonyId, Types.OTHER)
                 .addValue("epoch", signIn?.factorEpoch, Types.INTEGER)
+                .addValue("revocationEpoch", signIn?.revocationEpoch, Types.INTEGER)
                 .addValue("createdAt", Timestamp.from(createdAt))
                 .addValue("expiresAt", Timestamp.from(expiresAt)),
         )
@@ -244,6 +246,7 @@ class SystemGrantRepository(
             .addValue("admissionRevision", grant.admissionRevision)
             .addValue("ceremony", grant.entry?.signIn?.ceremonyId, Types.OTHER)
             .addValue("epoch", grant.entry?.signIn?.factorEpoch, Types.INTEGER)
+            .addValue("revocationEpoch", grant.entry?.signIn?.revocationEpoch, Types.INTEGER)
             .addValue("entry", grant.entry?.entryId, Types.OTHER)
             .addValue("provider", grant.entry?.providerId, Types.OTHER)
             .addValue("kid", grant.clientKid)
@@ -261,12 +264,12 @@ class SystemGrantRepository(
             INSERT INTO public.oauth_grants (
                 id, grant_type, family_id, code_id, client_id, client_incarnation, owner_user_id, owner_epoch, subject_user_id,
                 principal_type, audience, scope, workspace_id, role, admission_id, admission_revision, ceremony_id, factor_epoch,
-                entry_id, provider_id, client_kid, signing_key_id, generation, parent_grant_id, pins_json, authorization_epoch,
-                issued_at, expires_at)
+                revocation_epoch, entry_id, provider_id, client_kid, signing_key_id, generation, parent_grant_id, pins_json,
+                authorization_epoch, issued_at, expires_at)
             VALUES (
                 :id, :type, :family, :code, :client, :incarnation, :owner, :ownerEpoch, :subject,
                 :principal, :audience, :scope, :workspace, :role, :admission, :admissionRevision, :ceremony, :epoch,
-                :entry, :provider, :kid, :signingKey, :generation, :parent, CAST(:pins AS jsonb), :authorizationEpoch,
+                :revocationEpoch, :entry, :provider, :kid, :signingKey, :generation, :parent, CAST(:pins AS jsonb), :authorizationEpoch,
                 :issuedAt, :expiresAt)
             """.trimIndent()
 
@@ -274,7 +277,7 @@ class SystemGrantRepository(
             """
             SELECT g.id, g.grant_type, g.family_id, g.code_id, g.client_id, g.client_incarnation, g.owner_user_id, g.owner_epoch,
                    g.subject_user_id, g.audience, g.scope, g.workspace_id, g.role, g.admission_id, g.admission_revision,
-                   g.ceremony_id, g.factor_epoch, g.entry_id, g.provider_id, g.client_kid, g.signing_key_id,
+                   g.ceremony_id, g.factor_epoch, g.revocation_epoch, g.entry_id, g.provider_id, g.client_kid, g.signing_key_id,
                    g.pins_json::text AS pins, g.authorization_epoch, g.issued_at, g.expires_at, g.revision, g.generation, g.parent_grant_id,
                    (g.state = 'ACTIVE') AS active, (g.state = 'ACTIVE' AND g.expires_at > pg_catalog.clock_timestamp()) AS usable,
                    (f.state = 'OPEN') AS family_open, f.revision AS family_revision,
@@ -339,9 +342,9 @@ class SystemGrantRepository(
         )
 
         private fun entryOf(rs: ResultSet): GrantEntryPin? {
-            val ceremony = rs.getObject("ceremony_id", UUID::class.java) ?: return null
+            if (rs.getObject("ceremony_id", UUID::class.java) == null) return null
             return GrantEntryPin(
-                signIn = SignInPin(rs.getObject("subject_user_id", UUID::class.java), ceremony, rs.getInt("factor_epoch")),
+                signIn = SignInPin.read(rs, "subject_user_id", "ceremony_id"),
                 entryId = rs.getObject("entry_id", UUID::class.java),
                 providerId = rs.getObject("provider_id", UUID::class.java),
             )

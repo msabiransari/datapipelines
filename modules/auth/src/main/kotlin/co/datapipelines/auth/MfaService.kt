@@ -197,14 +197,18 @@ class MfaService(
 
     /**
      * The sign-in to finish without an authenticator step, or null when a step is still owed and [beginPrimaryLogin] must
-     * start it: MFA is required, or this local password login owes a forced password change (#1417).
+     * start it: MFA is required, or this local password login owes a forced password change (#1417). [attemptLocator] is the
+     * one this browser presented, as for [beginPrimaryLogin]: the application request it names waits for exactly this
+     * sign-in, and resumes when [completePrimaryOnly] records it (#1239). It has no default, so no caller can drop it.
      */
+    @Suppress("LongParameterList") // the verified primary login and what it continues
     fun primaryOnlyLogin(
         user: User,
         loginMethod: LoginMethod,
         provider: String,
         providerPin: ProviderPin? = null,
         bindingPin: LoginBindingPin? = null,
+        attemptLocator: String?,
     ): PrimaryOnlyLogin? {
         if (repository.mode == ManagementMfaMode.REQUIRED) return null
         val liveUser = userRepository.findById(user.id) ?: error("User ${user.id} vanished after primary login")
@@ -233,6 +237,7 @@ class MfaService(
                 providerPin = providerPin,
                 bindingPin = bindingPin,
             )
+        attemptLocator?.let { resumption.bind(it, primary.id) }
         return primaryOnly(liveUser, primary)
     }
 
@@ -966,7 +971,7 @@ class MfaService(
             return ChallengeTxOutcome.PasswordChangeRequired
         }
         val factor = activeFactorOrNull(user.id) ?: return ChallengeTxOutcome.MissingOrExpired
-        if (!holdsLiveSignIn(challenge)) return ChallengeTxOutcome.MissingOrExpired
+        if (!holdsLiveSignIn(challenge, factor.epoch)) return ChallengeTxOutcome.MissingOrExpired
         val seed = sealer.open(user.id, factor.secretSealed!!, factor.encryptionKeyVersion!!)
         val step = TotpEngine.verify(seed, submittedCode, now, lastAcceptedStep = factor.lastAcceptedStep)
         if (step == null || !repository.advanceAcceptedStep(user.id, step, now)) {
@@ -982,10 +987,16 @@ class MfaService(
         return ChallengeTxOutcome.Accepted(user, challenge, factor.epoch)
     }
 
-    /** A bound step-up needs its sign-in live under the locked authenticator; an unbound or login challenge names none. */
-    private fun holdsLiveSignIn(challenge: MfaChallenge): Boolean {
+    /**
+     * A bound step-up needs its sign-in live under the locked authenticator, recorded at that factor's epoch; an unbound or
+     * login challenge names none. A sign-in that verified no authenticator is not one this step-up continues (#1241's).
+     */
+    private fun holdsLiveSignIn(
+        challenge: MfaChallenge,
+        factorEpoch: Int,
+    ): Boolean {
         val ceremonyId = challenge.ceremonyId ?: return true
-        return repository.readLiveSessionAuthority(challenge.memberId, ceremonyId)?.holdsSignIn == true
+        return repository.readLiveSessionAuthority(challenge.memberId, ceremonyId, factorEpoch, revocationEpoch = null)?.holdsSignIn == true
     }
 
     private fun activeFactorOrNull(userId: UUID): MemberAuthenticator? {

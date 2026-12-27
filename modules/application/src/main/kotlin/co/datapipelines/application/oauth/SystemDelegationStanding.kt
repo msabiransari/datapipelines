@@ -134,4 +134,7 @@ internal class SystemDelegationStanding(
     }
 }
 
-internal fun SystemSubject.Member.pin() = SignInPin(userId, ceremonyId, factorEpoch)
+internal fun SystemSubject.Member.pin() = SignInPin(userId, ceremonyId, factorEpoch, revocationEpoch)
+
+/** The member a sign-in record speaks for, with the account the record holds copied as it is. */
+internal fun SignInPin.member() = SystemSubject.Member(memberId, ceremonyId, factorEpoch, revocationEpoch)

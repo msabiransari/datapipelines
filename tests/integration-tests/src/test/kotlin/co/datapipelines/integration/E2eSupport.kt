@@ -12,6 +12,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.sql.DriverManager
 import java.sql.Timestamp
+import java.sql.Types
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
@@ -109,8 +110,8 @@ object E2eSession {
     private const val TOKEN_TTL_SECONDS = 3600L
     private const val OPEN_SIGN_IN =
         "INSERT INTO public.oauth_system_ceremonies " +
-            "(id, member_id, origin, login_method, factor_epoch, created_at, expires_at) " +
-            "SELECT ?, u.id, 'https://e2e.example', ?, ?, ?, ? FROM public.users u WHERE u.id = ?"
+            "(id, member_id, origin, login_method, factor_epoch, revocation_epoch, created_at, expires_at) " +
+            "SELECT ?, u.id, 'https://e2e.example', ?, ?, ?, ?, ? FROM public.users u WHERE u.id = ?"
     private val random = SecureRandom()
     private val defaultSealedPlaceholder = ByteArray(32).also { it[0] = 1 }
 
@@ -124,6 +125,18 @@ object E2eSession {
 
     /** Every database a suite enrolled a person in: the ones a session it signs can be presented to. */
     private val signInTargets = CopyOnWriteArraySet<MetadataTarget>()
+
+    /**
+     * Records a database whose application the suite presents sessions to, so [jwt] records their sign-ins there too, without
+     * seeding any authenticator in it (#1239 round 3: a session without MFA names a record of its own kind).
+     */
+    fun registerSignInDb(
+        jdbcUrl: String,
+        username: String,
+        password: String,
+    ) {
+        signInTargets += MetadataTarget(jdbcUrl, username, password)
+    }
 
     /** Records a metadata DB booted by a test context so [jwt] can ensure an active MFA row for seeded humans. */
     fun registerMetadataDb(
@@ -184,7 +197,9 @@ object E2eSession {
      * [bindingPin], the row id and revision of the sign-in credential it was made with (#1337).
      * The session names a live server-side sign-in recorded in every known metadata DB (#1239); [recordSignIn] false mints the
      * cookie of a release that recorded none, which every protected route refuses. [signIn] names one the caller recorded itself.
-     * [revocationEpoch] with [includeMfaClaims] false is a session that verified no authenticator (#1417).
+     * [revocationEpoch] with [includeMfaClaims] false is a session that verified no authenticator (#1417); its record holds that
+     * revocation epoch and no factor epoch, as a sign-in without an authenticator step leaves it (#1239 round 3). With neither,
+     * the cookie names no record unless [recordSignIn] asks for one.
      */
     fun jwt(
         secret: String,
@@ -199,7 +214,7 @@ object E2eSession {
         loginMethod: String? = null,
         providerPin: Pair<String, Long>? = null,
         bindingPin: Pair<String, Long>? = null,
-        recordSignIn: Boolean = includeMfaClaims,
+        recordSignIn: Boolean? = null,
         signIn: UUID? = null,
         revocationEpoch: Int? = null,
         expiresAt: Instant = Instant.now().plusSeconds(TOKEN_TTL_SECONDS),
@@ -210,7 +225,9 @@ object E2eSession {
         if (seedAuthenticator && includeMfaClaims) {
             seedInKnownMetadataDbs(userId, mfaEpoch)
         }
-        val recorded = signIn ?: if (recordSignIn) openSignIn(userId, mfaEpoch, loginMethod, expiresAt) else null
+        val unverified = revocationEpoch?.takeUnless { includeMfaClaims }
+        val records = recordSignIn ?: (includeMfaClaims || unverified != null)
+        val recorded = signIn ?: if (records) openSignIn(userId, SignInAccount(mfaEpoch, unverified), loginMethod, expiresAt) else null
         val signInClaim = recorded?.let { ""","sign_in":"$it"""" }.orEmpty()
         val header = b64("""{"alg":"HS256","typ":"JWT"}""")
         val active = workspace?.let { ""","active_workspace":"$it"""" }.orEmpty()
@@ -279,7 +296,7 @@ object E2eSession {
      */
     private fun openSignIn(
         userId: String,
-        epoch: Int,
+        account: SignInAccount,
         loginMethod: String?,
         expiresAt: Instant,
     ): UUID {
@@ -297,16 +314,25 @@ object E2eSession {
                     connection.prepareStatement(OPEN_SIGN_IN).use { ps ->
                         ps.setObject(1, id)
                         ps.setString(2, if (loginMethod == "oidc") "oidc" else "pwd")
-                        ps.setInt(3, epoch)
-                        ps.setTimestamp(4, Timestamp.from(expiresAt.minusSeconds(TOKEN_TTL_SECONDS)))
-                        ps.setTimestamp(5, Timestamp.from(expiresAt))
-                        ps.setObject(6, memberId)
+                        ps.setObject(3, account.factorEpoch, Types.INTEGER)
+                        ps.setObject(4, account.revocationEpoch, Types.INTEGER)
+                        ps.setTimestamp(5, Timestamp.from(expiresAt.minusSeconds(TOKEN_TTL_SECONDS)))
+                        ps.setTimestamp(6, Timestamp.from(expiresAt))
+                        ps.setObject(7, memberId)
                         ps.executeUpdate()
                     }
                 }
             }
         }
         return id
+    }
+
+    /** What a recorded sign-in proved: [revocationEpoch] when set (no authenticator was verified), else [mfaEpoch]. */
+    private class SignInAccount(
+        mfaEpoch: Int,
+        val revocationEpoch: Int?,
+    ) {
+        val factorEpoch: Int? = mfaEpoch.takeIf { revocationEpoch == null }
     }
 
     /** The session cookie and the CSRF double-submit on a RestAssured request. */

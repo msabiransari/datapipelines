@@ -146,7 +146,7 @@ class ExecutionStreamPreFirstFrameTest {
     private fun setupAuthority(): ExecutionStreamAuthority {
         every { users.isActive(userId) } returns true
         every { users.snapshot(userId) } returns mockk<User> { every { isAdmin } returns false }
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } returns
             LiveSessionAuthority(
                 userId = userId,
                 isActive = true,

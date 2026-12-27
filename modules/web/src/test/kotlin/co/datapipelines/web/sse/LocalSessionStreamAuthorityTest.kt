@@ -108,7 +108,7 @@ class LocalSessionStreamAuthorityTest {
     private fun given(case: Case) {
         directory.answer(state = case.binding)
         every { mfa.mode } returns case.mode
-        every { mfa.readLiveSessionAuthority(userId, signIn) } returns
+        every { mfa.readLiveSessionAuthority(userId, signIn, any(), any()) } returns
             LiveSessionAuthority(
                 userId = userId,
                 isActive = case.active,

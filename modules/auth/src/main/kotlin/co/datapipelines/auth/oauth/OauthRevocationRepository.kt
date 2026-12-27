@@ -250,10 +250,12 @@ class OauthRevocationRepository(
             }
 
             OauthTrigger.FACTOR_RESET -> {
+                // Both kinds of sign-in the retired epoch covers, each column compared on its own (#1239): one that verified a
+                // factor of that epoch or earlier, and one that verified none while that epoch or an earlier one was stored.
                 DerivedScope(
-                    "f.subject_user_id = :member AND f.factor_epoch <= :epoch",
+                    "f.subject_user_id = :member AND (f.factor_epoch <= :epoch OR f.revocation_epoch <= :epoch)",
                     "a.ceremony_id IN (SELECT c.id FROM public.oauth_system_ceremonies c " +
-                        "WHERE c.member_id = :member AND c.factor_epoch <= :epoch)",
+                        "WHERE c.member_id = :member AND (c.factor_epoch <= :epoch OR c.revocation_epoch <= :epoch))",
                     mapOf("member" to origin.subjectId, "epoch" to origin.retiredFactorEpoch),
                 )
             }

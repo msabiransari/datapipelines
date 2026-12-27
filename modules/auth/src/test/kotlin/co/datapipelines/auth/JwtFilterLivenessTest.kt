@@ -115,14 +115,14 @@ class JwtFilterLivenessTest {
                         holdsDirectoryLogin = true,
                         holdsSignIn = false,
                     )
-                every { repository.readLiveSessionAuthority(subject, null) } returns live
+                every { repository.readLiveSessionAuthority(subject, null, any(), any()) } returns live
 
                 val (unbound, _) = run(fixture.token, pinned)
 
                 SecurityContextHolder.getContext().authentication.shouldBeNull()
                 (unbound.getAttribute(AuthAttributes.AUTH_ERROR) as AuthException).code shouldBe AuthErrorCodes.MFA_REQUIRED
 
-                every { repository.readLiveSessionAuthority(subject, null) } returns live.copy(isActive = false)
+                every { repository.readLiveSessionAuthority(subject, null, any(), any()) } returns live.copy(isActive = false)
                 val (request, response) = run(fixture.token, pinned)
 
                 SecurityContextHolder.getContext().authentication.shouldBeNull()
@@ -134,7 +134,7 @@ class JwtFilterLivenessTest {
 
     @Test
     fun `an active user's MFA-assured session authenticates, carrying NO scopes (D-R1)`() {
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority()
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } returns authority()
 
         run(token)
 
@@ -148,7 +148,7 @@ class JwtFilterLivenessTest {
 
     @Test
     fun `a deactivated user's valid session is rejected with auth principal_deactivated and the cookie is cleared`() {
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority(isActive = false)
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } returns authority(isActive = false)
 
         val (request, response) = run(token)
 
@@ -163,7 +163,7 @@ class JwtFilterLivenessTest {
 
     @Test
     fun `a password session whose directory login is no longer active is auth session_invalid and the cookie is cleared`() {
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority(holdsDirectoryLogin = false)
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } returns authority(holdsDirectoryLogin = false)
 
         val (request, response) = run(token)
 
@@ -186,7 +186,7 @@ class JwtFilterLivenessTest {
 
     @Test
     fun `a live session with its directory login writes no session audit row`() {
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority()
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } returns authority()
 
         run(token)
 
@@ -196,7 +196,7 @@ class JwtFilterLivenessTest {
 
     @Test
     fun `a session whose person no longer exists is auth principal_deactivated, as before MFA, and the cookie is cleared`() {
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns null
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } returns null
 
         val (request, response) = run(token)
 
@@ -224,7 +224,7 @@ class JwtFilterLivenessTest {
 
     @Test
     fun `a session whose sign-in ended is session_invalid, and only a logout of it keeps the cookie for the sign-out filter`() {
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority(holdsSignIn = false)
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } returns authority(holdsSignIn = false)
 
         assertSessionInvalid(run(token))
 
@@ -240,7 +240,7 @@ class JwtFilterLivenessTest {
 
     @Test
     fun `a session whose factor epoch moved on is auth mfa_required and writes no session audit row`() {
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority(factorEpoch = 2)
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } returns authority(factorEpoch = 2)
 
         val (request, _) = run(token)
 
@@ -253,7 +253,7 @@ class JwtFilterLivenessTest {
 
     @Test
     fun `primary database unavailability fails closed with 503 without clearing dp_session`() {
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } throws DataAccessResourceFailureException("db down")
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } throws DataAccessResourceFailureException("db down")
 
         val (request, response) = run(token)
 
@@ -272,7 +272,7 @@ class JwtFilterLivenessTest {
      */
     @Test
     fun `the filter's binding answers follow the shared credential-pin rule`() {
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority()
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } returns authority()
         val directory = mockk<SharedLoginDirectoryPort>()
         val pinned =
             JwtAuthenticationFilter(

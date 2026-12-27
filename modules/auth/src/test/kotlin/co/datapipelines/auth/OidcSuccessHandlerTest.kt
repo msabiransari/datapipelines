@@ -29,7 +29,7 @@ class OidcSuccessHandlerTest {
         mockk<MfaService> {
             every { beginPrimaryLogin(any(), any(), any()) } returns
                 MfaService.PreSessionStarted("the.mfa.tx.token", MfaChallengePurpose.LOGIN_CHALLENGE, MfaService.CHALLENGE_PATH)
-            every { primaryOnlyLogin(any(), any(), any(), any(), any()) } returns null
+            every { primaryOnlyLogin(any(), any(), any(), any(), any(), any()) } returns null
         }
 
     private val userId = UUID.randomUUID()

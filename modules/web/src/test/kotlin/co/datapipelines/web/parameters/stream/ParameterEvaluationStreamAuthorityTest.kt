@@ -55,7 +55,7 @@ class ParameterEvaluationStreamAuthorityTest {
         factorEpoch: Int? = 1,
     ) {
         every { liveness.check(userId, null) } returns null
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } returns
             LiveSessionAuthority(
                 userId = userId,
                 isActive = true,
@@ -189,7 +189,9 @@ class ParameterEvaluationStreamAuthorityTest {
         establishLiveSubscriber(factorStatus = MfaFactorStatus.ACTIVE, factorEpoch = 1)
         authority.verdict(subscriber.copy(mfaEpoch = null)) shouldBe StreamVerdict.REVOKED
 
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } throws DataAccessResourceFailureException("primary down")
+        every {
+            mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any())
+        } throws DataAccessResourceFailureException("primary down")
         authority.verdict(subscriber) shouldBe StreamVerdict.REVOKED
     }
 }

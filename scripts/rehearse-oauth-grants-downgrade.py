@@ -52,6 +52,10 @@ START_SECONDS = 300
 STOP_SECONDS = 90
 # How long a server that must leave the rows alone stays up after it is ready.
 SETTLE_SECONDS = 20
+# Every process this rehearsal starts runs as an installation that requires an authenticator. Its loopback base URL would
+# otherwise make it the local case, where an authenticator is not required (#1417); a requiring app logs no mode line, so the
+# record of what each launch was given comes from here (#1239 round 3).
+MFA_MODE = {"DATAPIPELINES_AUTH_MFA_REQUIRED": "true"}
 
 # What the closure and the session consist of. Every other table is compared too; a server that runs may write those.
 GRANT_ROWS = (
@@ -158,6 +162,8 @@ class Installation:
         self.postgres = f"{project}-rehearsal-{mode}-postgres"
         self.redis = f"{project}-rehearsal-{mode}-redis"
         self.started: list[str] = []
+        # One line per process start: the step and the authenticator mode its environment carried.
+        self.launches: list[str] = []
         self.postgres_port = 0
         self.redis_port = 0
 
@@ -235,7 +241,12 @@ class Installation:
     def environment(self, extra: dict[str, str]) -> dict[str, str]:
         kept = {name: os.environ[name] for name in ("PATH", "JAVA_HOME", "LANG") if name in os.environ}
         secret = {"DATAPIPELINES_JWT_SECRET": self.jwt_secret, "DATAPIPELINES_DB_ENCRYPTION_KEY": self.encryption_key}
-        return kept | {"HOME": str(self.work)} | secret | extra
+        return kept | {"HOME": str(self.work)} | secret | MFA_MODE | extra
+
+    def launched(self, step: str, environment: dict[str, str]) -> None:
+        """Records the authenticator mode a process start was given, read from the environment it was handed."""
+        name = next(iter(MFA_MODE))
+        self.launches.append(f"{step}: {name}={environment.get(name, '(unset)')}")
 
     def boot(self, build: Build, step: str, hold: int = 0) -> Outcome:
         """Runs a stock jar until it is ready or has ended by itself, then stops it."""
@@ -264,11 +275,13 @@ class Installation:
             "DATAPIPELINES_METADATA_RUNTIME_PASSWORD",
         )
         log = self.work / f"{step}.log"
+        environment = self.environment(dict.fromkeys(passwords, self.password))
+        self.launched(step, environment)
         with log.open("w") as output:
             process = subprocess.Popen(
                 [java(), f"-Djava.io.tmpdir={self.work}", "-jar", str(build.jar)] + [f"--{k}={v}" for k, v in settings.items()],
                 cwd=self.work,
-                env=self.environment(dict.fromkeys(passwords, self.password)),
+                env=environment,
                 stdout=output,
                 stderr=subprocess.STDOUT,
             )
@@ -312,6 +325,7 @@ class Installation:
                 "REHEARSAL_BUSINESS": str(self.business).lower(),
             }
         )
+        self.launched("3-seed", environment)
         log = self.work / "3-seed.log"
         arguments = self.work / "seed.classpath"
         arguments.write_text(f'-cp "{classpath}"\n')
@@ -427,6 +441,8 @@ def rehearse(mode: str, project: str, predecessor: Build, current: Build, classp
         require(not set(changed) & set(watched), f"this build changed {sorted(set(changed) & set(watched))}")
         record.append(f"5 this build, stock, again: ready for {SETTLE_SECONDS} s; the rows above unchanged")
         record.append(f"  other tables a running server wrote: {', '.join(changed) or 'none'}")
+        require(all(line.endswith("=true") for line in at.launches), f"a launch did not require MFA: {at.launches}")
+        record += ["launches and the authenticator mode each was given:"] + [f"  {line}" for line in at.launches]
     record.append(f"REHEARSAL {mode} OK")
     return record
 

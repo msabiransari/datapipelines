@@ -22,7 +22,6 @@ import co.datapipelines.authorization.SideClearance
 import co.datapipelines.authorization.SystemConsentDecision
 import co.datapipelines.authorization.SystemConsentRequest
 import co.datapipelines.authorization.SystemDelegationSelectors
-import co.datapipelines.authorization.SystemSubject
 import co.datapipelines.authorization.VerifiedEntryRequest
 import co.datapipelines.authorization.WriteChannel
 import java.util.UUID
@@ -122,7 +121,7 @@ internal class SystemPickupFlow(
         verified: Verified,
         signIn: PresentedSignIn,
     ): LockedSystemConsent {
-        val member = SystemSubject.Member(signIn.pin.memberId, signIn.pin.ceremonyId, signIn.pin.factorEpoch)
+        val member = signIn.pin.member()
         val asked = SystemConsentRequest(member, verified.client.clientId, verified.client.resource, verified.selectors)
         val consent =
             when (val found = active.consents.forPickup(asked)) {

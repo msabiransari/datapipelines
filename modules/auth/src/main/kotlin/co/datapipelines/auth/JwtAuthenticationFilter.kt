@@ -2,6 +2,7 @@ package co.datapipelines.auth
 
 import co.datapipelines.auth.oauth.ManagementSession
 import co.datapipelines.auth.oauth.PresentedSignIn
+import co.datapipelines.auth.oauth.SignInAccount
 import co.datapipelines.auth.oauth.SignInPin
 import co.datapipelines.auth.oauth.SignOutEvidence
 import jakarta.servlet.FilterChain
@@ -77,11 +78,16 @@ class JwtAuthenticationFilter(
         return principal?.signIn()?.let(ManagementSession::Present) ?: ManagementSession.Absent
     }
 
+    /**
+     * The sign-in this session presents, with the account its cookie carries copied as it is: a verified factor epoch, or
+     * the revocation epoch of a sign-in without an authenticator step (#1239 round 3). A session that names no record, or
+     * carries neither account, presents none.
+     */
     private fun AuthenticatedPrincipal.signIn(): PresentedSignIn? {
         val ceremony = ceremonyId ?: return null
-        val epoch = mfaEpoch ?: return null
         val method = loginMethod ?: return null
-        return PresentedSignIn(SignInPin(userId, ceremony, epoch), method, providerPin, bindingPin)
+        if (!SignInAccount.isValid(mfaEpoch, revocationEpoch)) return null
+        return PresentedSignIn(SignInPin(userId, ceremony, mfaEpoch, revocationEpoch), method, providerPin, bindingPin)
     }
 
     private fun authenticateBusinessIfEligible(

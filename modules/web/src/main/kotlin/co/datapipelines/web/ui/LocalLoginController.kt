@@ -61,7 +61,13 @@ class LocalLoginController(
                 )
         ) {
             is LocalAuthService.LocalLoginResult.Success -> {
-                val primaryOnly = mfaService.primaryOnlyLogin(result.user, LoginMethod.PWD, UserService.LOCAL_PROVIDER)
+                val primaryOnly =
+                    mfaService.primaryOnlyLogin(
+                        result.user,
+                        LoginMethod.PWD,
+                        UserService.LOCAL_PROVIDER,
+                        attemptLocator = AttemptCookie.read(request),
+                    )
                 if (primaryOnly != null) signIn(primaryOnly, request, response) else startNextStep(result.user, request, response)
             }
 

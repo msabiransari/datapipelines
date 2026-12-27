@@ -38,7 +38,7 @@ class LocalLoginControllerTest {
     private val clientAddressResolver = mockk<ClientAddressResolver>()
     private val mfaService =
         mockk<MfaService> {
-            every { primaryOnlyLogin(any(), any(), any(), any(), any()) } returns null
+            every { primaryOnlyLogin(any(), any(), any(), any(), any(), any()) } returns null
         }
     private val controller =
         LocalLoginController(

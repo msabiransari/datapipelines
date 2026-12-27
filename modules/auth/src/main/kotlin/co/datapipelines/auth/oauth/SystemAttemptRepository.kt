@@ -24,12 +24,56 @@ enum class OauthPurpose(
     }
 }
 
-/** The member and sign-in an attempt or a code belongs to. */
+/**
+ * The member, the sign-in and what that sign-in proved, which an attempt, a code, a family and a grant carry (#1239). The
+ * account is copied from the sign-in's record and never recomputed: [factorEpoch] for a verified authenticator (>= 1), or
+ * [revocationEpoch] where none was verified because MFA is not required (#1417, >= 0). Exactly one is set, and neither is
+ * ever read as the other.
+ */
 data class SignInPin(
     val memberId: UUID,
     val ceremonyId: UUID,
-    val factorEpoch: Int,
-)
+    val factorEpoch: Int?,
+    val revocationEpoch: Int?,
+) {
+    /** A sign-in that verified an authenticator at [factorEpoch]. */
+    constructor(memberId: UUID, ceremonyId: UUID, factorEpoch: Int) : this(memberId, ceremonyId, factorEpoch, null)
+
+    init {
+        require(SignInAccount.isValid(factorEpoch, revocationEpoch)) { "A sign-in proved exactly one of a factor or a revocation epoch" }
+    }
+
+    companion object {
+        /** The pin a row stores in `factor_epoch` and `revocation_epoch` beside [member] and [ceremony]. */
+        fun read(
+            rs: ResultSet,
+            member: String,
+            ceremony: String,
+        ): SignInPin =
+            SignInPin(
+                rs.getObject(member, UUID::class.java),
+                rs.getObject(ceremony, UUID::class.java),
+                SignInAccount.factorEpoch(rs),
+                SignInAccount.revocationEpoch(rs),
+            )
+    }
+}
+
+/** The two columns every V81 row that pins a human sign-in stores its account in (#1239). */
+object SignInAccount {
+    /** Exactly one is set: a verified factor epoch of at least 1, or a revocation epoch of at least 0. */
+    fun isValid(
+        factorEpoch: Int?,
+        revocationEpoch: Int?,
+    ): Boolean =
+        (factorEpoch == null) != (revocationEpoch == null) &&
+            (factorEpoch == null || factorEpoch >= 1) &&
+            (revocationEpoch == null || revocationEpoch >= 0)
+
+    fun factorEpoch(rs: ResultSet): Int? = rs.getObject("factor_epoch", Int::class.javaObjectType)
+
+    fun revocationEpoch(rs: ResultSet): Int? = rs.getObject("revocation_epoch", Int::class.javaObjectType)
+}
 
 /** What a pickup attempt is bound to beside its request: the member's sign-in and the public selectors it asked for. */
 class PickupBinding(
@@ -110,11 +154,11 @@ class SystemAttemptRepository(
             INSERT INTO public.oauth_attempts (
                 id, purpose, locator_digest, client_id, client_incarnation, resource, redirect_uri, origin, state_sealed,
                 encryption_key_version, code_challenge, provider_id, entry_id, workspace_id, pins_json,
-                selectors_json, member_id, ceremony_id, factor_epoch, authorization_epoch, created_at, expires_at)
+                selectors_json, member_id, ceremony_id, factor_epoch, revocation_epoch, authorization_epoch, created_at, expires_at)
             VALUES (
                 :id, :purpose, :locator, :client, :incarnation, :resource, :redirect, :origin, :stateSealed,
                 :keyVersion, :challenge, :provider, :entry, :workspace, CAST(:pins AS jsonb),
-                CAST(:selectors AS jsonb), :member, :ceremony, :epoch, :authorizationEpoch, :createdAt, :expiresAt)
+                CAST(:selectors AS jsonb), :member, :ceremony, :epoch, :revocationEpoch, :authorizationEpoch, :createdAt, :expiresAt)
             """.trimIndent(),
             MapSqlParameterSource()
                 .addValue("id", attempt.id)
@@ -136,6 +180,7 @@ class SystemAttemptRepository(
                 .addValue("member", attempt.pickup?.signIn?.memberId, Types.OTHER)
                 .addValue("ceremony", attempt.pickup?.signIn?.ceremonyId, Types.OTHER)
                 .addValue("epoch", attempt.pickup?.signIn?.factorEpoch, Types.INTEGER)
+                .addValue("revocationEpoch", attempt.pickup?.signIn?.revocationEpoch, Types.INTEGER)
                 .addValue("authorizationEpoch", attempt.authorizationEpoch)
                 .addValue("createdAt", Timestamp.from(attempt.createdAt))
                 .addValue("expiresAt", Timestamp.from(attempt.expiresAt)),
@@ -179,13 +224,14 @@ class SystemAttemptRepository(
     ): Boolean =
         jdbc.update(
             "UPDATE public.oauth_attempts SET member_id = :member, ceremony_id = :ceremony, factor_epoch = :epoch, " +
-                "revision = revision + 1 WHERE challenge_id = :challenge AND member_id IS NULL AND $PENDING",
-            mapOf(
-                "member" to signIn.memberId,
-                "ceremony" to signIn.ceremonyId,
-                "epoch" to signIn.factorEpoch,
-                "challenge" to challengeId,
-            ),
+                "revocation_epoch = :revocationEpoch, revision = revision + 1 " +
+                "WHERE challenge_id = :challenge AND member_id IS NULL AND $PENDING",
+            MapSqlParameterSource()
+                .addValue("member", signIn.memberId)
+                .addValue("ceremony", signIn.ceremonyId)
+                .addValue("epoch", signIn.factorEpoch, Types.INTEGER)
+                .addValue("revocationEpoch", signIn.revocationEpoch, Types.INTEGER)
+                .addValue("challenge", challengeId),
         ) == 1
 
     /** Spends the attempt once and never after its expiry; the loser of a race sees false. */
@@ -203,7 +249,7 @@ class SystemAttemptRepository(
         const val PENDING = "state = 'PENDING' AND expires_at > pg_catalog.clock_timestamp()"
         const val COLUMNS =
             "id, purpose, client_id, client_incarnation, resource, redirect_uri, origin, state_sealed, code_challenge, " +
-                "provider_id, entry_id, workspace_id, pins_json::text AS pins, member_id, ceremony_id, factor_epoch, " +
+                "provider_id, entry_id, workspace_id, pins_json::text AS pins, member_id, ceremony_id, factor_epoch, revocation_epoch, " +
                 "authorization_epoch, ($PENDING) AS pending"
 
         val MAPPER =
@@ -222,10 +268,7 @@ class SystemAttemptRepository(
                     entryId = rs.getObject("entry_id", UUID::class.java),
                     workspaceId = rs.getObject("workspace_id", UUID::class.java),
                     pinsJson = rs.getString("pins"),
-                    signIn =
-                        rs.getObject("member_id", UUID::class.java)?.let {
-                            SignInPin(it, rs.getObject("ceremony_id", UUID::class.java), rs.getInt("factor_epoch"))
-                        },
+                    signIn = rs.getObject("member_id", UUID::class.java)?.let { SignInPin.read(rs, "member_id", "ceremony_id") },
                     authorizationEpoch = rs.getLong("authorization_epoch"),
                     pending = rs.getBoolean("pending"),
                 )

@@ -65,7 +65,7 @@ class OidcSignedInBounceFilterTest {
     @Test
     fun `a valid MFA-assured session on the authorization endpoint is bounced to the dashboard`() {
         every { jwtService.validate("live") } returns claimsFor(userId.toString())
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority()
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } returns authority()
         val response = MockHttpServletResponse()
 
         filter.doFilter(request(cookie = "live"), response, chain)
@@ -78,7 +78,7 @@ class OidcSignedInBounceFilterTest {
     @Test
     fun `a session whose sign-in ended starts a new provider sign-in`() {
         every { jwtService.validate("signed-out") } returns claimsFor(userId.toString())
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority(holdsSignIn = false)
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } returns authority(holdsSignIn = false)
         val request = request(cookie = "signed-out")
         val response = MockHttpServletResponse()
 
@@ -117,7 +117,7 @@ class OidcSignedInBounceFilterTest {
         legacyResp.status shouldBe 200
 
         every { jwtService.validate("stale-epoch") } returns claimsFor(userId.toString(), mfaEpoch = 1)
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority(epoch = 2)
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } returns authority(epoch = 2)
         val staleResp = MockHttpServletResponse()
         filter.doFilter(request(cookie = "stale-epoch"), staleResp, chain)
         staleResp.status shouldBe 200
@@ -166,7 +166,7 @@ class OidcSignedInBounceFilterTest {
     @Test
     fun `a deactivated owner proceeds to the provider rather than bouncing`() {
         every { jwtService.validate("live") } returns claimsFor(userId.toString())
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority(active = false)
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } returns authority(active = false)
         val response = MockHttpServletResponse()
 
         filter.doFilter(request(cookie = "live"), response, chain)
@@ -178,7 +178,7 @@ class OidcSignedInBounceFilterTest {
     @Test
     fun `an owner whose directory login is no longer active proceeds to the provider rather than bouncing`() {
         every { jwtService.validate("live") } returns claimsFor(userId.toString())
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority(holdsDirectoryLogin = false)
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } returns authority(holdsDirectoryLogin = false)
         val response = MockHttpServletResponse()
 
         filter.doFilter(request(cookie = "live"), response, chain)
@@ -198,7 +198,7 @@ class OidcSignedInBounceFilterTest {
         val pinned = OidcSignedInBounceFilter(jwtService, mfaRepository, AuthProperties(), sharedLoginDirectory = directory)
         val bindingId = UUID.randomUUID()
         every { jwtService.validate("provider") } returns providerClaims(bindingId)
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority()
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } returns authority()
 
         every { directory.findBindingForSide(bindingId, LoginSide.SYSTEM) } returns binding(bindingId, DirectoryReservationState.ACTIVE)
         val live = MockHttpServletResponse()
@@ -258,7 +258,7 @@ class OidcSignedInBounceFilterTest {
     @Test
     fun `every route but the authorization endpoint passes straight through`() {
         every { jwtService.validate(any()) } returns claimsFor(userId.toString())
-        every { mfaRepository.readLiveSessionAuthority(userId, signIn) } returns authority()
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } returns authority()
 
         for (uri in listOf("/login", "/dashboard", "/oauth2/authorization", "/login/oauth2/code/google", "/templates")) {
             val response = MockHttpServletResponse()
