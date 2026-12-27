@@ -46,8 +46,12 @@ internal class BusinessOauthRuntime(
         val budget: ClientBudget.Registered?,
     )
 
-    private fun registered(clientId: UUID?): ClientBudget.Registered? =
-        clientId?.let(parts.credentials::findClient)?.takeIf { it.kind != CONFIDENTIAL }?.let { ClientBudget.Registered(it.id, it.origin) }
+    /** A browser client of another site is nobody here: it pays for nothing and its origin is named in no answer. */
+    private fun registered(clientId: UUID?): ClientBudget.Registered? {
+        val client = clientId?.let(parts.credentials::findClient)?.takeIf { it.kind != CONFIDENTIAL } ?: return null
+        val origin = client.origin
+        return if (origin == null || parts.endpoints.sameSite(origin)) ClientBudget.Registered(client.id, origin) else null
+    }
 
     private fun proved(
         assertion: String,

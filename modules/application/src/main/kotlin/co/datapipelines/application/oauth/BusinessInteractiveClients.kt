@@ -2,6 +2,7 @@ package co.datapipelines.application.oauth
 
 import co.datapipelines.auth.business.BusinessClientRow
 import co.datapipelines.auth.business.BusinessProviderRegistryRepository
+import co.datapipelines.auth.oauth.IssuerEndpoints
 import co.datapipelines.auth.oauth.OauthSide
 import co.datapipelines.authorization.EntryKind
 import co.datapipelines.authorization.InteractiveClient
@@ -18,7 +19,9 @@ import java.util.UUID
 internal class BusinessInteractiveClients(
     private val registry: BusinessProviderRegistryRepository,
     private val now: () -> Instant,
+    private val endpoints: IssuerEndpoints,
 ) {
+    /** A browser client counts only on this issuer's own site: elsewhere no browser would send the session cookie back. */
     fun read(
         clientId: UUID,
         resource: String,
@@ -29,6 +32,10 @@ internal class BusinessInteractiveClients(
         return when {
             kind == null || redirects.isEmpty() || (kind == EntryKind.BROWSER) != (row.browserOrigin != null) -> {
                 InteractiveClientResolution.Denied(SystemInteractiveClients.NOT_INTERACTIVE)
+            }
+
+            row.browserOrigin?.let(endpoints::sameSite) == false -> {
+                InteractiveClientResolution.Denied(DIFFERENT_SITE)
             }
 
             registry.listActiveClientAudiences(row.id).none { it.audience == resource } -> {
@@ -89,9 +96,11 @@ internal class BusinessInteractiveClients(
 
     private fun BusinessClientRow.live() = enabled && state == ACTIVE && revokedAt == null
 
-    private companion object {
-        const val ACTIVE = "ACTIVE"
-        val NAMESPACE = OauthSide.BUSINESS.namespace
+    companion object {
+        /** The registered origin is on another site than the issuer. */
+        const val DIFFERENT_SITE = "origin_not_same_site"
+        private const val ACTIVE = "ACTIVE"
+        private val NAMESPACE = OauthSide.BUSINESS.namespace
     }
 }
 

@@ -69,13 +69,25 @@ internal class TransitionParts(
  */
 internal class TransitionCoordinator(
     private val parts: TransitionParts,
-) : TransitionService {
+) : ConditionalTransitions {
     private val repository get() = parts.repository
     private val exchange = TransitionExchange(parts)
 
     override fun begin(
         command: TransitionCommand,
         verifiedContext: VerifiedTransitionContext,
+    ): TransitionOutcome = beginWith(command, verifiedContext, null)
+
+    override fun beginIf(
+        command: TransitionCommand,
+        verifiedContext: VerifiedTransitionContext,
+        condition: RecordingCondition,
+    ): TransitionOutcome = beginWith(command, verifiedContext, condition)
+
+    private fun beginWith(
+        command: TransitionCommand,
+        verifiedContext: VerifiedTransitionContext,
+        condition: RecordingCondition?,
     ): TransitionOutcome {
         if (!TransitionAuthorityRules.permits(command, verifiedContext)) return rejected(TransitionError.NOT_ALLOWED, REASON_CALLER_REFUSED)
         val targets = command.closure.fenceTargets(verifiedContext.namespace)
@@ -95,6 +107,7 @@ internal class TransitionCoordinator(
                 commandId,
                 parts.digests.commandDigest(commandId, command, verifiedContext, keys),
                 pinsJson,
+                condition,
             )
         val begun = guarded { parts.transactions.run { status -> beginLocked(status, request) } } ?: return unavailable()
         return when (begun) {
@@ -213,11 +226,7 @@ internal class TransitionCoordinator(
         request.fenceKeys.forEach(parts.admissionRepository::insertFence)
         val locked = parts.admissionRepository.lockFencesForUpdate(request.fenceKeys)
         if (locked.size != request.fenceKeys.size) return refuse(status, TransitionError.UNAVAILABLE, REASON_FENCE_MISSING)
-        val lockedCheck = verifyTargetScope(request, underFenceLocks = true)
-        if (lockedCheck is TargetScopeCheck.Unavailable) return refuse(status, TransitionError.UNAVAILABLE, lockedCheck.reason)
-        if (lockedCheck !is TargetScopeCheck.Allowed || lockedCheck.snapshot != initialSnapshot) {
-            return refuse(status, TransitionError.NOT_ALLOWED, REASON_TARGET_SCOPE_DRIFT)
-        }
+        lockedRefusal(status, request, initialSnapshot)?.let { return it }
         val (shut, open) = locked.partition(WriteFence::closed)
         val found = ClosedFences.classify(request.command.action, shut, repository.claimsOn(shut.map { it.fenceKey }))
         val browserOnShut = shut.isNotEmpty() && request.command.action.proofKind == TransitionProofKind.BROWSER
@@ -238,6 +247,37 @@ internal class TransitionCoordinator(
                     found,
                 )
             }
+        }
+    }
+
+    /** The last word on scope and condition, under the fence locks. */
+    private fun lockedRefusal(
+        status: TransactionStatus,
+        request: BeginRequest,
+        initialSnapshot: VerifiedTargetScopeSnapshot,
+    ): Begun.Refused? {
+        val check = verifyTargetScope(request, underFenceLocks = true)
+        if (check is TargetScopeCheck.Unavailable) return refuse(status, TransitionError.UNAVAILABLE, check.reason)
+        if (check !is TargetScopeCheck.Allowed || check.snapshot != initialSnapshot) {
+            return refuse(status, TransitionError.NOT_ALLOWED, REASON_TARGET_SCOPE_DRIFT)
+        }
+        return request.condition?.let { conditionRefusal(status, request.fenceKeys, it) }
+    }
+
+    /**
+     * Asks the caller's condition in the store's lock order: the fences are locked, so the unsettled admissions under them can
+     * only settle, and they are locked before whatever row the condition holds.
+     */
+    private fun conditionRefusal(
+        status: TransactionStatus,
+        fenceKeys: List<Digest32>,
+        condition: RecordingCondition,
+    ): Begun.Refused? {
+        repository.lockAdmissionStates(parts.admissionRepository.findAdmittedDecisionIdsForFences(fenceKeys).sorted())
+        return when (condition.decide()) {
+            RecordingDecision.ALLOWED -> null
+            RecordingDecision.REFUSED -> refuse(status, TransitionError.NOT_ALLOWED, REASON_CONDITION_REFUSED)
+            RecordingDecision.UNAVAILABLE -> refuse(status, TransitionError.UNAVAILABLE, REASON_METADATA_UNAVAILABLE)
         }
     }
 
@@ -435,6 +475,7 @@ internal class TransitionCoordinator(
         val commandId: Digest32,
         val commandDigest: Digest32,
         val pinsJson: String,
+        val condition: RecordingCondition?,
     )
 
     private data class Recording(
@@ -476,6 +517,7 @@ internal class TransitionCoordinator(
         const val REASON_CALLER_REFUSED = "caller_refused"
         const val REASON_TARGET_OUT_OF_SCOPE = "target_out_of_scope"
         const val REASON_TARGET_SCOPE_DRIFT = "target_scope_changed"
+        const val REASON_CONDITION_REFUSED = "condition_refused"
         const val REASON_TARGET_UNAVAILABLE = "target_scope_unavailable"
         const val REASON_ADMIN_CANNOT_EXCHANGE = "admin_receipt_cannot_exchange"
         const val REASON_METADATA_UNAVAILABLE = "metadata_unavailable"

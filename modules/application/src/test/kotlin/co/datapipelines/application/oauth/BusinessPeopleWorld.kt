@@ -5,18 +5,22 @@ import co.datapipelines.application.registry.AdmissionCreateCmd
 import co.datapipelines.application.registry.BusinessTrustedOrigins
 import co.datapipelines.application.registry.ClientCreateCmd
 import co.datapipelines.application.registry.ClientProfileView
+import co.datapipelines.application.registry.ClientUpdateCmd
 import co.datapipelines.application.registry.EntryFixture
 import co.datapipelines.application.registry.EntryPair
 import co.datapipelines.application.registry.EntryWorld
 import co.datapipelines.application.registry.RegistryCommandOutcome
 import co.datapipelines.application.registry.RegistryRig
 import co.datapipelines.application.registry.TenantBindingCreateCmd
+import co.datapipelines.application.transition.ConditionalTransitions
+import co.datapipelines.application.transition.RecordingCondition
 import co.datapipelines.auth.business.BusinessClientAdmissionRow
 import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.AuthorizeRequest
 import co.datapipelines.auth.oauth.BusinessCallback
 import co.datapipelines.auth.oauth.BusinessOpenOutcome
 import co.datapipelines.auth.oauth.BusinessOpenRequest
+import co.datapipelines.auth.oauth.IssuerEndpoints
 import co.datapipelines.auth.oauth.TokenOutcome
 import co.datapipelines.auth.oauth.TokenRequest
 import co.datapipelines.authorization.BrowserProofProfile
@@ -33,7 +37,6 @@ import co.datapipelines.authorization.ManagedOnboardingRegistration
 import co.datapipelines.authorization.TenantAccessVerdict
 import co.datapipelines.authorization.TransitionCommand
 import co.datapipelines.authorization.TransitionOutcome
-import co.datapipelines.authorization.TransitionService
 import co.datapipelines.authorization.VerifiedTransitionContext
 import io.kotest.matchers.types.shouldBeInstanceOf
 import java.util.UUID
@@ -59,15 +62,20 @@ internal class Browser(
     val upstreamState: String,
 )
 
-/** The real transition port, with a moment between a recorded logout and the answer its caller goes on with. */
+/** The real transition port, with a moment before a logout is asked for and one before its caller goes on with the answer. */
 internal class HookedTransitions(
-    private val real: TransitionService,
+    private val real: ConditionalTransitions,
+    private val before: (ConditionalTransitions, TransitionCommand, VerifiedTransitionContext) -> Unit,
     private val after: () -> Unit,
-) : TransitionService by real {
-    override fun begin(
+) : ConditionalTransitions by real {
+    override fun beginIf(
         command: TransitionCommand,
         verifiedContext: VerifiedTransitionContext,
-    ): TransitionOutcome = real.begin(command, verifiedContext).also { after() }
+        condition: RecordingCondition,
+    ): TransitionOutcome {
+        before(real, command, verifiedContext)
+        return real.beginIf(command, verifiedContext, condition).also { after() }
+    }
 }
 
 /**
@@ -91,6 +99,12 @@ internal class BusinessPeopleWorld(
     /** Runs after a real logout transition was recorded and before the sign-in that asked for it goes on. */
     @Volatile var afterLogout: () -> Unit = {}
 
+    /** Runs before that transition is asked for, with the real port and the very command. */
+    @Volatile var beforeLogout: (ConditionalTransitions, TransitionCommand, VerifiedTransitionContext) -> Unit = { _, _, _ -> }
+
+    /** What the replicas read as the origin of a registered application, beside its stored row. */
+    val registration = RegistrationSwitch()
+
     @Volatile var tenantAccess: (UUID, UUID) -> TenantAccessVerdict = { _, _ -> TenantAccessVerdict.Allowed(1) }
 
     @Volatile var eligibility: (EligibilityRequestV1) -> EligibilityAnswerV1 = ::everyone
@@ -105,6 +119,7 @@ internal class BusinessPeopleWorld(
     val app: SignInApp
     val replicaA: BusinessIssuerReplica
     val replicaB: BusinessIssuerReplica
+    private val replicas: (IssuerEndpoints) -> BusinessIssuerReplica
 
     init {
         rig.reset()
@@ -120,7 +135,7 @@ internal class BusinessPeopleWorld(
                 onboarding = if (onboarding) ManagedOnboardingRegistration { _, _ -> true } else ManagedOnboardingRegistration.NONE,
                 linkIntents = linkIntents ?: intents,
             )
-        val replica = {
+        replicas = { endpoints ->
             BusinessIssuerReplica(
                 rig,
                 side,
@@ -129,12 +144,17 @@ internal class BusinessPeopleWorld(
                 upstream,
                 active,
                 delegation,
-                { real -> HookedTransitions(real) { afterLogout() } },
+                { real -> HookedTransitions(real, { port, command, caller -> beforeLogout(port, command, caller) }) { afterLogout() } },
+                registration,
+                endpoints,
             )
         }
-        replicaA = replica()
-        replicaB = replica()
+        replicaA = replicas(SystemOauthWorld.ENDPOINTS)
+        replicaB = replicas(SystemOauthWorld.ENDPOINTS)
     }
+
+    /** The same issuer on another address, over the same database: for it other origins are its own site. */
+    fun replicaAt(issuer: String): BusinessIssuerReplica = replicas(IssuerEndpoints(issuer))
 
     private fun everyone(request: EligibilityRequestV1): EligibilityAnswerV1 =
         EligibilityAnswerV1.Answered(
@@ -232,6 +252,27 @@ internal class BusinessPeopleWorld(
         val approval = native.approve(entries.superAdmin, entries.provider.id, null, redirect, kind = "native")
         native.bind(entries.operator, client, approval, binding.id, EntryWorld.AUDIENCE, null)
         return SignInApp(client, null, redirect)
+    }
+
+    /** Ends the application's entry, the first half of a move: a client with a live entry keeps its origin. */
+    fun endEntry() {
+        rig.entries.end(entries.operator, pair.entry).shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+    }
+
+    /** Moves the registered origin and return of the application whose entry ended. */
+    fun moveRegistration(origin: String) {
+        entries.updateClient(app.clientId) {
+            ClientUpdateCmd(expectedRevision = it, browserOrigin = origin, redirects = listOf("$origin/cb"))
+        }
+    }
+
+    /** Moves the application to [origin] with the real commands and binds a fresh entry there. */
+    fun moveApp(origin: String): SignInApp {
+        endEntry()
+        moveRegistration(origin)
+        val approval = rig.entries.approve(entries.superAdmin, entries.provider.id, origin, "$origin/cb")
+        rig.entries.bind(entries.operator, app.clientId, approval, pair.binding.id, EntryWorld.AUDIENCE)
+        return SignInApp(app.clientId, origin, "$origin/cb")
     }
 
     // ---- the steps of a sign-in --------------------------------------------------------------------------------------

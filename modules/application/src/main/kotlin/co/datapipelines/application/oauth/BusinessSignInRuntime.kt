@@ -65,14 +65,12 @@ internal class BusinessSignInRuntime(
 
     override fun callback(callback: BusinessCallback): AuthorizeOutcome = callbacks.complete(callback)
 
+    /** The client pays for an opening only while it is registered at the very origin the grant was made for. */
     override fun openingClient(openingGrant: String): ClientBudget {
         val bound =
             parts.transactions.read {
-                BoundClient(
-                    parts.signIn.openings
-                        .findByDigest(OpaqueSecrets.openingDigest(openingGrant))
-                        ?.row,
-                )
+                val row = parts.signIn.openings.findByDigest(OpaqueSecrets.openingDigest(openingGrant))?.row
+                BoundClient(row?.takeIf { parts.registrationRefusal(it, it.origin) == null })
             }
         return when (bound) {
             is Step.Done -> bound.value.row?.let { ClientBudget.Registered(it.clientId, it.origin) } ?: ClientBudget.Unknown
@@ -86,7 +84,7 @@ internal class BusinessSignInRuntime(
     )
 
     override fun origin(origin: String): OriginStanding =
-        when (val known = parts.transactions.read { parts.credentials.hasBrowserAt(origin) }) {
+        when (val known = parts.transactions.read { parts.endpoints.sameSite(origin) && parts.credentials.hasBrowserAt(origin) }) {
             is Step.Done -> if (known.value) OriginStanding.REGISTERED else OriginStanding.UNKNOWN
             is Step.Refused -> OriginStanding.UNKNOWN
             is Step.Unavailable -> OriginStanding.UNAVAILABLE

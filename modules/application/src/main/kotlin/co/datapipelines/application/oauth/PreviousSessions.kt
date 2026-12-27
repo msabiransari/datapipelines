@@ -1,5 +1,7 @@
 package co.datapipelines.application.oauth
 
+import co.datapipelines.application.transition.RecordingDecision
+import co.datapipelines.application.transition.TransitionCoordinator
 import co.datapipelines.auth.oauth.OauthSide
 import co.datapipelines.auth.oauth.OpaqueSecrets
 import co.datapipelines.auth.oauth.StoredProtocolSession
@@ -44,7 +46,7 @@ internal class PreviousSessions(
             val session = held.session
             when {
                 session == null || session.row.clientId != opening.grant.row.clientId || !unsettled(session) -> NOTHING
-                session.row.state == BusinessSessionState.UNBOUND.wire -> ended(session)
+                session.row.state == BusinessSessionState.UNBOUND.wire -> replaced(session, opening, request)
                 else -> end(session, opening, request)
             }
         }
@@ -57,6 +59,20 @@ internal class PreviousSessions(
     /** A session past its time still admitted writes, so only a recorded end makes it uninteresting. */
     private fun unsettled(session: StoredProtocolSession): Boolean = BusinessSessionState.fromWire(session.row.state) !in OVER
 
+    /** Nobody acted through a session without a person, so it needs no transition; the application must still be registered. */
+    private fun replaced(
+        session: StoredProtocolSession,
+        opening: BusinessSessionOpening.Opening,
+        request: SessionOpenRequest,
+    ): Step<Blocked> =
+        parts.transactions.run {
+            parts.holdInstallation()
+            parts.requireRegistered(opening.grant.row, request.origin)
+            parts.signIn.sessions.end(session.row.sid)
+            Blocked(null)
+        }
+
+    /** The end of a logout that was authorized when it was recorded; nothing is decided again. */
     private fun ended(session: StoredProtocolSession): Step<Blocked> =
         parts.transactions.run {
             parts.signIn.sessions.end(session.row.sid)
@@ -72,7 +88,7 @@ internal class PreviousSessions(
             .read {
                 val active = parts.activation ?: unavailable(BusinessOauthParts.INACTIVE)
                 active.requireOpen()
-                active.transitions.begin(command(session), context(session))
+                active.transitions.beginIf(command(session), context(session)) { registered(opening, request) }
             }.then { outcome ->
                 when (outcome) {
                     is TransitionOutcome.Terminated -> ended(session)
@@ -82,17 +98,37 @@ internal class PreviousSessions(
                 }
             }
 
-    /** Another transition holds the session's fence. It stands in the way exactly as this one would. */
+    /** Asked by the recording transaction itself: a registration that ended or moved until then ends nobody's session. */
+    private fun registered(
+        opening: BusinessSessionOpening.Opening,
+        request: SessionOpenRequest,
+    ): RecordingDecision {
+        val decided =
+            parts.transactions.join {
+                parts.holdInstallation()
+                parts.requireRegistered(opening.grant.row, request.origin)
+            }
+        return when (decided) {
+            is Step.Done -> RecordingDecision.ALLOWED
+            is Step.Refused -> RecordingDecision.REFUSED
+            is Step.Unavailable -> RecordingDecision.UNAVAILABLE
+        }
+    }
+
+    /**
+     * Another transition holds the session's fence and stands in the way exactly as this one would, or the application lost
+     * its registration before the logout was recorded and this opening is over.
+     */
     private fun rejected(
         outcome: TransitionOutcome.Rejected,
         session: StoredProtocolSession,
         opening: BusinessSessionOpening.Opening,
         request: SessionOpenRequest,
     ): Step<Blocked> =
-        if (outcome.httpStatus == HTTP_CONFLICT) {
-            withhold(session, opening, request, transitionId = null)
-        } else {
-            Step.Unavailable("previous_session_unsettled")
+        when {
+            outcome.httpStatus == HTTP_CONFLICT -> withhold(session, opening, request, transitionId = null)
+            outcome.reason == TransitionCoordinator.REASON_CONDITION_REFUSED -> Step.Refused(BusinessSessionOpening.DENIED, NOT_REGISTERED)
+            else -> Step.Unavailable("previous_session_unsettled")
         }
 
     /**
@@ -154,6 +190,7 @@ internal class PreviousSessions(
     private companion object {
         const val PENDING = "previous_session_pending"
         const val HTTP_CONFLICT = 409
+        const val NOT_REGISTERED = "registration_ended_before_logout"
         val NOTHING = Step.Done(Blocked(null))
         val OVER = setOf(BusinessSessionState.ENDED, BusinessSessionState.EXPIRED, BusinessSessionState.REVOKED)
     }

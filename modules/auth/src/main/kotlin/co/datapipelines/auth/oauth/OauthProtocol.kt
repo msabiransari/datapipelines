@@ -3,11 +3,14 @@ package co.datapipelines.auth.oauth
 import co.datapipelines.auth.LoginBindingPin
 import co.datapipelines.auth.LoginMethod
 import co.datapipelines.auth.ProviderPin
+import org.apache.hc.client5.http.psl.PublicSuffixMatcherLoader
 import java.net.URI
+import java.net.URISyntaxException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
 import java.util.Base64
+import java.util.Locale
 import java.util.UUID
 
 /** The OAuth error codes this issuer answers with; [status] is used when the error is not carried by a redirect. */
@@ -51,6 +54,18 @@ class IssuerEndpoints(
     /** The Business serving resource. */
     val businessResource: String = issuer + OauthPaths.BUSINESS_RESOURCE
 
+    private val host: String = hostOf(issuer).orEmpty()
+
+    /**
+     * True when a page at [origin] is on this issuer's site, so that its credentialed requests carry a `SameSite=Strict` cookie
+     * of the issuer. Both are HTTPS and share one registrable domain; the port does not matter. A host without a registrable
+     * domain (an address, a public suffix, a single label) shares its site with nobody but itself.
+     */
+    fun sameSite(origin: String): Boolean {
+        val other = hostOf(origin) ?: return false
+        return other == host || registrableDomain(other)?.let { it == registrableDomain(host) } == true
+    }
+
     /** The one return the provider registered as [registrationId] may send a Business sign-in to. */
     fun businessCallback(registrationId: String): String = "$issuer${OauthPaths.BUSINESS_CALLBACK}/$registrationId"
 
@@ -58,6 +73,24 @@ class IssuerEndpoints(
         val uri = URI(issuer)
         require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.rawPath.isNullOrEmpty()) { "The issuer is an HTTPS origin" }
         require(uri.rawQuery == null && uri.rawFragment == null && uri.rawUserInfo == null) { "The issuer is an HTTPS origin" }
+    }
+
+    private companion object {
+        /** A host whose last label is a number is an IPv4 address to a browser, however it is written. */
+        val NUMERIC_END = Regex("(?:.*\\.)?(?:\\d+|0x[0-9a-f]*)")
+
+        /** The lower-case host of an HTTPS origin; null for anything else. */
+        fun hostOf(origin: String): String? =
+            try {
+                URI(origin).takeIf { it.scheme.equals("https", ignoreCase = true) }?.host?.lowercase(Locale.ROOT)
+            } catch (_: URISyntaxException) {
+                null
+            }
+
+        fun registrableDomain(host: String): String? =
+            host
+                .takeUnless { it.startsWith("[") || it.endsWith(".") || NUMERIC_END.matches(it) }
+                ?.let(PublicSuffixMatcherLoader.getDefault()::getDomainRoot)
     }
 }
 

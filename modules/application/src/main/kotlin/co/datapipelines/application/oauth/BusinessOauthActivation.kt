@@ -1,5 +1,6 @@
 package co.datapipelines.application.oauth
 
+import co.datapipelines.application.transition.ConditionalTransitions
 import co.datapipelines.authorization.BusinessDelegationConsents
 import co.datapipelines.authorization.ClientSideAccess
 import co.datapipelines.authorization.EligibilityHook
@@ -10,7 +11,6 @@ import co.datapipelines.authorization.RegistrySide
 import co.datapipelines.authorization.SideClearance
 import co.datapipelines.authorization.SideClearanceSource
 import co.datapipelines.authorization.TenantAccessState
-import co.datapipelines.authorization.TransitionService
 
 /** What a person's Business sign-in additionally waits for. Each default refuses. */
 class BusinessHumanPolicies(
@@ -44,7 +44,7 @@ class BusinessOauthActivation internal constructor(
     internal val delegation: BusinessDelegationPolicies,
     internal val closures: OauthGrantClosures,
     /** Ends a browser's earlier session with every write it admitted before a new one replaces it. */
-    internal val transitions: TransitionService,
+    internal val transitions: ConditionalTransitions,
 ) {
     internal val eligibility = EligibilityChecks(policies.eligibility)
     internal val onboarding = policies.onboarding

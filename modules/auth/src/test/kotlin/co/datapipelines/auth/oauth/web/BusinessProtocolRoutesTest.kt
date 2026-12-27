@@ -334,6 +334,22 @@ class BusinessProtocolRoutesTest {
     }
 
     @Test
+    fun `only the page of a registration that still stands may read an opening or its refusal`() {
+        val readers = { answer: HttpResponse<String> ->
+            listOf("Access-Control-Allow-Origin", "Access-Control-Allow-Credentials").map { answer.header(it) }
+        }
+        listOf({ opened("ACTIVE", null) }, { BusinessOpenOutcome.Refused }).forEach { outcome ->
+            backend.onOpen = { outcome() }
+            backend.payer = ClientBudget.Registered(CLIENT, ORIGIN)
+            readers(open()) shouldContainExactly listOf(ORIGIN, "true")
+            backend.payer = ClientBudget.Registered(CLIENT, "https://registered.example.test")
+            readers(open()) shouldContainExactly listOf(null, null)
+            backend.payer = ClientBudget.Unknown
+            readers(open()) shouldContainExactly listOf(null, null)
+        }
+    }
+
+    @Test
     fun `an unknown grant is charged to its address and an unreadable one runs nothing`() {
         backend.payer = ClientBudget.Unknown
         backend.onOpen = { BusinessOpenOutcome.Refused }

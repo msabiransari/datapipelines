@@ -3,13 +3,17 @@ package co.datapipelines.application.oauth
 import co.datapipelines.application.business.BusinessTestBed
 import java.sql.Connection
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
-/** One request, seen while it waited: its name, its backend and its place in the queue. */
+/** One request, seen while it waited: its name, its backend, its place in the queue and the table its statement wanted. */
 internal data class SeenRequest(
     val name: String,
     val pid: Int,
     val position: Int,
+    val table: String,
+    /** The name of the request it waited behind, or [RequestLockWatch.HOLDER]. */
+    val behind: String,
 )
 
 /** The results of the requests in their order, and what the observer saw before the holder let go. */
@@ -30,53 +34,86 @@ internal class RequestLockWatch(
         lock: String,
         requests: List<Pair<String, () -> T>>,
     ): Queued<T> =
+        line { line ->
+            line.hold(lock)
+            val running = requests.map { (name, request) -> line.enter(name, request) }
+            line.release()
+            Queued(running.map { it.get(TIMEOUT_SECONDS, TimeUnit.SECONDS) }, line.seen)
+        }
+
+    /** A queue whose steps the case orders itself, also from inside one of its own requests. */
+    fun <R> line(block: (Line) -> R): R =
         requireNotNull(bed.migrator.dataSource).connection.use { holder ->
             holder.autoCommit = false
-            holder.createStatement().use { it.execute(lock) }
-            val ahead = mutableListOf(pidOf(holder))
-            val known = waiting().map { it.pid }.toSet()
-            val running =
-                requests.map { (name, request) ->
-                    CompletableFuture.supplyAsync { bed.dataSource.labelled(name, request) }.also { future ->
-                        ahead += await(name, future, ahead, known)
-                    }
-                }
-            holder.commit()
-            Queued(
-                results = running.map { it.get(TIMEOUT_SECONDS, TimeUnit.SECONDS) },
-                seen = requests.mapIndexed { position, (name, _) -> SeenRequest(name, ahead[position + 1], position) },
-            )
+            Line(holder).use(block)
         }
+
+    inner class Line(
+        private val holder: Connection,
+    ) : AutoCloseable {
+        private val ahead = CopyOnWriteArrayList(listOf(HOLDER to pidOf(holder)))
+        private val known = waiting().map { it.pid }.toSet()
+
+        /** Every request that was seen waiting, in the order it came to wait. */
+        val seen = CopyOnWriteArrayList<SeenRequest>()
+
+        fun hold(lock: String) {
+            holder.createStatement().use { it.execute(lock) }
+        }
+
+        /** Starts [request] and returns once it waits behind the holder or a request ahead of it. */
+        fun <T> enter(
+            name: String,
+            request: () -> T,
+        ): CompletableFuture<T> =
+            CompletableFuture.supplyAsync { bed.dataSource.labelled(name, request) }.also { future ->
+                val waiter = await(name, future)
+                val behind = ahead.last { it.second in waiter.behind }.first
+                seen += SeenRequest(name, waiter.pid, seen.size, waiter.table, behind)
+                ahead += name to waiter.pid
+            }
+
+        fun release() = holder.commit()
+
+        override fun close() = holder.rollback()
+
+        private fun await(
+            name: String,
+            request: CompletableFuture<*>,
+        ): Waiter {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS)
+            while (true) {
+                val before = ahead.map { it.second }
+                val fresh = waiting().filter { it.pid !in known && it.pid !in before }
+                check(fresh.size <= 1) { "more than one new request waits: ${fresh.map { it.name }}" }
+                fresh.singleOrNull()?.takeIf { it.name == name && it.behind.any(before::contains) }?.let { return it }
+                check(!request.isDone) { "$name finished before it waited" }
+                check(System.nanoTime() < deadline) { "$name was not seen waiting within $TIMEOUT_SECONDS s" }
+                Thread.sleep(POLL_MILLIS)
+            }
+        }
+    }
 
     private class Waiter(
         val pid: Int,
         val name: String,
+        val table: String,
         val behind: List<Int>,
     )
-
-    private fun await(
-        name: String,
-        request: CompletableFuture<*>,
-        ahead: List<Int>,
-        known: Set<Int>,
-    ): Int {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS)
-        while (true) {
-            val fresh = waiting().filter { it.pid !in known && it.pid !in ahead }
-            check(fresh.size <= 1) { "more than one new request waits: ${fresh.map { it.name }}" }
-            fresh.singleOrNull()?.takeIf { it.name == name && it.behind.any(ahead::contains) }?.let { return it.pid }
-            check(!request.isDone) { "$name finished before it waited" }
-            check(System.nanoTime() < deadline) { "$name was not seen waiting within $TIMEOUT_SECONDS s" }
-            Thread.sleep(POLL_MILLIS)
-        }
-    }
 
     /** Read on a new autocommit connection each time: inside a transaction this view never changes. */
     private fun waiting(): List<Waiter> =
         bed.observer.query(
-            "SELECT pid, application_name, pg_blocking_pids(pid) AS behind FROM pg_stat_activity " +
+            "SELECT pid, application_name, query, pg_blocking_pids(pid) AS behind FROM pg_stat_activity " +
                 "WHERE datname = current_database() AND wait_event_type = 'Lock'",
-        ) { rs, _ -> Waiter(rs.getInt("pid"), rs.getString("application_name"), (rs.getArray("behind").array as Array<*>).map { it as Int }) }
+        ) { rs, _ ->
+            Waiter(
+                pid = rs.getInt("pid"),
+                name = rs.getString("application_name"),
+                table = TABLE.find(rs.getString("query"))?.groupValues?.get(1) ?: "none",
+                behind = (rs.getArray("behind").array as Array<*>).map { it as Int },
+            )
+        }
 
     private fun pidOf(connection: Connection): Int =
         connection.createStatement().use { statement ->
@@ -86,8 +123,11 @@ internal class RequestLockWatch(
             }
         }
 
-    private companion object {
-        const val TIMEOUT_SECONDS = 15L
-        const val POLL_MILLIS = 20L
+    companion object {
+        /** The connection of the case itself, which holds what the first request waits for. */
+        const val HOLDER = "holder"
+        private const val TIMEOUT_SECONDS = 15L
+        private const val POLL_MILLIS = 20L
+        private val TABLE = Regex("(?:FROM|INTO|UPDATE)\\s+([a-z_.]+)")
     }
 }

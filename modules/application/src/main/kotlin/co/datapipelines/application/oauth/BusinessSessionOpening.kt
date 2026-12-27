@@ -63,6 +63,7 @@ internal class BusinessSessionOpening(
             parts.signIn.openings.findByDigest(OpaqueSecrets.openingDigest(request.openingGrant)) ?: refuse(DENIED, "opening_unknown")
         if (!grant.usable) refuse(DENIED, "opening_not_usable")
         if (grant.row.origin != request.origin) refuse(DENIED, "origin_mismatch")
+        parts.requireRegistered(grant.row, request.origin)
         val code = requireNotNull(parts.signIn.codes.find(grant.row.codeId)) { "an opening grant has its code" }
         return Opening(grant, code)
     }
@@ -78,7 +79,7 @@ internal class BusinessSessionOpening(
                 ) {
                     Step.Done(blocked.conflict)
                 } else {
-                    write(opening, choice)
+                    write(opening, request, choice)
                 }
             }
         }
@@ -96,10 +97,12 @@ internal class BusinessSessionOpening(
 
     private fun write(
         opening: Opening,
+        request: SessionOpenRequest,
         chosen: Chosen,
     ): Step<SessionOpenOutcome> =
         parts.gated { operation ->
             parts.holdInstallation()
+            parts.requireRegistered(opening.grant.row, request.origin)
             if (operation.epochs.restore != opening.grant.row.restoreEpoch) refuse(DENIED, "restore_epoch_advanced")
             val written = writer.open(operation, opening.grant.row, holder(operation, opening, chosen))
             val session = reader.describe(reader.requireLive(operation, parts.signIn.sessions.find(written.row.sid), DENIED))

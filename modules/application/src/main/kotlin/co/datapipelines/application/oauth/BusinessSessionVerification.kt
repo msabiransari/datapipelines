@@ -73,7 +73,8 @@ internal class BusinessSessionVerification(
             parts.gated { operation ->
                 val stored = browser.byLocator(proofs.locator) ?: refuse(BrowserProofs.DENIED, "session_unknown")
                 if (stored.row.clientId != proofs.clientId) refuse(BrowserProofs.DENIED, "session_of_another_client")
-                if (stored.row.origin == null || stored.row.origin != proofs.origin) refuse(BrowserProofs.DENIED, "origin_mismatch")
+                val origin = stored.row.origin?.takeIf { it == proofs.origin } ?: refuse(BrowserProofs.DENIED, "origin_mismatch")
+                if (!parts.endpoints.sameSite(origin)) refuse(BrowserProofs.DENIED, BusinessInteractiveClients.DIFFERENT_SITE)
                 val live = reader.requireLive(operation, stored, BrowserProofs.DENIED)
                 if (profile == BrowserProofProfile.FULL) {
                     browser.requireBearer(stored, proofs.sessionBearer)

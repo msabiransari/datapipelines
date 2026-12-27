@@ -123,7 +123,7 @@ object BusinessOauthFacade {
     ): BusinessSignInParts {
         val grants = BusinessOauthGrantRepository(spec.jdbc)
         return BusinessSignInParts(
-            clients = BusinessInteractiveClients(registry, grants::primaryNow),
+            clients = BusinessInteractiveClients(registry, grants::primaryNow, spec.endpoints),
             entries = entries,
             providers = AuthProviderRepository(spec.jdbc.jdbcTemplate, ObjectMapper()),
             tenantAssignments = spec.metadata.tenantAssignments,

@@ -2,11 +2,13 @@ package co.datapipelines.application.oauth
 
 import co.datapipelines.application.registry.RegistryRig
 import co.datapipelines.application.transition.BusinessOauthActivationSpec
+import co.datapipelines.application.transition.ConditionalTransitions
 import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.AuthorizeRequest
 import co.datapipelines.auth.oauth.BusinessUpstream
 import co.datapipelines.auth.oauth.ClientBudget
 import co.datapipelines.auth.oauth.ClientEndpoint
+import co.datapipelines.auth.oauth.IssuerEndpoints
 import co.datapipelines.auth.oauth.OauthBackend
 import co.datapipelines.auth.oauth.OauthSide
 import co.datapipelines.auth.oauth.PresentedSignIn
@@ -20,7 +22,6 @@ import co.datapipelines.auth.oauth.UpstreamStart
 import co.datapipelines.auth.oauth.UpstreamVerdict
 import co.datapipelines.authorization.TenantAccessState
 import co.datapipelines.authorization.TenantAccessVerdict
-import co.datapipelines.authorization.TransitionService
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.time.Duration
 import java.time.Instant
@@ -38,10 +39,12 @@ internal class BusinessIssuerReplica(
     upstream: BusinessUpstream = ScriptedUpstream(),
     active: Boolean = true,
     delegation: BusinessDelegationPolicies = BusinessDelegationPolicies(),
-    transitions: (TransitionService) -> TransitionService = { it },
+    transitions: (ConditionalTransitions) -> ConditionalTransitions = { it },
+    registration: RegistrationSwitch = RegistrationSwitch(),
+    endpoints: IssuerEndpoints = SystemOauthWorld.ENDPOINTS,
 ) {
     private val bed = rig.bed
-    private val jdbc = NamedParameterJdbcTemplate(bed.dataSource)
+    private val jdbc = NamedParameterJdbcTemplate(registration.over(bed.dataSource))
     private val keys = IssuerKeyReplica(jdbc, bed.transactionManager, OauthSide.BUSINESS)
 
     /** The assembly's own activation, with only the transition port behind [transitions]. */
@@ -53,7 +56,7 @@ internal class BusinessIssuerReplica(
     val sealer = ContextSealer()
     val spec =
         BusinessOauthSpec(
-            endpoints = SystemOauthWorld.ENDPOINTS,
+            endpoints = endpoints,
             jdbc = jdbc,
             transactionManager = bed.transactionManager,
             signingKeys = keys.keys,
@@ -134,6 +137,9 @@ internal class ScriptedUpstream : BusinessUpstream {
     val starts = AtomicInteger()
     val exchanges = AtomicInteger()
 
+    /** Runs while the provider answers, between the two halves of a callback. */
+    @Volatile var onVerify: () -> Unit = {}
+
     /** A real provider accepts each of its codes once. */
     @Volatile var onceOnly = false
 
@@ -171,6 +177,7 @@ internal class ScriptedUpstream : BusinessUpstream {
         answer: UpstreamAnswer,
     ): UpstreamVerdict {
         exchanges.incrementAndGet()
+        onVerify()
         val sent = begun[secrets.state]
         val same = sent != null && sent.nonce == secrets.nonce && sent.codeVerifier == secrets.codeVerifier
         val verdict = if (onceOnly) verdicts.remove(answer.code) else verdicts[answer.code]

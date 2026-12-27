@@ -10,6 +10,7 @@ import co.datapipelines.auth.oauth.BusinessResourceTokens
 import co.datapipelines.auth.oauth.NewBusinessAttempt
 import co.datapipelines.auth.oauth.OauthError
 import co.datapipelines.auth.oauth.OpaqueSecrets
+import co.datapipelines.auth.oauth.OpeningGrantRow
 import co.datapipelines.auth.oauth.UpstreamStart
 import co.datapipelines.authorization.EntryPins
 import co.datapipelines.authorization.EntryResolution
@@ -39,6 +40,28 @@ internal fun BusinessOauthParts.requireInteractive(
             unavailable(read.reason)
         }
     }
+
+/**
+ * Why the application may not use [grant] from [origin] now, or null while it may: a live browser registration on this
+ * issuer's site, at exactly the origin the grant was made for and the request comes from. A step that changes or releases
+ * something asks inside its own transaction and under the installation row, which every change of a registration locks.
+ */
+internal fun BusinessOauthParts.registrationRefusal(
+    grant: OpeningGrantRow,
+    origin: String,
+): String? =
+    when (val read = signIn.clients.read(grant.clientId, grant.audience)) {
+        is InteractiveClientResolution.Resolved -> "registration_moved".takeIf { read.client.origin != grant.origin || grant.origin != origin }
+        is InteractiveClientResolution.Denied -> read.reason
+        is InteractiveClientResolution.Unavailable -> unavailable(read.reason)
+    }
+
+internal fun BusinessOauthParts.requireRegistered(
+    grant: OpeningGrantRow,
+    origin: String,
+) {
+    registrationRefusal(grant, origin)?.let { refuse(BusinessSessionOpening.DENIED, it) }
+}
 
 /** A verified request that may leave for its provider. [link] is present exactly when an identity is added to a person. */
 internal class AttemptStart(

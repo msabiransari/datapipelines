@@ -56,9 +56,18 @@ internal class BusinessCallbackFlow(
         if (!attempt.pending) refuse(unknown, "attempt_not_pending")
         val provider = parts.signIn.providers.findProviderByRegistrationId(callback.registrationId)
         if (provider?.id != attempt.request.entry.providerId) refuse(unknown, "provider_mismatch")
-        val client = parts.requireInteractive(attempt.request.clientId, attempt.request.resource, unknown)
-        if (attempt.request.redirectUri !in client.redirects) refuse(unknown, "redirect_not_registered")
+        requireRegistered(attempt, unknown)
         return attempt
+    }
+
+    /** The application is registered now, at the origin and with the return the attempt was begun for. */
+    private fun requireRegistered(
+        attempt: BusinessAttempt,
+        denied: OauthError,
+    ) {
+        val client = parts.requireInteractive(attempt.request.clientId, attempt.request.resource, denied)
+        if (client.origin != attempt.request.origin) refuse(denied, "registration_moved")
+        if (attempt.request.redirectUri !in client.redirects) refuse(denied, "redirect_not_registered")
     }
 
     private fun verified(
@@ -96,6 +105,7 @@ internal class BusinessCallbackFlow(
         verdict: UpstreamVerdict.Verified,
     ): AuthorizeOutcome {
         parts.holdInstallation()
+        requireRegistered(attempt, OauthError.ACCESS_DENIED)
         val entry = requireCurrent(operation, attempt)
         if (!parts.signIn.attempts.complete(attempt.id, evidence.seal(attempt, verdict))) refuse(OauthError.ACCESS_DENIED, "attempt_spent")
         if (attempt.link == null) return issue(operation, attempt, entry, verdict)

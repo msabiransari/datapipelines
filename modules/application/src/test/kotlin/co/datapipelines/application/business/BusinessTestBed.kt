@@ -431,7 +431,8 @@ internal class BusinessTestBed private constructor(
     }
 
     companion object {
-        private const val POOL_SIZE = 6
+        /** The connections the replicas of one test share. */
+        const val POOL_SIZE = 6
         private const val BLOCK_WAIT_SECONDS = 15L
         private const val OBSERVER_PAUSE_MS = 20L
         private const val ADMIN_ROLE = "'00000000-0000-4000-8000-00000000b100'"

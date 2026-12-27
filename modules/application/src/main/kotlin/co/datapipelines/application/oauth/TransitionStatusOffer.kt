@@ -4,7 +4,6 @@ import co.datapipelines.auth.oauth.BusinessAttempt
 import co.datapipelines.auth.oauth.BusinessCodeHolder
 import co.datapipelines.auth.oauth.OpaqueSecrets
 import co.datapipelines.auth.oauth.ProtocolSessionRow
-import co.datapipelines.authorization.InteractiveClientResolution
 import co.datapipelines.authorization.SessionOpenRequest
 import co.datapipelines.authorization.TransitionAudience
 import co.datapipelines.authorization.TransitionStatusFallback
@@ -53,11 +52,7 @@ internal class TransitionStatusOffer(
         session: ProtocolSessionRow,
         opening: BusinessSessionOpening.Opening,
         request: SessionOpenRequest,
-    ): Boolean {
-        val grant = opening.grant.row
-        val client = (parts.signIn.clients.read(grant.clientId, grant.audience) as? InteractiveClientResolution.Resolved)?.client
-        return client?.origin == request.origin && grant.origin == request.origin && session.origin == request.origin
-    }
+    ): Boolean = session.origin == request.origin && parts.registrationRefusal(opening.grant.row, request.origin) == null
 
     /** The person came back through the very link the earlier session was opened with, and the callback verified that link. */
     private fun watches(

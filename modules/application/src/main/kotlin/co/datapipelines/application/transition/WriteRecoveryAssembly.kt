@@ -131,11 +131,13 @@ class BusinessOauthActivationSpec(
  * test fixture. Production registers no assembly until the adapters it needs exist (#1239, #1294, #1298, #1300).
  */
 class WriteRecoveryAssembly private constructor(
-    val transitions: TransitionService,
+    private val coordinator: ConditionalTransitions,
     val runtime: WriteRecoveryRuntime,
     val holds: WriteRestoreHolds,
     private val parts: TransitionParts,
 ) : AutoCloseable {
+    val transitions: TransitionService get() = coordinator
+
     /**
      * The private OAuth closure of one side (#1239 §A.4), over the same fences, transitions and recovery as [transitions].
      * It never leaves this module: no route, port or caller credential reaches it.
@@ -176,7 +178,7 @@ class WriteRecoveryAssembly private constructor(
             policies = spec.people,
             delegation = spec.delegation,
             closures = closures,
-            transitions = transitions,
+            transitions = coordinator,
         )
     }
 
