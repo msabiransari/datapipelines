@@ -2123,10 +2123,13 @@ Renames the display name; `name` is immutable v1. An absent `display_name` keeps
 DELETE /workspaces/{name}
 ```
 The owner or a global admin can soft-delete an empty workspace. Under the workspace writer lock,
-the server checks pipelines, templates, live schedules, workspace datasources, pages and shapes.
+the server checks pipelines, templates, live schedules, workspace datasources, pages, shapes,
+sites (`sites`) and Pages content-store bindings (`store_bindings`, retired ones included).
 A positive count returns `409 workspace.in_use`. The `details.counts` object includes only positive
 counts. Each of `pages` and `shapes` counts an identity once across ordinary and staged storage,
-even if only staged releases remain. If the lock wait expires, the server returns
+even if only staged releases remain. When any Pages content is counted (`pages`, `shapes`, `sites`
+or `store_bindings`) the message is "Deactivate this workspace to preserve its content."; otherwise
+the existing guidance stands. If the lock wait expires, the server returns
 `409 workspace.write.busy` with `details.lock_wait_seconds` and leaves the workspace intact.
 
 ### 17.5a Deactivate / reactivate a workspace

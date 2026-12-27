@@ -290,7 +290,7 @@ class WorkspaceInUseException(
             "Workspace '$name' refuses this operation: blocked by $blockedBy."
         },
         if (blockedBy == null) {
-            "This workspace still has content in it. Delete its pipelines, templates and datasources first."
+            contentGuidance(counts)
         } else {
             "This workspace needs at least one owner. Ownership transfer is not available yet."
         },
@@ -301,5 +301,15 @@ class WorkspaceInUseException(
                 mapOf("workspace" to name, "blocked_by" to blockedBy)
             },
     )
+
+/** Retained Pages content (designs, sites, content-store bindings) is preserved by deactivation, never by deletion (#1349 A3). */
+private val PAGES_CONTENT = setOf("pages", "shapes", "sites", "store_bindings")
+
+private fun contentGuidance(counts: Map<String, Int>): String =
+    if (counts.keys.any { it in PAGES_CONTENT }) {
+        "Deactivate this workspace to preserve its content."
+    } else {
+        "This workspace still has content in it. Delete its pipelines, templates and datasources first."
+    }
 
 private const val MAX_ECHOED_NAME_CHARS = 63

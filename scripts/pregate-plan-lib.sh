@@ -211,6 +211,7 @@ GUARDS[":modules:application"]+=" co.datapipelines.application.pages.WorkspaceSe
 GUARDS[":modules:application"]+=" co.datapipelines.application.pages.DatasourceGrantFencePostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:application"]+=" co.datapipelines.application.pages.DatasourceDefinitionFencePostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:application"]+=" co.datapipelines.application.pages.SiteReconciliationPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.pages.WorkspaceContentCountsPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:application"]+=" co.datapipelines.application.pages.DesignReceiveFencePostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:application"]+=" co.datapipelines.application.pages.EnrolledLifecycleVerbsPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:application"]+=" co.datapipelines.application.pages.FormatOnePeerPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
