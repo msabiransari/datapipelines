@@ -51,6 +51,15 @@ data class MemberAuthenticator(
     val createdAt: Instant,
     val updatedAt: Instant,
 ) {
+    companion object {
+        /** The revocation epoch of a member without a factor row. A stored epoch is never below [FIRST_FACTOR_EPOCH]. */
+        const val NO_FACTOR_EPOCH = 0
+        const val FIRST_FACTOR_EPOCH = 1
+
+        /** What a session that verified no authenticator records at sign-in ([LiveSessionAuthority.unrevokedSince], #1417). */
+        fun revocationEpoch(stored: MemberAuthenticator?): Int = stored?.epoch ?: NO_FACTOR_EPOCH
+    }
+
     override fun toString(): String =
         "MemberAuthenticator(memberId=$memberId, status=$status, epoch=$epoch, keyVersion=$encryptionKeyVersion)"
 
@@ -123,9 +132,26 @@ data class LiveSessionAuthority(
     val holdsDirectoryLogin: Boolean,
     /** Whether the session named a sign-in that is live, unexpired and of this member and factor epoch (#1239). */
     val holdsSignIn: Boolean,
+    /** A recovery or `dp-admin mfa-bootstrap` has reset this member's factor at least once (`reset_at` is set). */
+    val factorEverReset: Boolean = true,
 ) {
     val isHuman: Boolean get() = kind == UserKind.HUMAN
     val hasActiveFactor: Boolean get() = factorStatus == MfaFactorStatus.ACTIVE && factorEpoch != null
+
+    /**
+     * Whether no recovery, host bootstrap or replacement has committed since a session recorded [revocationEpoch]
+     * ([MemberAuthenticator.revocationEpoch] at sign-in, #1417). Each of the three advances the stored epoch, or writes
+     * the member's first row with `reset_at` set. A first enrolment also writes epoch 1, but never sets `reset_at`; it
+     * ends no session.
+     */
+    fun unrevokedSince(revocationEpoch: Int): Boolean {
+        val current = factorEpoch ?: MemberAuthenticator.NO_FACTOR_EPOCH
+        val firstEnrolment =
+            revocationEpoch == MemberAuthenticator.NO_FACTOR_EPOCH &&
+                current == MemberAuthenticator.FIRST_FACTOR_EPOCH &&
+                !factorEverReset
+        return current == revocationEpoch || firstEnrolment
+    }
 }
 
 /**

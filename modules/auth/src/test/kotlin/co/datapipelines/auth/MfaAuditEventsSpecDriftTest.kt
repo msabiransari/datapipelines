@@ -3,6 +3,7 @@ package co.datapipelines.auth
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainAll
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
 
 /**
@@ -18,6 +19,18 @@ class MfaAuditEventsSpecDriftTest {
         MfaAuditEvents.ALL.size shouldBe 3
         withClue("docs/auth.md §10.1 events") { authEvents shouldContainAll MfaAuditEvents.ALL }
         withClue("docs/enums.md §15 events") { enumEvents shouldContainAll MfaAuditEvents.ALL }
+    }
+
+    @Test
+    fun `auth login success documents the detail that says whether a code was verified`() {
+        val row = Regex("""^\|\s*`auth\.login\.success`.*$""", RegexOption.MULTILINE)
+        listOf(RepoFiles.AUTH_SPEC_PATH, "docs/enums.md").forEach { path ->
+            withClue(path) {
+                val rows = row.findAll(RepoFiles.read(path)).map { it.value }.toList()
+                rows.size shouldBe 1
+                rows.single() shouldContain "`${MfaLoginCompletion.AUTHENTICATOR_VERIFIED_DETAIL}`"
+            }
+        }
     }
 
     private fun parseTableEvents(

@@ -29,6 +29,8 @@ import java.util.UUID
 @Suppress("TooManyFunctions", "LargeClass") // one focused SQL statement per persistence operation
 class MfaRepository(
     private val jdbc: NamedParameterJdbcTemplate,
+    /** What the session rule built on these rows demands ([LiveSessionAssurance], #1417); required by default. */
+    val mode: ManagementMfaMode = ManagementMfaMode.REQUIRED,
 ) {
     /**
      * Uncached primary-PostgreSQL session authority check used by [JwtAuthenticationFilter] and
@@ -55,6 +57,7 @@ class MfaRepository(
                        u.kind,
                        a.status AS factor_status,
                        a.epoch  AS factor_epoch,
+                       (a.reset_at IS NOT NULL) AS factor_ever_reset,
                        EXISTS (
                            SELECT 1
                              FROM public.auth_identities i
@@ -854,6 +857,7 @@ class MfaRepository(
                     factorEpoch = rs.getObject("factor_epoch")?.let { (it as Number).toInt() },
                     holdsDirectoryLogin = rs.getBoolean("directory_login"),
                     holdsSignIn = rs.getBoolean("sign_in_live"),
+                    factorEverReset = rs.getBoolean("factor_ever_reset"),
                 )
             }
 

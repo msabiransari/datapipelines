@@ -184,6 +184,7 @@ object E2eSession {
      * [bindingPin], the row id and revision of the sign-in credential it was made with (#1337).
      * The session names a live server-side sign-in recorded in every known metadata DB (#1239); [recordSignIn] false mints the
      * cookie of a release that recorded none, which every protected route refuses. [signIn] names one the caller recorded itself.
+     * [revocationEpoch] with [includeMfaClaims] false is a session that verified no authenticator (#1417).
      */
     fun jwt(
         secret: String,
@@ -200,6 +201,7 @@ object E2eSession {
         bindingPin: Pair<String, Long>? = null,
         recordSignIn: Boolean = includeMfaClaims,
         signIn: UUID? = null,
+        revocationEpoch: Int? = null,
         expiresAt: Instant = Instant.now().plusSeconds(TOKEN_TTL_SECONDS),
     ): String {
         val now = Instant.now()
@@ -219,7 +221,7 @@ object E2eSession {
             if (includeMfaClaims) {
                 ""","mfa_at":$effectiveMfaAt,"mfa_epoch":$mfaEpoch,"primary_at":$effectivePrimaryAt"""
             } else {
-                ""
+                revocationEpoch?.let { ""","revocation_epoch":$it,"primary_at":$effectivePrimaryAt""" }.orEmpty()
             }
         val payload =
             b64(

@@ -34,35 +34,61 @@ sealed interface LiveSessionAuthorityOutcome {
  * ACTIVE factor, and stored `epoch == tokenEpoch` (>= 1), read uncached from primary PostgreSQL via
  * [MfaRepository.readLiveSessionAuthority]. The session's server-side sign-in (`ceremonyId`, #1239) must be live too, so a
  * logout ends every copy of its cookie; a session issued before sign-ins were recorded names none and is refused.
+ *
+ * A session that verified no authenticator has no `tokenEpoch` and carries a `revocationEpoch` instead (#1417). It is
+ * refused as [LiveSessionAuthorityOutcome.MfaInvalid] while MFA is required ([MfaRepository.mode]). While it is not, the
+ * account checks are the same and only the factor check differs: no recovery, host bootstrap or replacement since the
+ * session was issued ([LiveSessionAuthority.unrevokedSince]). A session with a `tokenEpoch` is judged by it in every mode.
+ *
+ * Every caller passes all three values of the session explicitly; none has a default, so a call that drops one does not compile.
  */
 object LiveSessionAssurance {
     fun check(
         mfaRepository: MfaRepository,
         userId: UUID,
         tokenEpoch: Int?,
+        revocationEpoch: Int?,
         ceremonyId: UUID?,
-    ): LiveSessionAuthorityOutcome = decide(tokenEpoch, ceremonyId) { mfaRepository.readLiveSessionAuthority(userId, ceremonyId) }
+    ): LiveSessionAuthorityOutcome =
+        decide(mfaRepository, tokenEpoch, revocationEpoch, ceremonyId) { it.readLiveSessionAuthority(userId, ceremonyId) }
 
     /** The same rule inside a writing transaction, read under share locks (#1293 round 2, R2-D9). */
     fun checkForShare(
         mfaRepository: MfaRepository,
         userId: UUID,
         tokenEpoch: Int?,
+        revocationEpoch: Int?,
         ceremonyId: UUID?,
-    ): LiveSessionAuthorityOutcome = decide(tokenEpoch, ceremonyId) { mfaRepository.readLiveSessionAuthorityForShare(userId, ceremonyId) }
+    ): LiveSessionAuthorityOutcome =
+        decide(mfaRepository, tokenEpoch, revocationEpoch, ceremonyId) { it.readLiveSessionAuthorityForShare(userId, ceremonyId) }
 
     private fun decide(
+        mfaRepository: MfaRepository,
         tokenEpoch: Int?,
+        revocationEpoch: Int?,
         ceremonyId: UUID?,
-        read: () -> LiveSessionAuthority?,
+        read: (MfaRepository) -> LiveSessionAuthority?,
     ): LiveSessionAuthorityOutcome {
-        if (tokenEpoch == null || tokenEpoch < 1) return LiveSessionAuthorityOutcome.MfaInvalid
-        val authority = read() ?: return LiveSessionAuthorityOutcome.UserMissing
+        val factorHolds: (LiveSessionAuthority) -> Boolean =
+            when {
+                tokenEpoch != null && tokenEpoch >= 1 -> {
+                    { it.hasActiveFactor && it.factorEpoch == tokenEpoch }
+                }
+
+                tokenEpoch == null && revocationEpoch != null && mfaRepository.mode == ManagementMfaMode.NOT_REQUIRED -> {
+                    { it.unrevokedSince(revocationEpoch) }
+                }
+
+                else -> {
+                    return LiveSessionAuthorityOutcome.MfaInvalid
+                }
+            }
+        val authority = read(mfaRepository) ?: return LiveSessionAuthorityOutcome.UserMissing
         return when {
             !authority.isHuman -> LiveSessionAuthorityOutcome.NotHuman
             !authority.isActive -> LiveSessionAuthorityOutcome.UserInactive
             !authority.holdsDirectoryLogin -> LiveSessionAuthorityOutcome.LoginIdentityInactive
-            !authority.hasActiveFactor || authority.factorEpoch != tokenEpoch -> LiveSessionAuthorityOutcome.MfaInvalid
+            !factorHolds(authority) -> LiveSessionAuthorityOutcome.MfaInvalid
             ceremonyId == null -> LiveSessionAuthorityOutcome.SignInMissing
             !authority.holdsSignIn -> LiveSessionAuthorityOutcome.SignInEnded
             else -> LiveSessionAuthorityOutcome.Valid(authority)

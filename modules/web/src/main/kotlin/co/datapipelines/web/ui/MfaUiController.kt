@@ -36,7 +36,8 @@ import org.springframework.web.servlet.ModelAndView
 /**
  * Management MFA ceremony endpoints (#1237, dp-auth-spec §§4, 8):
  * - Pre-session (public, exact HTTP methods in `PublicPaths.PROTOCOL_PATH_METHODS`):
- *   - `GET`/`POST /auth/mfa/password` — forced password change before MFA (rotates `dp_mfa_tx`)
+ *   - `GET`/`POST /auth/mfa/password` — forced password change before MFA (rotates `dp_mfa_tx`; signs in where MFA is
+ *     not required, #1417)
  *   - `GET`/`POST /auth/mfa/enroll` — blank GET + two-stage POST (`stage=start`, `stage=verify`)
  *   - `GET`/`POST /auth/mfa/challenge` — pre-session login TOTP and bound step-up TOTP
  *   - `POST /auth/mfa/cancel` — consumes bound pre-session transaction and returns to `/login`
@@ -93,6 +94,14 @@ class MfaUiController(
             is MfaService.PasswordStepResult.Rotated -> {
                 response.addCookie(MfaTokens.transactionCookie(result.next.rawToken, authProperties))
                 ModelAndView("redirect:${result.next.redirectPath}")
+            }
+
+            is MfaService.PasswordStepResult.PrimaryOnly -> {
+                val sourceIp = clientAddressResolver.clientAddressOf(request)
+                val session = mfaService.completePrimaryOnly(result.login, sourceIp, request.getHeader(HttpHeaders.USER_AGENT))
+                response.addCookie(MfaTokens.clearedTransactionCookie(authProperties))
+                response.addCookie(sessionCookie(session.jwt, authProperties))
+                ModelAndView("redirect:${session.returnTo}")
             }
 
             is MfaService.PasswordStepResult.Error -> {

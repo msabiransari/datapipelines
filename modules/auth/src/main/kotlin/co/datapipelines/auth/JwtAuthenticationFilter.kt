@@ -163,7 +163,7 @@ class JwtAuthenticationFilter(
             val signIn = JwtService.signInOf(claims)
             recordSignOutEvidence(request, userId, signIn)
             val assurance = requireAssuranceClaims(claims)
-            val authority = requireLiveAuthority(userId, assurance.mfaEpoch, signIn, request)
+            val authority = requireLiveAuthority(userId, assurance, signIn, request)
             val pin = requireLiveProviderPin(claims)
             val bindingPin = requireLiveBindingPin(userId, claims)
             val principal =
@@ -200,39 +200,19 @@ class JwtAuthenticationFilter(
         }
     }
 
-    private data class AssuranceClaims(
-        val mfaAt: Long,
-        val mfaEpoch: Int,
-        val primaryAt: Long?,
-    )
-
-    private fun requireAssuranceClaims(claims: SessionClaims): AssuranceClaims {
-        val mfaAt = (claims[JwtService.MFA_AT_CLAIM] as? Number)?.toLong()
-        val mfaEpoch = (claims[JwtService.MFA_EPOCH_CLAIM] as? Number)?.toInt()
-        val primaryAt = (claims[JwtService.PRIMARY_AT_CLAIM] as? Number)?.toLong()
-        val nowEpoch = clock().epochSecond
-        val maxAgeSeconds = authProperties.jwt.ttlHours * SECONDS_PER_HOUR
-        val valid =
-            mfaAt != null &&
-                mfaEpoch != null &&
-                mfaEpoch >= 1 &&
-                mfaAt <= nowEpoch &&
-                (nowEpoch - mfaAt) <= maxAgeSeconds
-        if (!valid) {
-            throw MfaRequiredException("Session lacks valid MFA assurance claims")
-        }
-        return AssuranceClaims(mfaAt = mfaAt, mfaEpoch = mfaEpoch, primaryAt = primaryAt)
-    }
+    private fun requireAssuranceClaims(claims: SessionClaims): SessionAssuranceClaims =
+        SessionAssuranceClaims.read(claims, clock().epochSecond, authProperties.jwt.ttlHours * SECONDS_PER_HOUR)
+            ?: throw MfaRequiredException("Session lacks valid MFA assurance claims")
 
     private fun requireLiveAuthority(
         userId: UUID,
-        tokenEpoch: Int,
+        assurance: SessionAssuranceClaims,
         signIn: UUID?,
         request: HttpServletRequest,
     ): LiveSessionAuthority {
         // A user the store no longer has is not live (PrincipalLiveness, auth.md §9): the same
         // `auth.principal_deactivated` a deactivated person's session answers, cookie cleared.
-        val outcome = LiveSessionAssurance.check(mfaRepository, userId, tokenEpoch, signIn)
+        val outcome = LiveSessionAssurance.check(mfaRepository, userId, assurance.mfaEpoch, assurance.revocationEpoch, signIn)
         if (outcome is LiveSessionAuthorityOutcome.Valid) return outcome.authority
         val problem: AuthException =
             when (outcome) {
@@ -311,7 +291,7 @@ class JwtAuthenticationFilter(
         userId: UUID,
         claims: SessionClaims,
         authority: LiveSessionAuthority,
-        assurance: AssuranceClaims,
+        assurance: SessionAssuranceClaims,
     ): AuthenticatedPrincipal =
         AuthenticatedPrincipal(
             userId = userId,
@@ -325,7 +305,8 @@ class JwtAuthenticationFilter(
             sessionExpiresAtMillis = claims.expiration?.time,
             mfaAtEpochSeconds = assurance.mfaAt,
             mfaEpoch = assurance.mfaEpoch,
-            primaryAtEpochSeconds = assurance.primaryAt,
+            primaryAtEpochSeconds = (claims[JwtService.PRIMARY_AT_CLAIM] as? Number)?.toLong(),
+            revocationEpoch = assurance.revocationEpoch,
         )
 
     private fun reject(

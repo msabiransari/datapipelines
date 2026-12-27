@@ -147,6 +147,11 @@ data class AuthenticatedPrincipal(
      * before sign-ins were recorded: it keeps ordinary management, and no OAuth credential can be derived from it.
      */
     val ceremonyId: UUID? = null,
+    /**
+     * #1417: set only on a session that verified no authenticator ([JwtService.REVOCATION_EPOCH_CLAIM]). Judged by
+     * [LiveSessionAssurance], copied unchanged by a reissue, and never MFA proof.
+     */
+    val revocationEpoch: Int? = null,
 ) {
     /**
      * True when this principal is an `endpoint` key (§7.7): its authority is [KeyRole.API_CALLER]

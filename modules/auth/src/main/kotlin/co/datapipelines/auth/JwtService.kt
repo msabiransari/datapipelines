@@ -103,6 +103,7 @@ class JwtService(
         bindingId: UUID? = null,
         bindingRevision: Long? = null,
         ceremonyId: UUID? = null,
+        revocationEpoch: Int? = null,
     ): String {
         val now = clock.millis()
         val exp = expiresAtMillis ?: (now + ttlMillis)
@@ -116,6 +117,7 @@ class JwtService(
                     if (activeWorkspace != null) claim(ACTIVE_WORKSPACE_CLAIM, activeWorkspace)
                     if (mfaAtEpochSeconds != null) claim(MFA_AT_CLAIM, mfaAtEpochSeconds)
                     if (mfaEpoch != null) claim(MFA_EPOCH_CLAIM, mfaEpoch)
+                    if (revocationEpoch != null) claim(REVOCATION_EPOCH_CLAIM, revocationEpoch)
                     if (primaryAtEpochSeconds != null) claim(PRIMARY_AT_CLAIM, primaryAtEpochSeconds)
                     if (providerId != null) claim(PROVIDER_ID_CLAIM, providerId.toString())
                     if (providerRevision != null) claim(PROVIDER_REV_CLAIM, providerRevision)
@@ -262,6 +264,12 @@ class JwtService(
 
         /** #1237: active authenticator epoch bound into the session JWT. */
         const val MFA_EPOCH_CLAIM = "mfa_epoch"
+
+        /**
+         * On a session that verified NO authenticator (#1417): the member's factor epoch at sign-in, 0 without a factor row.
+         * It lets a recovery, host bootstrap or replacement end the session and is never proof of MFA.
+         */
+        const val REVOCATION_EPOCH_CLAIM = "revocation_epoch"
 
         /** #1237: epoch seconds when primary authentication (password or OIDC) succeeded. */
         const val PRIMARY_AT_CLAIM = "primary_at"

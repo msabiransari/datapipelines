@@ -79,9 +79,9 @@ class ConfigurationSessionAccess(
         if (principal.keyId != null || principal.keyKind != null || principal.keyRole != null) return ConfigurationDenial.SESSION
         val outcome =
             if (locking) {
-                LiveSessionAssurance.checkForShare(mfa, principal.userId, principal.mfaEpoch, principal.ceremonyId)
+                LiveSessionAssurance.checkForShare(mfa, principal.userId, principal.mfaEpoch, principal.revocationEpoch, principal.ceremonyId)
             } else {
-                LiveSessionAssurance.check(mfa, principal.userId, principal.mfaEpoch, principal.ceremonyId)
+                LiveSessionAssurance.check(mfa, principal.userId, principal.mfaEpoch, principal.revocationEpoch, principal.ceremonyId)
             }
         return when {
             outcome !is LiveSessionAuthorityOutcome.Valid -> ConfigurationDenial.MFA

@@ -273,6 +273,11 @@ datapipelines:
     # table's row — a hardened deployment is https, and a dropped Secure flag there is
     # a session cookie on the wire. Explicitly settable either way, in both postures.
     cookie-secure: ${DATAPIPELINES_AUTH_COOKIE_SECURE:}
+    # §3.4 (#1417) — whether management sign-in requires an authenticator. EMPTY (the shipped
+    # default): not required for a local development app on a loopback base-url, required
+    # everywhere else. `true` requires it anywhere; `false` outside that local case refuses startup.
+    mfa:
+      required: ${DATAPIPELINES_AUTH_MFA_REQUIRED:}
     # §3.4 (075) — the operator's explicit acknowledgement that this HARDENED deployment
     # runs on local password accounts with no OIDC provider. Under `development` it is
     # inert; under `hardened` the §7 rule requires either a configured OIDC provider or
