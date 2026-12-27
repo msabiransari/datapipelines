@@ -67,6 +67,7 @@ class EnrolledLifecycleVerbsPostgresTest {
     private lateinit var peer: WorkspaceAuthority
     private lateinit var continuity: WorkspaceContinuity
     private lateinit var commands: DesignCommands
+    private lateinit var writer: DesignWriter
 
     @BeforeEach
     fun enroll() {
@@ -93,7 +94,7 @@ class EnrolledLifecycleVerbsPostgresTest {
                 },
             )
         val rules = DesignCompatibility(PagesCapabilities.decode(build), continuity, peer)
-        val writer = DesignWriter(MetadataWriterGuard.NONE, transaction, jdbc, DesignFleetFence(jdbc, 4), rules)
+        writer = DesignWriter(MetadataWriterGuard.NONE, transaction, jdbc, DesignFleetFence(jdbc, 4), rules)
         commands = DesignCommands(writer, compilation, rules, true, RefusingProtectedSelectionPort())
     }
 
@@ -166,6 +167,57 @@ class EnrolledLifecycleVerbsPostgresTest {
         }
         statuses(about) shouldBe listOf("RELEASED", "DRAFT")
         history.read().head shouldBe closed.deployment
+    }
+
+    @Test
+    fun `a version a site retains is never discarded or purged, and removing the retention admits the removal`() {
+        commands.save(DesignEdit(about, actor, null), page("/about"))
+        PageReleaseService(commands).release(workspace, about.id, expected(about, 1), actor)
+        commands.save(DesignEdit(shape, actor, null), SHAPE)
+        ShapeReleaseService(commands).release(workspace, shape.id, expected(shape, 1), actor)
+        val site = UUID.randomUUID()
+        // A disabled site whose inactive route still retains the page and whose editor mapping retains the shape.
+        writer.site(workspace, {}) { db ->
+            db.createStatement().use {
+                it.executeUpdate(
+                    "INSERT INTO sites(id, workspace_id, name, enabled, revision, policies_json, branding_json) " +
+                        "VALUES ('$site', '$workspace', 'paused', false, 1, '{}', '{}')",
+                )
+                it.executeUpdate(
+                    "INSERT INTO site_routes VALUES ('$workspace', '$site', '${about.id}', 1, '/about', '/about', false)",
+                )
+                it.executeUpdate("INSERT INTO site_editor_shapes VALUES ('$workspace', '$site', 'faq', '${shape.id}', 1)")
+            }
+            1L
+        }
+        val scope = continuity.pin(workspace).scope
+        val settled =
+            peer
+                .ready(scope)
+                .markers.metadata.committedSequence
+        val head = history.read().head
+        for ((address, code) in listOf(about to PagesErrorCodes.PAGE_CONFLICT, shape to PagesErrorCodes.SHAPE_CONFLICT)) {
+            for (removal in listOf(DesignTransition.DISCARD, DesignTransition.PURGE)) {
+                shouldThrow<DatapipelinesException> { commands.change(address, expected(address, 1), removal, actor) }.code shouldBe code
+            }
+            statuses(address) shouldBe listOf("RELEASED")
+        }
+        history.read().head shouldBe head
+        peer
+            .ready(scope)
+            .markers.metadata.committedSequence shouldBe settled
+
+        writer.site(workspace, {}) { db ->
+            db.createStatement().use {
+                it.executeUpdate("DELETE FROM site_routes WHERE site_id = '$site'")
+                it.executeUpdate("DELETE FROM site_editor_shapes WHERE site_id = '$site'")
+            }
+            2L
+        }
+        commands.change(about, expected(about, 1), DesignTransition.DISCARD, actor).currentVersion shouldBe null
+        commands.change(shape, expected(shape, 1), DesignTransition.DISCARD, actor).currentVersion shouldBe null
+        statuses(about) shouldBe listOf("DISCARDED")
+        statuses(shape) shouldBe listOf("DISCARDED")
     }
 
     /** The enrollment seed is the first witnessed entry; its head and payload never change after enrollment. */

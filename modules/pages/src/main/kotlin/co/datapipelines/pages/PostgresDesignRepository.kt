@@ -184,6 +184,9 @@ class PostgresDesignRepository(
         val head = rows.head() ?: missing(address.kind)
         val target = rows.version(expected.version) ?: missing(address.kind)
         if (head.revision != expected.revision || target.digest != expected.digest) conflict(address.kind)
+        // #1349 A3: a version a site retains (route, editor mapping or exposure grant) is never removed under it.
+        val removal = operation == DesignTransition.DISCARD || operation == DesignTransition.PURGE
+        if (removal && SiteRetention.retains(transaction, address, expected.version)) conflict(address.kind)
         val selection = selected(rows, target, operation)
         admission.change(target, operation, selection)
         return TransitionPlan(rows, head, selection, !unchanged(target, operation, selection))
