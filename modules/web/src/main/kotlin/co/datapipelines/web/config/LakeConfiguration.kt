@@ -83,8 +83,17 @@ class LakeConfiguration {
         applyRepository: ObjectProvider<co.datapipelines.lake.definitions.LakeApplyRepository>,
         userService: co.datapipelines.auth.UserService,
         lakeCatalogStartupCheck: LakeCatalogStartupCheck,
+        grantFence: co.datapipelines.datasources.DatasourceGrantFence,
     ): ManagedLakeDatasourceRegistrar =
-        ManagedLakeDatasourceRegistrar(lakeProperties, datasources, grants, applyRepository, userService, lakeCatalogStartupCheck)
+        ManagedLakeDatasourceRegistrar(
+            lakeProperties,
+            datasources,
+            grants,
+            applyRepository,
+            userService,
+            lakeCatalogStartupCheck,
+            grantFence,
+        )
 
     /**
      * #818 — the managed read's SQL (a sibling of [LakeTableRepository], see its KDoc).

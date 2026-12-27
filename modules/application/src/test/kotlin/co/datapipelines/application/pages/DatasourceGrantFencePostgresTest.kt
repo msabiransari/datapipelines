@@ -141,6 +141,10 @@ class DatasourceGrantFencePostgresTest {
         committed(member) shouldBe 3L
         grants.isGranted(datasource, member) shouldBe false
 
+        fence.members { listOf(stranger, member) } shouldBe setOf(member)
+        PagesDatasourceGrantFence(DesignWriter(recording, transaction, jdbc, DesignFleetFence(jdbc, 4)))
+            .members { error("stock plans no member") } shouldBe emptySet()
+
         val head = history.read().head
         fence.around(datasource, stranger) { grants.grant(datasource, stranger, actor) } shouldBe true
         grants.isGranted(datasource, stranger) shouldBe true
@@ -174,6 +178,7 @@ class DatasourceGrantFencePostgresTest {
         committed(member) shouldBe before + 1
 
         val closed = peer.close(peer.observe(scope(member)))
+        fence.members { listOf(stranger, member) } shouldBe setOf(member)
         val held = shouldThrow<DatapipelinesException> { fence.around(datasource, member) { grants.grant(datasource, member, actor) } }
         held.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
         PagesErrorCodes.ALL[held.code] shouldBe 409

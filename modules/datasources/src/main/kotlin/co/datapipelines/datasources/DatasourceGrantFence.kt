@@ -16,6 +16,13 @@ interface DatasourceGrantFence {
         change: () -> T,
     ): T
 
+    /**
+     * The workspaces among [discover]'s answer that must take [around] one at a time: Pages members, and workspaces whose
+     * membership cannot be verified (their [around] refuses). A bulk platform write excludes them. Without Pages, or before
+     * enrollment, none, and [discover] is not called.
+     */
+    fun members(discover: () -> Collection<UUID>): Set<UUID> = emptySet()
+
     companion object {
         /** Handler unit fixtures and installations without Pages. */
         val NONE: DatasourceGrantFence =

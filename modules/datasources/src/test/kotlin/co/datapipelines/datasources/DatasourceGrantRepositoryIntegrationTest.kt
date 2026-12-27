@@ -250,6 +250,22 @@ class DatasourceGrantRepositoryIntegrationTest {
         generationOf("shared") shouldBe start + 1
     }
 
+    /** #1349 A2: an excluded workspace is neither granted nor discovered by the bulk repair, guarded or not. */
+    @Test
+    fun `a repair leaves its excluded workspaces ungranted and a later unexcluded repair grants them`() {
+        register("shared", owner = null)
+        repository.ungranted("shared").toSet() shouldBe setOf(alpha, beta)
+
+        repository.grantToEveryWorkspace("shared", actor, setOf(alpha)) shouldBe 1
+        repository.isGranted("shared", alpha) shouldBe false
+        repository.isGranted("shared", beta) shouldBe true
+        budgeted(Duration.ofSeconds(REPAIR_BUDGET_SECONDS)).grantToEveryWorkspace("shared", actor, setOf(alpha)) shouldBe 0
+        repository.ungranted("shared") shouldBe listOf(alpha)
+
+        budgeted(Duration.ofSeconds(REPAIR_BUDGET_SECONDS)).grantToEveryWorkspace("shared", actor) shouldBe 1
+        repository.isGranted("shared", alpha) shouldBe true
+    }
+
     @Test
     fun `granting every instance datasource advances exactly the datasources that gained a grant`() {
         register("fresh", owner = null)

@@ -139,6 +139,24 @@ class DesignWriter(
             writer.workspaces(listOf(workspaceId), busyCode)
         }, work)
 
+    /**
+     * The workspaces among [discover] that a bulk platform write must leave to [grant] one at a time on an enrolled
+     * installation: members, and workspaces whose continuity cannot be read (their own [grant] then refuses under B 439).
+     * Stock answers none without calling [discover].
+     */
+    fun members(discover: () -> Collection<UUID>): Set<UUID> {
+        if (settlement == null) return emptySet()
+        val history = checkNotNull(continuity)
+        return discover()
+            .filterTo(sortedSetOf()) { workspaceId ->
+                try {
+                    history.pin(workspaceId).ready != null
+                } catch (_: DatapipelinesException) {
+                    true
+                }
+            }
+    }
+
     private fun <T : Any> platform(
         workspaceId: UUID,
         guard: (Connection) -> Unit,

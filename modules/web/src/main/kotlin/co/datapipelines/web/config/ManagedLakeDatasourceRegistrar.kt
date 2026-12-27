@@ -3,6 +3,7 @@ package co.datapipelines.web.config
 import co.datapipelines.auth.UserService
 import co.datapipelines.datasources.CredentialKind
 import co.datapipelines.datasources.Datasource
+import co.datapipelines.datasources.DatasourceGrantFence
 import co.datapipelines.datasources.DatasourceGrantRepository
 import co.datapipelines.datasources.DatasourceProperties
 import co.datapipelines.datasources.DatasourceRegistry
@@ -12,6 +13,7 @@ import co.datapipelines.datasources.ManagedLakeSync
 import co.datapipelines.lake.LakeBootCheck
 import co.datapipelines.lake.LakeProperties
 import co.datapipelines.lake.definitions.LakeApplyRepository
+import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.Dialect
 import jakarta.annotation.PostConstruct
 import org.slf4j.LoggerFactory
@@ -63,6 +65,8 @@ class ManagedLakeDatasourceRegistrar(
     private val userService: UserService,
     /** Held only for ordering: Spring finishes this bean, its boot check included, before constructing the registrar. */
     @Suppress("unused") private val bootCheck: LakeCatalogStartupCheck,
+    /** #1349 A2: each missing grant of a Pages member is its own fenced operation; a refusing one waits for a later pass. */
+    private val grantFence: DatasourceGrantFence = DatasourceGrantFence.NONE,
 ) {
     private val log = LoggerFactory.getLogger(ManagedLakeDatasourceRegistrar::class.java)
 
@@ -150,7 +154,27 @@ class ManagedLakeDatasourceRegistrar(
         actor: UUID,
         through: DatasourceGrantRepository = grants,
     ) {
-        val granted = through.grantToEveryWorkspace(name, actor)
+        val members = grantFence.members { through.ungranted(name) }
+        val deferred = mutableMapOf<UUID, String>()
+        var granted = 0
+        for (workspaceId in members) {
+            try {
+                if (grantFence.around(name, workspaceId) { through.grant(name, workspaceId, actor) }) granted++
+            } catch (refusal: DatapipelinesException) {
+                // A workspace-scoped refusal defers only this workspace's grant; the others still get their turn.
+                deferred[workspaceId] = refusal.code
+            }
+        }
+        if (deferred.isNotEmpty()) {
+            log.warn(
+                "event=lake.managed_grant_deferred datasource={} workspaces={} codes={} " +
+                    "message=\"managed lake grant deferred for Pages workspaces that refused; the next pass retries\"",
+                name,
+                deferred.size,
+                deferred.values.toSortedSet().joinToString(","),
+            )
+        }
+        granted += through.grantToEveryWorkspace(name, actor, members)
         if (granted > 0) {
             log.info(
                 "event=lake.managed_datasource_granted datasource={} workspaces={} " +

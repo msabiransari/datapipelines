@@ -220,19 +220,24 @@ class DatasourceGrantRepository(
      * inside the budget, an INSERT queued behind a table lock is cancelled (`57014`) at the deadline, and either way
      * the transaction rolls back, nothing is written and the next tick retries. A budget spent before a statement
      * refuses with [TransactionTimedOutException] and issues none.
+     *
+     * #1349 A2 — [excluded] workspaces are neither locked nor granted: the caller repairs each of them as its own
+     * Pages-fenced operation ([DatasourceGrantFence.members]).
      */
     fun grantToEveryWorkspace(
         datasourceName: String,
         grantedBy: UUID,
+        excluded: Set<UUID> = emptySet(),
     ): Int {
-        val budget = repairBudget?.takeIf { writes.isGuarded } ?: return repair(datasourceName, grantedBy, deadline = null)
+        val budget =
+            repairBudget?.takeIf { writes.isGuarded } ?: return repair(datasourceName, grantedBy, deadline = null, excluded)
         val deadline = RepairDeadline(nanoTime() + budget.toNanos())
         return writes.guard.withinOneDeadline(Duration.ofNanos(maxOf(1L, deadline.at - nanoTime()))) {
             writes.inTransaction {
                 // The transaction's first statement, on this repository's template: the connection now carries the
                 // template's socket bound for every later statement of the transaction, the guard's included.
                 deadline.serverSetting = currentStatementTimeout()
-                repair(datasourceName, grantedBy, deadline)
+                repair(datasourceName, grantedBy, deadline, excluded)
             }
         }
     }
@@ -242,11 +247,16 @@ class DatasourceGrantRepository(
         datasourceName: String,
         grantedBy: UUID,
         deadline: RepairDeadline?,
+        excluded: Set<UUID>,
     ): Int {
         var locked: List<UUID> = emptyList()
-        val discover = { within(deadline) { ungrantedWorkspaceIds(datasourceName).also { locked = it } } }
+        val discover = { within(deadline) { (ungrantedWorkspaceIds(datasourceName) - excluded).also { locked = it } } }
         return writes.grant(datasourceName, discover) {
-            val params = MapSqlParameterSource().addValue("name", datasourceName).addValue("by", grantedBy)
+            val params =
+                MapSqlParameterSource()
+                    .addValue("name", datasourceName)
+                    .addValue("by", grantedBy)
+                    .addValue("excluded", excluded.ifEmpty { setOf(NO_WORKSPACE) })
             within(deadline) {
                 changedRows(
                     advancingGeneration(
@@ -255,6 +265,7 @@ class DatasourceGrantRepository(
                         SELECT :name, w.id, :by
                           FROM workspaces w
                          WHERE w.is_deleted = FALSE
+                           AND w.id NOT IN (:excluded)
                         ${if (writes.isGuarded) "AND w.id IN (:locked)" else ""}
                         ON CONFLICT (datasource_name, workspace_id) DO NOTHING
                         """,
@@ -305,6 +316,9 @@ class DatasourceGrantRepository(
     ) {
         var serverSetting: String = "0"
     }
+
+    /** The live workspaces [datasourceName] is not granted to; a short read with no lock, for planning only. */
+    fun ungranted(datasourceName: String): List<UUID> = ungrantedWorkspaceIds(datasourceName)
 
     /** Framework 7 types each element nullable; `workspaces.id` is the primary key, so a null is an invariant failure (#834). */
     private fun ungrantedWorkspaceIds(datasourceName: String): List<UUID> =

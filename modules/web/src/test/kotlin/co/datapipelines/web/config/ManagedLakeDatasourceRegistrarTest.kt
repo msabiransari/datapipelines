@@ -4,6 +4,7 @@ import co.datapipelines.auth.User
 import co.datapipelines.auth.UserService
 import co.datapipelines.datasources.CredentialKind
 import co.datapipelines.datasources.Datasource
+import co.datapipelines.datasources.DatasourceGrantFence
 import co.datapipelines.datasources.DatasourceGrantRepository
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.LakeHttpBounds
@@ -12,6 +13,7 @@ import co.datapipelines.datasources.ManagedLakeSync
 import co.datapipelines.lake.LakeBootCheck
 import co.datapipelines.lake.LakeProperties
 import co.datapipelines.lake.definitions.LakeApplyRepository
+import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.Dialect
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.nulls.shouldBeNull
@@ -247,12 +249,55 @@ class ManagedLakeDatasourceRegistrarTest {
         )
     }
 
+    /**
+     * #1349 A2: on the tick each Pages member's missing grant is its own fenced grant; a refusing member is deferred alone
+     * (the other member is granted) and the bulk repair excludes every member, so none is granted without its reservation.
+     */
+    @Test
+    fun `the tick grants each Pages member through the fence, defers a refusing one and excludes members from the bulk repair`() {
+        val held = UUID.fromString("00000000-0000-0000-0000-00000000000a")
+        val ready = UUID.fromString("00000000-0000-0000-0000-00000000000b")
+        val stranger = UUID.fromString("00000000-0000-0000-0000-00000000000c")
+        val fenced = mutableListOf<UUID>()
+        val fence =
+            object : DatasourceGrantFence {
+                override fun <T : Any> around(
+                    datasourceName: String,
+                    workspaceId: UUID,
+                    change: () -> T,
+                ): T {
+                    fenced += workspaceId
+                    if (workspaceId == held) throw DatapipelinesException("page.recovery_hold", "held")
+                    return change()
+                }
+
+                override fun members(discover: () -> Collection<UUID>): Set<UUID> = discover().filterTo(sortedSetOf()) { it != stranger }
+            }
+        val fixture = Fixture(enabled = true, sync = ManagedLakeSync.UNCHANGED, fence = fence)
+        every { fixture.grants.ungranted("lake") } returns emptyList()
+        every { fixture.grants.grantToEveryWorkspace("lake", actor, emptySet()) } returns 0
+        every { fixture.tickGrants.ungranted("lake") } returns listOf(held, ready, stranger)
+        every { fixture.tickGrants.grant("lake", ready, actor) } returns true
+        every { fixture.tickGrants.grantToEveryWorkspace("lake", actor, setOf(held, ready)) } returns 1
+        fixture.registrar.register()
+
+        fixture.registrar.regrant(fixture.tickGrants)
+
+        assertAll(
+            { fenced shouldBe listOf(held, ready) },
+            { verify(exactly = 1) { fixture.tickGrants.grant("lake", ready, actor) } },
+            { verify(exactly = 0) { fixture.tickGrants.grant("lake", held, any()) } },
+            { verify(exactly = 1) { fixture.tickGrants.grantToEveryWorkspace("lake", actor, setOf(held, ready)) } },
+        )
+    }
+
     // ------------------ fixtures
 
     private inner class Fixture(
         enabled: Boolean,
         sync: ManagedLakeSync,
         reads: LakeProperties.Reads = LakeProperties.Reads(),
+        fence: DatasourceGrantFence = DatasourceGrantFence.NONE,
     ) {
         val synced = slot<Datasource>()
         val registry = mockk<DatasourceRegistry> { every { syncManagedLake(capture(synced), actor) } returns sync }
@@ -272,6 +317,7 @@ class ManagedLakeDatasourceRegistrarTest {
                 applyRepository = providerOf(apply),
                 userService = users,
                 bootCheck = LakeCatalogStartupCheck(StaticListableBeanFactory().getBeanProvider(LakeBootCheck::class.java)),
+                grantFence = fence,
             )
     }
 
