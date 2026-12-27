@@ -7,7 +7,9 @@ import co.datapipelines.application.promotion.DesignPromotableFamily
 import co.datapipelines.application.promotion.DesignTransferStorage
 import co.datapipelines.application.promotion.DesignWorkspaceContent
 import co.datapipelines.application.promotion.PageDependencyProvider
+import co.datapipelines.application.promotion.PromotionReceiveRepository
 import co.datapipelines.application.promotion.PromotionStagedVersionRepository
+import co.datapipelines.application.promotion.StagedVersionRecord
 import co.datapipelines.dependencies.Authority
 import co.datapipelines.dependencies.CodecLimits
 import co.datapipelines.dependencies.Deadline
@@ -50,7 +52,9 @@ import org.junit.jupiter.api.Test
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.jdbc.datasource.DriverManagerDataSource
 import org.springframework.transaction.support.TransactionTemplate
+import java.time.Instant
 import java.util.UUID
 
 /** Commands and ingress share the shipped schema but use distinct workspace identities and writer transactions. */
@@ -111,6 +115,86 @@ class DesignCommandsPostgresTest {
         landed shouldBe preview
         landed.currentVersion shouldBe 1
         return commands.portable(address, 1)
+    }
+
+    @Test
+    fun `the enrollment snapshot covers a staged-only receiver alongside a release and an unselected edit`() {
+        val child = release(shape, shapeBody)
+        val published = release(page, faq)
+        val editable = page.copy(id = UUID.randomUUID())
+        commands.save(DesignEdit(editable, actor, null), staticPage("/other"))
+        val family = provider(DesignKind.PAGE)
+        val operation = UUID.randomUUID()
+        val receipts = PromotionReceiveRepository(named)
+        receipts.insertReceive(receiver, operation, actor, "fixture", "prod", published.digest)
+        receipts.insertReceipt(receiver, operation, 1, "page", 1, published.digest, """{"step":1}""".toByteArray())
+        val encoded = family.encode(published, published.schemaFormat)
+        val staged =
+            StagedVersionRecord(
+                workspaceId = receiver,
+                family = BuiltInPromotableFamilies.PAGE.key,
+                canonicalIdentity = family.identity(OwnerScope.Workspace(receiver), published).key,
+                logicalName = published.name,
+                displayName = published.name,
+                version = published.version,
+                portableBytes = encoded,
+                bodyHash = published.digest,
+                formatVersion = published.schemaFormat,
+                pinsJson = "[]",
+                localRequirementsJson = "[]",
+                impactFactsJson = "{}",
+                sourceOperationId = operation,
+                sourceStepId = 1,
+                stagedAt = Instant.EPOCH,
+            )
+        held.insertStaged(staged)
+        val inventory = readEnrollment()
+        inventory.requireCoveredBy(PagesCapabilities.verifyBuild(capabilities))
+        inventory.active.single { it.workspace == sender && it.family == "shape" }.digest shouldBe child.digest
+        val selected = inventory.active.single { it.workspace == sender && it.family == "page" }
+        selected.digest shouldBe published.digest
+        selected.dependencies.single().digest shouldBe child.digest
+        inventory.retained.single { it.workspace == receiver } shouldBe selected.copy(workspace = receiver)
+        inventory.retained.any { it.workspace == sender && it.name != selected.name } shouldBe true
+        inventory.catalog.contains("table@1") shouldBe true
+        assertFloorRefusals(inventory)
+        try {
+            jdbc.update("UPDATE promotion_staged_version SET body_hash = repeat('f', 64) WHERE workspace_id = ?", receiver) shouldBe 1
+            shouldThrow<IllegalArgumentException> { readEnrollment() }
+        } finally {
+            jdbc.update("DELETE FROM promotion_staged_version WHERE workspace_id = ? AND source_operation_id = ?", receiver, operation)
+        }
+    }
+
+    private fun assertFloorRefusals(inventory: EnrollmentInventory) {
+        val build = capabilities.decodeToString()
+        val changes =
+            listOf(
+                build.replace("table@1", "table@9"),
+                build.replaceFirst("[1, 2]", "[2, 2]"),
+                build.replaceAfter("\"writers\":", """ {"page":[2,2],"shape":[1,1]}}"""),
+            )
+        changes.forEach { restricted ->
+            check(restricted != build)
+            shouldThrow<IllegalStateException> { inventory.requireCoveredBy(PagesCapabilities.decode(restricted.toByteArray())) }
+        }
+    }
+
+    private fun readEnrollment(): EnrollmentInventory {
+        val user = "seed_" + UUID.randomUUID().toString().replace("-", "")
+        val key = UUID.randomUUID().toString()
+        val admin = SharedPostgres.ownerJdbc
+        admin.execute("CREATE ROLE $user LOGIN PASSWORD '$key'")
+        try {
+            admin.execute("GRANT USAGE ON SCHEMA public TO $user")
+            val relations = "public.pages, public.shapes, public.page_versions, public.shape_versions, public.promotion_staged_version"
+            admin.execute("GRANT SELECT ON $relations TO $user")
+            val privateLogin = DriverManagerDataSource(requireNotNull(source.url), user, key)
+            return EnrollmentScanner.read(privateLogin, user)
+        } finally {
+            admin.execute("DROP OWNED BY $user")
+            admin.execute("DROP ROLE $user")
+        }
     }
 
     @Test
