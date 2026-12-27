@@ -144,6 +144,9 @@ class DatasourceGrantFencePostgresTest {
         fence.members { listOf(stranger, member) } shouldBe setOf(member)
         PagesDatasourceGrantFence(DesignWriter(recording, transaction, jdbc, DesignFleetFence(jdbc, 4)))
             .members { error("stock plans no member") } shouldBe emptySet()
+        fence.unjoined(listOf(stranger, member)) shouldBe listOf(stranger)
+        PagesDatasourceGrantFence(DesignWriter(recording, transaction, jdbc, DesignFleetFence(jdbc, 4)))
+            .unjoined(listOf(stranger, member)) shouldBe listOf(stranger, member)
 
         val head = history.read().head
         fence.around(datasource, stranger) { grants.grant(datasource, stranger, actor) } shouldBe true

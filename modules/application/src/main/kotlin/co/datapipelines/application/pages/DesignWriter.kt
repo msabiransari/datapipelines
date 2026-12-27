@@ -5,6 +5,7 @@ import co.datapipelines.pages.DesignInventory
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.OperationOutcome
 import co.datapipelines.pages.PagesErrorCodes
+import co.datapipelines.pages.ServingParticipants
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.guard.MetadataWriterGuard
 import co.datapipelines.typesystem.guard.PrerequisiteKey
@@ -155,6 +156,20 @@ class DesignWriter(
                     true
                 }
             }
+    }
+
+    /**
+     * Inside the caller's metadata transaction, under its workspace locks: the workspaces of [workspaceIds] with no metadata
+     * participant (no continuity marker, site or content store). Stock answers all of them without a read.
+     */
+    fun unjoined(workspaceIds: Collection<UUID>): Collection<UUID> {
+        if (settlement == null) return workspaceIds
+        val installation = checkNotNull(continuity).installation
+        return workspaceIds.filter { workspaceId ->
+            checkNotNull(
+                jdbc.execute(ConnectionCallback { db -> ServingParticipants.captured(db, installation, workspaceId).isEmpty() }),
+            )
+        }
     }
 
     private fun <T : Any> platform(

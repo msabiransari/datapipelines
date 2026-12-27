@@ -221,23 +221,26 @@ class DatasourceGrantRepository(
      * the transaction rolls back, nothing is written and the next tick retries. A budget spent before a statement
      * refuses with [TransactionTimedOutException] and issues none.
      *
-     * #1349 A2 — [excluded] workspaces are neither locked nor granted: the caller repairs each of them as its own
-     * Pages-fenced operation ([DatasourceGrantFence.members]).
+     * #1349 A2 — with [planned], only those workspaces (the caller's verified nonmembers) are discovered, locked and
+     * granted, and [recheck] runs under their row locks inside the transaction and may drop any of them (one that joined
+     * Pages after planning); every other workspace waits for the caller's own fenced grant or the next pass.
      */
     fun grantToEveryWorkspace(
         datasourceName: String,
         grantedBy: UUID,
-        excluded: Set<UUID> = emptySet(),
+        planned: Set<UUID>? = null,
+        recheck: (List<UUID>) -> Collection<UUID> = { it },
     ): Int {
+        val plan = RepairPlan(planned, recheck)
         val budget =
-            repairBudget?.takeIf { writes.isGuarded } ?: return repair(datasourceName, grantedBy, deadline = null, excluded)
+            repairBudget?.takeIf { writes.isGuarded } ?: return repair(datasourceName, grantedBy, deadline = null, plan)
         val deadline = RepairDeadline(nanoTime() + budget.toNanos())
         return writes.guard.withinOneDeadline(Duration.ofNanos(maxOf(1L, deadline.at - nanoTime()))) {
             writes.inTransaction {
                 // The transaction's first statement, on this repository's template: the connection now carries the
                 // template's socket bound for every later statement of the transaction, the guard's included.
                 deadline.serverSetting = currentStatementTimeout()
-                repair(datasourceName, grantedBy, deadline, excluded)
+                repair(datasourceName, grantedBy, deadline, plan)
             }
         }
     }
@@ -247,16 +250,17 @@ class DatasourceGrantRepository(
         datasourceName: String,
         grantedBy: UUID,
         deadline: RepairDeadline?,
-        excluded: Set<UUID>,
+        plan: RepairPlan,
     ): Int {
         var locked: List<UUID> = emptyList()
-        val discover = { within(deadline) { (ungrantedWorkspaceIds(datasourceName) - excluded).also { locked = it } } }
+        val discover = { within(deadline) { plan.restrict(ungrantedWorkspaceIds(datasourceName)).also { locked = it } } }
         return writes.grant(datasourceName, discover) {
+            if (plan.planned != null && writes.isGuarded) locked = plan.recheck(locked).toList()
             val params =
                 MapSqlParameterSource()
                     .addValue("name", datasourceName)
                     .addValue("by", grantedBy)
-                    .addValue("excluded", excluded.ifEmpty { setOf(NO_WORKSPACE) })
+                    .addValue("planned", plan.planned.orEmpty().ifEmpty { setOf(NO_WORKSPACE) })
             within(deadline) {
                 changedRows(
                     advancingGeneration(
@@ -265,7 +269,7 @@ class DatasourceGrantRepository(
                         SELECT :name, w.id, :by
                           FROM workspaces w
                          WHERE w.is_deleted = FALSE
-                           AND w.id NOT IN (:excluded)
+                        ${if (plan.planned != null) "AND w.id IN (:planned)" else ""}
                         ${if (writes.isGuarded) "AND w.id IN (:locked)" else ""}
                         ON CONFLICT (datasource_name, workspace_id) DO NOTHING
                         """,
@@ -308,6 +312,14 @@ class DatasourceGrantRepository(
             MapSqlParameterSource("timeout", value),
             String::class.java,
         )
+    }
+
+    /** #1349 A2 — a repair limited to [planned] workspaces (null: every workspace), rechecked under their locks. */
+    private class RepairPlan(
+        val planned: Set<UUID>?,
+        val recheck: (List<UUID>) -> Collection<UUID>,
+    ) {
+        fun restrict(ungranted: List<UUID>): List<UUID> = if (planned == null) ungranted else ungranted.filter { it in planned }
     }
 
     /** One budgeted repair's deadline on [nanoTime], and the server's `statement_timeout` its statements restore. */

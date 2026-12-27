@@ -251,10 +251,10 @@ class ManagedLakeDatasourceRegistrarTest {
 
     /**
      * #1349 A2: on the tick each Pages member's missing grant is its own fenced grant; a refusing member is deferred alone
-     * (the other member is granted) and the bulk repair excludes every member, so none is granted without its reservation.
+     * (the other member is granted) and the bulk repair is limited to the planned nonmember, rechecked by the fence.
      */
     @Test
-    fun `the tick grants each Pages member through the fence, defers a refusing one and excludes members from the bulk repair`() {
+    fun `the tick grants each Pages member through the fence, defers a refusing one and bulk-grants only planned nonmembers`() {
         val held = UUID.fromString("00000000-0000-0000-0000-00000000000a")
         val ready = UUID.fromString("00000000-0000-0000-0000-00000000000b")
         val stranger = UUID.fromString("00000000-0000-0000-0000-00000000000c")
@@ -272,13 +272,17 @@ class ManagedLakeDatasourceRegistrarTest {
                 }
 
                 override fun members(discover: () -> Collection<UUID>): Set<UUID> = discover().filterTo(sortedSetOf()) { it != stranger }
+
+                // The stranger joined Pages after planning: the locked recheck drops it.
+                override fun unjoined(workspaceIds: Collection<UUID>): Collection<UUID> = workspaceIds - stranger
             }
         val fixture = Fixture(enabled = true, sync = ManagedLakeSync.UNCHANGED, fence = fence)
         every { fixture.grants.ungranted("lake") } returns emptyList()
-        every { fixture.grants.grantToEveryWorkspace("lake", actor, emptySet()) } returns 0
+        every { fixture.grants.grantToEveryWorkspace("lake", actor, emptySet(), any()) } returns 0
         every { fixture.tickGrants.ungranted("lake") } returns listOf(held, ready, stranger)
         every { fixture.tickGrants.grant("lake", ready, actor) } returns true
-        every { fixture.tickGrants.grantToEveryWorkspace("lake", actor, setOf(held, ready)) } returns 1
+        val recheck = slot<(List<UUID>) -> Collection<UUID>>()
+        every { fixture.tickGrants.grantToEveryWorkspace("lake", actor, setOf(stranger), capture(recheck)) } returns 0
         fixture.registrar.register()
 
         fixture.registrar.regrant(fixture.tickGrants)
@@ -287,7 +291,9 @@ class ManagedLakeDatasourceRegistrarTest {
             { fenced shouldBe listOf(held, ready) },
             { verify(exactly = 1) { fixture.tickGrants.grant("lake", ready, actor) } },
             { verify(exactly = 0) { fixture.tickGrants.grant("lake", held, any()) } },
-            { verify(exactly = 1) { fixture.tickGrants.grantToEveryWorkspace("lake", actor, setOf(held, ready)) } },
+            { verify(exactly = 1) { fixture.tickGrants.grantToEveryWorkspace("lake", actor, setOf(stranger), any()) } },
+            { verify(exactly = 0) { fixture.tickGrants.grantToEveryWorkspace("lake", actor) } },
+            { recheck.captured(listOf(stranger)) shouldBe emptyList() },
         )
     }
 

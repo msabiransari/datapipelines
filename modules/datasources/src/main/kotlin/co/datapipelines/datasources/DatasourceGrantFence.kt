@@ -23,6 +23,13 @@ interface DatasourceGrantFence {
      */
     fun members(discover: () -> Collection<UUID>): Set<UUID> = emptySet()
 
+    /**
+     * Called inside the bulk write's transaction once its workspace rows are locked: the planned nonmembers that still
+     * have no Pages metadata participant. First membership is serialized on the same workspace lock, so a workspace
+     * that joined after planning is dropped here and waits for the next pass. Without Pages, all of them.
+     */
+    fun unjoined(workspaceIds: Collection<UUID>): Collection<UUID> = workspaceIds
+
     companion object {
         /** Handler unit fixtures and installations without Pages. */
         val NONE: DatasourceGrantFence =

@@ -18,6 +18,7 @@ import co.datapipelines.typesystem.Dialect
 import jakarta.annotation.PostConstruct
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.ObjectProvider
+import org.springframework.dao.DataAccessException
 import org.springframework.util.unit.DataSize
 import java.util.UUID
 
@@ -154,7 +155,8 @@ class ManagedLakeDatasourceRegistrar(
         actor: UUID,
         through: DatasourceGrantRepository = grants,
     ) {
-        val members = grantFence.members { through.ungranted(name) }
+        var planned: Set<UUID>? = null
+        val members = grantFence.members { through.ungranted(name).also { planned = it.toSet() } }
         val deferred = mutableMapOf<UUID, String>()
         var granted = 0
         for (workspaceId in members) {
@@ -163,6 +165,9 @@ class ManagedLakeDatasourceRegistrar(
             } catch (refusal: DatapipelinesException) {
                 // A workspace-scoped refusal defers only this workspace's grant; the others still get their turn.
                 deferred[workspaceId] = refusal.code
+            } catch (failure: DataAccessException) {
+                // So does a failed statement of this workspace's own transaction (rolled back, nothing written).
+                deferred[workspaceId] = failure.javaClass.simpleName
             }
         }
         if (deferred.isNotEmpty()) {
@@ -174,7 +179,14 @@ class ManagedLakeDatasourceRegistrar(
                 deferred.values.toSortedSet().joinToString(","),
             )
         }
-        granted += through.grantToEveryWorkspace(name, actor, members)
+        // Planned nonmembers only, rechecked under their locks; stock (nothing planned) repairs every workspace as before.
+        val nonmembers = planned?.minus(members)
+        granted +=
+            if (nonmembers == null) {
+                through.grantToEveryWorkspace(name, actor)
+            } else {
+                through.grantToEveryWorkspace(name, actor, nonmembers, grantFence::unjoined)
+            }
         if (granted > 0) {
             log.info(
                 "event=lake.managed_datasource_granted datasource={} workspaces={} " +

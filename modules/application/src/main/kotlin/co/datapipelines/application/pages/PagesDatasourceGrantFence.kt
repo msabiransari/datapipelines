@@ -15,4 +15,6 @@ class PagesDatasourceGrantFence(
     ): T = writer.grant(datasourceName, workspaceId, DatasourceErrorCodes.WRITE_BUSY, change)
 
     override fun members(discover: () -> Collection<UUID>): Set<UUID> = writer.members(discover)
+
+    override fun unjoined(workspaceIds: Collection<UUID>): Collection<UUID> = writer.unjoined(workspaceIds)
 }
