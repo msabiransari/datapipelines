@@ -27,6 +27,8 @@ internal object ConfigurationEditorFailureChecks {
         val rival = host.editor(base)
         val (revisions, commands, settings) = host.changes()
         editor.previews("7")
+        host.changes() shouldBe listOf(revisions, commands, settings)
+        editor.revisions() shouldBe 1
         rival.previews("9")
         rival.saves(2)
         assertThat(editor.fleet).containsText("revision 2.")
@@ -102,6 +104,7 @@ internal object ConfigurationEditorFailureChecks {
         assertCleared(editor)
         asked.shouldBeEmpty()
         editor.page.reload()
+        editor.card(ACTIVITY)
         editor.shows("14")
         assertThat(editor.card).containsText("Saved target 14")
         assertThat(editor.fleet).containsText("revision 1.")
@@ -175,6 +178,7 @@ internal object ConfigurationEditorFailureChecks {
         host.changes() shouldBe before
         parsed(editor.api("values")) shouldBe parsed(head)
         editor.revisions() shouldBe 1
+        editor.card(ACTIVITY)
         editor.previews("7")
         editor.saves(2)
         host.changes() shouldBe listOf(before[0] + 1, before[1] + 1, before[2])

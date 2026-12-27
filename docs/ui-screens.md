@@ -1,9 +1,9 @@
 # UI Screens Inventory
 
-**Status:** v1.264
+**Status:** v1.265
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
-**Last updated:** 2026-12-26
+**Last updated:** 2026-12-27
 ---
 
 ## 1. Purpose
@@ -691,6 +691,8 @@ Rules the table rides on, all testable:
 
 ### 3.7 The data table (282, normative)
 
+On a complete table, `data-dt-filters` on the frame keeps each labelled header input or select beside the sort button. A paged frame ignores it. The page manages the filters and count. Sorting includes hidden rows so clearing a filter keeps the chosen order.
+
 Owner, 2026-09-27: *"UI is the first thing people see."* Before 282 the app's tables were plain HTML: a card scrolled sideways (`.app-card-table`, `overflow-x: auto`), the PAGE scrolled the rows, every header scrolled away, and in the editor's result dock the viewport's scrollbar ran beside the header (the owner's report: *"a vertical scrollbar in the header"*). #282 is the house table that replaces them, ported from the owner-approved preview (the store's `notes/design/282-data-table-v2/`, *"Love this."*) — the preview is the look; this section is the contract.
 
 **Markup** — the server renders it; nothing here builds a cell from data:
@@ -717,6 +719,7 @@ The table stays a `.ds-table` (the vendored primitive's type, padding and hover)
 
 | Template | Table | Kind | Modifiers |
 |---|---|---|---|
+| `admin/configuration.html` | settings | FIXED | `data-dt-filters` |
 | `partials/executions.html` (§4.8) | the executions list | FIXED | `dt-nowrap`, `data-dt-paged` (20 a page); empty = a state row |
 | `partials/recent-executions.html` + `dashboard.html` (§4.2) | recent executions | FIXED `dt-h-sm` | `dt-flush` (the card's body), `dt-nowrap`; loading = three skeleton rows under the same `head` fragment; empty = a state row |
 | `pipelines/editor.html` (§4.4) | the result dock | FIXED by its pane (`dt-fill`) | `dt-nowrap`, `dt-freeze`, `data-dt-paged` |
@@ -3394,6 +3397,7 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-27 | v1.265 | Configuration (#1429) | Configuration administration opens on a complete table with header filters (§3.7), one detail panel and a History tab. The rail and breadcrumb select Admin / Configuration. |
 | 2026-12-25 | v1.264 | configuration editor (#1366) | **Configuration administration (new section):** the page behind **Admin → Configuration**: its filters, the saved target beside the observed values, preview, save, reset and restore, the repeat of a save whose reply was lost, what Back and Forward do, and what the page does when the session or the right to configure ends. **§4.25:** the activity window is read from the saved configuration once per request. |
 | 2026-12-24 | v1.263 | 1337 r11 (#1337, shared login directory) | **Login page:** `?error=identity_mismatch` is the one answer to every ownership refusal at sign-in; its banner now reads "This sign-in cannot be used for this email. Ask an administrator." No new screen, route or control. |
 | 2026-12-23 | v1.262 | 1338 (#1338, browser entry approval) | **§ admin auth:** a stored next cursor of the two entry lists belongs to the item it came from; listing another item sends none. |
@@ -3668,9 +3672,13 @@ reachability gap this round left open and the one-line fix it needs.
 ### Configuration administration
 
 A System super admin with current MFA can open **Admin → Configuration** with or without a workspace.
-**Editable** shows the controls the server authorizes. **All settings** includes external settings with
-their change instructions. **Needs attention** shows pending, failed and unknown readings. Filter by
-category or search the name, key, alias and help. Clear filters to return to the entire catalog.
+**Settings** opens on the complete catalog, editable settings first. Search by name, key, environment
+alias, description or example help. Combine the search with Category, Changed through and Action.
+**Needs attention** covers pending, failed and unknown readings. Clear filters to show the entire catalog.
+Choose **Edit** or **View** to open one setting. Escape or Close returns to the table. Drafts survive
+sorting, filtering and switching settings or tabs while the authorized page stays open. The **History**
+tab compares a revision with the current one. Follow a changed setting back to review an undo, then
+preview and save it as a new revision.
 
 Compare the saved target with the observed values on each reporting instance. Preview an edit, a reset
 to the first imported value or a restore from history. **Save and apply** records a revision. A saved

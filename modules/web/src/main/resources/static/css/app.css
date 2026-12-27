@@ -4630,3 +4630,18 @@ pre.tf-pane-input {
   .app-overview-chart { grid-auto-rows: auto; row-gap: var(--gap-sm); }
   .app-overview-steps-row { grid-template-columns: minmax(0, 1fr); }
 }
+
+#configuration-editor #panel {
+  position: fixed;
+  inset-block: var(--app-header-h) 0;
+  inset-inline-end: 0;
+  z-index: var(--z-fixed);
+  width: min(100%, 36rem);
+  box-sizing: border-box;
+  padding: var(--space-5);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  background: var(--surface-default);
+  border-inline-start: 1px solid var(--border-default);
+}
+#configuration-editor [hidden] { display: none; }

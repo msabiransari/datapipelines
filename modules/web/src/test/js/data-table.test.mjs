@@ -235,3 +235,10 @@ class FakeOrder {
     this.map.set(tr, i);
   }
 }
+
+test("a filter option cannot make a blank column sortable on a complete opted-in table", () => {
+  const choice = { ...headerElement("All categories"), matches: name => name === "input, select" };
+  assert.equal(T.isSortableHeader(header([choice]), true), false);
+  assert.equal(T.isSortableHeader(header([choice]), false), true);
+  assert.equal(T.visibleHeaderText(header([headerText("Category"), choice]), true), "Category");
+});

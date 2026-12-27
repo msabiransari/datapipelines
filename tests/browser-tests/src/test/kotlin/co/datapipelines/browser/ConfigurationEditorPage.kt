@@ -12,21 +12,31 @@ internal class ConfigurationEditorPage(
     val page: Page,
     private val base: String,
 ) {
-    val field: Locator = page.locator("#settings input[data-key='$ACTIVITY']")
+    val field: Locator = page.locator("#detail input[data-key='$ACTIVITY']")
     val notice: Locator = page.locator("#notice")
     val fleet: Locator = page.locator("#fleet")
-    val card: Locator = card(ACTIVITY)
+    val card: Locator = page.locator("#detail article[data-key='$ACTIVITY']")
     val message: Locator = card.locator("[role=status]")
     val save: Locator = action("save")
     val preview: Locator = action("preview")
 
     fun open(): ConfigurationEditorPage {
         page.navigate(base + PATH)
+        card(ACTIVITY)
         field.waitFor()
         return this
     }
 
-    fun card(key: String): Locator = page.locator("#settings article[data-key='$key']")
+    fun card(key: String): Locator {
+        val panel = page.locator("#detail article[data-key='$key']")
+        if (!panel.isVisible) {
+            page.click("#settings-tab")
+            if (page.locator("#panel").isVisible) page.click("#close")
+            page.click("#clear")
+            page.locator("#entries tr[data-key='$key'] a").click()
+        }
+        return panel
+    }
 
     fun action(verb: String): Locator = card.locator("[data-verb=configuration-$verb]")
 

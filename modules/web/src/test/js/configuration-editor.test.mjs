@@ -179,18 +179,43 @@ class El {
     this.text = '';
   }
   get textContent() { return this.text + this.children.map(child => child.textContent).join(' '); }
-  set textContent(value) { this.children = []; this.text = value; }
+  set textContent(value) { this.replaceChildren(); this.text = value; }
+  scrollIntoView() { this.scrolled = true; }
+  after(node) {
+    if (!this.parent) return;
+    node.remove();
+    this.parent.insert(node, this.parent.children.indexOf(this) + 1);
+  }
   get options() { return this.children; }
   setAttribute(name, value) { this.attributes[name] = value; }
   getAttribute(name) { return this.attributes[name]; }
   removeAttribute(name) { delete this.attributes[name]; }
-  replaceChildren(...nodes) { this.text = ''; this.children = nodes; }
-  append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) {
+    for (const child of [...this.children]) child.remove();
+    this.text = '';
+    this.append(...nodes);
+  }
+  insert(node, index) {
+    node.parent = this;
+    for (const child of node.all()) child.isConnected = this.isConnected;
+    this.children.splice(index, 0, node);
+  }
+  append(...nodes) {
+    for (const value of nodes) {
+      const node = value instanceof El ? value : Object.assign(new El('#text'), {text: String(value)});
+      node.remove();
+      this.insert(node, this.children.length);
+    }
+  }
   querySelectorAll() { return this.actions ??= Array.from({length: 4}, () => new El('button')); }
   addEventListener(name, callback) { this.handlers[name] = callback; }
   checkValidity() { return this.value !== '' && Number(this.value) >= this.attributes.min && Number(this.value) <= this.attributes.max; }
   focus() { El.focused = this; }
-  remove() { this.isConnected = false; }
+  remove() {
+    if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1);
+    this.parent = null;
+    for (const node of this.all()) node.isConnected = false;
+  }
   all() { return [this, ...this.children.flatMap(child => child.all())]; }
   find(tag) { return this.all().filter(node => node.tag === tag); }
 }
@@ -201,8 +226,12 @@ async function editor(answer = () => undefined) {
   const ids = Object.fromEntries([...page.matchAll(/\bid="(.*?)"/g)].map(match => [match[1], new El('div')]));
   ids.actions.content = {cloneNode: () => new El('template')};
   const root = ids['configuration-editor'];
-  root.querySelector = selector => root.children.length ? null : ids[selector.slice(1)];
-  ids.visibility.value = 'editable';
+  ids.timeline.append(ids.revisions, ids.more, ids.comparison);
+  root.querySelector = selector => {
+    const hit = ids[selector.slice(1)];
+    return root.children.length || !hit?.isConnected ? null : hit;
+  };
+  ids.visibility.value = 'all';
   const catalog = sample('catalog');
   const values = sample('values');
   const window_ = catalog.descriptors[0];
@@ -248,7 +277,7 @@ async function editor(answer = () => undefined) {
       const name = path.startsWith('history/') ? 'detail' : path;
       const reply = options.method === 'PUT' ? {...sample('receipt'), revision: data.head.revision + 1} :
         options.method === 'POST' ? {...sample('preview'), ...data.head, changes: [{...change, before: {value: 14}, after: {value: change.value}}]} :
-          {...data[name], ...(name === 'detail' ? {} : data.head)};
+          {...data[name], ...(name === 'detail' || name.includes('?cursor=') ? {} : data.head)};
       return {ok: true, status: 200, headers: {get: () => '"' + data.head.revision + '"'}, json: async () => ({data: reply})};
     }};
   for (const kind of ['client', 'fields', 'editor']) {
@@ -259,7 +288,10 @@ async function editor(answer = () => undefined) {
   }
   await setImmediate();
   const card = key => {
-    const article = ids.settings.find('article').find(node => node.dataset.key === key);
+    const link = ids.entries.find('tr').find(node => node.dataset.key === key).find('a')[0];
+    link.onclick({preventDefault() {}});
+    const article = ids.detail.find('article')[0];
+    assert.equal(article.dataset.key, key);
     const [reset, restore, preview, save] = article.actions ?? [];
     const control = [...article.find('input'), ...article.find('select')][0];
     return {article, control, reset, restore, preview, save,
@@ -275,8 +307,11 @@ async function editor(answer = () => undefined) {
     for (const callback of [...recorded]) callback();
     await turns();
   };
-  return {ids, data, card, off, sent, requested, left, root, document, listeners, pageEvents, timers, client, poll, stir,
-    days: card(window_.key), flag: card(flag.key)};
+  const days = card(window_.key);
+  const switchCard = card(flag.key);
+  card(window_.key);
+  return {ids, data, card, fields: window.ConfigurationFields, off, sent, requested, left, root, document, listeners, pageEvents, timers, client, poll, stir,
+    days, flag: switchCard};
 }
 
 test("a denial that loses the race still ends the editor", async () => {
@@ -508,12 +543,12 @@ test("deniedThenAnswered", async () => {
     over(page);
     const notice = page.ids.notice.textContent;
     const sent = page.requested.length;
-    const cards = page.ids.settings.find('article').length;
+    const cards = page.ids.entries.find('tr').length;
     slow.release(undefined);
     await turns();
     over(page);
     assert.equal(page.ids.notice.textContent, notice, name);
-    assert.equal(page.ids.settings.find('article').length, cards, name);
+    assert.equal(page.ids.entries.find('tr').length, cards, name);
     assert.equal(page.requested.length, sent, name);
   }
 
@@ -715,7 +750,7 @@ test("leftThePage", async () => {
 
 test("every approved control comes from its descriptor and prints it as text", async () => {
   const {ids, days, flag, card, data} = await editor();
-  const controls = ids.settings.find('article').filter(node => [...node.find('input'), ...node.find('select')].length);
+  const controls = data.catalog.descriptors.map(d => card(d.key).article).filter(node => [...node.find('input'), ...node.find('select')].length);
   assert.deepEqual(controls.map(node => node.dataset.key), data.catalog.descriptors.filter(d => d.ui_editable).map(d => d.key));
   assert.equal(flag.article.find('h3')[0].textContent, '<b>unfamiliar</b>');
   assert.equal(flag.article.find('b').length, 0);
@@ -859,3 +894,239 @@ test("an unavailable answer to a save is confirmed with the same request", async
   assert.equal(again.body, first.body);
   assert.equal(ids.retry.hidden, true);
 });
+
+test("independent drafts survive a hidden row, tab changes and a detached panel", async () => {
+  const {days, flag, ids, card} = await editor();
+  days.type('12');
+  ids.query.value = 'unfamiliar';
+  ids.query.oninput();
+  assert.equal(ids.entries.find('tr').find(row => row.dataset.key === 'test.window-days').hidden, true);
+  card('test.unfamiliar').type('true');
+  ids['history-tab'].onclick();
+  assert.equal(ids.inventory.hidden, true);
+  ids['settings-tab'].onclick();
+  ids.close.onclick();
+  assert.equal(ids.detail.find('article').length, 0);
+  ids.clear.onclick();
+  assert.equal(card('test.window-days').control.value, '12');
+  assert.equal(card('test.unfamiliar').control.value, 'true');
+  assert.equal(flag.control.value, 'true');
+  assert.equal(ids.detail.find('article').length, 1);
+});
+
+test("catalog prose preserves identifiers, escapes and code and drops balanced destinations", async () => {
+  const {data, client, days} = await editor();
+  data.catalog.descriptors[0].description = '[**Check** [id]](/ref(a)) `a_b_c` \\*literal\\* ID_A_B <img>';
+  await client.refresh();
+  assert.match(days.article.textContent, /Check \[id\] a_b_c \*literal\* ID_A_B <img>/);
+  assert.equal(days.article.find('img').length, 0);
+});
+
+test("definition-only revisions preserve typed false, zero, empty and explicit null", async () => {
+  const page = await editor();
+  const detail = page.data.detail;
+  const current = page.data.values.values;
+  detail.values = {'test.window-days': 7, removed: false, blank: '', explicit: null};
+  Object.assign(current, {added: 0, blank: false, explicit: ''});
+  const version = {key: 'test.window-days', before: {version: 1}, after: {version: 2}};
+  const item = page.data.history.items.find(i => i.revision === 3);
+  item.changes = [version, {...version, key: 'present', after: {version: 2, value: null}}];
+  page.ids.history.onclick();
+  await turns();
+  const text = page.ids.revisions.textContent;
+  assert.match(text, /1 definition change/);
+  assert.match(text, /test.window-days: version 1 → 2/);
+  assert.match(text, /present: Version 1 → Absent/);
+  await revision(page, 3).onclick();
+  const comparison = page.ids.comparison;
+  assert.match(comparison.textContent, /removed: false → Not present/);
+  assert.match(comparison.textContent, /added: Not present → 0/);
+  assert.match(comparison.textContent, /blank: Empty text → false/);
+  assert.match(comparison.textContent, /explicit: Absent → Empty text/);
+  assert.equal(El.focused, comparison.find('h3')[0]);
+  assert.equal(El.focused.scrolled, true);
+  detail.values = {...current};
+  await revision(page, 3).onclick();
+  assert.match(comparison.textContent, /No saved value differences/);
+  assert.equal(comparison.find('button').length, 0);
+});
+
+test("an older comparison cannot take focus or enable an undo after a newer selection", async () => {
+  const slow = hold();
+  const page = await editor(line => line === 'GET history/3' ? slow.reply : undefined);
+  revision(page, 3).onclick();
+  await turns();
+  page.data.detail.revision = 2;
+  page.data.detail.values = {};
+  await revision(page, 2).onclick();
+  const heading = El.focused;
+  assert.match(heading.textContent, /Revision 2 compared with revision 4/);
+  page.data.detail.revision = 3;
+  page.data.detail.values = {'test.window-days': 10};
+  slow.release(undefined);
+  await turns();
+  assert.equal(El.focused, heading);
+  assert.equal(page.days.restore.hidden, true);
+  assert.equal(page.ids.comparison.find('button').length, 0);
+});
+
+test("a changed definition or removed setting invalidates the old submit control", async () => {
+  const {data, days, client, sent, off} = await editor();
+  days.type('7');
+  await days.preview.onclick();
+  assert.equal(off(days.save), false);
+  data.catalog.descriptors[0].label = 'Renamed';
+  await client.refresh();
+  assert.equal(off(days.save), true);
+  assert.equal(days.control.value, '7');
+  await days.preview.onclick();
+  assert.equal(off(days.save), false);
+  data.catalog.descriptors.shift();
+  await client.refresh();
+  await days.save.onclick();
+  assert.equal(sent('PUT').length, 0);
+});
+
+for (const reset of ['reload', 'two heads', 'denial', 'older', 'changed cursor', 'failed detail']) {
+  test('comparison survives history reset: ' + reset, async () => {
+    const page = await steered();
+    const {ids, data, client} = page;
+    data.history.next_cursor = 'c1';
+    await ids.history.onclick();
+    await revision(page, 3).onclick();
+    assert.equal(ids.comparison.parent.tag, 'li');
+    if (reset === 'failed detail') {
+      page.reply(line => line === 'GET history/2' ? DOWN : undefined);
+      await revision(page, 2).onclick();
+    }
+    if (reset === 'older' || reset === 'changed cursor') {
+      data['history?cursor=c1'] = {...data.history, ...data.head, items: []};
+      if (reset === 'changed cursor') data['history?cursor=c1'].revision++;
+      await ids.more.onclick();
+      await turns();
+      if (reset === 'older') assert.equal(ids.comparison.parent.tag, 'li');
+      else assert.equal(ids.comparison.parent, ids.timeline);
+    }
+    if (!['two heads', 'denial'].includes(reset)) await ids.history.onclick();
+    const attached = () => {
+      assert.equal(ids.comparison.isConnected, true);
+      assert.equal(ids.comparison.parent, ids.timeline);
+      assert.equal(ids.comparison.children.length, 0);
+      assert.doesNotMatch(ids.timeline.textContent, /null/);
+    };
+    if (!['two heads', 'denial'].includes(reset)) attached();
+    for (let i = 0; i < (reset === 'two heads' ? 2 : 1); i++) {
+      data.head.revision++;
+      data.history.revision = data.head.revision;
+      await client.refresh();
+      await turns();
+      attached();
+      assert.ok(ids.fleet.textContent.includes('Saved revision ' + data.head.revision + '.'));
+    }
+    if (reset === 'denial') {
+      page.reply(() => ROLE);
+      await client.refresh();
+      over(page);
+    }
+  });
+}
+
+for (const departure of ['ordinary', 'cached', 'swap']) {
+  test('denial then departure: ' + departure, async () => {
+    const page = await steered();
+    page.reply(() => ROLE);
+    await page.client.refresh();
+    over(page);
+    const alert = page.root.children[0];
+    if (departure === 'swap') page.root.handlers['htmx:beforeCleanupElement']({target: page.root});
+    else page.pageEvents.get('pagehide')(departure === 'cached' ? {persisted: true} : undefined);
+    over(page);
+    assert.equal(page.root.children[0], alert);
+    assert.equal(page.pageEvents.size, 0);
+  });
+}
+
+for (const persisted of [true, false]) {
+  test('live pagehide retains reload only for a cached page: ' + persisted, async () => {
+    const page = await editor();
+    page.pageEvents.get('pagehide')({persisted});
+    over(page);
+    assert.deepEqual([...page.pageEvents.keys()], persisted ? ['pageshow'] : []);
+  });
+}
+
+test('nested links and images preserve protected prose', async () => {
+  const {fields} = await editor();
+  for (const [input, expected] of [
+    ['[a [b](http://in)](http://out)', 'a b'],
+    ['![alt](http://img)', 'alt'],
+    ['![**bold** [inner](http://in)](http://img)', 'bold inner'],
+    ['[\x60code [x](y)\x60](http://out)', 'code [x](y)'],
+    ['\\![escaped](http://out)', '!escaped'],
+    ['[[b](http://in)] ![tag]', '[b] ![tag]'],
+    ['[a *b **c** d*](http://out)', 'a b c d'],
+    ['[**Check** [id]](/ref(a)) \x60a_b_c\x60 \\*literal\\* ID_A_B <img>', 'Check [id] a_b_c *literal* ID_A_B <img>']
+  ]) assert.equal(fields.prose(input), expected, input);
+});
+
+for (const count of [5, 6]) {
+  test('history and comparison disclosure at ' + count, async () => {
+    const page = await editor();
+    const {ids, data, days} = page;
+    const keys = ['test.window-days', 'a', 'b', 'c', 'd', 'e'].slice(0, count);
+    data.history.items[0].changes = keys.map(key => ({key, before: {value: 7}, after: {value: 14}}));
+    data.detail.values = {...data.values.values, ...Object.fromEntries(keys.map(key => [key, 7]))};
+    await ids.history.onclick();
+    const check = (parent, label, tag) => {
+      const details = parent.find('details');
+      assert.equal(details.length, count > 5 ? 1 : 0);
+      const container = details[0] ?? parent;
+      if (details.length) {
+        assert.ok(!container.open);
+        assert.equal(container.getAttribute('open'), undefined);
+        assert.equal(container.find('summary')[0].textContent, count + label);
+      }
+      assert.equal(container.children.filter(child => child.tag === tag).length, count);
+      return container;
+    };
+    check(ids.revisions.find('li')[0], ' value changes', 'div');
+    assert.match(days.article.textContent, /Last changed by .*Operator One/);
+    await revision(page, 3).onclick();
+    const lines = check(ids.comparison, ' value differences', 'p');
+    assert.equal(El.focused.parent, ids.comparison);
+    assert.equal(El.focused.textContent, 'Revision 3 compared with revision 4');
+    assert.equal(El.focused.scrolled, true);
+    ids['history-tab'].onclick();
+    lines.find('button').find(b => b.textContent === 'Review undo for test.window-days').onclick();
+    assert.equal(ids.inventory.hidden, false);
+    assert.equal(El.focused, days.restore);
+    data.detail.values = {...data.values.values};
+    await revision(page, 3).onclick();
+    assert.equal(ids.comparison.find('details').length, 0);
+    assert.equal(ids.comparison.find('p')[0].textContent, 'No saved value differences.');
+  });
+}
+
+for (const scenario of ['clean', 'dirty', 'both', 'obsolete']) {
+  test('catalog notices for ' + scenario, async () => {
+    const {days, ids, data, client, sent} = await editor();
+    if (scenario !== 'clean') {
+      days.type('7');
+      await days.preview.onclick();
+    }
+    const descriptors = data.catalog.descriptors;
+    if (scenario === 'obsolete') descriptors[0] = {...descriptors[0], ui_editable: false};
+    else descriptors.shift();
+    if (scenario === 'both' || scenario === 'obsolete') descriptors.splice(descriptors.findIndex(d => d.key === 'test.unfamiliar'), 1);
+    await client.refresh();
+    const expected = {
+      clean: 'test.window-days disappeared.',
+      dirty: 'test.window-days disappeared. Its previous draft cannot be submitted.',
+      both: 'test.window-days disappeared. Its previous draft cannot be submitted. test.unfamiliar disappeared.',
+      obsolete: 'test.window-days changed. The obsolete draft cannot be submitted. test.unfamiliar disappeared.'
+    };
+    assert.equal(ids.notice.textContent, expected[scenario]);
+    await days.save.onclick();
+    assert.equal(sent('PUT').length, 0);
+  });
+}

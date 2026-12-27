@@ -10,21 +10,24 @@ internal class ConfigurationEditorControlChecks(
     private val editor: ConfigurationEditorPage,
 ) {
     private val page = editor.page
-    private val visible = page.locator("#settings article:visible")
+    private val visible = page.locator("#entries tr:visible")
     private val marked = ConfigurationEditorFixture.EDITABLE + ACTIVITY
 
     fun run() {
-        assertThat(page.locator("#visibility")).hasValue("editable")
+        assertThat(page.locator("#visibility")).hasValue("all")
+        page.click("#close")
+        page.selectOption("#visibility", "editable")
         reachable() shouldBe marked.sorted()
         filters()
         search()
         typedControls()
         externalSettings()
         keyboard()
+        drafts()
     }
 
     private fun reachable(): Any? =
-        page.locator("#settings :is(input, select):visible").evaluateAll("nodes => nodes.map(node => node.dataset.key).sort()")
+        visible.evaluateAll("nodes => nodes.filter(n => n.querySelector('a').textContent === 'Edit').map(n => n.dataset.key).sort()")
 
     private fun filters() {
         counts(marked.size)
@@ -32,7 +35,9 @@ internal class ConfigurationEditorControlChecks(
         page.selectOption("#visibility", "attention")
         counts(1)
         assertThat(visible).hasAttribute("data-key", TOKEN)
-        assertThat(visible.locator("summary")).containsText("Unknown")
+        visible.locator("a").click()
+        assertThat(page.locator("#detail summary")).containsText("Unknown")
+        page.click("#close")
         page.selectOption("#visibility", "all")
         counts(TOTAL)
         page.selectOption("#category", "Fixture editing")
@@ -69,6 +74,7 @@ internal class ConfigurationEditorControlChecks(
     }
 
     private fun typedControls() {
+        editor.card(ACTIVITY)
         assertThat(editor.field).hasAttribute("type", "number")
         assertThat(editor.field).hasAttribute("min", "1")
         assertThat(editor.field).hasAttribute("max", "36500")
@@ -98,10 +104,12 @@ internal class ConfigurationEditorControlChecks(
         }
         assertThat(editor.card(TOKEN)).containsText("Its value is not shown. Changed through rotation.")
         assertThat(editor.card(TOKEN).locator("tbody td").nth(ACTUAL)).hasText("Not reported")
-        assertThat(page.locator("#settings [data-fact=change_via]").getByText("fixed")).hasCount(1)
+        editor.card(FIXED)
+        assertThat(page.locator("#detail [data-fact=change_via]").getByText("fixed")).hasCount(1)
     }
 
     private fun keyboard() {
+        editor.card(ACTIVITY)
         editor.field.focus()
         page.keyboard().press("ControlOrMeta+a")
         page.keyboard().type("0")
@@ -117,6 +125,35 @@ internal class ConfigurationEditorControlChecks(
         val described = editor.field.getAttribute("aria-describedby").substringBefore(' ')
         assertThat(editor.message).hasAttribute("id", described)
         assertThat(editor.message).containsText("at least 1 days")
+    }
+
+    private fun drafts() {
+        editor.card(ACTIVITY)
+        editor.field.fill("17")
+        page.click("#close")
+        page.fill("#query", NOTE)
+        visible.locator("a").click()
+        control(NOTE).fill("draft")
+        page.click("#history-tab")
+        page.keyboard().press("ArrowLeft")
+        assertThat(page.locator("#settings-tab")).isFocused()
+        page.keyboard().press("Escape")
+        page.click("#clear")
+        page.locator("#settings th .dt-sort").first().click()
+        val opener = page.locator("#entries tr[data-key='$ACTIVITY'] a")
+        opener.click()
+        editor.shows("17")
+        page.keyboard().press("Escape")
+        assertThat(opener).isFocused()
+        page.locator("#entries tr[data-key='$NOTE'] a").click()
+        assertThat(control(NOTE)).hasValue("draft")
+        assertThat(page.locator("#detail article")).hasCount(1)
+        page.keyboard().press("Escape")
+        page.locator("#settings th .dt-sort").first().click()
+        page.locator("#settings th .dt-sort").first().click()
+        editor.card(ACTIVITY)
+        editor.field.fill("14")
+        control(NOTE).fill("")
     }
 
     private fun control(key: String) = editor.card(key).locator("input, select")

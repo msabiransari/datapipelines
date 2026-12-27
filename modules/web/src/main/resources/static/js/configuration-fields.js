@@ -18,7 +18,7 @@
   function defaultText(d) {
     const value = d.default;
     if (value.kind === 'literal') return show(value.value);
-    if (value.kind === 'derived') return 'Derived. ' + value.rule;
+    if (value.kind === 'derived') return 'Derived. ' + prose(value.rule);
     if (value.kind === 'profile') {
       return 'By profile. ' + Object.entries(value.profiles)
         .map(([name, choice]) => name + ': ' + defaultText({ default: choice })).join('; ');
@@ -90,12 +90,52 @@
     return !text || !field.checkValidity() || !Number.isSafeInteger(number) ? { problem } : { value: number };
   }
 
+  // Catalog prose is plain text. Preserve code spans and escapes through emphasis removal.
+  function prose(text) {
+    if (!text || typeof text !== 'string') return text;
+    if (!/[`\\*_\[]/.test(text)) return text;
+    const literal = [];
+    const put = value => '\u0000' + (literal.push(value) - 1) + '\u0000';
+    const source = text.replace(/\u0000|\\([!-\/:-@\[-`{-~])|`([^`]+)`/g,
+      (match, escaped, code) => put(escaped ?? code ?? match));
+    let result = unwrapLinks(source);
+    let previous;
+    do {
+      previous = result;
+      result = result.replace(/(\*\*|(?<!\w)__|\*|(?<!\w)_)(?=\S)(.+?)(?<=\S)\1(?!\w)/g, '$2');
+    } while (result !== previous);
+    return result.replace(/\u0000(\d+)\u0000/g, (_, index) => literal[index]);
+  }
+
+  function unwrapLinks(source) {
+    let result = '';
+    for (let i = 0; i < source.length; i++) {
+      const open = source[i] === '!' && source[i + 1] === '[' ? i + 1 : i;
+      const close = source[open] === '[' && balanced(source, open, '[', ']');
+      const end = close && source[close + 1] === '(' && balanced(source, close + 1, '(', ')');
+      if (end) {
+        result += unwrapLinks(source.slice(open + 1, close));
+        i = end;
+      } else result += source[i];
+    }
+    return result;
+  }
+
+  function balanced(text, start, left, right) {
+    let depth = 0;
+    for (let i = start; i < text.length; i++) {
+      if (text[i] === left) depth++;
+      if (text[i] === right && --depth === 0) return i;
+    }
+    return 0;
+  }
+
   function facts(parent, d) {
     const list = add(parent, 'dl', null, 'tplx-kv');
     const lines = {
       category: d.category, type: words(d.type), unit: d.unit, constraints: rules(d), default: defaultText(d),
       aliases: d.aliases.join(', '), scope: words(d.scope), owner: words(d.owner), change_via: words(d.change_via),
-      apply_mode: words(d.apply_mode), instructions: d.instructions, dependencies: d.dependencies?.join(', '), risk: d.risk
+      apply_mode: words(d.apply_mode), instructions: prose(d.instructions), dependencies: d.dependencies?.join(', '), risk: prose(d.risk)
     };
     const names = {
       category: 'Category', type: 'Type', unit: 'Unit', constraints: 'Allowed values', default: 'Default',
@@ -160,5 +200,5 @@
     }
   }
 
-  window.ConfigurationFields = { add, words, actor, applyRules, drafted, facts, fieldFor, read, report, show };
+  window.ConfigurationFields = { prose, add, words, actor, applyRules, drafted, facts, fieldFor, read, report, show };
 })();
