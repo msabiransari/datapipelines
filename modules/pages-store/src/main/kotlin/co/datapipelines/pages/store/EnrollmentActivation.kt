@@ -46,9 +46,9 @@ internal class EnrollmentActivation(
         derive: (ByteArray) -> InputStream,
         distribute: (RegistryPin) -> List<Path>,
     ): WitnessHead {
-        check(current == before || current == after)
+        requireHistory(current == before || current == after)
         RegistryReader.verified(registry, current)
-        if (current == after) checkNotNull(attempt.intent(attempt.resume()))
+        if (current == after) requireHistory(attempt.intent(attempt.resume()) != null)
         val receipt = seed.commit(identity, epoch, attempt, fleet, derive)
         if (current == before) {
             check(RegistryCustodian(registry).update(before) { active } == after)

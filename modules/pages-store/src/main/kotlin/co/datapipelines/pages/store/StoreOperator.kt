@@ -99,10 +99,6 @@ internal class StoreOperator(
             ).decodeToString()
     }
 
-    private fun requireHistory(verified: Boolean) {
-        if (!verified) throw StoreRefusal(StoreFailure.HOLD)
-    }
-
     private fun verifyActive(record: EnrollmentRecord) {
         val expected = authority.registry ?: throw StoreRefusal(StoreFailure.HOLD)
         requireHistory(record.phase == EnrollmentPhase.ACTIVE)

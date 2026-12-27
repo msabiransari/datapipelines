@@ -47,7 +47,7 @@ class EnrollmentSeedTest {
         backend.verifyPrefix() shouldBe first.head
         shouldThrow<IllegalStateException> { operator.commit(identity, 2L, attempt, { fleet }) { error("stale fence") } }
         attempt.complete(id, first.payload)
-        shouldThrow<IllegalArgumentException> { operator.commit(identity, 1L, attempt, { fleet }) { error("lost sidecar") } }
+        shouldThrow<StoreRefusal> { operator.commit(identity, 1L, attempt, { fleet }) { error("lost sidecar") } }
         backend.read().head shouldBe first.head
         Files.notExists(record.resolveSibling("registry.attempt.json")) shouldBe true
     }
@@ -88,7 +88,7 @@ class EnrollmentSeedTest {
         RegistryReader.verified(peer, installed).generation shouldBe 2L
         RegistryReader.verified(other, installed).generation shouldBe 2L
         Files.notExists(interrupted) shouldBe true
-        shouldThrow<IllegalArgumentException> {
+        shouldThrow<StoreRefusal> {
             resumed.activate(installed, operator, { fleet }, { error("unexpected scan") }) { error("unexpected distribution") }
         }
         backend.read().head shouldBe head

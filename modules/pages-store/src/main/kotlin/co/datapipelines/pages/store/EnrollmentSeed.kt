@@ -35,12 +35,12 @@ internal class EnrollmentSeed private constructor(
                 append(epoch, bytes)
                 bytes
             } else {
-                checkNotNull(attempt.intent(id))
+                attempt.intent(id) ?: throw StoreRefusal(StoreFailure.HOLD)
             }
-        val committed = checkNotNull(read())
-        check(committed.kind == WitnessKind.ENROLL && committed.predecessor == null && committed.head.sequence == 0L)
-        check(committed.head.identity == identity && committed.head.fence == epoch)
-        check(committed.payload.contentEquals(intended))
+        val committed = read() ?: throw StoreRefusal(StoreFailure.HOLD)
+        requireHistory(committed.kind == WitnessKind.ENROLL && committed.predecessor == null && committed.head.sequence == 0L)
+        requireHistory(committed.head.identity == identity && committed.head.fence == epoch)
+        requireHistory(committed.payload.contentEquals(intended))
         return committed
     }
 }

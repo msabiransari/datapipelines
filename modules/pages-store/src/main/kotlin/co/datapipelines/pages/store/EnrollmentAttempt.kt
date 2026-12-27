@@ -51,14 +51,14 @@ internal class EnrollmentAttempt(
         if (Files.notExists(path, NOFOLLOW_LINKS)) {
             val id = UUID.randomUUID()
             val record = context + mapOf("attempt_id" to id.toString(), "seed" to null)
-            CustodyFile.publish(path, WitnessCoordinates.encode(record)) { check(Files.notExists(path, NOFOLLOW_LINKS)) }
+            CustodyFile.publish(path, WitnessCoordinates.encode(record)) { requireHistory(Files.notExists(path, NOFOLLOW_LINKS)) }
         }
         return uuid(read())
     }
 
     fun intent(id: UUID): ByteArray? {
         val record = read()
-        check(uuid(record) == id)
+        requireHistory(uuid(record) == id)
         return if (record["seed"] == null) null else WitnessCoordinates.encode(record)
     }
 
@@ -68,14 +68,14 @@ internal class EnrollmentAttempt(
         verified: ByteArray,
     ): ByteArray {
         val record = read()
-        check(uuid(record) == id)
+        requireHistory(uuid(record) == id)
         val seed = WitnessCoordinates.document(verified)
-        check(REQUEST.all { seed[it] == record[it] } && seed.keys.containsAll(REQUEST))
+        requireHistory(REQUEST.all { seed[it] == record[it] } && seed.keys.containsAll(REQUEST))
         val next = WitnessCoordinates.encode(record + ("seed" to seed))
         if (record["seed"] == null) {
-            CustodyFile.publish(path, next) { check(read() == record) }
+            CustodyFile.publish(path, next) { requireHistory(read() == record) }
         } else {
-            check(next.contentEquals(WitnessCoordinates.encode(record)))
+            requireHistory(next.contentEquals(WitnessCoordinates.encode(record)))
         }
         return next
     }
@@ -85,24 +85,34 @@ internal class EnrollmentAttempt(
         id: UUID,
         committed: ByteArray,
     ) {
-        check(committed.contentEquals(checkNotNull(intent(id))))
+        val expected = intent(id) ?: throw StoreRefusal(StoreFailure.HOLD)
+        requireHistory(committed.contentEquals(expected))
         Files.delete(path)
         FileChannel.open(path.parent, READ, NOFOLLOW_LINKS).use { it.force(true) }
     }
 
     private fun uuid(record: Map<String, Any?>): UUID {
-        val raw = checkNotNull(record["attempt_id"] as? String)
-        return UUID.fromString(raw).also { check(it.toString() == raw) }
+        val raw = record["attempt_id"] as? String ?: throw StoreRefusal(StoreFailure.HOLD)
+        return try {
+            UUID.fromString(raw).also { requireHistory(it.toString() == raw) }
+        } catch (_: IllegalArgumentException) {
+            throw StoreRefusal(StoreFailure.HOLD)
+        }
     }
 
     private fun read(): Map<String, Any?> {
-        require(Files.isRegularFile(path, NOFOLLOW_LINKS) && path.toRealPath() == path)
+        requireHistory(Files.isRegularFile(path, NOFOLLOW_LINKS) && path.toRealPath() == path)
         val bytes = Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readNBytes(LIMIT + 1) }
-        require(bytes.size <= LIMIT)
-        val record = WitnessCoordinates.document(bytes)
-        check(record.keys == context.keys + setOf("attempt_id", "seed")) { "Invalid attempt fields" }
-        context.forEach { (key, value) -> check(record[key] == value) { "Unexpected attempt field $key" } }
-        check(bytes.contentEquals(WitnessCoordinates.encode(record)))
+        requireHistory(bytes.size <= LIMIT)
+        val record =
+            try {
+                WitnessCoordinates.document(bytes)
+            } catch (_: IllegalArgumentException) {
+                throw StoreRefusal(StoreFailure.HOLD)
+            }
+        requireHistory(record.keys == context.keys + setOf("attempt_id", "seed"))
+        requireHistory(context.all { (key, value) -> record[key] == value })
+        requireHistory(bytes.contentEquals(WitnessCoordinates.encode(record)))
         return record
     }
 

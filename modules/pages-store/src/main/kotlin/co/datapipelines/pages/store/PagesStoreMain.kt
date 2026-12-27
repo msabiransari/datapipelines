@@ -79,3 +79,8 @@ internal class StoreRefusal(
         return WitnessCoordinates.encode(fields).decodeToString()
     }
 }
+
+/** Contradictory custody evidence requires reconciliation even when the backend is reachable. */
+internal fun requireHistory(verified: Boolean) {
+    if (!verified) throw StoreRefusal(StoreFailure.HOLD)
+}

@@ -40,10 +40,11 @@ class EnrollmentAttemptTest {
         reopen().intent(id)?.contentEquals(entry) shouldBe true
         reopen().prepare(id, body).contentEquals(entry) shouldBe true
         val incompatible = WitnessCoordinates.encode(fields + ("required_ids" to listOf("text@2")))
-        shouldThrow<IllegalStateException> { reopen().prepare(id, incompatible) }
+        shouldThrow<StoreRefusal> { reopen().prepare(id, incompatible) }
         shouldThrow<IllegalStateException> { reopen().complete(id, incompatible) }
         shouldThrow<IllegalStateException> { reopen(epoch = 3L).begin() }
-        shouldThrow<IllegalStateException> { reopen(head = null).begin() }
+        val refusal = shouldThrow<StoreRefusal> { reopen(head = null).begin() }
+        refusal.envelope() shouldBe """{"code":"page.recovery_hold"}"""
         shouldThrow<IllegalStateException> { reopen(replacement = RegistryPin(7L, "d".repeat(64))).begin() }
         Files.readAllBytes(sidecar).contentEquals(persisted) shouldBe true
         Files.notExists(registry) shouldBe true
