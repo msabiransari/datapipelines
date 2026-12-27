@@ -9,6 +9,7 @@ import co.datapipelines.pages.witness.WitnessHead
 import co.datapipelines.pages.witness.WitnessIdentity
 import co.datapipelines.pages.witness.WitnessKind
 import co.datapipelines.pages.witness.WitnessLocation
+import co.datapipelines.pages.witness.WitnessReconstruction
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import org.postgresql.ds.PGSimpleDataSource
 import java.nio.file.Files
@@ -22,11 +23,15 @@ internal class DeploymentWitness(
     val identity: WitnessIdentity,
     val seed: EnrollmentSeed,
     val workspaces: WorkspaceAuthority,
+    val reconstruction: WitnessReconstruction,
     val read: () -> WitnessEntry?,
     private val replay: ((WitnessEntry) -> Unit) -> WitnessHead,
 ) {
     /** A readable latest entry alone does not prove that the deployment has continuous enrollment history. */
-    fun verifiedEnrollment(authority: EnrollmentAuthority): WitnessHead {
+    fun verifiedEnrollment(
+        authority: EnrollmentAuthority,
+        recovering: Boolean = false,
+    ): WitnessHead {
         var enrolled = false
         val latest =
             replay { entry ->
@@ -48,7 +53,8 @@ internal class DeploymentWitness(
                     enrolled = true
                 }
             }
-        check(enrolled && latest.identity == identity && latest.fence == authority.epoch)
+        check(enrolled && latest.identity == identity)
+        check(latest.fence == authority.epoch || (recovering && latest.fence < authority.epoch))
         return latest
     }
 
@@ -66,7 +72,7 @@ internal class DeploymentWitness(
                 is WitnessLocation.Directory -> {
                     require(pins.keys == COMMON)
                     DirectoryWitness(coordinates.path, identity).let {
-                        DeploymentWitness(identity, EnrollmentSeed(it), WorkspaceAuthority(it), it::enrollmentHead, it::replay)
+                        connect(it, identity)
                     }
                 }
 
@@ -82,11 +88,35 @@ internal class DeploymentWitness(
                         PostgresWitness(
                             source(coordinates, name, password),
                             pin,
-                        ).let { DeploymentWitness(identity, EnrollmentSeed(it), WorkspaceAuthority(it), it::enrollmentHead, it::replay) }
+                        ).let { connect(it, identity) }
                     }
                 }
             }
         }
+
+        private fun connect(
+            directory: DirectoryWitness,
+            identity: WitnessIdentity,
+        ) = DeploymentWitness(
+            identity,
+            EnrollmentSeed(directory),
+            WorkspaceAuthority(directory),
+            WitnessReconstruction(directory),
+            directory::enrollmentHead,
+            directory::replay,
+        )
+
+        private fun connect(
+            database: PostgresWitness,
+            identity: WitnessIdentity,
+        ) = DeploymentWitness(
+            identity,
+            EnrollmentSeed(database),
+            WorkspaceAuthority(database),
+            WitnessReconstruction(database),
+            database::enrollmentHead,
+            database::replay,
+        )
 
         private fun source(
             target: WitnessLocation.Postgres,

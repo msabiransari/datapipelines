@@ -27,19 +27,33 @@ class WorkspacePrefix private constructor(
             scope: ContinuityScope,
             replay: ((WitnessEntry) -> Unit) -> WitnessHead,
         ): WorkspacePrefix {
-            val history = ArrayDeque<Pair<WitnessKind, WorkspaceEvidence>>()
+            val history = ArrayDeque<(Fold) -> Unit>()
             var retired = false
+            var waiting: Pair<WitnessEntry, RecoveryFence>? = null
             val latest =
                 replay { entry ->
                     check(entry.head.identity.installation == scope.installationId)
-                    if (entry.kind == WitnessKind.RETIRE) retired = true
-                    if (entry.kind != WitnessKind.ENROLL && entry.kind != WitnessKind.RETIRE) {
-                        val item = WorkspaceEvidence.decode(entry)
-                        if (item.scope == scope) history.addFirst(entry.kind to item)
+                    waiting?.let { (later, hold) -> hold.validate(later, entry) }
+                    val barrier = RecoveryFence.decode(entry)
+                    waiting = barrier?.let { entry to it }
+                    when {
+                        entry.kind == WitnessKind.RETIRE -> {
+                            retired = true
+                        }
+
+                        barrier != null -> {
+                            history.addFirst { it.fence(scope, barrier) }
+                        }
+
+                        entry.kind != WitnessKind.ENROLL -> {
+                            val item = WorkspaceEvidence.decode(entry)
+                            if (item.scope == scope) history.addFirst { it.apply(entry.kind, item) }
+                        }
                     }
                 }
+            check(waiting == null)
             val scan = Fold()
-            history.forEach { (kind, item) -> scan.apply(kind, item) }
+            history.forEach { it(scan) }
             val state = if (retired) State.RETIRED else scan.phase
             return WorkspacePrefix(latest, scope, scan.current, state, scan.pending, scan.holdGeneration, scan.joined)
         }
@@ -51,6 +65,16 @@ class WorkspacePrefix private constructor(
         var holdGeneration: UUID? = null
         var joined = false
         var pending: WorkspaceReservation? = null
+
+        fun fence(
+            scope: ContinuityScope,
+            barrier: RecoveryFence,
+        ) {
+            val marker = current?.markers ?: zeroMarkers(scope)
+            current = WorkspaceEvidence(barrier.generation, current?.position, marker)
+            holdGeneration = barrier.generation
+            phase = State.HELD
+        }
 
         fun apply(
             kind: WitnessKind,

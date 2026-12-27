@@ -1,10 +1,14 @@
 package co.datapipelines.pages.store
 
+import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.witness.PostgresWitness
 import co.datapipelines.pages.witness.PrimaryWitnessPin
 import co.datapipelines.pages.witness.WitnessIdentity
 import co.datapipelines.pages.witness.WitnessKind
 import co.datapipelines.pages.witness.WitnessLocation
+import co.datapipelines.pages.witness.WitnessReconstruction
+import co.datapipelines.pages.witness.WorkspaceAuthority
+import co.datapipelines.pages.witness.WorkspacePrefix
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
@@ -24,6 +28,38 @@ class PostgresWitnessIntegrationTest {
     private val owner = "pages_deployer_test"
     private val credentials = UUID.randomUUID().toString()
     private val schema = "pages_fixture"
+
+    @Test
+    fun `a restarted primary operator keeps the same closed reconstruction generation and denies a stale writer`() {
+        PostgreSQLContainer("postgres:16-alpine")
+            .withCommand("postgres", "-c", "fsync=on", "-c", "full_page_writes=on", "-c", "synchronous_commit=on")
+            .use { server ->
+                server.start()
+                val identity = provision(server)
+                val control = open(server, identity, operator)
+                val initial = control.provision(1L, byteArrayOf(1))
+                val scope = ContinuityScope(initial.identity.installation, UUID.randomUUID())
+                val authority = WorkspaceAuthority(control)
+                val prior = authority.join(authority.observe(scope)).deployment
+                shouldThrow<IllegalStateException> {
+                    WitnessReconstruction(control).rebuild(prior, 2L, operator) { error("interrupted") }
+                }
+                val peer = open(server, identity, runtime)
+                val hold = WorkspaceAuthority(peer).observe(scope)
+                hold.state shouldBe WorkspacePrefix.State.HELD
+                hold.deployment.fence shouldBe 2L
+                val stale = shouldThrow<SQLException> { peer.advance(prior, 1L, WitnessKind.RESERVE, byteArrayOf(1)) }
+                stale.sqlState shouldBe "55000"
+                val recovered = WitnessReconstruction(open(server, identity, operator)).rebuild(hold.deployment, 2L, operator)
+                recovered.original shouldBe prior
+                recovered.generation shouldBe hold.holdGeneration
+                recovered.held shouldBe setOf(scope.workspaceId)
+                WitnessReconstruction(control).rebuild(recovered.committed, 2L, operator) shouldBe recovered
+                val observed = WorkspaceAuthority(open(server, identity, runtime)).observe(scope)
+                observed.state shouldBe WorkspacePrefix.State.HELD
+                observed.deployment shouldBe recovered.committed
+            }
+    }
 
     @Test
     fun `a pinned primary serializes peers and only the operator may retire a witness`() {

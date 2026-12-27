@@ -22,7 +22,7 @@ internal class StoreOperator(
     private val proveEmpty: () -> Unit = { StockMetadata.requireEmpty(profile, mounts) },
 ) {
     private val authority = EnrollmentAuthority.verified(mounts.operator(profile.operator), profile)
-    private val backend = DeploymentWitness.connect(profile, authority.pins, mounts)
+    private val backend by lazy { DeploymentWitness.connect(profile, authority.pins, mounts) }
     private val registry = profile.enrollment
 
     fun perform(
@@ -38,6 +38,10 @@ internal class StoreOperator(
             checkVirgin()
             throw StoreRefusal(StoreFailure.REQUIRED)
         }
+        if (action is StoreAction.RestoreWitness) {
+            require(action.installation == profile.installation)
+            return reconstruct(record)
+        }
         verifyActive(record)
         if (action is StoreAction.Hold) {
             val hold =
@@ -51,6 +55,29 @@ internal class StoreOperator(
             SuccessorDispatch(mounts).dispatch(args, profile, current)
         }
         throw StoreRefusal(StoreFailure.UNAVAILABLE)
+    }
+
+    private fun reconstruct(record: EnrollmentRecord): String {
+        val pin = authority.registry ?: throw StoreRefusal(StoreFailure.HOLD)
+        requireHistory(record.phase == EnrollmentPhase.ACTIVE)
+        val verified =
+            try {
+                authority.peers.forEach { RegistryReader.verified(it, pin) }
+                val prior = backend.verifiedEnrollment(authority, recovering = true)
+                backend.reconstruction.rebuild(prior, authority.epoch, profile.operator)
+            } catch (_: Exception) {
+                throw StoreRefusal(StoreFailure.HOLD)
+            }
+        return WitnessCoordinates
+            .encode(
+                mapOf(
+                    "installation_id" to record.installation.toString(),
+                    "hold_generation" to verified.generation.toString(),
+                    "epoch" to verified.committed.fence,
+                    "original_head" to verified.original.digest,
+                    "verified_head" to verified.committed.digest,
+                ),
+            ).decodeToString()
     }
 
     private fun requireHistory(verified: Boolean) {

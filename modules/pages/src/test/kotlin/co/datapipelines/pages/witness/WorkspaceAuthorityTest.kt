@@ -29,6 +29,39 @@ class WorkspaceAuthorityTest {
     }
 
     @Test
+    fun `a fresh operator resumes a durable restore without admitting an unjoined workspace or forgetting a pending effect`() {
+        val member = authority.join(authority.observe(scope))
+        val target = ParticipantMarkers(MetadataMarker(scope, 1L, 1L, null), null)
+        val pending = authority.reserve(member, UUID.randomUUID(), target)
+        val unused = ContinuityScope(identity.installation, UUID.randomUUID())
+        val before = store.read().head
+        shouldThrow<IllegalStateException> {
+            WitnessReconstruction(store).rebuild(before, 2L, "deployment_owner") { error("interrupt") }
+        }
+        val fenced = store.read().head
+        fenced.fence shouldBe 2L
+        fenced.sequence shouldBe before.sequence + 1
+        val held = authority.observe(scope)
+        held.pending shouldBe pending
+        held.state shouldBe WorkspacePrefix.State.HELD
+        authority.observe(unused).holdGeneration shouldBe held.holdGeneration
+        val verified = WitnessReconstruction(store).rebuild(fenced, 2L, "deployment_owner")
+        verified.generation shouldBe held.holdGeneration
+        verified.original shouldBe before
+        verified.committed.sequence shouldBe before.sequence + 2L
+        verified.held shouldBe setOf(scope.workspaceId)
+        WitnessReconstruction(store).rebuild(verified.committed, 2L, "deployment_owner") shouldBe verified
+        authority.observe(scope).pending shouldBe pending
+        authority.observe(unused).joined shouldBe false
+        shouldThrow<IllegalStateException> { authority.ready(scope) }
+        shouldThrow<IllegalStateException> { authority.join(authority.observe(unused)) }
+        Files.delete(directory.resolve(before.digest))
+        shouldThrow<IllegalStateException> { authority.observe(scope) }
+        shouldThrow<IllegalStateException> { WitnessReconstruction(store).rebuild(verified.committed, 2L, "deployment_owner") }
+        store.read().head shouldBe verified.committed
+    }
+
+    @Test
     fun `the workspace fence wins against a delayed initial join without enrolling the empty participant`() {
         val before = authority.observe(scope)
         val held = authority.close(before)
