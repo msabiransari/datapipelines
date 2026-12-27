@@ -21,6 +21,7 @@ class OperatorPackageTest {
         val request = listOf("enroll", "--installation", "4216811d-8da3-4ab1-a43e-8f768b426c69")
         val unavailable = """{"code":"page.unavailable"}"""
         val help = "Usage: dp-pages-store <command> <options>"
+        val jvmTemp = Files.createDirectories(directory.resolve("jvm-tmp"))
 
         fun invoke(
             arguments: List<String>,
@@ -28,9 +29,12 @@ class OperatorPackageTest {
             code: Int,
             expected: String,
         ) {
-            val command = ProcessBuilder(listOf(launcher.toString()) + arguments)
+            // The launcher is a POSIX start script that ends in a JVM; JAVA_OPTS gives that JVM its own temp
+            // directory (DEVELOPMENT.md §9.7), and it carries no deployment configuration.
+            val command = ProcessBuilder(listOf("sh", launcher.toString()) + arguments)
             val env = command.environment()
             env.keys.retainAll(setOf("PATH", "JAVA_HOME"))
+            env["JAVA_OPTS"] = "-Djava.io.tmpdir=$jvmTemp"
             env["DP_PAGES_CUSTODY_LOCK_FILE"] = lock
             val process = command.start()
             process.outputStream.close()
@@ -46,7 +50,8 @@ class OperatorPackageTest {
         invoke(listOf("invalid"), mutex.toString(), 2, help)
         invoke(request, mutex.toString(), 1, unavailable)
         listOf("", "relative", directory.toString()).forEach { invoke(request, it, 1, unavailable) }
-        val held = ProcessBuilder("flock", "-xn", mutex.toString(), "bash", "-c", "echo acquired; read -r release").start()
+        val holder = "exec flock -xn \"$0\" bash -c 'echo acquired; read -r release'"
+        val held = ProcessBuilder("bash", "-c", holder, mutex.toString()).start()
         try {
             held.inputStream.bufferedReader().readLine() shouldBe "acquired"
             invoke(request, mutex.toString(), 1, unavailable)
