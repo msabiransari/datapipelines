@@ -9,6 +9,7 @@ import co.datapipelines.authorization.EntryResolution
 import co.datapipelines.authorization.EntryTenantConstraint
 import co.datapipelines.authorization.RegistrySide
 import co.datapipelines.authorization.ResolvedEntry
+import co.datapipelines.authorization.SignInProofPurpose
 import co.datapipelines.authorization.VerifiedEntryRequest
 import java.util.UUID
 
@@ -89,8 +90,8 @@ internal class BusinessPeople(
     ): SessionHolder.Unbound {
         val entry = requireEntry(entryPins, denied)
         if (!operation.active.onboarding.isRegistered(entry.pins.clientId, entry.audience)) refuse(denied, "onboarding_not_registered")
-        val proof = parts.signIn.proofs.find(evidenceProofId)
-        if (proof == null || !proof.usable || proof.row.purpose != BusinessEvidence.ONBOARDING) refuse(denied, "evidence_not_usable")
+        val proof = parts.signIn.proofs.find(evidenceProofId) ?: refuse(denied, EVIDENCE_NOT_USABLE)
+        parts.requireUsableEvidence(proof, SignInProofPurpose.MANAGED_ONBOARDING, denied, EVIDENCE_NOT_USABLE)
         return SessionHolder.Unbound(entry.pins, evidenceProofId, proof.row.expiresAt)
     }
 
@@ -109,5 +110,6 @@ internal class BusinessPeople(
     private companion object {
         const val ACTIVE = "ACTIVE"
         const val HUMAN = "human"
+        const val EVIDENCE_NOT_USABLE = "evidence_not_usable"
     }
 }

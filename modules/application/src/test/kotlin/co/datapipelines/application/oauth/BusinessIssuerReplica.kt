@@ -20,11 +20,14 @@ import co.datapipelines.auth.oauth.UpstreamStart
 import co.datapipelines.auth.oauth.UpstreamVerdict
 import co.datapipelines.authorization.TenantAccessState
 import co.datapipelines.authorization.TenantAccessVerdict
+import co.datapipelines.authorization.TransitionService
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.time.Duration
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /** One replica of the Business issuer on [rig]'s database, assembled the way a host will. */
 internal class BusinessIssuerReplica(
@@ -35,10 +38,19 @@ internal class BusinessIssuerReplica(
     upstream: BusinessUpstream = ScriptedUpstream(),
     active: Boolean = true,
     delegation: BusinessDelegationPolicies = BusinessDelegationPolicies(),
+    transitions: (TransitionService) -> TransitionService = { it },
 ) {
     private val bed = rig.bed
     private val jdbc = NamedParameterJdbcTemplate(bed.dataSource)
     private val keys = IssuerKeyReplica(jdbc, bed.transactionManager, OauthSide.BUSINESS)
+
+    /** The assembly's own activation, with only the transition port behind [transitions]. */
+    private val activation: BusinessOauthActivation by lazy {
+        val access = TenantAccessState(tenantAccess)
+        val real = bed.recovery.businessOauthActivation(BusinessOauthActivationSpec(side, side, access, people, delegation))
+        BusinessOauthActivation(side, side, access, people, delegation, real.closures, transitions(real.transitions))
+    }
+    val sealer = ContextSealer()
     val spec =
         BusinessOauthSpec(
             endpoints = SystemOauthWorld.ENDPOINTS,
@@ -46,18 +58,11 @@ internal class BusinessIssuerReplica(
             transactionManager = bed.transactionManager,
             signingKeys = keys.keys,
             metadata = bed.runtime,
-            sealer = ContextSealer(),
+            sealer = sealer,
             upstream = upstream,
             attemptTtl = Duration.ofMinutes(ATTEMPT_MINUTES),
             codeTtl = Duration.ofMinutes(CODE_MINUTES),
-            activation =
-                if (active) {
-                    bed.recovery.businessOauthActivation(
-                        BusinessOauthActivationSpec(side, side, TenantAccessState(tenantAccess), people, delegation),
-                    )
-                } else {
-                    null
-                },
+            activation = if (active) activation else null,
         )
     val issuer = BusinessOauthFacade.create(NoSystemIssuer, spec)
 
@@ -125,17 +130,37 @@ internal class ScriptedUpstream : BusinessUpstream {
     private val verdicts = ConcurrentHashMap<String, UpstreamVerdict>()
     private val begun = ConcurrentHashMap<String, UpstreamSecrets>()
 
+    /** How often the provider was contacted, to start a sign-in and to exchange its code. */
+    val starts = AtomicInteger()
+    val exchanges = AtomicInteger()
+
+    /** A real provider accepts each of its codes once. */
+    @Volatile var onceOnly = false
+
+    /** [at] is when the provider authenticated the person and [end] the end of its token, in whole seconds as a token has them. */
     fun signsIn(
         issuer: String,
         subject: String,
         at: Instant = Instant.now(),
-    ): String = answers(UpstreamVerdict.Verified(issuer, subject, at))
+        end: Instant = Instant.now().plusSeconds(TOKEN_SECONDS),
+        email: String? = null,
+    ): String =
+        answers(
+            UpstreamVerdict.Verified(
+                issuer = issuer,
+                subject = subject,
+                authenticatedAt = at.truncatedTo(ChronoUnit.SECONDS),
+                verifiedEmail = email,
+                assertionExpiresAt = end.truncatedTo(ChronoUnit.SECONDS),
+            ),
+        )
 
     fun answers(verdict: UpstreamVerdict): String = "code-${UUID.randomUUID()}".also { verdicts[it] = verdict }
 
     override fun begin(providerId: UUID): UpstreamStart {
         val secrets = UpstreamSecrets("state-${UUID.randomUUID()}", "nonce-${UUID.randomUUID()}", "verifier-${UUID.randomUUID()}")
         begun[secrets.state] = secrets
+        starts.incrementAndGet()
         return start(secrets)
     }
 
@@ -145,8 +170,14 @@ internal class ScriptedUpstream : BusinessUpstream {
         secrets: UpstreamSecrets,
         answer: UpstreamAnswer,
     ): UpstreamVerdict {
+        exchanges.incrementAndGet()
         val sent = begun[secrets.state]
         val same = sent != null && sent.nonce == secrets.nonce && sent.codeVerifier == secrets.codeVerifier
-        return if (same) verdicts[answer.code] ?: UpstreamVerdict.Refused("code_unknown") else UpstreamVerdict.Refused("nonce_mismatch")
+        val verdict = if (onceOnly) verdicts.remove(answer.code) else verdicts[answer.code]
+        return if (same) verdict ?: UpstreamVerdict.Refused("code_unknown") else UpstreamVerdict.Refused("nonce_mismatch")
+    }
+
+    private companion object {
+        const val TOKEN_SECONDS = 3600L
     }
 }

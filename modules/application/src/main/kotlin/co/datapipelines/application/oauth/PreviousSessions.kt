@@ -1,7 +1,5 @@
 package co.datapipelines.application.oauth
 
-import co.datapipelines.auth.oauth.BusinessAttempt
-import co.datapipelines.auth.oauth.BusinessCodeHolder
 import co.datapipelines.auth.oauth.OauthSide
 import co.datapipelines.auth.oauth.OpaqueSecrets
 import co.datapipelines.auth.oauth.StoredProtocolSession
@@ -10,18 +8,14 @@ import co.datapipelines.authorization.ClosureScope
 import co.datapipelines.authorization.Digest32
 import co.datapipelines.authorization.SessionOpenOutcome
 import co.datapipelines.authorization.SessionOpenRequest
-import co.datapipelines.authorization.SignInProofTarget
 import co.datapipelines.authorization.TransitionAction
 import co.datapipelines.authorization.TransitionAudience
 import co.datapipelines.authorization.TransitionCommand
 import co.datapipelines.authorization.TransitionOutcome
 import co.datapipelines.authorization.TransitionPins
-import co.datapipelines.authorization.TransitionStatusFallback
 import co.datapipelines.authorization.VerifiedTransitionContext
-import co.datapipelines.authorization.VerifiedUpstreamIdentity
 import co.datapipelines.authorization.WriteCallerKind
 import co.datapipelines.authorization.WriteScopeKind
-import java.security.MessageDigest
 import java.util.UUID
 
 /** Null when nothing stands in the way of a new session. */
@@ -36,8 +30,10 @@ internal class Blocked(
  */
 internal class PreviousSessions(
     private val parts: BusinessOauthParts,
-    private val evidence: BusinessEvidence,
+    evidence: BusinessEvidence,
 ) {
+    private val watching = TransitionStatusOffer(parts, evidence)
+
     fun settle(
         opening: BusinessSessionOpening.Opening,
         request: SessionOpenRequest,
@@ -80,7 +76,7 @@ internal class PreviousSessions(
             }.then { outcome ->
                 when (outcome) {
                     is TransitionOutcome.Terminated -> ended(session)
-                    is TransitionOutcome.Pending -> withhold(session, opening, request)
+                    is TransitionOutcome.Pending -> withhold(session, opening, request, outcome.transitionId)
                     is TransitionOutcome.Rejected -> rejected(outcome, session, opening, request)
                     is TransitionOutcome.Completed, is TransitionOutcome.Unchanged -> Step.Unavailable("previous_session_unsettled")
                 }
@@ -93,50 +89,32 @@ internal class PreviousSessions(
         opening: BusinessSessionOpening.Opening,
         request: SessionOpenRequest,
     ): Step<Blocked> =
-        if (outcome.httpStatus == HTTP_CONFLICT) withhold(session, opening, request) else Step.Unavailable("previous_session_unsettled")
+        if (outcome.httpStatus == HTTP_CONFLICT) {
+            withhold(session, opening, request, transitionId = null)
+        } else {
+            Step.Unavailable("previous_session_unsettled")
+        }
 
+    /**
+     * Records that the earlier session waits for its end and spends the opening grant; the sign-in goes no further. Whether
+     * its person may watch that end is decided here, from rows read in this transaction, and changes nothing else.
+     */
     private fun withhold(
         session: StoredProtocolSession,
         opening: BusinessSessionOpening.Opening,
         request: SessionOpenRequest,
+        transitionId: UUID?,
     ): Step<Blocked> =
         parts.gated { operation ->
             parts.holdInstallation()
             parts.signIn.sessions.markPending(session.row.sid)
+            val held = parts.signIn.sessions.findForUpdate(session.row.sid)
+            val attempt = opening.code.attemptId?.let(parts.signIn.attempts::findForUpdate)
+            attempt?.let { operation.epochs.requireSame(it.epochs.authorization, it.epochs.restore, BusinessSessionOpening.DENIED) }
             if (!parts.signIn.openings.consume(opening.grant.row.id, null)) refuse(BusinessSessionOpening.DENIED, "opening_spent")
-            Blocked(SessionOpenOutcome.Conflict(PENDING, opening.grant.row.clientId, fallback(operation, session, opening, request)))
+            val fallback = if (held == null || attempt == null) null else watching.offer(held.row, attempt, opening, request, transitionId)
+            Blocked(SessionOpenOutcome.Conflict(PENDING, opening.grant.row.clientId, fallback))
         }
-
-    /** Only the same person, in the browser that made this very sign-in, may watch the end they are waiting for. */
-    private fun fallback(
-        operation: BusinessOperation,
-        session: StoredProtocolSession,
-        opening: BusinessSessionOpening.Opening,
-        request: SessionOpenRequest,
-    ): TransitionStatusFallback? {
-        val holder = opening.code.holder as? BusinessCodeHolder.Linked
-        val attempt = opening.code.attemptId?.let(parts.signIn.attempts::find)
-        val transition = parts.signIn.sessions.pendingTransition(session.row.sid)
-        if (holder == null || attempt == null || transition == null) return null
-        val browser = request.attemptLocator?.let(OpaqueSecrets::locatorDigest)
-        val sameBrowser = browser != null && MessageDigest.isEqual(browser, opening.grant.browserDigest)
-        if (!sameBrowser || holder.principalId != session.row.subjectPrincipalId || session.row.origin != request.origin) return null
-        operation.epochs.requireSame(attempt.epochs.authorization, attempt.epochs.restore, BusinessSessionOpening.DENIED)
-        val identity = identityOf(holder, attempt) ?: return null
-        val proof = BusinessSignInProofs.PREFIX + OpaqueSecrets.generate()
-        val target = SignInProofTarget.TransitionStatus(transition, holder.principalId, holder.identityLinkId)
-        evidence.store(attempt, identity, target, proof, notAfter = identity.authenticatedAt.plus(BusinessEvidence.LIFE))
-        return TransitionStatusFallback(TransitionAudience.BUSINESS.statusUrl(transition), proof)
-    }
-
-    /** What the callback verified; it kept the link and the instant, and the link names the identity. */
-    private fun identityOf(
-        holder: BusinessCodeHolder.Linked,
-        attempt: BusinessAttempt,
-    ): VerifiedUpstreamIdentity? {
-        val link = parts.identity.findIdentityLink(holder.identityLinkId) ?: return null
-        return attempt.consumedAt?.let { VerifiedUpstreamIdentity(link.issuer, link.subject, it) }
-    }
 
     private fun command(session: StoredProtocolSession) =
         TransitionCommand(

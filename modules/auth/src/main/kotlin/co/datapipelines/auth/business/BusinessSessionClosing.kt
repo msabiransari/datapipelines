@@ -2,7 +2,7 @@ package co.datapipelines.auth.business
 
 /**
  * The one statement that closes Business sessions and everything issued from them (#1239, Business V7): the session
- * bearers, the page proof, and the grant families with their tokens. It is a single statement so no caller can close the
+ * bearers, the page proof, the unspent evidence it was opened with, and the grant families with their tokens. It is a single statement so no caller can close the
  * session and leave a credential of it live, and no reader can observe one without the other.
  */
 internal object BusinessSessionClosing {
@@ -25,7 +25,12 @@ internal object BusinessSessionClosing {
                     ORDER BY s.sid
                       FOR UPDATE
              )
-            RETURNING sid
+            RETURNING sid, evidence_proof_id
+        ),
+        closed_evidence AS (
+            UPDATE business_auth.oauth_sign_in_proofs
+               SET state = 'CLOSED', consumed_at = clock_timestamp(), evidence_sealed = NULL
+             WHERE state = 'ISSUED' AND id IN (SELECT evidence_proof_id FROM ended WHERE evidence_proof_id IS NOT NULL)
         ),
         closed_bearers AS (
             UPDATE business_auth.session_bearers SET state = 'CLOSED', closed_at = clock_timestamp()

@@ -66,13 +66,35 @@ class BusinessSignInStoresIntegrationTest {
             listOf(made.browserDigest, made.stateSealed, made.upstreamSealed).map { it.toList() }
         attempts.findByUpstreamState(digest()).shouldBeNull()
 
-        listOf(attempts.settle(made.id, consumed = true), attempts.settle(made.id, consumed = false)) shouldBe listOf(true, false)
-        val spent = attempts.find(made.id).shouldNotBeNull()
-        listOf(spent.state, spent.pending) shouldBe listOf("CONSUMED", false)
+        listOf(attempts.complete(made.id, RECORD), attempts.refuse(made.id)) shouldBe listOf(true, false)
+        val spent = attempts.findByBrowser(made.browserDigest).shouldNotBeNull()
+        listOf(spent.id, spent.state, spent.pending) shouldBe listOf(made.id, "CONSUMED", false)
         val refused = attempt()
-        attempts.settle(refused.id, consumed = false) shouldBe true
-        attempts.find(refused.id)?.state shouldBe "REFUSED"
-        listOf(made.toString(), found.toString()).forEach { it shouldNotContain made.request.codeChallenge }
+        listOf(attempts.refuse(refused.id), attempts.complete(refused.id, RECORD)) shouldBe listOf(true, false)
+        attempts.find(refused.id)?.let { listOf(it.state, it.verifiedSealed) } shouldBe listOf("REFUSED", null)
+        listOf(made.toString(), found.toString()).forEach { it shouldNotContain made.request.codeChallenge.shouldNotBeNull() }
+    }
+
+    @Test
+    fun `a completed attempt holds what its callback verified until that is taken once`() {
+        val made = attempt()
+        attempts.find(made.id)?.verifiedSealed.shouldBeNull()
+        attempts.complete(made.id, RECORD) shouldBe true
+        requireNotNull(transactions.execute { attempts.findForUpdate(made.id) })
+            .verifiedSealed
+            ?.toList() shouldBe RECORD.sealed.toList()
+        listOf(attempts.eraseVerified(made.id), attempts.eraseVerified(made.id)) shouldBe listOf(true, false)
+        attempts.find(made.id)?.let { listOf(it.state, it.verifiedSealed) } shouldBe listOf("CONSUMED", null)
+    }
+
+    @Test
+    fun `a link attempt has its four pins and no challenge, and its intent starts one only`() {
+        val pin = BusinessLinkPin(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), 3)
+        val made = newAttempt(link = pin)
+        attempts.insert(made) shouldBe true
+        attempts.find(made.id)?.let { listOf(it.link, it.request.codeChallenge) } shouldBe listOf(pin, null)
+        attempts.insert(newAttempt(link = pin)) shouldBe false
+        attempts.insert(newAttempt(link = pin.copy(intentId = UUID.randomUUID()))) shouldBe true
     }
 
     @Test
@@ -80,7 +102,7 @@ class BusinessSignInStoresIntegrationTest {
         val made = attempt()
         age("oauth_attempts", made.id)
         attempts.find(made.id)?.pending shouldBe false
-        attempts.settle(made.id, consumed = true) shouldBe false
+        attempts.complete(made.id, RECORD) shouldBe false
     }
 
     @Test
@@ -141,17 +163,14 @@ class BusinessSignInStoresIntegrationTest {
     @Test
     fun `onboarding and link proofs are used once and a status proof is only read`() {
         val onboarding = proof("managed_onboarding")
-        val link =
-            proof("identity_link") {
-                copy(principalId = UUID.randomUUID(), intentId = UUID.randomUUID(), sessionId = UUID.randomUUID(), sessionRevision = 4)
-            }
+        val link = linkProof()
         listOf(onboarding, link).forEach { (row, digest) ->
             val stored = proofs.findByDigest(digest).shouldNotBeNull()
             stored.row shouldBe row
             stored.usable shouldBe true
             stored.toString() shouldNotContain row.clientId.toString()
             listOf(proofs.consume(row.id), proofs.consume(row.id)) shouldBe listOf(true, false)
-            proofs.find(row.id)?.usable shouldBe false
+            proofs.find(row.id)?.let { listOf(it.usable, it.evidenceSealed) } shouldBe listOf(false, null)
         }
         val status =
             proof("transition_status") {
@@ -164,6 +183,19 @@ class BusinessSignInStoresIntegrationTest {
         val late = proof("managed_onboarding")
         age("oauth_sign_in_proofs", late.first.id)
         proofs.consume(late.first.id) shouldBe false
+    }
+
+    @Test
+    fun `a link attempt and its intent give one proof and other purposes are not counted`() {
+        val (first, _) = linkProof()
+        proofs.hasLinkProof(first.attemptId, UUID.randomUUID()) shouldBe true
+        proofs.hasLinkProof(UUID.randomUUID(), first.intentId.shouldNotBeNull()) shouldBe true
+        proofs.hasLinkProof(UUID.randomUUID(), UUID.randomUUID()) shouldBe false
+        val sameAttempt = linkProof { copy(attemptId = first.attemptId) }
+        val sameIntent = linkProof { copy(intentId = first.intentId) }
+        listOf(sameAttempt, sameIntent).forEach { proofs.find(it.first.id).shouldBeNull() }
+        val onboarding = proof("managed_onboarding") { copy(attemptId = first.attemptId) }
+        proofs.find(onboarding.first.id)?.usable shouldBe true
     }
 
     @Test
@@ -297,14 +329,44 @@ class BusinessSignInStoresIntegrationTest {
     @Test
     fun `a withheld session keeps its revisions and names the transition it waits for`() {
         val row = active().also { sessions.insert(it, digest()) }
-        sessions.pendingTransition(row.sid).shouldBeNull()
+        val initiator = row.subjectPrincipalId.shouldNotBeNull()
+        sessions.blockingTransition(row.sid, initiator, null).shouldBeNull()
         listOf(sessions.markPending(row.sid), sessions.markPending(row.sid)) shouldBe listOf(true, false)
         val held = sessions.find(row.sid).shouldNotBeNull()
         held.row shouldBe row.copy(state = "PENDING_TRANSITION")
-        val transition = logout(row.sid)
-        sessions.pendingTransition(row.sid) shouldBe transition
-        sessions.pendingTransition(UUID.randomUUID()).shouldBeNull()
+        val transition = logout(row.sid, initiator)
+        sessions.blockingTransition(row.sid, initiator, null) shouldBe transition
+        sessions.blockingTransition(row.sid, initiator, transition) shouldBe transition
+        sessions.blockingTransition(row.sid, initiator, UUID.randomUUID()).shouldBeNull()
+        sessions.blockingTransition(row.sid, UUID.randomUUID(), transition).shouldBeNull()
+        sessions.blockingTransition(UUID.randomUUID(), initiator, null).shouldBeNull()
+        sessions.findByTransition(transition)?.row?.sid shouldBe row.sid
+        sessions.findByTransition(UUID.randomUUID()).shouldBeNull()
     }
+
+    @Test
+    fun `a session that ends takes the unspent evidence it was opened with and no other`() {
+        val (own, used, foreign) = List(3) { proof("managed_onboarding").first.id }
+        proofs.consume(used) shouldBe true
+        val consumedAt = consumedAt(used)
+        val rows = listOf(own, used).map { session("UNBOUND").copy(evidenceProofId = it) }
+        rows.forEach { sessions.insert(it, digest()) }
+        rows.map { sessions.end(it.sid) } shouldBe listOf(true, true)
+        val state = "SELECT state FROM business_auth.oauth_sign_in_proofs WHERE id = ?"
+        listOf(own, used, foreign).map { owner.queryForObject(state, String::class.java, it) } shouldBe
+            listOf("CLOSED", "CONSUMED", "ISSUED")
+        proofs.find(own)?.evidenceSealed.shouldBeNull()
+        proofs.find(foreign)?.evidenceSealed.shouldNotBeNull()
+        consumedAt(used) shouldBe consumedAt
+    }
+
+    private fun consumedAt(proofId: UUID): Instant? =
+        owner
+            .queryForObject(
+                "SELECT consumed_at FROM business_auth.oauth_sign_in_proofs WHERE id = ?",
+                java.sql.Timestamp::class.java,
+                proofId,
+            )?.toInstant()
 
     @Test
     fun `the purge takes what is over for a day and leaves what still counts`() {
@@ -338,19 +400,24 @@ class BusinessSignInStoresIntegrationTest {
             )
         }
 
-    private fun logout(sid: UUID): UUID =
+    private fun logout(
+        sid: UUID,
+        caller: UUID,
+    ): UUID =
         UUID.randomUUID().also {
             owner.update(
                 """
                 INSERT INTO public.write_transitions (transition_id, command_id, command_digest, caller_kind, caller_id, client_id,
                     subject_id, sid, action, namespace, scope, target_ref, target_pins_json, original_proof_digest, proof_digest,
                     proof_expires_at, proof_kind, expected_revision, pending_revision, active_revision)
-                VALUES (?, ?, ?, 'human', 'person', 'client', 'person', ?, 'session.logout', 'business', 'business', 'session',
+                VALUES (?, ?, ?, 'human', ?, 'client', ?, ?, 'session.logout', 'business', 'business', 'session',
                     '{"v": 1, "action": "session.logout"}', ?, ?, now() + INTERVAL '1 minute', 'browser', 1, 2, 1)
                 """.trimIndent(),
                 it,
                 digest(),
                 digest(),
+                caller.toString(),
+                caller.toString(),
                 sid,
                 digest(),
                 digest(),
@@ -372,7 +439,12 @@ class BusinessSignInStoresIntegrationTest {
         digests.forEach { it.size shouldBe DIGEST_BYTES }
     }
 
-    private fun attempt(origin: String? = ORIGIN): NewBusinessAttempt {
+    private fun attempt(origin: String? = ORIGIN): NewBusinessAttempt = newAttempt(origin).also { attempts.insert(it) shouldBe true }
+
+    private fun newAttempt(
+        origin: String? = ORIGIN,
+        link: BusinessLinkPin? = null,
+    ): NewBusinessAttempt {
         val now = now()
         val entry = BusinessEntryPin(UUID.randomUUID(), 2, UUID.randomUUID(), 3, UUID.randomUUID(), 4)
         return NewBusinessAttempt(
@@ -380,7 +452,15 @@ class BusinessSignInStoresIntegrationTest {
             browserDigest = digest(),
             upstreamStateDigest = digest(),
             request =
-                BusinessRequestPin(UUID.randomUUID(), 5, "https://api.example.test/entry", "$ORIGIN/back", origin, "c".repeat(43), entry),
+                BusinessRequestPin(
+                    clientId = UUID.randomUUID(),
+                    clientRevision = 5,
+                    resource = "https://api.example.test/entry",
+                    redirectUri = "$ORIGIN/back",
+                    origin = origin,
+                    codeChallenge = "c".repeat(43).takeIf { link == null },
+                    entry = entry,
+                ),
             stateSealed = byteArrayOf(1),
             upstreamSealed = byteArrayOf(2),
             encryptionKeyVersion = 1,
@@ -388,7 +468,8 @@ class BusinessSignInStoresIntegrationTest {
             epochs = BusinessEpochPin(6, 7),
             createdAt = now,
             expiresAt = now.plusSeconds(600),
-        ).also(attempts::insert)
+            link = link,
+        )
     }
 
     private fun code(
@@ -409,6 +490,16 @@ class BusinessSignInStoresIntegrationTest {
         val row = OpeningGrantRow(ids[0], ids[1], ids[2], ids[3], ORIGIN, "https://api.example.test/entry", principal, 1, from, until)
         return (row to digest()).also { (stored, digest) -> openings.insert(stored, digest, digest()) }
     }
+
+    private fun linkProof(change: SignInProofRow.() -> SignInProofRow = { this }): Pair<SignInProofRow, ByteArray> =
+        proof("identity_link") {
+            copy(
+                principalId = UUID.randomUUID(),
+                intentId = UUID.randomUUID(),
+                sessionId = UUID.randomUUID(),
+                sessionRevision = 4,
+            ).change()
+        }
 
     private fun proof(
         purpose: String,
@@ -485,5 +576,6 @@ class BusinessSignInStoresIntegrationTest {
     private companion object {
         const val ORIGIN = "https://app.example.test"
         const val DIGEST_BYTES = 32
+        val RECORD = SealedCallback(byteArrayOf(5, 6, 7), 1)
     }
 }

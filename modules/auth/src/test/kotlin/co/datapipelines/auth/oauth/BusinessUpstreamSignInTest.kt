@@ -16,6 +16,7 @@ import com.nimbusds.jose.jwk.gen.RSAKeyGenerator
 import com.nimbusds.jwt.JWTClaimsSet
 import com.nimbusds.jwt.SignedJWT
 import com.sun.net.httpserver.HttpServer
+import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldNotContain
@@ -116,6 +117,37 @@ class BusinessUpstreamSignInTest {
         listOf(sent["code"], sent["code_verifier"], sent["redirect_uri"]) shouldBe
             listOf("up-code", secrets.codeVerifier, "https://dp.example.test/oauth2/business/callback/corp")
         verify(secrets, "up-code", issuer).shouldBeInstanceOf<UpstreamVerdict.Verified>()
+    }
+
+    @Test
+    fun `the time and the end of a sign-in are the provider's own and never the moment it came back`() {
+        val secrets = ready().secrets
+        val issued = Instant.now().epochSecond
+        val end = issued + 120
+        token(secrets) { claim("auth_time", issued - 7200).expirationTime(Date.from(Instant.ofEpochSecond(end))) }
+        val old = verify(secrets).shouldBeInstanceOf<UpstreamVerdict.Verified>()
+        listOf(old.authenticatedAt.epochSecond, old.assertionExpiresAt.epochSecond) shouldBe listOf(issued - 7200, end)
+        token(secrets) { issueTime(Date.from(Instant.ofEpochSecond(issued - 30))) }
+        verify(secrets)
+            .shouldBeInstanceOf<UpstreamVerdict.Verified>()
+            .authenticatedAt.epochSecond shouldBe issued - 30
+    }
+
+    @Test
+    fun `an address counts only when the token says true and not a word like it`() {
+        val secrets = ready().secrets
+        val address = "newcomer@example.test"
+        val told = mapOf<Any?, String?>(true to address, false to null, null to null, "true" to null, 1 to null)
+        told.forEach { (claim, expected) ->
+            token(secrets) { claim("email", address).claim("email_verified", claim) }
+            val verdict = verify(secrets).shouldBeInstanceOf<UpstreamVerdict.Verified>()
+            withClue("email_verified = $claim") { listOf(verdict.subject, verdict.verifiedEmail) shouldBe listOf(SUBJECT, expected) }
+            verdict.toString() shouldNotContain address
+        }
+        listOf<Any?>(null, " ", 7, "a".repeat(321)).forEach { odd ->
+            token(secrets) { claim("email", odd).claim("email_verified", true) }
+            verify(secrets).shouldBeInstanceOf<UpstreamVerdict.Verified>().verifiedEmail shouldBe null
+        }
     }
 
     @Test

@@ -169,6 +169,7 @@ class OauthProtocolRoutesTest {
             "&purpose=system_delegation_pickup",
             "&provider_id=nobody",
             "&scope=a&scope=b",
+            "&action=link&intent=5f0c1c1e-52a5-4c0f-9a51-0c6d2f6b7a11",
         ],
     )
     fun `an authorize request outside the closed form stays on this server`(extra: String) {

@@ -71,6 +71,7 @@ class OauthRefusingDefaultsTest {
             access.authorizeUse(lineage, OauthContractFixtures.target, action.action),
         )
         assertFalse(ManagedOnboardingRegistration.NONE.isRegistered(CLIENT, AUDIENCE))
+        assertEquals(LinkIntentReading.Denied("link_intent_reader_absent"), LinkIntentReader.NONE.current(id(75)))
         assertNull(SystemWriteTargetResolver.FAIL_CLOSED.resolve("pipeline.execute", 1, "resource", 1))
     }
 

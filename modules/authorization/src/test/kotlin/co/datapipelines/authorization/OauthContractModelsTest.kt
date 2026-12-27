@@ -116,14 +116,6 @@ class OauthContractModelsTest {
     }
 
     @Test
-    fun `each proof target is for its own purpose`() {
-        val link = SignInProofTarget.IdentityLink(LinkProofSubject(PERSON, id(70), id(10), 4L))
-        val status = SignInProofTarget.TransitionStatus(id(71), PERSON, signIn.identityLinkId)
-        val targets = listOf(SignInProofTarget.ManagedOnboarding, link, status)
-        assertEquals(SignInProofPurpose.entries.toList(), targets.map { it.purpose })
-    }
-
-    @Test
     fun `a clearance names a scope at a positive epoch`() {
         assertEquals(1L, SideClearance(id(1), "system", 1L).epoch)
         assertRefused("A clearance names a scope at a positive epoch") { SideClearance(id(1), " ", 1L) }
@@ -132,8 +124,8 @@ class OauthContractModelsTest {
 
     @Test
     fun `an identity needs an issuer and a subject and prints neither`() {
-        val identity = VerifiedUpstreamIdentity("https://idp.example", SECRET, NOW)
-        assertFalse(SECRET in identity.toString() || "idp.example" in identity.toString())
+        val identity = VerifiedUpstreamIdentity("https://idp.example", SECRET, NOW, "person@example.test", LATER)
+        assertEquals("VerifiedUpstreamIdentity(authenticatedAt=$NOW)", identity.toString())
         val message = "A verified identity has an issuer and a subject"
         assertRefused(message) { identity.copy(issuer = " ") }
         assertRefused(message) { identity.copy(subject = "") }
@@ -151,6 +143,8 @@ class OauthContractModelsTest {
                 IssuedDelegationSubject(SECRET, id(72), id(73), 1L, LATER),
                 SignInProofBinding(RegistrySide.BUSINESS, CLIENT, "https://app.example", SECRET),
                 IssuedSignInProof(id(74), SECRET, LATER),
+                LinkStart(id(75), "https://app.example/back", SECRET),
+                LinkBegin.Redirect("https://idp.example/authorize?state=$SECRET", SECRET, 600L),
             )
         holders.forEach { assertFalse(SECRET in it.toString()) { "${it.javaClass.simpleName} prints its credential" } }
         // The outcomes that wrap them print through them.

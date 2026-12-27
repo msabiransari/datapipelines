@@ -143,15 +143,29 @@ class BusinessProtocolSessionRepository(
             mapOf("sid" to sid),
         ) == 1
 
-    /** The transition of [sid] that has not settled yet, whatever began it. */
-    fun pendingTransition(sid: UUID): UUID? =
+    /**
+     * The one unsettled transition of [sid] that [initiator] asked for, or null when there is none or more than one. With
+     * [transitionId] only that very transition counts.
+     */
+    fun blockingTransition(
+        sid: UUID,
+        initiator: UUID,
+        transitionId: UUID?,
+    ): UUID? =
         jdbc
             .query(
                 "SELECT transition_id FROM public.write_transitions WHERE sid = :sid AND namespace = 'business' AND state = 'pending' " +
-                    "ORDER BY created_at DESC, transition_id LIMIT 1",
-                mapOf("sid" to sid),
+                    "AND caller_kind = 'human' AND caller_id = :initiator AND (CAST(:id AS uuid) IS NULL OR transition_id = CAST(:id AS uuid)) LIMIT 2",
+                MapSqlParameterSource()
+                    .addValue("sid", sid)
+                    .addValue("initiator", initiator.toString())
+                    .addValue("id", transitionId?.toString(), Types.VARCHAR),
             ) { rs, _ -> rs.getObject("transition_id", UUID::class.java) }
             .singleOrNull()
+
+    /** The session a Business transition is about, over or not. */
+    fun findByTransition(transitionId: UUID): StoredProtocolSession? =
+        query("sid = (SELECT t.sid FROM public.write_transitions t WHERE t.transition_id = :key AND t.namespace = 'business')", "", transitionId)
 
     /** The open family every credential of [sid] belongs to; without one the session gives nothing. */
     fun openFamily(sid: UUID): UUID? =

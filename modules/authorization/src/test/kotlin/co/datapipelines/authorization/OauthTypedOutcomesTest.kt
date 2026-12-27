@@ -84,6 +84,8 @@ class OauthTypedOutcomesTest {
                     DelegationWithdrawalOutcome.Unavailable(REASON),
                 ),
             "sealing a proof" to listOf(SignInProofIssue.Denied(REASON), SignInProofIssue.Unavailable(REASON)),
+            "starting a link" to listOf(LinkBegin.Denied(REASON), LinkBegin.Unavailable(REASON)),
+            "reading an intent" to listOf(LinkIntentReading.Denied(REASON), LinkIntentReading.Unavailable(REASON)),
             "reading a proof" to listOf(SignInProofVerdict.Denied(REASON), SignInProofVerdict.Unavailable(REASON)),
             "reading a client" to
                 listOf(InteractiveClientResolution.Denied(REASON), InteractiveClientResolution.Unavailable(REASON)),
@@ -136,7 +138,7 @@ class OauthTypedOutcomesTest {
                 providerId = signIn.providerId,
                 providerRevision = 1L,
                 attemptId = id(75),
-                identity = VerifiedUpstreamIdentity("https://idp.example", SUBJECT, NOW),
+                identity = VerifiedUpstreamIdentity("https://idp.example", SUBJECT, NOW, "$SUBJECT@example.test", LATER),
                 principalId = PERSON,
                 identityLinkId = signIn.identityLinkId,
                 link = null,
@@ -151,6 +153,6 @@ class OauthTypedOutcomesTest {
     private companion object {
         const val REASON = "same_reason"
         const val SUBJECT = "synthetic-upstream-subject"
-        const val PORTS = 20
+        const val PORTS = 22
     }
 }

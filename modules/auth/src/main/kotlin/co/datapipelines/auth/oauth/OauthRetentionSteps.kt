@@ -22,6 +22,25 @@ internal class OauthRetentionStep(
         """.trimIndent()
 }
 
+/**
+ * Sealed identities that outlived their use, erased while the row that held them stays for as long as something names it.
+ * [erase] is the whole assignment, and [holding] selects the rows that still hold one.
+ */
+internal class OauthErasureStep(
+    val name: String,
+    table: String,
+    erase: String,
+    holding: String,
+) {
+    val sql: String =
+        """
+        UPDATE $table SET $erase WHERE id IN (
+            SELECT x.id FROM $table x
+             WHERE x.expires_at <= pg_catalog.clock_timestamp() AND $holding
+             ORDER BY x.expires_at LIMIT :limit FOR UPDATE OF x SKIP LOCKED)
+        """.trimIndent()
+}
+
 /** What the retention step deletes on each side, children before parents (metadata-db §8.8). */
 internal object OauthRetentionSteps {
     /** How long a finished sign-in attempt, and what a browser held only for minutes, stays readable. */
@@ -92,6 +111,23 @@ internal object OauthRetentionSteps {
                     "SELECT 1 FROM public.oauth_system_origin_authorities o WHERE o.ceremony_id = x.id",
                     "SELECT 1 FROM public.oauth_revocations r WHERE r.id = x.receipt_id AND r.state = 'PENDING'",
                 ),
+            ),
+        )
+
+    /** Nobody can use an expired proof or complete an expired attempt, so neither keeps whom it was about. */
+    val BUSINESS_ERASURES: List<OauthErasureStep> =
+        listOf(
+            OauthErasureStep(
+                "sign_in_proofs_closed",
+                "business_auth.oauth_sign_in_proofs",
+                "state = 'CLOSED', consumed_at = pg_catalog.clock_timestamp(), evidence_sealed = NULL",
+                "x.state = 'ISSUED'",
+            ),
+            OauthErasureStep(
+                "callback_records_erased",
+                "business_auth.oauth_attempts",
+                "verified_sealed = NULL, verified_key_version = NULL, revision = revision + 1",
+                "x.verified_sealed IS NOT NULL",
             ),
         )
 

@@ -29,7 +29,8 @@ class BusinessOauthIssuer internal constructor(
     private val writer = OAuthBrowserSessionWriter(parts)
     private val mint = BusinessMint(parts)
     private val sessionAuthority = VerifiedSessionAuthority(parts, reader, selections)
-    private val proofs = BusinessSignInProofs(parts, evidence, people, reader)
+    private val links = LinkSignIns(parts, reader)
+    private val proofs = BusinessSignInProofs(parts, evidence, people, reader, links)
 
     internal val business: OauthBackend = BusinessOauthRuntime(parts, people, selections, BusinessNativeGrant(parts, writer, mint))
 
@@ -40,7 +41,7 @@ class BusinessOauthIssuer internal constructor(
         BusinessSessionOpening(parts, people, selections, PreviousSessions(parts, evidence), reader, writer)
 
     /** The provider list, the provider's return and the session opening. */
-    val signIn: BusinessSignInBackend = BusinessSignInRuntime(parts, BusinessCallbackFlow(parts, people, evidence), sessions)
+    val signIn: BusinessSignInBackend = BusinessSignInRuntime(parts, BusinessCallbackFlow(parts, people, evidence, links), sessions)
 
     /** Verifies the browser of the session routes (#1294). */
     val sessionVerifier: BrowserSessionVerifier = BusinessSessionVerification(parts, reader, browser)

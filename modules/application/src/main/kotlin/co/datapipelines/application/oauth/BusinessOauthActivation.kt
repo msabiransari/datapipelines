@@ -3,6 +3,7 @@ package co.datapipelines.application.oauth
 import co.datapipelines.authorization.BusinessDelegationConsents
 import co.datapipelines.authorization.ClientSideAccess
 import co.datapipelines.authorization.EligibilityHook
+import co.datapipelines.authorization.LinkIntentReader
 import co.datapipelines.authorization.ManagedOnboardingRegistration
 import co.datapipelines.authorization.OwnerEpochReader
 import co.datapipelines.authorization.RegistrySide
@@ -17,6 +18,8 @@ class BusinessHumanPolicies(
     val eligibility: EligibilityHook = EligibilityHook.ABSENT,
     /** The onboarding apps of #1254. */
     val onboarding: ManagedOnboardingRegistration = ManagedOnboardingRegistration.NONE,
+    /** The link intents of #1254. */
+    val linkIntents: LinkIntentReader = LinkIntentReader.NONE,
 )
 
 /** What a delegation to a backend additionally waits for, both delivered by #1296. Each default refuses. */
@@ -45,6 +48,7 @@ class BusinessOauthActivation internal constructor(
 ) {
     internal val eligibility = EligibilityChecks(policies.eligibility)
     internal val onboarding = policies.onboarding
+    internal val linkIntents = policies.linkIntents
     private val gate = OauthSideGate(RegistrySide.BUSINESS, sideAccess, clearance)
 
     /** The clearance this operation runs under; asked again by every operation and never kept. */

@@ -30,7 +30,7 @@ class BusinessOauthRetentionIntegrationTest {
         purge.purgeOnce() shouldBe NOTHING
         age("29 days")
         purge.purgeOnce() shouldBe
-            NOTHING + mapOf("session_bearers" to 1, "page_proofs" to 1, "opening_grants" to 1)
+            NOTHING + mapOf("callback_records_erased" to 1, "session_bearers" to 1, "page_proofs" to 1, "opening_grants" to 1)
         age("2 days")
         purge.purgeOnce() shouldBe NOTHING + mapOf("grants" to 1, "codes" to 1, "attempts" to 1, "families" to 1)
         purge.purgeOnce() shouldBe NOTHING
@@ -46,7 +46,7 @@ class BusinessOauthRetentionIntegrationTest {
         rig.bed.migrator.queryForObject(unused, Long::class.java) shouldBe 1
         age("31 days")
         withClue("nothing was opened with it, so it goes") {
-            purge.purgeOnce() shouldBe NOTHING + mapOf("codes" to 1, "sign_in_proofs" to 1, "attempts" to 1)
+            purge.purgeOnce() shouldBe NOTHING + mapOf("sign_in_proofs_closed" to 1, "codes" to 1, "sign_in_proofs" to 1, "attempts" to 1)
         }
         val code = world.begin().let { world.callback(it, world.upstream.signsIn(world.issuer, "newcomer")) }
         code.shouldBeInstanceOf<AuthorizeOutcome.Code>()
@@ -57,6 +57,30 @@ class BusinessOauthRetentionIntegrationTest {
         val removed = purge.purgeOnce()
         listOf(removed["sign_in_proofs"], removed["attempts"], removed["codes"], removed["families"]) shouldBe listOf(0, 0, 1, 1)
         world.count("sessions", "evidence_proof_id IS NOT NULL") shouldBe 1
+    }
+
+    @Test
+    fun `what a callback verified is erased at its end and the rows that held it stay`() {
+        val world = BusinessPeopleWorld(rig, onboarding = true)
+        val rows = SignInRows(rig)
+        val desk = LinkSignInDesk(world)
+        val linked = world.begin()
+        world.code(world.member(), browser = linked)
+        val abandoned = desk.completed(desk.session(world.member())).browser
+        val newcomer = world.begin()
+        val code = world.callback(newcomer, world.upstream.signsIn(world.issuer, "newcomer")).shouldBeInstanceOf<AuthorizeOutcome.Code>().code
+        world.open(world.exchange(world.codeRequest(code)).shouldBeInstanceOf<TokenOutcome.Issued>().accessToken)
+        val proof = rows.proofsOf(newcomer).single()
+        purge.purgeOnce() shouldBe NOTHING
+        listOf(linked, abandoned).forEach { rows.endAttemptIn(it, -1) }
+        rows.passStoredEnds(newcomer, proof)
+        purge.purgeOnce() shouldBe NOTHING + mapOf("sign_in_proofs_closed" to 1, "callback_records_erased" to 2)
+        rows.proof(proof).let { listOf(it.state, it.holdsEvidence) } shouldBe listOf("CLOSED", false)
+        listOf(linked, abandoned).map(rows::attempt).forEach { attempt ->
+            listOf(attempt.state, attempt.holdsRecord, attempt.keyVersion) shouldBe listOf("CONSUMED", false, null)
+        }
+        purge.purgeOnce() shouldBe NOTHING
+        world.count("sessions", "evidence_proof_id = '$proof'") shouldBe 1
     }
 
     @Test
@@ -120,6 +144,8 @@ class BusinessOauthRetentionIntegrationTest {
             )
         val NOTHING =
             listOf(
+                "sign_in_proofs_closed",
+                "callback_records_erased",
                 "assertion_ids",
                 "session_bearers",
                 "page_proofs",

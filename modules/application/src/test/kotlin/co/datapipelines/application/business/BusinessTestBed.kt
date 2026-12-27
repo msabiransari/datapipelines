@@ -138,7 +138,7 @@ internal class BusinessTestBed private constructor(
     val migrator = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password))
 
     /** Autocommit, and the administrator's: it sees the wait state of every login. */
-    private val observer = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, scratch.username, scratch.password))
+    val observer = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, scratch.username, scratch.password))
     val dataSource = RecordingDataSource(runtimePool())
     val transactionManager = DataSourceTransactionManager(dataSource)
     private val jdbc = JdbcTemplate(dataSource)

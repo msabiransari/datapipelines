@@ -10,7 +10,8 @@ import java.time.Duration
  * Children go before the rows they name, so a parent is deleted only once nothing refers to it: a grant that admitted a
  * write keeps its provenance, its family, its sign-in and its originating action for good. A row an unsettled receipt still
  * waits for is never touched, and receipts themselves are kept (the runtime login may not delete them). Every cutoff is
- * read from the primary's clock. Signing keys are never deleted; those whose last token has expired are marked retired. A
+ * read from the primary's clock. On the Business side an identity sealed in an expired proof or attempt is erased first, as
+ * soon as it is over. Signing keys are never deleted; those whose last token has expired are marked retired. A
  * failed statement is the retention step's failure; the next tick starts again.
  */
 class OauthRetentionPurge(
@@ -21,31 +22,34 @@ class OauthRetentionPurge(
     private val maxBatchesPerTick: Int = DEFAULT_MAX_BATCHES,
 ) {
     private val steps = if (side == OauthSide.SYSTEM) OauthRetentionSteps.SYSTEM else OauthRetentionSteps.BUSINESS
+    private val erasures = if (side == OauthSide.SYSTEM) emptyList() else OauthRetentionSteps.BUSINESS_ERASURES
 
     init {
         require(evidence > OauthRetentionSteps.ATTEMPT_EVIDENCE) { "OAuth evidence outlives its attempts" }
         require(batchSize > 0 && maxBatchesPerTick > 0) { "a purge is bounded" }
     }
 
-    /** Runs every step once and returns how many rows each deleted, in deletion order, and the signing keys it retired. */
+    /** Runs every step once and returns how many rows each erased or deleted, in that order, and the signing keys it retired. */
     fun purgeOnce(): Map<String, Int> {
         val retired = IssuerSigningKeyRepository(jdbc, side).retireSpentVerifiers(batchSize)
-        val deleted = steps.associate { step -> step.name to drain(step) } + (KEYS_RETIRED to retired)
+        val erased = erasures.associate { step -> step.name to drain(step.sql, mapOf("limit" to batchSize)) }
+        val deleted = erased + steps.associate { step -> step.name to drain(step) } + (KEYS_RETIRED to retired)
         if (deleted.values.any { it > 0 }) {
             LOG.info("event=auth.oauth_purged side={} {}", side.namespace, deleted.entries.joinToString(" ") { "${it.key}=${it.value}" })
         }
         return deleted
     }
 
-    private fun drain(step: OauthRetentionStep): Int {
-        val params =
-            mapOf(
-                "seconds" to (step.keep ?: evidence).toSeconds(),
-                "limit" to batchSize,
-            )
+    private fun drain(step: OauthRetentionStep): Int =
+        drain(step.sql, mapOf("seconds" to (step.keep ?: evidence).toSeconds(), "limit" to batchSize))
+
+    private fun drain(
+        sql: String,
+        params: Map<String, Any>,
+    ): Int {
         var total = 0
         repeat(maxBatchesPerTick) {
-            val removed = jdbc.update(step.sql, params)
+            val removed = jdbc.update(sql, params)
             total += removed
             if (removed < batchSize) return total
         }

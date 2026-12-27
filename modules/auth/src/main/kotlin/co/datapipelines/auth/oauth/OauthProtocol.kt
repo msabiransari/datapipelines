@@ -195,6 +195,14 @@ sealed interface AuthorizeOutcome {
         override fun toString(): String = "UpstreamRequired(ttlSeconds=$ttlSeconds)"
     }
 
+    /** A finished link sign-in: the exact registered return learns only that it is over, and gets nothing it could redeem. */
+    class LinkCompleted(
+        val redirectUri: String,
+        val state: String,
+    ) : AuthorizeOutcome {
+        override fun toString(): String = "LinkCompleted(redirectUri=$redirectUri)"
+    }
+
     /** Nothing about the request is verified enough to leave this server. */
     data class Local(
         val error: OauthError,

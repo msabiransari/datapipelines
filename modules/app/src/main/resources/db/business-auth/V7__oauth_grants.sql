@@ -201,9 +201,16 @@ CREATE UNIQUE INDEX uq_business_oauth_signing_keys_one_signing
 -- ---------------------------------------------------------------------------
 
 -- One authorization request. The client's own state is kept apart from the state, nonce and verifier this server
--- generated for the provider, and both are bound to the browser that started the attempt.
+-- generated for the provider, and both are bound to the browser that started the attempt. An attempt that adds an identity
+-- to a signed-in person also names the intent and the session it was started for; it leads to no code, so it has no
+-- challenge of a client. What the callback verified is sealed here until one proof takes it over.
 CREATE TABLE business_auth.oauth_attempts (
     id                        UUID        NOT NULL,
+    purpose                   TEXT        NOT NULL DEFAULT 'sign_in',
+    link_intent_id            UUID        NULL,
+    link_principal_id         UUID        NULL,
+    link_session_id           UUID        NULL,
+    link_session_revision     BIGINT      NULL,
     browser_digest            BYTEA       NOT NULL,
     upstream_state_digest     BYTEA       NOT NULL,
     client_id                 UUID        NOT NULL,
@@ -214,7 +221,7 @@ CREATE TABLE business_auth.oauth_attempts (
     state_sealed              BYTEA       NOT NULL,
     upstream_sealed           BYTEA       NOT NULL,
     encryption_key_version    SMALLINT    NOT NULL,
-    code_challenge            TEXT        NOT NULL,
+    code_challenge            TEXT        NULL,
     provider_id               UUID        NOT NULL,
     provider_revision         BIGINT      NOT NULL,
     provider_binding_id       UUID        NOT NULL,
@@ -224,6 +231,8 @@ CREATE TABLE business_auth.oauth_attempts (
     pins_json                 JSONB       NOT NULL,
     authorization_epoch       BIGINT      NOT NULL,
     restore_epoch             BIGINT      NOT NULL,
+    verified_sealed           BYTEA       NULL,
+    verified_key_version      SMALLINT    NULL,
     state                     TEXT        NOT NULL DEFAULT 'PENDING',
     revision                  BIGINT      NOT NULL DEFAULT 1,
     created_at                TIMESTAMPTZ NOT NULL,
@@ -241,6 +250,25 @@ CREATE TABLE business_auth.oauth_attempts (
         REFERENCES business_auth.provider_bindings (id) ON DELETE RESTRICT,
     CONSTRAINT fk_business_oauth_attempts_entry FOREIGN KEY (entry_id)
         REFERENCES business_auth.client_entries (entry_id) ON DELETE RESTRICT,
+    CONSTRAINT fk_business_oauth_attempts_link_session FOREIGN KEY (link_session_id)
+        REFERENCES business_auth.sessions (sid) ON DELETE RESTRICT,
+    CONSTRAINT chk_business_oauth_attempts_purpose CHECK (purpose IN ('sign_in', 'identity_link')),
+    -- A CHECK that evaluates to NULL accepts its row, so a nullable column is tested for NULL before it is compared.
+    CONSTRAINT chk_business_oauth_attempts_link CHECK (
+        (purpose = 'identity_link'
+            AND num_nonnulls(link_intent_id, link_principal_id, link_session_id, link_session_revision) = 4)
+        OR (purpose = 'sign_in'
+            AND num_nulls(link_intent_id, link_principal_id, link_session_id, link_session_revision) = 4)
+    ),
+    CONSTRAINT chk_business_oauth_attempts_challenge CHECK (
+        (purpose = 'sign_in' AND code_challenge IS NOT NULL AND code_challenge ~ '^[A-Za-z0-9_-]{43}$')
+        OR (purpose = 'identity_link' AND code_challenge IS NULL)
+    ),
+    CONSTRAINT chk_business_oauth_attempts_verified CHECK (
+        (verified_sealed IS NULL AND verified_key_version IS NULL)
+        OR (verified_sealed IS NOT NULL AND verified_key_version IS NOT NULL AND state = 'CONSUMED'
+            AND octet_length(verified_sealed) BETWEEN 1 AND 8192 AND verified_key_version BETWEEN 1 AND 255)
+    ),
     CONSTRAINT chk_business_oauth_attempts_digests CHECK (
         octet_length(browser_digest) = 32 AND octet_length(upstream_state_digest) = 32
     ),
@@ -250,7 +278,6 @@ CREATE TABLE business_auth.oauth_attempts (
         AND octet_length(state_sealed) BETWEEN 1 AND 2048
         AND octet_length(upstream_sealed) BETWEEN 1 AND 2048
         AND encryption_key_version BETWEEN 1 AND 255
-        AND code_challenge ~ '^[A-Za-z0-9_-]{43}$'
     ),
     CONSTRAINT chk_business_oauth_attempts_pins CHECK (
         jsonb_typeof(pins_json) = 'object' AND octet_length(pins_json::text) <= 16384
@@ -262,6 +289,7 @@ CREATE TABLE business_auth.oauth_attempts (
     CONSTRAINT chk_business_oauth_attempts_revisions CHECK (
         client_revision >= 1 AND provider_revision >= 1 AND provider_binding_revision >= 1 AND entry_revision >= 1
         AND authorization_epoch >= 1 AND restore_epoch >= 1 AND revision >= 1
+        AND (link_session_revision IS NULL OR link_session_revision >= 1)
     ),
     CONSTRAINT chk_business_oauth_attempts_expiry CHECK (
         expires_at > created_at AND expires_at <= created_at + INTERVAL '15 minutes'
@@ -269,10 +297,18 @@ CREATE TABLE business_auth.oauth_attempts (
 );
 
 CREATE INDEX idx_business_oauth_attempts_expiry ON business_auth.oauth_attempts (expires_at, id);
+-- One provider transaction per link intent, on whichever server it was started.
+CREATE UNIQUE INDEX uq_business_oauth_attempts_link_intent
+    ON business_auth.oauth_attempts (link_intent_id)
+    WHERE link_intent_id IS NOT NULL;
+CREATE INDEX idx_business_oauth_attempts_link_session
+    ON business_auth.oauth_attempts (link_session_id)
+    WHERE link_session_id IS NOT NULL;
 CREATE INDEX idx_business_oauth_attempts_client ON business_auth.oauth_attempts (client_id, state);
 CREATE INDEX idx_business_oauth_attempts_provider ON business_auth.oauth_attempts (provider_id, state);
 
--- One purpose per proof. Only the holder of the opaque value can name the row; the identity evidence stays sealed.
+-- One purpose per proof. Only the holder of the opaque value can name the row; the identity evidence stays sealed, and it is
+-- gone as soon as the proof is used, closed or found expired.
 CREATE TABLE business_auth.oauth_sign_in_proofs (
     id                     UUID        NOT NULL,
     purpose                TEXT        NOT NULL,
@@ -289,7 +325,7 @@ CREATE TABLE business_auth.oauth_sign_in_proofs (
     session_id             UUID        NULL,
     session_revision       BIGINT      NULL,
     transition_id          UUID        NULL,
-    evidence_sealed        BYTEA       NOT NULL,
+    evidence_sealed        BYTEA       NULL,
     encryption_key_version SMALLINT    NOT NULL,
     authorization_epoch    BIGINT      NOT NULL,
     restore_epoch          BIGINT      NOT NULL,
@@ -324,7 +360,8 @@ CREATE TABLE business_auth.oauth_sign_in_proofs (
     ),
     CONSTRAINT chk_business_oauth_sign_in_proofs_digests CHECK (
         octet_length(proof_digest) = 32 AND octet_length(browser_digest) = 32
-        AND octet_length(evidence_sealed) BETWEEN 1 AND 8192 AND encryption_key_version BETWEEN 1 AND 255
+        AND (evidence_sealed IS NULL OR octet_length(evidence_sealed) BETWEEN 1 AND 8192)
+        AND encryption_key_version BETWEEN 1 AND 255
         AND btrim(origin) <> '' AND char_length(origin) <= 512
     ),
     -- A status proof is read-only and repeatable until it expires; the other two are used once.
@@ -333,6 +370,7 @@ CREATE TABLE business_auth.oauth_sign_in_proofs (
         OR (state = 'CONSUMED' AND consumed_at IS NOT NULL AND purpose <> 'transition_status')
         OR (state = 'CLOSED' AND consumed_at IS NOT NULL)
     ),
+    CONSTRAINT chk_business_oauth_sign_in_proofs_evidence CHECK ((state = 'ISSUED') = (evidence_sealed IS NOT NULL)),
     CONSTRAINT chk_business_oauth_sign_in_proofs_revisions CHECK (
         provider_revision >= 1 AND (session_revision IS NULL OR session_revision >= 1)
         AND authorization_epoch >= 1 AND restore_epoch >= 1
@@ -343,6 +381,13 @@ CREATE TABLE business_auth.oauth_sign_in_proofs (
 );
 
 CREATE INDEX idx_business_oauth_sign_in_proofs_expiry ON business_auth.oauth_sign_in_proofs (expires_at, id);
+-- A completed link sign-in, and the intent it was for, give one proof.
+CREATE UNIQUE INDEX uq_business_oauth_sign_in_proofs_link_attempt
+    ON business_auth.oauth_sign_in_proofs (attempt_id)
+    WHERE purpose = 'identity_link';
+CREATE UNIQUE INDEX uq_business_oauth_sign_in_proofs_intent
+    ON business_auth.oauth_sign_in_proofs (intent_id)
+    WHERE intent_id IS NOT NULL;
 CREATE INDEX idx_business_oauth_sign_in_proofs_principal
     ON business_auth.oauth_sign_in_proofs (principal_id, state) WHERE principal_id IS NOT NULL;
 CREATE INDEX idx_business_oauth_sign_in_proofs_transition

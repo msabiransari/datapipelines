@@ -23,11 +23,18 @@ enum class SignInProofPurpose(
     }
 }
 
-/** The upstream identity a provider verified; sealed at rest and never part of an answer to a browser. */
+/**
+ * The upstream identity a provider verified. It is sealed at rest, and neither [verifiedEmail] nor anything [toString] leaves
+ * out ever reaches a browser or a log. The address selects nobody: a person is found by issuer and subject only.
+ */
 data class VerifiedUpstreamIdentity(
     val issuer: String,
     val subject: String,
     val authenticatedAt: Instant,
+    /** The `email` claim, only when `email_verified` was the JSON boolean true; null when absent, false or not a boolean. */
+    val verifiedEmail: String?,
+    /** The `exp` of the ID token the callback verified. */
+    val assertionExpiresAt: Instant,
 ) {
     init {
         require(issuer.isNotBlank() && subject.isNotBlank()) { "A verified identity has an issuer and a subject" }
@@ -54,27 +61,76 @@ data class LinkProofSubject(
     val sessionRevision: Long,
 )
 
-/** What a proof is issued for, beyond the verified sign-in itself. */
-sealed interface SignInProofTarget {
-    val purpose: SignInProofPurpose
+/**
+ * The one-use link intent #1254 owns, read on primary inside the caller's transaction. It states what the holder of one
+ * session asked for when it was written, and nothing about the present.
+ */
+data class LinkIntent(
+    val intentId: UUID,
+    val principalId: UUID,
+    val sessionId: UUID,
+    val sessionRevision: Long,
+    val clientId: UUID,
+    val origin: String,
+    val providerId: UUID,
+    val expiresAt: Instant,
+)
 
-    data object ManagedOnboarding : SignInProofTarget {
-        override val purpose = SignInProofPurpose.MANAGED_ONBOARDING
+sealed interface LinkIntentReading {
+    data class Live(
+        val intent: LinkIntent,
+    ) : LinkIntentReading
+
+    /** Unknown, spent, expired or foreign. */
+    data class Denied(
+        val reason: String,
+    ) : LinkIntentReading
+
+    /** Nothing was decided; the same read may succeed later. */
+    data class Unavailable(
+        val reason: String,
+    ) : LinkIntentReading
+}
+
+/**
+ * Reads a link intent for a link sign-in. It runs inside transactions of the issuer and of the completion's owner, so it
+ * reads on the calling transaction's connection, opens no transaction of its own, takes no row lock and calls no network.
+ */
+fun interface LinkIntentReader {
+    fun current(intentId: UUID): LinkIntentReading
+
+    companion object {
+        /** The default until #1254 installs its own: no link sign-in can be started. */
+        val NONE = LinkIntentReader { LinkIntentReading.Denied("link_intent_reader_absent") }
+    }
+}
+
+/** A protected link start: the intent it wrote, and where the browser returns to. [state] is the application's own. */
+class LinkStart(
+    val intentId: UUID,
+    val redirectUri: String,
+    val state: String,
+) {
+    override fun toString(): String = "LinkStart(intentId=$intentId)"
+}
+
+sealed interface LinkBegin {
+    /** Send the browser to [location] with the attempt cookie for [attemptLocator]. [toString] shows neither. */
+    class Redirect(
+        val location: String,
+        val attemptLocator: String,
+        val ttlSeconds: Long,
+    ) : LinkBegin {
+        override fun toString(): String = "Redirect(ttlSeconds=$ttlSeconds)"
     }
 
-    data class IdentityLink(
-        val subject: LinkProofSubject,
-    ) : SignInProofTarget {
-        override val purpose = SignInProofPurpose.IDENTITY_LINK
-    }
+    data class Denied(
+        val reason: String,
+    ) : LinkBegin
 
-    data class TransitionStatus(
-        val transitionId: UUID,
-        val principalId: UUID,
-        val identityLinkId: UUID,
-    ) : SignInProofTarget {
-        override val purpose = SignInProofPurpose.TRANSITION_STATUS
-    }
+    data class Unavailable(
+        val reason: String,
+    ) : LinkBegin
 }
 
 /** An opaque proof, released once. [toString] never shows it. */
@@ -101,15 +157,26 @@ sealed interface SignInProofIssue {
 }
 
 /**
- * Seals a proof from the verified sign-in of one consumed attempt. The attempt must be this browser's own, for this client
- * and origin, consumed by its callback, and still fresh; [identity] is what that callback verified.
+ * The link sign-in of a signed-in person (#1239 §A.2, for #1254). Its proof comes from the one callback this issuer recorded
+ * for the intent; a caller names no identity, no purpose and no target. The session must be active and not acting from the
+ * start until the proof is spent.
  */
-fun interface SignInProofIssuer {
+interface SignInProofIssuer {
+    /** Starts the one provider transaction of the intent, for the session the caller verified in this request. */
+    fun begin(
+        session: VerifiedBusinessSession,
+        start: LinkStart,
+    ): LinkBegin
+
+    /**
+     * Seals the one link proof of the link sign-in this browser completed, for the same verified session. It joins the
+     * caller's transaction and fails the caller without one. Before it is called, the transaction holds the installation row
+     * and every parent row it needs, in the governing lock order; the session, attempt and proof rows come last.
+     */
     fun issue(
-        attemptId: UUID,
+        session: VerifiedBusinessSession,
+        intentId: UUID,
         binding: SignInProofBinding,
-        identity: VerifiedUpstreamIdentity,
-        target: SignInProofTarget,
     ): SignInProofIssue
 }
 
@@ -126,6 +193,7 @@ data class VerifiedSignInProof(
     val identityLinkId: UUID?,
     val link: LinkProofSubject?,
     val transitionId: UUID?,
+    /** Exclusive: at this instant the proof is over. */
     val expiresAt: Instant,
 )
 

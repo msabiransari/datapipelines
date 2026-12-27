@@ -28,8 +28,13 @@ import co.datapipelines.authorization.EligibilityAnswerV1
 import co.datapipelines.authorization.EligibilityHook
 import co.datapipelines.authorization.EligibilityRequestV1
 import co.datapipelines.authorization.EligibleCandidate
+import co.datapipelines.authorization.LinkIntentReader
 import co.datapipelines.authorization.ManagedOnboardingRegistration
 import co.datapipelines.authorization.TenantAccessVerdict
+import co.datapipelines.authorization.TransitionCommand
+import co.datapipelines.authorization.TransitionOutcome
+import co.datapipelines.authorization.TransitionService
+import co.datapipelines.authorization.VerifiedTransitionContext
 import io.kotest.matchers.types.shouldBeInstanceOf
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
@@ -54,6 +59,17 @@ internal class Browser(
     val upstreamState: String,
 )
 
+/** The real transition port, with a moment between a recorded logout and the answer its caller goes on with. */
+internal class HookedTransitions(
+    private val real: TransitionService,
+    private val after: () -> Unit,
+) : TransitionService by real {
+    override fun begin(
+        command: TransitionCommand,
+        verifiedContext: VerifiedTransitionContext,
+    ): TransitionOutcome = real.begin(command, verifiedContext).also { after() }
+}
+
 /**
  * One Business installation whose people sign in at a scripted provider (#1239 §A.2), on real PostgreSQL behind the shipped
  * registry, directory and administration, with two replicas of the issuer. Every step may run on another replica.
@@ -63,10 +79,17 @@ internal class BusinessPeopleWorld(
     onboarding: Boolean = false,
     active: Boolean = true,
     delegation: BusinessDelegationPolicies = BusinessDelegationPolicies(),
+    linkIntents: LinkIntentReader? = null,
 ) {
     val biz: BusinessScenario = rig.biz
     val side = ScriptedSide()
     val upstream = ScriptedUpstream()
+
+    /** The link intents #1254 will own, unless the world was given another reader. */
+    val intents = ScriptedIntents()
+
+    /** Runs after a real logout transition was recorded and before the sign-in that asked for it goes on. */
+    @Volatile var afterLogout: () -> Unit = {}
 
     @Volatile var tenantAccess: (UUID, UUID) -> TenantAccessVerdict = { _, _ -> TenantAccessVerdict.Allowed(1) }
 
@@ -95,6 +118,7 @@ internal class BusinessPeopleWorld(
             BusinessHumanPolicies(
                 eligibility = EligibilityHook { request -> eligibility(request.also(asked::add)) },
                 onboarding = if (onboarding) ManagedOnboardingRegistration { _, _ -> true } else ManagedOnboardingRegistration.NONE,
+                linkIntents = linkIntents ?: intents,
             )
         val replica = {
             BusinessIssuerReplica(
@@ -105,6 +129,7 @@ internal class BusinessPeopleWorld(
                 upstream,
                 active,
                 delegation,
+                { real -> HookedTransitions(real) { afterLogout() } },
             )
         }
         replicaA = replica()
@@ -301,6 +326,13 @@ internal class BusinessPeopleWorld(
         replica: BusinessIssuerReplica = replicaA,
     ): BrowserSessionVerdict =
         replica.issuer.sessionVerifier.verify(BrowserSessionProofs(clientId, opened.locator, bearer, page, origin), profile)
+
+    /** Lets the recovery worker settle the waiting writes and finish the transitions behind them. */
+    fun settleWrites() {
+        rig.bed.migrator.update("UPDATE public.write_recovery_work SET next_attempt_at = clock_timestamp() - INTERVAL '1 second'")
+        rig.bed.recovery.runtime
+            .tick()
+    }
 
     /** The sessions a sign-in opened; the administrators' own come from another writer and name no entry. */
     fun signInSessions(where: String = "TRUE"): Long = count("sessions", "entry_id IS NOT NULL AND $where")

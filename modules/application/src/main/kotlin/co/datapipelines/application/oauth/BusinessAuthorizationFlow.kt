@@ -4,6 +4,7 @@ import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.AuthorizeRequest
 import co.datapipelines.auth.oauth.BusinessEntryPin
 import co.datapipelines.auth.oauth.BusinessEpochPin
+import co.datapipelines.auth.oauth.BusinessLinkPin
 import co.datapipelines.auth.oauth.BusinessRequestPin
 import co.datapipelines.auth.oauth.BusinessResourceTokens
 import co.datapipelines.auth.oauth.NewBusinessAttempt
@@ -39,6 +40,16 @@ internal fun BusinessOauthParts.requireInteractive(
         }
     }
 
+/** A verified request that may leave for its provider. [link] is present exactly when an identity is added to a person. */
+internal class AttemptStart(
+    val client: InteractiveClient,
+    val entry: EntryPins,
+    val redirectUri: String,
+    val state: String,
+    val codeChallenge: String?,
+    val link: BusinessLinkPin?,
+)
+
 /**
  * `GET /oauth2/authorize` for a person at a Business application (#1239 §A.2, step 1).
  *
@@ -58,11 +69,11 @@ internal class BusinessAuthorizationFlow(
             }
         // The provider is read outside a transaction: it may fetch its key document.
         val step =
-            parts.gated { resolveEntry(request, client) }.then { entry ->
+            parts.gated { requestedEntry(request, client) }.then { entry ->
                 when (val start = parts.signIn.upstream.begin(entry.providerId)) {
                     is UpstreamStart.Refused -> Step.Refused(OauthError.ACCESS_DENIED, start.reason)
                     is UpstreamStart.Unavailable -> Step.Unavailable(start.reason)
-                    is UpstreamStart.Ready -> parts.gated { operation -> store(operation, request, client, entry, start) }
+                    is UpstreamStart.Ready -> parts.gated { operation -> signIn(operation, request, client, entry, start) }
                 }
             }
         return BusinessAnswers.toReturn(OPERATION, step, request.redirectUri, request.state)
@@ -73,8 +84,8 @@ internal class BusinessAuthorizationFlow(
             .requireInteractive(request.clientId, request.resource, OauthError.INVALID_REQUEST)
             .takeIf { request.redirectUri in it.redirects } ?: refuse(OauthError.INVALID_REQUEST, "redirect_not_registered")
 
-    /** The one approved entry of this request. The request may name the provider; it can never name or loosen a tenant. */
-    private fun resolveEntry(
+    /** The request may name the provider; it can never name or loosen a tenant. */
+    private fun requestedEntry(
         request: AuthorizeRequest,
         client: InteractiveClient,
     ): EntryPins {
@@ -84,10 +95,19 @@ internal class BusinessAuthorizationFlow(
             refuse(OauthError.INVALID_SCOPE, "scope_unknown")
         }
         if (request.workspaceId != null) refuse(OauthError.INVALID_REQUEST, "workspace_selector_not_allowed")
+        return resolveEntry(client, request.redirectUri, request.providerId)
+    }
+
+    /** The one approved entry of [client] at this return, at [providerId] when one is asked for. */
+    fun resolveEntry(
+        client: InteractiveClient,
+        redirectUri: String,
+        providerId: UUID?,
+    ): EntryPins {
         val approved =
             parts.credentials
-                .approvedEntries(client.clientId, client.resource, client.kind.wire, client.origin, request.redirectUri)
-                .filter { request.providerId == null || it.providerId == request.providerId }
+                .approvedEntries(client.clientId, client.resource, client.kind.wire, client.origin, redirectUri)
+                .filter { providerId == null || it.providerId == providerId }
         val choice =
             approved.singleOrNull() ?: refuse(OauthError.ACCESS_DENIED, if (approved.isEmpty()) "entry_missing" else "entry_not_unique")
         val wanted =
@@ -98,7 +118,7 @@ internal class BusinessAuthorizationFlow(
                 audience = client.resource,
                 kind = client.kind,
                 trustedOrigin = client.origin,
-                redirect = request.redirectUri,
+                redirect = redirectUri,
                 tenant = choice.fixedTenantId?.let(EntryTenantConstraint::Fixed) ?: EntryTenantConstraint.None,
             )
         return when (val found = parts.signIn.entries.resolveEntry(wanted)) {
@@ -108,56 +128,65 @@ internal class BusinessAuthorizationFlow(
         }
     }
 
-    private fun store(
+    private fun signIn(
         operation: BusinessOperation,
         request: AuthorizeRequest,
         client: InteractiveClient,
         entry: EntryPins,
-        start: UpstreamStart.Ready,
+        upstream: UpstreamStart.Ready,
     ): AuthorizeOutcome {
+        val start = AttemptStart(client, entry, request.redirectUri, request.state, request.codeChallenge, link = null)
+        return checkNotNull(store(operation, start, upstream)) { "only a link sign-in can find its place taken" }
+    }
+
+    /** Keeps the attempt while the browser is at its provider. Null only for a link sign-in whose intent already has one. */
+    fun store(
+        operation: BusinessOperation,
+        start: AttemptStart,
+        upstream: UpstreamStart.Ready,
+    ): AuthorizeOutcome.UpstreamRequired? {
         val id = UUID.randomUUID()
         val locator = OpaqueSecrets.generate()
         val now = parts.grants.primaryNow()
         val ttl = parts.signIn.limits.attemptTtl
-        parts.signIn.attempts.insert(
-            NewBusinessAttempt(
-                id = id,
-                browserDigest = OpaqueSecrets.locatorDigest(locator),
-                upstreamStateDigest = OpaqueSecrets.upstreamStateDigest(start.secrets.state),
-                request = requestPin(request, client, entry),
-                stateSealed = parts.signIn.sealer.seal(request.state, AttemptSecrets.stateContext(id)),
-                upstreamSealed = parts.signIn.sealer.seal(AttemptSecrets.encode(start.secrets), AttemptSecrets.upstreamContext(id)),
-                encryptionKeyVersion = parts.signIn.sealer.currentKeyVersion(),
-                pinsJson = BusinessFlowPinsCodec.encode(BusinessFlowPins(entry = entry)),
-                epochs = BusinessEpochPin(operation.epochs.authorization, operation.epochs.restore),
-                createdAt = now,
-                expiresAt = now.plus(ttl),
-            ),
-        )
-        return AuthorizeOutcome.UpstreamRequired(start.location, locator, ttl.seconds)
+        val stored =
+            parts.signIn.attempts.insert(
+                NewBusinessAttempt(
+                    id = id,
+                    browserDigest = OpaqueSecrets.locatorDigest(locator),
+                    upstreamStateDigest = OpaqueSecrets.upstreamStateDigest(upstream.secrets.state),
+                    request = requestPin(start),
+                    stateSealed = parts.signIn.sealer.seal(start.state, AttemptSecrets.stateContext(id)),
+                    upstreamSealed = parts.signIn.sealer.seal(AttemptSecrets.encode(upstream.secrets), AttemptSecrets.upstreamContext(id)),
+                    encryptionKeyVersion = parts.signIn.sealer.currentKeyVersion(),
+                    pinsJson = BusinessFlowPinsCodec.encode(BusinessFlowPins(entry = start.entry)),
+                    epochs = BusinessEpochPin(operation.epochs.authorization, operation.epochs.restore),
+                    createdAt = now,
+                    expiresAt = now.plus(ttl),
+                    link = start.link,
+                ),
+            )
+        return if (stored) AuthorizeOutcome.UpstreamRequired(upstream.location, locator, ttl.seconds) else null
     }
 
-    private fun requestPin(
-        request: AuthorizeRequest,
-        client: InteractiveClient,
-        entry: EntryPins,
-    ) = BusinessRequestPin(
-        clientId = client.clientId,
-        clientRevision = client.clientRevision,
-        resource = client.resource,
-        redirectUri = request.redirectUri,
-        origin = client.origin,
-        codeChallenge = request.codeChallenge,
-        entry =
-            BusinessEntryPin(
-                entryId = entry.entryId,
-                entryRevision = entry.entryRevision,
-                providerId = entry.providerId,
-                providerRevision = entry.providerRevision,
-                bindingId = bindingId(entry),
-                bindingRevision = requireNotNull(entry.providerBindingRevision) { "a Business entry pins its binding" },
-            ),
-    )
+    private fun requestPin(start: AttemptStart) =
+        BusinessRequestPin(
+            clientId = start.client.clientId,
+            clientRevision = start.client.clientRevision,
+            resource = start.client.resource,
+            redirectUri = start.redirectUri,
+            origin = start.client.origin,
+            codeChallenge = start.codeChallenge,
+            entry =
+                BusinessEntryPin(
+                    entryId = start.entry.entryId,
+                    entryRevision = start.entry.entryRevision,
+                    providerId = start.entry.providerId,
+                    providerRevision = start.entry.providerRevision,
+                    bindingId = bindingId(start.entry),
+                    bindingRevision = requireNotNull(start.entry.providerBindingRevision) { "a Business entry pins its binding" },
+                ),
+        )
 
     private companion object {
         const val OPERATION = "business_authorize"

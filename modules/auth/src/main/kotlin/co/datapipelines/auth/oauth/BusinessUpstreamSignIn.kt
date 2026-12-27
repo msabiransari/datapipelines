@@ -6,6 +6,7 @@ import co.datapipelines.auth.SecretSealer
 import co.datapipelines.auth.clientRegistration
 import co.datapipelines.auth.hasVerifiedNamespace
 import co.datapipelines.auth.openClientSecret
+import com.nimbusds.jwt.JWTParser
 import org.springframework.security.oauth2.client.endpoint.OAuth2AccessTokenResponseClient
 import org.springframework.security.oauth2.client.endpoint.OAuth2AuthorizationCodeGrantRequest
 import org.springframework.security.oauth2.client.registration.ClientRegistration
@@ -66,6 +67,10 @@ sealed interface UpstreamVerdict {
         val issuer: String,
         val subject: String,
         val authenticatedAt: Instant,
+        /** The `email` claim, only when the provider's token says `email_verified` with the JSON boolean true. */
+        val verifiedEmail: String?,
+        /** The `exp` of the verified ID token. */
+        val assertionExpiresAt: Instant,
     ) : UpstreamVerdict {
         override fun toString(): String = "Verified(issuer=$issuer)"
     }
@@ -169,9 +174,25 @@ class OidcBusinessUpstream(
             }
 
             else -> {
-                UpstreamVerdict.Verified(issuer, subject, token.getClaimAsInstant(AUTH_TIME) ?: requireNotNull(token.issuedAt))
+                UpstreamVerdict.Verified(
+                    issuer = issuer,
+                    subject = subject,
+                    authenticatedAt = token.getClaimAsInstant(AUTH_TIME) ?: requireNotNull(token.issuedAt),
+                    verifiedEmail = verifiedEmail(token),
+                    assertionExpiresAt = requireNotNull(token.expiresAt) { "a verified ID token ends" },
+                )
             }
         }
+    }
+
+    /**
+     * Read from the token as it was signed. The decoder's claim converter turns `email_verified` into a boolean whatever its
+     * JSON type was, so the converted claims cannot tell `true` from the string `"true"`.
+     */
+    private fun verifiedEmail(token: Jwt): String? {
+        val claims = JWTParser.parse(token.tokenValue).jwtClaimsSet
+        val address = claims.getClaim(EMAIL) as? String
+        return address?.takeIf { claims.getClaim(EMAIL_VERIFIED) == true && it.isNotBlank() && it.length <= MAX_EMAIL }
     }
 
     private fun idToken(
@@ -247,7 +268,12 @@ class OidcBusinessUpstream(
 
     private companion object {
         const val AUTH_TIME = "auth_time"
+        const val EMAIL = "email"
+        const val EMAIL_VERIFIED = "email_verified"
         const val MAX_SUBJECT = 512
+
+        /** RFC 5321 allows no longer address; a longer claim is no address and the sign-in goes on without one. */
+        const val MAX_EMAIL = 320
         val PROVIDER_FAULTS = setOf("invalid_token_response", "invalid_client", "server_error", "temporarily_unavailable")
 
         fun callbackOf(registration: ClientRegistration): String =

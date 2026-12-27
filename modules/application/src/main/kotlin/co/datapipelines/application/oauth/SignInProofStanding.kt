@@ -2,41 +2,75 @@ package co.datapipelines.application.oauth
 
 import co.datapipelines.auth.oauth.BusinessAttempt
 import co.datapipelines.auth.oauth.OauthError
-import co.datapipelines.authorization.BusinessSessionState
-import co.datapipelines.authorization.LinkProofSubject
-import co.datapipelines.authorization.SignInProofTarget
-import co.datapipelines.authorization.VerifiedUpstreamIdentity
+import co.datapipelines.auth.oauth.ProtocolSessionRow
+import co.datapipelines.authorization.LinkIntent
+import co.datapipelines.authorization.SignInProofPurpose
+import co.datapipelines.authorization.VerifiedSignInProof
+import java.util.UUID
+
+/** Who a session's end belongs to: the acting person, and otherwise its own. */
+internal fun ProtocolSessionRow.initiator(): UUID? = actorPrincipalId ?: subjectPrincipalId
+
+/** Whether [principalId], signed in through [linkId], is the person who can end this session and watch that end. */
+internal fun ProtocolSessionRow.isInitiatedBy(
+    principalId: UUID,
+    linkId: UUID,
+): Boolean = initiator() == principalId && identityLinkId == linkId
 
 /**
  * What a sign-in proof rests on (#1239 §A.2): the entry of its sign-in, and for each purpose the identity, link, session or
- * onboarding it names. Issuing and using a proof ask exactly the same questions.
+ * onboarding it names. All of it is read again when the proof is used.
  */
 internal class SignInProofStanding(
     private val parts: BusinessOauthParts,
     private val people: BusinessPeople,
-    private val reader: BusinessSessionReader,
+    private val links: LinkSignIns,
 ) {
-    fun require(
+    fun requireProof(
         operation: BusinessOperation,
         attempt: BusinessAttempt,
-        identity: VerifiedUpstreamIdentity,
-        target: SignInProofTarget,
+        proof: VerifiedSignInProof,
+        origin: String,
     ) {
-        val entry = requireNotNull(BusinessFlowPinsCodec.decode(attempt.pinsJson).entry) { "an attempt pins its entry" }
-        people.requireEntry(entry, DENIED)
-        when (target) {
-            is SignInProofTarget.ManagedOnboarding -> requireNewcomer(operation, attempt, identity)
-            is SignInProofTarget.IdentityLink -> requireSession(operation, attempt, target.subject)
-            is SignInProofTarget.TransitionStatus -> requireLink(attempt, identity, target)
+        when (proof.purpose) {
+            SignInProofPurpose.MANAGED_ONBOARDING -> {
+                requireEntry(attempt)
+                requireNewcomer(operation, attempt, proof)
+            }
+
+            SignInProofPurpose.IDENTITY_LINK -> {
+                val subject = requireNotNull(proof.link) { "a link proof names its session" }
+                requireLinkSignIn(operation, attempt, LinkPins(subject, proof.clientId, origin, proof.providerId))
+            }
+
+            SignInProofPurpose.TRANSITION_STATUS -> {
+                requireEntry(attempt)
+                requireInitiator(attempt, proof)
+            }
         }
+    }
+
+    /** The link checks for [pins], at the entry the link sign-in came in by. */
+    fun requireLinkSignIn(
+        operation: BusinessOperation,
+        attempt: BusinessAttempt,
+        pins: LinkPins,
+    ): LinkIntent {
+        val intent = links.require(operation, pins)
+        requireEntry(attempt)
+        return intent
+    }
+
+    private fun requireEntry(attempt: BusinessAttempt) {
+        people.requireEntry(requireNotNull(BusinessFlowPinsCodec.decode(attempt.pinsJson).entry) { "an attempt pins its entry" }, DENIED)
     }
 
     private fun requireNewcomer(
         operation: BusinessOperation,
         attempt: BusinessAttempt,
-        identity: VerifiedUpstreamIdentity,
+        proof: VerifiedSignInProof,
     ) {
-        if (parts.identity.findIdentityLinkByIssuerSubject(identity.issuer, identity.subject) != null) {
+        if (parts.identity.findIdentityLinkByIssuerSubject(proof.identity.issuer, proof.identity.subject) != null) {
             refuse(DENIED, "identity_already_linked")
         }
         if (!operation.active.onboarding.isRegistered(attempt.request.clientId, attempt.request.resource)) {
@@ -44,36 +78,25 @@ internal class SignInProofStanding(
         }
     }
 
-    private fun requireLink(
+    /** The transition may be over by now; whose session it was about never changes. */
+    private fun requireInitiator(
         attempt: BusinessAttempt,
-        identity: VerifiedUpstreamIdentity,
-        target: SignInProofTarget.TransitionStatus,
+        proof: VerifiedSignInProof,
     ) {
+        val principalId = requireNotNull(proof.principalId) { "a status proof names its person" }
+        val linkId = requireNotNull(proof.identityLinkId) { "a status proof names its link" }
+        val transitionId = requireNotNull(proof.transitionId) { "a status proof names its transition" }
         val link =
             parts.identity
-                .findIdentityLinkByIssuerSubject(identity.issuer, identity.subject)
-                ?.takeIf { it.id == target.identityLinkId && it.principalId == target.principalId }
+                .findIdentityLinkByIssuerSubject(proof.identity.issuer, proof.identity.subject)
+                ?.takeIf { it.id == linkId && it.principalId == principalId }
                 ?: refuse(DENIED, "link_mismatch")
         people.requireUsable(link, attempt.request.entry.providerId, DENIED)
-    }
-
-    /** The signed-in session the second identity is for, whole and unchanged since the person asked for the link. */
-    private fun requireSession(
-        operation: BusinessOperation,
-        attempt: BusinessAttempt,
-        subject: LinkProofSubject,
-    ) {
-        val live = reader.requireLive(operation, parts.signIn.sessions.findForShare(subject.sessionId), DENIED)
-        val row = live.stored.row
-        val same = row.subjectPrincipalId == subject.principalId && row.sessionRevision == subject.sessionRevision
-        if (!same || row.clientId != attempt.request.clientId || row.origin != attempt.request.origin) refuse(DENIED, "session_mismatch")
-        if (live.state !in LINKABLE) refuse(DENIED, "session_not_linkable")
+        val session = parts.signIn.sessions.findByTransition(transitionId)
+        if (session?.row?.isInitiatedBy(principalId, linkId) != true) refuse(DENIED, "transition_mismatch")
     }
 
     private companion object {
         val DENIED = OauthError.ACCESS_DENIED
-
-        /** A session on its way out, or without a person of its own, takes no second identity. */
-        val LINKABLE = setOf(BusinessSessionState.ACTIVE, BusinessSessionState.CHOOSING, BusinessSessionState.NO_ACCESS)
     }
 }

@@ -63,11 +63,16 @@ class OauthAnswers(
         if (resumed) response.addCookie(AttemptCookie.cleared())
         when (outcome) {
             is AuthorizeOutcome.Code -> {
-                leave(response, returnTo(outcome.redirectUri, "code", outcome.code, outcome.state), resumed)
+                leave(response, returnTo(outcome.redirectUri, outcome.state, "code" to outcome.code), resumed)
+            }
+
+            // The attempt cookie stays: the protected completion finds the finished sign-in by it.
+            is AuthorizeOutcome.LinkCompleted -> {
+                leave(response, returnTo(outcome.redirectUri, outcome.state), resumed)
             }
 
             is AuthorizeOutcome.Return -> {
-                leave(response, returnTo(outcome.redirectUri, "error", outcome.error.code, outcome.state), resumed)
+                leave(response, returnTo(outcome.redirectUri, outcome.state, "error" to outcome.error.code), resumed)
             }
 
             is AuthorizeOutcome.LoginRequired -> {
@@ -93,13 +98,12 @@ class OauthAnswers(
     /** The registered return is kept as it is; only the answer is appended, with the issuer that gives it (RFC 9207). */
     private fun returnTo(
         redirectUri: String,
-        name: String,
-        value: String,
         state: String,
+        answer: Pair<String, String>? = null,
     ): String {
         val start = if ('?' in redirectUri) "&" else "?"
         return redirectUri + start +
-            listOf(name to value, "state" to state, "iss" to issuer).joinToString("&") { (key, text) ->
+            listOfNotNull(answer, "state" to state, "iss" to issuer).joinToString("&") { (key, text) ->
                 "$key=${UriUtils.encode(text, Charsets.UTF_8)}"
             }
     }

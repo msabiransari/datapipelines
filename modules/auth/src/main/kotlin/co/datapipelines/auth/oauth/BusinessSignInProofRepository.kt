@@ -41,7 +41,8 @@ class SignInProofSecrets(
 class StoredSignInProof(
     val row: SignInProofRow,
     val browserDigest: ByteArray,
-    val evidenceSealed: ByteArray,
+    /** Null as soon as the proof was used, closed or found expired; only an issued proof holds it. */
+    val evidenceSealed: ByteArray?,
     val usable: Boolean,
 ) {
     override fun toString(): String = "StoredSignInProof(id=${row.id}, purpose=${row.purpose}, usable=$usable)"
@@ -51,10 +52,11 @@ class StoredSignInProof(
 class BusinessSignInProofRepository(
     private val jdbc: NamedParameterJdbcTemplate,
 ) {
+    /** False when the link sign-in or its intent already gave a proof; nothing is written then. */
     fun insert(
         row: SignInProofRow,
         secrets: SignInProofSecrets,
-    ) {
+    ): Boolean =
         jdbc.update(
             """
             INSERT INTO business_auth.oauth_sign_in_proofs (
@@ -65,6 +67,7 @@ class BusinessSignInProofRepository(
                 :id, :purpose, :digest, :client, :origin, :browser, :provider, :providerRevision, :attempt,
                 :principal, :link, :intent, :sid, :sessionRevision, :transition, :evidence,
                 :keyVersion, :authorizationEpoch, :restoreEpoch, :createdAt, :expiresAt)
+            ON CONFLICT DO NOTHING
             """.trimIndent(),
             MapSqlParameterSource()
                 .addValue("id", row.id)
@@ -88,18 +91,32 @@ class BusinessSignInProofRepository(
                 .addValue("restoreEpoch", row.epochs.restore)
                 .addValue("createdAt", Timestamp.from(row.createdAt))
                 .addValue("expiresAt", Timestamp.from(row.expiresAt)),
-        )
-    }
+        ) == 1
+
+    /** Whether this link sign-in, or the intent it was for, already gave its one proof. */
+    fun hasLinkProof(
+        attemptId: UUID,
+        intentId: UUID,
+    ): Boolean =
+        jdbc.queryForObject(
+            "SELECT EXISTS (SELECT 1 FROM business_auth.oauth_sign_in_proofs " +
+                "WHERE (attempt_id = :attempt AND purpose = 'identity_link') OR intent_id = :intent)",
+            mapOf("attempt" to attemptId, "intent" to intentId),
+            Boolean::class.java,
+        ) == true
 
     fun findByDigest(digest: ByteArray): StoredSignInProof? = query("proof_digest = :key", digest)
 
     fun find(id: UUID): StoredSignInProof? = query("id = :key", id)
 
-    /** Spends an onboarding or link proof once and never after its expiry. A status proof is only ever read. */
+    /**
+     * Spends an onboarding or link proof once and never after its expiry, and erases what it held. A status proof is only
+     * ever read.
+     */
     fun consume(id: UUID): Boolean =
         jdbc.update(
-            "UPDATE business_auth.oauth_sign_in_proofs SET state = 'CONSUMED', consumed_at = pg_catalog.clock_timestamp() " +
-                "WHERE id = :id AND purpose <> 'transition_status' AND $USABLE",
+            "UPDATE business_auth.oauth_sign_in_proofs SET state = 'CONSUMED', consumed_at = pg_catalog.clock_timestamp(), " +
+                "evidence_sealed = NULL WHERE id = :id AND purpose <> 'transition_status' AND $USABLE",
             mapOf("id" to id),
         ) == 1
 

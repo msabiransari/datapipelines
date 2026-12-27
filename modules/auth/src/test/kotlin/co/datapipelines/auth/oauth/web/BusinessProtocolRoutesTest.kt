@@ -169,6 +169,19 @@ class BusinessProtocolRoutesTest {
     }
 
     @Test
+    fun `a finished link sign-in returns with nothing to redeem and keeps the attempt cookie`() {
+        backend.onCallback = { AuthorizeOutcome.LinkCompleted("$RETURN?x=1", "s 1") }
+        val answer = get("/oauth2/business/callback/corp?state=st&code=c", "Cookie" to ATTEMPT)
+        answer.statusCode() shouldBe 302
+        answer.header("Location") shouldBe "$RETURN?x=1&state=s%201&iss=https%3A%2F%2Fdp.example.com"
+        answer.header("Cache-Control").orEmpty() shouldContain "no-store"
+        answer.headers().allValues("Set-Cookie").filter { it.startsWith("__Host-dp_business") }.shouldBeEmpty()
+        backend.onCallback = { AuthorizeOutcome.LinkCompleted(RETURN, "s1") }
+        get("/oauth2/business/callback/corp?state=st&code=c", "Cookie" to ATTEMPT).header("Location") shouldBe
+            "$RETURN?state=s1&iss=https%3A%2F%2Fdp.example.com"
+    }
+
+    @Test
     fun `an unverified return stays on this server and an error of the provider carries no code`() {
         backend.onCallback = { AuthorizeOutcome.Local(OauthError.INVALID_REQUEST) }
         val refused = get("/oauth2/business/callback/corp?state=st&error=access_denied")

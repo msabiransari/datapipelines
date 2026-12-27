@@ -59,7 +59,8 @@ internal class BusinessCodeExchange(
         val code = parts.signIn.codes.findByDigest(OpaqueSecrets.codeDigest(request.code)) ?: refuse(DENIED, "code_unknown")
         val pinned = code.request
         val sameRequest = pinned.clientId == client.clientId && pinned.redirectUri == request.redirectUri && pinned.origin == client.origin
-        if (!sameRequest || pinned.resource != request.resource || !Pkce.matches(request.codeVerifier, pinned.codeChallenge)) {
+        val verified = pinned.codeChallenge?.let { Pkce.matches(request.codeVerifier, it) } == true
+        if (!sameRequest || pinned.resource != request.resource || !verified) {
             refuse(DENIED, "code_mismatch")
         }
         val spent = code.state == OauthCodeState.CONSUMED

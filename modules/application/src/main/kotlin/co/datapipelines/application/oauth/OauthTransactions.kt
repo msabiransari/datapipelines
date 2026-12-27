@@ -36,6 +36,14 @@ internal inline fun <T, R> Step<T>.then(next: (T) -> Step<R>): Step<R> =
         is Step.Unavailable -> this
     }
 
+/** The value of a step that is done; anything else ends the surrounding step the same way. */
+internal fun <T> Step<T>.orStop(): T =
+    when (this) {
+        is Step.Done -> value
+        is Step.Refused -> throw StepStopped(this)
+        is Step.Unavailable -> throw StepStopped(this)
+    }
+
 /** Ends a step from any depth of its checks; the surrounding [OauthTransactions.run] turns it into its [step]. */
 internal class StepStopped(
     val step: Step<Nothing>,
