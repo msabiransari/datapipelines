@@ -241,9 +241,10 @@ class DesignWriter(
             try {
                 coordinator.writeAll(reserved, guard) { result = work() }
             } catch (rejection: RuntimeException) {
-                // As in [settled]: one transaction, so every receipt is COMMITTED or none is; a committed change whose
-                // settlement failed afterwards is answered as the success it is.
-                if (resolve(coordinator, reserved, rejection).any { it != OperationOutcome.COMMITTED } || result == null) {
+                // As in [settled]: one transaction, so every receipt is COMMITTED or none is. One COMMITTED readback proves
+                // the whole change committed (a scope already settled cannot be recovered again and reads as unknown), and a
+                // committed change whose settlement failed afterwards is answered as the success it is.
+                if (resolve(coordinator, reserved, rejection).none { it == OperationOutcome.COMMITTED } || result == null) {
                     throw rejection
                 }
                 return checkNotNull(result)

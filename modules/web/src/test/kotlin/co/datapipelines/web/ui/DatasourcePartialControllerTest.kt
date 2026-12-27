@@ -353,6 +353,32 @@ class DatasourcePartialControllerTest {
     }
 
     @Test
+    fun `1349 - a name registered between the first check and the key is refused under the key and nothing is written`() {
+        every { rules.resolveCreateBinding(any(), any(), any(), any(), any()) } returns workspaceId
+        every { datasources.exists("racer") } returnsMany listOf(false, true)
+
+        val response =
+            controller.register(
+                model,
+                name = "racer",
+                dialect = "postgres",
+                jdbcUrl = "jdbc:postgresql://h/d",
+                credentialKind = "password",
+                username = "u",
+                password = "p",
+                displayName = null,
+                description = null,
+                global = false,
+                readonly = false,
+                params = emptyMap(),
+            ) as ModelAndView
+
+        refusalMessage(response) shouldContain "already exists"
+        verify(exactly = 0) { datasources.save(any(), any()) }
+        verify(exactly = 0) { grants.grantOnRegistration(any(), any(), any()) }
+    }
+
+    @Test
     fun `a member refused by the workspace gate gets the refusal html - not an error page`() {
         every { rules.resolveCreateBinding(any(), any(), any(), any(), any()) } throws
             DatapipelinesException("datasource.workspace_gate", "Members cannot register datasources")

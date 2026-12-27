@@ -179,6 +179,13 @@ class DatasourcePartialController(
             // #1349 A2: the registration and its grant are ONE definition write (one Pages operation over the owner, one
             // metadata transaction), as in DatasourceCreateService: a failure between them commits neither.
             grants.writes.definition(datasource.name, listOf(datasource.ownerWorkspaceId)) {
+                // Rechecked under the datasource key this block holds: a concurrent registration of the same name loses here.
+                if (datasources.exists(datasource.name)) {
+                    throw co.datapipelines.typesystem.DatapipelinesException(
+                        co.datapipelines.pipeline.PipelineErrorCodes.Datasource.DUPLICATE_NAME,
+                        "A datasource named '${datasource.name}' already exists.",
+                    )
+                }
                 datasources.save(datasource, principal.userId)
                 // The registration grant (see the constructor KDoc). Read off the row we BUILT, not
                 // the one save returned: the owner and the name are this method's own decisions, and

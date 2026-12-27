@@ -180,6 +180,25 @@ class DatasourceDefinitionFencePostgresTest {
     }
 
     @Test
+    fun `a multi-workspace change whose settlement fails after its commit is answered as the committed change`() {
+        val before = listOf(committed(owner), committed(grantee))
+        writes.definition(datasource) {
+            val renamed = rename(datasource, "Committed")
+            TransactionSynchronizationManager.registerSynchronization(
+                object : org.springframework.transaction.support.TransactionSynchronization {
+                    override fun afterCommit(): Unit =
+                        throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "injected after the journal commit")
+                },
+            )
+            renamed
+        } shouldBe 1
+        displayName(datasource) shouldBe "Committed"
+        listOf(committed(owner), committed(grantee)) shouldBe before.map { it + 1 }
+        peer.observe(scope(owner)).state shouldBe WorkspacePrefix.State.READY
+        peer.observe(scope(grantee)).state shouldBe WorkspacePrefix.State.READY
+    }
+
+    @Test
     fun `a held or pending affected member refuses before any reservation and nothing is written`() {
         val settlement = WorkspaceSettlement(continuity, peer, transaction, jdbc)
         val pending = settlement.reserve(continuity.pin(grantee), UUID.randomUUID()) {}
