@@ -7,6 +7,7 @@ import co.datapipelines.auth.AuthAttributes
 import co.datapipelines.auth.AuthCache
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRepository
+import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.ClientAddressResolver
 import co.datapipelines.auth.JwtAuthenticationFilter
 import co.datapipelines.auth.JwtProperties
@@ -22,8 +23,10 @@ import co.datapipelines.auth.MfaService
 import co.datapipelines.auth.OidcSuccessHandler
 import co.datapipelines.auth.ProviderSignInGate
 import co.datapipelines.auth.SecretHasher
+import co.datapipelines.auth.SecretSealer
 import co.datapipelines.auth.SystemSignInOpener
 import co.datapipelines.auth.SystemSignOutFilter
+import co.datapipelines.auth.TotpEngine
 import co.datapipelines.auth.User
 import co.datapipelines.auth.UserRepository
 import co.datapipelines.auth.UserService
@@ -68,6 +71,9 @@ internal class LocalSignInApps(
     private val transactions = DataSourceTransactionManager(world.wire)
     private val props = AuthProperties()
     private val audit = AuditLogger(named, ObjectMapper())
+    val sealer = MfaSealer(PlainSeedSealer)
+    private val hasher =
+        mockk<SecretHasher> { every { verify(any(), any()) } answers { firstArg<String>() == PASSWORD_HASH && secondArg<String>() == PASSWORD } }
     val jwt = JwtService(JwtProperties(Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES).also(SecureRandom()::nextBytes))), props)
     val users = UserRepository(named)
     val ceremonies = SystemCeremonyRepository(named)
@@ -105,8 +111,8 @@ internal class LocalSignInApps(
                 userRepository = users,
                 authCache = cache,
                 localPasswordService = mockk<LocalPasswordService>(),
-                secretHasher = mockk<SecretHasher>(),
-                sealer = mockk<MfaSealer>(),
+                secretHasher = hasher,
+                sealer = sealer,
                 loginCompletion = completion,
                 admissionLimiter = { _, _, _ -> AuthAdmissionLimiter.Decision.Allowed },
                 auditLogger = audit,
@@ -133,7 +139,8 @@ internal class LocalSignInApps(
             val response = MockHttpServletResponse()
             clearSecurityContext()
             try {
-                return Judged(filter.judge(request, response), request.getAttribute(AuthAttributes.AUTH_ERROR), response)
+                val session = filter.judge(request, response)
+                return Judged(session, request.getAttribute(AuthAttributes.AUTH_ERROR), response, principal())
             } finally {
                 clearSecurityContext()
             }
@@ -161,6 +168,7 @@ internal class LocalSignInApps(
         val session: ManagementSession,
         val error: Any?,
         val response: MockHttpServletResponse,
+        val principal: AuthenticatedPrincipal?,
     ) {
         /** Whether the answer cleared the session cookie. */
         val cleared: Boolean get() = response.cookies.any { it.name == SESSION && it.maxAge == 0 }
@@ -172,7 +180,15 @@ internal class LocalSignInApps(
      * than by a compile dependency the module does not otherwise need.
      */
     private fun clearSecurityContext() {
-        Class.forName("org.springframework.security.core.context.SecurityContextHolder").getMethod("clearContext").invoke(null)
+        Class.forName("$SECURITY.context.SecurityContextHolder").getMethod("clearContext").invoke(null)
+    }
+
+    /** The principal the request filter left in the thread-bound context, read by name as [clearSecurityContext] is. */
+    private fun principal(): AuthenticatedPrincipal? {
+        val context = Class.forName("$SECURITY.context.SecurityContextHolder").getMethod("getContext").invoke(null)
+        val authentication =
+            Class.forName("$SECURITY.context.SecurityContext").getMethod("getAuthentication").invoke(context) ?: return null
+        return Class.forName("$SECURITY.Authentication").getMethod("getPrincipal").invoke(authentication) as? AuthenticatedPrincipal
     }
 
     fun user(id: UUID): User = requireNotNull(users.findById(id)) { "no user $id" }
@@ -206,6 +222,46 @@ internal class LocalSignInApps(
         )
     }
 
+    /**
+     * Enrols [member] as the shipped activation does (the enrolment write itself, without the administrator's enrolment
+     * authorization that precedes it), then moves the factor to [epoch]. Returns the seed, for current codes.
+     */
+    fun enrol(
+        member: UUID,
+        epoch: Int = 1,
+    ): String {
+        val seed = TotpEngine.generateBase32Seed()
+        val sealed = sealer.seal(member, seed)
+        val now = Instant.now()
+        local.repository.activateNewAuthenticator(member, sealed.ciphertext, sealed.keyVersion, TotpEngine.stepFor(now) - 2, now)
+        world.owner.update("UPDATE public.member_authenticators SET epoch = ? WHERE member_id = ?", epoch, member)
+        return seed
+    }
+
+    /** The code [seed] shows now. */
+    fun currentCode(seed: String): String = TotpEngine.codeAt(seed, TotpEngine.stepFor(Instant.now()))
+
+    /** Gives [member] the local password [PASSWORD], so a replacement can ask for fresh primary proof. */
+    fun password(member: UUID) {
+        world.owner.update("UPDATE public.users SET password_hash = ? WHERE id = ?", PASSWORD_HASH, member)
+    }
+
+    /** A session cookie with MFA at [epoch] under a fresh record of that kind, as a challenge completed at [epoch] issues. */
+    fun mfaCookie(
+        member: UUID,
+        epoch: Int,
+    ): String {
+        val now = Instant.now()
+        return jwt.issue(
+            user = user(member),
+            mfaAtEpochSeconds = now.epochSecond,
+            mfaEpoch = epoch,
+            primaryAtEpochSeconds = now.epochSecond,
+            expiresAtMillis = now.plus(Duration.ofHours(1)).toEpochMilli(),
+            ceremonyId = SharedPostgres.openSignIn(world.owner, member, epoch),
+        )
+    }
+
     /** The stored sign-in record: its member, its two account columns and its state. */
     fun record(id: UUID): Map<String, Any?> =
         world.owner.queryForMap(
@@ -219,5 +275,21 @@ internal class LocalSignInApps(
     companion object {
         const val SESSION = OidcSuccessHandler.SESSION_COOKIE
         private const val SECRET_BYTES = 32
+        private const val SECURITY = "org.springframework.security.core"
+        const val PASSWORD = "local-sign-in-password"
+        private const val PASSWORD_HASH = "local-sign-in-hash"
+    }
+
+    /** Seals a seed as its version byte followed by its text: the replacement path opens what it sealed, nothing more. */
+    private object PlainSeedSealer : SecretSealer {
+        override fun seal(
+            plaintext: String,
+            aad: String,
+        ): ByteArray = byteArrayOf(1) + plaintext.toByteArray()
+
+        override fun open(
+            sealed: ByteArray,
+            aad: String,
+        ): String = String(sealed.copyOfRange(1, sealed.size))
     }
 }

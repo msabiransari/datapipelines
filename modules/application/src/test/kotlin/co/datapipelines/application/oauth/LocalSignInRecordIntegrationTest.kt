@@ -13,16 +13,10 @@ import co.datapipelines.auth.SessionInvalidException
 import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.ManagementSession
 import co.datapipelines.auth.oauth.OauthError
-import co.datapipelines.auth.oauth.OauthRevocationRepository
-import co.datapipelines.auth.oauth.OauthSide
-import co.datapipelines.auth.oauth.OpaqueSecrets
-import co.datapipelines.auth.oauth.PresentedSignIn
 import co.datapipelines.auth.oauth.SignInPin
 import co.datapipelines.auth.oauth.SystemSignOut
 import co.datapipelines.auth.oauth.TokenOutcome
 import co.datapipelines.authorization.SystemGrantVerdict
-import co.datapipelines.authorization.SystemUseTarget
-import co.datapipelines.authorization.WriteChannel
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.nulls.shouldBeNull
@@ -47,6 +41,7 @@ import java.util.UUID
 class LocalSignInRecordIntegrationTest {
     private val apps = LocalSignInApps()
     private val world = apps.world
+    private val checks = LocalSignInChecks(apps)
     private val refusals = ListAppender<ILoggingEvent>().also { it.start() }
 
     init {
@@ -73,7 +68,7 @@ class LocalSignInRecordIntegrationTest {
 
     @Test
     fun `a sign-in without a code is recorded with its revocation epoch and admitted only by the local application`() {
-        val sibling = mfaSibling()
+        val sibling = checks.Sibling()
         members().forEach { (label, member) ->
             withClue(label) { signInWithoutCode(member.first, member.second, sibling) }
         }
@@ -82,7 +77,7 @@ class LocalSignInRecordIntegrationTest {
     private fun signInWithoutCode(
         member: UUID,
         r: Int,
-        sibling: Sibling,
+        sibling: LocalSignInChecks.Sibling,
     ) {
         apps.requiring.signInWithoutCode(member).shouldBeNull()
         val session = apps.local.signInWithoutCode(member).shouldNotBeNull()
@@ -101,10 +96,10 @@ class LocalSignInRecordIntegrationTest {
 
         val presented = apps.local.presented(session.jwt).shouldNotBeNull()
         presented.pin shouldBe SignInPin(member, record, null, r)
-        val first = code(apps.local, presented)
-        val second = code(apps.local, presented)
+        val first = checks.code(apps.local, presented)
+        val second = checks.code(apps.local, presented)
         val grant = world.bearer(apps.local.replica.backend.token(world.codeRequest(first), CORRELATION))
-        verify(apps.local, grant).shouldBeInstanceOf<SystemGrantVerdict.Active>()
+        checks.verify(apps.local, grant).shouldBeInstanceOf<SystemGrantVerdict.Active>()
         world.count("oauth_grants", "subject_user_id = '$member' AND factor_epoch IS NULL AND revocation_epoch = $r") shouldBe 1
 
         val judged = apps.requiring.judge(session.jwt)
@@ -123,11 +118,11 @@ class LocalSignInRecordIntegrationTest {
         world.count("oauth_codes", "member_id = '$member' AND state = 'ISSUED'") shouldBe 1
         world.count("oauth_families", "subject_user_id = '$member'") shouldBe families
         world.count("oauth_revocations", "subject_user_id = '$member'") shouldBe 0
-        verify(apps.requiring, grant) shouldBe SystemGrantVerdict.Refused("sign_in_not_live")
+        checks.verify(apps.requiring, grant) shouldBe SystemGrantVerdict.Refused("sign_in_not_live")
         sibling.admittedByBoth()
 
         world.bearer(apps.local.replica.backend.token(world.codeRequest(second), CORRELATION))
-        verify(apps.local, grant).shouldBeInstanceOf<SystemGrantVerdict.Active>()
+        checks.verify(apps.local, grant).shouldBeInstanceOf<SystemGrantVerdict.Active>()
     }
 
     @Test
@@ -135,12 +130,12 @@ class LocalSignInRecordIntegrationTest {
         val member = apps.member()
         val session = apps.local.signInWithoutCode(member).shouldNotBeNull()
         val presented = apps.local.presented(session.jwt).shouldNotBeNull()
-        val grant = world.bearer(apps.local.replica.backend.token(world.codeRequest(code(apps.local, presented)), CORRELATION))
+        val grant = world.bearer(apps.local.replica.backend.token(world.codeRequest(checks.code(apps.local, presented)), CORRELATION))
 
         apps.factor(member, epoch = 1)
 
         apps.local.presented(session.jwt) shouldBe presented
-        verify(apps.local, grant).shouldBeInstanceOf<SystemGrantVerdict.Active>()
+        checks.verify(apps.local, grant).shouldBeInstanceOf<SystemGrantVerdict.Active>()
         apps.record(presented.pin.ceremonyId)["state"] shouldBe "LIVE"
     }
 
@@ -153,11 +148,11 @@ class LocalSignInRecordIntegrationTest {
                 .shouldBeInstanceOf<AuthorizeOutcome.LoginRequired>()
         val session = apps.local.signInWithoutCode(member, waiting.locator).shouldNotBeNull()
         val presented = apps.local.presented(session.jwt).shouldNotBeNull()
-        attemptState(waiting.locator) shouldBe "PENDING"
+        checks.attemptState(waiting.locator) shouldBe "PENDING"
 
         apps.requiring.replica.backend.resume(waiting.locator, apps.requiring.presented(session.jwt)) shouldBe
             AuthorizeOutcome.NothingToResume
-        attemptState(waiting.locator) shouldBe "PENDING"
+        checks.attemptState(waiting.locator) shouldBe "PENDING"
         world.count("oauth_codes", "member_id = '$member'") shouldBe 0
 
         apps.local.replica.backend
@@ -174,8 +169,8 @@ class LocalSignInRecordIntegrationTest {
                 val member = apps.member()
                 val session = apps.local.signInWithoutCode(member).shouldNotBeNull()
                 val presented = apps.local.presented(session.jwt).shouldNotBeNull()
-                val grant = world.bearer(apps.local.replica.backend.token(world.codeRequest(code(apps.local, presented)), CORRELATION))
-                verify(apps.local, grant).shouldBeInstanceOf<SystemGrantVerdict.Active>()
+                val grant = world.bearer(apps.local.replica.backend.token(world.codeRequest(checks.code(apps.local, presented)), CORRELATION))
+                checks.verify(apps.local, grant).shouldBeInstanceOf<SystemGrantVerdict.Active>()
 
                 val ended = at.logout(session.jwt).shouldBeInstanceOf<SystemSignOut.Outcome.Ended>()
                 at.logout(session.jwt) shouldBe SystemSignOut.Outcome.Joined(ended.receiptId)
@@ -188,7 +183,7 @@ class LocalSignInRecordIntegrationTest {
                 world.count("audit_log", "event = 'auth.logout' AND user_id = '$member'") shouldBe 1
                 apps.both.forEach { app ->
                     app.presented(session.jwt).shouldBeNull()
-                    verify(app, grant).shouldBeInstanceOf<SystemGrantVerdict.Refused>()
+                    checks.verify(app, grant).shouldBeInstanceOf<SystemGrantVerdict.Refused>()
                 }
             }
         }
@@ -196,7 +191,7 @@ class LocalSignInRecordIntegrationTest {
 
     @Test
     fun `a recovery from either application and a host bootstrap end every record of the member, with or without a factor row`() {
-        val sibling = mfaSibling()
+        val sibling = checks.Sibling()
         val endings =
             apps.both.map { by -> "recovery at ${by.mode}" to { m: UUID -> by.mfa.recoverMember(m, sibling.member, ADMIN) } } +
                 ("host bootstrap" to { m: UUID -> apps.local.mfa.recoverMember(m, null, MfaService.ISSUED_VIA_HOST_BOOTSTRAP) })
@@ -204,14 +199,14 @@ class LocalSignInRecordIntegrationTest {
             endings.forEach { (label, end) ->
                 withClue("r = $r, $label") {
                     val member = apps.member().also { if (r > 0) apps.factor(it, epoch = r) }
-                    val held = holdings(member)
-                    verify(apps.local, held.grant).shouldBeInstanceOf<SystemGrantVerdict.Active>()
+                    val held = checks.holdings(member)
+                    checks.verify(apps.local, held.grant).shouldBeInstanceOf<SystemGrantVerdict.Active>()
 
                     end(member).shouldNotBeNull()
 
-                    verify(apps.local, held.grant).shouldBeInstanceOf<SystemGrantVerdict.Refused>()
-                    settle()
-                    held.ended(if (r == 0) 1 else r + 1)
+                    checks.verify(apps.local, held.grant).shouldBeInstanceOf<SystemGrantVerdict.Refused>()
+                    checks.settle()
+                    held.ended(retired = r)
                     sibling.admittedByBoth()
                 }
             }
@@ -236,91 +231,6 @@ class LocalSignInRecordIntegrationTest {
         }
     }
 
-    /** What a member signed in without a code holds: a pending attempt, an unspent code, a live grant and its record. */
-    private inner class Holdings(
-        val member: UUID,
-        val record: UUID,
-        val grant: String,
-        val locator: String,
-    ) {
-        /** Everything above is ended by one settled receipt of a factor change to [epoch]. */
-        fun ended(epoch: Int) {
-            apps.record(record).let {
-                it["state"] shouldBe "CLOSED"
-                it["close_cause"] shouldBe "factor_reset"
-            }
-            attemptState(locator) shouldBe "REFUSED"
-            world.count("oauth_codes", "member_id = '$member' AND state <> 'CLOSED' AND state <> 'CONSUMED'") shouldBe 0
-            world.count("oauth_families", "subject_user_id = '$member' AND state = 'OPEN'") shouldBe 0
-            world.count("oauth_system_origin_authorities", "member_id = '$member' AND state = 'LIVE'") shouldBe 0
-            world.count(
-                "oauth_revocations",
-                "subject_user_id = '$member' AND trigger_kind = 'factor_reset' AND retired_factor_epoch = ${epoch - 1} AND state = 'SETTLED'",
-            ) shouldBe 1
-        }
-    }
-
-    /** Signs [member] in without a code from a waiting request, which stays bound and pending, and takes a grant and a code. */
-    private fun holdings(member: UUID): Holdings {
-        val waiting =
-            apps.local.replica.backend
-                .authorize(world.authorizeRequest(), null)
-                .shouldBeInstanceOf<AuthorizeOutcome.LoginRequired>()
-        val session = apps.local.signInWithoutCode(member, waiting.locator).shouldNotBeNull()
-        val presented = apps.local.presented(session.jwt).shouldNotBeNull()
-        val grant = world.bearer(apps.local.replica.backend.token(world.codeRequest(code(apps.local, presented)), CORRELATION))
-        code(apps.local, presented)
-        attemptState(waiting.locator) shouldBe "PENDING"
-        return Holdings(member, presented.pin.ceremonyId, grant, waiting.locator)
-    }
-
-    /** One turn of the closure worker over the System receipts. */
-    private fun settle() {
-        world.fixture.assembly.oauthMaintenance(listOf(OauthRevocationRepository(world.fixture.jdbc, OauthSide.SYSTEM))).runOnce()
-    }
-
-    /** A member signed in with MFA at epoch 1, admitted by both applications: the untouched control of every cross-mode step. */
-    private inner class Sibling {
-        val member: UUID = apps.member().also { apps.factor(it, epoch = 1) }
-        private val signIn =
-            PresentedSignIn(
-                SignInPin(member, co.datapipelines.application.SharedPostgres.openSignIn(world.owner, member), 1),
-                LoginMethod.PWD,
-                null,
-                null,
-            )
-        private val grant = world.bearer(apps.local.replica.backend.token(world.codeRequest(code(apps.local, signIn)), CORRELATION))
-
-        fun admittedByBoth() =
-            apps.both.forEach { withClue("sibling at ${it.mode}") { verify(it, grant).shouldBeInstanceOf<SystemGrantVerdict.Active>() } }
-    }
-
-    private fun mfaSibling() = Sibling()
-
-    private fun code(
-        at: LocalSignInApps.App,
-        signIn: PresentedSignIn,
-    ): String = at.replica.backend.authorize(world.authorizeRequest(), signIn).shouldBeInstanceOf<AuthorizeOutcome.Code>().code
-
-    private fun verify(
-        at: LocalSignInApps.App,
-        bearer: String,
-    ): SystemGrantVerdict =
-        SystemGrantVerification(at.replica.parts).verify(
-            bearer,
-            SystemOauthWorld.RESOURCE,
-            SystemUseTarget(world.workspace, "dashboard-1", 1, WriteChannel.REST, "dashboard.op"),
-            SystemOauthWorld.READ,
-        )
-
-    private fun attemptState(locator: String): String? =
-        world.owner
-            .queryForList(
-                "SELECT state FROM public.oauth_attempts WHERE locator_digest = ?",
-                String::class.java,
-                OpaqueSecrets.locatorDigest(locator),
-            ).singleOrNull()
-
     private fun verifiedDetails(member: UUID): List<String?> =
         world.owner.queryForList(
             "SELECT details_json ->> '${MfaLoginCompletion.AUTHENTICATOR_VERIFIED_DETAIL}' FROM public.audit_log " +
@@ -338,7 +248,7 @@ class LocalSignInRecordIntegrationTest {
     private companion object {
         const val ACTIVE_EPOCH = 3
         const val RESET_EPOCH = 2
-        const val CORRELATION = "local-sign-in"
+        const val CORRELATION = LocalSignInChecks.CORRELATION
         const val ADMIN = MfaService.ISSUED_VIA_ADMIN_RECOVERY
     }
 }
