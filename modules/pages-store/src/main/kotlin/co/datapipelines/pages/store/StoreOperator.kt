@@ -1,5 +1,6 @@
 package co.datapipelines.pages.store
 
+import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.witness.CustodyFile
 import co.datapipelines.pages.witness.EnrollmentPhase
 import co.datapipelines.pages.witness.EnrollmentRecord
@@ -38,6 +39,13 @@ internal class StoreOperator(
             throw StoreRefusal(StoreFailure.REQUIRED)
         }
         verifyActive(record)
+        if (action is StoreAction.Hold) {
+            val hold =
+                WorkspaceHold(
+                    backend.workspaces,
+                ) { scope -> StockMetadata.read(profile, mounts) { WorkspaceObservation.inspect(it, scope) } }
+            return hold.apply(ContinuityScope(profile.installation, action.workspace))
+        }
         if (action is StoreAction.Successor) {
             val current = record.bindings.keys.filterTo(mutableSetOf()) { it.installationId == profile.installation }
             SuccessorDispatch(mounts).dispatch(args, profile, current)

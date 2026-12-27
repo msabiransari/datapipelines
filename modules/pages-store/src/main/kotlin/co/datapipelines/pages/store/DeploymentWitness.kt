@@ -9,6 +9,7 @@ import co.datapipelines.pages.witness.WitnessHead
 import co.datapipelines.pages.witness.WitnessIdentity
 import co.datapipelines.pages.witness.WitnessKind
 import co.datapipelines.pages.witness.WitnessLocation
+import co.datapipelines.pages.witness.WorkspaceAuthority
 import org.postgresql.ds.PGSimpleDataSource
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -20,6 +21,7 @@ import kotlin.system.exitProcess
 internal class DeploymentWitness(
     val identity: WitnessIdentity,
     val seed: EnrollmentSeed,
+    val workspaces: WorkspaceAuthority,
     val read: () -> WitnessEntry?,
     private val replay: ((WitnessEntry) -> Unit) -> WitnessHead,
 ) {
@@ -64,7 +66,7 @@ internal class DeploymentWitness(
                 is WitnessLocation.Directory -> {
                     require(pins.keys == COMMON)
                     DirectoryWitness(coordinates.path, identity).let {
-                        DeploymentWitness(identity, EnrollmentSeed(it), it::enrollmentHead, it::replay)
+                        DeploymentWitness(identity, EnrollmentSeed(it), WorkspaceAuthority(it), it::enrollmentHead, it::replay)
                     }
                 }
 
@@ -80,7 +82,7 @@ internal class DeploymentWitness(
                         PostgresWitness(
                             source(coordinates, name, password),
                             pin,
-                        ).let { DeploymentWitness(identity, EnrollmentSeed(it), it::enrollmentHead, it::replay) }
+                        ).let { DeploymentWitness(identity, EnrollmentSeed(it), WorkspaceAuthority(it), it::enrollmentHead, it::replay) }
                     }
                 }
             }

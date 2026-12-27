@@ -2,6 +2,7 @@ package co.datapipelines.pages.store
 
 import co.datapipelines.pages.OperationalInventory
 import org.postgresql.ds.PGSimpleDataSource
+import java.sql.Connection
 
 /** One snapshot under host exclusion. This is additional evidence, never proof of an unused deployment on its own. */
 internal object StockMetadata {
@@ -11,8 +12,22 @@ internal object StockMetadata {
         profile: StoreProfile,
         mounts: MountedCredentials,
     ) {
+        read(profile, mounts) { db ->
+            try {
+                OperationalInventory.requireEmpty(db)
+            } catch (_: IllegalStateException) {
+                throw StoreRefusal(StoreFailure.HOLD)
+            }
+        }
+    }
+
+    fun <T> read(
+        profile: StoreProfile,
+        mounts: MountedCredentials,
+        query: (Connection) -> T,
+    ): T {
         val target = profile.metadata.database
-        mounts.login(CredentialPurpose.METADATA, profile.metadata.operator) { user, password ->
+        return mounts.login(CredentialPurpose.METADATA, profile.metadata.operator) { user, password ->
             val source =
                 PGSimpleDataSource().apply {
                     serverNames = arrayOf(target.host)
@@ -25,10 +40,12 @@ internal object StockMetadata {
                 }
             source.getConnection(user, password).use { db ->
                 db.isReadOnly = true
+                db.transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ
+                db.autoCommit = false
                 try {
-                    OperationalInventory.requireEmpty(db)
-                } catch (_: IllegalStateException) {
-                    throw StoreRefusal(StoreFailure.HOLD)
+                    query(db)
+                } finally {
+                    db.rollback()
                 }
             }
         }
