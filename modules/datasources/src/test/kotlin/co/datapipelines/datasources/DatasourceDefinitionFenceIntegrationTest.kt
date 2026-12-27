@@ -98,7 +98,11 @@ class DatasourceDefinitionFenceIntegrationTest {
         ) shouldBe 1
     }
 
-    private fun workspace(): UUID = insert("workspaces", "INSERT INTO workspaces(id, name, display_name) VALUES (CAST(:id AS uuid), 'f-' || :id, 'F')")
+    private fun workspace(): UUID =
+        insert(
+            "workspaces",
+            "INSERT INTO workspaces(id, name, display_name) VALUES (CAST(:id AS uuid), 'f-' || :id, 'F')",
+        )
 
     private fun insert(
         table: String,
