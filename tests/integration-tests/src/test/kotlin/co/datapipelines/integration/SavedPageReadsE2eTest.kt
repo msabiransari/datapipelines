@@ -3,6 +3,7 @@ package co.datapipelines.integration
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesPresentations
 import co.datapipelines.pages.PagesTextKey
+import co.datapipelines.pipeline.AuthoringGuard
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
@@ -50,7 +51,7 @@ class SavedPageReadsE2eTest : SharedOneProviderOidcE2eBase() {
 
     @Test
     fun `a viewer browses only the selected workspace and malformed version pins never disclose the saved design`() {
-        val (session, seed) = reader()
+        val (session, seed) = savedReader(dataSource, context)
         val detail = readAs(session, seed.detail)
         detail.statusCode() shouldBe 200
         detail.asString() shouldContain seed.digest
@@ -95,33 +96,24 @@ class SavedPageReadsE2eTest : SharedOneProviderOidcE2eBase() {
         .accept(accept)
         .get(url)
 
-    private data class Reader(
-        val session: String,
-        val seed: SavedRoutes,
-        val actor: UUID,
-    )
-
-    private fun reader(): Reader {
-        val sql = JdbcTemplate(dataSource)
-        val actor = UUID.randomUUID()
-        val workspace = UUID.randomUUID()
-        val email = "$actor@private.test"
-        sql.update("INSERT INTO workspaces (id, name, display_name) VALUES (?, ?, 'Private')", workspace, "w-$workspace")
-        sql.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active) VALUES (?, ?, 'Reader', 'test', ?, TRUE)",
-            actor,
-            email,
-            actor.toString(),
-        )
-        sql.update("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'viewer')", workspace, actor)
-        val session = E2eSession.jwt(SharedApp.jwtSecret, actor.toString(), email, workspace = "w-$workspace")
-        val seed = SavedPageFixture(context).seed(workspace.toString(), actor.toString())
-        return Reader(session, seed, actor)
+    @Test
+    fun `unrestricted viewers on an authoring deployment can read drafts`() {
+        context.getBean(AuthoringGuard::class.java).developmentPosture shouldBe true
+        val (session, seed, actor) = savedReader(dataSource, context)
+        val fixture = SavedPageFixture(context)
+        val draft = fixture.draft(seed.address.workspaceId, actor)
+        val next = fixture.draft(seed.address.workspaceId, actor, seed)
+        readAs(session, draft.root).asString() shouldContain draft.name
+        readAs(session, draft.detail).statusCode() shouldBe 200
+        readAs(session, "${draft.detail}?version=1").statusCode() shouldBe 200
+        standalone(readAs(session, draft.sample), 200)
+        readAs(session, "${next.detail}?version=2").statusCode() shouldBe 200
+        standalone(readAs(session, next.sample), 200)
     }
 
     @Test
     fun `the saved version pins the private document and the next read observes a revoked membership`() {
-        val (session, seed, actor) = reader()
+        val (session, seed, actor) = savedReader(dataSource, context)
         val sql = JdbcTemplate(dataSource)
         val workspace = seed.address.workspaceId
         val route = seed.detail
@@ -182,4 +174,31 @@ class SavedPageReadsE2eTest : SharedOneProviderOidcE2eBase() {
         response.getHeader("Cache-Control") shouldBe "private, no-store"
         response.asString() shouldNotContain "<script"
     }
+}
+
+internal data class SavedReader(
+    val session: String,
+    val seed: SavedRoutes,
+    val actor: UUID,
+)
+
+internal fun savedReader(
+    dataSource: DataSource,
+    context: org.springframework.context.ApplicationContext,
+): SavedReader {
+    val sql = JdbcTemplate(dataSource)
+    val actor = UUID.randomUUID()
+    val workspace = UUID.randomUUID()
+    val email = "$actor@private.test"
+    sql.update("INSERT INTO workspaces (id, name, display_name) VALUES (?, ?, 'Private')", workspace, "w-$workspace")
+    sql.update(
+        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active) VALUES (?, ?, 'Reader', 'test', ?, TRUE)",
+        actor,
+        email,
+        actor.toString(),
+    )
+    sql.update("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'viewer')", workspace, actor)
+    val session = E2eSession.jwt(SharedApp.jwtSecret, actor.toString(), email, workspace = "w-$workspace")
+    val seed = SavedPageFixture(context).seed(workspace.toString(), actor.toString())
+    return SavedReader(session, seed, actor)
 }

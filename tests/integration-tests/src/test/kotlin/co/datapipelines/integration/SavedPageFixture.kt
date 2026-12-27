@@ -38,6 +38,25 @@ internal class SavedPageFixture(
         return SavedRoutes(address, release(address, UUID.fromString(actor)))
     }
 
+    fun draft(
+        workspace: UUID,
+        actor: UUID,
+        released: SavedRoutes? = null,
+    ): SavedRoutes {
+        val address = released?.address ?: DesignAddress(workspace, DesignKind.PAGE, UUID.randomUUID())
+        val version = if (released == null) 1 else 2
+        val slug = "walk-${address.id}"
+        val source = PagesAuthorityFixtures.staticPage("/$slug").toString(Charsets.UTF_8).replace("About", slug)
+        val body = if (released == null) source else source.replace("Welcome", "Updated")
+        val commands = DesignCommands(writer, compilation, compatibility, true, ProtectedSelectionPort { SelectionDecision.Allowed })
+        commands.save(DesignEdit(address, actor, null), body.toByteArray(Charsets.UTF_8))
+        val digest =
+            dataSource.connection.use {
+                requireNotNull(PostgresDesignRepository(it, compatibility, false).find(address, version)).digest
+            }
+        return SavedRoutes(address, digest, version)
+    }
+
     /** P2 release is a fixture boundary. Everything from the HTTP read on uses the stock beans. */
     private fun release(
         address: DesignAddress,
@@ -60,11 +79,12 @@ internal class SavedPageFixture(
 internal data class SavedRoutes(
     val address: DesignAddress,
     val digest: String,
+    val version: Int = 1,
 ) {
     val name = "walk-${address.id}"
     val root = "/pages-admin/${address.workspaceId}/pages"
     val detail = "$root/${address.id}"
-    val query = "?version=1&hash=$digest"
+    val query = "?version=$version&hash=$digest"
     val sample = "$detail/sample$query"
     val tree = "/api/system/v1/workspaces/${address.workspaceId}/pages/tree"
 
