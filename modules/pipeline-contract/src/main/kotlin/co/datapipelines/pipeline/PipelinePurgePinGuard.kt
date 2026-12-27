@@ -126,7 +126,7 @@ class PipelinePurgePinGuard(
                     ).joinToString(" and ") +
                     "; discard or repoint them first.",
             details =
-                buildMap {
+                buildMap<String, Any> {
                     put("pipeline_id", record.id.toString())
                     put("version", version)
                     put(
@@ -139,14 +139,7 @@ class PipelinePurgePinGuard(
                             )
                         },
                     )
-                    // #1349 P-11: a concealed reference is admitted only as this flag, never by identity or count.
-                    if (pinners.pages.concealed) put("pins_hidden", true)
-                    if (pinners.pages.visible.isNotEmpty()) {
-                        put(
-                            "referencing_pages",
-                            pinners.pages.visible.map { mapOf("page_id" to it.pageId.toString(), "version" to it.version) },
-                        )
-                    }
+                    putPages(pinners.pages)
                     if (pinners.dashboards.isNotEmpty()) {
                         put(
                             "referencing_dashboards",
@@ -174,4 +167,15 @@ class PipelinePurgePinGuard(
                     }
                 },
         )
+
+    /**
+     * The page part of [pinned]'s details: `referencing_pages` for visible versions only, and (#1349 P-11) a concealed
+     * reference admitted only as `pins_hidden`, never by identity or count.
+     */
+    private fun MutableMap<String, Any>.putPages(pages: PageBlockers) {
+        if (pages.concealed) put("pins_hidden", true)
+        if (pages.visible.isNotEmpty()) {
+            put("referencing_pages", pages.visible.map { mapOf("page_id" to it.pageId.toString(), "version" to it.version) })
+        }
+    }
 }
