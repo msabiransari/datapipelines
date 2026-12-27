@@ -178,7 +178,7 @@ PY
 pages_stock_boot() (
   set -euo pipefail
   local project=${APP_COMPOSE_PROJECT:?} port=${APP_HOST_PORT:?} image=${IMAGE_TAG:?}
-  [[ $project =~ ^dp1348[b-z][a-z0-9]*$ && $port =~ ^127\.0\.0\.1:[1-9][0-9]{3,4}$ ]] ||
+  [[ $project =~ ^dp[0-9]+[b-z][a-z0-9]*$ && $port =~ ^127\.0\.0\.1:[1-9][0-9]{3,4}$ ]] ||
     { echo "Expected a fresh Pages lane project and loopback port" >&2; exit 2; }
   case ${PAGES_PENDING_CONTROLS:-0} in
     0) ;;
@@ -1473,6 +1473,58 @@ verify_pages_stock() {
     python3 -c 'import json, sys; sys.exit(json.load(sys.stdin).get("status") != "UP")'
   echo "$mode stock ready project=$APP_COMPOSE_PROJECT port=$port image=$expected migration=$migration"
 }
+if [[ ${1:-} == --pages-project-guard ]]; then
+  # Stop at the first image lookup. Even a broken project check cannot reach the daemon.
+  # shellcheck source=scripts/lib/docker-stub.sh
+  source scripts/lib/docker-stub.sh
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  write_docker_stub "$work/bin/docker" "$work/calls" <<'FAKE'
+case "$1 $2" in
+  'volume ls'|'ps -aq'|'network ls')
+    if [[ $1 == "$occupied" ]]; then echo occupied; fi
+    exit 0 ;;
+esac
+FAKE
+  export PATH="$work/bin:$PATH" IMAGE_TAG=guard PAGES_PENDING_CONTROLS=0
+  export occupied
+  lane=1349
+  fresh=dp${lane}b
+  loopback=127.0.0.1:9350
+  probe_project() {
+    local status=0
+    : >"$work/calls"
+    APP_COMPOSE_PROJECT=$1 APP_HOST_PORT=$2 bash "$0" --pages-stock-boot >"$work/result" 2>&1 || status=$?
+    if [[ $status != "$3" ]] || ! grep -Fq "$4" "$work/result"; then
+      echo "Unexpected refusal for '$1' on $2 (occupied=${occupied:-none}, exit $status)" >&2
+      exit 1
+    fi
+  }
+  invalid='Expected a fresh Pages lane project and loopback port'
+  occupied=
+  for name in dp "dp$lane" "dp${lane}a" "dp$lane-b" "dp${lane}B" dpb "x$fresh" datapipelines 'two words'; do
+    probe_project "$name" "$loopback" 2 "$invalid"
+    [[ ! -s $work/calls ]]
+  done
+  for port in 8350 0.0.0.0:9350 127.0.0.1:80; do
+    probe_project "$fresh" "$port" 2 "$invalid"
+    [[ ! -s $work/calls ]]
+  done
+  for name in "$fresh" "dp$((lane - 1))zu" dp7c; do
+    probe_project "$name" "$loopback" 97 'docker-stub:'
+    [[ $(head -n 1 "$work/calls") == "volume ls -q --filter name=$name" ]] ||
+      { echo "Missing first volume check for $name" >&2; exit 1; }
+  done
+  for occupied in volume ps network; do
+    probe_project "$fresh" "$loopback" 2 'Project already in use'
+    diff -u - "$work/calls" <<LISTINGS
+volume ls -q --filter name=$fresh
+ps -aq --filter label=com.docker.compose.project=$fresh
+network ls -q --filter label=com.docker.compose.project=$fresh
+LISTINGS
+  done
+  exit 0
+fi
 if [[ ${1:-} == --pages-mode-guard ]]; then
   # Even a broken validator must not be able to start a service from this check.
   # shellcheck source=scripts/lib/docker-stub.sh
@@ -1480,7 +1532,7 @@ if [[ ${1:-} == --pages-mode-guard ]]; then
   work=$(mktemp -d)
   trap 'rm -rf -- "$work"' EXIT
   write_docker_stub "$work/bin/docker" "$work/calls" </dev/null
-  if APP_COMPOSE_PROJECT=dp1348l APP_HOST_PORT=127.0.0.1:39152 PATH="$work/bin:$PATH" DP_PAGES_ADMISSION_MODE=unknown ./app.sh --start --no-build >"$work/result" 2>&1; then
+  if APP_COMPOSE_PROJECT=pagesmodeguard APP_HOST_PORT=127.0.0.1:39152 PATH="$work/bin:$PATH" DP_PAGES_ADMISSION_MODE=unknown ./app.sh --start --no-build >"$work/result" 2>&1; then
     echo "Launcher accepted unknown admission mode" >&2
     exit 1
   fi
