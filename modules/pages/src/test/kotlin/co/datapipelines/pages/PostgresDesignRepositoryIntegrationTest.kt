@@ -20,6 +20,24 @@ class PostgresDesignRepositoryIntegrationTest {
     private val directory by lazy { compile(PagesFixtures.DIRECTORY) }
 
     @Test
+    fun `the serving inventory distinguishes a metadata marker from a restored site missing its anchor`() {
+        transaction { db, _ ->
+            val identity = ContinuityScope(UUID.randomUUID(), workspace)
+            ServingParticipants.captured(db, identity.installationId).isEmpty() shouldBe true
+            val site = UUID.randomUUID()
+            db.createStatement().use { sql ->
+                sql.execute("INSERT INTO sites VALUES ('$site', '$workspace', 'Directory', false, 1, '{}', '{}', NULL)")
+            }
+            ServingParticipants.captured(db, identity.installationId) shouldBe mapOf(workspace to null)
+            val journal = WorkspaceJournal(db)
+            journal.initialize(identity)
+            ServingParticipants.captured(db, identity.installationId) shouldBe mapOf(workspace to journal.observe(identity))
+            shouldThrow<IllegalStateException> { ServingParticipants.captured(db, UUID.randomUUID()) }
+            OperationalInventory.requiresEnrollment(OperationalInventory.populated(db)) shouldBe true
+        }
+    }
+
+    @Test
     fun `the enrolled-only metadata reader needs precisely the five private relations and no effective writes`() {
         val reader = "private_requirements"
         val accessible = listOf("pages", "shapes", "page_versions", "shape_versions", "promotion_staged_version")

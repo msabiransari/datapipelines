@@ -1,13 +1,18 @@
 package co.datapipelines.pages.store
 
+import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.witness.DirectoryWitness
 import co.datapipelines.pages.witness.EnrollmentPhase
 import co.datapipelines.pages.witness.EnrollmentRecord
 import co.datapipelines.pages.witness.RegistryCodec
 import co.datapipelines.pages.witness.RegistryCustodian
+import co.datapipelines.pages.witness.RegistryPin
 import co.datapipelines.pages.witness.RegistryReader
+import co.datapipelines.pages.witness.ServingAdmission
+import co.datapipelines.pages.witness.ServingReceipt
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WitnessIdentity
+import co.datapipelines.pages.witness.WitnessLocation
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
@@ -59,6 +64,7 @@ class StoreOperatorTest {
         val published = Files.readAllBytes(registry)
         published.contentEquals(Files.readAllBytes(shadow)) shouldBe true
         val pin = RegistryReader.pin(RegistryCodec.decode(published))
+        proveReadOnlyStartup(profile, pin)
         val evidence = WitnessCoordinates.document(Files.readAllBytes(authority))
         Files.write(
             authority,
@@ -165,6 +171,58 @@ class StoreOperatorTest {
         "evidence_ref" to "immutable-fixture",
         "reason" to "history unavailable",
     )
+
+    private fun publishReceipt(
+        profile: StoreProfile,
+        pin: RegistryPin,
+    ): ServingReceipt {
+        val location = profile.witness.location
+        val source = shadow.resolveSibling(shadow.fileName.toString() + ".admission")
+        val document =
+            mapOf(
+                "format" to 1L,
+                "installation_id" to profile.installation.toString(),
+                "witness_id" to witness.toString(),
+                "witness_target" to WitnessCoordinates.fields(location),
+                "epoch" to 1L,
+                "admission" to 1L,
+                "generation" to pin.generation,
+                "digest" to pin.digest,
+            )
+        val expected = Files.write(source, WitnessCoordinates.encode(document))
+        shouldThrow<IllegalArgumentException> { ServingReceipt.read(shadow, UUID.randomUUID(), location) }
+        shouldThrow<IllegalArgumentException> { ServingReceipt.read(shadow, profile.installation, WitnessLocation.Directory(root)) }
+        Files.write(source, WitnessCoordinates.encode(document + ("unexpected" to true)))
+        shouldThrow<IllegalArgumentException> { ServingReceipt.read(shadow, profile.installation, location) }
+        Files.write(expected, WitnessCoordinates.encode(document))
+        return ServingReceipt.read(shadow, profile.installation, location)
+    }
+
+    private fun proveReadOnlyStartup(
+        profile: StoreProfile,
+        expected: RegistryPin,
+    ) {
+        val identity = WitnessIdentity(profile.installation, witness)
+        val coordinates = profile.witness.location as WitnessLocation.Directory
+        val build =
+            PagesCapabilities.verifyBuild(
+                requireNotNull(javaClass.getResourceAsStream(PagesCapabilities.RESOURCE)).use { it.readBytes() },
+            )
+        val proof = publishReceipt(profile, expected)
+        proof.identity shouldBe identity
+        val service = ServingAdmission(shadow, proof.pin, proof.identity, coordinates, proof.epoch, proof.admission, proof.directory())
+        var probes = 0
+        val admitted = service.verify(build) { _, _ -> probes++ }
+        service.members(admitted).isEmpty() shouldBe true
+        val outdated = PagesCapabilities.decode("""{"catalogIds":[],"schemas":{},"writers":{}}""".toByteArray())
+        shouldThrow<IllegalStateException> { service.verify(outdated) { _, _ -> probes++ } }
+        probes shouldBe 1
+        val copy = Files.readAllBytes(shadow)
+        shouldThrow<IllegalStateException> { service.verify(build) { _, _ -> Files.write(shadow, copy + 32.toByte()) } }
+        Files.write(shadow, copy)
+        service.verify(build) { _, _ -> probes++ } shouldBe admitted
+        probes shouldBe 2
+    }
 
     private fun fixture(): StoreProfile {
         Files.setPosixFilePermissions(root, PosixFilePermissions.fromString("rwx------"))

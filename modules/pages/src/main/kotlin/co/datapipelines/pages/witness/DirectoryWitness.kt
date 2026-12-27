@@ -82,8 +82,13 @@ class DirectoryWitness(
     fun verifyPrefix(): WitnessHead = replay {}
 
     /** Visit the admitted journal newest first. Publish derived state only after the whole scan succeeds. */
-    fun replay(visit: (WitnessEntry) -> Unit): WitnessHead =
-        exclusive {
+    fun replay(visit: (WitnessEntry) -> Unit): WitnessHead = replay(readOnly = false, visit)
+
+    internal fun replay(
+        readOnly: Boolean,
+        visit: (WitnessEntry) -> Unit,
+    ): WitnessHead =
+        serialized(readOnly) {
             var cursor = current()
             val latest = cursor.head
             visit(cursor)
@@ -166,6 +171,12 @@ class DirectoryWitness(
 
 /** Protected custody probe. The host supplies the pinned real path on a read-only mount with the shared lock inode. */
 object DirectoryReadback {
+    fun replay(
+        location: WitnessLocation.Directory,
+        identity: WitnessIdentity,
+        visit: (WitnessEntry) -> Unit,
+    ): WitnessHead = DirectoryWitness(location.path, identity).replay(readOnly = true, visit)
+
     fun inspect(
         location: WitnessLocation.Directory,
         expected: WitnessIdentity,

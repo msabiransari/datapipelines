@@ -8,6 +8,7 @@ import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.pages.DesignCompilation
 import co.datapipelines.application.pages.DesignPinLookup
 import co.datapipelines.application.pages.DesignWriter
+import co.datapipelines.application.pages.EnrolledStartup
 import co.datapipelines.application.pages.PageReleaseService
 import co.datapipelines.application.pages.SelectionService
 import co.datapipelines.application.pages.ShapeReleaseService
@@ -101,13 +102,21 @@ class PagesAdmissionConfiguration {
     @DependsOnDatabaseInitialization
     fun designCompatibility(
         startup: PagesStartup,
+        properties: PagesProperties,
         jdbc: NamedParameterJdbcTemplate,
         staged: PromotionStagedVersionRepository,
     ): DesignCompatibility {
-        check(!startup.enrolled) { "DP_PAGES_ADMISSION_MODE enrolled requires the unavailable participant verifier." }
-        val admission = DesignCompatibility(startup.verified())
-        admission.verifyStock(jdbc.jdbcOperations)
-        admission.verifyRetained(jdbc.jdbcOperations, staged)
+        val supported = startup.verified()
+        val admission = DesignCompatibility(supported)
+        if (startup.enrolled) {
+            val pins = checkNotNull(properties.enrollment())
+            val custody = EnrolledStartup(pins.installation, pins.target, pins.file)
+            custody.verify(supported, jdbc.jdbcOperations) { admission.verifyRetained(jdbc.jdbcOperations, staged) }
+        } else {
+            check(properties.enrollment() == null)
+            admission.verifyStock(jdbc.jdbcOperations)
+            admission.verifyRetained(jdbc.jdbcOperations, staged)
+        }
         return admission
     }
 }

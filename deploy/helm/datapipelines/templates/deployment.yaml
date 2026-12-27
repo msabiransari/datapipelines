@@ -234,6 +234,10 @@ spec:
               mountPath: {{ required "pages.enrollmentFile must name the registry copy" .Values.pages.enrollmentFile | quote }}
               subPath: enrollment.json
               readOnly: true
+            - name: pages-registry
+              mountPath: {{ printf "%s.admission" .Values.pages.enrollmentFile | quote }}
+              subPath: enrollment.json.admission
+              readOnly: true
             {{- end }}
             {{- if .Values.pages.fleetCapabilitiesFile }}
             - name: pages-fleet
@@ -256,6 +260,8 @@ spec:
             items:
               - key: enrollment.json
                 path: enrollment.json
+              - key: enrollment.json.admission
+                path: enrollment.json.admission
         {{- end }}
         {{- if .Values.pages.fleetCapabilitiesFile }}
         - name: pages-fleet

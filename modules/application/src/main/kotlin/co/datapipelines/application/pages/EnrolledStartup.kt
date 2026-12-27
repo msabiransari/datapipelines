@@ -1,0 +1,92 @@
+package co.datapipelines.application.pages
+
+import co.datapipelines.pages.PagesCapabilities
+import co.datapipelines.pages.ServingParticipants
+import co.datapipelines.pages.witness.PostgresWitness
+import co.datapipelines.pages.witness.ServingAdmission
+import co.datapipelines.pages.witness.ServingReceipt
+import co.datapipelines.pages.witness.WitnessCoordinates
+import co.datapipelines.pages.witness.WitnessEntry
+import co.datapipelines.pages.witness.WitnessHead
+import co.datapipelines.pages.witness.WitnessLocation
+import co.datapipelines.pages.witness.WitnessTarget
+import org.springframework.jdbc.core.ConnectionCallback
+import org.springframework.jdbc.core.JdbcOperations
+import org.springframework.jdbc.datasource.DriverManagerDataSource
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import java.util.UUID
+
+/** The serving role has no custody updater or automatic fallback to deployment credentials. */
+class EnrolledStartup(
+    private val installation: UUID,
+    private val target: WitnessTarget,
+    private val registry: Path,
+    private val witnessMount: Path = Path.of("/run/secrets/dp-pages/witness"),
+) {
+    fun verify(
+        fleet: PagesCapabilities,
+        metadata: JdbcOperations,
+        verifyInventory: () -> Unit,
+    ): WitnessHead {
+        val proof = ServingReceipt.read(registry, installation, target.location)
+        val admission =
+            ServingAdmission(
+                registry,
+                proof.pin,
+                proof.identity,
+                proof.witness,
+                proof.epoch,
+                proof.admission,
+                replay(proof),
+            )
+        val participants =
+            ServingParticipants {
+                checkNotNull(metadata.execute(ConnectionCallback { db -> ServingParticipants.captured(db, installation) }))
+            }
+        return admission.verify(fleet) { record, head ->
+            verifyInventory()
+            participants.verify(admission, record, head)
+        }
+    }
+
+    private fun replay(receipt: ServingReceipt): ((WitnessEntry) -> Unit) -> WitnessHead =
+        when (val location = target.location) {
+            is WitnessLocation.Directory -> {
+                receipt.directory()
+            }
+
+            is WitnessLocation.Postgres -> {
+                val source = runtimeConnection(location, checkNotNull(target.credentialRef), checkNotNull(receipt.role))
+                PostgresWitness(source, receipt.databasePin())::replay
+            }
+        }
+
+    private fun runtimeConnection(
+        postgres: WitnessLocation.Postgres,
+        reference: String,
+        login: String,
+    ): DriverManagerDataSource {
+        require(witnessMount.isAbsolute && witnessMount.toRealPath() == witnessMount)
+        val path = witnessMount.resolve(reference).toRealPath()
+        require(path.startsWith(witnessMount) && Files.isRegularFile(path, NOFOLLOW_LINKS))
+        val bytes = Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readNBytes(LIMIT + 1) }
+        try {
+            require(bytes.size in 1..LIMIT)
+            val credentials = WitnessCoordinates.document(bytes)
+            require(credentials.keys == setOf("username", "password") && credentials["username"] == login)
+            val secret = checkNotNull(credentials["password"] as? String).also { check(it.isNotEmpty()) }
+            val endpoint = URI("postgresql", null, postgres.host, postgres.port, "/${postgres.database}", null, null)
+            return DriverManagerDataSource("jdbc:${endpoint.toASCIIString()}?$TLS", login, secret)
+        } finally {
+            bytes.fill(0)
+        }
+    }
+
+    private companion object {
+        const val LIMIT = 65_536
+        const val TLS = "targetServerType=primary&sslmode=verify-full&socketTimeout=5&connectTimeout=5"
+    }
+}
