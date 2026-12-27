@@ -5,6 +5,7 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -46,6 +47,20 @@ class EnrollmentFleetTest {
                 "DP_PAGES_FLEET_CAPABILITIES_SHA256" to digest,
             )
         val checked = EnrollmentFleet.read(environment)
+        val frame =
+            ByteBuffer
+                .allocate(12 + first.length + second.length)
+                .putInt(2)
+                .putInt(first.length)
+                .put(first.toByteArray())
+                .putInt(second.length)
+                .put(second.toByteArray())
+                .array()
+        FleetAdmissionMain.verify(environment, frame.inputStream())
+        shouldThrow<IllegalArgumentException> { FleetAdmissionMain.verify(environment, (frame + 0.toByte()).inputStream()) }
+        shouldThrow<java.io.EOFException> { FleetAdmissionMain.verify(environment, frame.inputStream(0, frame.size - 1)) }
+        frame[3] = 1
+        shouldThrow<IllegalArgumentException> { FleetAdmissionMain.verify(environment, frame.inputStream(0, 8 + first.length)) }
         Files.writeString(file, common + "\n")
         shouldThrow<IllegalArgumentException> { EnrollmentFleet.read(environment) }
         checked.schemas shouldBe mapOf("page" to 2..3)

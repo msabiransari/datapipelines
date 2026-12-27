@@ -1,5 +1,6 @@
 package co.datapipelines.application.pages
 
+import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.witness.WitnessCoordinates
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
@@ -15,6 +16,12 @@ class EnrollmentExchangeTest {
     private val attempt = UUID.randomUUID()
     private val virgin = """{"format":1,"installation_id":"$installation","attempt_id":"$attempt","predecessor_digest":null}"""
     private val snapshot = EnrollmentInventory(setOf("title@1", "grid@2"), mapOf("page" to 1..2), emptySet(), emptySet())
+
+    @Test
+    fun `inventory projection is the exact packaged serving resource`() {
+        val resource = requireNotNull(javaClass.getResourceAsStream(PagesCapabilities.RESOURCE))
+        resource.use { it.readBytes() }.contentEquals(EnrollmentRequirementsMain.inventory()) shouldBe true
+    }
 
     @Test
     fun `the closed reply binds identity and hashes exactly one sorted UTF-8 line`() {

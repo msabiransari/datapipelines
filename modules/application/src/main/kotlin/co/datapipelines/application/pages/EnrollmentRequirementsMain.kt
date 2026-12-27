@@ -17,8 +17,12 @@ object EnrollmentRequirementsMain {
     fun main(args: Array<String>) {
         val response =
             runCatching {
-                require(args.isEmpty())
-                derive(System.getenv(), System.`in`, Path.of("/run/secrets/dp-pages/metadata-reader"))
+                if (args.contentEquals(arrayOf("--inventory"))) {
+                    inventory()
+                } else {
+                    require(args.isEmpty())
+                    derive(System.getenv(), System.`in`, Path.of("/run/secrets/dp-pages/metadata-reader"))
+                }
             }.getOrElse { cause ->
                 if (cause is Error) throw cause
                 exitProcess(1)
@@ -35,8 +39,7 @@ object EnrollmentRequirementsMain {
     ): ByteArray {
         val installation = UUID.fromString(environment.getValue("DP_PAGES_INSTALLATION_ID"))
         require(installation.toString() == environment["DP_PAGES_INSTALLATION_ID"])
-        val build = checkNotNull(PagesCapabilities::class.java.getResourceAsStream(PagesCapabilities.RESOURCE)).use { it.readBytes() }
-        val fleet = PagesCapabilities.verifyBuild(build)
+        val fleet = PagesCapabilities.decode(inventory())
         return EnrollmentExchange.derive(input, installation) {
             val login = environment.getValue("DP_PAGES_ENROLLMENT_READER_USER")
             val target = WitnessCoordinates.document(environment.getValue("DP_PAGES_ENROLLMENT_COORDINATES").toByteArray())
@@ -45,6 +48,17 @@ object EnrollmentRequirementsMain {
             EnrollmentScanner.read(connection, login).also { it.requireCoveredBy(fleet) }
         }
     }
+
+    /** Deployment may inspect the resolved image without a profile, credentials or any database contact. */
+    internal fun inventory(): ByteArray {
+        val resource = PagesCapabilities::class.java.getResourceAsStream(PagesCapabilities.RESOURCE)
+        val bytes = checkNotNull(resource).use { it.readNBytes(INVENTORY_LIMIT + 1) }
+        require(bytes.size in 1..INVENTORY_LIMIT)
+        PagesCapabilities.verifyBuild(bytes)
+        return bytes
+    }
+
+    private const val INVENTORY_LIMIT = 1_048_576
 
     private class Endpoint(
         private val server: WitnessLocation.Postgres,
