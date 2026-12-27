@@ -29,6 +29,7 @@ internal object AuthProviderRules {
         }
     }
 
+    private const val MAX_PORT = 65535
     private const val MAX_PROVIDER_TIMEOUT_SECONDS = Int.MAX_VALUE / 1000L
 
     /** The two values `protocol` accepts (auth.md §5.1). */
@@ -77,13 +78,28 @@ internal object AuthProviderRules {
     private fun oidcProblems(provider: OidcProviderSnapshot): List<String> =
         buildList {
             if (provider.issuerUri.isBlank()) add("issuer-uri is empty.")
+            if (provider.approvedOrigins.any { !isExactOrigin(it) }) {
+                add("approved-origins requires exact HTTPS origins (scheme://host[:port], port 1–65535); HTTP only for loopback tests.")
+            }
             provider.oauth2OnlyKeysSet().forEach { key ->
                 add("$key is set, but only protocol: $PROTOCOL_OAUTH2 reads it — discovery from issuer-uri decides the endpoints.")
             }
         }
 
+    private fun isExactOrigin(value: String): Boolean {
+        val uri = runCatching { URI(value.trim()) }.getOrNull() ?: return false
+        return uriProblem(value) == null &&
+            uri.rawUserInfo == null &&
+            uri.rawPath.isNullOrEmpty() &&
+            uri.rawQuery == null &&
+            uri.rawFragment == null &&
+            !uri.rawAuthority.orEmpty().endsWith(':') &&
+            (uri.port == -1 || uri.port in 1..MAX_PORT)
+    }
+
     private fun oauth2Problems(provider: OidcProviderSnapshot): List<String> =
         buildList {
+            if (provider.approvedOrigins.isNotEmpty()) add("approved-origins is only valid for protocol: oidc.")
             val endpoints =
                 listOf(
                     "authorization-uri" to provider.authorizationUri,

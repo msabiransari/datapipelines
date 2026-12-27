@@ -5,6 +5,7 @@ import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.SmartInitializingSingleton
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
+import java.net.URI
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
@@ -195,6 +196,33 @@ class AuthProviderConfigImporter(
         }
     }
 
+    private fun canonicalOrigins(provider: AuthProperties.Provider): Set<String> =
+        provider.approvedOrigins.mapTo(sortedSetOf()) { raw ->
+            // URI accepts an empty port and the HTTP client treats zero as the scheme default.
+            val uri = runCatching { URI(raw.trim()) }.getOrNull()
+            require(uri != null && !uri.rawAuthority.orEmpty().endsWith(':') && (uri.port == -1 || uri.port in 1..MAX_PORT)) {
+                "Provider '${provider.name}' requires approved-origins with no port or a port from 1 to $MAX_PORT"
+            }
+            metadataHttpClient.canonicalizeOrigin(raw)
+        }
+
+    private fun discover(
+        provider: AuthProperties.Provider,
+        discoveryUri: String,
+        origins: Set<String>,
+    ): PinnedOidcMetadata =
+        try {
+            metadataHttpClient.fetchOidcMetadata(provider.issuerUri, discoveryUri, origins)
+        } catch (failure: ProviderMetadataException) {
+            if (failure.reasonCode != "origin_not_allowlisted") throw failure
+            throw ProviderMetadataException(
+                failure.reasonCode,
+                "${failure.message}. Provider '${provider.name}': " +
+                    "add the origin to `approved-origins` of this entry (configuration.md §3.4)",
+                failure,
+            )
+        }
+
     @Suppress("LongParameterList")
     private fun buildOidcRow(
         providerId: UUID,
@@ -208,8 +236,8 @@ class AuthProviderConfigImporter(
         require(p.issuerUri.isNotBlank()) { "OIDC provider '${p.name}' requires an 'issuer-uri'" }
         val issuerOrigin = metadataHttpClient.extractOrigin(p.issuerUri)
         val discoveryUri = metadataHttpClient.discoveryUriForIssuer(p.issuerUri)
-        val origins = setOf(issuerOrigin)
-        val pinned = metadataHttpClient.fetchOidcMetadata(p.issuerUri, discoveryUri, origins)
+        val origins = canonicalOrigins(p) + issuerOrigin
+        val pinned = discover(p, discoveryUri, origins)
         val row =
             AuthProviderRow(
                 id = providerId,
@@ -376,7 +404,10 @@ class AuthProviderConfigImporter(
                     "display_name" to p.displayName,
                     "trust_email_without_verified_claim" to p.trustEmailWithoutVerifiedClaim,
                     "picture_hosts" to p.pictureHosts,
-                )
+                ).apply {
+                    // Keep the original digest byte-for-byte for installations without extra origins.
+                    if (p.approvedOrigins.isNotEmpty()) put("approved_origins", canonicalOrigins(p).toList())
+                }
             }
         val payload =
             linkedMapOf(
@@ -393,6 +424,7 @@ class AuthProviderConfigImporter(
             .joinToString("") { "%02x".format(it) }
 
     companion object {
+        private const val MAX_PORT = 65535
         const val SYSTEM_IMPORT_ACTOR = "system:config_import"
     }
 }
