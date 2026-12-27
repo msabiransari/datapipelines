@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from cluster import validate_environment, validate_mount
+from cluster import pinned, validate_environment, validate_mount
 from enrollment import ENTRY, FAILURE, LIMIT, check_fleet, command, relay
 from serving import MOUNT, Compose, coordinates
 
@@ -113,6 +113,15 @@ class ReaderTest(unittest.IsolatedAsyncioTestCase):
         target["reader_credential_ref"] = "admin"
         with self.assertRaises(ValueError):
             coordinates({"metadata_target": target})
+
+    def test_pinned_serving_reference(self) -> None:
+        digest = "sha256:" + "b" * 64
+        for reference in ("localhost:15351/dp/server:r4@" + digest, "localhost:15351/dp/server@" + digest):
+            self.assertEqual(pinned(reference), "localhost:15351/dp/server@" + digest)
+        for reference in ("localhost:15351/dp/server:r4", "localhost:15351/dp/server", "server:r4@sha256:" + "B" * 64,
+                          "server@sha256:" + "b" * 63, "server:r4@" + digest + "@" + digest, ":r4@" + digest):
+            with self.assertRaises(ValueError):
+                pinned(reference)
 
     def test_pod_projection(self) -> None:
         field = "DP_PAGES_ENROLLMENT_COORDINATES"

@@ -2,7 +2,7 @@
 # helm-check.sh — render the reference Helm chart (deploy/helm/datapipelines)
 # with a PINNED helm binary: `helm lint --strict` plus the `helm template`
 # cases below — each case prints its own PASS/FAIL `verdict` line, labels
-# `(a)`–`(j-r)`; a full green run printed 148 PASS lines when #1349 added (pages) reader image
+# `(a)`–`(j-r)`; a full green run printed 149 PASS lines when #1349 added (pages) digest-pinned image
 # (#863 review F1; the count moves with the cases, so re-measure it after adding one) —
 # whose assertions pin the chart's render-TIME behaviour, and validate every
 # successful render against the Kubernetes API schema with a PINNED
@@ -724,15 +724,17 @@ fi
 # (pages) reader image (#1349): the one-shot enrollment reader renders the Deployment's image, with an
 # overridden repository and tag. A chart copy whose reader template alone names another image is
 # identified as a mismatch; the untouched chart passes.
-pages_reader_images() {  # <chart-dir> <out> — prints "<reader image> <app image>"
-  "$HELM" template dp "$1" --set "existingSecret=$PLACEHOLDER" \
+pages_reader_images() {  # <chart-dir> <out> [helm args] — prints "<reader image> <app image>"
+  local chart=$1 out=$2
+  shift 2
+  "$HELM" template dp "$chart" --set "existingSecret=$PLACEHOLDER" "$@" \
     --set-string image.repository=registry.example.invalid/dp/server --set-string image.tag=r4-check \
     --set-string pages.installationId=11111111-2222-4333-8444-555555555555 \
     --set pages.enrollmentReader.enabled=true --set-string pages.enrollmentReader.username=dp_pages_enrollment_reader \
     --set-string pages.enrollmentReader.secretName=reader-login --set-string pages.enrollmentReader.credentialRef=scan \
     --set-json 'pages.enrollmentReader.coordinates={"host":"metadata.example.invalid","port":5432,"database":"datapipelines","schema":"public","reader_credential_ref":"scan"}' \
-    -s templates/pages-enrollment-reader.yaml -s templates/deployment.yaml >"$2" || return 1
-  python3 - "$2" <<'PY'
+    -s templates/pages-enrollment-reader.yaml -s templates/deployment.yaml >"$out" || return 1
+  python3 - "$out" <<'PY'
 import sys, yaml
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
 reader, = [d["spec"]["containers"][0]["image"] for d in docs if d["kind"] == "Pod"]
@@ -751,6 +753,19 @@ if [[ $reader_images == "$expected" && $doctored_images == "registry.example.inv
   verdict "(pages) reader image" 0 "reader renders the overridden Deployment image; a reader-only change is identified"
 else
   verdict "(pages) reader image" 1 "reader image differs from the Deployment image (untouched: '$reader_images', doctored: '$doctored_images')"
+fi
+
+# (pages) digest-pinned image (#1349): enrollment refuses a tag-only reference, so image.digest renders
+# repository:tag@digest on the reader and the Deployment alike; a malformed digest fails the render.
+pin=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+pinned_images=$(pages_reader_images "$CHART_DIR" "$WORK/pages-pinned.out" --set-string "image.digest=$pin") || pinned_images=
+rc=0
+pages_reader_images "$CHART_DIR" "$WORK/pages-badpin.out" --set-string image.digest=sha256:ABC 2>"$WORK/pages-badpin.err" || rc=$?
+pinned="registry.example.invalid/dp/server:r4-check@$pin"
+if [[ $pinned_images == "$pinned $pinned" && $rc -ne 0 ]] && grep -q 'image.digest must be a lower-case sha256: digest' "$WORK/pages-badpin.err"; then
+  verdict "(pages) digest-pinned image" 0 "reader and Deployment render repository:tag@digest; a malformed digest fails"
+else
+  verdict "(pages) digest-pinned image" 1 "pinned: '$pinned_images'; malformed digest exit=$rc"
 fi
 
 # (a-off) the egress proxy off — the pre-#845 default contract: no env: block.

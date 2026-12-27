@@ -25,6 +25,16 @@ def rendered(variable: str, kind: str) -> dict[str, Any]:
     return document
 
 
+def pinned(reference: str) -> str:
+    """The configured serving reference must name one immutable build: repository[:tag]@sha256:<digest>."""
+    name, separator, digest = reference.partition("@")
+    require(separator == "@" and DIGEST.fullmatch(digest) is not None)
+    directory, slash, last = name.rpartition("/")
+    repository = directory + slash + last.partition(":")[0]
+    require(re.fullmatch(r"[a-z0-9][a-z0-9.:/_-]*", repository) is not None and not repository.endswith(("/", ":")))
+    return repository + "@" + digest
+
+
 def validate_isolation(spec: dict[str, Any]) -> None:
     require(spec["automountServiceAccountToken"] is False)
     require(not spec.get("initContainers") and not spec.get("ephemeralContainers"))
@@ -123,7 +133,8 @@ class Helm:
         validate_environment(spec, parameters)
         fleet = images()
         require(all(DIGEST.fullmatch(image.rpartition("@")[2]) for image in fleet))
-        require(fleet[0].split("@")[0] == self.serving.rsplit(":", 1)[0])
+        # A tag can resolve to another build after enrollment; only a digest-pinned reference names this one.
+        require(fleet[0] == pinned(self.serving))
         require(all(re.fullmatch(r"[a-z0-9][a-z0-9.:/_-]*@sha256:[a-f0-9]{64}", image) for image in fleet))
         inventories: list[bytes] = []
         for image in reversed(fleet):
