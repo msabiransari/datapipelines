@@ -56,6 +56,24 @@ class RegistryCustodianTest {
         Files.list(directory).use { it.count() } shouldBe 1L
     }
 
+    /** Original line 337: the operator lost the answer of a publication that happened, and retries it. */
+    @Test
+    fun `a lost success reply is resolved by the proposal's own pin and a retry publishes nothing`() {
+        val custody = RegistryCustodian(file)
+        val before = custody.first(record(1, EnrollmentPhase.ENROLLING))
+        val proposal = record(2)
+        val expected = RegistryReader.pin(proposal)
+        shouldThrow<IllegalStateException> { RegistryReader.verified(file, expected) }
+        custody.update(before) { proposal } // The reply is dropped here: only [expected] was recorded beforehand.
+        val published = Files.readAllBytes(file)
+
+        shouldThrow<IllegalStateException> { custody.update(before) { proposal } }
+        Files.readAllBytes(file).contentEquals(published) shouldBe true
+        RegistryReader.verified(file, expected).generation shouldBe 2L
+        custody.update(expected) { record(3) }.generation shouldBe 3L
+        Files.list(directory).use { it.count() } shouldBe 1L
+    }
+
     @Test
     fun `only an explicit null selects ordinary settlement and all identities must match`() {
         val plain = record(2, bindings = mapOf(tuple to SettlementPackage.ORDINARY))
