@@ -72,6 +72,14 @@ internal class LocalSignInApps(
     private val props = AuthProperties()
     private val audit = AuditLogger(named, ObjectMapper())
     val sealer = MfaSealer(PlainSeedSealer)
+    /** A forced change that succeeds and clears the flag, as the shipped one does: what follows it is under test, not it. */
+    private val passwords =
+        mockk<LocalPasswordService> {
+            every { changeOwn(any(), any(), any()) } answers {
+                world.owner.update("UPDATE public.users SET must_change_password = FALSE WHERE id = ?", firstArg<UUID>())
+                LocalPasswordService.ChangeResult.Success
+            }
+        }
     private val hasher =
         mockk<SecretHasher> { every { verify(any(), any()) } answers { firstArg<String>() == PASSWORD_HASH && secondArg<String>() == PASSWORD } }
     val jwt = JwtService(JwtProperties(Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES).also(SecureRandom()::nextBytes))), props)
@@ -110,7 +118,7 @@ internal class LocalSignInApps(
                 repository = repository,
                 userRepository = users,
                 authCache = cache,
-                localPasswordService = mockk<LocalPasswordService>(),
+                localPasswordService = passwords,
                 secretHasher = hasher,
                 sealer = sealer,
                 loginCompletion = completion,
@@ -240,6 +248,11 @@ internal class LocalSignInApps(
 
     /** The code [seed] shows now. */
     fun currentCode(seed: String): String = TotpEngine.codeAt(seed, TotpEngine.stepFor(Instant.now()))
+
+    /** Makes [member] owe a forced password change at the next password sign-in. */
+    fun owesPasswordChange(member: UUID) {
+        world.owner.update("UPDATE public.users SET must_change_password = TRUE WHERE id = ?", member)
+    }
 
     /** Gives [member] the local password [PASSWORD], so a replacement can ask for fresh primary proof. */
     fun password(member: UUID) {

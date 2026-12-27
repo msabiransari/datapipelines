@@ -7,6 +7,7 @@ import co.datapipelines.auth.AuthErrorCodes
 import co.datapipelines.auth.AuthException
 import co.datapipelines.auth.JwtService
 import co.datapipelines.auth.LoginMethod
+import co.datapipelines.auth.MfaChallengePurpose
 import co.datapipelines.auth.MfaLoginCompletion
 import co.datapipelines.auth.MfaService
 import co.datapipelines.auth.SessionInvalidException
@@ -159,6 +160,45 @@ class LocalSignInRecordIntegrationTest {
             .resume(waiting.locator, presented)
             .shouldBeInstanceOf<AuthorizeOutcome.Code>()
         apps.local.replica.backend.resume(waiting.locator, presented) shouldBe AuthorizeOutcome.NothingToResume
+        world.count("oauth_codes", "member_id = '$member' AND revocation_epoch = 0") shouldBe 1
+    }
+
+    @Test
+    fun `a waiting request resumes after a forced password change completed without a code`() {
+        val changed = apps.member().also(apps::owesPasswordChange)
+        val forChange = waiting()
+        apps.local.mfa
+            .primaryOnlyLogin(apps.user(changed), LoginMethod.PWD, "local", attemptLocator = forChange)
+            .shouldBeNull()
+        val started = apps.local.mfa.beginPrimaryLogin(apps.user(changed), LoginMethod.PWD, "local", attemptLocator = forChange)
+        started.purpose shouldBe MfaChallengePurpose.LOGIN_PASSWORD
+        val after =
+            apps.local.mfa
+                .changePasswordPreSession(started.rawToken, "old", "new-password-1", "new-password-1")
+                .shouldBeInstanceOf<MfaService.PasswordStepResult.PrimaryOnly>()
+        resumesOnce(forChange, apps.local.mfa.completePrimaryOnly(after.login, null, null).jwt, changed)
+    }
+
+    private fun waiting(): String =
+        apps.local.replica.backend
+            .authorize(world.authorizeRequest(), null)
+            .shouldBeInstanceOf<AuthorizeOutcome.LoginRequired>()
+            .locator
+
+    /** The request [locator] names waits for the sign-in [cookie] presents, and resumes with it exactly once. */
+    private fun resumesOnce(
+        locator: String,
+        cookie: String,
+        member: UUID,
+    ) {
+        val presented = apps.local.presented(cookie).shouldNotBeNull()
+        presented.pin.factorEpoch.shouldBeNull()
+        presented.pin.revocationEpoch shouldBe 0
+        checks.attemptState(locator) shouldBe "PENDING"
+        apps.local.replica.backend
+            .resume(locator, presented)
+            .shouldBeInstanceOf<AuthorizeOutcome.Code>()
+        apps.local.replica.backend.resume(locator, presented) shouldBe AuthorizeOutcome.NothingToResume
         world.count("oauth_codes", "member_id = '$member' AND revocation_epoch = 0") shouldBe 1
     }
 

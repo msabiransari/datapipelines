@@ -12,12 +12,14 @@ import co.datapipelines.auth.MfaTokens
 import co.datapipelines.auth.OidcSuccessHandler
 import co.datapipelines.auth.User
 import co.datapipelines.auth.UserService
+import co.datapipelines.auth.oauth.AttemptCookie
 import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import jakarta.servlet.http.Cookie
 import org.junit.jupiter.api.Test
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpServletResponse
@@ -97,6 +99,22 @@ class LocalLoginControllerTest {
         tx.value shouldBe "mfa-tx-1"
         tx.path shouldBe MfaTokens.TRANSACTION_COOKIE_PATH
         tx.isHttpOnly shouldBe true
+    }
+
+    @Test
+    fun `the browser's waiting application request is handed to the sign-in with and without a code (#1239 round 3)`() {
+        val user = user()
+        stubAuthenticate(LocalAuthService.LocalLoginResult.Success(user))
+        every { mfaService.beginPrimaryLogin(any(), any(), any(), any(), any(), any()) } returns
+            MfaService.PreSessionStarted("mfa-tx-1", MfaChallengePurpose.LOGIN_CHALLENGE, MfaService.CHALLENGE_PATH)
+        val locator = "b".repeat(LOCATOR_LENGTH)
+        val (request, response) = post("local@x.test", "correct horse")
+        request.setCookies(Cookie(AttemptCookie.NAME, locator))
+
+        controller.login("local@x.test", "correct horse", request, response)
+
+        verify(exactly = 1) { mfaService.primaryOnlyLogin(user, LoginMethod.PWD, UserService.LOCAL_PROVIDER, null, null, locator) }
+        verify(exactly = 1) { mfaService.beginPrimaryLogin(user, LoginMethod.PWD, UserService.LOCAL_PROVIDER, null, null, locator) }
     }
 
     @Test
@@ -227,5 +245,9 @@ class LocalLoginControllerTest {
             .perform(mvcPost("/login").param("email", "who@x.test").param("password", "nope"))
             .andExpect(status().isFound)
             .andExpect(redirectedUrl("/login?error=credentials"))
+    }
+
+    private companion object {
+        const val LOCATOR_LENGTH = 43
     }
 }
