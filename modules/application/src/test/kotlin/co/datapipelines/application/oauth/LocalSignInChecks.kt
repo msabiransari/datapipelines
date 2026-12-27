@@ -27,7 +27,10 @@ internal class LocalSignInChecks(
 ) {
     private val world = apps.world
 
-    /** What a member signed in without a code holds: a pending attempt, an unspent code, a live grant and its record. */
+    /**
+     * What a member signed in without a code holds: a pending attempt, a live grant and its record, and by id every row that
+     * record had then: the [spent] code, the [unspent] one, the one open [family] and its one live originating [authority].
+     */
     inner class Holdings(
         val member: UUID,
         val record: UUID,
@@ -35,10 +38,44 @@ internal class LocalSignInChecks(
         val locator: String,
         val cookie: String,
     ) {
+        val spent: UUID = only("oauth_codes", "CONSUMED")
+        val unspent: UUID = only("oauth_codes", "ISSUED")
+        val family: UUID = only("oauth_families", "OPEN")
+        val authority: UUID = only("oauth_system_origin_authorities", "LIVE")
+
+        private fun only(
+            table: String,
+            state: String,
+        ): UUID =
+            withClue("the one $state row of $table") {
+                val ids =
+                    world.owner.queryForList(
+                        "SELECT id FROM public.$table WHERE ceremony_id = ? AND state = ?",
+                        UUID::class.java,
+                        record,
+                        state,
+                    )
+                ids.size shouldBe 1
+                requireNotNull(ids.single())
+            }
+
+        /** The rows of this record in [table], whichever they are now, each id with [columns]. */
+        private fun rows(
+            table: String,
+            columns: String,
+        ): Map<UUID, String> =
+            world.owner
+                .query(
+                    "SELECT id, concat_ws(' ', $columns) FROM public.$table WHERE ceremony_id = ?",
+                    { row, _ -> row.getObject(1, UUID::class.java) to row.getString(2) },
+                    record,
+                ).toMap()
+
         /**
          * Everything above is closed with [cause] (a reset or a replacement) by the factor change that retired [retired], under
-         * the member's one settled receipt of that change, whose trigger is a factor reset either way. What the record's own
-         * rows hold is read by the record, so a later sign-in is not counted.
+         * the member's one settled receipt of that change, whose trigger is a factor reset either way. The rows are the very ones
+         * [holdings] found, each with its own end: none is missing, none was spent instead, and the record gained no other. They
+         * are read by the record, so a later sign-in is not counted.
          */
         fun ended(
             retired: Int,
@@ -49,9 +86,15 @@ internal class LocalSignInChecks(
                 it["close_cause"] shouldBe cause
             }
             attemptState(locator) shouldBe "REFUSED"
-            world.count("oauth_codes", "ceremony_id = '$record' AND state <> 'CLOSED' AND state <> 'CONSUMED'") shouldBe 0
-            world.count("oauth_families", "ceremony_id = '$record' AND state = 'OPEN'") shouldBe 0
-            world.count("oauth_system_origin_authorities", "ceremony_id = '$record' AND state = 'LIVE'") shouldBe 0
+            withClue("the codes of the record") {
+                rows("oauth_codes", "state") shouldBe mapOf(spent to "CONSUMED", unspent to "CLOSED")
+            }
+            withClue("the family of the record") {
+                rows("oauth_families", "state, close_cause") shouldBe mapOf(family to "CLOSED factor_changed")
+            }
+            withClue("the originating authority of the record") {
+                rows("oauth_system_origin_authorities", "state, end_cause") shouldBe mapOf(authority to "ENDED factor_changed")
+            }
             receipts(member) shouldBe listOf("factor_reset $retired SETTLED")
         }
     }
@@ -105,7 +148,7 @@ internal class LocalSignInChecks(
         val member: UUID = apps.member().also { apps.factor(it, epoch = 1) }
         private val signIn =
             PresentedSignIn(SignInPin(member, SharedPostgres.openSignIn(world.owner, member), 1), LoginMethod.PWD, null, null)
-        private val grant =
+        val grant: String =
             world.bearer(
                 apps.local.replica.backend
                     .token(world.codeRequest(code(apps.local, signIn)), CORRELATION),

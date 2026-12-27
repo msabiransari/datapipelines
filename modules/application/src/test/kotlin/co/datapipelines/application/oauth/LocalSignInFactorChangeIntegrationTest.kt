@@ -4,8 +4,11 @@ import co.datapipelines.application.transition.OauthFences
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.MfaService
 import co.datapipelines.authorization.SystemGrantVerdict
+import co.datapipelines.authorization.VerifiedSystemGrant
+import co.datapipelines.authorization.WriteAdmissionCommand
 import co.datapipelines.authorization.WriteAdmissionOutcome
 import io.kotest.assertions.withClue
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
@@ -17,9 +20,9 @@ import java.util.UUID
 /**
  * #1239 round 3, A4 on PostgreSQL: a factor replacement ends a sign-in without a code as it ends one with MFA, at the
  * member's revocation epoch; a member who never had an authenticator keeps the record through enrolment and loses it at the
- * first replacement; a reset ends only what was signed in before it; and a write admitted under the old grant holds its
- * receipt open until the write settles. Every ending is read at the local application immediately before and after, then
- * after the closure worker settles.
+ * first replacement; a reset ends only what was signed in before it; and a write that the shipped write authority admitted
+ * under the old grant, by the fences that grant itself derives, holds its receipt open until the write settles. Every ending
+ * is read at the local application immediately before and after, then after the closure worker settles.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class LocalSignInFactorChangeIntegrationTest {
@@ -105,36 +108,76 @@ class LocalSignInFactorChangeIntegrationTest {
     fun `a write admitted under the old grant keeps the reset's receipt pending until the write settles`() {
         val member = apps.member()
         val held = checks.holdings(member)
-        val family =
-            requireNotNull(
-                world.owner.queryForObject(
-                    "SELECT family_id FROM public.oauth_grants WHERE subject_user_id = ?",
-                    UUID::class.java,
-                    member,
-                ),
-            )
-        val fence = OauthFences.codeChild("system", family).fenceTargets("system").single()
-        val write =
-            world.fixture
-                .admit("local-sign-in-${UUID.randomUUID()}", extraFences = setOf(fence))
-                .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+        val sibling = checks.Sibling()
+        SystemWriteRig(world, apps.local.mode).use { rig ->
+            val grant = rig.verified(held.grant, rig.reading())
+            val write = rig.command(grant, "held", rig.reading())
+            val family = familyOf(grant)
+            family shouldBe held.family
+            withClue("the fences the grant itself derives") {
+                write.fenceTargets shouldContain OauthFences.codeChild("system", family).fenceTargets("system").single()
+            }
+            val decision = rig.admitted(write)
+            val beside = rig.verified(sibling.grant, rig.reading())
+            val control = rig.admitted(rig.command(beside, "beside", rig.reading()))
 
-        apps.local.mfa
-            .recoverMember(member, null, ADMIN)
-            .shouldNotBeNull()
-        checks.settle()
-        checks.verify(apps.local, held.grant).shouldBeInstanceOf<SystemGrantVerdict.Refused>()
-        checks.receipts(member) shouldBe listOf("factor_reset 0 PENDING")
-        checks.due(member)
-        checks.settle()
-        checks.receipts(member) shouldBe listOf("factor_reset 0 PENDING")
+            apps.local.mfa
+                .recoverMember(member, null, ADMIN)
+                .shouldNotBeNull()
+            withClue("once the reset has closed the record") {
+                rig.admit(rig.command(grant, "after-reset", rig.reading())) shouldBe
+                    WriteAdmissionOutcome.Denied(reason = "sign_in_not_live")
+            }
+            checks.settle()
+            withClue("once the worker has closed the family's fence") {
+                rig.admit(rig.command(grant, "after-worker", rig.reading())) shouldBe WriteAdmissionOutcome.Denied(reason = "fence_closed")
+            }
+            checks.verify(apps.local, held.grant).shouldBeInstanceOf<SystemGrantVerdict.Refused>()
+            checks.receipts(member) shouldBe listOf("factor_reset 0 PENDING")
+            checks.due(member)
+            checks.settle()
+            checks.receipts(member) shouldBe listOf("factor_reset 0 PENDING")
+            waitingFor(family) shouldBe listOf(decision)
+            val later = rig.admitted(rig.command(beside, "beside-later", rig.reading()))
 
-        world.fixture.writer.commit(write.record.decisionId)
+            committed(decision)
+            checks.due(member)
+            checks.settle()
+            held.ended(retired = 0)
+            sibling.admittedByBoth()
+            committed(control, later)
+        }
+    }
+
+    /** What the members of these applications are admitted to do, as the operation a resource route would write under. */
+    private fun SystemWriteRig.reading() = operation().copy(action = SystemOauthWorld.READ)
+
+    private fun SystemWriteRig.admitted(command: WriteAdmissionCommand): UUID =
+        admit(command).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>().record.decisionId
+
+    /** The family of [grant], by the grant's own row. */
+    private fun familyOf(grant: VerifiedSystemGrant): UUID =
+        requireNotNull(
+            world.owner.queryForObject("SELECT family_id FROM public.oauth_grants WHERE id = ?", UUID::class.java, grant.reference.grantId),
+        )
+
+    /** The writes the closure of [family] waits for. */
+    private fun waitingFor(family: UUID): List<UUID?> =
+        world.owner.queryForList(
+            "SELECT d.decision_id FROM public.write_transition_decisions d JOIN public.write_transitions t USING (transition_id) " +
+                "WHERE t.target_ref = ?",
+            UUID::class.java,
+            "oauth:code_child:$family",
+        )
+
+    /** The writer committed [decisions], and one turn of the recovery reads that back and settles them. */
+    private fun committed(vararg decisions: UUID) {
+        decisions.forEach { world.fixture.writer.commit(it) }
         world.fixture.expediteAll()
         world.fixture.runtime.tick()
-        checks.due(member)
-        checks.settle()
-        held.ended(retired = 0)
+        withClue("the writes settled") {
+            decisions.map { world.count("write_admissions", "decision_id = '$it' AND state = 'committed'") } shouldBe decisions.map { 1 }
+        }
     }
 
     /** Replaces [seed] at [at] for [principal] with current codes: the fresh MFA session the replacement issues. */

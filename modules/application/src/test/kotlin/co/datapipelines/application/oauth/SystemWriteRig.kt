@@ -5,6 +5,7 @@ import co.datapipelines.application.admission.WriteAdmissionFixtureFactory
 import co.datapipelines.application.admission.WriteAdmissionHook
 import co.datapipelines.application.admission.WriteAdmissionStore
 import co.datapipelines.application.transition.TransitionFixture
+import co.datapipelines.auth.ManagementMfaMode
 import co.datapipelines.authorization.CanonicalValue
 import co.datapipelines.authorization.LiveWriteAuthority
 import co.datapipelines.authorization.SystemGrantVerdict
@@ -27,9 +28,11 @@ import java.util.function.Supplier
  */
 internal class SystemWriteRig(
     val world: SystemOauthWorld,
+    /** Whether the application that verifies and admits here requires an authenticator (#1417); the shipped default does. */
+    mode: ManagementMfaMode = ManagementMfaMode.REQUIRED,
 ) : AutoCloseable {
     private val factory = world.fixture.runtimeFactory
-    private val spec = world.specOver(world.fixture.jdbc, world.fixture.txManager)
+    private val spec = world.specOver(world.fixture.jdbc, world.fixture.txManager, mode = mode)
 
     /** What the serving registry says the operation writes to. */
     @Volatile var target: SystemWriteTarget? = SystemWriteTarget(world.workspace, DATASOURCE)
