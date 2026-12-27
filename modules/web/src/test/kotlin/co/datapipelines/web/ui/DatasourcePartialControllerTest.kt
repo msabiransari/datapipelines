@@ -51,7 +51,11 @@ class DatasourcePartialControllerTest {
 
     /** The delete dialog's usage question. Default: nothing references anything (§6.2). */
     private var references = co.datapipelines.datasources.DatasourceReferences.NONE
-    private val grants = mockk<co.datapipelines.datasources.DatasourceGrantRepository>(relaxed = true)
+    private val grants =
+        mockk<co.datapipelines.datasources.DatasourceGrantRepository>(relaxed = true) {
+            // #1349 A2: the form's registration and its grant run as one definition write through the grant writer's guard.
+            every { writes } returns co.datapipelines.datasources.DatasourceWriteGuarding.UNGUARDED
+        }
 
     private val controller =
         DatasourcePartialController(

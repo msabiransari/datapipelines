@@ -334,6 +334,17 @@ projections for all peers and recheck the peer copy and live primary before join
 
 Fence traffic, stop joins and drain participating leases and writers. Keep the same custodian lock through the protected operation. Issue `dp-pages-store hold --workspace <uuid>` for each affected workspace. Verify the hold generation from another peer before taking any restore action. Preserve outstanding operation IDs and the original evidence outside all participant backups. An interrupted or refused command requires continued fencing. Never remove continuity rows or invent a membership to regain access.
 
+#### Boot maintenance deferred by a Pages hold
+
+On an installation enrolled for Pages, a boot or scheduled datasource write that touches a workspace under a recovery hold, or one whose continuity is pending or unverifiable, is deferred rather than failing the boot. Independent work continues. Each deferral logs one line per pass:
+
+- `event=datasource.bootstrap_deferred` names the bootstrap entries deferred whole, each with its credential resync and lake seed.
+- `event=auth.workspace.demo_deferred` means the demo workspace was not created. Its grants, content seed and published endpoints were not created either, so the demo is not advertised. This also happens when a bootstrap entry was deferred.
+- `event=lake.managed_sync_deferred` means the managed lake's definition write was deferred, together with its registry backfill and the bulk grant repair. A new workspace still receives the stored managed datasource.
+- `event=lake.managed_grant_deferred` lists the Pages members whose missing managed grant waits for a later freshness tick.
+
+To retry, reconcile or recover the affected workspaces first (see the sections around this one). Then restart every replica: the restart reruns the full lake sync, the bootstrap entries and the deferred demo creation. The freshness tick retries missing managed grants only.
+
 #### Pages retirement and journal reconstruction
 
 Keep the authoritative registry and custody history outside every restore domain. Preserve replica copies as independent files. The deployment isolation controller alone publishes the protected operator readback for retirement. The operator command checks the readback against the exact closing registry digest, generation, installation, admission generation, fence and complete peer and binding inventories. Keep the ingress block, revoked writer access and metadata quarantine in force. The controller must verify actual isolation independently before issuing its evidence reference. A failure leaves admission closed. Reissue `dp-pages-store retire --installation <uuid>` with the original operator and target. Retain the permanent receipt, including the original witness coordinates and all reserved participant coordinates in the same generation. Never reuse the retired UUID or a quarantined target.

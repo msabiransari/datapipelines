@@ -45,7 +45,8 @@ class PagesPlatformRootInventoryTest {
 
     private companion object {
         const val FENCED = "reserved through DatasourceGrantFence / WorkspaceLifecycleFence"
-        const val PENDING = "PENDING: not yet reserved (handback Remaining 1)"
+        /** The outermost definition write reserves its owner and every grantee as one operation (#1349 A2). */
+        const val DEFINITION = "reserved through DatasourceWriteGuarding.definition (owner and all grantees, one operation)"
 
         /** The writer itself, its guard or the fence adapter: not a command root. */
         const val WRITER = "writer or fence internals"
@@ -56,37 +57,39 @@ class PagesPlatformRootInventoryTest {
         val ROOTS: Map<String, Root> =
             mapOf(
                 "modules/application/src/main/kotlin/co/datapipelines/application/datasources/DatasourceCreateService.kt" to
-                    Root(setOf("definition", "grantOnRegistration", "save"), PENDING),
+                    Root(setOf("definition", "grantOnRegistration", "save"), DEFINITION),
                 "modules/application/src/main/kotlin/co/datapipelines/application/datasources/DatasourceUpdateService.kt" to
-                    Root(setOf("save"), PENDING),
+                    Root(setOf("save"), DEFINITION),
                 "modules/application/src/main/kotlin/co/datapipelines/application/pages/PagesDatasourceGrantFence.kt" to
-                    Root(setOf("grant"), WRITER),
+                    Root(setOf("definition", "grant"), WRITER),
                 "modules/auth/src/main/kotlin/co/datapipelines/auth/DemoWorkspaceSeeder.kt" to
-                    Root(setOf("grantAllTo"), PENDING),
+                    Root(setOf("grantAllTo"), "$EMPTY_SET; creation verified through WorkspaceLifecycleFence, deferred whole on refusal"),
                 "modules/auth/src/main/kotlin/co/datapipelines/auth/WorkspaceService.kt" to
                     Root(setOf("grantManagedLakeTo"), EMPTY_SET),
                 "modules/datasources/src/main/kotlin/co/datapipelines/datasources/BootstrapDatasourceRegistrar.kt" to
-                    Root(setOf("save"), PENDING),
+                    Root(setOf("save"), "$DEFINITION; an entry deferred whole on refusal"),
                 "modules/datasources/src/main/kotlin/co/datapipelines/datasources/DatasourceGrantRepository.kt" to
                     Root(setOf("grant"), WRITER),
                 "modules/datasources/src/main/kotlin/co/datapipelines/datasources/DatasourceRepository.kt" to
+                    Root(setOf("definition"), WRITER),
+                "modules/datasources/src/main/kotlin/co/datapipelines/datasources/DatasourceWriteGuarding.kt" to
                     Root(setOf("definition"), WRITER),
                 "modules/datasources/src/main/kotlin/co/datapipelines/datasources/DefaultDatasourceRegistry.kt" to
                     Root(setOf("definition"), WRITER),
                 "modules/web/src/main/kotlin/co/datapipelines/web/config/DomainConfiguration.kt" to
                     Root(setOf("grantAllInstanceDatasourcesTo", "grantTo"), WRITER),
                 "modules/web/src/main/kotlin/co/datapipelines/web/config/ManagedLakeDatasourceRegistrar.kt" to
-                    Root(setOf("grant", "grantToEveryWorkspace", "syncManagedLake"), "$FENCED (grants); definition sync $PENDING"),
+                    Root(setOf("grant", "grantToEveryWorkspace", "syncManagedLake"), "$FENCED (grants); definition sync $DEFINITION, deferred with its backfill and repair on refusal"),
                 "modules/web/src/main/kotlin/co/datapipelines/web/config/PoolReaperSchedulingConfiguration.kt" to
                     Root(setOf("regrant"), FENCED),
                 "modules/web/src/main/kotlin/co/datapipelines/web/datasources/DatasourceGrantsController.kt" to
                     Root(setOf("grant", "revoke"), FENCED),
                 "modules/web/src/main/kotlin/co/datapipelines/web/datasources/DatasourcesController.kt" to
-                    Root(setOf("delete"), PENDING),
+                    Root(setOf("delete"), DEFINITION),
                 "modules/web/src/main/kotlin/co/datapipelines/web/ui/DatasourceGrantsPartialController.kt" to
                     Root(setOf("grant", "revoke"), FENCED),
                 "modules/web/src/main/kotlin/co/datapipelines/web/ui/DatasourcePartialController.kt" to
-                    Root(setOf("delete", "grantOnRegistration", "save"), PENDING),
+                    Root(setOf("definition", "delete", "grantOnRegistration", "save"), DEFINITION),
             )
 
         val TYPES =

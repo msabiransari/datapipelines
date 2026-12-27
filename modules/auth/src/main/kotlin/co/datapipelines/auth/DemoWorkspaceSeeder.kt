@@ -36,6 +36,11 @@ class DemoWorkspaceSeeder(
     private val auditLogger: AuditLogger,
     private val userService: UserService,
     private val contentSeeder: WorkspaceContentSeeder? = null,
+    /**
+     * #1349 A2: the new demo's affected set is verified (a nonmember takes zero reservations) before the row is created.
+     * Kept before [instanceDatasourceGrants], which stays last so a trailing lambda still binds to that fun interface.
+     */
+    private val lifecycleFence: WorkspaceLifecycleFence = WorkspaceLifecycleFence.NONE,
     private val instanceDatasourceGrants: InstanceDatasourceGrants = InstanceDatasourceGrants.NONE,
 ) {
     private val log = LoggerFactory.getLogger(DemoWorkspaceSeeder::class.java)
@@ -90,7 +95,27 @@ class DemoWorkspaceSeeder(
      * in the same CTE: there is no human to make an admin of a workspace the product ships, and
      * inventing one would put a real user in a role nobody granted them.
      */
-    private fun create(): Workspace? =
+    /**
+     * #1349 A2: creation, its grants, its content seed and its success audit are one deferred unit. A bootstrap entry the
+     * demo's datasources come from that was deferred, or a Pages refusal for the demo's workspace id (409
+     * page.recovery_hold, 503 page.unavailable), defers it whole: nothing is created and the callers see the absent demo
+     * (not advertised ready, no endpoints published). A restart after reconciliation reruns it.
+     */
+    private fun create(): Workspace? {
+        if (instanceDatasourceGrants.deferred()) {
+            log.warn("event=auth.workspace.demo_deferred reason=bootstrap_entry_deferred message=\"demo creation waits for a restart\"")
+            return null
+        }
+        return try {
+            lifecycleFence.around(DEMO_WORKSPACE_ID) { listOfNotNull(createRow()) }.firstOrNull()
+        } catch (refusal: co.datapipelines.typesystem.DatapipelinesException) {
+            if (refusal.code !in PAGES_REFUSALS) throw refusal
+            log.warn("event=auth.workspace.demo_deferred reason={} message=\"demo creation waits for a restart\"", refusal.code)
+            null
+        }
+    }
+
+    private fun createRow(): Workspace? =
         try {
             workspaceRepository.createSystemWorkspace(DEMO_WORKSPACE_ID, DEMO_WORKSPACE, DEMO_DISPLAY_NAME).also { created ->
                 auditLogger.log(event = "auth.workspace.created", details = mapOf("workspace" to DEMO_WORKSPACE, "actor" to "system"))
@@ -121,6 +146,9 @@ class DemoWorkspaceSeeder(
         }
 
     companion object {
+        /** The B 439 workspace-scoped refusals that defer the demo's creation (#1349 A2). */
+        private val PAGES_REFUSALS = setOf("page.recovery_hold", "page.unavailable")
+
         /** D-R11 — the one workspace the product ships. Not configurable; the owner ruled the behaviour. */
         const val DEMO_WORKSPACE = "demo"
         const val DEMO_DISPLAY_NAME = "Demo"

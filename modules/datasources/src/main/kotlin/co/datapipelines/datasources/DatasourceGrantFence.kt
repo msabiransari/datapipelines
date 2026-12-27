@@ -30,6 +30,21 @@ interface DatasourceGrantFence {
      */
     fun unjoined(workspaceIds: Collection<UUID>): Collection<UUID> = workspaceIds
 
+    /**
+     * A definition write of [datasourceName] (create, update, credential, delete, bootstrap entry, managed-lake sync) as ONE
+     * Pages operation over every workspace it is visible in: [affected] reads its stored owner and grantees plus any new
+     * owner in a short query. Called by [DatasourceWriteGuarding.definition] for the outermost write only; a nested
+     * definition or grant write joins that operation's transaction and locks. [change] runs inside the one metadata
+     * transaction, receives the planned set and throws [DefinitionSetChanged] when the set it reads under the
+     * datasource key differs (the fence then resolves its reservations and replans). Without Pages, `change(null)`:
+     * no plan, the existing path unchanged.
+     */
+    fun <T : Any> definition(
+        datasourceName: String,
+        affected: () -> Set<UUID>,
+        change: (Set<UUID>?) -> T,
+    ): T = change(null)
+
     companion object {
         /** Handler unit fixtures and installations without Pages. */
         val NONE: DatasourceGrantFence =
@@ -42,3 +57,6 @@ interface DatasourceGrantFence {
             }
     }
 }
+
+/** A definition write's affected workspaces changed between planning and the datasource key (#1349 A2): replan. */
+class DefinitionSetChanged : RuntimeException("the datasource's affected workspaces changed under its key; replan")

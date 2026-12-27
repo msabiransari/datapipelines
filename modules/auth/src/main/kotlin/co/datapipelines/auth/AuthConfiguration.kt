@@ -177,12 +177,14 @@ class AuthConfiguration {
         userService: UserService,
         contentSeeder: ObjectProvider<WorkspaceContentSeeder>,
         instanceDatasourceGrants: ObjectProvider<InstanceDatasourceGrants>,
+        lifecycleFence: ObjectProvider<WorkspaceLifecycleFence>,
     ): DemoWorkspaceSeeder =
         DemoWorkspaceSeeder(
             workspaceRepository,
             auditLogger,
             userService,
             contentSeeder.getIfAvailable(),
+            lifecycleFence.getIfAvailable() ?: WorkspaceLifecycleFence.NONE,
             instanceDatasourceGrants.getIfAvailable() ?: InstanceDatasourceGrants.NONE,
         )
 

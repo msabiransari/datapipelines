@@ -6,6 +6,8 @@ import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.OperationOutcome
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.ServingParticipants
+import co.datapipelines.pages.WorkspaceReadPin
+import co.datapipelines.pages.WorkspaceReservation
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.guard.MetadataWriterGuard
 import co.datapipelines.typesystem.guard.PrerequisiteKey
@@ -140,6 +142,25 @@ class DesignWriter(
             writer.workspaces(listOf(workspaceId), busyCode)
         }, work)
 
+    /** Whether this writer settles Pages continuity (an enrolled installation); stock writes run unchanged. */
+    val enrolled: Boolean get() = settlement != null
+
+    /**
+     * A definition write of [datasourceName] over every workspace of [workspaceIds] (its owner and grantees) as one
+     * operation ([platformAll]); the guard follows [grant]'s platform order over the whole sorted set.
+     */
+    fun <T : Any> definition(
+        datasourceName: String,
+        workspaceIds: Set<UUID>,
+        busyCode: String,
+        work: () -> T,
+    ): T =
+        platformAll(workspaceIds, {
+            fleet.acquire(busyCode, System.nanoTime())
+            writer.prerequisites(listOf(PrerequisiteKey.datasource(datasourceName)), busyCode)
+            writer.workspaces(workspaceIds.sorted(), busyCode)
+        }, work)
+
     /**
      * The workspaces among [discover] that a bulk platform write must leave to [grant] one at a time on an enrolled
      * installation: members, and workspaces whose continuity cannot be read (their own [grant] then refuses under B 439).
@@ -171,6 +192,82 @@ class DesignWriter(
             )
         }
     }
+
+    /**
+     * One platform change visible in several workspaces (A2 platform roots: a datasource definition write over its owner
+     * and every grantee). Every workspace is pinned first, so a confirmed hold (409 page.recovery_hold) or pending or
+     * unverifiable continuity (503 page.unavailable) of any of them refuses before any reservation. Members are reserved
+     * in sorted order outside any metadata transaction (a failed reservation resolves the ones already acquired); the
+     * change runs once inside ONE metadata transaction after [guard] that also writes every member's receipt, and each
+     * member settles after release. Under the same locks the nonmembers are rechecked for a metadata participant: one
+     * that joined since planning rolls the change back with [PlanChanged] and its caller replans. A verified empty member
+     * set takes the platform path with zero reservations. Stock runs [work] unchanged.
+     */
+    fun <T : Any> platformAll(
+        workspaceIds: Collection<UUID>,
+        guard: (Connection) -> Unit,
+        work: () -> T,
+    ): T {
+        val coordinator = settlement ?: return work()
+        val history = checkNotNull(continuity)
+        return writer.withinOneDeadline(fleet.budget) {
+            val proofs = workspaceIds.toSortedSet().associateWith { history.pin(it) }
+            val members = proofs.filterValues { it.ready != null }
+            val nonmembers = proofs.keys - members.keys
+            val locked: (Connection) -> Unit = { db ->
+                guard(db)
+                if (nonmembers.any { ServingParticipants.captured(db, history.installation, it).isNotEmpty() }) throw PlanChanged()
+            }
+            if (members.isEmpty()) within(locked) { work() } else many(coordinator, members.values.toList(), locked, work)
+        }
+    }
+
+    private fun <T : Any> many(
+        coordinator: WorkspaceSettlement,
+        proofs: List<WorkspaceReadPin>,
+        guard: (Connection) -> Unit,
+        work: () -> T,
+    ): T {
+        within(guard) {}
+        val reserved = mutableListOf<WorkspaceReservation>()
+        try {
+            proofs.forEach { reserved += coordinator.reserve(it, UUID.randomUUID()) {} }
+        } catch (refusal: RuntimeException) {
+            resolve(coordinator, reserved, refusal)
+            throw refusal
+        }
+        var result: T? = null
+        val receipts =
+            try {
+                coordinator.writeAll(reserved, guard) { result = work() }
+            } catch (rejection: RuntimeException) {
+                // As in [settled]: one transaction, so every receipt is COMMITTED or none is; a committed change whose
+                // settlement failed afterwards is answered as the success it is.
+                if (resolve(coordinator, reserved, rejection).any { it != OperationOutcome.COMMITTED } || result == null) {
+                    throw rejection
+                }
+                return checkNotNull(result)
+            }
+        if (receipts.any { it.outcome != OperationOutcome.COMMITTED }) {
+            throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Workspace reservation cancelled")
+        }
+        return checkNotNull(result)
+    }
+
+    /** Recover every reservation of a refused or failed change; one that cannot be read stays for the sweep. */
+    private fun resolve(
+        coordinator: WorkspaceSettlement,
+        reserved: List<WorkspaceReservation>,
+        failure: RuntimeException,
+    ): List<OperationOutcome?> =
+        reserved.map { reservation ->
+            try {
+                coordinator.recover(reservation).outcome
+            } catch (unreadable: RuntimeException) {
+                failure.addSuppressed(unreadable)
+                null
+            }
+        }
 
     private fun <T : Any> platform(
         workspaceId: UUID,
@@ -263,3 +360,9 @@ class DesignWriter(
         }
     }
 }
+
+/**
+ * A platform change's planned workspace set no longer holds under its locks (a nonmember joined Pages, or the affected
+ * set changed): the transaction rolled back and every reservation was resolved; the caller replans within its deadline.
+ */
+class PlanChanged : RuntimeException("the affected workspace set changed under the lock; replan")

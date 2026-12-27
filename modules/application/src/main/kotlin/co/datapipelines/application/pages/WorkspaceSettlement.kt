@@ -1,5 +1,6 @@
 package co.datapipelines.application.pages
 
+import co.datapipelines.pages.OperationOutcome
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.ParticipantMarkers
 import co.datapipelines.pages.WorkspaceContinuity
@@ -61,6 +62,50 @@ class WorkspaceSettlement(
                 WorkspaceJournal(db).write(reservation) { effect(db) }
             }
         return finish(reservation, receipt)
+    }
+
+    /**
+     * One platform change over several workspaces (A2 platform roots): every reservation's owning marker row is locked in
+     * the given (sorted) order inside ONE metadata transaction after [guard], the effect runs once inside the innermost,
+     * and each workspace gets its own COMMITTED receipt in that same transaction. A reservation the journal does not
+     * admit (already cancelled by recovery) rolls the whole change back; each workspace then settles after release.
+     */
+    fun writeAll(
+        reservations: List<WorkspaceReservation>,
+        guard: (Connection) -> Unit,
+        effect: (Connection) -> Unit,
+    ): List<WorkspaceReceipt> {
+        outside()
+        reservations.forEach { pending(it) }
+        val receipts =
+            local { db ->
+                guard(db)
+                val written = nested(WorkspaceJournal(db), reservations, 0) { effect(db) }
+                if (written.size != reservations.size || written.any { it.outcome != OperationOutcome.COMMITTED }) {
+                    throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Reservation superseded")
+                }
+                written
+            }
+        return reservations.zip(receipts).map { (reservation, receipt) -> finish(reservation, receipt) }
+    }
+
+    private fun nested(
+        journal: WorkspaceJournal,
+        reservations: List<WorkspaceReservation>,
+        index: Int,
+        effect: () -> Unit,
+    ): List<WorkspaceReceipt> {
+        if (index == reservations.size) {
+            effect()
+            return emptyList()
+        }
+        var inner = emptyList<WorkspaceReceipt>()
+        val receipt =
+            journal.write(reservations[index]) {
+                inner = nested(journal, reservations, index + 1, effect)
+                null
+            }
+        return listOf(receipt) + inner
     }
 
     /** Only an explicit recovery of this reservation may consume an absent outcome. Never run the effect here. */

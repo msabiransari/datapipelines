@@ -1,6 +1,7 @@
 package co.datapipelines.web.config
 
 import co.datapipelines.auth.UserService
+import co.datapipelines.datasources.BootstrapDatasourceRegistrar
 import co.datapipelines.datasources.CredentialKind
 import co.datapipelines.datasources.Datasource
 import co.datapipelines.datasources.DatasourceGrantFence
@@ -75,6 +76,14 @@ class ManagedLakeDatasourceRegistrar(
     /** The system actor [register] provisioned; null until it ran with the lake enabled (then [regrant] does nothing). */
     @Volatile private var systemActor: UUID? = null
 
+    /**
+     * #1349 A2: the managed definition write (one write over its owner and every grantee) was refused by a Pages workspace
+     * hold or unavailable continuity, so it, its registry backfill and the bulk grant repair wait for a restart after
+     * reconciliation. Workspace creation still grants the stored managed definition.
+     */
+    @Volatile var syncDeferred: Boolean = false
+        private set
+
     /** The Pages member the previous repair pass attempted last; the next pass starts after it (#1349 A2). */
     @Volatile private var memberCursor: UUID? = null
 
@@ -87,7 +96,16 @@ class ManagedLakeDatasourceRegistrar(
         val actor = userService.provisionSystemActor().id
         systemActor = actor
         val desired = desiredDatasource(properties)
-        when (registry.syncManagedLake(desired, actor)) {
+        val sync =
+            try {
+                registry.syncManagedLake(desired, actor)
+            } catch (refusal: DatapipelinesException) {
+                if (refusal.code !in BootstrapDatasourceRegistrar.Summary.PAGES_REFUSALS) throw refusal
+                deferSync(desired.name, refusal.code)
+                return
+            }
+        syncDeferred = false
+        when (sync) {
             ManagedLakeSync.NAME_TAKEN -> {
                 error(
                     "${NAME_TAKEN.id}: ${NAME_TAKEN.summary} — '${desired.name}' is held by another datasource (live or " +
@@ -151,6 +169,8 @@ class ManagedLakeDatasourceRegistrar(
     fun regrant(tickGrants: DatasourceGrantRepository) {
         val properties = lakeProperties.ifAvailable?.takeIf { it.enabled } ?: return
         val actor = systemActor ?: return
+        // #1349 A2: the bulk repair waits for the definition sync it depends on; the tick retries grants only.
+        if (syncDeferred) return
         grantEveryWorkspace(properties.name, actor, tickGrants)
     }
 
@@ -214,6 +234,20 @@ class ManagedLakeDatasourceRegistrar(
     }
 
     /** [members] in identifier order, starting after the member the previous pass attempted last. */
+    private fun deferSync(
+        name: String,
+        code: String,
+    ) {
+        syncDeferred = true
+        log.warn(
+            "event=lake.managed_sync_deferred datasource={} code={} " +
+                "message=\"managed lake definition write deferred by a Pages workspace refusal; its registry backfill and " +
+                "grant repair wait. After reconciliation or recovery of the workspace, restart to rerun the sync\"",
+            name,
+            code,
+        )
+    }
+
     private fun rotated(members: Set<UUID>): List<UUID> {
         val ordered = members.sorted()
         val cursor = memberCursor ?: return ordered

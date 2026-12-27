@@ -122,12 +122,16 @@ class DomainConfiguration {
         jdbc: NamedParameterJdbcTemplate,
         transactionManager: org.springframework.transaction.PlatformTransactionManager,
         writeGuard: co.datapipelines.typesystem.guard.MetadataWriterGuard,
+        grantFence: ObjectProvider<co.datapipelines.datasources.DatasourceGrantFence>,
     ): DatasourceWriteGuarding =
         DatasourceWriteGuarding(
             jdbc,
             org.springframework.transaction.support
                 .TransactionTemplate(transactionManager),
             writeGuard,
+            // #1349 A2: the outermost definition write is one Pages operation; resolved per call (the Pages writer is
+            // built after this bean).
+            { grantFence.getIfAvailable { co.datapipelines.datasources.DatasourceGrantFence.NONE } },
         )
 
     @Bean
@@ -273,9 +277,16 @@ class DomainConfiguration {
     @Bean
     fun instanceDatasourceGrants(
         grants: co.datapipelines.datasources.DatasourceGrantRepository,
+        bootstrap: ObjectProvider<co.datapipelines.datasources.BootstrapDatasourceRegistrar>,
     ): co.datapipelines.auth.InstanceDatasourceGrants =
-        co.datapipelines.auth.InstanceDatasourceGrants { workspaceId, grantedBy ->
-            grants.grantAllInstanceDatasourcesTo(workspaceId, grantedBy)
+        object : co.datapipelines.auth.InstanceDatasourceGrants {
+            override fun grantAllTo(
+                workspaceId: java.util.UUID,
+                grantedBy: java.util.UUID,
+            ): Int = grants.grantAllInstanceDatasourcesTo(workspaceId, grantedBy)
+
+            // #1349 A2: a deferred bootstrap entry defers a new demo's creation.
+            override fun deferred(): Boolean = bootstrap.ifAvailable?.deferred?.isNotEmpty() == true
         }
 
     /**

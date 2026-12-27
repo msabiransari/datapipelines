@@ -168,6 +168,30 @@ class ManagedLakeDatasourceRegistrarTest {
     }
 
     @Test
+    fun `1349 - a Pages refusal of the definition sync defers it, its backfill and the grant repair, and the boot continues`() {
+        for (code in listOf("page.recovery_hold", "page.unavailable")) {
+            val fixture = Fixture(enabled = true, sync = ManagedLakeSync.RESYNCED)
+            every { fixture.registry.syncManagedLake(any(), actor) } throws DatapipelinesException(code, "refused")
+
+            fixture.registrar.register()
+            fixture.registrar.regrant(fixture.tickGrants)
+
+            assertAll(
+                { fixture.registrar.syncDeferred shouldBe true },
+                { verify(exactly = 0) { fixture.apply.backfillRegistryRows(any(), any()) } },
+                { verify(exactly = 0) { fixture.grants.grantToEveryWorkspace(any(), any()) } },
+                { verify(exactly = 0) { fixture.tickGrants.grantToEveryWorkspace(any(), any()) } },
+            )
+        }
+        val other = Fixture(enabled = true, sync = ManagedLakeSync.RESYNCED)
+        every { other.registry.syncManagedLake(any(), actor) } throws DatapipelinesException("datasource.write.busy", "busy")
+        shouldThrow<DatapipelinesException> { other.registrar.register() }.code shouldBe "datasource.write.busy"
+        val clean = Fixture(enabled = true, sync = ManagedLakeSync.UNCHANGED)
+        clean.registrar.register()
+        clean.registrar.syncDeferred shouldBe false
+    }
+
+    @Test
     fun `with the lake disabled nothing is written, at boot or on the tick`() {
         val fixture = Fixture(enabled = false, sync = ManagedLakeSync.CREATED)
 
