@@ -1556,9 +1556,10 @@ Stored without a constant of their own:
 | `oauth_system_origin_authorities.end_cause` | `member_withdrawal`, `sign_in_closed`, `factor_changed`, `pin_changed` |
 | `oauth_system_clients.kind` | `browser`, `native`, `confidential`, `delegation` |
 | `oauth_system_clients.profile` | `serving_browser`, `serving_native`, `serving_service`, `serving_delegation`, `mcp_browser`, `mcp_native`, `mcp_service`, `promotion_peer` (reserved) |
+| `business_auth.oauth_attempts.purpose` | `sign_in`, `identity_link`. The first leads to a code; the second adds a provider identity to a signed-in person |
 | `business_auth.oauth_sign_in_proofs.purpose` | `managed_onboarding`, `identity_link`, `transition_status` |
 | `business_auth.session_bearers.state`, `business_auth.page_proofs.state` | `LIVE`, `CLOSED` |
-| `write_transitions.proof_kind` | `browser`, `admin`, `oauth_internal`. The last is written by the closure worker only and never leaves the server |
+| `write_transitions.proof_kind` | `browser`, `admin`, `oauth_internal`. The last is written by a closure executor only, in the shapes of [Metadata DB §4.104](metadata-db.md#4104-oauth-grants-oauth_-1239-v81), and never leaves the server |
 
 ## 66. `ScheduledJob` — the `job` tag of a failed tick
 
