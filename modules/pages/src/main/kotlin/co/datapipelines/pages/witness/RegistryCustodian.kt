@@ -67,6 +67,22 @@ class RegistryCustodian(
         return replace(expected, replacement)
     }
 
+    /** Only under the deployment fence, after reconciling custody evidence for every non-retired target. */
+    fun upgrade(
+        expected: RegistryPin,
+        evidence: Map<BindingTuple, SettlementPackage>,
+    ): RegistryPin {
+        val original = readRegistry(file)
+        check(digestOf(original) == expected.digest)
+        val upgraded = RegistryCodec.upgrade(original, evidence)
+        check(upgraded.generation == Math.incrementExact(expected.generation))
+        val bytes = RegistryCodec.encode(upgraded)
+        val next = RegistryReader.pin(upgraded)
+        CustodyFile.publish(file, bytes) { check(readRegistry(file).contentEquals(original)) }
+        RegistryReader.verified(file, next)
+        return next
+    }
+
     private fun replace(
         expected: RegistryPin?,
         replacement: EnrollmentRecord,
@@ -93,7 +109,7 @@ private fun digestOf(bytes: ByteArray): String = HexFormat.of().formatHex(Messag
 
 private const val REGISTRY_LIMIT = 1_048_576
 
-private fun readRegistry(file: Path): ByteArray {
+internal fun readRegistry(file: Path): ByteArray {
     require(file.isAbsolute && file.toRealPath() == file)
     require(Files.isRegularFile(file, NOFOLLOW_LINKS))
     return Files.newInputStream(file, READ, NOFOLLOW_LINKS).use {

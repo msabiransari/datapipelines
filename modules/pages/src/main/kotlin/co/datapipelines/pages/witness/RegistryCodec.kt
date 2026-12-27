@@ -26,6 +26,38 @@ object RegistryCodec {
         )
     }
 
+    /** Custody alone reads V1. A detached current binding needs the same independent proof as an attached one. */
+    internal fun upgrade(
+        input: ByteArray,
+        evidence: Map<BindingTuple, SettlementPackage>,
+    ): EnrollmentRecord {
+        val root = WitnessCoordinates.document(input)
+        require(root.keys == KEYS && root["format"] == 1L)
+        val installation = root.uuid("installation_id")
+        val outstanding = evidence.toMutableMap()
+        val converted =
+            root.array("reservations").map { fields ->
+                require(fields.keys == BASE)
+                val tuple = decodeBinding(fields).first
+                val selection =
+                    if (tuple.installationId == installation && root["state"] != "retired") {
+                        checkNotNull(outstanding.remove(tuple)).also { check(it != SettlementPackage.HISTORICAL_UNKNOWN) }
+                    } else {
+                        SettlementPackage.HISTORICAL_UNKNOWN
+                    }
+                encodeBinding(tuple, selection)
+            }
+        check(outstanding.isEmpty())
+        val next =
+            root +
+                mapOf(
+                    "format" to FORMAT,
+                    "generation" to Math.incrementExact(root.number("generation")),
+                    "reservations" to converted,
+                )
+        return decode(WitnessCoordinates.encode(next))
+    }
+
     fun encode(record: EnrollmentRecord): ByteArray =
         WitnessCoordinates.encode(
             mapOf(
