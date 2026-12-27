@@ -343,10 +343,12 @@ internal class TransitionFixture(
     lateAuditor: LateCompletionAuditor = LateCompletionAuditor.NOOP,
     clock: Clock = Clock.systemUTC(),
     workerDataSource: DataSource? = null,
+    /** Where the requests of this assembly take their connections. */
+    connections: DataSource = SharedPostgres.dataSource(),
 ) : AutoCloseable {
     val limits: WriteRecoveryLimits = limits
     val lateAuditor: LateCompletionAuditor = lateAuditor
-    val dataSource = CountingDataSource(SharedPostgres.dataSource())
+    val dataSource = CountingDataSource(connections)
     val jdbc = NamedParameterJdbcTemplate(dataSource)
     val txManager = DataSourceTransactionManager(dataSource)
     val digests = WriteAdmissionDigests(ByteArray(32) { (it + 41).toByte() })

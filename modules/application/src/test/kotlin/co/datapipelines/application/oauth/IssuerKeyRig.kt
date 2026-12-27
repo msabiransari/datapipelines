@@ -5,6 +5,7 @@ import co.datapipelines.application.transition.IssuerKeyLifecycleSpec
 import co.datapipelines.application.transition.WriteRecoveryAssembly
 import co.datapipelines.auth.AuditLogger
 import co.datapipelines.auth.SecretSealer
+import co.datapipelines.auth.oauth.IssuerKeyAction
 import co.datapipelines.auth.oauth.IssuerKeyCommandRepository
 import co.datapipelines.auth.oauth.IssuerKeyFactory
 import co.datapipelines.auth.oauth.IssuerSigningKeyRepository
@@ -18,10 +19,12 @@ import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.Date
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /** Seals reversibly and binds the context, so a value under another key does not open. */
 internal class ContextSealer : SecretSealer {
@@ -47,6 +50,8 @@ internal class ContextSealer : SecretSealer {
 
 /** The host evidence of the tests: what a verifier would have read from it, and whether it recognizes it at all. */
 internal class ScriptedHostEvidence : IssuerKeyAuthorityVerifier {
+    private val issued = ConcurrentHashMap.newKeySet<String>().apply { add(VALID) }
+
     @Volatile var operator = "host:alpha"
 
     @Volatile var shape: (VerifiedHostOperator) -> VerifiedHostOperator? = { it }
@@ -56,15 +61,19 @@ internal class ScriptedHostEvidence : IssuerKeyAuthorityVerifier {
         command: IssuerKeyCommand,
         now: Instant,
     ): VerifiedHostOperator? {
-        if (authority.presented != VALID) return null
+        if (authority.presented !in issued) return null
         return shape(
             operator(
                 command = command,
                 from = now.minusSeconds(WINDOW_SECONDS),
                 until = now.plusSeconds(WINDOW_SECONDS),
+                evidence = evidenceDigest(authority),
             ),
         )
     }
+
+    /** Evidence the host makes anew for one call; it has nothing in common with any other. */
+    fun fresh(): IssuerKeyAuthority = IssuerKeyAuthority("$VALID-${UUID.randomUUID()}").also { issued += it.presented }
 
     fun operator(
         command: IssuerKeyCommand,
@@ -75,15 +84,17 @@ internal class ScriptedHostEvidence : IssuerKeyAuthorityVerifier {
         digest: ByteArray = command.digest(),
         kid: String = command.targetKid,
         revision: Long = command.expectedKeyRevision,
+        action: IssuerKeyAction = command.action,
+        evidence: ByteArray = ByteArray(32) { 7 },
     ) = VerifiedHostOperator(
         operatorRef = operator,
         deploymentId = deployment,
         side = side,
-        action = command.action,
+        action = action,
         targetKid = kid,
         expectedKeyRevision = revision,
         commandDigest = digest,
-        evidenceDigest = ByteArray(32) { 7 },
+        evidenceDigest = evidence,
         validFrom = from,
         validUntil = until,
     )
@@ -91,6 +102,9 @@ internal class ScriptedHostEvidence : IssuerKeyAuthorityVerifier {
     companion object {
         const val VALID = "verified-host-evidence"
         private const val WINDOW_SECONDS = 60L
+
+        fun evidenceDigest(authority: IssuerKeyAuthority): ByteArray =
+            MessageDigest.getInstance("SHA-256").digest(authority.presented.toByteArray())
     }
 }
 

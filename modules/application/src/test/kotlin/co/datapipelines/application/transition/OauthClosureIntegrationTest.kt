@@ -1,6 +1,9 @@
 package co.datapipelines.application.transition
 
 import co.datapipelines.application.SharedPostgres
+import co.datapipelines.application.oauth.ClosureAnswer
+import co.datapipelines.application.oauth.OauthGrantClosures
+import co.datapipelines.auth.oauth.OauthFamilyRepository
 import co.datapipelines.auth.oauth.OauthRevocationRepository
 import co.datapipelines.auth.oauth.OauthSide
 import co.datapipelines.auth.oauth.OauthTargetKind
@@ -10,6 +13,7 @@ import co.datapipelines.authorization.TransitionOutcome
 import co.datapipelines.authorization.TransitionProof
 import co.datapipelines.authorization.TransitionProofKind
 import co.datapipelines.authorization.WriteAdmissionOutcome
+import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
@@ -17,6 +21,8 @@ import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import io.mockk.every
+import io.mockk.spyk
 import org.junit.jupiter.api.Test
 import java.time.Duration
 import java.util.UUID
@@ -159,6 +165,66 @@ class OauthClosureIntegrationTest {
     }
 
     @Test
+    fun `one cause closes one family, whichever other family it names later`() {
+        onCleanFixture { f ->
+            val seed = OauthClosureSeed()
+            val producer = ObservedClosures(f)
+            val closures = OauthGrantClosures(producer.coordinator, OauthClosureDigests(f.digests), OauthSide.SYSTEM)
+            val families = OauthFamilyRepository(f.jdbc, OauthSide.SYSTEM)
+            val cause = seed.grantId
+
+            fun close(family: UUID) =
+                closures.close(OauthTrigger.TOKEN_REVOKE, cause, requireNotNull(families.findFamily(family)), "corr-cause")
+            close(seed.familyId) shouldBe ClosureAnswer.SETTLED
+            val first = producer.outcomes.single().shouldBeInstanceOf<OauthClosureOutcome.Closed>()
+            val other = seed.anotherFamily()
+            val before = f.closureRows()
+
+            close(other) shouldBe ClosureAnswer.REFUSED
+
+            producer.outcomes.last() shouldBe OauthClosureOutcome.Refused(JdbcOauthClosureLedger.REASON_RECEIPT_CONFLICT)
+            producer.commands.map { it.receiptId }.toSet() shouldBe setOf(first.receiptId)
+            f.closureRows() shouldBe before
+            withClue("the same cause and family joins what it closed") {
+                close(seed.familyId) shouldBe ClosureAnswer.SETTLED
+                producer.outcomes.last() shouldBe first
+                f.closureRows() shouldBe before
+            }
+        }
+    }
+
+    @Test
+    fun `a sealed logout joins its own batch and takes no other family, trigger or origin`() {
+        onCleanFixture { f ->
+            val seed = SignInLineageSeed(f.jdbc)
+            val signIn = seed.signIn()
+            seed.codeChild(signIn)
+            val receipt = seed.signOut(signIn)
+            val producer = ObservedClosures(f)
+            val transactions = MetadataTransactions(f.txManager, f.runtimeFactory.repository)
+            val worker = OauthClosureWorker(producer.coordinator, seed.revocations, transactions, OauthClosureLimits())
+            worker.runReceipt(receipt) shouldBe OauthClosureReport(settled = 1)
+            val batch = producer.commands.single()
+            batch.receiptId shouldBe receipt
+            val closed = producer.outcomes.single().shouldBeInstanceOf<OauthClosureOutcome.Closed>()
+            val late = OauthClosureTarget(OauthTargetKind.CODE_CHILD, seed.codeChild(seed.signIn()).toString(), 1)
+            val before = f.closureRows()
+
+            closures(f).begin(batch) shouldBe closed
+            mapOf(
+                batch.copy(targets = listOf(late)) to JdbcOauthClosureLedger.REASON_RECEIPT_FINISHED,
+                batch.copy(trigger = OauthTrigger.CODE_REPLAY, targets = listOf(late)) to JdbcOauthClosureLedger.REASON_RECEIPT_CONFLICT,
+                batch.copy(originDigest = OauthClosureSeed.digest("other")) to TransitionCoordinator.REASON_DIGEST_MISMATCH,
+            ).forEach { (command, reason) ->
+                withClue(reason) {
+                    closures(f).begin(command) shouldBe OauthClosureOutcome.Refused(reason)
+                    f.closureRows() shouldBe before
+                }
+            }
+        }
+    }
+
+    @Test
     fun `a foreign client, a missing family and a moved revision are refused with nothing written`() {
         onCleanFixture { f ->
             val seed = OauthClosureSeed()
@@ -241,6 +307,28 @@ class OauthClosureIntegrationTest {
             repository.find(UUID.randomUUID()).shouldBeNull()
         }
     }
+
+    /** The real coordinator, with every command its producer built and what came of it. */
+    private class ObservedClosures(
+        f: TransitionFixture,
+    ) {
+        val commands = mutableListOf<OauthClosureCommand>()
+        val outcomes = mutableListOf<OauthClosureOutcome>()
+        val coordinator = spyk(f.assembly.oauthClosures(OauthRevocationRepository(f.jdbc, OauthSide.SYSTEM)))
+
+        init {
+            every { coordinator.begin(capture(commands)) } answers { callOriginal().also { outcomes += it } }
+        }
+    }
+
+    /** Every row a closure may write, as one comparable value. */
+    private fun TransitionFixture.closureRows(): List<Any?> =
+        listOf("oauth_revocations", "oauth_revocation_targets", "oauth_families", "write_transitions", "write_fences").map { table ->
+            SharedPostgres.ownerJdbc.queryForObject(
+                "SELECT string_agg(to_jsonb(t)::text, chr(10) ORDER BY to_jsonb(t)::text) FROM public.$table t",
+                String::class.java,
+            )
+        }
 
     private companion object {
         const val RETRIES = 4

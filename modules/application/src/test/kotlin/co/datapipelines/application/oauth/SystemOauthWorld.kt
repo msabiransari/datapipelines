@@ -1,6 +1,7 @@
 package co.datapipelines.application.oauth
 
 import co.datapipelines.application.SharedPostgres
+import co.datapipelines.application.business.RecordingDataSource
 import co.datapipelines.application.registry.EntryRegistryRuntime
 import co.datapipelines.application.transition.SystemOauthActivationSpec
 import co.datapipelines.application.transition.TransitionFixture
@@ -162,7 +163,10 @@ internal class SystemOauthWorld(
     active: Boolean = true,
 ) : AutoCloseable {
     val owner = SharedPostgres.ownerJdbc
-    val fixture = TransitionFixture()
+
+    /** Every connection of both replicas and of the closures behind them; an observer can name the requests on it. */
+    val wire = RecordingDataSource(SharedPostgres.dataSource())
+    val fixture = TransitionFixture(connections = wire)
     val access = ScriptedSystemAccess()
     val side = ScriptedSide()
     val consents = ScriptedConsents()
@@ -200,13 +204,9 @@ internal class SystemOauthWorld(
     inner class Replica(
         active: Boolean,
     ) {
-        val parts = SystemOauthFacade.parts(spec(active))
+        val spec = specOver(NamedParameterJdbcTemplate(wire), DataSourceTransactionManager(wire), active)
+        val parts = SystemOauthFacade.parts(spec)
         val backend = SystemOauthRuntime(parts)
-
-        private fun spec(active: Boolean): SystemOauthSpec {
-            val dataSource = SharedPostgres.dataSource()
-            return specOver(NamedParameterJdbcTemplate(dataSource), DataSourceTransactionManager(dataSource), active)
-        }
     }
 
     /** What an application assembles the issuer from, over exactly the given connection. */

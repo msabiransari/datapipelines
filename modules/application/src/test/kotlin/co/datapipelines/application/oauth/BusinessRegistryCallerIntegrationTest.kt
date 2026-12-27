@@ -76,6 +76,7 @@ class BusinessRegistryCallerIntegrationTest {
                 "plain" to MockHttpServletRequest("GET", CLIENTS),
                 "encoded" to MockHttpServletRequest("GET", encoded(CLIENTS)),
                 "mounted" to MockHttpServletRequest("GET", "/dp$CLIENTS").apply { contextPath = "/dp" },
+                "mounted and encoded" to MockHttpServletRequest("GET", "/dp${encoded(CLIENTS)}").apply { contextPath = "/dp" },
             )
         val callers =
             spellings.map { (spelling, request) ->
@@ -107,7 +108,9 @@ class BusinessRegistryCallerIntegrationTest {
 
         // Decoded once this names a literal percent sign: it is another path, and not the shared page.
         val literal = MockHttpServletRequest("GET", "/admin/aut%2568").from(opened, bearer = false)
-        boundary.admit(literal, SHARED).reason() shouldBe "business_permission_required"
+        val refused = boundary.admit(literal, SHARED).shouldBeInstanceOf<BusinessRequestAuthResult.Denied>()
+        listOf(refused.status, refused.code, refused.reason()) shouldBe
+            listOf(FORBIDDEN, BusinessRequestAuthorizer.CODE_NOT_ALLOWED, "business_permission_required")
         boundary.paths.last() shouldBe "/admin/aut%68"
 
         val asked = boundary.paths.size
@@ -128,6 +131,7 @@ class BusinessRegistryCallerIntegrationTest {
         val refused = boundary.admit(request).shouldBeInstanceOf<BusinessRequestAuthResult.Denied>()
         refused.status shouldBe CONFLICT
         refused.code shouldBe BusinessRequestAuthorizer.CODE_CONTEXT_CHANGED
+        refused.reason() shouldBe "earlier_context"
     }
 
     @Test
@@ -194,6 +198,7 @@ class BusinessRegistryCallerIntegrationTest {
     private companion object {
         const val CLIENTS = "/api/business/v1/admin/auth/clients"
         const val UNAUTHORIZED = 401
+        const val FORBIDDEN = 403
         const val CONFLICT = 409
         val SHARED = Permission.AUTH_PROVIDERS_MANAGE
         val NO_REQUEST: UUID = UUID(0, 0)

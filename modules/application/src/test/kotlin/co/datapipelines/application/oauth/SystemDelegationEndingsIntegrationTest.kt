@@ -3,15 +3,16 @@ package co.datapipelines.application.oauth
 import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.OauthError
 import co.datapipelines.auth.oauth.TokenOutcome
+import co.datapipelines.authorization.DelegationWithdrawalOutcome
 import co.datapipelines.authorization.OauthGrantReference
 import co.datapipelines.authorization.RegistrySide
 import co.datapipelines.authorization.SystemGrantVerdict
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
-import org.junit.jupiter.api.Test
 import java.time.Instant
 import java.util.UUID
+import org.junit.jupiter.api.Test
 
 /**
  * Everything a member's confirmation rests on ends the backend's use of it at once, at all four places it is asked: pickup,
@@ -35,6 +36,41 @@ class SystemDelegationEndingsIntegrationTest {
                 }
                 withClue("a run it already started may not go on after: $name") {
                     (world.original(delegated) is SystemGrantVerdict.Active) shouldBe false
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a withdrawal that meets an exchange ends whatever the exchange issued, in either order`() {
+        listOf(true, false).forEach { exchangeFirst ->
+            SystemDelegationWorld().use { world ->
+                val subject = world.subject().subjectToken
+                val exchange = "exchange" to { world.exchange(subject) as Any }
+                val withdrawal = "withdrawal" to { world.withdraw() as Any }
+                val requests = if (exchangeFirst) listOf(exchange, withdrawal) else listOf(withdrawal, exchange)
+                val met =
+                    RequestLockWatch(requireNotNull(world.base.owner.dataSource), world.base.owner, world.base.wire)
+                        .queued("SELECT 1 FROM public.oauth_families WHERE id = '${world.consent.familyId}' FOR UPDATE", requests)
+                met.seen.map { it.name } shouldBe requests.map { it.first }
+                // The second meets the first at the family, or before it at the originating authority the first already holds.
+                met.seen.first().table shouldBe "public.oauth_families"
+                met.seen.map { it.behind } shouldBe listOf(RequestLockWatch.HOLDER, requests.first().first)
+                withClue("exchange first: $exchangeFirst") {
+                    met.results[if (exchangeFirst) 1 else 0] shouldBe DelegationWithdrawalOutcome.Ended
+                    val exchanged = met.results[if (exchangeFirst) 0 else 1]
+                    if (exchangeFirst) {
+                        val child = exchanged.shouldBeInstanceOf<TokenOutcome.Issued>().accessToken
+                        world.verify(child).shouldBeInstanceOf<SystemGrantVerdict.Refused>()
+                        world.children() shouldBe mapOf("REVOKED" to 1L)
+                    } else {
+                        exchanged shouldBe SystemDelegationWorld.REFUSED
+                        world.children() shouldBe emptyMap()
+                    }
+                    world.base.count("oauth_families", "id = '${world.consent.familyId}' AND state = 'CLOSED'") shouldBe 1
+                    withClue("the member's own token is another family") {
+                        world.verify(world.memberBearer).shouldBeInstanceOf<SystemGrantVerdict.Active>()
+                    }
                 }
             }
         }
@@ -87,6 +123,15 @@ class SystemDelegationEndingsIntegrationTest {
             world.token(world.redemption(code)).shouldBeInstanceOf<TokenOutcome.Subject>().generation shouldBe 2
         }
     }
+
+    /** What the exchanges of this confirmation issued, by state. */
+    private fun SystemDelegationWorld.children(): Map<String, Long> =
+        base.owner
+            .query(
+                "SELECT state, COUNT(*) AS issued FROM public.oauth_grants WHERE family_id = ? AND grant_type = 'token_exchange' GROUP BY state",
+                { rs, _ -> rs.getString("state") to rs.getLong("issued") },
+                consent.familyId,
+            ).toMap()
 
     private fun SystemDelegationWorld.original(bearer: String): SystemGrantVerdict {
         val id = UUID.fromString(claims(bearer).jwtid)

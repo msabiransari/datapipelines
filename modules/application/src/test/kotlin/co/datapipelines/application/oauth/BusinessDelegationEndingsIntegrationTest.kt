@@ -1,21 +1,25 @@
 package co.datapipelines.application.oauth
 
+import co.datapipelines.application.registry.EntryWorld
 import co.datapipelines.application.registry.RegistryRig
 import co.datapipelines.auth.oauth.OauthError
 import co.datapipelines.auth.oauth.TokenOutcome
 import co.datapipelines.authorization.BusinessAdminCommand
+import co.datapipelines.authorization.BusinessBearerMode
 import co.datapipelines.authorization.BusinessGrantVerdict
 import co.datapipelines.authorization.BusinessScope
 import co.datapipelines.authorization.DelegationSubjectOutcome
+import co.datapipelines.authorization.DelegationWithdrawalOutcome
 import co.datapipelines.authorization.EligibilityAnswerV1
+import co.datapipelines.authorization.ResourceGrantOutcome
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
-import java.time.Instant
-import java.time.temporal.ChronoUnit
 
 /**
  * Everything a person's Business confirmation rests on ends the backend's use of it at once, at pickup, exchange and use
@@ -42,6 +46,43 @@ class BusinessDelegationEndingsIntegrationTest {
                 (world.verify(delegated) is BusinessGrantVerdict.Active) shouldBe false
                 if (!ending.registryOnly) {
                     (world.pickup(prepared = prepared) is DelegationSubjectOutcome.Issued) shouldBe false
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a withdrawal that meets an exchange ends whatever the exchange issued, in either order`() {
+        listOf(true, false).forEach { exchangeFirst ->
+            val world = BusinessDelegationWorld(rig)
+            val subject = world.subject().subjectToken
+            val own = world.people.replicaA.issuer.resourceGrants.issue(world.session).shouldBeInstanceOf<ResourceGrantOutcome.Active>()
+            val exchange = "exchange" to { world.exchange(subject) as Any }
+            val withdrawal = "withdrawal" to { world.withdraw() as Any }
+            val requests = if (exchangeFirst) listOf(exchange, withdrawal) else listOf(withdrawal, exchange)
+            val family = "authorization_id = '${world.consent.authorizationId}'"
+            val met = RequestLockWatch(rig.bed).queued("SELECT 1 FROM business_auth.oauth_families WHERE $family FOR UPDATE", requests)
+            met.seen.map { it.name } shouldBe requests.map { it.first }
+            met.seen.map { it.table }.toSet() shouldBe setOf("business_auth.oauth_families")
+            met.seen.first().behind shouldBe RequestLockWatch.HOLDER
+            withClue("exchange first: $exchangeFirst") {
+                met.results[if (exchangeFirst) 1 else 0] shouldBe DelegationWithdrawalOutcome.Ended
+                val exchanged = met.results[if (exchangeFirst) 0 else 1]
+                val children =
+                    "grant_type = 'token_exchange' AND family_id = (SELECT id FROM business_auth.oauth_families WHERE $family)"
+                if (exchangeFirst) {
+                    val child = exchanged.shouldBeInstanceOf<TokenOutcome.Issued>().accessToken
+                    world.verify(child).shouldBeInstanceOf<BusinessGrantVerdict.Denied>()
+                    world.people.count("oauth_grants", "$children AND state = 'REVOKED'") shouldBe 1
+                } else {
+                    exchanged shouldBe BusinessDelegationWorld.REFUSED
+                }
+                world.people.count("oauth_grants", children) shouldBe if (exchangeFirst) 1 else 0
+                world.people.count("oauth_families", "$family AND state = 'CLOSED'") shouldBe 1
+                withClue("the person's own access is another family") {
+                    world
+                        .verify(own.grant.accessToken, EntryWorld.AUDIENCE, BusinessBearerMode.ORDINARY)
+                        .shouldBeInstanceOf<BusinessGrantVerdict.Active>()
                 }
             }
         }

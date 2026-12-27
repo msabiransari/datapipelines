@@ -5,6 +5,7 @@ import co.datapipelines.application.transition.OauthFences
 import co.datapipelines.application.transition.TransitionFixture
 import co.datapipelines.application.transition.onCleanFixture
 import co.datapipelines.auth.AuditLogger
+import co.datapipelines.auth.oauth.IssuerKeyAction
 import co.datapipelines.auth.oauth.OauthSide
 import co.datapipelines.authorization.WriteAdmissionOutcome
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -24,6 +25,7 @@ import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.Test
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import java.util.HexFormat
 import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.CyclicBarrier
@@ -321,6 +323,7 @@ class IssuerSigningKeyLifecycleIntegrationTest {
         onRig {
             one.mint()
             val command = revoke(signer())
+            val otherSide = command.copy(side = OauthSide.BUSINESS, targetKid = "business-${UUID.randomUUID()}")
             val now = one.now()
             val ok = { from: Long, until: Long -> evidence.operator(command, now.plusSeconds(from), now.plusSeconds(until)) }
             val refused = IssuerKeyOutcome.Denied("evidence_refused")
@@ -334,6 +337,8 @@ class IssuerSigningKeyLifecycleIntegrationTest {
                     { evidence.operator(command, it.validFrom, it.validUntil, digest = ByteArray(32)) },
                     { evidence.operator(command, it.validFrom, it.validUntil, kid = "system-${UUID.randomUUID()}") },
                     { evidence.operator(command, it.validFrom, it.validUntil, revision = 2) },
+                    { evidence.operator(command, it.validFrom, it.validUntil, action = IssuerKeyAction.ROTATE) },
+                    { evidence.operator(command, it.validFrom, it.validUntil, digest = otherSide.digest()) },
                 )
             shapes.forEach { shape ->
                 evidence.shape = shape
@@ -388,6 +393,54 @@ class IssuerSigningKeyLifecycleIntegrationTest {
     }
 
     @Test
+    fun `an operator who never saw the answer asks again with new evidence and joins the one acceptance`() {
+        onRig {
+            one.mint()
+            val command = revoke(signer())
+            val first = evidence.fresh()
+            lifecycle.submit(command, first, "corr-key")
+            val stored = acceptance(command.commandId)
+            stored.evidence shouldBe HexFormat.of().formatHex(ScriptedHostEvidence.evidenceDigest(first))
+            TransitionFixture().use { restarted ->
+                val rebuilt = IssuerKeyReplica(restarted.jdbc, restarted.txManager, OauthSide.SYSTEM).lifecycle(restarted.assembly, evidence)
+                val again = evidence.fresh()
+                ScriptedHostEvidence.evidenceDigest(again).toList() shouldNotBe ScriptedHostEvidence.evidenceDigest(first).toList()
+                rebuilt.submit(command, again, "corr-again").shouldBeInstanceOf<IssuerKeyOutcome.Pending>()
+                acceptance(command.commandId) shouldBe stored
+                commands() shouldBe 1
+                f.count("audit_log", "event = '${IssuerKeyAudit.ACCEPTED}'") shouldBe 1
+                rebuilt.applyPending() shouldBe IssuerKeyReport(applied = 1)
+            }
+            keyRow(command.targetKid)["state"] shouldBe "RETIRED"
+        }
+    }
+
+    @Test
+    fun `the recovery tick applies a command whose evidence has expired since, without the Business schema`() {
+        onRig {
+            f.jdbc.jdbcTemplate.queryForObject("SELECT to_regnamespace('business_auth') IS NULL", Boolean::class.java) shouldBe true
+            val token = requireNotNull(one.mint())
+            val kid = signer()
+            val command = revoke(kid)
+            val end = one.now().plusSeconds(1)
+            evidence.shape = { evidence.operator(command, it.validFrom, end) }
+            submit(command).shouldBeInstanceOf<IssuerKeyOutcome.Pending>().keyDenied shouldBe false
+            TransitionFixture.awaitDatabasePast(end)
+            submit(command) shouldBe IssuerKeyOutcome.Denied("evidence_refused")
+            verifies(two, token) shouldBe true
+
+            f.issuerKeys = lifecycle
+            f.runtime.tick().failed shouldBe 0
+
+            evidence.shape = { it }
+            status(command).shouldBeInstanceOf<IssuerKeyOutcome.Applied>().replacementKid shouldBe signer()
+            keyRow(kid)["state"] shouldBe "RETIRED"
+            verifies(two, token) shouldBe false
+            verifies(one, requireNotNull(two.mint())) shouldBe true
+        }
+    }
+
+    @Test
     fun `the recovery tick applies accepted commands first and a host process applies none`() {
         onRig {
             one.mint()
@@ -434,6 +487,21 @@ class IssuerSigningKeyLifecycleIntegrationTest {
             }
         }
     }
+
+    private data class Acceptance(
+        val evidence: String,
+        val at: String,
+    )
+
+    /** What the stored command keeps of its one acceptance. */
+    private fun Rig.acceptance(id: UUID): Acceptance =
+        requireNotNull(
+            f.jdbc.queryForObject(
+                "SELECT encode(evidence_digest, 'hex') AS evidence, accepted_at::text AS at " +
+                    "FROM public.oauth_issuer_key_commands WHERE command_id = :id",
+                mapOf("id" to id),
+            ) { rs, _ -> Acceptance(rs.getString("evidence"), rs.getString("at")) },
+        )
 
     private fun Rig.commandRow(id: UUID): String =
         requireNotNull(

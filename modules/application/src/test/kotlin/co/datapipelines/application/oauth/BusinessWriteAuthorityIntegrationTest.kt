@@ -1,5 +1,6 @@
 package co.datapipelines.application.oauth
 
+import co.datapipelines.application.admission.SettledWriteExecutionOutcome
 import co.datapipelines.application.business.SampleWrite
 import co.datapipelines.application.registry.EntryWorld
 import co.datapipelines.application.registry.RegistryRig
@@ -109,6 +110,32 @@ class BusinessWriteAuthorityIntegrationTest {
             writes.disclosure(fresh, decision) shouldBe LiveAuthorityVerdict.Denied("grant_ended")
             writes.admit(fresh).shouldBeInstanceOf<WriteAdmissionOutcome.Denied>()
         }
+
+    @Test
+    fun `a write that committed is told again to a fresh token and after a restart, and is never run again`() {
+        val world = BusinessDelegationWorld(rig)
+        lateinit var first: SettledWriteExecutionOutcome.Committed
+        BusinessWriteRig.use(world) { rig ->
+            rig.writes().use { writes ->
+                first = rig.write(writes, rig.bearer(), "w1")
+                first.replayed shouldBe false
+                listOf(writes.runs.get(), writes.leases) shouldBe listOf(1, 1)
+                rig.write(writes, rig.bearer(), "w1") shouldBe first.copy(replayed = true)
+                listOf(writes.runs.get(), writes.leases) shouldBe listOf(1, 1)
+            }
+        }
+        BusinessWriteRig.use(world) { rig ->
+            rig.writes().use { writes ->
+                rig.write(writes, rig.bearer(), "w1") shouldBe first.copy(replayed = true)
+                listOf(writes.runs.get(), writes.leases) shouldBe listOf(0, 0)
+                withClue("another write runs here, so the count can move") {
+                    rig.write(writes, rig.bearer(), "w2").replayed shouldBe false
+                    writes.runs.get() shouldBe 1
+                }
+                rig.admissions() shouldBe 2
+            }
+        }
+    }
 
     @Test
     fun `a result is withheld from another session, after altered pins and without provenance`() =

@@ -1,5 +1,6 @@
 package co.datapipelines.application.oauth
 
+import co.datapipelines.application.admission.SettledWriteExecutionOutcome
 import co.datapipelines.application.admission.WriteAdmissionFixtureFactory
 import co.datapipelines.application.admission.WriteAdmissionHook
 import co.datapipelines.application.admission.WriteAdmissionStore
@@ -86,9 +87,21 @@ internal class SystemWriteRig(
     }
 
     fun admit(command: WriteAdmissionCommand): WriteAdmissionOutcome {
-        store.provisionFences(command.fenceTargets.map(factory.digests::fenceKey))
+        provision(command)
         return store.admit(command)
     }
+
+    private fun provision(command: WriteAdmissionCommand) =
+        store.provisionFences(command.fenceTargets.map(factory.digests::fenceKey))
+
+    /** The write of [bearer]'s holder with [retryKey], sent through [writes] as a resource route sends it. */
+    fun write(
+        writes: RecordedWrites,
+        bearer: String,
+        retryKey: String,
+    ): SettledWriteExecutionOutcome.Committed = writes.committed(command(verified(bearer), retryKey).also(::provision))
+
+    fun writes() = RecordedWrites(store, authority, DATASOURCE, world.workspace)
 
     override fun close() = context.close()
 

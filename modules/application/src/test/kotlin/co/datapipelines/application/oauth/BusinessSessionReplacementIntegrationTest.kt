@@ -27,13 +27,14 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.types.shouldBeInstanceOf
-import org.junit.jupiter.api.AfterAll
-import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.TestInstance
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
+import org.springframework.transaction.support.TransactionTemplate
 
 /** A browser that already holds a session never gets a second one beside it (#1239 §A.2, step 3). */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -173,6 +174,36 @@ class BusinessSessionReplacementIntegrationTest {
             world.read(own, transition).shouldBeInstanceOf<SignInProofVerdict.Verified>()
             rows.proof(proofId).state shouldBe "ISSUED"
         }
+    }
+
+    @Test
+    fun `a status proof is read by its own client and origin only, and pays for nothing`() {
+        val world = BusinessPeopleWorld(rig)
+        val person = world.member()
+        val withheld = world.replace(world.withWrite(person), person.subject)
+        val proof = withheld.conflict.statusProof.shouldNotBeNull()
+        val own = world.binding(withheld.browser)
+        val stored = "id = '${rows.proofsOf(withheld.browser).single()}'"
+        val before = rig.text("SELECT to_jsonb(p)::text FROM business_auth.oauth_sign_in_proofs p WHERE $stored")
+        val verifier = world.replicaB.issuer.proofVerifier
+        mapOf(
+            "another client" to SignInProofBinding(own.side, UUID.randomUUID(), own.origin, own.browser),
+            "another origin" to SignInProofBinding(own.side, own.clientId, MOVED, own.browser),
+        ).forEach { (name, binding) ->
+            withClue(name) {
+                verifier.readStatus(proof, withheld.transition(), binding) shouldBe SignInProofVerdict.Denied("proof_binding_mismatch")
+            }
+        }
+        val transactions = TransactionTemplate(rig.bed.transactionManager)
+        SignInProofPurpose.entries
+            .associateWith { if (it == SignInProofPurpose.TRANSITION_STATUS) "status_proof_is_read_only" else "proof_not_usable" }
+            .forEach { (purpose, reason) ->
+                withClue(purpose.wire) {
+                    transactions.execute { verifier.consume(proof, purpose, own) } shouldBe SignInProofVerdict.Denied(reason)
+                }
+            }
+        rig.text("SELECT to_jsonb(p)::text FROM business_auth.oauth_sign_in_proofs p WHERE $stored") shouldBe before
+        world.read(withheld, withheld.transition()).shouldBeInstanceOf<SignInProofVerdict.Verified>()
     }
 
     @Test

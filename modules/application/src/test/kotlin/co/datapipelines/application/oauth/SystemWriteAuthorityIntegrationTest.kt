@@ -104,6 +104,35 @@ class SystemWriteAuthorityIntegrationTest {
     }
 
     @Test
+    fun `a write that committed is told again to a fresh token and after a restart, and is never run again`() {
+        SystemOauthWorld().use { world ->
+            val signIn = world.signIn()
+            val first =
+                SystemWriteRig(world).use { rig ->
+                    rig.writes().use { writes ->
+                        val written = rig.write(writes, world.memberBearer(signIn), "w1")
+                        written.replayed shouldBe false
+                        listOf(writes.runs.get(), writes.leases) shouldBe listOf(1, 1)
+                        rig.write(writes, world.memberBearer(signIn), "w1") shouldBe written.copy(replayed = true)
+                        listOf(writes.runs.get(), writes.leases) shouldBe listOf(1, 1)
+                        written
+                    }
+                }
+            SystemWriteRig(world).use { rig ->
+                rig.writes().use { writes ->
+                    rig.write(writes, world.memberBearer(signIn), "w1") shouldBe first.copy(replayed = true)
+                    listOf(writes.runs.get(), writes.leases) shouldBe listOf(0, 0)
+                    withClue("another write runs here, so the count can move") {
+                        rig.write(writes, world.memberBearer(signIn), "w2").replayed shouldBe false
+                        writes.runs.get() shouldBe 1
+                    }
+                }
+            }
+            world.count("write_admissions", "client_id = '${world.browser}' AND state = 'committed'") shouldBe 2
+        }
+    }
+
+    @Test
     fun `a new token never stands in for the revoked one a write came from`() {
         SystemWriteRig.use { rig ->
             val signIn = rig.world.signIn()

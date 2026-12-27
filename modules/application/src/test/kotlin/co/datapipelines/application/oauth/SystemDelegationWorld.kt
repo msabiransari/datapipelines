@@ -9,6 +9,8 @@ import co.datapipelines.auth.oauth.PresentedSignIn
 import co.datapipelines.auth.oauth.SystemConsentFamilyRepository
 import co.datapipelines.auth.oauth.TokenOutcome
 import co.datapipelines.auth.oauth.TokenRequest
+import co.datapipelines.authorization.DelegationWithdrawal
+import co.datapipelines.authorization.DelegationWithdrawalOutcome
 import co.datapipelines.authorization.LockedSystemConsent
 import co.datapipelines.authorization.SystemActionPin
 import co.datapipelines.authorization.SystemConsentDecision
@@ -214,6 +216,12 @@ internal class SystemDelegationWorld : AutoCloseable {
         target: SystemUseTarget = target(),
         action: String = ACTION,
     ): SystemGrantVerdict = SystemGrantVerification(base.replicaA.parts).verify(bearer, SystemOauthWorld.RESOURCE, target, action)
+
+    /** The member's own withdrawal of the confirmation, at replica A. */
+    fun withdraw(): DelegationWithdrawalOutcome =
+        SystemOauthFacade.withdrawals(base.replicaA.spec).withdraw(
+            DelegationWithdrawal(consent.authorizationId, 1, signIn.pin.memberId, UUID.randomUUID().toString()),
+        )
 
     fun claims(token: String) = requireNotNull(SignedJWT.parse(token).jwtClaimsSet)
 

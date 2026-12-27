@@ -1,5 +1,6 @@
 package co.datapipelines.application.oauth
 
+import co.datapipelines.application.admission.SettledWriteExecutionOutcome
 import co.datapipelines.application.business.OauthWriteAssembly
 import co.datapipelines.application.registry.EntryWorld
 import co.datapipelines.authorization.BusinessBearerMode
@@ -32,7 +33,7 @@ internal class BusinessWriteRig(
     val digests get() = assembly.factory.digests
 
     fun operation(resourceId: String = "card-1") =
-        BusinessOperationUse("cards.void", 3, "cards.void", resourceId, 1, WriteChannel.REST, UUID(0, 7), "ds-1", "policy-1", 1)
+        BusinessOperationUse("cards.void", 3, "cards.void", resourceId, 1, WriteChannel.REST, WORKSPACE, DATASOURCE, "policy-1", 1)
 
     fun bearer(session: VerifiedBusinessSession = world.session): String =
         people.replicaA.issuer.resourceGrants
@@ -64,9 +65,21 @@ internal class BusinessWriteRig(
     }
 
     fun admit(command: WriteAdmissionCommand): WriteAdmissionOutcome {
-        assembly.store.provisionFences(command.fenceTargets.map(digests::fenceKey))
+        provision(command)
         return assembly.store.admit(command)
     }
+
+    private fun provision(command: WriteAdmissionCommand) =
+        assembly.store.provisionFences(command.fenceTargets.map(digests::fenceKey))
+
+    /** The write of [bearer]'s holder with [retryKey], sent through [writes] as a resource route sends it. */
+    fun write(
+        writes: RecordedWrites,
+        bearer: String,
+        retryKey: String,
+    ): SettledWriteExecutionOutcome.Committed = writes.committed(command(verified(bearer), retryKey).also(::provision))
+
+    fun writes() = RecordedWrites(assembly.store, authority, DATASOURCE, WORKSPACE)
 
     fun admitted(command: WriteAdmissionCommand) = admit(command).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
 
@@ -88,6 +101,8 @@ internal class BusinessWriteRig(
     }
 
     companion object {
+        private const val DATASOURCE = "ds-1"
+        private val WORKSPACE = UUID(0, 7)
         private const val DEADLINE_SECONDS = 30L
 
         fun use(

@@ -1,10 +1,13 @@
 package co.datapipelines.application.oauth
 
 import co.datapipelines.application.business.BusinessTestBed
+import co.datapipelines.application.business.RecordingDataSource
+import org.springframework.jdbc.core.JdbcTemplate
 import java.sql.Connection
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import javax.sql.DataSource
 
 /** One request, seen while it waited: its name, its backend, its place in the queue and the table its statement wanted. */
 internal data class SeenRequest(
@@ -28,22 +31,28 @@ internal class Queued<T>(
  * a request ahead of it. Only then does the holder let go. No step waits on time, and every wait is bounded.
  */
 internal class RequestLockWatch(
-    private val bed: BusinessTestBed,
+    /** Where the holder's own connection comes from. */
+    private val holders: DataSource,
+    private val observer: JdbcTemplate,
+    /** What the watched requests run on, which gives each of them the name of its connections. */
+    private val requests: RecordingDataSource,
 ) {
+    constructor(bed: BusinessTestBed) : this(requireNotNull(bed.migrator.dataSource), bed.observer, bed.dataSource)
+
     fun <T> queued(
         lock: String,
-        requests: List<Pair<String, () -> T>>,
+        queue: List<Pair<String, () -> T>>,
     ): Queued<T> =
         line { line ->
             line.hold(lock)
-            val running = requests.map { (name, request) -> line.enter(name, request) }
+            val running = queue.map { (name, request) -> line.enter(name, request) }
             line.release()
             Queued(running.map { it.get(TIMEOUT_SECONDS, TimeUnit.SECONDS) }, line.seen)
         }
 
     /** A queue whose steps the case orders itself, also from inside one of its own requests. */
     fun <R> line(block: (Line) -> R): R =
-        requireNotNull(bed.migrator.dataSource).connection.use { holder ->
+        holders.connection.use { holder ->
             holder.autoCommit = false
             Line(holder).use(block)
         }
@@ -66,7 +75,7 @@ internal class RequestLockWatch(
             name: String,
             request: () -> T,
         ): CompletableFuture<T> =
-            CompletableFuture.supplyAsync { bed.dataSource.labelled(name, request) }.also { future ->
+            CompletableFuture.supplyAsync { requests.labelled(name, request) }.also { future ->
                 val waiter = await(name, future)
                 val behind = ahead.last { it.second in waiter.behind }.first
                 seen += SeenRequest(name, waiter.pid, seen.size, waiter.table, behind)
@@ -103,7 +112,7 @@ internal class RequestLockWatch(
 
     /** Read on a new autocommit connection each time: inside a transaction this view never changes. */
     private fun waiting(): List<Waiter> =
-        bed.observer.query(
+        observer.query(
             "SELECT pid, application_name, query, pg_blocking_pids(pid) AS behind FROM pg_stat_activity " +
                 "WHERE datname = current_database() AND wait_event_type = 'Lock'",
         ) { rs, _ ->
