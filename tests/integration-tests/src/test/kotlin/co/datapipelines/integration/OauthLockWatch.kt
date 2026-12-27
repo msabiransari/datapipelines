@@ -4,80 +4,133 @@ import io.restassured.response.Response
 import java.sql.Connection
 import java.sql.DriverManager
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
+/** One request and the server it is sent to, named as that server's connections are ([named]). */
+internal class PeerRequest<out T>(
+    val peer: String,
+    val send: () -> T,
+)
+
+/** A request seen waiting: its server, its backend, its place in the queue, and the place it waited for (null: the holder). */
+internal data class SeenWaiter(
+    val peer: String,
+    val pid: Int,
+    val position: Int,
+    val behind: Int?,
+)
+
+/** The answers in the order the requests queued, and what was seen of them before the holder let go. */
+internal class QueuedRequests<T>(
+    val results: List<T>,
+    val seen: List<SeenWaiter>,
+) {
+    /** Which server's request waited, in the order they queued. */
+    val peers: List<String> get() = seen.map { it.peer }
+}
+
+/** The same database for one server: every connection it opens carries [peer] as its application name. */
+internal fun SharedE2e.SharedPostgresRef.named(peer: String): SharedE2e.SharedPostgresRef =
+    copy(jdbcUrl = jdbcUrl + (if ('?' in jdbcUrl) "&" else "?") + "ApplicationName=" + peer)
+
 /**
- * Orders two requests of running applications by the primary's own locks (#1239): a holder takes a row, each request is
- * started only after an independent autocommit connection sees the one before it waiting for a lock (`pg_blocking_pids`),
- * and only then does the holder let go. No step waits on time, and every wait is bounded.
+ * Orders requests of running applications by the primary's own locks (#1239). A holder takes a row; a request counts as queued
+ * only when an independent autocommit connection sees exactly one backend of the server it was sent to that was not waiting
+ * before, waiting for a lock of the holder or of a request ahead of it. Only then does the next step run. An application name
+ * names a server and not a request, so while one is awaited the case sends that server nothing else; a second new waiter of the
+ * same server fails the observation. No step waits on time, and every wait is bounded.
  */
 internal class OauthLockWatch(
     private val database: SharedE2e.SharedPostgresRef,
+    private val boundSeconds: Long = BOUND_SECONDS,
 ) {
-    /** Holds what [lock] takes while [requests] queue up behind it in order, runs [last] and commits; returns their results. */
+    /** Holds what [lock] takes while [requests] queue behind it in order, then lets go. */
     fun <T> queued(
         lock: String,
-        requests: List<() -> T>,
-        last: (Connection) -> Unit = {},
-    ): List<T> =
-        connect().use { holder ->
-            holder.autoCommit = false
-            holder.createStatement().use { it.execute(lock) }
-            val pid = pidOf(holder)
-            val running =
-                requests.mapIndexed { position, request ->
-                    CompletableFuture.supplyAsync(request).also { awaitWaiting(pid, position + 1, it) }
-                }
-            last(holder)
-            holder.commit()
-            running.map { it.get(TIMEOUT_SECONDS, TimeUnit.SECONDS) }
+        requests: List<PeerRequest<T>>,
+    ): QueuedRequests<T> =
+        line { line ->
+            line.hold(lock)
+            val running = requests.map { line.enter(it) }
+            val seen = line.seen.toList()
+            line.release()
+            QueuedRequests(running.map { it.get(boundSeconds, TimeUnit.SECONDS) }, seen)
         }
 
-    /** Waits until [count] sessions wait, directly or through one another, for something session [holder] has. */
-    fun awaitWaiting(
-        holder: Int,
-        count: Int,
-        request: CompletableFuture<*>? = null,
-    ) = await("$count sessions behind $holder", request) { waitingBehind(it, holder) >= count }
+    /** A queue whose steps the case orders itself. */
+    fun <R> line(block: (Line) -> R): R =
+        connect().use { holder ->
+            holder.autoCommit = false
+            Line(holder).use(block)
+        }
 
-    /** Waits until [request] makes a session of this database wait for a lock an open, idle transaction holds. */
-    fun awaitBlocked(request: CompletableFuture<*>) =
-        await("a session waiting for a paused transaction", request) { watch ->
-            watch.createStatement().use { statement ->
-                statement.executeQuery(PAUSED_BLOCKER).use { it.next() }
+    inner class Line(
+        private val holder: Connection,
+    ) : AutoCloseable {
+        private val holderPid = pidOf(holder)
+
+        /** Every request seen waiting, in the order it came to wait. */
+        val seen = CopyOnWriteArrayList<SeenWaiter>()
+
+        fun hold(lock: String) {
+            holder.createStatement().use { it.execute(lock) }
+        }
+
+        /** Sends [request] and returns once its own backend waits for the holder or for a request ahead of it. */
+        fun <T> enter(request: PeerRequest<T>): CompletableFuture<T> =
+            connect().use { watch ->
+                val before = waiting(watch, request.peer).keys
+                CompletableFuture.supplyAsync(request.send).also { seen += await(watch, request.peer, before, it) }
+            }
+
+        fun release() = holder.commit()
+
+        override fun close() = holder.rollback()
+
+        private fun await(
+            watch: Connection,
+            peer: String,
+            before: Set<Int>,
+            request: CompletableFuture<*>,
+        ): SeenWaiter {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(boundSeconds)
+            while (true) {
+                val fresh = waiting(watch, peer).filterKeys { it !in before }
+                check(fresh.size <= 1) { "${fresh.size} new requests of $peer wait at once" }
+                fresh.entries.singleOrNull()?.let { (pid, blockers) -> placed(peer, pid, blockers) }?.let { return it }
+                check(!request.isDone) { "the request to $peer finished before it waited: ${ending(request)}" }
+                check(System.nanoTime() < deadline) { "the request to $peer was not seen waiting within $boundSeconds s" }
+                Thread.sleep(POLL_MILLIS)
             }
         }
 
-    private fun await(
-        what: String,
-        request: CompletableFuture<*>?,
-        seen: (Connection) -> Boolean,
-    ) = connect().use { watch ->
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS)
-        while (!seen(watch)) {
-            check(request?.isDone != true) { "a request finished before it waited ($what): ${request?.let(::ending)}" }
-            check(System.nanoTime() < deadline) { "never seen within $TIMEOUT_SECONDS s: $what" }
-            Thread.sleep(POLL_MILLIS)
+        private fun placed(
+            peer: String,
+            pid: Int,
+            blockers: List<Int>,
+        ): SeenWaiter? {
+            val ahead = seen.lastOrNull { it.pid in blockers }
+            return if (ahead == null && holderPid !in blockers) null else SeenWaiter(peer, pid, seen.size, ahead?.position)
         }
     }
 
     private fun ending(request: CompletableFuture<*>): String =
         runCatching { request.get() }.fold({ (it as? Response)?.statusLine ?: "answered" }, { it.toString() })
 
-    private fun waitingBehind(
+    /** The backends of [peer] that wait for a lock, each with the backends it waits for. */
+    private fun waiting(
         watch: Connection,
-        holder: Int,
-    ): Int =
+        peer: String,
+    ): Map<Int, List<Int>> =
         watch
             .prepareStatement(
-                "WITH RECURSIVE behind(pid) AS (SELECT CAST(? AS integer) UNION SELECT a.pid FROM pg_stat_activity a " +
-                    "JOIN behind b ON b.pid = ANY(pg_blocking_pids(a.pid)) WHERE a.wait_event_type = 'Lock') " +
-                    "SELECT count(*) - 1 FROM behind",
+                "SELECT pid, pg_blocking_pids(pid) FROM pg_stat_activity " +
+                    "WHERE datname = current_database() AND application_name = ? AND wait_event_type = 'Lock'",
             ).use { statement ->
-                statement.setInt(1, holder)
-                statement.executeQuery().use {
-                    it.next()
-                    it.getInt(1)
+                statement.setString(1, peer)
+                statement.executeQuery().use { rows ->
+                    buildMap { while (rows.next()) put(rows.getInt(1), (rows.getArray(2).array as Array<*>).map { it as Int }) }
                 }
             }
 
@@ -93,11 +146,7 @@ internal class OauthLockWatch(
     private fun connect(): Connection = DriverManager.getConnection(database.jdbcUrl, database.username, database.password)
 
     private companion object {
-        const val TIMEOUT_SECONDS = 30L
+        const val BOUND_SECONDS = 30L
         const val POLL_MILLIS = 20L
-        const val PAUSED_BLOCKER =
-            "SELECT 1 FROM pg_stat_activity waiting JOIN pg_stat_activity holding ON holding.pid = ANY(pg_blocking_pids(waiting.pid)) " +
-                "WHERE waiting.datname = current_database() AND waiting.wait_event_type = 'Lock' " +
-                "AND holding.state = 'idle in transaction'"
     }
 }

@@ -2,6 +2,7 @@ package co.datapipelines.integration
 
 import co.datapipelines.auth.oauth.OpaqueSecrets
 import co.datapipelines.authorization.SystemActionPin
+import co.datapipelines.authorization.SystemWriteTarget
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.restassured.RestAssured
 import io.restassured.http.ContentType
@@ -21,6 +22,9 @@ internal class OauthLiveClient(
     /** The caller's address as the trusted proxy names it; null for a direct connection. */
     val address: String? = null,
     private val verifier: String = OpaqueSecrets.generate(),
+    /** Its web origin; null for a native application, which has none. */
+    private val origin: String? = ORIGIN,
+    private val redirect: String = REDIRECT,
 ) {
     private val challenge =
         Base64.getUrlEncoder().withoutPadding().encodeToString(
@@ -31,7 +35,7 @@ internal class OauthLiveClient(
         mapOf(
             "response_type" to "code",
             "client_id" to id.toString(),
-            "redirect_uri" to REDIRECT,
+            "redirect_uri" to redirect,
             "state" to STATE,
             "code_challenge" to challenge,
             "code_challenge_method" to "S256",
@@ -42,16 +46,22 @@ internal class OauthLiveClient(
     fun via(
         port: Int,
         address: String? = this.address,
-    ) = OauthLiveClient(id, port, address, verifier)
+    ) = OauthLiveClient(id, port, address, verifier, origin, redirect)
 
     private fun given() = OauthLiveClient.from(port, address)
 
-    fun authorize(cookies: Map<String, String> = emptyMap()): Response =
+    private fun page() = given().apply { if (origin != null) header("Origin", origin) }
+
+    /** Asks for a code; [selectors] make it the pickup of one confirmed delegation. */
+    fun authorize(
+        cookies: Map<String, String> = emptyMap(),
+        selectors: Map<String, String> = emptyMap(),
+    ): Response =
         given()
             .cookies(cookies)
             .redirects()
             .follow(false)
-            .queryParams(parameters())
+            .queryParams(parameters() + selectors)
             .get(AUTHORIZE)
 
     /** The return of a browser that has signed in: the same route with no parameters. */
@@ -62,24 +72,26 @@ internal class OauthLiveClient(
             .follow(false)
             .get(AUTHORIZE)
 
-    fun redeem(code: String): Response =
-        given()
-            .header("Origin", ORIGIN)
+    /** Redeems [code]; a [purpose] names a code that is not an ordinary one. */
+    fun redeem(
+        code: String,
+        purpose: String? = null,
+    ): Response =
+        page()
             .contentType(ContentType.URLENC)
             .formParams(
                 mapOf(
                     "grant_type" to "authorization_code",
                     "code" to code,
                     "client_id" to id.toString(),
-                    "redirect_uri" to REDIRECT,
+                    "redirect_uri" to redirect,
                     "resource" to RESOURCE,
                     "code_verifier" to verifier,
-                ),
+                ) + listOfNotNull(purpose?.let { "purpose" to it }),
             ).post(TOKEN)
 
     fun revoke(token: String): Response =
-        given()
-            .header("Origin", ORIGIN)
+        page()
             .contentType(ContentType.URLENC)
             .formParams(mapOf("token" to token, "client_id" to id.toString()))
             .post(REVOKE)
@@ -103,8 +115,11 @@ internal class OauthLiveClient(
         fun claims(token: String): Map<*, *> = ObjectMapper().readValue(Base64.getUrlDecoder().decode(token.split('.')[1]), Map::class.java)
 
         /** The parameters an answer was sent back with. */
-        fun returned(location: String): Map<String, String> {
-            check(location.startsWith("$REDIRECT?")) { "not the registered return: ${location.substringBefore('?')}" }
+        fun returned(
+            location: String,
+            redirect: String = REDIRECT,
+        ): Map<String, String> {
+            check(location.startsWith("$redirect?")) { "not the registered return: ${location.substringBefore('?')}" }
             return URI(location).rawQuery.split("&").associate {
                 it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), Charsets.UTF_8)
             }
@@ -114,8 +129,8 @@ internal class OauthLiveClient(
 
 /** The rows of one installation with an approved browser client behind the provider [registrationId] (#1239). */
 internal class OauthLiveInstallation(
-    private val owner: JdbcTemplate,
-    private val script: OauthLiveScript,
+    val owner: JdbcTemplate,
+    val script: OauthLiveScript,
     registrationId: String,
 ) {
     private val operator = person("oauth-operator-${UUID.randomUUID()}@example.test")
@@ -123,6 +138,7 @@ internal class OauthLiveInstallation(
     private val provider =
         owner.queryForMap("SELECT id, revision FROM public.auth_providers WHERE registration_id = ?", registrationId)
     private val approval: UUID = UUID.randomUUID()
+    private val nativeApproval: UUID = UUID.randomUUID()
     val browser: UUID
 
     init {
@@ -132,33 +148,62 @@ internal class OauthLiveInstallation(
             "oauth-${workspace.toString().take(SLUG_CHARS)}",
             operator,
         )
-        approve()
+        approve(approval, "browser", OauthLiveClient.ORIGIN, OauthLiveClient.REDIRECT)
+        approve(nativeApproval, "native", null, NATIVE_REDIRECT)
         browser = browserClient()
+        script.writeTarget = SystemWriteTarget(workspace, DATASOURCE)
     }
 
     /** One more browser client behind the same approval. */
-    fun browserClient(): UUID {
-        val id = UUID.randomUUID()
+    fun browserClient(): UUID = unenteredBrowserClient().also(::enter)
+
+    /** A browser client nobody approved an entry for yet; [enter] does. */
+    fun unenteredBrowserClient(): UUID =
+        client("serving_browser", "browser", OauthLiveClient.ORIGIN, "[\"${OauthLiveClient.REDIRECT}\"]")
+
+    fun enter(client: UUID) = enter(client, "browser", approval)
+
+    /** A native client, which has no web origin, behind an approval of its own. */
+    fun nativeClient(): UUID =
+        client("serving_native", "native", null, "[\"$NATIVE_REDIRECT\"]").also { enter(it, "native", nativeApproval) }
+
+    fun client(
+        profile: String,
+        kind: String,
+        origin: String?,
+        redirects: String,
+        id: UUID = UUID.randomUUID(),
+    ): UUID {
         owner.update(
             "INSERT INTO public.oauth_system_clients (id, profile, kind, label, resource, origin, redirects_json, owner_user_id, " +
-                "owner_epoch) VALUES (?, 'serving_browser', 'browser', 'Synthetic', ?, ?, CAST(? AS jsonb), ?, 1)",
+                "owner_epoch) VALUES (?, ?, ?, 'Synthetic', ?, ?, CAST(? AS jsonb), ?, 1)",
             id,
+            profile,
+            kind,
             OauthLiveClient.RESOURCE,
-            OauthLiveClient.ORIGIN,
-            "[\"${OauthLiveClient.REDIRECT}\"]",
+            origin,
+            redirects,
             operator,
         )
+        return id
+    }
+
+    private fun enter(
+        client: UUID,
+        kind: String,
+        by: UUID,
+    ) {
         owner.update(
             "INSERT INTO public.auth_system_entries (entry_id, client_id, client_revision, approval_id, approval_kind, " +
-                "approval_revision, provider_id, provider_revision, audience) VALUES (?, ?, 1, ?, 'browser', 1, ?, ?, ?)",
+                "approval_revision, provider_id, provider_revision, audience) VALUES (?, ?, 1, ?, ?, 1, ?, ?, ?)",
             UUID.randomUUID(),
-            id,
-            approval,
+            client,
+            by,
+            kind,
             provider["id"],
             provider["revision"],
             OauthLiveClient.RESOURCE,
         )
-        return id
     }
 
     /** A person who signs in with a password. */
@@ -226,7 +271,8 @@ internal class OauthLiveInstallation(
         return service
     }
 
-    private fun admission(
+    /** [userId] may use [clientId] in the workspace, for both actions these suites know. */
+    fun admission(
         clientId: UUID,
         userId: UUID,
     ) {
@@ -235,7 +281,7 @@ internal class OauthLiveInstallation(
                 UUID.randomUUID(),
                 workspace,
                 "author",
-                listOf(SystemActionPin(READ, UUID.randomUUID(), 1, null, "policy:1")),
+                listOf(READ, WRITE).map { SystemActionPin(it, UUID.randomUUID(), 1, null, "policy:1") },
             )
         owner.update(
             "INSERT INTO public.oauth_system_admissions (id, client_id, subject_user_id, scope, workspace_id, role_ceiling) " +
@@ -253,6 +299,30 @@ internal class OauthLiveInstallation(
         where: String = "TRUE",
     ): Int = requireNotNull(owner.queryForObject("SELECT count(*) FROM public.$table WHERE $where", Int::class.java))
 
+    /** The closure receipts naming [userId], as trigger and state, oldest first. */
+    fun receipts(userId: UUID): List<String> =
+        texts("SELECT trigger_kind || ' ' || state FROM public.oauth_revocations WHERE subject_user_id = ? ORDER BY created_at", userId)
+
+    /** What the closures of [userId] ended, one entry per finished transition. */
+    fun transitions(userId: UUID): List<String> =
+        texts(
+            "SELECT t.target_kind FROM public.oauth_revocation_targets t JOIN public.oauth_revocations r ON r.id = t.revocation_id " +
+                "JOIN public.write_transitions w ON w.transition_id = t.transition_id WHERE r.subject_user_id = ? " +
+                "AND w.completed_at IS NOT NULL ORDER BY t.target_kind",
+            userId,
+        )
+
+    /** How many grants of [service] are in each state. */
+    fun grants(service: OauthLiveService): Map<String, Int> =
+        listOf("ACTIVE", "REVOKED")
+            .associateWith { count("oauth_grants", "client_id = '${service.id}' AND state = '$it'") }
+            .filterValues { it > 0 }
+
+    private fun texts(
+        sql: String,
+        id: UUID,
+    ): List<String> = owner.query(sql, { row, _ -> row.getString(1) }, id)
+
     /** The waiting attempt of [locator] has run out of time; returns how many attempts that was. */
     fun expireAttempt(locator: String): Int =
         owner.update(
@@ -261,21 +331,30 @@ internal class OauthLiveInstallation(
             OpaqueSecrets.locatorDigest(locator),
         )
 
-    private fun approve() {
+    private fun approve(
+        id: UUID,
+        kind: String,
+        origin: String?,
+        redirect: String,
+    ) {
         owner.update(
             "INSERT INTO public.auth_entry_approvals (approval_id, side, provider_id, provider_revision, kind, origin, redirect, " +
-                "actor_user_id) VALUES (?, 'system', ?, ?, 'browser', ?, ?, ?)",
-            approval,
+                "actor_user_id) VALUES (?, 'system', ?, ?, ?, ?, ?, ?)",
+            id,
             provider["id"],
             provider["revision"],
-            OauthLiveClient.ORIGIN,
-            OauthLiveClient.REDIRECT,
+            kind,
+            origin,
+            redirect,
             operator,
         )
     }
 
     companion object {
         const val READ = "dashboard.read"
+        const val WRITE = "dashboard.execute"
+        const val DATASOURCE = "live-warehouse"
+        const val NATIVE_REDIRECT = "https://native.example.test/cb"
         private const val SLUG_CHARS = 8
     }
 }

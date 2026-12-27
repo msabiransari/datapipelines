@@ -29,6 +29,8 @@ internal class OidcSignInStubIdp : AutoCloseable {
         val subject: String,
         val email: String,
         val clientId: String,
+        /** When the person last proved themselves to the provider; null leaves the token without `auth_time`. */
+        val authenticatedAt: Instant? = null,
     )
 
     private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -191,7 +193,8 @@ internal class OidcSignInStubIdp : AutoCloseable {
     }
 
     private fun claims(identity: Identity): Map<String, Any> =
-        mapOf("sub" to identity.subject, "email" to identity.email, "email_verified" to true, "name" to "Stub ${identity.subject}")
+        mapOf("sub" to identity.subject, "email" to identity.email, "email_verified" to true, "name" to "Stub ${identity.subject}") +
+            listOfNotNull(identity.authenticatedAt?.let { "auth_time" to it.epochSecond })
 
     private fun signed(claims: Map<String, Any>): String {
         val encoder = Base64.getUrlEncoder().withoutPadding()

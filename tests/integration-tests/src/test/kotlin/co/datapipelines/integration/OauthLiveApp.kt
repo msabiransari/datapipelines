@@ -9,10 +9,15 @@ import co.datapipelines.application.authority.AuthorityTransitionAdapters
 import co.datapipelines.application.authority.AuthorityTransitionRuntime
 import co.datapipelines.application.authority.AuthorityTransitionSpec
 import co.datapipelines.application.authority.BusinessRegistryRepositories
+import co.datapipelines.application.business.BusinessMetadataRuntime
+import co.datapipelines.application.oauth.BusinessDelegationPolicies
 import co.datapipelines.application.oauth.BusinessHumanPolicies
 import co.datapipelines.application.oauth.BusinessOauthActivation
+import co.datapipelines.application.oauth.BusinessOauthFacade
 import co.datapipelines.application.oauth.BusinessOauthIssuer
+import co.datapipelines.application.oauth.IssuerSigningKeyLifecycle
 import co.datapipelines.application.oauth.SystemOauthActivation
+import co.datapipelines.application.oauth.SystemOauthFacade
 import co.datapipelines.application.transition.BusinessOauthActivationSpec
 import co.datapipelines.application.transition.SystemOauthActivationSpec
 import co.datapipelines.application.transition.WriteRecoveryAssembly
@@ -20,6 +25,7 @@ import co.datapipelines.application.transition.WriteRecoverySpec
 import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.business.BusinessIdentityRepository
 import co.datapipelines.auth.business.BusinessInstallationRepository
+import co.datapipelines.auth.oauth.OauthSide
 import co.datapipelines.authorization.BusinessBrowserCallerPort
 import co.datapipelines.authorization.ClientSideAccess
 import co.datapipelines.authorization.ClientSideVerdict
@@ -39,6 +45,7 @@ import co.datapipelines.authorization.SystemMintDecision
 import co.datapipelines.authorization.SystemSubject
 import co.datapipelines.authorization.SystemUseDecision
 import co.datapipelines.authorization.SystemUseTarget
+import co.datapipelines.authorization.SystemWriteTarget
 import co.datapipelines.authorization.TenantAccessState
 import co.datapipelines.authorization.TenantAccessVerdict
 import co.datapipelines.authorization.WriteFenceTargets
@@ -53,6 +60,7 @@ import org.springframework.transaction.interceptor.TransactionInterceptor
 import java.time.Clock
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Supplier
 
 /**
@@ -74,12 +82,22 @@ internal class OauthLiveScript :
 
     val admissions = ConcurrentHashMap<Pair<UUID, UUID>, Admission>()
 
+    /** The people's confirmations of each side, as #1333 and #1296 will keep them. */
+    val systemConsents = LiveSystemConsents()
+    val businessConsents = LiveBusinessConsents()
+
+    /** The one writer database of the installation, and its host operator. */
+    val writer = CountingWriter()
+    val evidence = LiveHostEvidence()
+    val deployment: UUID = UUID.randomUUID()
+
+    /** What the serving registry says a System operation writes to. */
+    @Volatile
+    var writeTarget: SystemWriteTarget? = null
+
     @Volatile
     var side: ClientSideVerdict = ClientSideVerdict.Open
 
-    /** Runs inside each issuing transaction, before the admission is read; a race holds one there. */
-    @Volatile
-    var duringMint: () -> Unit = {}
     private val installation = UUID.randomUUID()
 
     override fun resolveForMint(
@@ -88,7 +106,6 @@ internal class OauthLiveScript :
         resource: String,
         requestedWorkspace: UUID?,
     ): SystemMintDecision {
-        duringMint()
         val one =
             admissions[client.clientId to verifiedSubject.userId]
                 ?.takeIf { requestedWorkspace == null || requestedWorkspace == it.workspaceId }
@@ -146,7 +163,9 @@ internal object OauthLiveApp {
         script: OauthLiveScript?,
         settings: Map<String, String> = emptyMap(),
         people: BusinessHumanPolicies? = null,
+        beans: (GenericApplicationContext) -> Unit = {},
     ) = LiveRegistryApp.Shape(BASE_URL, enabled(people != null) + settings) { context ->
+        beans(context)
         if (script != null) activate(context, script, people)
     }
 
@@ -154,25 +173,19 @@ internal object OauthLiveApp {
         mapOf("datapipelines.auth.oauth.enabled" to "true") +
             if (business) mapOf("datapipelines.business.enabled" to "true") else emptyMap()
 
-    /** What one start-up assembles once: the transition façade and the recovery behind it. */
-    private class Assembled(
-        val authority: AuthorityTransitionRuntime,
-        val recovery: WriteRecoveryAssembly,
-    )
-
     private fun activate(
         context: GenericApplicationContext,
         script: OauthLiveScript,
         people: BusinessHumanPolicies?,
     ) {
-        context.registerBean(Assembled::class.java, Supplier { assembly(context, people != null) })
-        context.registerBean(WriteRecoveryAssembly::class.java, Supplier { context.getBean(Assembled::class.java).recovery })
+        context.registerBean(OauthLiveRuntime::class.java, Supplier { assembly(context, script, people != null) })
+        context.registerBean(WriteRecoveryAssembly::class.java, Supplier { context.getBean(OauthLiveRuntime::class.java).recovery })
         context.registerBean(
             SystemOauthActivation::class.java,
             Supplier {
                 context
                     .getBean(WriteRecoveryAssembly::class.java)
-                    .systemOauthActivation(SystemOauthActivationSpec(script, script, script, script))
+                    .systemOauthActivation(SystemOauthActivationSpec(script, script, script, script, script.systemConsents))
             },
         )
         if (people != null) activateBusiness(context, script, people)
@@ -184,7 +197,7 @@ internal object OauthLiveApp {
         script: OauthLiveScript,
         people: BusinessHumanPolicies,
     ) {
-        context.registerBean(AuthorityTransitionRuntime::class.java, Supplier { context.getBean(Assembled::class.java).authority })
+        context.registerBean(AuthorityTransitionRuntime::class.java, Supplier { context.getBean(OauthLiveRuntime::class.java).authority })
         // #1295 registers the issuer's own browser caller; asked for per request, because the filter chain is built first.
         val callers =
             BusinessBrowserCallerPort { authorization, cookie, page, path, method ->
@@ -192,40 +205,51 @@ internal object OauthLiveApp {
             }
         context.registerBean(BusinessBrowserCallerPort::class.java, Supplier { callers })
         val tenants = TenantAccessState { _, _ -> TenantAccessVerdict.Allowed(1) }
+        val delegation = BusinessDelegationPolicies(script, script.businessConsents)
         context.registerBean(
             BusinessOauthActivation::class.java,
             Supplier {
-                context
-                    .getBean(WriteRecoveryAssembly::class.java)
-                    .businessOauthActivation(BusinessOauthActivationSpec(script, script, tenants, people))
+                context.getBean(BusinessMetadataRuntime::class.java)
+                val live = context.getBean(OauthLiveRuntime::class.java)
+                live.adapters.bindBusinessWrites { ordinary ->
+                    LateWriteAuthority { BusinessOauthFacade.writeAuthority(LiveIssuerSpecs(context).business, live.factory, ordinary) }
+                }
+                live.recovery.businessOauthActivation(BusinessOauthActivationSpec(script, script, tenants, people, delegation))
             },
         )
     }
 
     private fun assembly(
         context: GenericApplicationContext,
+        script: OauthLiveScript,
         business: Boolean,
-    ): Assembled {
-        val factory = context.getBean(WriteAdmissionRuntimeFactory::class.java)
-        val digests = context.getBean(WriteAdmissionDigests::class.java)
-        val transactions = context.getBean("metadataTransactionManager", PlatformTransactionManager::class.java)
-        val jdbc = context.getBean(NamedParameterJdbcTemplate::class.java)
-        lateinit var assembled: WriteRecoveryAssembly
+    ): OauthLiveRuntime {
+        val parts = Parts(context, script, business)
+        lateinit var assembled: OauthLiveRuntime
+        val recovery = AtomicReference<WriteRecoveryAssembly>()
+        val adapters = AtomicReference<AuthorityTransitionAdapters>()
+        val admissions = AtomicReference<WriteAdmissionStore>()
         val authority =
             AuthorityTransitionRuntime.active(
                 AuthorityTransitionSpec(
-                    systemRepository = AuthProviderRepository(jdbc.jdbcTemplate, ObjectMapper()),
+                    systemRepository = AuthProviderRepository(parts.jdbc.jdbcTemplate, ObjectMapper()),
                     business = if (business) registries(context) else null,
-                    metadataJdbc = jdbc,
-                    digests = digests,
-                    assemble = { adapters ->
-                        val store = store(context.getBean(WriteAdmissionRepository::class.java), digests, adapters, factory, transactions)
-                        assembled = WriteRecoveryAssembly.create(recovery(factory, store, transactions, adapters))
-                        AssembledAuthority(assembled.transitions, store)
+                    metadataJdbc = parts.jdbc,
+                    digests = parts.digests,
+                    assemble = { bound ->
+                        val store = parts.store(bound)
+                        adapters.set(bound)
+                        admissions.set(store)
+                        recovery.set(WriteRecoveryAssembly.create(parts.recovery(store, bound) { assembled.issuerKeys }))
+                        AssembledAuthority(recovery.get().transitions, store)
                     },
                 ),
             )
-        return Assembled(authority, assembled)
+        assembled =
+            OauthLiveRuntime(authority, recovery.get(), admissions.get(), adapters.get(), parts.factory) {
+                recovery.get().issuerKeyLifecycle(LiveIssuerSpecs(context).keys(script, parts.sides))
+            }
+        return assembled
     }
 
     private fun registries(context: GenericApplicationContext) =
@@ -234,36 +258,51 @@ internal object OauthLiveApp {
             context.getBean(BusinessIdentityRepository::class.java),
         )
 
-    private fun recovery(
-        factory: WriteAdmissionRuntimeFactory,
-        store: WriteAdmissionStore,
-        transactions: PlatformTransactionManager,
-        adapters: AuthorityTransitionAdapters,
-    ) = WriteRecoverySpec(
-        runtimeFactory = factory,
-        admissionStore = store,
-        metadataTransactionManager = transactions,
-        settlement = UntouchedWriter,
-        eligibility = adapters.eligibility,
-        targetResolver = adapters.targetResolver,
-        applier = adapters.applier,
-        issuance = CredentialIssuance { error("No transition of this installation issues a credential") },
-        businessHoldRecovery = adapters::businessHoldRecovery,
-    )
+    /** The beans one assembly is built over, and the two halves that need them. */
+    private class Parts(
+        private val context: GenericApplicationContext,
+        private val script: OauthLiveScript,
+        private val business: Boolean,
+    ) {
+        val factory: WriteAdmissionRuntimeFactory = context.getBean(WriteAdmissionRuntimeFactory::class.java)
+        val digests: WriteAdmissionDigests = context.getBean(WriteAdmissionDigests::class.java)
+        val jdbc: NamedParameterJdbcTemplate = context.getBean(NamedParameterJdbcTemplate::class.java)
+        val sides = if (business) listOf(OauthSide.SYSTEM, OauthSide.BUSINESS) else listOf(OauthSide.SYSTEM)
+        private val transactions = context.getBean("metadataTransactionManager", PlatformTransactionManager::class.java)
 
-    private fun store(
-        repository: WriteAdmissionRepository,
-        digests: WriteAdmissionDigests,
-        adapters: AuthorityTransitionAdapters,
-        factory: WriteAdmissionRuntimeFactory,
-        transactions: TransactionManager,
-    ): WriteAdmissionStore {
-        val hook = WriteRecoveryAssembly.enqueueHook(factory)
-        val target = WriteAdmissionStore(repository, digests, adapters.liveAuthority, Clock.systemUTC(), hook)
-        return ProxyFactory(target)
-            .apply {
-                isProxyTargetClass = true
-                addAdvice(TransactionInterceptor(transactions, AnnotationTransactionAttributeSource()))
-            }.proxy as WriteAdmissionStore
+        fun recovery(
+            store: WriteAdmissionStore,
+            adapters: AuthorityTransitionAdapters,
+            keys: () -> IssuerSigningKeyLifecycle,
+        ) = WriteRecoverySpec(
+            runtimeFactory = factory,
+            admissionStore = store,
+            metadataTransactionManager = transactions,
+            settlement = script.writer,
+            eligibility = adapters.eligibility,
+            targetResolver = adapters.targetResolver,
+            applier = adapters.applier,
+            issuance = CredentialIssuance { error("No transition of this installation issues a credential") },
+            businessHoldRecovery = adapters::businessHoldRecovery,
+            issuerKeys = keys,
+        )
+
+        /** The store #1327 will assemble: each write's grant is stored with it, and the grant's own side judges it. */
+        fun store(adapters: AuthorityTransitionAdapters): WriteAdmissionStore {
+            adapters.bindSystemWrites(
+                LateWriteAuthority {
+                    SystemOauthFacade.writeAuthority(LiveIssuerSpecs(context).system, factory) { _, _, _, _ -> script.writeTarget }
+                },
+            )
+            val system = WriteRecoveryAssembly.enqueueHook(factory).then(SystemOauthFacade.provenanceHook(factory))
+            val hook = if (business) system.then(BusinessOauthFacade.provenanceHook(factory)) else system
+            val repository = context.getBean(WriteAdmissionRepository::class.java)
+            val target = WriteAdmissionStore(repository, digests, adapters.liveAuthority, Clock.systemUTC(), hook)
+            return ProxyFactory(target)
+                .apply {
+                    isProxyTargetClass = true
+                    addAdvice(TransactionInterceptor(transactions as TransactionManager, AnnotationTransactionAttributeSource()))
+                }.proxy as WriteAdmissionStore
+        }
     }
 }

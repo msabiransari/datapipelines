@@ -1,16 +1,29 @@
 package co.datapipelines.integration
 
+import co.datapipelines.application.oauth.IssuerKeyCommand
+import co.datapipelines.application.oauth.IssuerKeyOutcome
+import co.datapipelines.application.oauth.SystemOauthFacade
 import co.datapipelines.application.transition.OauthClosureReport
-import co.datapipelines.application.transition.WriteRecoveryAssembly
-import co.datapipelines.auth.oauth.OauthRevocationRepository
-import co.datapipelines.auth.oauth.OauthSide
 import co.datapipelines.authorization.ClientSideVerdict
+import co.datapipelines.authorization.SystemGrantVerdict
+import co.datapipelines.authorization.SystemUseTarget
+import co.datapipelines.authorization.WriteChannel
+import co.datapipelines.integration.OauthAnswers.BAD_REQUEST
+import co.datapipelines.integration.OauthAnswers.FOUND
+import co.datapipelines.integration.OauthAnswers.INVALID_CLIENT
+import co.datapipelines.integration.OauthAnswers.INVALID_GRANT
+import co.datapipelines.integration.OauthAnswers.OK
+import co.datapipelines.integration.OauthAnswers.UNAUTHORIZED
+import co.datapipelines.integration.OauthAnswers.UNAVAILABLE_TOKEN
+import co.datapipelines.integration.OauthAnswers.accessToken
+import co.datapipelines.integration.OauthAnswers.limited
+import co.datapipelines.integration.OauthAnswers.refused
 import io.kotest.assertions.withClue
-import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.ints.shouldBeInRange
 import io.kotest.matchers.maps.shouldNotContainKey
-import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.restassured.response.Response
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
@@ -18,14 +31,9 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
-import org.springframework.context.ConfigurableApplicationContext
-import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
-import java.time.Instant
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.datasource.DriverManagerDataSource
 import java.util.UUID
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * One installation served by two running applications (#1239 §A, first failing case): what one of them issued, the other
@@ -34,414 +42,524 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class OauthGrantsContractTest {
-    private class Peer(
-        val port: Int,
-        val context: ConfigurableApplicationContext,
-    )
-
-    /** One person signed in to management at the first server, admitted to [client], reaching the servers from [address]. */
-    private inner class Person(
-        val client: UUID = installation.browserClient(),
-        val address: String = address(),
-    ) {
-        val email = "grants-${UUID.randomUUID().toString().take(EMAIL_CHARS)}@example.test"
-        val id = installation.person(email, PASSWORD)
-        val browser = OauthLiveBrowser(one.port, database)
-        val at = OauthLiveClient(client, one.port, address)
-
-        init {
-            installation.admit(id, listOf(client))
-            browser.finish(email, browser.login(email, PASSWORD)).location shouldBe "/dashboard"
-        }
-
-        /** A code this person's application was sent back with. */
-        fun code(): String {
-            val answer = at.authorize(browser.cookies)
-            answer.statusCode shouldBe FOUND
-            return OauthLiveClient.returned(answer.header("Location"))["code"].shouldNotBeNull()
-        }
-
-        fun grants(state: String): Int = installation.count("oauth_grants", "subject_user_id = '$id' AND state = '$state'")
-
-        fun codes(state: String): Int = installation.count("oauth_codes", "member_id = '$id' AND state = '$state'")
-
-        /** The closure receipts naming this person, as trigger and state. */
-        fun receipts(): List<String> = receiptsOf(id)
-    }
-
     private val database by lazy { SharedE2e.scratchDatabase("oauth_grants_contract_1239") }
     private val harness by lazy { BusinessMetadataContractHarness(database) }
-    private val key = RegistryContractReplica.newKeyBase64()
-    private val script = OauthLiveScript()
-    private val idp = OidcSignInStubIdp()
-    private val locks by lazy { OauthLockWatch(database) }
-    private val addresses = AtomicInteger()
-    private lateinit var one: Peer
-    private lateinit var two: Peer
+    private val limiter by lazy { LiveLimiter() }
+    private val pair by lazy { OauthLivePair(database, LivePairShape(PROVIDER, "grants-client", SETTINGS + limiter.settings)) }
+    private val keys by lazy { OauthLiveKeys(pair, harness.migrator) }
+
+    /** One verifier per server, kept for the whole suite, so that whatever it remembers is what a running server remembers. */
+    private val verifiers by lazy { pair.both.associate { it.name to SystemOauthFacade.grantVerifier(it.issuers.system) } }
     private lateinit var installation: OauthLiveInstallation
 
     @BeforeAll
     fun start() {
         harness.provisionAndMigrate()
         LiveRegistryApp.uninitialize(harness)
-        one = boot()
-        two = boot()
-        installation = OauthLiveInstallation(harness.migrator, script, PROVIDER)
+        pair.start()
+        installation = OauthLiveInstallation(harness.migrator, pair.script, PROVIDER)
     }
 
     @AfterAll
     fun stop() {
-        if (::two.isInitialized) two.context.close()
-        if (::one.isInitialized) one.context.close()
-        idp.close()
+        pair.close()
+        limiter.close()
     }
 
     // ------------------------------------------------------------------ one code, two servers
 
     @Test
     fun `a code issued by one server is redeemed once at the other, and presenting it again closes what it issued`() {
-        val person = Person()
+        val person = person()
         val code = person.code()
-        val sibling = person.at.redeem(person.code())
-        sibling.statusCode shouldBe OK
+        person.at.redeem(person.code()).statusCode shouldBe OK
 
-        person.at
-            .via(two.port)
-            .redeem(code)
-            .statusCode shouldBe OK
+        accessToken(person.at.via(pair.two.port).redeem(code))
         person.grants(ACTIVE) shouldBe 2
 
-        refused(person.at.redeem(code)) shouldBe (BAD_REQUEST to "invalid_grant")
+        refused(person.at.redeem(code)) shouldBe INVALID_GRANT
         person.grants(ACTIVE) shouldBe 1
         person.grants(REVOKED) shouldBe 1
         // The third presentation finds the same receipt and the same transition.
-        refused(person.at.via(two.port).redeem(code)) shouldBe (BAD_REQUEST to "invalid_grant")
+        refused(person.at.via(pair.two.port).redeem(code)) shouldBe INVALID_GRANT
         person.receipts() shouldBe listOf("code_replay SETTLED")
-        transitions(person.id) shouldBe listOf("code_child")
+        installation.transitions(person.id) shouldBe listOf("code_child")
         person.grants(ACTIVE) shouldBe 1
     }
 
     @ParameterizedTest
     @ValueSource(booleans = [true, false])
     fun `of two simultaneous redemptions of one code the first wins, and the second closes the family`(firstAtOne: Boolean) {
-        val person = Person()
+        val person = person()
         val code = person.code()
-        val servers = if (firstAtOne) listOf(one, two) else listOf(two, one)
 
-        val (first, second) =
-            locks.queued(
+        val met =
+            pair.locks.queued(
                 "SELECT id FROM public.oauth_codes WHERE member_id = '${person.id}' FOR UPDATE",
-                servers.map { peer -> { person.at.via(peer.port).redeem(code) } },
+                servers(firstAtOne).map { peer -> PeerRequest(peer.name) { person.at.via(peer.port).redeem(code) } },
             )
 
+        met.peers shouldBe servers(firstAtOne).map { it.name }
+        val (first, second) = met.results
         first.statusCode shouldBe OK
-        refused(second) shouldBe (BAD_REQUEST to "invalid_grant")
+        refused(second) shouldBe INVALID_GRANT
         person.codes("CONSUMED") shouldBe 1
-        person.grants(ACTIVE) + person.grants(REVOKED) shouldBe 1
+        person.grants(ACTIVE) shouldBe 0
         person.grants(REVOKED) shouldBe 1
         person.receipts() shouldBe listOf("code_replay SETTLED")
     }
 
     // ------------------------------------------------------------------ redemption against its ends
 
-    @Test
-    fun `a client switched off during a redemption waits for it, and a redemption that waits for the switch is refused`() {
-        val client = installation.browserClient()
-        val person = Person(client)
-        val early = person.code()
-        val late = person.code()
-        val off = "UPDATE public.oauth_system_clients SET state = 'DISABLED', revision = revision + 1 WHERE id = '$client'"
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `of a redemption and the switch that turns its client off, the one ahead decides`(redemptionFirst: Boolean) {
+        val person = person()
+        val sibling = person()
+        val code = person.code()
+        val row = "public.oauth_system_clients WHERE id = '${person.client}'"
+        val redemption = PeerRequest<Any>(pair.two.name) { person.at.via(pair.two.port).redeem(code) }
+        val switch =
+            PeerRequest<Any>(ADMINISTRATOR) {
+                administrator().update("UPDATE ${row.replace("WHERE", "SET state = 'DISABLED', revision = revision + 1 WHERE")}")
+            }
+        val requests = if (redemptionFirst) listOf(redemption, switch) else listOf(switch, redemption)
 
-        val (minted, _) = whileMinting({ person.at.redeem(early) }) { harness.migrator.update(off) }
-        minted.statusCode shouldBe OK
-        person.grants(ACTIVE) shouldBe 1
+        val met = pair.locks.queued("SELECT id FROM $row FOR UPDATE", requests)
 
-        harness.migrator.update("UPDATE public.oauth_system_clients SET state = 'ACTIVE' WHERE id = ?", client)
-        val refusal = locks.queued(off, listOf({ person.at.via(two.port).redeem(late) })).single()
-        refusal.statusCode shouldBeInRange BAD_REQUEST..UNAUTHORIZED
-        person.grants(ACTIVE) shouldBe 1
-        person.codes("CONSUMED") shouldBe 1
+        met.peers shouldBe requests.map { it.peer }
+        met.seen.first().behind shouldBe null
+        met.results[requests.indexOf(switch)] shouldBe 1
+        val answer = met.results[requests.indexOf(redemption)] as Response
+        if (redemptionFirst) accessToken(answer) else refused(answer) shouldBe INVALID_GRANT
+        person.grants(ACTIVE) shouldBe if (redemptionFirst) 1 else 0
+        person.codes("CONSUMED") shouldBe if (redemptionFirst) 1 else 0
+        person.codes("ISSUED") shouldBe if (redemptionFirst) 0 else 1
+        accessToken(sibling.at.via(pair.two.port).redeem(sibling.code()))
     }
 
-    @Test
-    fun `a sign-out during a redemption waits for it and ends its grant, and a redemption behind a sign-out is refused`() {
-        val person = Person()
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `a sign-out ends the grant of a redemption ahead of it, and refuses one behind it`(redemptionFirst: Boolean) {
+        val person = person()
         val code = person.code()
-        val (minted, signedOut) = whileMinting({ person.at.redeem(code) }) { person.browser.signOut(two.port) }
-        minted.statusCode shouldBe OK
-        signedOut.statusCode shouldBe FOUND
-        // The sign-out saw the grant it waited for: its receipt owes the closure, which either server completes.
-        person.receipts() shouldBe listOf("sign_in_closure PENDING")
-        maintain(one) shouldBe OauthClosureReport(settled = 1)
-        person.grants(ACTIVE) shouldBe 0
-        person.grants(REVOKED) shouldBe 1
-        person.receipts() shouldBe listOf("sign_in_closure SETTLED")
+        val (ahead, behind) = pair.both
+        val requests =
+            listOf<(LivePeer) -> Response>({ person.at.via(it.port).redeem(code) }, { person.browser.signOut(it.port) })
+                .let { if (redemptionFirst) it else it.reversed() }
+                .zip(listOf(ahead, behind)) { request, peer -> PeerRequest(peer.name) { request(peer) } }
 
-        val other = Person()
-        val unused = other.code()
-        val (left, refusal) =
-            locks.queued(
-                "SELECT id FROM public.oauth_system_ceremonies WHERE member_id = '${other.id}' FOR UPDATE",
-                listOf({ other.browser.signOut() }, { other.at.via(two.port).redeem(unused) }),
-            )
-        left.statusCode shouldBe FOUND
-        refused(refusal) shouldBe (BAD_REQUEST to "invalid_grant")
-        installation.count("oauth_grants", "subject_user_id = '${other.id}'") shouldBe 0
-        other.at.authorize(other.browser.cookies).header("Location") shouldBe "/login"
+        val met =
+            pair.locks.queued("SELECT id FROM public.oauth_system_ceremonies WHERE member_id = '${person.id}' FOR UPDATE", requests)
+
+        met.peers shouldBe listOf(ahead.name, behind.name)
+        val (redemption, signOut) = if (redemptionFirst) met.results else met.results.reversed()
+        signOut.statusCode shouldBe FOUND
+        if (redemptionFirst) {
+            accessToken(redemption)
+            // The sign-out saw the grant it waited for: its receipt owes the closure, which either server completes.
+            person.receipts() shouldBe listOf("sign_in_closure PENDING")
+            pair.one.maintain() shouldBe OauthClosureReport(settled = 1)
+            person.grants(REVOKED) shouldBe 1
+            person.receipts() shouldBe listOf("sign_in_closure SETTLED")
+        } else {
+            refused(redemption) shouldBe INVALID_GRANT
+            installation.count("oauth_grants", "subject_user_id = '${person.id}'") shouldBe 0
+        }
+        person.grants(ACTIVE) shouldBe 0
+        person.at.authorize(person.browser.cookies).header("Location") shouldBe "/login"
     }
 
     // ------------------------------------------------------------------ services
 
-    @Test
-    fun `one service assertion presented at both servers at once issues one token`() {
+    /** The one ahead has spent the assertion when it comes to the held signing key; the other waits for what it spent. */
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `one service assertion presented at both servers at once issues one token, to the request ahead`(firstAtOne: Boolean) {
         val service = installation.service()
         val assertion = service.assertion()
-        val address = address()
-        val answers =
-            locks.queued(
-                "SELECT id FROM public.oauth_system_clients WHERE id = '${service.id}' FOR UPDATE",
-                listOf(one, two).map { peer -> { service.token(peer.port, address, assertion) } },
+        val address = pair.address()
+        val met =
+            pair.locks.queued(
+                "SELECT id FROM public.oauth_signing_keys WHERE state = 'SIGNING' FOR UPDATE",
+                servers(firstAtOne).map { peer -> PeerRequest(peer.name) { service.token(peer.port, address, assertion) } },
             )
-        answers.map { it.statusCode } shouldContainExactlyInAnyOrder listOf(OK, UNAUTHORIZED)
-        refused(answers.single { it.statusCode != OK }).second shouldBe "invalid_client"
-        installation.count("oauth_grants", "client_id = '${service.id}'") shouldBe 1
+        met.peers shouldBe servers(firstAtOne).map { it.name }
+        met.seen.map { it.behind } shouldBe listOf(null, 0)
+        met.results.first().statusCode shouldBe OK
+        refused(met.results.last()) shouldBe INVALID_CLIENT
+        installation.grants(service) shouldBe mapOf(ACTIVE to 1)
+        installation.count("oauth_assertion_ids", "client_id = '${service.id}'") shouldBe 1
     }
 
     @Test
     fun `a service revokes its own token at the other server, and neither a sibling token nor another service is touched`() {
         val service = installation.service()
         val stranger = installation.service()
-        val address = address()
-        val token = service.token(one.port, address).accessToken()
-        service.token(one.port, address).statusCode shouldBe OK
-        stranger.token(two.port, address).statusCode shouldBe OK
+        val address = pair.address()
+        val token = accessToken(service.token(pair.one.port, address))
+        accessToken(service.token(pair.one.port, address))
+        accessToken(stranger.token(pair.two.port, address))
 
         // Another service learns nothing and ends nothing.
-        stranger.revoke(two.port, address, token).statusCode shouldBe OK
-        states(service) shouldBe mapOf(ACTIVE to 2)
-        receiptsOf(service.account) shouldBe emptyList()
+        ended(stranger.revoke(pair.two.port, address, token))
+        installation.grants(service) shouldBe mapOf(ACTIVE to 2)
+        installation.receipts(service.account) shouldBe emptyList()
 
-        repeat(2) { service.revoke(two.port, address, token).statusCode shouldBe OK }
-        states(service) shouldBe mapOf(ACTIVE to 1, REVOKED to 1)
-        states(stranger) shouldBe mapOf(ACTIVE to 1)
-        receiptsOf(service.account) shouldBe listOf("token_revoke SETTLED")
-        transitions(service.account) shouldBe listOf("service")
+        repeat(2) { ended(service.revoke(pair.two.port, address, token)) }
+        installation.grants(service) shouldBe mapOf(ACTIVE to 1, REVOKED to 1)
+        installation.grants(stranger) shouldBe mapOf(ACTIVE to 1)
+        installation.receipts(service.account) shouldBe listOf("token_revoke SETTLED")
+        installation.transitions(service.account) shouldBe listOf("service")
+    }
+
+    /** Both take the service's own registration row: the mint for its authority, the revocation to spend its assertion. */
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `a service that revokes one token while it is issued another loses only the first`(revocationFirst: Boolean) {
+        val service = installation.service()
+        val stranger = installation.service()
+        val (one, two) = pair.both
+        val ending = accessToken(service.token(one.port, pair.address()))
+        val untouched = accessToken(stranger.token(one.port, pair.address()))
+        val revocation = PeerRequest(one.name) { service.revoke(one.port, pair.address(), ending) }
+        val mint = PeerRequest(two.name) { service.token(two.port, pair.address()) }
+        val requests = if (revocationFirst) listOf(revocation, mint) else listOf(mint, revocation)
+
+        val met =
+            pair.locks.queued("SELECT id FROM public.oauth_system_clients WHERE id = '${service.id}' FOR UPDATE", requests)
+
+        met.peers shouldBe requests.map { it.peer }
+        withClue("both wait for the same row, neither for the other") { met.seen.map { it.behind } shouldBe listOf(null, null) }
+        ended(met.results[requests.indexOf(revocation)])
+        val issued = accessToken(met.results[requests.indexOf(mint)])
+        installation.grants(service) shouldBe mapOf(ACTIVE to 1, REVOKED to 1)
+        installation.receipts(service.account) shouldBe listOf("token_revoke SETTLED")
+        verify(one, ending).shouldBeInstanceOf<SystemGrantVerdict.Refused>()
+        verify(one, issued).shouldBeInstanceOf<SystemGrantVerdict.Active>()
+        verify(one, untouched).shouldBeInstanceOf<SystemGrantVerdict.Active>()
+        installation.receipts(stranger.account) shouldBe emptyList()
     }
 
     // ------------------------------------------------------------------ a reset accepted by the host command
 
     @Test
     fun `a factor reset by the host command denies at once, and another server settles what it left`() {
-        val person = Person()
+        val person = person()
         val pending = person.code()
-        person.at.redeem(person.code()).statusCode shouldBe OK
+        accessToken(person.at.redeem(person.code()))
 
         val reset =
             DpAdminCli.run(
                 args = arrayOf("mfa-bootstrap", "--member", person.id.toString()),
                 db = database,
-                extraProps = mapOf("datapipelines.db.encryption-key" to key),
+                extraProps = mapOf("datapipelines.db.encryption-key" to pair.key),
             )
         withClue(reset.stderr) { reset.exitCode shouldBe 0 }
         person.receipts() shouldBe listOf("factor_reset PENDING")
         // The command is gone; both servers refuse the old sign-in and its code before anything is settled.
-        listOf(one, two).forEach { refused(person.at.via(it.port).redeem(pending)) shouldBe (BAD_REQUEST to "invalid_grant") }
+        pair.both.forEach { refused(person.at.via(it.port).redeem(pending)) shouldBe INVALID_GRANT }
         person.at.authorize(person.browser.cookies).header("Location") shouldBe "/login"
 
-        maintain(two) shouldBe OauthClosureReport(settled = 1)
+        pair.two.maintain() shouldBe OauthClosureReport(settled = 1)
         person.grants(ACTIVE) shouldBe 0
         person.receipts() shouldBe listOf("factor_reset SETTLED")
         // Settled is settled: another turn, at the other server, finds nothing to repeat.
-        maintain(one) shouldBe OauthClosureReport()
-        transitions(person.id) shouldBe listOf("code_child", "origin_authority")
+        pair.one.maintain() shouldBe OauthClosureReport()
+        // One for the grant, and one for what each of the two codes had authorized.
+        installation.transitions(person.id) shouldBe listOf("code_child", "origin_authority", "origin_authority")
+    }
+
+    // ------------------------------------------------------------------ a signing key that ends
+
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `a retired signing key ends what it signed at both servers, whichever came first`(verificationFirst: Boolean) {
+        val (one, two) = pair.both
+        val service = installation.service()
+        val sibling = accessToken(service.token(one.port, pair.address()))
+        keys.rotate(OauthLiveKeys.kidOf(sibling))
+        val token = accessToken(service.token(one.port, pair.address()))
+        val kid = OauthLiveKeys.kidOf(token)
+        kid shouldNotBe OauthLiveKeys.kidOf(sibling)
+        val before = keys.rows()
+        val retirement = keys.revocation(kid)
+        keys.submit(retirement).shouldBeInstanceOf<IssuerKeyOutcome.Pending>()
+        keys.status(retirement).shouldBeInstanceOf<IssuerKeyOutcome.Pending>()
+        verify(one, token).shouldBeInstanceOf<SystemGrantVerdict.Active>()
+
+        if (verificationFirst) {
+            verify(two, token).shouldBeInstanceOf<SystemGrantVerdict.Active>()
+            retireWhile(kid) { verify(one, token).shouldBeInstanceOf<SystemGrantVerdict.Active>() }
+        } else {
+            // The other server has never seen this token, and it is not asked about it before the key is gone.
+            two.recover()
+        }
+
+        applied(retirement).replacementKid shouldNotBe kid
+        keys.rows() shouldBe before + 1
+        pair.both.forEach { peer ->
+            withClue(peer.name) {
+                verify(peer, token).shouldBeInstanceOf<SystemGrantVerdict.Refused>()
+                verify(peer, sibling).shouldBeInstanceOf<SystemGrantVerdict.Active>()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ registrations that are missing
+
+    @Test
+    fun `without an approved entry a well-formed request is denied and writes nothing, and with it the same request succeeds`() {
+        val person = person(installation.unenteredBrowserClient())
+        val before = totals()
+        pair.both.forEach { peer ->
+            val answer = person.at.via(peer.port).authorize(person.browser.cookies)
+            returned(answer) shouldBe DENIED
+        }
+        totals() shouldBe before
+
+        installation.enter(person.client)
+        accessToken(person.at.via(pair.two.port).redeem(person.code()))
+    }
+
+    @Test
+    fun `without the backend's registration a delegation is denied and writes nothing, and with it the same request succeeds`() {
+        val person = person()
+        accessToken(person.at.redeem(person.code()))
+        val delegation = OauthLiveDelegation(installation, person, registered = false)
+        val before = totals()
+        pair.both.forEach { returned(delegation.authorize(it.port)) shouldBe DENIED }
+        totals() shouldBe before
+
+        delegation.register()
+        accessToken(delegation.exchange(pair.two.port, delegation.subject(pair.one.port)))
     }
 
     // ------------------------------------------------------------------ a side that is not open
 
     @Test
     fun `while the side cannot be proven open nothing is issued at either server, and the same code works afterwards`() {
-        val person = Person()
+        val person = person()
         val code = person.code()
         val service = installation.service()
         val before = totals()
         listOf(ClientSideVerdict.Closed("test"), ClientSideVerdict.Unavailable("test")).forEach { verdict ->
-            script.side = verdict
+            pair.script.side = verdict
             try {
-                listOf(one, two).forEach { peer ->
-                    withClue("$verdict at ${peer.port}") {
-                        refused(person.at.via(peer.port).redeem(code)) shouldBe (UNAVAILABLE to "temporarily_unavailable")
-                        refused(service.token(peer.port, person.address)) shouldBe (UNAVAILABLE to "temporarily_unavailable")
-                        val returned =
-                            OauthLiveClient.returned(
-                                person.at
-                                    .via(peer.port)
-                                    .authorize(person.browser.cookies)
-                                    .header("Location"),
-                            )
-                        returned["error"] shouldBe "temporarily_unavailable"
-                        returned shouldNotContainKey "code"
+                pair.both.forEach { peer ->
+                    withClue("$verdict at ${peer.name}") {
+                        refused(person.at.via(peer.port).redeem(code)) shouldBe UNAVAILABLE_TOKEN
+                        refused(service.token(peer.port, person.address)) shouldBe UNAVAILABLE_TOKEN
+                        returned(person.at.via(peer.port).authorize(person.browser.cookies)) shouldBe "temporarily_unavailable"
                     }
                 }
             } finally {
-                script.side = ClientSideVerdict.Open
+                pair.script.side = ClientSideVerdict.Open
             }
         }
         totals() shouldBe before
-        person.at
-            .via(two.port)
-            .redeem(code)
-            .statusCode shouldBe OK
-        service.token(two.port, person.address).statusCode shouldBe OK
+        accessToken(person.at.via(pair.two.port).redeem(code))
+        accessToken(service.token(pair.two.port, person.address))
     }
 
     // ------------------------------------------------------------------ the shared minute budgets
 
     @Test
     fun `an address spends one budget over both servers and every charged route, and a fresh address is not affected`() {
-        val address = address()
-        val foreign = OauthLiveClient(UUID.randomUUID(), one.port, address)
-        withinOneWindow()
+        val address = pair.address()
+        val foreign = OauthLiveClient(UUID.randomUUID(), pair.one.port, address)
+        limiter.empty()
         repeat(ADDRESS_LIMIT) { turn ->
-            val peer = if (turn % 2 == 0) one else two
-            val answer = if (turn % 3 == 0) foreign.via(peer.port).revoke("x.y.z") else foreign.via(peer.port).authorize()
+            val at = foreign.via(peer(turn).port)
+            val answer = if (turn % 3 == 0) at.revoke(MALFORMED) else at.authorize()
             answer.statusCode shouldBeInRange OK..UNAUTHORIZED
         }
-        listOf(foreign.via(two.port).authorize(), foreign.revoke("x.y.z"), foreign.redeem("A".repeat(CODE_CHARS))).forEach(::limited)
-        foreign.via(one.port, address()).authorize().statusCode shouldBe BAD_REQUEST
+        listOf(foreign.via(pair.two.port).authorize(), foreign.revoke(MALFORMED), foreign.redeem(UNKNOWN_CODE)).forEach(::limited)
+        foreign.via(pair.one.port, pair.address()).authorize().statusCode shouldBe BAD_REQUEST
         // Neither discovery nor management pays from it.
-        OauthLiveClient.from(two.port, address).get("/.well-known/oauth-authorization-server").statusCode shouldBe OK
-        OauthLiveClient.from(two.port, address).get("/login").statusCode shouldBe OK
+        OauthLiveClient.from(pair.two.port, address).get("/.well-known/oauth-authorization-server").statusCode shouldBe OK
+        OauthLiveClient.from(pair.two.port, address).get("/login").statusCode shouldBe OK
     }
 
     @Test
     fun `a client spends one budget over both servers from any address, and its sibling is not affected`() {
         val client = installation.browserClient()
         val sibling = installation.browserClient()
-        val code = "A".repeat(CODE_CHARS)
-        withinOneWindow()
+        limiter.empty()
         repeat(CLIENT_LIMIT) { turn ->
-            val at = OauthLiveClient(client, if (turn % 2 == 0) one.port else two.port, address())
-            val answer = if (turn % 3 == 0) at.revoke("x.y.z") else at.redeem(code)
-            answer.statusCode shouldBe if (turn % 3 == 0) OK else BAD_REQUEST
+            refused(OauthLiveClient(client, peer(turn).port, pair.address()).redeem(UNKNOWN_CODE)) shouldBe INVALID_GRANT
         }
-        limited(OauthLiveClient(client, one.port, address()).redeem(code))
-        limited(OauthLiveClient(client, two.port, address()).revoke("x.y.z"))
-        refused(OauthLiveClient(sibling, two.port, address()).redeem(code)) shouldBe (BAD_REQUEST to "invalid_grant")
+        pair.both.forEach { limited(OauthLiveClient(client, it.port, pair.address()).redeem(UNKNOWN_CODE)) }
+        // A token that is not the client's costs it nothing, so the answer stays the one every such token gets.
+        ended(OauthLiveClient(client, pair.two.port, pair.address()).revoke(MALFORMED))
+        refused(OauthLiveClient(sibling, pair.two.port, pair.address()).redeem(UNKNOWN_CODE)) shouldBe INVALID_GRANT
         installation.count("oauth_revocations", "origin_client_id = '$client'") shouldBe 0
+    }
+
+    @Test
+    fun `a service pays once for each token of its own it ends, and for nothing else it presents`() {
+        val service = installation.service()
+        val stranger = installation.service()
+        val foreign = accessToken(stranger.token(pair.one.port, pair.address()))
+        val own = List(CLIENT_LIMIT + 1) { turn -> mintedWithoutBudget(service, turn) }
+        limiter.empty()
+        repeat(PROBES) { turn ->
+            listOf(stranger.assertion(), MALFORMED, foreign).forEach { probe ->
+                ended(service.revoke(peer(turn).port, pair.address(), probe))
+            }
+        }
+        installation.grants(service) shouldBe mapOf(ACTIVE to CLIENT_LIMIT + 1)
+
+        own.dropLast(1).forEachIndexed { turn, token -> ended(service.revoke(peer(turn).port, pair.address(), token)) }
+        limited(service.revoke(pair.one.port, pair.address(), own.last()))
+
+        installation.grants(service) shouldBe mapOf(ACTIVE to 1, REVOKED to CLIENT_LIMIT)
+        val receipts = List(CLIENT_LIMIT) { "token_revoke SETTLED" }
+        installation.receipts(service.account) shouldBe receipts
+        withClue("what is over already is told again for nothing") {
+            ended(service.revoke(pair.two.port, pair.address(), own.first()))
+            installation.receipts(service.account) shouldBe receipts
+        }
+        ended(stranger.revoke(pair.two.port, pair.address(), foreign))
+        installation.grants(stranger) shouldBe mapOf(REVOKED to 1)
+    }
+
+    @Test
+    fun `an address pays for every revocation it sends, whatever the token is`() {
+        val service = installation.service()
+        val stranger = installation.service()
+        val address = pair.address()
+        val token = accessToken(service.token(pair.one.port, pair.address()))
+        limiter.empty()
+        ended(service.revoke(pair.one.port, address, token))
+        installation.grants(service) shouldBe mapOf(REVOKED to 1)
+        repeat(ADDRESS_LIMIT - 1) { turn -> ended(service.revoke(peer(turn).port, address, stranger.assertion())) }
+        limited(service.revoke(pair.two.port, address, stranger.assertion()))
+        ended(service.revoke(pair.two.port, pair.address(), stranger.assertion()))
+        accessToken(service.token(pair.two.port, address))
+    }
+
+    @Test
+    fun `without the limiter's store nothing protected happens, and the same inputs work once it is back`() {
+        val person = person()
+        val code = person.code()
+        val service = installation.service()
+        val token = accessToken(service.token(pair.one.port, person.address))
+        val minting = service.assertion()
+        val ending = service.assertion(OauthLiveClient.REVOKE)
+        val before = totals()
+
+        limiter.cut {
+            pair.both.forEach { peer ->
+                val at = person.at.via(peer.port)
+                mapOf(
+                    "authorize" to at.authorize(person.browser.cookies),
+                    "redeem" to at.redeem(code),
+                    "token" to service.token(peer.port, person.address, minting),
+                    "revoke" to service.revoke(peer.port, person.address, token, ending),
+                ).forEach { (route, answer) ->
+                    withClue("$route at ${peer.name}") {
+                        refused(answer) shouldBe UNAVAILABLE_TOKEN
+                        answer.cookies() shouldBe emptyMap()
+                    }
+                }
+            }
+        }
+        totals() shouldBe before
+
+        limiter.awaitBack { OauthLiveClient(UUID.randomUUID(), pair.one.port, pair.address()).authorize() }
+        person.code()
+        accessToken(person.at.via(pair.two.port).redeem(code))
+        accessToken(service.token(pair.two.port, person.address, minting))
+        ended(service.revoke(pair.two.port, person.address, token, ending))
+        installation.grants(service) shouldBe mapOf(ACTIVE to 1, REVOKED to 1)
     }
 
     // ------------------------------------------------------------------ helpers
 
-    private fun boot(): Peer {
-        val app =
-            LiveRegistryApp(
-                database,
-                key,
-                listOf(LiveRegistryApp.Provider(PROVIDER, idp.issuer(PROVIDER), "grants-client")),
-                shape = OauthLiveApp.shape(script, SETTINGS),
-            )
-        return Peer(app.port, app.started())
+    private fun person(client: UUID = installation.browserClient()) = LivePerson(pair, installation, client)
+
+    private fun servers(firstAtOne: Boolean): List<LivePeer> = if (firstAtOne) pair.both else pair.both.reversed()
+
+    private fun peer(turn: Int): LivePeer = pair.both[turn % 2]
+
+    private fun administrator() =
+        JdbcTemplate(DriverManagerDataSource(database.named(ADMINISTRATOR).jdbcUrl, MetadataLogins.MIGRATOR, database.password))
+
+    /** A token whose cost to its service is forgotten again before that could end its allowance. */
+    private fun mintedWithoutBudget(
+        service: OauthLiveService,
+        turn: Int,
+    ): String {
+        if (turn % CLIENT_LIMIT == 0) limiter.empty()
+        return accessToken(service.token(peer(turn).port, pair.address()))
     }
 
-    /** A caller nobody else in this suite is, as the trusted proxy in front of both servers names it. */
-    private fun address(): String = "198.51.${100 + addresses.incrementAndGet() / OCTET}.${addresses.get() % OCTET}"
-
-    /** Runs [request] up to its admission, then [ending] until it waits for that transaction, then both to their end. */
-    private fun <T> whileMinting(
-        request: () -> Response,
-        ending: () -> T,
-    ): Pair<Response, T> {
-        val reached = CountDownLatch(1)
-        val release = CountDownLatch(1)
-        script.duringMint = {
-            script.duringMint = {}
-            reached.countDown()
-            check(release.await(WAIT_SECONDS, TimeUnit.SECONDS)) { "nobody let the redemption go on" }
-        }
-        val minting = CompletableFuture.supplyAsync(request)
-        try {
-            check(reached.await(WAIT_SECONDS, TimeUnit.SECONDS)) { "the redemption never reached its admission" }
-            val closing = CompletableFuture.supplyAsync(ending)
-            locks.awaitBlocked(closing)
-            release.countDown()
-            return minting.get(WAIT_SECONDS, TimeUnit.SECONDS) to closing.get(WAIT_SECONDS, TimeUnit.SECONDS)
-        } finally {
-            script.duringMint = {}
-            release.countDown()
-        }
-    }
-
-    private fun maintain(peer: Peer): OauthClosureReport {
-        val receipts = OauthRevocationRepository(peer.context.getBean(NamedParameterJdbcTemplate::class.java), OauthSide.SYSTEM)
-        return peer.context
-            .getBean(WriteRecoveryAssembly::class.java)
-            .oauthMaintenance(listOf(receipts))
-            .runOnce()
-    }
-
-    private fun receiptsOf(userId: UUID): List<String> =
-        harness.migrator.query(
-            "SELECT trigger_kind || ' ' || state FROM public.oauth_revocations WHERE subject_user_id = ? ORDER BY created_at",
-            { row, _ -> row.getString(1) },
-            userId,
+    /** What a protected route of [at] would learn from [token], asked with the one verifier that server keeps. */
+    private fun verify(
+        at: LivePeer,
+        token: String,
+    ): SystemGrantVerdict =
+        verifiers.getValue(at.name).verify(
+            token,
+            OauthLiveClient.RESOURCE,
+            SystemUseTarget(installation.workspace, "dashboard-1", 1, WriteChannel.REST, "dashboard.op"),
+            OauthLiveInstallation.READ,
         )
 
-    /** What the closures of [userId] ended, one entry per finished transition. */
-    private fun transitions(userId: UUID): List<String> =
-        harness.migrator.query(
-            "SELECT t.target_kind FROM public.oauth_revocation_targets t JOIN public.oauth_revocations r ON r.id = t.revocation_id " +
-                "JOIN public.write_transitions w ON w.transition_id = t.transition_id WHERE r.subject_user_id = ? " +
-                "AND w.completed_at IS NOT NULL ORDER BY t.target_kind",
-            { row, _ -> row.getString(1) },
-            userId,
-        )
+    /** Runs [meanwhile] while the second server's turn is in the middle of retiring [kid], then lets that turn finish. */
+    private fun retireWhile(
+        kid: String,
+        meanwhile: () -> Unit,
+    ) = pair.locks.line { line ->
+        line.hold("SELECT id FROM public.oauth_signing_keys WHERE kid = '$kid' FOR UPDATE")
+        val turn = line.enter(PeerRequest(pair.two.name) { pair.two.recover() })
+        meanwhile()
+        turn.isDone shouldBe false
+        line.release()
+        turn.join()
+        line.seen.map { it.peer to it.behind } shouldBe listOf(pair.two.name to null)
+    }
 
-    private fun states(service: OauthLiveService): Map<String, Int> =
-        listOf(ACTIVE, REVOKED)
-            .associateWith { installation.count("oauth_grants", "client_id = '${service.id}' AND state = '$it'") }
-            .filterValues { it > 0 }
+    private fun applied(command: IssuerKeyCommand): IssuerKeyOutcome.Applied =
+        keys.status(command).shouldBeInstanceOf<IssuerKeyOutcome.Applied>()
 
     private fun totals(): Map<String, Int> =
-        listOf("oauth_attempts", "oauth_codes", "oauth_families", "oauth_grants", "oauth_revocations", "write_transitions")
-            .associateWith { installation.count(it) }
+        listOf(
+            "oauth_attempts",
+            "oauth_codes",
+            "oauth_families",
+            "oauth_grants",
+            "oauth_assertion_ids",
+            "oauth_revocations",
+            "write_transitions",
+        ).associateWith { installation.count(it) }
 
-    private fun refused(answer: Response): Pair<Int, String?> = answer.statusCode to answer.jsonPath().getString("error")
-
-    private fun limited(answer: Response) {
-        answer.statusCode shouldBe TOO_MANY
-        answer.header("Retry-After").toInt() shouldBeInRange 1..WINDOW_SECONDS
+    /** The error a request was sent back with; a code never comes with one. */
+    private fun returned(answer: Response): String? {
+        answer.statusCode shouldBe FOUND
+        val parameters = OauthLiveClient.returned(answer.header("Location"))
+        parameters shouldNotContainKey "code"
+        return parameters["error"]
     }
 
-    private fun Response.accessToken(): String {
-        statusCode shouldBe OK
-        return jsonPath().getString("access_token").shouldNotBeNull()
-    }
-
-    /** The budgets count by calendar minute: a run that would cross into the next one starts there instead. */
-    private fun withinOneWindow() {
-        val left = WINDOW_SECONDS - Instant.now().epochSecond % WINDOW_SECONDS
-        if (left < ROOM_SECONDS) Thread.sleep(TimeUnit.SECONDS.toMillis(left) + 1)
+    /** The one answer of a revocation, whether or not there was something to end. */
+    private fun ended(answer: Response) {
+        answer.statusCode shouldBe OK
+        answer.body.asString() shouldBe "{}"
     }
 
     private companion object {
         const val PROVIDER = "grants"
-        const val PASSWORD = "Grants-Test-Passphrase-1"
         const val ACTIVE = "ACTIVE"
         const val REVOKED = "REVOKED"
-        const val EMAIL_CHARS = 12
-        const val CODE_CHARS = 43
-        const val OCTET = 250
-        const val WAIT_SECONDS = 20L
-        const val WINDOW_SECONDS = 60
-        const val ROOM_SECONDS = 20
+        const val DENIED = "access_denied"
+        const val ADMINISTRATOR = "administrator"
+        const val MALFORMED = "x.y.z"
+        val UNKNOWN_CODE = "A".repeat(43)
+        const val PROBES = 5
         const val ADDRESS_LIMIT = 9
         const val CLIENT_LIMIT = 12
-        const val OK = 200
-        const val FOUND = 302
-        const val BAD_REQUEST = 400
-        const val UNAUTHORIZED = 401
-        const val TOO_MANY = 429
-        const val UNAVAILABLE = 503
 
         val SETTINGS =
             mapOf(

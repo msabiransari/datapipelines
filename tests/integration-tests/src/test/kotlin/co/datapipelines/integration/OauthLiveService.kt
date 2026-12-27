@@ -12,8 +12,11 @@ import java.util.Base64
 import java.util.UUID
 
 /** One registered service of a running application (#1239): it proves itself with its own key and holds no secret of ours. */
-internal class OauthLiveService {
-    val id: UUID = UUID.randomUUID()
+internal class OauthLiveService(
+    val id: UUID = UUID.randomUUID(),
+    /** What it asks tokens for. */
+    private val resource: String = OauthLiveClient.RESOURCE,
+) {
     val account: UUID = UUID.randomUUID()
     private val keys = KeyPairGenerator.getInstance("RSA").apply { initialize(KEY_BITS) }.generateKeyPair()
 
@@ -51,7 +54,7 @@ internal class OauthLiveService {
             port,
             address,
             OauthLiveClient.TOKEN,
-            mapOf("grant_type" to "client_credentials", "resource" to OauthLiveClient.RESOURCE),
+            mapOf("grant_type" to "client_credentials", "resource" to resource),
             assertion,
         )
 
@@ -59,7 +62,28 @@ internal class OauthLiveService {
         port: Int,
         address: String?,
         token: String,
-    ): Response = post(port, address, OauthLiveClient.REVOKE, mapOf("token" to token), assertion(OauthLiveClient.REVOKE))
+        assertion: String = assertion(OauthLiveClient.REVOKE),
+    ): Response = post(port, address, OauthLiveClient.REVOKE, mapOf("token" to token), assertion)
+
+    /** The delegated exchange of a subject token somebody picked up for this backend. */
+    fun exchange(
+        port: Int,
+        address: String?,
+        subjectToken: String,
+        assertion: String = assertion(),
+    ): Response =
+        post(
+            port,
+            address,
+            OauthLiveClient.TOKEN,
+            mapOf(
+                "grant_type" to "urn:ietf:params:oauth:grant-type:token-exchange",
+                "subject_token" to subjectToken,
+                "subject_token_type" to "urn:ietf:params:oauth:token-type:access_token",
+                "resource" to resource,
+            ),
+            assertion,
+        )
 
     private fun post(
         port: Int,

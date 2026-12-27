@@ -2,6 +2,7 @@ package co.datapipelines.integration
 
 import co.datapipelines.application.admission.WriteAdmissionDigests
 import co.datapipelines.application.registry.BusinessAuthRegistryService
+import co.datapipelines.application.registry.BusinessTrustedOrigins
 import co.datapipelines.application.registry.ClientRegistryRuntime
 import co.datapipelines.application.registry.EntryRegistryRuntime
 import co.datapipelines.application.registry.ProviderRegistryRuntime
@@ -60,6 +61,7 @@ internal class RegistryContractReplica(
             local = AuthProperties.Local(enabled = true),
         ),
     namespaceAdapter: ProviderNamespaceAdapter = ProviderNamespaceAdapter.DEFAULT,
+    trustedOrigins: BusinessTrustedOrigins = BusinessTrustedOrigins(),
 ) : AutoCloseable {
     val statements = baseReplica.statements
     val jdbc = baseReplica.jdbc
@@ -111,6 +113,7 @@ internal class RegistryContractReplica(
             digester = digester,
             entryRepository = businessEntryRepo,
             entryApprovals = entryRepo,
+            trustedOrigins = trustedOrigins,
         )
 
     val configImporter =
