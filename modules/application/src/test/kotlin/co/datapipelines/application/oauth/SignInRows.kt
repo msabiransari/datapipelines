@@ -1,11 +1,10 @@
 package co.datapipelines.application.oauth
 
 import ch.qos.logback.classic.Logger
-import ch.qos.logback.classic.spi.ILoggingEvent
-import ch.qos.logback.core.read.ListAppender
 import co.datapipelines.application.registry.RegistryRig
 import co.datapipelines.auth.oauth.OpaqueSecrets
 import co.datapipelines.authorization.VerifiedUpstreamIdentity
+import co.datapipelines.logcapture.SnapshotListAppender
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.matchers.shouldBe
 import org.postgresql.util.PSQLException
@@ -154,7 +153,7 @@ internal class SignInRows(
 /** Everything logged while [block] runs. */
 internal fun loggedDuring(block: () -> Unit): List<String> {
     val root = LoggerFactory.getLogger("co.datapipelines") as Logger
-    val appender = ListAppender<ILoggingEvent>().apply { start() }
+    val appender = SnapshotListAppender().apply { start() }
     root.addAppender(appender)
     try {
         block()
@@ -162,7 +161,7 @@ internal fun loggedDuring(block: () -> Unit): List<String> {
         root.detachAppender(appender)
         appender.stop()
     }
-    return appender.list.map { it.formattedMessage }
+    return appender.messages()
 }
 
 /** The reasons of the refusals the issuer noted while [block] ran, in their order. */

@@ -257,6 +257,7 @@ val allowedInternalDependencies: Map<String, Set<String>> = mapOf(
     // (the import services, promotion) and are not declared in the module's build file until
     // something compiles against them.
     ":modules:application" to setOf(
+        ":modules:log-capture",
         ":modules:typesystem",
         ":modules:scripting",
         ":modules:pipeline-contract",

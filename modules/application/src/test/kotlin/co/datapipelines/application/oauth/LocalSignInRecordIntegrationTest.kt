@@ -1,8 +1,6 @@
 package co.datapipelines.application.oauth
 
 import ch.qos.logback.classic.Logger
-import ch.qos.logback.classic.spi.ILoggingEvent
-import ch.qos.logback.core.read.ListAppender
 import co.datapipelines.auth.AuthErrorCodes
 import co.datapipelines.auth.AuthException
 import co.datapipelines.auth.JwtService
@@ -18,6 +16,7 @@ import co.datapipelines.auth.oauth.SignInPin
 import co.datapipelines.auth.oauth.SystemSignOut
 import co.datapipelines.auth.oauth.TokenOutcome
 import co.datapipelines.authorization.SystemGrantVerdict
+import co.datapipelines.logcapture.SnapshotListAppender
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.nulls.shouldBeNull
@@ -43,7 +42,7 @@ class LocalSignInRecordIntegrationTest {
     private val apps = LocalSignInApps()
     private val world = apps.world
     private val checks = LocalSignInChecks(apps)
-    private val refusals = ListAppender<ILoggingEvent>().also { it.start() }
+    private val refusals = SnapshotListAppender().also { it.start() }
 
     init {
         (LoggerFactory.getLogger(SystemOauthParts::class.java) as Logger).addAppender(refusals)
@@ -311,7 +310,8 @@ class LocalSignInRecordIntegrationTest {
         )
 
     private fun lastRefusalReason(): String? =
-        refusals.list
+        refusals
+            .events()
             .lastOrNull()
             ?.formattedMessage
             ?.substringAfter("reason=", "")

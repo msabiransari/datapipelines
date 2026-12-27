@@ -61,6 +61,7 @@ dependencies {
     // running application supplies spring-web via :modules:web (§5.9/§5.10).
     compileOnly(libs.spring.boot.starter.webmvc)
 
+    testImplementation(project(":modules:log-capture"))
     testImplementation(libs.spring.boot.starter.webmvc)
     testImplementation(libs.spring.boot.starter.test)
     // 074 — the endpoint services collaborate with concrete repositories and PipelineService;

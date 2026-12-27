@@ -130,7 +130,7 @@ layer 0 — no internal deps
 └───────────────┘    tests/integration-tests (contracts and System inventory)
 ┌───────────────┐
 │  log-capture  │  TEST-ONLY ← testImplementation of persistence, datasources, auth, dag, parameters,
-└───────────────┘               lake, web, app, tests/integration-tests — never a runtime edge (§5.23)
+└───────────────┘               lake, application, web, app, tests/integration-tests — never a runtime edge (§5.23)
 ┌───────────────┐
 │  js-rendered  │  the chart engine (JavaScript resources) ← application (the ChartEngine port's
 └───────────────┘                                            implementation and the chart guards, §5.24),
@@ -234,7 +234,7 @@ There is **one** layering rule, and it is a table lookup, not a judgment call:
 | `parameters` | `typesystem`, `graph`, `pipeline-contract`, `templates`, `datasources`, `log-capture` |
 | `visualization` | `typesystem`, `pipeline-contract`, `templates`, `parameters` |
 | `lake` | `typesystem`, `persistence`, `datasources`, `staging`, `pipeline-contract`, `scheduler`, `auth`, `log-capture` |
-| `application` | `typesystem`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `dag`, `auth`, `parameters`, `visualization`, `dependency-contract`, `scheduler`, `js-rendered`, `authorization` |
+| `application` | `typesystem`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `dag`, `auth`, `parameters`, `visualization`, `dependency-contract`, `scheduler`, `js-rendered`, `authorization`, `log-capture` (test) |
 | `mcp-server` | `typesystem`, `calculators`, `pipeline-contract`, `templates`, `datasources`, `dag`, `auth`, `application`, `parameters`, `visualization` |
 | `web` | `typesystem`, `calculators`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `staging`, `dag`, `auth`, `application`, `mcp-server`, `scheduler`, `parameters`, `persistence`, `visualization`, `lake`, `dependency-contract`, `js-rendered`, `log-capture`, `promotion-test-family` |
 | `app` | `web`, `datasources`, `typesystem`, `log-capture` |
