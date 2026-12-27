@@ -363,9 +363,14 @@ open class WorkspaceService(
         val workspace = read(principal, name)
         requireInstancePermission(principal, Permission.WORKSPACE_LIFECYCLE)
         val changed =
-            fenced(principal, workspace, "workspace.deactivated", expectActive = false) {
-                workspaceRepository.deactivate(workspace.id, principal.userId)
-            }
+            fenced(
+                principal,
+                workspace,
+                "workspace.deactivated",
+                { workspaceRepository.deactivate(workspace.id, principal.userId) },
+                { it },
+                { now -> now?.isActive == false },
+            )
         if (!changed) {
             throw WorkspaceInactiveException(name)
         }
@@ -385,7 +390,10 @@ open class WorkspaceService(
         val workspace = read(principal, name)
         requireInstancePermission(principal, Permission.WORKSPACE_LIFECYCLE)
         val changed =
-            fenced(principal, workspace, "workspace.reactivated", expectActive = true) { workspaceRepository.reactivate(workspace.id) }
+            fenced(principal, workspace, "workspace.reactivated", { workspaceRepository.reactivate(workspace.id) }, { it }, { now ->
+                now?.isActive ==
+                    true
+            })
         if (!changed) {
             // Already active: the same 404 body, because "it was not deactivated" is not a
             // fact this surface owes a caller who could not have addressed it wrongly.
@@ -408,15 +416,22 @@ open class WorkspaceService(
         val workspace = read(principal, name)
         requireInstancePermission(principal, Permission.WORKSPACE_LIFECYCLE)
         val members =
-            fencedDelete(principal, workspace) {
-                deletionGuard.locked(workspace.id) {
-                    val counts = contentCheck.nonDeletedCounts(workspace.id).filterValues { it > 0 }
-                    if (counts.isNotEmpty()) throw WorkspaceInUseException(name, counts)
-                    val affected = workspaceRepository.findMembersOf(workspace.id)
-                    if (!workspaceRepository.softDelete(workspace.id)) throw WorkspaceNotFoundException(name)
-                    affected
-                }
-            }
+            fenced(
+                principal,
+                workspace,
+                "auth.workspace.deleted",
+                {
+                    deletionGuard.locked(workspace.id) {
+                        val counts = contentCheck.nonDeletedCounts(workspace.id).filterValues { it > 0 }
+                        if (counts.isNotEmpty()) throw WorkspaceInUseException(name, counts)
+                        val affected = workspaceRepository.findMembersOf(workspace.id)
+                        if (!workspaceRepository.softDelete(workspace.id)) throw WorkspaceNotFoundException(name)
+                        affected
+                    }
+                },
+                { true },
+                { now -> now == null },
+            )
         members.forEach { authCache.invalidateMemberships(it.userId) }
         authCache.invalidateWorkspace(workspace)
         audit(principal, "auth.workspace.deleted", name, mapOf("workspace" to name))
@@ -438,46 +453,48 @@ open class WorkspaceService(
     }
 
     /**
-     * Runs a lifecycle statement inside the Pages fence. When the fence fails after the statement committed (the Pages
-     * settlement or a concurrent hold), the change is still in force: evict and audit it before rethrowing, so no
-     * committed deactivation stays cached and none goes unaudited.
+     * Runs a lifecycle statement inside the Pages fence. When the fence fails after this call's own statement reported a
+     * change (the Pages settlement or a concurrent hold failing after commit), the change may be in force: evict the
+     * workspace first, then, if a fresh read confirms the change, evict its members and audit it before rethrowing the
+     * original failure. A secondary failure of that read is attached to the original, never substituted for it.
      */
-    @Suppress("TooGenericExceptionCaught") // Observes the committed state and always rethrows the original failure.
-    private fun fenced(
+    @Suppress("TooGenericExceptionCaught") // Evicts, may audit a confirmed change, and always rethrows the original failure.
+    private fun <T : Any> fenced(
         principal: AuthenticatedPrincipal,
         workspace: Workspace,
         event: String,
-        expectActive: Boolean,
-        statement: () -> Boolean,
-    ): Boolean =
-        try {
-            lifecycleFence.around(workspace.id, statement)
+        statement: () -> T,
+        changed: (T) -> Boolean,
+        confirmed: (Workspace?) -> Boolean,
+    ): T {
+        var reported = false
+        return try {
+            lifecycleFence.around(workspace.id) { statement().also { reported = changed(it) } }
         } catch (failure: RuntimeException) {
-            val now = workspaceRepository.findById(workspace.id)
-            if (workspace.isActive != expectActive && now?.isActive == expectActive) {
+            authCache.invalidateWorkspace(workspace)
+            if (reported) settleUnconfirmed(principal, workspace, event, confirmed, failure)
+            throw failure
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught") // A failed re-read is attached to the original failure, which is rethrown.
+    private fun settleUnconfirmed(
+        principal: AuthenticatedPrincipal,
+        workspace: Workspace,
+        event: String,
+        confirmed: (Workspace?) -> Boolean,
+        failure: RuntimeException,
+    ) {
+        try {
+            if (confirmed(workspaceRepository.findById(workspace.id))) {
                 invalidateEveryone(workspace)
                 audit(principal, event, workspace.name, mapOf("workspace" to workspace.name, "pages_settlement" to "unconfirmed"))
             }
-            throw failure
+        } catch (secondary: RuntimeException) {
+            failure.addSuppressed(secondary)
+            log.error("event=workspace.lifecycle.unconfirmed workspace_id={} lifecycle={}", workspace.id, event)
         }
-
-    /** As [fenced], for deletion: a deletion that committed before the Pages fence failed is evicted and audited. */
-    @Suppress("TooGenericExceptionCaught") // Observes the committed state and always rethrows the original failure.
-    private fun fencedDelete(
-        principal: AuthenticatedPrincipal,
-        workspace: Workspace,
-        delete: () -> List<WorkspaceMemberRow>,
-    ): List<WorkspaceMemberRow> =
-        try {
-            lifecycleFence.around(workspace.id, delete)
-        } catch (failure: RuntimeException) {
-            if (workspaceRepository.findById(workspace.id) == null) {
-                authCache.invalidateWorkspace(workspace)
-                val details = mapOf("workspace" to workspace.name, "pages_settlement" to "unconfirmed")
-                audit(principal, "auth.workspace.deleted", workspace.name, details)
-            }
-            throw failure
-        }
+    }
 
     /** The member listing: any member of the workspace, or a super admin. */
     open fun members(

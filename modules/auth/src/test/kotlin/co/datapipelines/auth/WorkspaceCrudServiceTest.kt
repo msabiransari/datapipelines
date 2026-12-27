@@ -334,6 +334,12 @@ class WorkspaceCrudServiceTest {
         every { repository.softDelete(ws.id) } returns true
         shouldThrow<IllegalStateException> { fencedService(failing).delete(superAdmin(), "acme") }
         verify(exactly = 1) { auditLogger.log("auth.workspace.deleted", any(), null, null, null, any()) }
+
+        every { repository.findById(ws.id) } throws IllegalArgumentException("re-read failed")
+        val original = shouldThrow<IllegalStateException> { fencedService(failing).deactivate(superAdmin(), "acme") }
+        original.message shouldBe "settlement failed after commit"
+        original.suppressed.single().message shouldBe "re-read failed"
+        verify(exactly = 1) { auditLogger.log("workspace.deactivated", any(), null, null, null, any()) }
     }
 
     private fun fencedService(fence: WorkspaceLifecycleFence) =
