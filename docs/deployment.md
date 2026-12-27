@@ -265,6 +265,38 @@ To rotate, replace the protected login file, run the same step under exclusion a
 - Compose uses `docker compose run --rm --no-deps -T pages-enrollment-reader` with the selected project and serving file set. Set `DP_PAGES_ENROLLMENT_READER_MOUNT` to a private directory containing that reference alone. For serving, layer `deploy/compose.pages-enrolled.yml` on the serving files and set `DP_PAGES_RUNTIME_REGISTRY` and `DP_PAGES_RUNTIME_FLEET` to the verified peer copies. Both bind mounts require preexisting sources.
 - Helm renders only `templates/pages-enrollment-reader.yaml` with the protected pages.enrollmentReader values. Resolve the same candidate repository and digest as the Deployment. Check the Pod UID, actual image ID and the one projected reader key before the private exec. Remove the disposable Pod after the exchange. For serving, set `pages.enrollmentConfigMap` to an immutable generation containing `enrollment.json` and `enrollment.json.admission` and `pages.enrollmentFile` to the peer path. Replace replicas and verify every mounted copy before permitting joins. A running subPath mount retains the previous bytes.
 
+**Enrollment under custody.** From the fenced release checkout run
+`deploy/pages/enroll --installation "$DP_PAGES_INSTALLATION_ID"` as the designated
+custodian. Keep every join and writer excluded until distribution and readback
+finish. Use Bash, Linux, Python 3.11+ at `/usr/bin/python3`, system PyYAML for the
+chart, and a Java 21 `JAVA_HOME`. Set `PAGES_STORE_HOME` to the absolute canonical
+installDist directory containing `bin/dp-pages-store`. Set `DP_PAGES_STORE_PROFILE`
+to the protected operator profile. Keep the profile, lock settings, cluster
+credentials and image approvals under the custodian's exclusive control.
+Set `DP_PAGES_FLEET_CAPABILITIES_FILE` to the absolute read-only candidate
+inventory and set `DP_PAGES_FLEET_CAPABILITIES_SHA256` independently. Pin the
+complete proposed serving set in `PAGES_SERVING_IMAGES` as a JSON array, with
+the build selected for the reader first. The host obtains each inventory from
+that build's packaged reader in inventory mode. The operator uses its own
+strict decoder to check the proposed intersection before releasing a request.
+
+- Set `PAGES_DEPLOYMENT=compose` for the local Docker socket and pin
+  `APP_COMPOSE_PROJECT`, `IMAGE_TAG` and the corresponding immutable local image IDs
+  (`sha256:` plus 64 lowercase hex digits). Use the app launcher's project and
+  defaults and secrets files. Verify the resolved image again before admitting
+  the pinned serving container. Place only the credential file in the dedicated
+  mount directory. Grant the reader group read access to that file.
+- Set `PAGES_DEPLOYMENT=helm` for a fenced release. Pin the same absolute
+  `PAGES_RELEASE_LOCK` and `DP_PAGES_CUSTODY_LOCK_FILE` for this cluster, namespace
+  and release. Provide the absolute `PAGES_KUBECTL` and private `KUBECONFIG`,
+  `PAGES_CONTEXT`, `PAGES_NAMESPACE`, `PAGES_NAMESPACE_UID` and `PAGES_READER_SECRET`.
+  Point `PAGES_RENDERED_READER` and `PAGES_RENDERED_DEPLOYMENT` at separate single
+  YAML documents from the same chart render. Use verified platform references
+  of the form `repository@sha256:<digest>` in the protected serving set. Keep
+  the image staging record through peer admission. The cluster must report
+  the same immutable reference for the running reader. Fence Pod replacement
+  and service changes throughout the exchange.
+
 **The demo's sample loader has a login of its own,** `SAMPLE_PG_PROVISION_USER` (`dp_sample_loader`) and `SAMPLE_PG_PROVISION_PASSWORD`. It may create databases and roles, because it restores the sample database and its read-only login, and it has no rights in the metadata database. The service `sample-data-roles` runs `deploy/postgres/provision-roles.sh sample` before the load, and hands it a sample database loaded before the split. Running `provision-roles.sh sample` by hand requires the administrator `PG*` variables, both metadata login names (`SPRING_DATASOURCE_USERNAME` and `SPRING_FLYWAY_USER` — names only, never their passwords), `SAMPLE_PG_PROVISION_USER`, `SAMPLE_PG_PROVISION_PASSWORD`, `SAMPLE_PG_DB` and `SAMPLE_DB_USER`. Before changing any role, membership or owner, the step refuses if either metadata login name is missing, if the loader or the reader matches `SPRING_DATASOURCE_USERNAME`, `SPRING_FLYWAY_USER` or `PGUSER` or matches each other, if `SAMPLE_PG_DB` is `PGDATABASE` or is owned by a metadata login, if an existing loader or reader is a member (directly or transitively) of any of those three protected identities, or if an existing reader holds `SUPERUSER`, `CREATEDB`, `CREATEROLE`, `REPLICATION` or `BYPASSRLS`; a sample database owned by the administrator stays accepted for pre-split hand-over. It relies on PostgreSQL 16, where a login that may create roles may not change roles it did not create; on an older server, do not run the demo beside a metadata database you care about.
 
 A datasource may not reach this database or use the first two logins ([Datasources §5.10](datasources.md#510-the-metadata-database-is-never-a-datasource)). If the database's host answers to more than one name, list the others in `DATAPIPELINES_DATASOURCES_METADATA_HOST_ALIASES`.
@@ -273,7 +305,7 @@ A datasource may not reach this database or use the first two logins ([Datasourc
 
 After reading back the durable active generation, publish the exact checked bytes on each serving peer. The independently controlled adjacent file uses the enrollment filename with `.admission` appended. Project both files read-only. Pin `format` 1, the registry’s positive `generation` and lower-case SHA-256 `digest`, the installation and witness UUID strings as `installation_id` and `witness_id`, credential-free `witness_target`, current `epoch` and the original compatibility seed’s `admission` generation. Verify the independent digest before distribution. Use a fresh immutable publication on each generation. Keep ingress drained while coordinates, checksums or peer readbacks differ.
 
-For the dedicated primary add `role` (the serving login), `system_identifier` and the distinct `participant_primaries` array of protected decimal system identifiers. Determine these from the independent primaries before issuing the file. The runtime reference resolves only inside `/run/secrets/dp-pages/witness`. Mount the named JSON login and the serving process’s trusted TLS roots. The primary probe checks role, storage identity, privileges, durability, head, hash chain and the enrolled requirements. For the single-operator directory, expose the authorized serving view outside the deployment participant restore paths. Admission uses the shared locked read. Keep unmediated custody writes outside serving authority.
+For the dedicated primary set `serving_role` in the protected operator authority, distinct from the witness operator login. The operator emits `role` (the serving login), `system_identifier` and the distinct `participant_primaries` array of protected decimal system identifiers. Determine these from the independent primaries before issuing the file. The runtime reference resolves only inside `/run/secrets/dp-pages/witness`. Mount the named JSON login and the serving process’s trusted TLS roots. The primary probe checks role, storage identity, privileges, durability, head, hash chain and the enrolled requirements. For the single-operator directory, expose the authorized serving view outside the deployment participant restore paths. Admission uses the shared locked read. Keep unmediated custody writes outside serving authority.
 
 #### Before placing a Pages recovery hold
 
