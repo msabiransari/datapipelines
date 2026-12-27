@@ -26,8 +26,12 @@ need() { eval "value=\${$1:-}"; [ -n "$value" ] || die "$1 is not set — docs/d
 if [ "${1:-}" = pages-enrollment-reader ]; then
   [ "$#" -eq 1 ] || die "unexpected enrollment reader arguments"
   export DP_PAGES_ENROLLMENT_READER_USER=${DP_PAGES_ENROLLMENT_READER_USER-dp_pages_enrollment_reader}
-  exec java -cp "${DP_PAGES_STORE_HOME:?set the installed operator distribution}/lib/*" \
-    co.datapipelines.pages.store.EnrollmentReaderAdmin
+  exec bash -c '
+    set -eu
+    source "$1/../pages/custody.sh"
+    exec java -cp "${DP_PAGES_STORE_HOME:?set the installed operator distribution}/lib/*" \
+      co.datapipelines.pages.store.EnrollmentReaderAdmin
+  ' pages-enrollment-reader "$here"
 fi
 
 for key in PGHOST PGUSER PGPASSWORD PGDATABASE; do need "$key"; done

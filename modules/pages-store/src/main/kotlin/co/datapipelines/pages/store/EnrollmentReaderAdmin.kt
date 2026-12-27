@@ -1,13 +1,9 @@
 package co.datapipelines.pages.store
 
 import org.postgresql.ds.PGSimpleDataSource
-import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.nio.file.StandardOpenOption.CREATE
-import java.nio.file.StandardOpenOption.WRITE
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.system.exitProcess
 
 /** Host-only provisioning process. A database administrator is never mounted into the derivation reader. */
@@ -17,31 +13,23 @@ object EnrollmentReaderAdmin {
         try {
             require(args.isEmpty())
             val environment = System.getenv()
-            val lock = custodyLock(environment)
-            require(lock.isAbsolute && lock.parent.toRealPath() == lock.parent)
-            val privateDirectory = PosixFilePermissions.fromString("rwx------")
-            require(Files.getPosixFilePermissions(lock.parent) == privateDirectory)
-            require(Files.getOwner(lock.parent).name == System.getProperty("user.name"))
-            val mode = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
-            FileChannel.open(lock, setOf(CREATE, WRITE, NOFOLLOW_LINKS), mode).use { channel ->
-                require(Files.isRegularFile(lock, NOFOLLOW_LINKS) && Files.getOwner(lock) == Files.getOwner(lock.parent))
-                require(Files.getPosixFilePermissions(lock) == mode.value())
-                checkNotNull(channel.tryLock()).use { run(environment, MountedCredentials()) }
-            }
+            verifyCustody(environment)
+            run(environment, MountedCredentials())
         } catch (_: Exception) {
             System.err.println("""{"code":"page.unavailable"}""")
             exitProcess(1)
         }
     }
 
-    private fun custodyLock(environment: Map<String, String>): Path {
-        environment["DP_PAGES_CUSTODY_LOCK_FILE"]?.let { return Path.of(it) }
-        val project = environment["APP_COMPOSE_PROJECT"].orEmpty().ifEmpty { "dp" }
-        require(project.matches(Regex("[a-z0-9][a-z0-9_-]*")))
-        val root = Path.of(System.getProperty("user.home"), ".local/state/datapipelines/pages/compose", project)
-        Files.createDirectories(root, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
-        return root.resolve("enrollment.lock")
+    private fun verifyCustody(environment: Map<String, String>) {
+        require(environment["DP_PAGES_CUSTODY_INHERITED"] == "9")
+        val lock = Path.of(environment.getValue("DP_PAGES_CUSTODY_LOCK_FILE"))
+        require(lock.isAbsolute && lock.toRealPath() == lock && Files.isRegularFile(lock, NOFOLLOW_LINKS))
+        check(Files.isSameFile(lock, Path.of("/proc/self/fd/9")))
+        check(Files.readAllLines(Path.of("/proc/self/fdinfo/9")).any { it.startsWith("lock:") && EXCLUSIVE.containsMatchIn(it) })
     }
+
+    private val EXCLUSIVE = Regex(" FLOCK +ADVISORY +WRITE ")
 
     internal fun run(
         environment: Map<String, String>,
