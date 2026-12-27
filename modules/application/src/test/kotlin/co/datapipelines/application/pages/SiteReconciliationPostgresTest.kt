@@ -15,6 +15,7 @@ import co.datapipelines.pages.ServingParticipants
 import co.datapipelines.pages.WorkspaceContinuity
 import co.datapipelines.pages.witness.DirectoryWitness
 import co.datapipelines.pages.witness.WitnessIdentity
+import co.datapipelines.pages.witness.WitnessReconstruction
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.pages.witness.WorkspacePrefix
 import co.datapipelines.pipeline.PipelineRepository
@@ -161,16 +162,59 @@ class SiteReconciliationPostgresTest {
         peer.observe(scope()).state shouldBe WorkspacePrefix.State.READY
     }
 
+    /**
+     * The site-bearing control on the installation that also holds the two site-less histories (original lines 287–291,
+     * B 324/400 against B 245/402–404): after a shared restore holds every workspace, the evidence-bound reconcile reopens
+     * only the site-bearing workspace; the design-only member and the never-joined workspace keep the restore's held
+     * generation, refuse their read and first save, and keep their captured rows.
+     */
+    @Test
+    fun `after a shared restore only the site-bearing control reconciles and the site-less histories stay held`() {
+        val member = UUID.randomUUID()
+        val virgin = UUID.randomUUID()
+        for (id in listOf(member, virgin)) {
+            jdbc.update("INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Siteless')", id, "rc-$id") shouldBe 1
+        }
+        save(member)
+        peer.observe(scope(member)).state shouldBe WorkspacePrefix.State.READY
+        val receipt = WitnessReconstruction(history).rebuild(history.read().head, 2L, "deployment_owner")
+        for (id in listOf(workspace, member, virgin)) peer.observe(scope(id)).holdGeneration shouldBe receipt.generation
+        val captured = listOf(member, virgin).associateWith(::rows)
+
+        val report = evidence.record(heldGeneration())
+        reconciliation.reconcile(site, 3, report.evidenceId).workspaceId shouldBe workspace
+        peer.observe(scope()).state shouldBe WorkspacePrefix.State.READY
+        save()
+
+        val browser = DesignBrowser(jdbc, true, continuity)
+        for (id in listOf(member, virgin)) {
+            val prefix = peer.observe(scope(id))
+            prefix.state shouldBe WorkspacePrefix.State.HELD
+            prefix.holdGeneration shouldBe receipt.generation
+            shouldThrow<DatapipelinesException> { browser.count(id) }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+            shouldThrow<DatapipelinesException> { save(id) }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+            rows(id) shouldBe captured.getValue(id)
+        }
+        rows(virgin) shouldBe listOf(0, 0, 0, 0)
+        rows(member)[0] shouldBe 1
+    }
+
     private fun refusal(
         evidenceId: UUID,
         revision: Long = 3,
     ): String = shouldThrow<DatapipelinesException> { reconciliation.reconcile(site, revision, evidenceId) }.code
 
-    private fun save() {
-        commands.save(DesignEdit(DesignAddress(workspace, DesignKind.SHAPE, UUID.randomUUID()), actor, null), SHAPE)
+    private fun save(target: UUID = workspace) {
+        commands.save(DesignEdit(DesignAddress(target, DesignKind.SHAPE, UUID.randomUUID()), actor, null), SHAPE)
     }
 
-    private fun scope() = ContinuityScope(identity.installation, workspace)
+    private fun scope(target: UUID = workspace) = ContinuityScope(identity.installation, target)
+
+    /** Shape versions, sites, continuity markers and site operations of one workspace. */
+    private fun rows(target: UUID): List<Int> =
+        listOf("shape_versions", "sites", "site_continuity", "site_operations").map { table ->
+            checkNotNull(jdbc.queryForObject("SELECT count(*) FROM $table WHERE workspace_id = ?", Int::class.java, target))
+        }
 
     private fun heldGeneration(): UUID = checkNotNull(peer.observe(scope()).holdGeneration)
 
