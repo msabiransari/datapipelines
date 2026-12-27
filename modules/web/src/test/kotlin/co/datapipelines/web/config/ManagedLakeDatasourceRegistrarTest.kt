@@ -280,6 +280,7 @@ class ManagedLakeDatasourceRegistrarTest {
         every { fixture.grants.ungranted("lake") } returns emptyList()
         every { fixture.grants.grantToEveryWorkspace("lake", actor, emptySet(), any()) } returns 0
         every { fixture.tickGrants.ungranted("lake") } returns listOf(held, ready, stranger)
+        every { fixture.tickGrants.repairBudget } returns null
         every { fixture.tickGrants.grant("lake", ready, actor) } returns true
         val recheck = slot<(List<UUID>) -> Collection<UUID>>()
         every { fixture.tickGrants.grantToEveryWorkspace("lake", actor, setOf(stranger), capture(recheck)) } returns 0
@@ -295,6 +296,89 @@ class ManagedLakeDatasourceRegistrarTest {
             { verify(exactly = 0) { fixture.tickGrants.grantToEveryWorkspace("lake", actor) } },
             { recheck.captured(listOf(stranger)) shouldBe emptyList() },
         )
+    }
+
+    /**
+     * #1349 A2: a pass whose budget runs out after its first member defers the rest, and the next pass starts after that
+     * member, so a slow or refusing first member never starves the others.
+     */
+    @Test
+    fun `the member loop resumes after the member the previous pass reached last`() {
+        val first = UUID.fromString("00000000-0000-0000-0000-000000000001")
+        val second = UUID.fromString("00000000-0000-0000-0000-000000000002")
+        val third = UUID.fromString("00000000-0000-0000-0000-000000000003")
+        val fenced = mutableListOf<UUID>()
+        val fence =
+            object : DatasourceGrantFence {
+                override fun <T : Any> around(
+                    datasourceName: String,
+                    workspaceId: UUID,
+                    change: () -> T,
+                ): T {
+                    fenced += workspaceId
+                    // The first member spends the whole pass budget before it refuses.
+                    if (workspaceId == first) Thread.sleep(SPENT_BUDGET_MILLIS)
+                    throw DatapipelinesException("page.recovery_hold", "held")
+                }
+
+                override fun members(discover: () -> Collection<UUID>): Set<UUID> = discover().toSet()
+            }
+        val fixture = Fixture(enabled = true, sync = ManagedLakeSync.UNCHANGED, fence = fence)
+        every { fixture.grants.ungranted("lake") } returns emptyList()
+        every { fixture.grants.grantToEveryWorkspace("lake", actor, emptySet(), any()) } returns 0
+        every { fixture.tickGrants.ungranted("lake") } returns listOf(third, first, second)
+        every { fixture.tickGrants.grantToEveryWorkspace("lake", actor, emptySet(), any()) } returns 0
+        every { fixture.tickGrants.repairBudget } returns java.time.Duration.ofMillis(PASS_BUDGET_MILLIS)
+        every { fixture.tickGrants.writes } returns co.datapipelines.datasources.DatasourceWriteGuarding.UNGUARDED
+        fixture.registrar.register()
+
+        fixture.registrar.regrant(fixture.tickGrants)
+        fenced shouldBe listOf(first)
+        fixture.registrar.regrant(fixture.tickGrants)
+
+        fenced shouldBe listOf(first, second, third, first)
+    }
+
+    /** #1349 A2: on the tick, members run inside what the bulk repair left of the one budget; none starts once it is spent. */
+    @Test
+    fun `a spent tick budget defers every member without entering the fence`() {
+        val member = UUID.fromString("00000000-0000-0000-0000-000000000001")
+        val fenced = mutableListOf<UUID>()
+        val fence =
+            object : DatasourceGrantFence {
+                override fun <T : Any> around(
+                    datasourceName: String,
+                    workspaceId: UUID,
+                    change: () -> T,
+                ): T {
+                    fenced += workspaceId
+                    return change()
+                }
+
+                override fun members(discover: () -> Collection<UUID>): Set<UUID> = discover().toSet()
+            }
+        val fixture = Fixture(enabled = true, sync = ManagedLakeSync.UNCHANGED, fence = fence)
+        every { fixture.grants.ungranted("lake") } returns emptyList()
+        every { fixture.grants.grantToEveryWorkspace("lake", actor, emptySet(), any()) } returns 0
+        every { fixture.tickGrants.ungranted("lake") } returns listOf(member)
+        every { fixture.tickGrants.grantToEveryWorkspace("lake", actor, emptySet(), any()) } returns 0
+        every { fixture.tickGrants.repairBudget } returns java.time.Duration.ZERO
+        every { fixture.tickGrants.writes } returns co.datapipelines.datasources.DatasourceWriteGuarding.UNGUARDED
+        every { fixture.tickGrants.grant("lake", member, actor) } returns true
+        fixture.registrar.register()
+
+        fixture.registrar.regrant(fixture.tickGrants)
+
+        assertAll(
+            { fenced shouldBe emptyList() },
+            { verify(exactly = 0) { fixture.tickGrants.grant(any(), any(), any()) } },
+            { verify(exactly = 1) { fixture.tickGrants.grantToEveryWorkspace("lake", actor, emptySet(), any()) } },
+        )
+    }
+
+    private companion object {
+        const val PASS_BUDGET_MILLIS = 200L
+        const val SPENT_BUDGET_MILLIS = 400L
     }
 
     // ------------------ fixtures

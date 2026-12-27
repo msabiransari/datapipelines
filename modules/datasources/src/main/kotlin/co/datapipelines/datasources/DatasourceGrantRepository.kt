@@ -61,7 +61,7 @@ class DatasourceGrantRepository(
      * [grantToEveryWorkspace] — its lock waits, its discovery read and its INSERT together — so the repair holds the
      * jobs' shared `dp-scheduled` thread at most one statement bound, as it did before it took the writer guard.
      */
-    private val repairBudget: Duration? = null,
+    val repairBudget: Duration? = null,
     /** The monotonic clock [repairBudget] is measured on. */
     private val nanoTime: () -> Long = System::nanoTime,
 ) {

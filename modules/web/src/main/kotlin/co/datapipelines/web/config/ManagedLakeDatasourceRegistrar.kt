@@ -20,6 +20,7 @@ import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.dao.DataAccessException
 import org.springframework.util.unit.DataSize
+import java.time.Duration
 import java.util.UUID
 
 /**
@@ -73,6 +74,9 @@ class ManagedLakeDatasourceRegistrar(
 
     /** The system actor [register] provisioned; null until it ran with the lake enabled (then [regrant] does nothing). */
     @Volatile private var systemActor: UUID? = null
+
+    /** The Pages member the previous repair pass attempted last; the next pass starts after it (#1349 A2). */
+    @Volatile private var memberCursor: UUID? = null
 
     @PostConstruct
     fun register() {
@@ -150,43 +154,87 @@ class ManagedLakeDatasourceRegistrar(
         grantEveryWorkspace(properties.name, actor, tickGrants)
     }
 
+    /**
+     * The repair: planned nonmembers in one bulk statement first, then each Pages member's grant as its own fenced
+     * operation (#1349 A2). On the tick ([DatasourceGrantRepository.repairBudget] set) the member loop runs inside what
+     * the bulk repair left of the same budget, every member grant nested in that deadline, and a member not reached is
+     * deferred to the next pass, which starts after the last member this pass attempted.
+     */
     private fun grantEveryWorkspace(
         name: String,
         actor: UUID,
         through: DatasourceGrantRepository = grants,
     ) {
+        val started = System.nanoTime()
         var planned: Set<UUID>? = null
         val members = grantFence.members { through.ungranted(name).also { planned = it.toSet() } }
-        val deferred = mutableMapOf<UUID, String>()
-        var granted = 0
-        for (workspaceId in members) {
-            try {
-                if (grantFence.around(name, workspaceId) { through.grant(name, workspaceId, actor) }) granted++
-            } catch (refusal: DatapipelinesException) {
-                // A workspace-scoped refusal defers only this workspace's grant; the others still get their turn.
-                deferred[workspaceId] = refusal.code
-            } catch (failure: DataAccessException) {
-                // So does a failed statement of this workspace's own transaction (rolled back, nothing written).
-                deferred[workspaceId] = failure.javaClass.simpleName
-            }
-        }
-        if (deferred.isNotEmpty()) {
-            log.warn(
-                "event=lake.managed_grant_deferred datasource={} workspaces={} codes={} " +
-                    "message=\"managed lake grant deferred for Pages workspaces that refused; the next pass retries\"",
-                name,
-                deferred.size,
-                deferred.values.toSortedSet().joinToString(","),
-            )
-        }
         // Planned nonmembers only, rechecked under their locks; stock (nothing planned) repairs every workspace as before.
         val nonmembers = planned?.minus(members)
-        granted +=
+        var granted =
             if (nonmembers == null) {
                 through.grantToEveryWorkspace(name, actor)
             } else {
                 through.grantToEveryWorkspace(name, actor, nonmembers, grantFence::unjoined)
             }
+        val deadline = if (members.isEmpty()) null else through.repairBudget?.let { started + it.toNanos() }
+        val deferred = mutableMapOf<UUID, String>()
+        for (workspaceId in rotated(members)) {
+            val remaining = deadline?.let { it - System.nanoTime() }
+            if (remaining != null && remaining <= 0) {
+                deferred[workspaceId] = DEFERRED_BUDGET
+                continue
+            }
+            memberCursor = workspaceId
+            granted += memberGrant(name, actor, workspaceId, through, remaining, deferred)
+        }
+        logRepair(name, granted, deferred)
+    }
+
+    /** One member's fenced grant (1 when it wrote a row); a refusal or a failed statement defers only this workspace. */
+    private fun memberGrant(
+        name: String,
+        actor: UUID,
+        workspaceId: UUID,
+        through: DatasourceGrantRepository,
+        remaining: Long?,
+        deferred: MutableMap<UUID, String>,
+    ): Int {
+        val grant = { grantFence.around(name, workspaceId) { through.grant(name, workspaceId, actor) } }
+        return try {
+            val created = if (remaining == null) grant() else through.writes.guard.withinOneDeadline(Duration.ofNanos(remaining), grant)
+            if (created) 1 else 0
+        } catch (refusal: DatapipelinesException) {
+            deferred[workspaceId] = refusal.code
+            0
+        } catch (failure: DataAccessException) {
+            // A failed statement of this workspace's own transaction: rolled back, nothing written.
+            deferred[workspaceId] = failure.javaClass.simpleName
+            0
+        }
+    }
+
+    /** [members] in identifier order, starting after the member the previous pass attempted last. */
+    private fun rotated(members: Set<UUID>): List<UUID> {
+        val ordered = members.sorted()
+        val cursor = memberCursor ?: return ordered
+        val (before, after) = ordered.partition { it <= cursor }
+        return after + before
+    }
+
+    private fun logRepair(
+        name: String,
+        granted: Int,
+        deferred: Map<UUID, String>,
+    ) {
+        if (deferred.isNotEmpty()) {
+            log.warn(
+                "event=lake.managed_grant_deferred datasource={} workspaces={} codes={} " +
+                    "message=\"managed lake grant deferred for Pages workspaces; the next pass retries\"",
+                name,
+                deferred.size,
+                deferred.values.toSortedSet().joinToString(","),
+            )
+        }
         if (granted > 0) {
             log.info(
                 "event=lake.managed_datasource_granted datasource={} workspaces={} " +
@@ -202,6 +250,9 @@ class ManagedLakeDatasourceRegistrar(
         const val MANAGED_JDBC_URL = "jdbc:duckdb::memory:"
 
         private const val BYTES_PER_MB = 1024L * 1024L
+
+        /** The deferral reason of a member the pass's budget did not reach. */
+        private const val DEFERRED_BUDGET = "budget"
 
         /** The catalogued boot refusal this registrar raises (configuration.md §7). */
         private val NAME_TAKEN = LakeBootCheck.Refusal.DATASOURCE_NAME_TAKEN
