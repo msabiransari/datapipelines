@@ -122,7 +122,10 @@ class PipelinePurgePinGuardTest {
         whole.code shouldBe PipelineErrorCodes.Versioning.PINNED
         whole.details.containsKey("referencing_pages") shouldBe false
         whole.message.orEmpty().contains(page.toString()) shouldBe false
-        (exact.details - "referencing_pages") shouldBe whole.details
+        // #1349 P-11: only the concealed refusal carries pins_hidden, and nothing else differs.
+        whole.details["pins_hidden"] shouldBe true
+        exact.details.containsKey("pins_hidden") shouldBe false
+        (exact.details - "referencing_pages") shouldBe (whole.details - "pins_hidden")
         every { pipelines.findLiveParentsPinningVersion(WORKSPACE, NAME, 3) } returns emptyList()
         guarded.refuseIfPinned(WORKSPACE, record, 3)
     }

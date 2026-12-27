@@ -139,6 +139,8 @@ class PipelinePurgePinGuard(
                             )
                         },
                     )
+                    // #1349 P-11: a concealed reference is admitted only as this flag, never by identity or count.
+                    if (pinners.pages.concealed) put("pins_hidden", true)
                     if (pinners.pages.visible.isNotEmpty()) {
                         put(
                             "referencing_pages",
