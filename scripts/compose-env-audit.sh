@@ -52,6 +52,10 @@
 #      non-root user owns the volume's mountpoint (Dockerfile), so root is never needed.
 #  13. THE LOCALE DEFAULT APPLIES ONLY WHEN UNSET (#1246). Explicit empty locale reaches
 #      startup validation as empty, where it is refused.
+#  14. THE PAGES ENROLLMENT READER RUNS THE SERVING IMAGE (#1349). In compose.yml AND in
+#      compose.local-build.yml the pages-enrollment-reader image is the datapipelines image, so
+#      the one-shot requirements scan derives from the build that will serve. The self-test
+#      changes only the reader reference in each file in turn and then passes restored.
 #
 # Values built by CONCATENATION (`${OTHER:+literal}${OTHER2:+,literal}`) are DERIVED,
 # not pass-throughs: the demo's bootstrap lists are assembled from the family ON
@@ -1615,6 +1619,33 @@ PY
      || ! grep -q '^  13 DATAPIPELINES_ORG_LOCALE ' <<< "$output"; then
     echo "SELF-TEST FAILED: missing an expected diagnostic from checks 8 through 13" >&2; exit 1
   fi
+  # Class 14, one file at a time: only the reader reference differs, then the restored copy passes.
+  for doctored in "$COMPOSE" "$LOCAL_BUILD"; do
+    cp "$doctored" "$tmp/original"
+    cp "$COMPOSE" "$tmp/$COMPOSE"
+    cp "$DEFAULTS_ENV" "$tmp/$DEFAULTS_ENV"
+    cp "$SECRETS_EXAMPLE" "$tmp/$SECRETS_EXAMPLE"
+    cp "$LOCAL_BUILD" "$tmp/$LOCAL_BUILD"
+    python3 - "$tmp/$doctored" <<'PY'
+import re, sys
+path = sys.argv[1]
+text = open(path).read()
+doctored, count = re.subn(r"(?ms)^(  pages-enrollment-reader:\n.*?^    image: ).*?$", r"\g<1>ghcr.io/datapipelines/other-build:1", text, count=1)
+assert count == 1, "expected one pages-enrollment-reader image line"
+open(path, "w").write(doctored)
+PY
+    status=0
+    output=$(cd "$tmp" && bash scripts/compose-env-audit.sh 2>&1) || status=$?
+    if [[ $status -ne 1 || $(grep -c '^  [0-9]' <<< "$output") -ne 1 ]] || ! grep -q "^  14 $doctored: " <<< "$output"; then
+      printf '%s\n' "$output"
+      echo "SELF-TEST FAILED: a reader image change in $doctored alone was not identified by check 14" >&2; exit 1
+    fi
+    cp "$tmp/original" "$tmp/$doctored"
+    if ! (cd "$tmp" && bash scripts/compose-env-audit.sh >/dev/null 2>&1); then
+      echo "SELF-TEST FAILED: the restored reader reference in $doctored did not pass" >&2; exit 1
+    fi
+    echo "self-test: check 14 identified the reader image change in $doctored and passed restored"
+  done
   echo "self-test OK: doctored compose correctly fails the audit"; exit 0
 fi
 
@@ -2030,6 +2061,15 @@ for label, text in ((compose, t), (local_build, open(local_build).read())):
                         f"non-root user, which owns the volume's mountpoint (Dockerfile); root is never needed")
     renderer_checked += 1
 
+# 14. The Pages enrollment reader runs the image that will serve, in both file sets.
+for label, text in ((compose, t), (local_build, open(local_build).read())):
+    app_image = service_image(service_block(text, "datapipelines"))
+    reader_block = service_block(text, "pages-enrollment-reader")
+    reader_image = service_image(reader_block)
+    if reader_block is None or reader_image != app_image:
+        failures.append(f"14 {label}: the pages-enrollment-reader image is '{reader_image}' but the datapipelines image "
+                        f"is '{app_image}' — the enrollment scan must run the build that will serve")
+
 # 13. Locale must preserve empty values all the way to startup validation.
 locale_name = "DATAPIPELINES_ORG_LOCALE"
 locale_expression = "${DATAPIPELINES_ORG_LOCALE-en-US}"
@@ -2047,6 +2087,7 @@ print(f"compose-env-audit: OK ({len(bound)} app env vars; {len(passed)} compose 
       f"declared compose overrides; {len(FOREIGN_ALLOWLIST)} allowlisted foreign names; "
       f"{len(RENDERER_ENV)} renderer inputs anchored (check 11); renderer image = app image, non-root, "
       f"in {renderer_checked} compose files (check 12); unset-only locale default (check 13); "
+      f"enrollment reader image = app image in 2 compose files (check 14); "
       f"one authority each — {len(defaults_active)} active in "
       f"{defaults_env} ({len(DEFAULTS_ENV_OVERRIDES)} declared to differ from application.yml), "
       f"{len(secrets_active)} in {secrets_example}, {len(POSTURE_VARS)} owned by the posture "

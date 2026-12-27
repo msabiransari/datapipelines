@@ -2,7 +2,7 @@
 # helm-check.sh — render the reference Helm chart (deploy/helm/datapipelines)
 # with a PINNED helm binary: `helm lint --strict` plus the `helm template`
 # cases below — each case prints its own PASS/FAIL `verdict` line, labels
-# `(a)`–`(j-r)`; a full green run printed 141 PASS lines at this commit
+# `(a)`–`(j-r)`; a full green run printed 148 PASS lines when #1349 added (pages) reader image
 # (#863 review F1; the count moves with the cases, so re-measure it after adding one) —
 # whose assertions pin the chart's render-TIME behaviour, and validate every
 # successful render against the Kubernetes API schema with a PINNED
@@ -719,6 +719,38 @@ if "$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" --set pa
   verdict "(pages) schema" 1 "zero components must fail schema validation before rendering"
 else
   verdict "(pages) schema" 0 "component minimum rejected by values.schema.json"
+fi
+
+# (pages) reader image (#1349): the one-shot enrollment reader renders the Deployment's image, with an
+# overridden repository and tag. A chart copy whose reader template alone names another image is
+# identified as a mismatch; the untouched chart passes.
+pages_reader_images() {  # <chart-dir> <out> — prints "<reader image> <app image>"
+  "$HELM" template dp "$1" --set "existingSecret=$PLACEHOLDER" \
+    --set-string image.repository=registry.example.invalid/dp/server --set-string image.tag=r4-check \
+    --set-string pages.installationId=11111111-2222-4333-8444-555555555555 \
+    --set pages.enrollmentReader.enabled=true --set-string pages.enrollmentReader.username=dp_pages_enrollment_reader \
+    --set-string pages.enrollmentReader.secretName=reader-login --set-string pages.enrollmentReader.credentialRef=scan \
+    --set-json 'pages.enrollmentReader.coordinates={"host":"metadata.example.invalid","port":5432,"database":"datapipelines","schema":"public","reader_credential_ref":"scan"}' \
+    -s templates/pages-enrollment-reader.yaml -s templates/deployment.yaml >"$2" || return 1
+  python3 - "$2" <<'PY'
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
+reader, = [d["spec"]["containers"][0]["image"] for d in docs if d["kind"] == "Pod"]
+app, = [c["image"] for d in docs if d["kind"] == "Deployment" for c in d["spec"]["template"]["spec"]["containers"]
+        if c["name"] == "datapipelines"]
+print(reader, app)
+PY
+}
+reader_images=$(pages_reader_images "$CHART_DIR" "$WORK/pages-reader.out") || reader_images=
+cp -R "$CHART_DIR" "$WORK/reader-chart"
+sed -i 's|^      image: {{ include "datapipelines.image" \$ }}$|      image: registry.example.invalid/dp/other-build:1|' \
+  "$WORK/reader-chart/templates/pages-enrollment-reader.yaml"
+doctored_images=$(pages_reader_images "$WORK/reader-chart" "$WORK/pages-reader-doctored.out") || doctored_images=
+expected="registry.example.invalid/dp/server:r4-check registry.example.invalid/dp/server:r4-check"
+if [[ $reader_images == "$expected" && $doctored_images == "registry.example.invalid/dp/other-build:1 ${expected#* }" ]]; then
+  verdict "(pages) reader image" 0 "reader renders the overridden Deployment image; a reader-only change is identified"
+else
+  verdict "(pages) reader image" 1 "reader image differs from the Deployment image (untouched: '$reader_images', doctored: '$doctored_images')"
 fi
 
 # (a-off) the egress proxy off — the pre-#845 default contract: no env: block.

@@ -607,6 +607,7 @@ val composeEnvAudit = tasks.register<Exec>("composeEnvAudit") {
     inputs.file(script)
     inputs.file(layout.projectDirectory.file("modules/app/src/main/resources/application.yml"))
     inputs.file(layout.projectDirectory.file("deploy/compose.yml"))
+    inputs.file(layout.projectDirectory.file("deploy/compose.local-build.yml"))
     inputs.file(layout.projectDirectory.file("deploy/env/defaults.env"))
     inputs.file(layout.projectDirectory.file("deploy/secrets.env.example"))
     outputs.file(layout.buildDirectory.file("compose-env-audit.ok"))
