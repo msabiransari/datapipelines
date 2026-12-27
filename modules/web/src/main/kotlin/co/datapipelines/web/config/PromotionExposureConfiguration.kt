@@ -18,6 +18,7 @@ import co.datapipelines.web.pipelines.RetainedPageInventory
 import co.datapipelines.web.pipelines.RetainedPageRoots
 import co.datapipelines.web.pipelines.SiteRouteRoots
 import co.datapipelines.web.release.ReleaseConfiguration
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import java.time.Clock
@@ -28,16 +29,17 @@ import java.time.Duration
 class PromotionExposureConfiguration {
     /**
      * Stock has no route writer and answers a complete, empty root set. An enrolled deployment reads its site routes
-     * under the enrolled read fence (#1349 P-10, [SiteRouteRoots]).
+     * under the enrolled read fence (#1349 P-10, [SiteRouteRoots]). An enrolled deployment without continuity answers an
+     * incomplete root set (never a complete empty one).
      */
     @Bean
     fun retainedPageRoots(
         startup: PagesStartup,
-        compatibility: DesignCompatibility,
+        compatibility: ObjectProvider<DesignCompatibility>,
         ceiling: PostgresStatementCeiling,
     ): RetainedPageRoots {
         startup.verified()
-        val continuity = compatibility.continuity
+        val continuity = compatibility.ifAvailable?.continuity
         if (!startup.enrolled || continuity == null) {
             return RetainedPageRoots { _, _ ->
                 startup.verified()
