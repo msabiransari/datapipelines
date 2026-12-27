@@ -452,7 +452,7 @@ class MetadataPrivilegeSplitIntegrationTest {
         const val DML_ID = "5b117000-0000-0000-0000-000000000002"
 
         /** V77, #1293 round 2 R2-D10: registry tables keep their rows, and the audit and version tables are insert-only. */
-        val APPEND_ONLY = setOf("public.auth_provider_versions", "public.auth_registry_audit")
+        val APPEND_ONLY = setOf("public.auth_provider_versions", "public.auth_registry_audit", "public.site_operations")
         val NO_DELETE =
             setOf(
                 "public.auth_registry_state",
@@ -460,6 +460,9 @@ class MetadataPrivilegeSplitIntegrationTest {
                 "public.auth_registry_commands",
                 "public.shapes",
                 "public.pages",
+                "public.sites",
+                "public.site_content_stores",
+                "public.site_continuity",
             )
     }
 }
