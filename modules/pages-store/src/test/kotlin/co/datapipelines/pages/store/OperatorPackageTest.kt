@@ -3,10 +3,13 @@ package co.datapipelines.pages.store
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.io.ByteArrayOutputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.HexFormat
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class OperatorPackageTest {
     @Test
@@ -79,5 +82,50 @@ class OperatorPackageTest {
                 "${HexFormat.of().formatHex(digest)}  $file"
             }
         javaClass.classLoader.getResource("co/datapipelines/application/pages/DesignCompatibility.class") shouldBe null
+    }
+
+    @Test
+    fun `installDist and the unpacked distTar hold no Application class or JAR at any archive depth`() {
+        val outputs = listOf("build/install/dp-pages-store", "build/distributions").map { Path.of(it).toAbsolutePath() }
+        outputs.forEach { output ->
+            val result = ApplicationContentScan.scan(output)
+            result.findings shouldBe emptyList()
+            (result.classes > MINIMUM_CLASSES) shouldBe true
+            (result.archives > 1) shouldBe true
+        }
+    }
+
+    @Test
+    fun `a nested Application JAR planted in an operator archive is identified and the clean copy passes`(
+        @TempDir dir: Path,
+    ) {
+        val lib = Files.createDirectories(dir.resolve("dp-pages-store/lib"))
+        val operator = lib.resolve("pages-store-plant.jar")
+        val clean = "co/datapipelines/pages/store/Clean.class" to byteArrayOf(1)
+        val application = zip("co/datapipelines/application/pages/Planted.class" to byteArrayOf(2))
+        Files.write(operator, zip(clean, "nested/bundle.zip" to zip("lib/application-0.0.1rc.jar" to application)))
+        val nested = "$operator!/nested/bundle.zip!/lib/application-0.0.1rc.jar"
+        ApplicationContentScan.scan(dir).findings shouldBe
+            listOf(nested, "$nested!/co/datapipelines/application/pages/Planted.class")
+        Files.write(operator, zip(clean))
+        val rerun = ApplicationContentScan.scan(dir)
+        rerun.findings shouldBe emptyList()
+        rerun.classes shouldBe 1
+    }
+
+    private fun zip(vararg entries: Pair<String, ByteArray>): ByteArray {
+        val bytes = ByteArrayOutputStream()
+        ZipOutputStream(bytes).use { zip ->
+            entries.forEach { (name, data) ->
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(data)
+                zip.closeEntry()
+            }
+        }
+        return bytes.toByteArray()
+    }
+
+    private companion object {
+        const val MINIMUM_CLASSES = 1000
     }
 }

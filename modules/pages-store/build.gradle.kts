@@ -58,6 +58,7 @@ tasks.startScripts {
 }
 
 tasks.test {
-    dependsOn(tasks.installDist)
+    dependsOn(tasks.installDist, tasks.distTar)
     inputs.dir(tasks.installDist.map { it.destinationDir })
+    inputs.files(tasks.distTar)
 }
