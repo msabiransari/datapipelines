@@ -109,12 +109,17 @@ class EnrolledLifecycleVerbsPostgresTest {
         commands.save(DesignEdit(about, actor, null), page("/about-us"))
         statuses(about) shouldBe listOf("RELEASED", "DRAFT")
         val scope = continuity.pin(workspace).scope
-        var settled = peer.ready(scope).markers.metadata.committedSequence
+        var settled =
+            peer
+                .ready(scope)
+                .markers.metadata.committedSequence
         settled shouldBe 7L
 
         commands.change(about, expected(about, 2), DesignTransition.PURGE, actor).currentVersion shouldBe 1
         statuses(about) shouldBe listOf("RELEASED")
-        peer.ready(scope).markers.metadata.committedSequence shouldBe ++settled
+        peer
+            .ready(scope)
+            .markers.metadata.committedSequence shouldBe ++settled
 
         val head = history.read().head
         val pinned = expected(shape, 1)
@@ -123,13 +128,19 @@ class EnrolledLifecycleVerbsPostgresTest {
             refusal.code shouldBe PagesErrorCodes.SHAPE_CONFLICT
         }
         history.read().head shouldBe head
-        peer.ready(scope).markers.metadata.committedSequence shouldBe settled
+        peer
+            .ready(scope)
+            .markers.metadata.committedSequence shouldBe settled
         statuses(shape) shouldBe listOf("RELEASED")
 
         commands.change(faq, expected(faq, 1), DesignTransition.DISCARD, actor).currentVersion shouldBe null
-        peer.ready(scope).markers.metadata.committedSequence shouldBe ++settled
+        peer
+            .ready(scope)
+            .markers.metadata.committedSequence shouldBe ++settled
         commands.change(faq, expected(faq, 1), DesignTransition.RESTORE, actor).currentVersion shouldBe 1
-        peer.ready(scope).markers.metadata.committedSequence shouldBe ++settled
+        peer
+            .ready(scope)
+            .markers.metadata.committedSequence shouldBe ++settled
         statuses(faq) shouldBe listOf("RELEASED")
         seed() shouldBe seed
     }
@@ -183,12 +194,13 @@ class EnrolledLifecycleVerbsPostgresTest {
 
     private fun statuses(address: DesignAddress): List<String> {
         val table = if (address.kind == DesignKind.PAGE) "page_versions" else "shape_versions"
-        return jdbc.queryForList(
-            "SELECT status FROM $table WHERE workspace_id = ? AND object_id = ? ORDER BY version",
-            String::class.java,
-            workspace,
-            address.id,
-        ).map { checkNotNull(it) }
+        return jdbc
+            .queryForList(
+                "SELECT status FROM $table WHERE workspace_id = ? AND object_id = ? ORDER BY version",
+                String::class.java,
+                workspace,
+                address.id,
+            ).map { checkNotNull(it) }
     }
 
     private companion object {

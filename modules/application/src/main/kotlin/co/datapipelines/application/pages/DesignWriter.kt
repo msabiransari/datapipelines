@@ -31,7 +31,7 @@ class DesignWriter(
     ): T =
         writer.withinOneDeadline(fleet.budget) {
             val token = continuity?.pin(address.workspaceId)
-            val value = guarded(address, block)
+            val value = guarded(address.workspaceId, address.kind, block)
             if (token != null) continuity.revalidate(token)
             value
         }
@@ -45,31 +45,62 @@ class DesignWriter(
         writer.withinOneDeadline(fleet.budget) {
             val coordinator = settlement
             if (coordinator == null) {
-                guarded(address, effect)
+                guarded(address.workspaceId, address.kind, effect)
             } else {
-                val proof = checkNotNull(continuity).pin(address.workspaceId)
-                guarded(address, preview)
-                val pending = coordinator.reserve(proof, UUID.randomUUID()) { db -> guard(address, db) }
-                var result: T? = null
-                val receipt =
-                    try {
-                        coordinator.write(pending, { db -> guard(address, db) }) { db ->
-                            result = effect(db)
-                            null
-                        }
-                    } catch (rejection: DatapipelinesException) {
-                        coordinator.recover(pending)
-                        throw rejection
-                    }
-                if (receipt.outcome != OperationOutcome.COMMITTED) {
-                    throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Workspace reservation cancelled")
-                }
-                checkNotNull(result)
+                settled(coordinator, address.workspaceId, address.kind, preview, effect) { null }
             }
         }
 
+    /**
+     * A site record exists only on an enrolled installation: before enrollment the command is refused with
+     * 409 page.enrollment_required and nothing is written. The effect returns the resulting site revision, which the
+     * workspace receipt carries.
+     */
+    fun site(
+        workspaceId: UUID,
+        preview: (Connection) -> Unit,
+        effect: (Connection) -> Long,
+    ): Long {
+        val coordinator =
+            settlement
+                ?: throw DatapipelinesException(PagesErrorCodes.PAGE_ENROLLMENT_REQUIRED, "Sites require operator enrollment")
+        return writer.withinOneDeadline(fleet.budget) {
+            settled(coordinator, workspaceId, DesignKind.PAGE, preview, effect) { it }
+        }
+    }
+
+    private fun <T : Any> settled(
+        coordinator: WorkspaceSettlement,
+        workspaceId: UUID,
+        kind: DesignKind,
+        preview: (Connection) -> Unit,
+        effect: (Connection) -> T,
+        revision: (T) -> Long?,
+    ): T {
+        val proof = checkNotNull(continuity).pin(workspaceId)
+        guarded(workspaceId, kind, preview)
+        val pending = coordinator.reserve(proof, UUID.randomUUID()) { db -> guard(workspaceId, kind, db) }
+        var result: T? = null
+        val receipt =
+            try {
+                coordinator.write(pending, { db -> guard(workspaceId, kind, db) }) { db ->
+                    val value = effect(db)
+                    result = value
+                    revision(value)
+                }
+            } catch (rejection: DatapipelinesException) {
+                coordinator.recover(pending)
+                throw rejection
+            }
+        if (receipt.outcome != OperationOutcome.COMMITTED) {
+            throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Workspace reservation cancelled")
+        }
+        return checkNotNull(result)
+    }
+
     private fun <T : Any> guarded(
-        address: DesignAddress,
+        workspaceId: UUID,
+        kind: DesignKind,
         command: (Connection) -> T,
     ): T =
         checkNotNull(
@@ -77,7 +108,7 @@ class DesignWriter(
                 checkNotNull(
                     jdbc.execute(
                         ConnectionCallback { db ->
-                            guard(address, db)
+                            guard(workspaceId, kind, db)
                             command(db)
                         },
                     ),
@@ -86,13 +117,14 @@ class DesignWriter(
         )
 
     private fun guard(
-        address: DesignAddress,
+        workspaceId: UUID,
+        kind: DesignKind,
         db: Connection,
     ) {
-        val code = if (address.kind == DesignKind.PAGE) PagesErrorCodes.PAGE_RELEASE_BUSY else PagesErrorCodes.SHAPE_RELEASE_BUSY
+        val code = if (kind == DesignKind.PAGE) PagesErrorCodes.PAGE_RELEASE_BUSY else PagesErrorCodes.SHAPE_RELEASE_BUSY
         fleet.acquire(code, System.nanoTime())
-        writer.workspaces(listOf(address.workspaceId), code)
-        if (!DesignInventory.active(db, address.workspaceId)) {
+        writer.workspaces(listOf(workspaceId), code)
+        if (!DesignInventory.active(db, workspaceId)) {
             throw DatapipelinesException("workspace.not_found", "Workspace not found")
         }
     }

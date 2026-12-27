@@ -100,7 +100,10 @@ class FormatOnePeerPostgresTest {
         narrow.save(DesignEdit(plain, actor, null), PLAIN)
         val original = expected(plain)
         val scope = continuity.pin(workspace).scope
-        val settled = peer.ready(scope).markers.metadata.committedSequence
+        val settled =
+            peer
+                .ready(scope)
+                .markers.metadata.committedSequence
         val head = history.read().head
 
         val sample = DesignAddress(workspace, DesignKind.PAGE, UUID.randomUUID())
@@ -108,13 +111,17 @@ class FormatOnePeerPostgresTest {
         refusal.code shouldBe PagesErrorCodes.PAGE_INCOMPATIBLE
         PagesErrorCodes.ALL[refusal.code] shouldBe 409
         history.read().head shouldBe head
-        peer.ready(scope).markers.metadata.committedSequence shouldBe settled
+        peer
+            .ready(scope)
+            .markers.metadata.committedSequence shouldBe settled
         drafts(sample) shouldBe 0
         expected(plain) shouldBe original
 
         wide.save(DesignEdit(sample, actor, null), SAMPLE)
         drafts(sample) shouldBe 1
-        peer.ready(scope).markers.metadata.committedSequence shouldBe settled + 1
+        peer
+            .ready(scope)
+            .markers.metadata.committedSequence shouldBe settled + 1
     }
 
     private fun commands(capabilities: ByteArray): DesignCommands {
