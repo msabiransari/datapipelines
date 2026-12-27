@@ -8,7 +8,16 @@ import org.springframework.transaction.support.TransactionOperations
 import java.time.Duration
 import java.util.UUID
 
-/** One tick's counts. An inactive sweep (stock installation) reads nothing. */
+/**
+ * One tick's counts. An inactive sweep (stock installation) reads nothing.
+ *
+ * Each scanned workspace contributes at most 1 to ([awaiting], [recovered], [deferred]) per tick:
+ * - [awaiting] when `PENDING` is newly sighted or younger than `minimumAge`;
+ * - [recovered] only when `coordinator.recover` returns normally after `WorkspaceAuthority.settle`'s `observe` confirmed `READY`;
+ * - [deferred] when any witness or metadata step throws `Exception` (clearing that workspace from `seen`, including when `SETTLE`'s
+ *   `append` succeeded durably and its post-append `observe` threw);
+ * - `Idle` (`0, 0, 0`) when `observe` succeeds and sees `READY` or `HELD`.
+ */
 data class PagesRecoveryReport(
     val active: Boolean,
     val scanned: Int,
@@ -64,7 +73,7 @@ class PagesRecoverySweep(
     }
 
     /** One workspace's failure defers only that workspace; the rest of the batch and its sightings proceed. */
-    @Suppress("TooGenericExceptionCaught") // Any failure of one workspace's history or recovery defers only that workspace.
+    @Suppress("TooGenericExceptionCaught") // Witness throws checked IOException/SQLException (DesignWriter.kt:261-268); never Error.
     private fun isolated(
         reader: WorkspaceContinuity,
         coordinator: WorkspaceSettlement,
@@ -73,7 +82,7 @@ class PagesRecoverySweep(
     ): Visit =
         try {
             visit(reader, coordinator, workspace, now)
-        } catch (failure: RuntimeException) {
+        } catch (failure: Exception) {
             log.warn("event=pages.recovery.deferred workspace_id={} cause={}", workspace, failure.javaClass.simpleName)
             Visit.Deferred
         }
