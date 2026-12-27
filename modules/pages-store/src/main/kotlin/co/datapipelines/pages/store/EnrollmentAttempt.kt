@@ -45,6 +45,8 @@ internal class EnrollmentAttempt(
     }
 
     /** The host has already verified virginity or continuity, drained peers and fenced writers. */
+    fun resume(): UUID = uuid(read())
+
     fun begin(): UUID {
         if (Files.notExists(path, NOFOLLOW_LINKS)) {
             val id = UUID.randomUUID()

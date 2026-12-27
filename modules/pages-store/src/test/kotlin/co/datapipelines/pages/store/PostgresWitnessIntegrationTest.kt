@@ -37,8 +37,10 @@ class PostgresWitnessIntegrationTest {
                 val second = open(server, identity, runtime)
                 val evidence = "fixture".toByteArray()
                 shouldThrow<IllegalStateException> { control.read() }
+                control.enrollmentHead() shouldBe null
                 shouldThrow<SQLException> { first.provision(1, evidence) }.sqlState shouldBe "42501"
                 val initial = control.provision(1, evidence)
+                control.enrollmentHead()?.head shouldBe initial
                 first.read().head shouldBe initial
                 shouldThrow<SQLException> { second.provision(1, evidence) }.sqlState shouldBe "42501"
                 shouldThrow<SQLException> { first.advance(initial, 2, WitnessKind.RETIRE, evidence) }.sqlState shouldBe "42501"

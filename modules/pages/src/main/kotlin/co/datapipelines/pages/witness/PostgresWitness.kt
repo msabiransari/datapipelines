@@ -31,7 +31,10 @@ class PostgresWitness(
     private val schema = "\"" + pin.target.schema.replace("\"", "\"\"") + "\""
 
     /** The protected probe reads the selected journal entry and selector in one primary snapshot. */
-    fun read(): WitnessEntry =
+    fun read(): WitnessEntry = checkNotNull(enrollmentHead())
+
+    /** A zero-row view alone never establishes virginity. Enrollment additionally requires external custody proof. */
+    fun enrollmentHead(): WitnessEntry? =
         transaction(readOnly = true) { db ->
             val sql =
                 """
@@ -44,7 +47,7 @@ class PostgresWitness(
                 query.setObject(1, pin.identity.installation)
                 query.setObject(2, pin.identity.witness)
                 query.executeQuery().use { rows ->
-                    check(rows.next())
+                    if (!rows.next()) return@transaction null
                     val entry = verify(rows)
                     check(!rows.next())
                     entry

@@ -18,7 +18,7 @@ import kotlin.concurrent.withLock
  * Custodian-side filesystem primitive. The root and permanent lock inode are provisioned once
  * outside both database restore domains. Runtime callers can only use the authorized broker.
  */
-internal class DirectoryWitness(
+class DirectoryWitness(
     private val root: Path,
     private val identity: WitnessIdentity,
 ) {
@@ -29,6 +29,17 @@ internal class DirectoryWitness(
         require(root.isAbsolute && root.toRealPath() == root)
         require(Files.isRegularFile(mutex, NOFOLLOW_LINKS))
     }
+
+    /** A virgin probe is valid only under independent host proof of first use. Refuse orphaned records. */
+    fun enrollmentHead(): WitnessEntry? =
+        exclusive {
+            if (Files.notExists(head, NOFOLLOW_LINKS)) {
+                Files.list(root).use { paths -> check(paths.allMatch { it == mutex }) }
+                null
+            } else {
+                current()
+            }
+        }
 
     /** Only after external proof of virgin custody. Missing history is never a provisioning signal. */
     fun provision(
