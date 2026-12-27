@@ -16,10 +16,28 @@ import java.util.UUID
 
 class SavedPagesAccessTest {
     @Test
+    fun `only an authoring deployment includes drafts in unrestricted choices`() {
+        val workspace = UUID.randomUUID()
+        val access = mockk<PrivatePageAccess>()
+        every { access.view(workspace) } returns LensedView(ReadLens.NOTHING, ReadLens.NOTHING, pages = ReadLens.Everything)
+        for (authoring in listOf(false, true)) {
+            val sql = mockk<NamedParameterJdbcTemplate>()
+            val statement = io.mockk.slot<String>()
+            every {
+                sql.query(capture(statement), any<Map<String, Any>>(), any<org.springframework.jdbc.core.RowMapper<SavedChoice>>())
+            } returns emptyList()
+            val reader = SavedPages(sql, access, mockk(), mockk(), mockk(), mockk(), authoring)
+            reader.choices(workspace, null)
+            val expected = if (authoring) "v.status <> 'DISCARDED'" else "v.status = 'RELEASED'"
+            statement.captured.contains(expected) shouldBe true
+        }
+    }
+
+    @Test
     fun `only a collection reveals an unavailable inventory and denied reads issue no metadata queries`() {
         val access = mockk<PrivatePageAccess>()
         val sql = mockk<NamedParameterJdbcTemplate>()
-        val reader = SavedPages(sql, access, mockk(), mockk(), mockk(), mockk())
+        val reader = SavedPages(sql, access, mockk(), mockk(), mockk(), mockk(), authoring = true)
         val workspace = UUID.randomUUID()
         val page = DesignAddress(workspace, DesignKind.PAGE, UUID.randomUUID())
         val pinned = SampleSelection(1, "a".repeat(64))

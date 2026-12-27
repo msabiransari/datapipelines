@@ -12,6 +12,7 @@ import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesPresentations
 import co.datapipelines.pages.PagesTextKey
 import co.datapipelines.pages.SampleResult
+import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.web.config.PagesProperties
 import jakarta.servlet.DispatcherType
@@ -99,7 +100,8 @@ class SampleDispatchConfiguration {
         compilation: DesignCompilation,
         compatibility: DesignCompatibility,
         documents: SampleDocuments,
-    ): SavedPages = SavedPages(jdbc, access, properties, compilation, compatibility, documents)
+        guard: AuthoringGuard,
+    ): SavedPages = SavedPages(jdbc, access, properties, compilation, compatibility, documents, guard.developmentPosture)
 
     @Bean
     fun sampleDispatch(documents: SampleDocuments): FilterRegistrationBean<Filter> =

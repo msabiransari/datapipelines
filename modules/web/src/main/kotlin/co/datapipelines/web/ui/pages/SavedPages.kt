@@ -58,7 +58,7 @@ data class SavedChoice(
     val current: Boolean,
 )
 
-/** All queries are confined to the selected workspace and its current release view. */
+/** Only unrestricted readers on authoring deployments may see drafts. Discarded versions are always hidden. */
 @Transactional("metadataTransactionManager", readOnly = true, isolation = Isolation.REPEATABLE_READ)
 class SavedPages(
     private val jdbc: NamedParameterJdbcTemplate,
@@ -67,6 +67,7 @@ class SavedPages(
     private val compilation: DesignCompilation,
     private val compatibility: DesignCompatibility,
     private val documents: SampleDocuments,
+    private val authoring: Boolean,
 ) {
     fun choices(
         workspace: UUID,
@@ -83,7 +84,7 @@ class SavedPages(
             } else {
                 ""
             }
-        val states = if (admitted.isEverything) "v.status <> 'DISCARDED'" else "v.status = 'RELEASED'"
+        val states = if (draftsAllowed(admitted)) "v.status <> 'DISCARDED'" else "v.status = 'RELEASED'"
         val sql =
             """
             SELECT h.id, h.name, h.current_version, v.version, v.status, v.body_hash
@@ -171,6 +172,8 @@ class SavedPages(
         return admitted
     }
 
+    private fun draftsAllowed(admitted: ReadLens): Boolean = authoring && admitted.isEverything
+
     private fun visible(
         db: Connection,
         address: DesignAddress,
@@ -180,7 +183,7 @@ class SavedPages(
         val row =
             PostgresDesignRepository(db, compatibility, false).find(address, number)
                 ?: throw SampleRefusal(HttpServletResponse.SC_NOT_FOUND)
-        val readable = admitted.isEverything || row.status == DesignStatus.RELEASED
+        val readable = draftsAllowed(admitted) || row.status == DesignStatus.RELEASED
         if (!readable || row.status == DesignStatus.DISCARDED ||
             !admitted.admits(row.head.name)
         ) {
