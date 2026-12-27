@@ -4,6 +4,8 @@ import co.datapipelines.typesystem.body.StructuredBody
 import co.datapipelines.typesystem.body.StructuredBodyDecoder
 import co.datapipelines.typesystem.body.StructuredBodyDecoding
 import co.datapipelines.typesystem.body.StructuredBodyLimits
+import com.fasterxml.jackson.databind.SerializationFeature
+import com.fasterxml.jackson.databind.json.JsonMapper
 import java.nio.file.Path
 
 /** Credential-free coordinates are safe to carry across the registry boundary. */
@@ -49,8 +51,10 @@ private val SECRET_NAME = Regex("[a-zA-Z0-9_-]+")
 
 /** Closed tagged coordinates used by both the custody file and operator settings. */
 object WitnessCoordinates {
-    /** The standard encoder handles escapes and preserves exact integer inputs. */
-    fun encode(fields: Map<String, Any?>): ByteArray = checkNotNull(StructuredBody.ObjectRoot(fields).canonical()).toByteArray()
+    // Fingerprint normalization turns 10 into 1E+1. The strict wire reader requires an integer token.
+    private val wire = JsonMapper.builder().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).build()
+
+    fun encode(fields: Map<String, Any?>): ByteArray = wire.writeValueAsBytes(fields)
 
     /** Reuse the strict entity decoder so duplicate names never collapse onto a later value. */
     fun document(bytes: ByteArray): Map<String, Any?> {

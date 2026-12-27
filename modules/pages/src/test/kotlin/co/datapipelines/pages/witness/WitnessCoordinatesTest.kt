@@ -9,6 +9,16 @@ class WitnessCoordinatesTest {
     private val location = """{"kind":"postgres","host":"db.invalid","port":5432,"database":"outside","schema":"authority"}"""
 
     @Test
+    fun `integer coordinates and generations survive trailing decimal zeros without admitting exponent tokens`() {
+        val fields = mapOf("port" to 5430L, "generation" to 100L, "pins" to listOf(mapOf("version" to 10L)))
+        val bytes = WitnessCoordinates.encode(fields)
+        WitnessCoordinates.document(bytes) shouldBe fields
+        bytes.contentEquals(WitnessCoordinates.encode(fields.entries.reversed().associate { it.toPair() })) shouldBe true
+        val invalid = location.replace("5432", "543E1")
+        shouldThrow<IllegalArgumentException> { WitnessCoordinates.location(WitnessCoordinates.document(invalid.toByteArray())) }
+    }
+
+    @Test
     fun `changing the operator reference does not change physical coordinates`() {
         val read = WitnessCoordinates.location(WitnessCoordinates.document(location.toByteArray()))
         read shouldBe WitnessLocation.Postgres("db.invalid", 5432, "outside", "authority")
