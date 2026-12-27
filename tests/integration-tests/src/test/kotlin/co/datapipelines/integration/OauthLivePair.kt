@@ -42,7 +42,11 @@ internal class LivePairShape(
     val settings: Map<String, String>,
     /** Business is on when the policies of its people are given. */
     val people: BusinessHumanPolicies? = null,
-    /** What a suite adds to one server, by its name. */
+    /** The public origin both servers share, so that each issues and accepts the other's tokens. */
+    val baseUrl: String = OauthLiveApp.BASE_URL,
+    /** The settings of one server only, by its name, over [settings]: a mode an installation's servers may differ in. */
+    val serverSettings: Map<String, Map<String, String>> = emptyMap(),
+    /** What a suite adds to one server, by its name. Kept last: suites pass it as a trailing lambda. */
     val beans: (String, GenericApplicationContext) -> Unit = { _, _ -> },
 )
 
@@ -74,7 +78,10 @@ internal class OauthLivePair(
                 database.named(name),
                 key,
                 listOf(LiveRegistryApp.Provider(shape.provider, idp.issuer(shape.provider), shape.providerClient)),
-                shape = OauthLiveApp.shape(script, shape.settings, shape.people) { shape.beans(name, it) },
+                shape =
+                    OauthLiveApp.shape(script, shape.settings + shape.serverSettings[name].orEmpty(), shape.people, shape.baseUrl) {
+                        shape.beans(name, it)
+                    },
             )
         return LivePeer(name, app.port, app.started()).also { running += it }
     }

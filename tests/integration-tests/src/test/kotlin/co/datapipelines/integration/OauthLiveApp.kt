@@ -163,8 +163,9 @@ internal object OauthLiveApp {
         script: OauthLiveScript?,
         settings: Map<String, String> = emptyMap(),
         people: BusinessHumanPolicies? = null,
+        baseUrl: String = BASE_URL,
         beans: (GenericApplicationContext) -> Unit = {},
-    ) = LiveRegistryApp.Shape(BASE_URL, enabled(people != null) + settings) { context ->
+    ) = LiveRegistryApp.Shape(baseUrl, enabled(people != null) + settings) { context ->
         beans(context)
         if (script != null) activate(context, script, people)
     }

@@ -339,6 +339,7 @@ GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.OauthStandalo
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.BusinessGrantClosuresE2eTest"  # #1239: runs the issuer of modules/application over modules/app/src/main/resources/db/migration
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.BusinessBudgetsE2eTest"  # #1239: runs the issuer of modules/application over modules/app/src/main/resources/db/migration
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.OauthLockWatchIntegrationTest"  # #1239: runs the issuer of modules/application over modules/app/src/main/resources/db/migration
+GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.LocalSignInGrantsE2eTest"  # #1239 round 3: runs the issuer of modules/application over modules/app/src/main/resources/db/migration
 # buildSrc (#1004, owner ruling 2026-11-15): each buildSrc test class that reads the repository
 # beyond buildSrc and starts no nested build runs in EVERY lane check. Found by reading each class
 # (lane 1004's evidence, A.1) and by PregateGuardInventoryTest, which scans buildSrc's tests too.

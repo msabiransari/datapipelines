@@ -25,6 +25,8 @@ internal class OauthLiveClient(
     /** Its web origin; null for a native application, which has none. */
     private val origin: String? = ORIGIN,
     private val redirect: String = REDIRECT,
+    /** The System resource of the installation's issuer: its base URL's API root. */
+    private val resource: String = RESOURCE,
 ) {
     private val challenge =
         Base64.getUrlEncoder().withoutPadding().encodeToString(
@@ -39,14 +41,14 @@ internal class OauthLiveClient(
             "state" to STATE,
             "code_challenge" to challenge,
             "code_challenge_method" to "S256",
-            "resource" to RESOURCE,
+            "resource" to resource,
         )
 
     /** The same application, its next request sent through the server at [port]. */
     fun via(
         port: Int,
         address: String? = this.address,
-    ) = OauthLiveClient(id, port, address, verifier, origin, redirect)
+    ) = OauthLiveClient(id, port, address, verifier, origin, redirect, resource)
 
     private fun given() = OauthLiveClient.from(port, address)
 
@@ -85,7 +87,7 @@ internal class OauthLiveClient(
                     "code" to code,
                     "client_id" to id.toString(),
                     "redirect_uri" to redirect,
-                    "resource" to RESOURCE,
+                    "resource" to resource,
                     "code_verifier" to verifier,
                 ) + listOfNotNull(purpose?.let { "purpose" to it }),
             ).post(TOKEN)
@@ -132,6 +134,8 @@ internal class OauthLiveInstallation(
     val owner: JdbcTemplate,
     val script: OauthLiveScript,
     registrationId: String,
+    /** The System resource its clients are registered for, as [OauthLiveClient.resource] names it. */
+    private val resource: String = OauthLiveClient.RESOURCE,
 ) {
     private val operator = person("oauth-operator-${UUID.randomUUID()}@example.test")
     val workspace: UUID = UUID.randomUUID()
@@ -179,7 +183,7 @@ internal class OauthLiveInstallation(
             id,
             profile,
             kind,
-            OauthLiveClient.RESOURCE,
+            resource,
             origin,
             redirects,
             operator,
@@ -201,7 +205,7 @@ internal class OauthLiveInstallation(
             kind,
             provider["id"],
             provider["revision"],
-            OauthLiveClient.RESOURCE,
+            resource,
         )
     }
 
@@ -244,7 +248,7 @@ internal class OauthLiveInstallation(
             "INSERT INTO public.oauth_system_clients (id, profile, kind, label, resource, owner_user_id, owner_epoch) " +
                 "VALUES (?, 'serving_service', 'confidential', 'Synthetic service', ?, ?, 1)",
             service.id,
-            OauthLiveClient.RESOURCE,
+            resource,
             operator,
         )
         owner.update(
