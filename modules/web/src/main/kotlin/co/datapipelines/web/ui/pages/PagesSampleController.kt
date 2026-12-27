@@ -78,7 +78,11 @@ class PagesSampleController(
             parsedId(variables?.get("workspaceId")),
             parsedId(variables?.get("id")),
             causes.joinToString(" -> ") { it.javaClass.name },
-            causes.last().stackTrace.firstOrNull()?.toString() ?: "-",
+            causes
+                .last()
+                .stackTrace
+                .firstOrNull()
+                ?.toString() ?: "-",
         )
         documents.write(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR)
     }

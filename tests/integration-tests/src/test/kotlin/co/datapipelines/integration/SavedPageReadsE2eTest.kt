@@ -177,7 +177,13 @@ class SavedPageReadsE2eTest : SharedOneProviderOidcE2eBase() {
         id.isNullOrBlank() shouldBe false
         id shouldBe response.getHeader(CorrelationId.HEADER)
         val message = event.formattedMessage
-        for (part in listOf("GET", "500", seed.address.workspaceId.toString(), seed.address.id.toString(), "java.lang.IllegalStateException")) {
+        for (part in listOf(
+            "GET",
+            "500",
+            seed.address.workspaceId.toString(),
+            seed.address.id.toString(),
+            "java.lang.IllegalStateException",
+        )) {
             message shouldContain part
         }
         for (secret in listOf("Welcome", "hash=", wrong, seed.digest, "page_versions", "SELECT")) {
