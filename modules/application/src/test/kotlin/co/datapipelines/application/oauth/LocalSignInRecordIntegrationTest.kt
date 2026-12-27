@@ -59,12 +59,16 @@ class LocalSignInRecordIntegrationTest {
         apps.close()
     }
 
-    /** The three members of A1: no authenticator row, an active one at epoch 3 never challenged, and one reset earlier. */
+    /**
+     * The three members of A1: an active authenticator at epoch 3 never challenged, no authenticator row, and one reset earlier.
+     * The active one comes first: its revocation epoch is also a valid factor epoch, so it is the member a relabelling of the
+     * account would pass for, and the first a relabelling must fail for.
+     */
     private fun members(): Map<String, Pair<UUID, Int>> {
-        val none = apps.member()
         val active = apps.member().also { apps.factor(it, epoch = ACTIVE_EPOCH) }
+        val none = apps.member()
         val reset = apps.member().also { apps.factor(it, epoch = RESET_EPOCH, reset = true, active = false) }
-        return mapOf("no authenticator" to (none to 0), "active authenticator" to (active to ACTIVE_EPOCH), "reset" to (reset to RESET_EPOCH))
+        return mapOf("active authenticator" to (active to ACTIVE_EPOCH), "no authenticator" to (none to 0), "reset" to (reset to RESET_EPOCH))
     }
 
     @Test
