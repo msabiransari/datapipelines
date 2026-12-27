@@ -6,7 +6,10 @@ import co.datapipelines.auth.LocalAuthService
 import co.datapipelines.auth.LoginMethod
 import co.datapipelines.auth.MfaService
 import co.datapipelines.auth.MfaTokens
+import co.datapipelines.auth.SessionInvalidException
+import co.datapipelines.auth.User
 import co.datapipelines.auth.UserService
+import co.datapipelines.auth.sessionCookie
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.slf4j.LoggerFactory
@@ -26,7 +29,8 @@ import org.springframework.web.server.ResponseStatusException
  * #1237: verified primary password login never mints `dp_session`, never resolves workspaces or
  * materializes invitations, and never writes `auth.login.success` or `last_login_at`. Instead it
  * clears any stale `dp_session`, starts a bound server-side pre-session transaction (`dp_mfa_tx`),
- * and redirects into `/auth/mfa/password`, `/auth/mfa/enroll`, or `/auth/mfa/challenge`.
+ * and redirects into `/auth/mfa/password`, `/auth/mfa/enroll`, or `/auth/mfa/challenge`. Where MFA is not required
+ * (#1417) and no password change is owed, the same deferred completion runs at once and issues the session.
  */
 @Controller
 class LocalLoginController(
@@ -56,15 +60,8 @@ class LocalLoginController(
                 )
         ) {
             is LocalAuthService.LocalLoginResult.Success -> {
-                response.addCookie(MfaTokens.clearedSessionCookie(authProperties))
-                val started =
-                    mfaService.beginPrimaryLogin(
-                        user = result.user,
-                        loginMethod = LoginMethod.PWD,
-                        provider = UserService.LOCAL_PROVIDER,
-                    )
-                response.addCookie(MfaTokens.transactionCookie(started.rawToken, authProperties))
-                "redirect:${started.redirectPath}"
+                val primaryOnly = mfaService.primaryOnlyLogin(result.user, LoginMethod.PWD, UserService.LOCAL_PROVIDER)
+                if (primaryOnly != null) signIn(primaryOnly, request, response) else startNextStep(result.user, response)
             }
 
             // Unknown email, OIDC-only account and wrong password all land here — the
@@ -81,6 +78,39 @@ class LocalLoginController(
                 "redirect:/login?error=inactive"
             }
         }
+    }
+
+    /** The authenticator or forced password change step, with no session until it is done. */
+    private fun startNextStep(
+        user: User,
+        response: HttpServletResponse,
+    ): String {
+        response.addCookie(MfaTokens.clearedSessionCookie(authProperties))
+        val started =
+            mfaService.beginPrimaryLogin(
+                user = user,
+                loginMethod = LoginMethod.PWD,
+                provider = UserService.LOCAL_PROVIDER,
+            )
+        response.addCookie(MfaTokens.transactionCookie(started.rawToken, authProperties))
+        return "redirect:${started.redirectPath}"
+    }
+
+    /** #1417: a local development app that does not require MFA signs in here, through the same completion. */
+    private fun signIn(
+        login: MfaService.PrimaryOnlyLogin,
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+    ): String {
+        val session =
+            try {
+                mfaService.completePrimaryOnly(login, clientAddressResolver.clientAddressOf(request), request.getHeader("User-Agent"))
+            } catch (e: SessionInvalidException) {
+                response.addCookie(MfaTokens.clearedSessionCookie(authProperties))
+                throw e
+            }
+        response.addCookie(sessionCookie(session.jwt, authProperties))
+        return "redirect:${session.returnTo}"
     }
 
     @ExceptionHandler(

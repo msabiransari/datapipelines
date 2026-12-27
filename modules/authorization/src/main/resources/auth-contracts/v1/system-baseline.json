@@ -18509,6 +18509,37 @@
       "inapplicable": "Static caller evidence. The edge has no independent grant."
     },
     {
+      "id": "pre-role|modules/auth/src/main/kotlin/co/datapipelines/auth/MfaService.kt#loginCompletion.completeLogin[3]",
+      "family": "pre-role",
+      "source": "modules/auth/src/main/kotlin/co/datapipelines/auth/MfaService.kt",
+      "discovery": "source caller-to-callee site",
+      "owner": "System",
+      "edge": "loginCompletion.completeLogin",
+      "audience": "System",
+      "caller_kinds": [
+        "anonymous"
+      ],
+      "channels": [
+        "protocol"
+      ],
+      "scope": "none",
+      "purpose": "protocol",
+      "pre_role": "login",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The parent flow controls proof, limits and effect.",
+      "errors": [],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Authority remains with the protected operation or narrow protocol proof.",
+      "replacement": "current_protocol_or_public_content",
+      "inapplicable": "Static caller evidence. The edge has no independent grant."
+    },
+    {
       "id": "pre-role|modules/auth/src/main/kotlin/co/datapipelines/auth/OidcSuccessHandler.kt#mfaService.beginPrimaryLogin[1]",
       "family": "pre-role",
       "source": "modules/auth/src/main/kotlin/co/datapipelines/auth/OidcSuccessHandler.kt",

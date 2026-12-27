@@ -187,9 +187,9 @@ internal class SystemRegistryLedger(
             }
             val outcome =
                 if (forShare) {
-                    LiveSessionAssurance.checkForShare(mfaRepository, actor.userId, actor.mfaEpoch)
+                    LiveSessionAssurance.checkForShare(mfaRepository, actor.userId, actor.mfaEpoch, actor.revocationEpoch)
                 } else {
-                    LiveSessionAssurance.check(mfaRepository, actor.userId, actor.mfaEpoch)
+                    LiveSessionAssurance.check(mfaRepository, actor.userId, actor.mfaEpoch, actor.revocationEpoch)
                 }
             return when {
                 outcome !is LiveSessionAuthorityOutcome.Valid -> SystemRegistryErrors.mfaRequired(SESSION_NOT_LIVE)

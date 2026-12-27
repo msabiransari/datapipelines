@@ -2743,4 +2743,9 @@ set -a && . deploy/env/defaults.env && . deploy/secrets.env && set +a && \
 
 Then sign in at `http://localhost:8080` as the address you put in `DATAPIPELINES_AUTH_BOOTSTRAP_ADMIN_EMAIL`, with the `DATAPIPELINES_AUTH_LOCAL_BOOTSTRAP_PASSWORD` the scaffold generated (one-time — you set a new password on first login). Edit the address BEFORE the first boot: the seed fires once, at row creation. To use an OIDC provider instead, put its credentials in `deploy/secrets.env` (§3).
 
+Sign-in asks for no authenticator here, because the app is local, in the `development` posture and on a loopback
+`DATAPIPELINES_AUTH_BASE_URL`. To test the authenticator steps, set `DATAPIPELINES_AUTH_MFA_REQUIRED=true` in
+`deploy/secrets.env` and restart ([auth.md §5B](docs/auth.md#5b-management-authenticator-mfa-1237)). Test JVMs always
+require it: `CommonConventionsPlugin` sets that variable for every test task, and a test of the local case overrides it.
+
 Then open `http://localhost:8080/login`.

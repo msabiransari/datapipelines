@@ -289,7 +289,8 @@ class RefreshStreamAuthority(
     @Suppress("ReturnCount") // fail-closed: every early exit is a refusal; the returns ARE the order
     private fun judgeMemberOrSession(subscriber: AuthenticatedPrincipal): RefreshStreamAccess {
         if (liveness.check(subscriber.userId, pin = null) != null) return denied(StreamVerdict.REVOKED)
-        if (LiveSessionAssurance.check(mfaRepository, subscriber.userId, subscriber.mfaEpoch) !is LiveSessionAuthorityOutcome.Valid) {
+        val session = LiveSessionAssurance.check(mfaRepository, subscriber.userId, subscriber.mfaEpoch, subscriber.revocationEpoch)
+        if (session !is LiveSessionAuthorityOutcome.Valid) {
             return denied(StreamVerdict.REVOKED)
         }
         if (!LiveBindingPin.judge(subscriber, sharedLoginDirectory).admits) return denied(StreamVerdict.REVOKED)

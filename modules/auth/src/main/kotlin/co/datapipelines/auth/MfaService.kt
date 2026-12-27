@@ -77,9 +77,24 @@ class MfaService(
         data object NoActiveFactor : PreSessionState
     }
 
+    /**
+     * A primary sign-in that owes no further step because MFA is not required (#1417). Captured where the primary proof is
+     * verified, so a factor reset that commits before [completePrimaryOnly] still ends the session it issues.
+     */
+    class PrimaryOnlyLogin internal constructor(
+        internal val user: User,
+        internal val challenge: MfaChallenge,
+        internal val revocationEpoch: Int,
+    )
+
     sealed interface PasswordStepResult {
         data class Rotated(
             val next: PreSessionStarted,
+        ) : PasswordStepResult
+
+        /** The password is changed and no authenticator step follows: finish with [completePrimaryOnly]. */
+        data class PrimaryOnly(
+            val login: PrimaryOnlyLogin,
         ) : PasswordStepResult
 
         data object MissingOrExpired : PasswordStepResult
@@ -170,6 +185,66 @@ class MfaService(
     }
 
     /**
+     * The sign-in to finish without an authenticator step, or null when a step is still owed and [beginPrimaryLogin] must
+     * start it: MFA is required, or this local password login owes a forced password change (#1417).
+     */
+    fun primaryOnlyLogin(
+        user: User,
+        loginMethod: LoginMethod,
+        provider: String,
+        providerPin: ProviderPin? = null,
+        bindingPin: LoginBindingPin? = null,
+    ): PrimaryOnlyLogin? {
+        if (repository.mode == ManagementMfaMode.REQUIRED) return null
+        val liveUser = userRepository.findById(user.id) ?: error("User ${user.id} vanished after primary login")
+        if (loginMethod == LoginMethod.PWD && liveUser.mustChangePassword) return null
+        val now = clock()
+        // Never stored and never presented: it only carries what the completion reads from a verified challenge.
+        val primary =
+            MfaChallenge(
+                id = UUID.randomUUID(),
+                memberId = liveUser.id,
+                purpose = MfaChallengePurpose.LOGIN_CHALLENGE,
+                loginMethod = loginMethod,
+                provider = provider,
+                primaryAuthenticatedAt = now,
+                returnTo = MfaLoginCompletion.DASHBOARD_PATH,
+                handoffId = null,
+                enrollmentAuthId = null,
+                pendingSecretSealed = null,
+                pendingEncryptionKeyVersion = null,
+                authorizedFactorEpoch = null,
+                failedAttempts = 0,
+                maxAttempts = MfaTokens.MAX_CHALLENGE_ATTEMPTS,
+                expiresAt = now,
+                consumedAt = now,
+                createdAt = now,
+                providerPin = providerPin,
+                bindingPin = bindingPin,
+            )
+        return primaryOnly(liveUser, primary)
+    }
+
+    /**
+     * Completes [login] through the one sign-in completion, with no authenticator verified. Call it with no transaction
+     * open: the completion resolves the workspace while holding no lock and no connection (#1293).
+     */
+    fun completePrimaryOnly(
+        login: PrimaryOnlyLogin,
+        sourceIp: String?,
+        userAgent: String?,
+    ): MfaLoginCompletion.CompletedSession =
+        loginCompletion.completeLogin(
+            user = login.user,
+            challenge = login.challenge,
+            factorEpoch = null,
+            now = clock(),
+            sourceIp = sourceIp,
+            userAgent = userAgent,
+            revocationEpoch = login.revocationEpoch,
+        )
+
+    /**
      * Starts a bound `STEP_UP` challenge for an already-authenticated session (staged for #1241
      * consent handoff or explicit assurance refresh).
      */
@@ -214,7 +289,8 @@ class MfaService(
     /**
      * Handles `POST /auth/mfa/password`: locks the open `LOGIN_PASSWORD` transaction, runs
      * `LocalPasswordService.changeOwn`, consumes the challenge, and inserts the successor in ONE
-     * PostgreSQL transaction (#1237 r9 D4). Never issues `dp_session`. Failure outcomes (wrong
+     * PostgreSQL transaction (#1237 r9 D4). Never issues `dp_session`; where MFA is not required the successor is
+     * [PasswordStepResult.PrimaryOnly] instead of a pre-session (#1417). Failure outcomes (wrong
      * current password, policy, locked) commit so the failure counter and audit row persist.
      * Expiry is evaluated using the clock after acquiring the challenge row lock.
      */
@@ -241,7 +317,9 @@ class MfaService(
                 executePasswordChangeTx(challenge, user, currentPassword, newPassword, now, status)
             }
         val invalidateId = memberIdToInvalidate
-        if (invalidateId != null && (outcome is PasswordStepResult.Rotated || outcome is PasswordStepResult.Error)) {
+        val attempted =
+            outcome is PasswordStepResult.Rotated || outcome is PasswordStepResult.PrimaryOnly || outcome is PasswordStepResult.Error
+        if (invalidateId != null && attempted) {
             authCache.invalidateUser(invalidateId)
         }
         return outcome
@@ -264,21 +342,7 @@ class MfaService(
                     status.setRollbackOnly()
                     PasswordStepResult.MissingOrExpired
                 } else {
-                    val nextPurpose = nextLoginPurpose(freshUser, challenge.loginMethod)
-                    val next =
-                        createTransaction(
-                            memberId = freshUser.id,
-                            purpose = nextPurpose,
-                            loginMethod = challenge.loginMethod,
-                            provider = challenge.provider,
-                            primaryAuthenticatedAt = challenge.primaryAuthenticatedAt,
-                            returnTo = challenge.returnTo,
-                            handoffId = challenge.handoffId,
-                            now = now,
-                            providerPin = challenge.providerPin,
-                            bindingPin = challenge.bindingPin,
-                        )
-                    PasswordStepResult.Rotated(next)
+                    stepAfterPasswordChange(freshUser, challenge, now)
                 }
             }
 
@@ -301,6 +365,37 @@ class MfaService(
                 )
             }
         }
+
+    /** Asked of this application's own mode at this moment, never of the pre-session, which another instance may have opened. */
+    private fun stepAfterPasswordChange(
+        user: User,
+        challenge: MfaChallenge,
+        now: Instant,
+    ): PasswordStepResult {
+        val nextPurpose = nextLoginPurpose(user, challenge.loginMethod)
+        if (nextPurpose != MfaChallengePurpose.LOGIN_PASSWORD && repository.mode == ManagementMfaMode.NOT_REQUIRED) {
+            return PasswordStepResult.PrimaryOnly(primaryOnly(user, challenge))
+        }
+        val next =
+            createTransaction(
+                memberId = user.id,
+                purpose = nextPurpose,
+                loginMethod = challenge.loginMethod,
+                provider = challenge.provider,
+                primaryAuthenticatedAt = challenge.primaryAuthenticatedAt,
+                returnTo = challenge.returnTo,
+                handoffId = challenge.handoffId,
+                now = now,
+                providerPin = challenge.providerPin,
+                bindingPin = challenge.bindingPin,
+            )
+        return PasswordStepResult.Rotated(next)
+    }
+
+    private fun primaryOnly(
+        user: User,
+        challenge: MfaChallenge,
+    ) = PrimaryOnlyLogin(user, challenge, MemberAuthenticator.revocationEpoch(repository.findAuthenticator(user.id)))
 
     /**
      * `POST /auth/mfa/enroll` (`stage=start`): consumes a single-use 15-minute enrollment

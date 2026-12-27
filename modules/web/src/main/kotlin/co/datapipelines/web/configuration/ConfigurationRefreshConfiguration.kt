@@ -12,6 +12,7 @@ import co.datapipelines.application.configuration.SettingsCatalog
 import co.datapipelines.application.configurationstore.ConfigurationConnections
 import co.datapipelines.application.configurationstore.MetadataConfigurationStatus
 import co.datapipelines.auth.AuthErrorWriter
+import co.datapipelines.auth.ManagementMfaMode
 import co.datapipelines.auth.MfaRepository
 import co.datapipelines.scheduler.LaunchPermission
 import co.datapipelines.scheduler.SchedulerAdmission
@@ -113,8 +114,10 @@ class ConfigurationRefreshConfiguration {
 
     /** The live session check of the configuration routes, over the same primary pool the command service writes through. */
     @Bean
-    fun configurationSessionAccess(dataSource: DataSource): ConfigurationSessionAccess =
-        ConfigurationSessionAccess(dataSource, MfaRepository(NamedParameterJdbcTemplate(dataSource)))
+    fun configurationSessionAccess(
+        dataSource: DataSource,
+        mode: ManagementMfaMode,
+    ): ConfigurationSessionAccess = ConfigurationSessionAccess(dataSource, MfaRepository(NamedParameterJdbcTemplate(dataSource), mode))
 
     /** The latch at the door, on every path of the application listener, between the correlation id and CORS (#1365 L6). */
     @Bean

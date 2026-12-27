@@ -119,6 +119,8 @@ class ConfigValidatorCheckCountTest {
                 "modules/app/src/main/kotlin/co/datapipelines/config/ResultRetentionRules.kt",
                 // #1363 — the §3.38 configuration refresh timers, split out for the same size reason.
                 "modules/app/src/main/kotlin/co/datapipelines/config/ConfigurationTimerRules.kt",
+                // #1417 — whether management sign-in requires an authenticator, split out for the same size reason.
+                "modules/app/src/main/kotlin/co/datapipelines/config/ManagementMfaRules.kt",
             )
     }
 }
