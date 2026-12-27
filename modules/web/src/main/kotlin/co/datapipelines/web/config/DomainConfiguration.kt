@@ -597,6 +597,12 @@ class DomainConfiguration {
         }
     }
 
+    /** #1349 A2: Pages continuity around workspace deactivate, reactivate and delete (no-op until enrolled). */
+    @Bean
+    fun workspaceLifecycleFence(designWriter: DesignWriter): co.datapipelines.auth.WorkspaceLifecycleFence =
+        co.datapipelines.application.pages
+            .PagesWorkspaceLifecycleFence(designWriter)
+
     @Bean
     fun designWorkspaceContent(
         jdbc: NamedParameterJdbcTemplate,

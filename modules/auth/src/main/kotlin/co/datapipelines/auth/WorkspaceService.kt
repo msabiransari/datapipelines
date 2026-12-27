@@ -103,6 +103,8 @@ open class WorkspaceService(
      */
     private val managedDatasourceGrants: ManagedDatasourceGrants = ManagedDatasourceGrants.NONE,
     private val deletionGuard: WorkspaceDeletionGuard = WorkspaceDeletionGuard.AUTH_ONLY,
+    /** #1349 A2: Pages continuity around deactivate, reactivate and delete. */
+    private val lifecycleFence: WorkspaceLifecycleFence = WorkspaceLifecycleFence.NONE,
 ) : WorkspaceLiveness {
     private val log = LoggerFactory.getLogger(WorkspaceService::class.java)
 
@@ -360,7 +362,7 @@ open class WorkspaceService(
         // reached before the 404 would confirm the workspace exists.
         val workspace = read(principal, name)
         requireInstancePermission(principal, Permission.WORKSPACE_LIFECYCLE)
-        if (!workspaceRepository.deactivate(workspace.id, principal.userId)) {
+        if (!lifecycleFence.around(workspace.id) { workspaceRepository.deactivate(workspace.id, principal.userId) }) {
             throw WorkspaceInactiveException(name)
         }
         invalidateEveryone(workspace)
@@ -378,7 +380,7 @@ open class WorkspaceService(
         // reached before the 404 would confirm the workspace exists.
         val workspace = read(principal, name)
         requireInstancePermission(principal, Permission.WORKSPACE_LIFECYCLE)
-        if (!workspaceRepository.reactivate(workspace.id)) {
+        if (!lifecycleFence.around(workspace.id) { workspaceRepository.reactivate(workspace.id) }) {
             // Already active: the same 404 body, because "it was not deactivated" is not a
             // fact this surface owes a caller who could not have addressed it wrongly.
             throw WorkspaceNotFoundException(name)
@@ -400,12 +402,14 @@ open class WorkspaceService(
         val workspace = read(principal, name)
         requireInstancePermission(principal, Permission.WORKSPACE_LIFECYCLE)
         val members =
-            deletionGuard.locked(workspace.id) {
-                val counts = contentCheck.nonDeletedCounts(workspace.id).filterValues { it > 0 }
-                if (counts.isNotEmpty()) throw WorkspaceInUseException(name, counts)
-                val affected = workspaceRepository.findMembersOf(workspace.id)
-                if (!workspaceRepository.softDelete(workspace.id)) throw WorkspaceNotFoundException(name)
-                affected
+            lifecycleFence.around(workspace.id) {
+                deletionGuard.locked(workspace.id) {
+                    val counts = contentCheck.nonDeletedCounts(workspace.id).filterValues { it > 0 }
+                    if (counts.isNotEmpty()) throw WorkspaceInUseException(name, counts)
+                    val affected = workspaceRepository.findMembersOf(workspace.id)
+                    if (!workspaceRepository.softDelete(workspace.id)) throw WorkspaceNotFoundException(name)
+                    affected
+                }
             }
         members.forEach { authCache.invalidateMemberships(it.userId) }
         authCache.invalidateWorkspace(workspace)

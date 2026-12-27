@@ -139,6 +139,7 @@ class AuthConfiguration {
         userService: UserService,
         managedDatasourceGrants: ObjectProvider<ManagedDatasourceGrants>,
         deletionGuard: ObjectProvider<WorkspaceDeletionGuard>,
+        lifecycleFence: ObjectProvider<WorkspaceLifecycleFence>,
     ): WorkspaceService =
         WorkspaceService(
             workspaceRepository,
@@ -161,6 +162,7 @@ class AuthConfiguration {
             // seeder above: an auth-only slice has no datasource layer, and creates exactly what it always did.
             managedDatasourceGrants.getIfAvailable() ?: ManagedDatasourceGrants.NONE,
             deletionGuard.getIfAvailable() ?: WorkspaceDeletionGuard.AUTH_ONLY,
+            lifecycleFence.getIfAvailable() ?: WorkspaceLifecycleFence.NONE,
         )
 
     /**

@@ -61,7 +61,7 @@ class DesignWriter(
             if (coordinator == null) {
                 guarded(address.workspaceId, address.kind, effect)
             } else {
-                settled(coordinator, address.workspaceId, address.kind, preview, effect) { null }
+                settled(coordinator, address.workspaceId, designLock(address.workspaceId, address.kind), preview, effect) { null }
             }
         }
 
@@ -79,7 +79,7 @@ class DesignWriter(
         val coordinator = settlement ?: return work()
         check(stepping.get() == null) { "Receive steps do not nest" }
         return writer.withinOneDeadline(fleet.budget) {
-            settled(coordinator, workspaceId, kind, {}, {
+            settled(coordinator, workspaceId, designLock(workspaceId, kind), {}, {
                 stepping.set(workspaceId)
                 try {
                     work()
@@ -104,25 +104,43 @@ class DesignWriter(
             settlement
                 ?: throw DatapipelinesException(PagesErrorCodes.PAGE_ENROLLMENT_REQUIRED, "Sites require operator enrollment")
         return writer.withinOneDeadline(fleet.budget) {
-            settled(coordinator, workspaceId, DesignKind.PAGE, preview, effect) { it }
+            settled(coordinator, workspaceId, designLock(workspaceId, DesignKind.PAGE), preview, effect) { it }
+        }
+    }
+
+    /**
+     * A workspace lifecycle change (deactivate, reactivate, delete) on an enrolled installation (A2 platform roots). A
+     * confirmed hold refuses with 409 page.recovery_hold and pending or unverifiable continuity with 503
+     * page.unavailable before any change. A verified nonmember takes the existing path with zero reservations; a
+     * member is reserved before the lifecycle transaction, which joins the journal transaction, and settles after it.
+     * Only the fleet and workspace locks are taken: reactivation addresses an inactive workspace.
+     */
+    fun <T : Any> lifecycle(
+        workspaceId: UUID,
+        work: () -> T,
+    ): T {
+        val coordinator = settlement ?: return work()
+        if (checkNotNull(continuity).pin(workspaceId).ready == null) return work()
+        return writer.withinOneDeadline(fleet.budget) {
+            settled(coordinator, workspaceId, { lock(workspaceId, PagesErrorCodes.PAGE_RELEASE_BUSY) }, {}, { work() }) { null }
         }
     }
 
     private fun <T : Any> settled(
         coordinator: WorkspaceSettlement,
         workspaceId: UUID,
-        kind: DesignKind,
+        guard: (Connection) -> Unit,
         preview: (Connection) -> Unit,
         effect: (Connection) -> T,
         revision: (T) -> Long?,
     ): T {
         val proof = checkNotNull(continuity).pin(workspaceId)
-        guarded(workspaceId, kind, preview)
-        val pending = coordinator.reserve(proof, UUID.randomUUID()) { db -> guard(workspaceId, kind, db) }
+        within(guard, preview)
+        val pending = coordinator.reserve(proof, UUID.randomUUID(), guard)
         var result: T? = null
         val receipt =
             try {
-                coordinator.write(pending, { db -> guard(workspaceId, kind, db) }) { db ->
+                coordinator.write(pending, guard) { db ->
                     val value = effect(db)
                     result = value
                     revision(value)
@@ -141,13 +159,18 @@ class DesignWriter(
         workspaceId: UUID,
         kind: DesignKind,
         command: (Connection) -> T,
+    ): T = within(designLock(workspaceId, kind), command)
+
+    private fun <T : Any> within(
+        guard: (Connection) -> Unit,
+        command: (Connection) -> T,
     ): T =
         checkNotNull(
             transaction.execute {
                 checkNotNull(
                     jdbc.execute(
                         ConnectionCallback { db ->
-                            guard(workspaceId, kind, db)
+                            guard(db)
                             command(db)
                         },
                     ),
@@ -155,14 +178,25 @@ class DesignWriter(
             },
         )
 
+    private fun designLock(
+        workspaceId: UUID,
+        kind: DesignKind,
+    ): (Connection) -> Unit = { db -> guard(workspaceId, kind, db) }
+
+    private fun lock(
+        workspaceId: UUID,
+        code: String,
+    ) {
+        fleet.acquire(code, System.nanoTime())
+        writer.workspaces(listOf(workspaceId), code)
+    }
+
     private fun guard(
         workspaceId: UUID,
         kind: DesignKind,
         db: Connection,
     ) {
-        val code = if (kind == DesignKind.PAGE) PagesErrorCodes.PAGE_RELEASE_BUSY else PagesErrorCodes.SHAPE_RELEASE_BUSY
-        fleet.acquire(code, System.nanoTime())
-        writer.workspaces(listOf(workspaceId), code)
+        lock(workspaceId, if (kind == DesignKind.PAGE) PagesErrorCodes.PAGE_RELEASE_BUSY else PagesErrorCodes.SHAPE_RELEASE_BUSY)
         if (!DesignInventory.active(db, workspaceId)) {
             throw DatapipelinesException("workspace.not_found", "Workspace not found")
         }
