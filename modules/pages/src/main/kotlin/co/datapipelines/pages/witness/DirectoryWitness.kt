@@ -79,16 +79,21 @@ class DirectoryWitness(
     }
 
     /** Reconstruction verifies every link and the fence direction before publishing a derived index. */
-    fun verifyPrefix(): WitnessHead =
+    fun verifyPrefix(): WitnessHead = replay {}
+
+    /** Visit the admitted journal newest first. Publish derived state only after the whole scan succeeds. */
+    fun replay(visit: (WitnessEntry) -> Unit): WitnessHead =
         exclusive {
             var cursor = current()
             val latest = cursor.head
+            visit(cursor)
             while (cursor.predecessor != null) {
-                val predecessor = entry(checkNotNull(cursor.predecessor))
-                check(predecessor.head.sequence == cursor.head.sequence - 1)
-                check(predecessor.head.fence <= cursor.head.fence && predecessor.kind != WitnessKind.RETIRE)
-                cursor = predecessor
+                val earlier = entry(checkNotNull(cursor.predecessor))
+                cursor.requireEarlier(earlier)
+                visit(earlier)
+                cursor = earlier
             }
+            check(cursor.kind == WitnessKind.ENROLL && cursor.head.sequence == 0L)
             latest
         }
 

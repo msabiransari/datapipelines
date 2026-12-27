@@ -58,6 +58,12 @@ class WitnessEntry internal constructor(
 ) {
     private val snapshot = body.copyOf()
     val payload: ByteArray get() = snapshot.copyOf()
+
+    internal fun requireEarlier(earlier: WitnessEntry) {
+        check(earlier.head.identity == head.identity && earlier.head.digest == predecessor)
+        check(earlier.head.sequence == Math.decrementExact(head.sequence) && earlier.head.fence <= head.fence)
+        check(earlier.kind != WitnessKind.RETIRE)
+    }
 }
 
 /** The same framed bytes identify one immutable journal entry on either backend. */

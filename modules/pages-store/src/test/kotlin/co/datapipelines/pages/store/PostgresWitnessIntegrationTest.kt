@@ -49,12 +49,18 @@ class PostgresWitnessIntegrationTest {
                 second.read().head shouldBe one
                 val done = second.advance(one, 1, WitnessKind.SETTLE, evidence)
                 control.read().head shouldBe done
+                val replayed = mutableListOf<String>()
+                first.replay { replayed.add(it.head.digest) } shouldBe done
+                replayed shouldBe listOf(done.digest, one.digest, initial.digest)
                 shouldThrow<IllegalStateException> { open(server, "42", operator).read() }
                 val stopped = control.advance(done, 2, WitnessKind.RETIRE, evidence)
                 first.read().head shouldBe stopped
                 shouldThrow<SQLException> { second.advance(stopped, 2, WitnessKind.RESERVE, evidence) }.sqlState shouldBe "55000"
                 refused(server)
                 first.read().head shouldBe stopped
+                val prefix = mutableListOf<Long>()
+                control.replay { prefix.add(it.head.sequence) } shouldBe stopped
+                prefix shouldBe listOf(3L, 2L, 1L, 0L)
             }
     }
 

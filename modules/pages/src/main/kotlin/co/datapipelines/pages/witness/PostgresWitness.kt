@@ -55,6 +55,44 @@ class PostgresWitness(
             }
         }
 
+    /** One primary statement streams only the selected prefix, ending at the enrollment frame. */
+    fun replay(visit: (WitnessEntry) -> Unit): WitnessHead =
+        transaction(readOnly = true) { db ->
+            val sql =
+                """
+                SELECT protocol, installation, witness, primary_id, sequence, fence, kind, digest, frame,
+                       octet_length(frame) AS length, committed_digest
+                FROM $schema.committed_prefix
+                WHERE installation = ? AND witness = ?
+                ORDER BY sequence DESC
+                """.trimIndent()
+            db.prepareStatement(sql).use { query ->
+                query.fetchSize = PREFIX_FETCH
+                query.setObject(1, pin.identity.installation)
+                query.setObject(2, pin.identity.witness)
+                query.executeQuery().use { rows -> replayRows(rows, visit) }
+            }
+        }
+
+    private fun replayRows(
+        rows: ResultSet,
+        visit: (WitnessEntry) -> Unit,
+    ): WitnessHead {
+        check(rows.next())
+        var entry = verify(rows)
+        val latest = entry.head
+        check(latest.digest == HexFormat.of().formatHex(rows.getBytes("committed_digest")))
+        visit(entry)
+        while (rows.next()) {
+            val previous = verify(rows)
+            entry.requireEarlier(previous)
+            visit(previous)
+            entry = previous
+        }
+        check(entry.predecessor == null && entry.kind == WitnessKind.ENROLL && entry.head.sequence == 0L)
+        return latest
+    }
+
     /** The deployment role alone can provision sequence zero. */
     fun provision(
         fence: Long,
@@ -180,6 +218,7 @@ class PostgresWitness(
     }
 
     private companion object {
+        const val PREFIX_FETCH = 16
         const val MIN_POSTGRES = 160_000
     }
 }

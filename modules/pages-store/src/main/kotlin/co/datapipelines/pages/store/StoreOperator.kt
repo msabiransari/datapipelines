@@ -51,8 +51,16 @@ internal class StoreOperator(
 
     private fun verifyActive(record: EnrollmentRecord) {
         val expected = authority.registry ?: throw StoreRefusal(StoreFailure.HOLD)
-        requireHistory(record.phase == EnrollmentPhase.ACTIVE && backend.read()?.head?.identity == backend.identity)
-        authority.peers.forEach { RegistryReader.verified(it, expected) }
+        requireHistory(record.phase == EnrollmentPhase.ACTIVE)
+        try {
+            backend.verifiedEnrollment(authority)
+            authority.peers.forEach {
+                requireHistory(Files.isRegularFile(it, NOFOLLOW_LINKS) && !Files.isSameFile(registry, it))
+                RegistryReader.verified(it, expected)
+            }
+        } catch (_: IllegalStateException) {
+            throw StoreRefusal(StoreFailure.HOLD)
+        }
     }
 
     private fun existing(): EnrollmentRecord? {

@@ -5,7 +5,9 @@ import co.datapipelines.pages.witness.PostgresWitness
 import co.datapipelines.pages.witness.PrimaryWitnessPin
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WitnessEntry
+import co.datapipelines.pages.witness.WitnessHead
 import co.datapipelines.pages.witness.WitnessIdentity
+import co.datapipelines.pages.witness.WitnessKind
 import co.datapipelines.pages.witness.WitnessLocation
 import org.postgresql.ds.PGSimpleDataSource
 import java.nio.file.Files
@@ -19,7 +21,35 @@ internal class DeploymentWitness(
     val identity: WitnessIdentity,
     val seed: EnrollmentSeed,
     val read: () -> WitnessEntry?,
+    private val replay: ((WitnessEntry) -> Unit) -> WitnessHead,
 ) {
+    /** A readable latest entry alone does not prove that the deployment has continuous enrollment history. */
+    fun verifiedEnrollment(authority: EnrollmentAuthority): WitnessHead {
+        var enrolled = false
+        val latest =
+            replay { entry ->
+                if (entry.kind == WitnessKind.ENROLL) {
+                    check(!enrolled && entry.head.sequence == 0L)
+                    val facts = WitnessCoordinates.document(entry.payload)
+                    check(
+                        facts["installation_id"] == identity.installation.toString() && facts["witness_id"] == identity.witness.toString(),
+                    )
+                    check(facts["epoch"] == entry.head.fence && facts["admission_generation"] == authority.admission)
+                    val generation = checkNotNull(facts["after_generation"] as? Long)
+                    val selected = checkNotNull(authority.registry)
+                    check(generation in 1..selected.generation)
+                    if (generation == selected.generation) check(facts["after_digest"] == selected.digest)
+                    val seed = checkNotNull(facts["seed"] as? Map<*, *>)
+                    check(seed["installation_id"] == facts["installation_id"] && seed["attempt_id"] == facts["attempt_id"])
+                    check(facts["format"] == 1L && seed["format"] == facts["format"])
+                    check(facts["predecessor_digest"] == null && seed["predecessor_digest"] == null)
+                    enrolled = true
+                }
+            }
+        check(enrolled && latest.identity == identity && latest.fence == authority.epoch)
+        return latest
+    }
+
     companion object {
         fun connect(
             profile: StoreProfile,
@@ -33,7 +63,9 @@ internal class DeploymentWitness(
             return when (coordinates) {
                 is WitnessLocation.Directory -> {
                     require(pins.keys == COMMON)
-                    DirectoryWitness(coordinates.path, identity).let { DeploymentWitness(identity, EnrollmentSeed(it), it::enrollmentHead) }
+                    DirectoryWitness(coordinates.path, identity).let {
+                        DeploymentWitness(identity, EnrollmentSeed(it), it::enrollmentHead, it::replay)
+                    }
                 }
 
                 is WitnessLocation.Postgres -> {
@@ -48,7 +80,7 @@ internal class DeploymentWitness(
                         PostgresWitness(
                             source(coordinates, name, password),
                             pin,
-                        ).let { DeploymentWitness(identity, EnrollmentSeed(it), it::enrollmentHead) }
+                        ).let { DeploymentWitness(identity, EnrollmentSeed(it), it::enrollmentHead, it::replay) }
                     }
                 }
             }

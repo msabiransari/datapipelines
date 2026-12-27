@@ -64,6 +64,13 @@ SELECT a.protocol, a.installation, a.witness, a.primary_id, j.sequence, j.fence,
   JOIN "${witnessSchema}".journal j ON j.installation = h.installation AND j.digest = h.digest
  WHERE "${witnessSchema}".pinned_primary();
 
+-- The read-only replay cursor is bounded by the selected head, never by the largest append.
+CREATE VIEW "${witnessSchema}".committed_prefix WITH (security_barrier = true) AS
+SELECT c.protocol, c.installation, c.witness, c.primary_id, j.sequence, j.fence,
+       j.kind, j.digest, j.frame, c.digest AS committed_digest
+  FROM "${witnessSchema}".committed c
+  JOIN "${witnessSchema}".journal j ON j.installation = c.installation AND j.sequence <= c.sequence;
+
 -- The ungranted routine constructs the frame itself. No caller supplies a digest, sequence,
 -- record location or enrollment bit. The update and the journal append share the caller's xact.
 CREATE FUNCTION "${witnessSchema}".append_checked(
@@ -149,7 +156,7 @@ REVOKE ALL ON ALL TABLES IN SCHEMA "${witnessSchema}" FROM PUBLIC, "${witnessRun
 REVOKE ALL ON ALL ROUTINES IN SCHEMA "${witnessSchema}" FROM PUBLIC, "${witnessRuntime}", "${witnessOperator}";
 REVOKE CREATE ON SCHEMA public FROM PUBLIC, "${witnessRuntime}", "${witnessOperator}";
 GRANT USAGE ON SCHEMA "${witnessSchema}" TO "${witnessRuntime}", "${witnessOperator}";
-GRANT SELECT ON "${witnessSchema}".committed TO "${witnessRuntime}", "${witnessOperator}";
+GRANT SELECT ON "${witnessSchema}".committed, "${witnessSchema}".committed_prefix TO "${witnessRuntime}", "${witnessOperator}";
 -- PostgreSQL evaluates predicates in the calling role even on a security-barrier view.
 GRANT EXECUTE ON FUNCTION "${witnessSchema}".pinned_primary() TO "${witnessRuntime}", "${witnessOperator}";
 GRANT EXECUTE ON FUNCTION "${witnessSchema}".normal_transition(uuid,uuid,bytea,bigint,integer,bytea) TO "${witnessRuntime}";

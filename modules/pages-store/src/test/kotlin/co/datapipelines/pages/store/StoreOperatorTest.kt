@@ -64,6 +64,16 @@ class StoreOperatorTest {
         val retry = StoreOperator(profile, credentials, emptyMap()) { error("freshness probe on repeat") }
         val refusal = shouldThrow<StoreRefusal> { retry.perform(action, request) }
         refusal.envelope() shouldBe """{"code":"page.conflict","installation_id":"$id"}"""
+        val activeProof = Files.readAllBytes(authority)
+        val wrongEpoch = WitnessCoordinates.document(activeProof) + ("epoch" to 2L)
+        Files.write(authority, WitnessCoordinates.encode(wrongEpoch))
+        val changed = StoreOperator(profile, credentials, emptyMap()) { error("fallback") }
+        shouldThrow<StoreRefusal> { changed.perform(action, request) }.envelope() shouldBe """{"code":"page.recovery_hold"}"""
+        Files.write(authority, activeProof)
+        Files.delete(shadow)
+        val missing = StoreOperator(profile, credentials, emptyMap()) { error("peer bootstrap") }
+        shouldThrow<StoreRefusal> { missing.perform(action, request) }.envelope() shouldBe """{"code":"page.recovery_hold"}"""
+        Files.write(shadow, published)
         Files.delete(registry)
         shouldThrow<StoreRefusal> { retry.perform(action, request) }.envelope() shouldBe """{"code":"page.recovery_hold"}"""
         Files.notExists(registry) shouldBe true

@@ -30,6 +30,9 @@ class DirectoryWitnessTest {
         peer.read().head shouldBe first
         val winner = peer.advance(first, 2, WitnessKind.HOLD, "suspend".toByteArray())
         backend.verifyPrefix() shouldBe winner
+        val selected = mutableListOf<WitnessHead>()
+        backend.replay { selected.add(it.head) } shouldBe winner
+        selected shouldBe listOf(winner, first)
         backend.read().predecessor shouldBe first.digest
         shouldThrow<IllegalStateException> { backend.advance(first, 2, WitnessKind.RESERVE, seed) }
         shouldThrow<IllegalArgumentException> { backend.advance(winner, 1, WitnessKind.RELEASE, seed) }
