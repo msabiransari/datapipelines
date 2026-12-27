@@ -121,6 +121,35 @@ class PagesRecoverySweepPostgresTest {
         workspaces.forEach { state(it) shouldBe WorkspacePrefix.State.READY }
     }
 
+    @Test
+    fun `a workspace whose history fails defers alone and the rest of the batch is recovered`() {
+        val (before, broken, after) = workspaces
+        workspaces.forEach { reserve(it) }
+        val failing =
+            WorkspaceContinuity(
+                identity.installation,
+                { key -> if (key.workspaceId == broken) error("unreadable history") else peer.observe(key) },
+                { key ->
+                    val snapshot = ConnectionCallback { db -> ServingParticipants.captured(db, identity.installation, key.workspaceId) }
+                    checkNotNull(jdbc.execute(snapshot))
+                },
+            )
+        var now = 0L
+        val sweep =
+            PagesRecoverySweep(
+                DesignCompatibility(PagesCapabilities.decode(build), failing, peer),
+                transaction,
+                jdbc,
+                Duration.ZERO,
+                clock = { now++ },
+            )
+        sweep.tick() shouldBe PagesRecoveryReport(active = true, scanned = 3, awaiting = 2, recovered = 0, deferred = 1)
+        sweep.tick() shouldBe PagesRecoveryReport(active = true, scanned = 3, awaiting = 0, recovered = 2, deferred = 1)
+        state(before) shouldBe WorkspacePrefix.State.READY
+        state(after) shouldBe WorkspacePrefix.State.READY
+        state(broken) shouldBe WorkspacePrefix.State.PENDING
+    }
+
     private fun scope(workspace: UUID) = ContinuityScope(identity.installation, workspace)
 
     private fun state(workspace: UUID): WorkspacePrefix.State = peer.observe(scope(workspace)).state

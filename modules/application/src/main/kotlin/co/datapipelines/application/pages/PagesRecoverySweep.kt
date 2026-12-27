@@ -3,7 +3,6 @@ package co.datapipelines.application.pages
 import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.WorkspaceContinuity
 import co.datapipelines.pages.witness.WorkspacePrefix
-import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.jdbc.core.JdbcOperations
 import org.springframework.transaction.support.TransactionOperations
 import java.time.Duration
@@ -53,7 +52,7 @@ class PagesRecoverySweep(
         var recovered = 0
         var deferred = 0
         for (workspace in workspaces) {
-            when (val visit = visit(reader, coordinator, workspace, now)) {
+            when (val visit = isolated(reader, coordinator, workspace, now)) {
                 is Visit.Awaiting -> pending[workspace] = visit.sighting
                 Visit.Recovered -> recovered++
                 Visit.Deferred -> deferred++
@@ -63,6 +62,21 @@ class PagesRecoverySweep(
         seen = seen.filterKeys { it !in workspaces } + pending
         return PagesRecoveryReport(true, workspaces.size, pending.size, recovered, deferred)
     }
+
+    /** One workspace's failure defers only that workspace; the rest of the batch and its sightings proceed. */
+    @Suppress("TooGenericExceptionCaught") // Any failure of one workspace's history or recovery defers only that workspace.
+    private fun isolated(
+        reader: WorkspaceContinuity,
+        coordinator: WorkspaceSettlement,
+        workspace: UUID,
+        now: Long,
+    ): Visit =
+        try {
+            visit(reader, coordinator, workspace, now)
+        } catch (failure: RuntimeException) {
+            log.warn("event=pages.recovery.deferred workspace_id={} cause={}", workspace, failure.javaClass.simpleName)
+            Visit.Deferred
+        }
 
     private fun visit(
         reader: WorkspaceContinuity,
@@ -75,12 +89,8 @@ class PagesRecoverySweep(
         if (prefix.state != WorkspacePrefix.State.PENDING || reservation == null) return Visit.Idle
         val first = seen[workspace]?.takeIf { it.head == reservation.pendingHead } ?: Sighting(reservation.pendingHead, now)
         if (first.at == now || now - first.at < minimumAge.toNanos()) return Visit.Awaiting(first)
-        return try {
-            coordinator.recover(reservation)
-            Visit.Recovered
-        } catch (_: DatapipelinesException) {
-            Visit.Deferred
-        }
+        coordinator.recover(reservation)
+        return Visit.Recovered
     }
 
     private fun next(installation: UUID): List<UUID> {
@@ -113,6 +123,7 @@ class PagesRecoverySweep(
     )
 
     private companion object {
+        val log: org.slf4j.Logger = org.slf4j.LoggerFactory.getLogger(PagesRecoverySweep::class.java)
         const val DEFAULT_BATCH = 100
         const val FIRST = "SELECT workspace_id FROM site_continuity WHERE installation_id = ? ORDER BY workspace_id LIMIT ?"
         const val AFTER =
