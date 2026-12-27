@@ -435,6 +435,37 @@ class DatasourceWriterGuardIntegrationTest {
         restored.isDeleted shouldBe false
     }
 
+    /**
+     * #1349 A3 datasource fixture "incarnation replacement", identity half: a fresh source at generation 1 reaches 2 with
+     * exactly one workspace grant; after the fixture-only SQL deletion (DatasourceIdentityIntegrationTest's), the same
+     * name and definition recreated through the guarded writer and the same grant through the guarded grant writer read
+     * back equal name, scope and generation 2 under a distinct incarnation. The Pages approval half (source_current and
+     * eligible exposure) has no P3 writer: P6 and P8 own approval and exposure.
+     */
+    @Test
+    fun `a replaced source reaches the same name, scope and generation under a distinct incarnation`() {
+        val owner = rows.workspace()
+        val grantee = rows.workspace()
+        val name = rows.datasourceName("replaced")
+
+        fun incarnate(): Triple<UUID, Long, Set<UUID>> {
+            repository().create(definition(name, owner), null, rows.user).shouldNotBeNull()
+            checkNotNull(repository().findIncarnation(name)).generation shouldBe 1L
+            grants().grant(name, grantee, rows.user) shouldBe true
+            val current = checkNotNull(repository().findIncarnation(name))
+            return Triple(current.incarnationId, current.generation, rows.grantees(name))
+        }
+        val first = incarnate()
+        rows.jdbc.update("DELETE FROM datasource_workspaces WHERE datasource_name = ?", name)
+        rows.jdbc.update("DELETE FROM datasources WHERE name = ?", name)
+        val second = incarnate()
+        first.second shouldBe 2L
+        second.second shouldBe 2L
+        second.third shouldBe first.third
+        second.third shouldContain grantee
+        (second.first == first.first) shouldBe false
+    }
+
     private fun awaitBlockedBy(writer: Future<*>) {
         val waiter = LockObserver.awaitWaiter(holder, writer)
         if (waiter == null && writer.isDone) {
