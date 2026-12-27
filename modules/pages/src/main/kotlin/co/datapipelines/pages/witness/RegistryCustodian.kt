@@ -25,6 +25,9 @@ data class RegistryPin(
 
 /** Read-only admission cannot open a deployment writer. */
 object RegistryReader {
+    /** Pin the exact proposed publication before contacting the witness. */
+    fun pin(record: EnrollmentRecord): RegistryPin = RegistryPin(record.generation, digestOf(RegistryCodec.encode(record)))
+
     /** The caller still verifies the independently durable enrollment marker and actual witness. */
     fun verified(
         file: Path,
