@@ -69,6 +69,16 @@ class WorkspaceAuthority private constructor(
         return publish(before, WitnessKind.HOLD, event)
     }
 
+    /**
+     * Release a confirmed hold, last, after authorized reconciliation (B 402–404): the format-1 RELEASE transition keeps
+     * the markers the hold recorded and requires no pending reservation; a joined workspace returns to READY.
+     */
+    fun release(before: WorkspacePrefix): WorkspacePrefix {
+        check(before.state == WorkspacePrefix.State.HELD && before.pending == null)
+        val event = WorkspaceEvidence(UUID.randomUUID(), before.position, checkNotNull(before.selected).markers)
+        return publish(before, WitnessKind.RELEASE, event)
+    }
+
     fun ready(scope: ContinuityScope): ContinuityPin {
         val verified = observe(scope)
         check(verified.state == WorkspacePrefix.State.READY)
