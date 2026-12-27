@@ -1,16 +1,23 @@
 package co.datapipelines.integration
 
+import co.datapipelines.application.admission.WriteAdmissionDigests
+import co.datapipelines.application.oauth.IssuerKeyOutcome
+import co.datapipelines.authorization.ResourceGrantOutcome
+import co.datapipelines.web.config.WriteRecoveryScheduler
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.withClue
+import io.kotest.matchers.collections.shouldBeIn
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.restassured.RestAssured.given
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
-import org.springframework.context.ConfigurableApplicationContext
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.MethodSource
 import java.io.File
 import java.net.URI
 import java.net.http.HttpClient
@@ -24,15 +31,11 @@ import java.util.UUID
  * Three stock applications run over one database: the issuer off, the issuer on, and the issuer on with Business on. None has
  * anything that activates issuance, which is every installation until #1327. The rows of the table are what exactly the
  * issuer's own chains match; everything else, including every other method and spelling of the same paths, is answered by
- * the management chain exactly as it is with the issuer off.
+ * the management chain exactly as it is with the issuer off. A pair of activated servers over the same database makes the
+ * inputs the stock ones are then asked to serve, and serves them afterwards.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class OauthPublicContractE2eTest {
-    private class App(
-        val port: Int,
-        val context: ConfigurableApplicationContext,
-    )
-
     private data class Route(
         val operation: String,
         val method: String,
@@ -58,22 +61,33 @@ class OauthPublicContractE2eTest {
 
     private val database by lazy { SharedE2e.scratchDatabase("oauth_public_contract_1239") }
     private val harness by lazy { BusinessMetadataContractHarness(database) }
-    private val key = RegistryContractReplica.newKeyBase64()
+    private val pair by lazy {
+        OauthLivePair(database, LivePairShape(PROVIDER, PROVIDER_CLIENT, ROOMY, BusinessLivePolicies().policies))
+    }
+    private val signIns by lazy { BusinessLiveSignIns(pair, PROVIDER, PROVIDER_CLIENT) }
+    private val stores by lazy { OauthStores(harness.migrator) }
     private val doc = RoleMatrixDocE2e.read()
     private val rows = table()
     private val shared = rows.filter { it.condition == CONDITION }
     private val businessOnly = rows.filter { it.condition == BUSINESS_CONDITION }
-    private lateinit var off: App
-    private lateinit var on: App
-    private lateinit var business: App
+    private lateinit var off: LivePeer
+    private lateinit var on: LivePeer
+    private lateinit var business: LivePeer
+    private lateinit var installation: OauthLiveInstallation
+    private lateinit var directory: BusinessLiveInstallation
     private val http = HttpClient.newHttpClient()
 
     @BeforeAll
     fun start() {
         harness.provisionAndMigrate()
-        off = boot(LiveRegistryApp.Shape(OauthLiveApp.BASE_URL, ROOMY))
-        on = boot(OauthLiveApp.shape(null, ROOMY))
-        business = boot(OauthLiveApp.shape(null, ROOMY + ("datapipelines.business.enabled" to "true")))
+        LiveRegistryApp.uninitialize(harness)
+        pair.start()
+        val digests = pair.one.context.getBean(WriteAdmissionDigests::class.java)
+        directory = BusinessLiveInstallation(database, digests, pair.key, PROVIDER)
+        installation = OauthLiveInstallation(harness.migrator, pair.script, PROVIDER)
+        off = boot("off", LiveRegistryApp.Shape(OauthLiveApp.BASE_URL, ROOMY))
+        on = boot("on", OauthLiveApp.shape(null, ROOMY))
+        business = boot("business", OauthLiveApp.shape(null, ROOMY + ("datapipelines.business.enabled" to "true")))
     }
 
     @AfterAll
@@ -81,6 +95,8 @@ class OauthPublicContractE2eTest {
         if (::off.isInitialized) off.context.close()
         if (::on.isInitialized) on.context.close()
         if (::business.isInitialized) business.context.close()
+        if (::directory.isInitialized) directory.close()
+        pair.close()
     }
 
     @Test
@@ -159,24 +175,109 @@ class OauthPublicContractE2eTest {
         preflight(on, ORIGIN).origin shouldBe null
     }
 
-    @Test
-    fun `without an activation an authorization is returned as unavailable, a token is refused, and nothing is written`() {
-        val registered = OauthLiveInstallation(harness.migrator, OauthLiveScript(), SEEDED_PROVIDER)
-        val client = OauthLiveClient(registered.browser, on.port)
-        // The return address is verified, so the application learns it from the answer and not from a page of this origin.
-        val authorize = client.authorize()
-        authorize.statusCode shouldBe FOUND
-        OauthLiveClient.returned(authorize.header("Location")) shouldBe
-            mapOf("error" to "temporarily_unavailable", "state" to OauthLiveClient.STATE, "iss" to OauthLiveApp.BASE_URL)
-        // An unregistered client has no verified return: it is refused here, before anything else is asked.
-        OauthLiveClient(UUID.randomUUID(), on.port).authorize().statusCode shouldBe BAD_REQUEST
-        // No code can exist here, so an invented one is an ordinary refusal of a registered client.
-        val token = client.redeem("A".repeat(SECRET_CHARS))
-        token.statusCode shouldBe BAD_REQUEST
-        token.jsonPath().getString("error") shouldBe "invalid_grant"
-        listOf("oauth_attempts", "oauth_codes", "oauth_grants", "oauth_revocations").forEach { table ->
-            withClue(table) { harness.migrator.queryForObject("SELECT count(*) FROM public.$table", Int::class.java) shouldBe 0 }
+    // ------------------------------------------------------------------ what an activated server would have done
+
+    @ParameterizedTest
+    @MethodSource("systemRequests")
+    fun `a System request answers as unavailable on a stock server and changes nothing, and succeeds on an activated one`(
+        request: InactiveRequest,
+    ) {
+        proves(request, listOf(on, business))
+    }
+
+    @ParameterizedTest
+    @MethodSource("businessRequests")
+    fun `a Business request answers as unavailable on a stock server and changes nothing, and succeeds on an activated one`(
+        request: InactiveRequest,
+    ) {
+        proves(request, listOf(business))
+    }
+
+    fun systemRequests(): List<InactiveRequest> = InactiveSystemRequests(pair, installation).all()
+
+    fun businessRequests(): List<InactiveRequest> = InactiveBusinessRequests(pair, directory, signIns).all()
+
+    private fun proves(
+        request: InactiveRequest,
+        stock: List<LivePeer>,
+    ) {
+        stock.forEach { server ->
+            withClue(server.name) {
+                val answer = stores.unchanged(request.spent) { request.send(server) }
+                request.refused(answer)
+                InactiveAnswers.nothingOfValue(answer)
+            }
         }
+        request.active(request.send(pair.one))
+    }
+
+    /** What #1294 will ask for a live session, at the port it will ask through. */
+    @Test
+    fun `a stock server gives a live Business session no resource token`() {
+        val app = directory.application()
+        val opened = app.open(pair.one.port, signIns.opening(app, directory.member(app)))
+        val session = signIns.session(pair.one, app, opened)
+
+        stores.unchanged {
+            BusinessLiveSignIns.issuer(business).resourceGrants.issue(session).shouldBeInstanceOf<ResourceGrantOutcome.Impaired>()
+        }
+        BusinessLiveSignIns.issuer(pair.one).resourceGrants.issue(session).shouldBeInstanceOf<ResourceGrantOutcome.Active>()
+    }
+
+    /** The session's own logout is #1294's: until then nobody handles its path. */
+    @Test
+    fun `the Business session logout has no handler, and is answered as with the issuer off`() {
+        EntryDiscovery.handlerMethods(business.context).filter { it.pattern.trimEnd('/') == LOGOUT } shouldBe emptyList()
+        val expected = probe(off, "POST", LOGOUT)
+        expected.statusCode() shouldBeIn ABSENT
+        listOf(on, business).forEach { seen(probe(it, "POST", LOGOUT)) shouldBe seen(expected) }
+    }
+
+    @Test
+    fun `an unregistered client is refused here and an invented code is refused as one, with no issuer active`() {
+        // An unregistered client has no verified return: it is refused here, before anything else is asked.
+        stores.unchanged { OauthLiveClient(UUID.randomUUID(), on.port).authorize().statusCode shouldBe BAD_REQUEST }
+        val invented = stores.unchanged { OauthLiveClient(installation.browser, on.port).redeem("A".repeat(SECRET_CHARS)) }
+        OauthAnswers.refused(invented) shouldBe OauthAnswers.INVALID_GRANT
+    }
+
+    /**
+     * A management sign-out stays what it is without an issuer: it ends the sign-in and leaves that sign-in's own receipt.
+     * What was issued under it is closed only by a server that can settle it, and until then the receipt says so.
+     */
+    @Test
+    fun `a stock sign-out closes no grant itself, and leaves the one receipt an activated server settles`() {
+        val idle = LivePerson(pair, installation)
+        val holder = LivePerson(pair, installation)
+        val token = OauthAnswers.accessToken(holder.at.redeem(holder.code()))
+        listOf(idle to listOf("sign_in_closure SETTLED"), holder to listOf("sign_in_closure PENDING")).forEach { (person, receipts) ->
+            stores.unchanged(spent = "public.oauth_revocations") {
+                person.browser.signOut(business.port).statusCode shouldBe FOUND
+            }
+            person.receipts() shouldBe receipts
+        }
+        holder.grants("ACTIVE") shouldBe 1
+
+        pair.one.maintain()
+
+        holder.receipts() shouldBe listOf("sign_in_closure SETTLED")
+        holder.grants("ACTIVE") shouldBe 0
+        installation.count("oauth_grants", "id = '${OauthLiveClient.claims(token)["jti"]}' AND state = 'REVOKED'") shouldBe 1
+    }
+
+    @Test
+    fun `the recovery turn of a stock server leaves an accepted key command to an activated one`() {
+        val service = installation.service()
+        val kid = OauthLiveKeys.kidOf(OauthAnswers.accessToken(service.token(pair.one.port, pair.address())))
+        val keys = OauthLiveKeys(pair, harness.migrator)
+        val command = keys.rotation(kid)
+        keys.submit(command).shouldBeInstanceOf<IssuerKeyOutcome.Pending>()
+
+        stores.unchanged { listOf(on, business).forEach { it.context.getBean(WriteRecoveryScheduler::class.java).sweep() } }
+        keys.status(command).shouldBeInstanceOf<IssuerKeyOutcome.Pending>()
+
+        pair.one.recover()
+        keys.status(command).shouldBeInstanceOf<IssuerKeyOutcome.Applied>()
     }
 
     @Test
@@ -202,15 +303,19 @@ class OauthPublicContractE2eTest {
 
     // ------------------------------------------------------------------ the applications
 
-    private fun boot(shape: LiveRegistryApp.Shape): App {
-        val live = LiveRegistryApp(database, key, emptyList(), shape = shape)
-        return App(live.port, live.started())
+    private fun boot(
+        name: String,
+        shape: LiveRegistryApp.Shape,
+    ): LivePeer {
+        val provider = LiveRegistryApp.Provider(PROVIDER, pair.idp.issuer(PROVIDER), PROVIDER_CLIENT)
+        val live = LiveRegistryApp(database.named(name), pair.key, listOf(provider), shape = shape)
+        return LivePeer(name, live.port, live.started())
     }
 
-    private fun installed(row: Row): List<App> = if (row in businessOnly) listOf(business) else listOf(on, business)
+    private fun installed(row: Row): List<LivePeer> = if (row in businessOnly) listOf(business) else listOf(on, business)
 
     private fun preflight(
-        app: App,
+        app: LivePeer,
         origin: String,
     ): Preflight {
         val request =
@@ -228,7 +333,7 @@ class OauthPublicContractE2eTest {
     }
 
     /** The filters of every security chain of [app], in order; the issuer's own chains come first. */
-    private fun managementFilters(app: App): List<List<String>> =
+    private fun managementFilters(app: LivePeer): List<List<String>> =
         EntryRuntime
             .securityChain(app.context)
             .groupBy { it.name.substringBefore(" #") }
@@ -237,7 +342,7 @@ class OauthPublicContractE2eTest {
 
     /** Sent by the JDK's client, which keeps the path exactly as it is written here. */
     private fun probe(
-        app: App,
+        app: LivePeer,
         method: String,
         path: String,
     ): HttpResponse<String> {
@@ -329,7 +434,9 @@ class OauthPublicContractE2eTest {
         const val HEADER_LINES = 2
         const val COLUMNS = 8
         const val OAUTH_CHAINS = 2
-        const val SEEDED_PROVIDER = "idp-example"
+        const val LOGOUT = "/api/business/v1/logout"
+        const val PROVIDER = "contract"
+        const val PROVIDER_CLIENT = "public-contract-client"
         const val SECRET_CHARS = 43
         const val OK = 200
         const val FOUND = 302
@@ -341,6 +448,11 @@ class OauthPublicContractE2eTest {
         /** How management answers a path nobody registered to an anonymous caller. */
         val ABSENT = setOf(302, 401, 403, 404)
         val METHODS = listOf("GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS")
-        val ROOMY = mapOf("datapipelines.auth.oauth.authorize-per-ip" to "1000", "datapipelines.auth.rate-limit.login-per-minute" to "1000")
+        val ROOMY =
+            mapOf(
+                "datapipelines.auth.oauth.authorize-per-ip" to "1000",
+                "datapipelines.auth.oauth.token-per-client" to "1000",
+                "datapipelines.auth.rate-limit.login-per-minute" to "1000",
+            )
     }
 }
