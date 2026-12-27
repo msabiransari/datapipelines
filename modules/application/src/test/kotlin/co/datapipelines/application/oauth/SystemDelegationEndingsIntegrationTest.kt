@@ -1,5 +1,10 @@
 package co.datapipelines.application.oauth
 
+import co.datapipelines.auth.AuditLogger
+import co.datapipelines.auth.MfaFactorReset
+import co.datapipelines.auth.MfaFactorResetHooksConfiguration
+import co.datapipelines.auth.MfaRepository
+import co.datapipelines.auth.MfaService
 import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.OauthError
 import co.datapipelines.auth.oauth.TokenOutcome
@@ -7,11 +12,16 @@ import co.datapipelines.authorization.DelegationWithdrawalOutcome
 import co.datapipelines.authorization.OauthGrantReference
 import co.datapipelines.authorization.RegistrySide
 import co.datapipelines.authorization.SystemGrantVerdict
+import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.Test
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
+import java.security.MessageDigest
 import java.time.Instant
+import java.util.HexFormat
 import java.util.UUID
 
 /**
@@ -19,6 +29,53 @@ import java.util.UUID
  * redemption, exchange and use (#1239 §A.2; client-administration R4).
  */
 class SystemDelegationEndingsIntegrationTest {
+    /** #1239 round 3, A3: a sign-in without a code ends its delegation at a logout and at a reset, each in its own run. */
+    @Test
+    fun `a logout or a reset ends what a sign-in without a code delegated`() {
+        val endings =
+            listOf<Pair<String, (SystemDelegationWorld) -> Unit>>(
+                "the member signs out" to { w -> w.base.signOut(w.signIn) },
+                "the member's factor is reset" to { w -> w.reset() },
+            )
+        endings.forEach { (name, end) ->
+            SystemDelegationWorld(withoutCode = true).use { world ->
+                val code = world.pickupCode()
+                val subject = world.subject().subjectToken
+                val delegated = world.exchange(subject).shouldBeInstanceOf<TokenOutcome.Issued>().accessToken
+                withClue("before: $name") { world.verify(delegated).shouldBeInstanceOf<SystemGrantVerdict.Active>() }
+                end(world)
+                withClue("after: $name") {
+                    world.authorize().shouldBeInstanceOf<AuthorizeOutcome.Return>().error shouldBe OauthError.ACCESS_DENIED
+                    world.token(world.redemption(code)) shouldBe SystemDelegationWorld.REFUSED
+                    world.exchange(subject) shouldBe SystemDelegationWorld.REFUSED
+                    (world.verify(delegated) is SystemGrantVerdict.Active) shouldBe false
+                    world.base.count("oauth_system_ceremonies", "id = '${world.signIn.pin.ceremonyId}' AND state = 'CLOSED'") shouldBe 1
+                }
+            }
+        }
+    }
+
+    /** The shipped assisted recovery of the member's factor, with the shipped hook list, in one transaction. */
+    private fun SystemDelegationWorld.reset() {
+        val jdbc = base.fixture.jdbc
+        val hooks = MfaFactorResetHooksConfiguration().let { listOf(it.oauthFactorResetHook(it.systemSignInClosing(jdbc))) }
+        val now = Instant.now()
+        val digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(UUID.randomUUID().toString().toByteArray()))
+        TransactionTemplate(DataSourceTransactionManager(requireNotNull(jdbc.jdbcTemplate.dataSource))).executeWithoutResult {
+            MfaFactorReset.executeInTransaction(
+                repository = MfaRepository(jdbc),
+                auditLogger = AuditLogger(jdbc, ObjectMapper()),
+                resetHooks = hooks,
+                targetMemberId = base.member,
+                actorUserId = null,
+                issuedVia = MfaService.ISSUED_VIA_ADMIN_RECOVERY,
+                tokenDigest = digest,
+                now = now,
+                expiresAt = now.plusSeconds(RESET_SECONDS),
+            )
+        }
+    }
+
     @Test
     fun `whatever a delegation stands on refuses its next step from the moment it ends`() {
         ENDINGS.forEach { (name, end) ->
@@ -142,6 +199,7 @@ class SystemDelegationEndingsIntegrationTest {
 
     private companion object {
         const val SHORT_SECONDS = 90L
+        const val RESET_SECONDS = 900L
         const val BACKEND_DISABLED = "the backend is disabled"
         const val BACKEND_KEY_RETIRED = "the backend's key is retired"
 

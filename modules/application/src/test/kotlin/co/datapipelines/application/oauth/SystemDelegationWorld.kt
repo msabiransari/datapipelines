@@ -1,11 +1,18 @@
 package co.datapipelines.application.oauth
 
+import co.datapipelines.auth.LoginMethod
+import co.datapipelines.auth.ManagementMfaMode
+import co.datapipelines.auth.MemberAuthenticator
+import co.datapipelines.auth.MfaRepository
+import co.datapipelines.auth.SystemSignInOpener
 import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.AuthorizeRequest
 import co.datapipelines.auth.oauth.DelegationSelectors
 import co.datapipelines.auth.oauth.NewSystemConsentFamily
 import co.datapipelines.auth.oauth.OauthError
 import co.datapipelines.auth.oauth.PresentedSignIn
+import co.datapipelines.auth.oauth.SignInPin
+import co.datapipelines.auth.oauth.SystemCeremonyRepository
 import co.datapipelines.auth.oauth.SystemConsentFamilyRepository
 import co.datapipelines.auth.oauth.TokenOutcome
 import co.datapipelines.auth.oauth.TokenRequest
@@ -24,6 +31,7 @@ import co.datapipelines.authorization.WriteChannel
 import com.nimbusds.jose.jwk.RSAKey
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator
 import com.nimbusds.jwt.SignedJWT
+import java.time.Duration
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.UUID
@@ -55,15 +63,34 @@ internal class ScriptedConsents : SystemDelegationConsents {
  * A [SystemOauthWorld] with one delegation backend and one member who is signed in through the browser application and
  * confirmed that the backend may run one operation on one resource for them.
  */
-internal class SystemDelegationWorld : AutoCloseable {
-    val base = SystemOauthWorld()
-    val signIn: PresentedSignIn = base.signIn()
+internal class SystemDelegationWorld(
+    /**
+     * #1239 round 3: the member signed in without a code at a local installation, where an authenticator is not required. Its
+     * record holds the revocation epoch the sign-in read (1: the member's active authenticator, never challenged), and
+     * replicas A and B do not require an authenticator; [requiring] is the same installation's application that does.
+     */
+    withoutCode: Boolean = false,
+) : AutoCloseable {
+    val base = SystemOauthWorld(mode = if (withoutCode) ManagementMfaMode.NOT_REQUIRED else ManagementMfaMode.REQUIRED)
+    val requiring by lazy { base.Replica(true, ManagementMfaMode.REQUIRED) }
+    val signIn: PresentedSignIn = if (withoutCode) signInWithoutCode() else base.signIn()
     val resourceId: UUID = UUID.randomUUID()
     val backend: UUID = backend()
 
     /** The member's own bearer; minting it created the originating authorities the confirmation rests on. */
     val memberBearer: String = base.memberBearer(signIn)
     val consent: LockedSystemConsent = confirm(backend)
+
+    /** A sign-in that verified no code, recorded by the shipped opener with the account it proved. */
+    private fun signInWithoutCode(): PresentedSignIn {
+        val epoch = MemberAuthenticator.revocationEpoch(MfaRepository(base.fixture.jdbc).findAuthenticator(base.member))
+        val opener = SystemSignInOpener(SystemCeremonyRepository(base.fixture.jdbc), SystemOauthWorld.ORIGIN, Duration.ofHours(8))
+        val record = opener.openWithoutFactor(base.member, LoginMethod.PWD, null, epoch, Instant.now())
+        return PresentedSignIn(SignInPin(base.member, record.id, null, epoch), LoginMethod.PWD, null, null)
+    }
+
+    /** What [requiring] answers for the same request: it reads the session as absent, as its request filter does. */
+    fun authorizeAtRequiring(request: AuthorizeRequest = pickupRequest()): AuthorizeOutcome = requiring.backend.authorize(request, null)
 
     /** Another delegation backend that the member also admitted, with a key of its own under the same name. */
     fun backend(key: RSAKey = BACKEND_KEY): UUID {

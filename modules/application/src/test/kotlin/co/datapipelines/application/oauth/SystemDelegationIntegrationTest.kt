@@ -126,6 +126,69 @@ class SystemDelegationIntegrationTest {
         }
     }
 
+    /**
+     * #1239 round 3, A3: a member signed in without a code delegates end to end where an authenticator is not required. Before
+     * each local success the requiring application gets the same still-valid input (a fresh backend assertion for each
+     * exchange), mints nothing and leaves the family's generation and current subject as they were.
+     */
+    @Test
+    fun `a member signed in without a code delegates end to end where MFA is not required, and the requiring app mints nothing`() {
+        SystemDelegationWorld(withoutCode = true).use { world ->
+            val base = world.base
+            val record = world.signIn.pin.ceremonyId
+            base.count("oauth_system_ceremonies", "id = '$record' AND factor_epoch IS NULL AND revocation_epoch = 1") shouldBe 1
+            fun family() =
+                base.owner.queryForMap(
+                    "SELECT generation, subject_token_id, state, expires_at FROM public.oauth_families WHERE id = ?",
+                    world.consent.familyId,
+                )
+            val opened = family()
+
+            reasonsDuring {
+                world.authorizeAtRequiring().shouldBeInstanceOf<AuthorizeOutcome.Return>().error shouldBe OauthError.ACCESS_DENIED
+            } shouldBe listOf("pickup_without_sign_in")
+            base.count("oauth_codes", "ceremony_id = '$record' AND purpose = '$PICKUP'") shouldBe 0
+            val code = world.pickupCode()
+            base.count("oauth_codes", "ceremony_id = '$record' AND purpose = '$PICKUP' AND revocation_epoch = 1") shouldBe 1
+
+            reasonsDuring {
+                world.requiring.backend.token(world.redemption(code), "corr-1239") shouldBe SystemDelegationWorld.REFUSED
+            } shouldBe listOf("sign_in_not_live")
+            base.count("oauth_codes", "ceremony_id = '$record' AND purpose = '$PICKUP' AND state = 'ISSUED'") shouldBe 1
+            family() shouldBe opened
+            val subject = world.token(world.redemption(code)).shouldBeInstanceOf<TokenOutcome.Subject>()
+            val picked = family()
+
+            reasonsDuring {
+                world.requiring.backend.token(exchangeOf(world, subject.subjectToken), "corr-1239") shouldBe SystemDelegationWorld.REFUSED
+            } shouldBe listOf("sign_in_not_live")
+            family() shouldBe picked
+            base.count("oauth_grants", "ceremony_id = '$record' AND grant_type = 'token_exchange'") shouldBe 0
+            val delegated = world.exchange(subject.subjectToken).shouldBeInstanceOf<TokenOutcome.Issued>().accessToken
+            base.count("oauth_grants", "ceremony_id = '$record' AND grant_type = 'token_exchange' AND revocation_epoch = 1") shouldBe 1
+            listOf("oauth_codes", "oauth_families", "oauth_grants").forEach { table ->
+                withClue(table) { base.count(table, "ceremony_id = '$record' AND (factor_epoch IS NOT NULL OR revocation_epoch <> 1)") shouldBe 0 }
+            }
+
+            SystemGrantVerification(world.requiring.parts).verify(delegated, SystemOauthWorld.RESOURCE, world.target(), SystemDelegationWorld.ACTION) shouldBe
+                SystemGrantVerdict.Refused("sign_in_not_live")
+            world.verify(delegated).shouldBeInstanceOf<SystemGrantVerdict.Active>()
+            world.claims(delegated).subject shouldBe base.member.toString()
+
+            val second = world.subject()
+            second.generation shouldBe 2
+            world.verify(delegated) shouldBe SystemGrantVerdict.Refused("generation_replaced")
+            family()["expires_at"] shouldBe opened["expires_at"]
+        }
+    }
+
+    private val PICKUP = "system_delegation_pickup"
+
+    private fun exchangeOf(
+        world: SystemDelegationWorld,
+        subjectToken: String,
+    ) = TokenRequest.Exchange(null, world.assertion(), subjectToken, SystemOauthWorld.RESOURCE, null, null)
+
     @Test
     fun `a new pickup replaces the old generation everywhere and extends nothing`() {
         SystemDelegationWorld().use { world ->

@@ -162,6 +162,8 @@ internal class ScriptedSide :
  */
 internal class SystemOauthWorld(
     active: Boolean = true,
+    /** Whether replicas A and B require an authenticator at sign-in (#1417); the default is the shipped "required". */
+    mode: ManagementMfaMode = ManagementMfaMode.REQUIRED,
 ) : AutoCloseable {
     val owner = SharedPostgres.ownerJdbc
 
@@ -197,8 +199,8 @@ internal class SystemOauthWorld(
         seedService()
         admit(browser, member, workspace, listOf(action(READ), action(WRITE)))
         admit(service, serviceUser, workspace, listOf(action(READ)))
-        replicaA = Replica(active)
-        replicaB = Replica(active)
+        replicaA = Replica(active, mode)
+        replicaB = Replica(active, mode)
     }
 
     /**
