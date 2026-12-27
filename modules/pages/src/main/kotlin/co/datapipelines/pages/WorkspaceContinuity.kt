@@ -1,5 +1,8 @@
 package co.datapipelines.pages
 
+import co.datapipelines.pages.witness.WitnessIdentity
+import co.datapipelines.pages.witness.WorkspacePrefix
+import co.datapipelines.typesystem.DatapipelinesException
 import java.util.UUID
 
 /** A successor installation cannot reuse an old workspace's receipts. */
@@ -136,3 +139,63 @@ internal fun WorkspaceReservation.decide(
 /** Cancellation consumes the reserved sequence without changing membership. */
 internal fun WorkspaceReservation.cancelledMarker(): MetadataMarker =
     predecessor.markers.metadata.copy(committedSequence = target.metadata.committedSequence)
+
+/** A nonmember is a positive observation at a verified enrollment, never a fallback from failed replay. */
+@ConsistentCopyVisibility
+data class WorkspaceReadPin internal constructor(
+    val scope: ContinuityScope,
+    val identity: WitnessIdentity,
+    val epoch: Long,
+    val ready: ContinuityPin?,
+)
+
+/** Both witness probes run outside the participant snapshots, including on a verified empty history. */
+class WorkspaceContinuity(
+    private val installation: UUID,
+    private val history: (ContinuityScope) -> WorkspacePrefix,
+    private val metadata: (ContinuityScope) -> Map<UUID, MetadataMarker?>,
+    private val content: (ContinuityScope, StoreParticipant) -> ContentMarker? = { _, _ -> null },
+) {
+    fun pin(workspace: UUID): WorkspaceReadPin =
+        try {
+            val scope = ContinuityScope(installation, workspace)
+            val before = inspect(scope)
+            val snapshot = metadata(scope)
+            val selected = before.ready?.markers
+            val store = selected?.metadata?.store
+            val remote = store?.let { content(scope, it) }
+            val after = inspect(scope)
+            if (before != after) unavailable()
+            if (selected == null) {
+                if (snapshot.containsKey(workspace)) hold()
+            } else if (selected.metadata != snapshot[workspace] || selected.content != remote) {
+                hold()
+            }
+            before
+        } catch (failure: DatapipelinesException) {
+            throw failure
+        } catch (_: Exception) {
+            unavailable()
+        }
+
+    fun revalidate(expected: WorkspaceReadPin) {
+        if (pin(expected.scope.workspaceId) != expected) unavailable()
+    }
+
+    private fun inspect(scope: ContinuityScope): WorkspaceReadPin {
+        val state = history(scope)
+        check(state.scope == scope && state.deployment.identity.installation == installation)
+        val selected =
+            when (state.state) {
+                WorkspacePrefix.State.UNUSED -> null
+                WorkspacePrefix.State.READY -> ContinuityPin(checkNotNull(state.position), checkNotNull(state.markers))
+                WorkspacePrefix.State.PENDING -> unavailable()
+                WorkspacePrefix.State.HELD, WorkspacePrefix.State.RETIRED -> hold()
+            }
+        return WorkspaceReadPin(scope, state.deployment.identity, state.deployment.fence, selected)
+    }
+
+    private fun hold(): Nothing = throw DatapipelinesException(PagesErrorCodes.PAGE_RECOVERY_HOLD, "Workspace admission held")
+
+    private fun unavailable(): Nothing = throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Workspace admission unavailable")
+}

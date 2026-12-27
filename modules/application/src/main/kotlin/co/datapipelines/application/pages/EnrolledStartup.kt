@@ -2,6 +2,7 @@ package co.datapipelines.application.pages
 
 import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.ServingParticipants
+import co.datapipelines.pages.WorkspaceContinuity
 import co.datapipelines.pages.witness.PostgresWitness
 import co.datapipelines.pages.witness.ServingAdmission
 import co.datapipelines.pages.witness.ServingReceipt
@@ -31,17 +32,7 @@ class EnrolledStartup(
         metadata: JdbcOperations,
         verifyInventory: () -> Unit,
     ): WitnessHead {
-        val proof = ServingReceipt.read(registry, installation, target.location)
-        val admission =
-            ServingAdmission(
-                registry,
-                proof.pin,
-                proof.identity,
-                proof.witness,
-                proof.epoch,
-                proof.admission,
-                replay(proof),
-            )
+        val admission = checkedAdmission()
         val participants =
             ServingParticipants {
                 checkNotNull(metadata.execute(ConnectionCallback { db -> ServingParticipants.captured(db, installation) }))
@@ -50,6 +41,44 @@ class EnrolledStartup(
             verifyInventory()
             participants.verify(admission, record, head)
         }
+    }
+
+    private val boot by lazy { ServingReceipt.read(registry, installation, target.location) }
+
+    fun continuity(
+        fleet: PagesCapabilities,
+        metadata: JdbcOperations,
+    ): WorkspaceContinuity =
+        WorkspaceContinuity(
+            installation,
+            { scope ->
+                val admission = checkedAdmission()
+                val tip = admission.verify(fleet) { _, _ -> }
+                admission.prefix(scope, tip)
+            },
+            { scope ->
+                checkNotNull(
+                    metadata.execute(
+                        ConnectionCallback { db -> ServingParticipants.captured(db, installation, scope.workspaceId) },
+                    ),
+                )
+            },
+        )
+
+    private fun checkedAdmission(): ServingAdmission {
+        val proof = ServingReceipt.read(registry, installation, target.location)
+        check(proof.pin == boot.pin && proof.identity == boot.identity && proof.epoch == boot.epoch)
+        check(proof.admission == boot.admission && proof.role == boot.role && proof.primary == boot.primary)
+        check(proof.participantPrimaries == boot.participantPrimaries)
+        return ServingAdmission(
+            registry,
+            proof.pin,
+            proof.identity,
+            proof.witness,
+            proof.epoch,
+            proof.admission,
+            replay(proof),
+        )
     }
 
     private fun replay(receipt: ServingReceipt): ((WitnessEntry) -> Unit) -> WitnessHead =

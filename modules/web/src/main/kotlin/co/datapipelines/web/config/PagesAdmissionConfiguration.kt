@@ -77,7 +77,8 @@ class PagesAdmissionConfiguration {
     fun designBrowser(
         jdbc: NamedParameterJdbcTemplate,
         guard: AuthoringGuard,
-    ): DesignBrowser = DesignBrowser(jdbc.jdbcOperations, guard.developmentPosture)
+        compatibility: DesignCompatibility,
+    ): DesignBrowser = DesignBrowser(jdbc.jdbcOperations, guard.developmentPosture, compatibility.continuity)
 
     @Bean
     @org.springframework.context.annotation.DependsOn("designCompatibility")
@@ -107,16 +108,20 @@ class PagesAdmissionConfiguration {
         staged: PromotionStagedVersionRepository,
     ): DesignCompatibility {
         val supported = startup.verified()
-        val admission = DesignCompatibility(supported)
-        if (startup.enrolled) {
-            val pins = checkNotNull(properties.enrollment())
-            val custody = EnrolledStartup(pins.installation, pins.target, pins.file)
-            custody.verify(supported, jdbc.jdbcOperations) { admission.verifyRetained(jdbc.jdbcOperations, staged) }
-        } else {
-            check(properties.enrollment() == null)
-            admission.verifyStock(jdbc.jdbcOperations)
-            admission.verifyRetained(jdbc.jdbcOperations, staged)
-        }
+        val admission =
+            if (startup.enrolled) {
+                val pins = checkNotNull(properties.enrollment())
+                val authority = EnrolledStartup(pins.installation, pins.target, pins.file)
+                val enrolled = DesignCompatibility(supported, authority.continuity(supported, jdbc.jdbcOperations))
+                authority.verify(supported, jdbc.jdbcOperations) { enrolled.verifyRetained(jdbc.jdbcOperations, staged) }
+                enrolled
+            } else {
+                check(properties.enrollment() == null)
+                DesignCompatibility(supported).also {
+                    it.verifyStock(jdbc.jdbcOperations)
+                    it.verifyRetained(jdbc.jdbcOperations, staged)
+                }
+            }
         return admission
     }
 }

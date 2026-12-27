@@ -29,8 +29,11 @@ class PostgresDesignRepositoryIntegrationTest {
                 sql.execute("INSERT INTO sites VALUES ('$site', '$workspace', 'Directory', false, 1, '{}', '{}', NULL)")
             }
             ServingParticipants.captured(db, identity.installationId) shouldBe mapOf(workspace to null)
+            ServingParticipants.captured(db, identity.installationId, UUID.randomUUID()).isEmpty() shouldBe true
+            ServingParticipants.captured(db, identity.installationId, workspace) shouldBe mapOf(workspace to null)
             val journal = WorkspaceJournal(db)
             journal.initialize(identity)
+            ServingParticipants.captured(db, identity.installationId, workspace) shouldBe mapOf(workspace to journal.observe(identity))
             ServingParticipants.captured(db, identity.installationId) shouldBe mapOf(workspace to journal.observe(identity))
             shouldThrow<IllegalStateException> { ServingParticipants.captured(db, UUID.randomUUID()) }
             OperationalInventory.requiresEnrollment(OperationalInventory.populated(db)) shouldBe true

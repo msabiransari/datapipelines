@@ -14,6 +14,7 @@ import co.datapipelines.pages.OperationalInventory
 import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PortableDesign
+import co.datapipelines.pages.WorkspaceContinuity
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
@@ -22,6 +23,7 @@ import java.util.Locale
 /** Compile the same requirements for admission and for edits, including dormant historical versions. */
 class DesignCompatibility(
     private val fleet: PagesCapabilities,
+    val continuity: WorkspaceContinuity? = null,
 ) : DesignAdmission {
     /** Deployment history must independently establish stock eligibility before this local check. */
     fun verifyStock(jdbc: JdbcOperations) {

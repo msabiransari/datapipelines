@@ -38,7 +38,11 @@ import co.datapipelines.pages.PagesPresentations
 import co.datapipelines.pages.PortableDesign
 import co.datapipelines.pages.PostgresDesignRepository
 import co.datapipelines.pages.RefusingProtectedSelectionPort
+import co.datapipelines.pages.WorkspaceContinuity
+import co.datapipelines.pages.witness.DirectoryWitness
 import co.datapipelines.pages.witness.WitnessCoordinates
+import co.datapipelines.pages.witness.WitnessIdentity
+import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.pipeline.NavigationRequest
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineRepository
@@ -123,6 +127,34 @@ class DesignCommandsPostgresTest {
         landed shouldBe preview
         landed.currentVersion shouldBe 1
         return commands.portable(address, 1)
+    }
+
+    @Test
+    fun `a held enrollment rejects a previously readable projection without disturbing the stock reader`() {
+        release(shape, shapeBody)
+        release(page, faq)
+        val authorityId = WitnessIdentity(UUID.randomUUID(), UUID.randomUUID())
+        val root = Files.createDirectory(protectedDirectory.resolve("history"))
+        Files.createFile(root.resolve("writer.lock"))
+        val history = DirectoryWitness(root, authorityId)
+        history.provision(1L, "enrolled".toByteArray())
+        val independent = WorkspaceAuthority(history)
+        val continuity = WorkspaceContinuity(authorityId.installation, independent::observe, { emptyMap() })
+        val browser = DesignBrowser(jdbc, true, continuity)
+        val request = NavigationRequest(sender, ReadLens.Everything, "", "", null)
+        val stable = history.read().head
+        browser.navigation(request).single().id shouldBe page.id
+        browser.count(sender) shouldBe 1
+        history.read().head shouldBe stable
+        val scope = continuity.pin(sender).scope
+        val closed = independent.close(independent.observe(scope))
+        shouldThrow<DatapipelinesException> { browser.navigation(request) }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+        shouldThrow<DatapipelinesException> { browser.count(sender) }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+        val failure = shouldThrow<DatapipelinesException> { browser.admitted(sender, page.kind, emptyMap()) }
+        failure.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+        history.read().head shouldBe closed.deployment
+        browser.count(receiver) shouldBe 0
+        DesignBrowser(jdbc, true).navigation(request).single().id shouldBe page.id
     }
 
     @Test

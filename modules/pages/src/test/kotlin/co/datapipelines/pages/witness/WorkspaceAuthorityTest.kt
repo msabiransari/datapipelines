@@ -3,8 +3,11 @@ package co.datapipelines.pages.witness
 import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.MetadataMarker
 import co.datapipelines.pages.OperationOutcome
+import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.ParticipantMarkers
+import co.datapipelines.pages.WorkspaceContinuity
 import co.datapipelines.pages.WorkspaceReceipt
+import co.datapipelines.typesystem.DatapipelinesException
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.BeforeEach
@@ -26,6 +29,53 @@ class WorkspaceAuthorityTest {
     fun enroll() {
         Files.createFile(directory.resolve("writer.lock"))
         store.provision(1L, "enrolled".toByteArray())
+    }
+
+    @Test
+    fun `verified absence survives an ordinary read but never a hold or interrupted first use`() {
+        var snapshot = emptyMap<UUID, MetadataMarker?>()
+        val service = WorkspaceContinuity(scope.installationId, authority::observe, { snapshot })
+        val original = store.read().head
+        val absent = service.pin(scope.workspaceId)
+        absent.ready shouldBe null
+        service.revalidate(absent)
+        store.read().head shouldBe original
+        snapshot = mapOf(scope.workspaceId to null)
+        shouldThrow<DatapipelinesException> { service.pin(scope.workspaceId) }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+        snapshot = emptyMap()
+        val member = authority.join(authority.observe(scope))
+        shouldThrow<DatapipelinesException> { service.pin(scope.workspaceId) }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+        snapshot = mapOf(scope.workspaceId to checkNotNull(member.markers).metadata)
+        shouldThrow<DatapipelinesException> { service.revalidate(absent) }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+        service.pin(scope.workspaceId).ready shouldBe authority.ready(scope)
+        val unused = ContinuityScope(identity.installation, UUID.randomUUID())
+        authority.close(authority.observe(unused))
+        shouldThrow<DatapipelinesException> { service.pin(unused.workspaceId) }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+    }
+
+    @Test
+    fun `a change on the second observation invalidates the projection before disclosure`() {
+        val initial = authority.join(authority.observe(scope))
+        val zero = checkNotNull(initial.markers).metadata
+        var pending = false
+        val service =
+            WorkspaceContinuity(scope.installationId, authority::observe, {
+                if (pending) {
+                    val target = ParticipantMarkers(zero.copy(committedSequence = 1L), null)
+                    authority.reserve(initial, UUID.randomUUID(), target)
+                }
+                mapOf(scope.workspaceId to zero)
+            })
+        val exact = service.pin(scope.workspaceId)
+        service.revalidate(exact)
+        pending = true
+        shouldThrow<DatapipelinesException> { service.revalidate(exact) }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+        pending = false
+        val fenced = authority.observe(scope)
+        val operation = checkNotNull(fenced.pending)
+        val marker = operation.target.metadata
+        authority.settle(fenced, WorkspaceReceipt(operation.operationId, marker, OperationOutcome.COMMITTED), operation.target)
+        shouldThrow<DatapipelinesException> { service.revalidate(exact) }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
     }
 
     @Test

@@ -41,7 +41,9 @@ class ServingParticipants(
         fun captured(
             db: Connection,
             installation: UUID,
+            selected: UUID? = null,
         ): Map<UUID, MetadataMarker?> {
+            val condition = if (selected == null) "" else " WHERE w.workspace_id = ?"
             val sql =
                 """
                 SELECT w.workspace_id, m.installation_id, m.committed_sequence, m.metadata_epoch,
@@ -51,10 +53,11 @@ class ServingParticipants(
                     UNION SELECT workspace_id FROM public.sites
                     UNION SELECT workspace_id FROM public.site_content_stores
                   ) w
-                  LEFT JOIN public.site_continuity m USING (workspace_id)
+                  LEFT JOIN public.site_continuity m USING (workspace_id)$condition
                 """.trimIndent()
-            return db.createStatement().use { query ->
-                query.executeQuery(sql).use { rows ->
+            return db.prepareStatement(sql).use { query ->
+                if (selected != null) query.setObject(1, selected)
+                query.executeQuery().use { rows ->
                     buildMap {
                         while (rows.next()) {
                             val workspace = rows.getObject("workspace_id", UUID::class.java)
