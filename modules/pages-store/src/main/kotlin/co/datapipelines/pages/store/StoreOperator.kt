@@ -30,6 +30,10 @@ internal class StoreOperator(
         args: Array<String>,
     ): String {
         if (action is StoreAction.Enroll) require(action.installation == profile.installation)
+        if (action is StoreAction.Retire && Files.exists(registry, NOFOLLOW_LINKS)) {
+            require(action.installation == profile.installation)
+            return retire()
+        }
         val record = existing()
         if (action is StoreAction.Enroll) {
             return enroll(record)
@@ -56,6 +60,20 @@ internal class StoreOperator(
         }
         throw StoreRefusal(StoreFailure.UNAVAILABLE)
     }
+
+    private fun retire(): String =
+        try {
+            val expected = checkNotNull(authority.registry)
+            val command =
+                RetirementCustody(
+                    registry,
+                    IsolationControl(authority, profile.operator, mounts)::verify,
+                    ::publish,
+                )
+            command.retire(expected, profile.installation).envelope()
+        } catch (_: Exception) {
+            throw StoreRefusal(StoreFailure.HOLD)
+        }
 
     private fun reconstruct(record: EnrollmentRecord): String {
         val pin = authority.registry ?: throw StoreRefusal(StoreFailure.HOLD)

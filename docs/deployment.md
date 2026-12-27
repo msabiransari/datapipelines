@@ -269,6 +269,18 @@ To rotate, replace the protected login file, run the same step under exclusion a
 
 A datasource may not reach this database or use the first two logins ([Datasources §5.10](datasources.md#510-the-metadata-database-is-never-a-datasource)). If the database's host answers to more than one name, list the others in `DATAPIPELINES_DATASOURCES_METADATA_HOST_ALIASES`.
 
+#### Before placing a Pages recovery hold
+
+**A shared restore permanently closes ordinary private design access for each affected workspace without a site on this installation.** Inventory every affected workspace first. Include workspaces that never joined and those that joined by saving a private design but have never had a site. Tell their owners before starting. Both stay held across restart. Ordinary design reads and otherwise eligible saves return HTTP 409 `page.recovery_hold`. Reconciliation needs a recovered site in that same workspace. Evidence alone cannot release it, a site in a different workspace cannot release it and the hold prevents creating the first site. This installation has no supported release procedure for either site-less case.
+
+Fence traffic, stop joins and drain participating leases and writers. Keep the same custodian lock through the protected operation. Issue `dp-pages-store hold --workspace <uuid>` for each affected workspace. Verify the hold generation from another peer before taking any restore action. Preserve outstanding operation IDs and the original evidence outside all participant backups. An interrupted or refused command requires continued fencing. Never remove continuity rows or invent a membership to regain access.
+
+#### Pages retirement and journal reconstruction
+
+Keep the authoritative registry and custody history outside every restore domain. Preserve replica copies as independent files. The deployment isolation controller alone publishes the protected operator readback for retirement. The operator command checks the readback against the exact closing registry digest, generation, installation, admission generation, fence and complete peer and binding inventories. Keep the ingress block, revoked writer access and metadata quarantine in force. The controller must verify actual isolation independently before issuing its evidence reference. A failure leaves admission closed. Reissue `dp-pages-store retire --installation <uuid>` with the original operator and target. Retain the permanent receipt, including the original witness coordinates and all reserved participant coordinates in the same generation. Never reuse the retired UUID or a quarantined target.
+
+For loss of derived indexes, use `dp-pages-store restore-witness --installation <uuid>` under a newer custody fence only after isolation and drainage. An interrupted rebuild retains its original held generation. Keep serving peers excluded until their registry copies and journal agree with custody. Successful reconstruction leaves workspaces held. See the independent readback below before any human reconciliation.
+
 #### Pages witness readback for a fenced restore
 
 Run this check as the deployment custodian on the protected operator host. Keep ingress,

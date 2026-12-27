@@ -1,7 +1,10 @@
 package co.datapipelines.pages.store
 
 import co.datapipelines.pages.witness.DirectoryWitness
+import co.datapipelines.pages.witness.EnrollmentPhase
+import co.datapipelines.pages.witness.EnrollmentRecord
 import co.datapipelines.pages.witness.RegistryCodec
+import co.datapipelines.pages.witness.RegistryCustodian
 import co.datapipelines.pages.witness.RegistryReader
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WitnessIdentity
@@ -79,6 +82,89 @@ class StoreOperatorTest {
         Files.notExists(registry) shouldBe true
         DirectoryWitness(history, WitnessIdentity(id, witness)).read().head shouldBe head
     }
+
+    @Test
+    fun `protected isolation readback controls retirement across interruption and duplicate CLI dispatch`() {
+        val profile = fixture()
+        val operator = MountedCredentials(root)
+        val location = profile.witness.location
+        val service = RegistryCustodian(registry)
+        val pending = service.first(record(profile, 1L, EnrollmentPhase.ENROLLING))
+        val before = service.update(pending) { record(profile, 2L, EnrollmentPhase.ACTIVE) }
+        Files.copy(registry, shadow)
+        val settings = WitnessCoordinates.document(Files.readAllBytes(authority))
+        Files.write(
+            authority,
+            WitnessCoordinates.encode(settings + mapOf("history" to "enrolled", "generation" to 2L, "digest" to before.digest)),
+        )
+        val request = arrayOf("retire", "--installation", profile.installation.toString())
+        val retire = StoreArguments.parse(request)
+
+        fun apply() = StoreOperator(profile, operator, emptyMap()).perform(retire, request)
+        Files.delete(history.resolve("writer.lock"))
+        Files.delete(history)
+        shouldThrow<StoreRefusal> { apply() }.envelope() shouldBe """{"code":"page.recovery_hold"}"""
+        val progress = Files.readAllBytes(registry)
+        val interrupted = RegistryCodec.decode(progress)
+        val pin = RegistryReader.pin(interrupted)
+        interrupted.generation shouldBe 3L
+        interrupted.witness shouldBe location
+        val evidence = authority.resolveSibling(profile.operator + "_retirement")
+        val facts = retirement(profile, pin.digest)
+        Files.write(evidence, WitnessCoordinates.encode(facts + ("writer_access_revoked" to false)))
+        shouldThrow<StoreRefusal> { apply() }.envelope() shouldBe """{"code":"page.recovery_hold"}"""
+        progress.contentEquals(Files.readAllBytes(registry)) shouldBe true
+        Files.write(evidence, WitnessCoordinates.encode(facts))
+        val first = apply()
+        val after = Files.readAllBytes(registry)
+        Files.delete(evidence)
+        apply() shouldBe first
+        val final = RegistryCodec.decode(after)
+        final.history
+            .single()
+            .receipt
+            .toString() shouldBe facts["receipt_id"]
+        final.generation shouldBe 4L
+        Files.readAllBytes(registry).contentEquals(after) shouldBe true
+        Files.readAllBytes(shadow).contentEquals(after) shouldBe true
+        Files.notExists(history) shouldBe true
+    }
+
+    private fun record(
+        profile: StoreProfile,
+        generation: Long,
+        state: EnrollmentPhase,
+    ) = EnrollmentRecord(
+        generation,
+        profile.installation,
+        state,
+        false,
+        profile.witness.location,
+        emptyMap(),
+        emptyList(),
+    )
+
+    private fun retirement(
+        profile: StoreProfile,
+        digest: String,
+    ) = mapOf(
+        "format" to 1L,
+        "installation_id" to profile.installation.toString(),
+        "generation" to 3L,
+        "digest" to digest,
+        "operator" to profile.operator,
+        "epoch" to 1L,
+        "admission" to 1L,
+        "blocked_ingress" to true,
+        "quarantined" to true,
+        "writer_access_revoked" to true,
+        "isolated_peers" to listOf(shadow.toString()),
+        "isolated_bindings" to emptyList<String>(),
+        "receipt_id" to UUID.randomUUID().toString(),
+        "verified_at" to "2026-11-18T00:00:00Z",
+        "evidence_ref" to "immutable-fixture",
+        "reason" to "history unavailable",
+    )
 
     private fun fixture(): StoreProfile {
         Files.setPosixFilePermissions(root, PosixFilePermissions.fromString("rwx------"))
