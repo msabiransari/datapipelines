@@ -67,7 +67,7 @@ class InstalledDocumentation {
         override fun prepare(candidate: ConfigurationSnapshot): Any {
             val fields = SettingsProjection.forInstalledHelp(candidate.target.catalog, release)
             return DocumentationView(
-                website.withConfiguration { SettingsReferenceRenderer.render(release, fields, it) },
+                website.withConfiguration(fields) { SettingsReferenceRenderer.render(release, fields, it) },
                 manual.render(fields),
             )
         }

@@ -1,6 +1,7 @@
 package co.datapipelines.web.ui
 
 import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
+import org.commonmark.ext.gfm.tables.TableCell
 import org.commonmark.ext.gfm.tables.TablesExtension
 import org.commonmark.node.AbstractVisitor
 import org.commonmark.node.Code
@@ -87,11 +88,20 @@ class DocsCatalog private constructor(
 
     private val groups = GROUPING.map { (name, slugs) -> DocGroup(name, slugs.map { rendered.getValue(it).entry }) }
 
-    /** Replaces the configuration body while keeping the fixed index metadata. */
-    fun withConfiguration(render: (String) -> String): DocsCatalog {
+    /**
+     * Replaces the configuration body while keeping the fixed index metadata.
+     *
+     * [settings] are the public descriptors the body was rendered from: the `help_anchor` of each one becomes the `id`
+     * of the element that prints its key, so a link to `/docs/configuration#anchor` lands on that setting (#1392).
+     */
+    fun withConfiguration(
+        settings: List<Map<String, Any>>,
+        render: (String) -> String,
+    ): DocsCatalog {
         val entry = rendered.getValue(CONFIGURATION_SLUG).entry
         val markdown = render(sources.markdown.getValue(CONFIGURATION_SLUG))
-        val doc = renderDoc(CONFIGURATION_SLUG, markdown, sources.paths).copy(entry = entry)
+        val settingAnchors = settings.associate { it.getValue("key") as String to it.getValue("help_anchor") as String }
+        val doc = renderDoc(CONFIGURATION_SLUG, markdown, sources.paths, settingAnchors).copy(entry = entry)
         return DocsCatalog(sources, rendered + (CONFIGURATION_SLUG to doc))
     }
 
@@ -108,6 +118,7 @@ class DocsCatalog private constructor(
         slug: String,
         markdown: String,
         packagedPaths: Set<String>,
+        settingAnchors: Map<String, String> = emptyMap(),
     ): RenderedDoc {
         val document = PARSER.parse(markdown)
         // #713, before the §A rewrite (order is irrelevant to both: the rewrite descends into
@@ -142,6 +153,7 @@ class DocsCatalog private constructor(
                 .escapeHtml(true)
                 .sanitizeUrls(slug == CONFIGURATION_SLUG)
                 .attributeProviderFactory { HeadingIdProvider(seen, anchors) }
+                .attributeProviderFactory { SettingAnchorProvider(settingAnchors, anchors) }
                 // #713: renders the [DocPart] wrappers; custom node types have no core
                 // rendering, so without this factory the wrapped runs would vanish.
                 .nodeRendererFactory { context -> DocPartRenderer(context) }
@@ -297,6 +309,36 @@ class DocsCatalog private constructor(
             val id = uniqueHeadingId(base, seen)
             emitted += id
             attributes["id"] = id
+        }
+    }
+
+    /**
+     * #1392: gives the `<code>` that prints a setting's key in key position the id of that setting's `help_anchor`, so
+     * a link to `/docs/configuration#anchor` lands on the setting. The key is in key position when the code span is the
+     * only content of a heading, or of the first cell of a table body row. The first such place in the document gets the
+     * id. It shares [emitted] with [HeadingIdProvider], so no id is written twice. The value reaches the page through the
+     * attribute map, which the renderer escapes.
+     */
+    private class SettingAnchorProvider(
+        private val anchors: Map<String, String>,
+        private val emitted: MutableSet<String>,
+    ) : AttributeProvider {
+        override fun setAttributes(
+            node: Node,
+            tagName: String,
+            attributes: MutableMap<String, String>,
+        ) {
+            val code = node as? Code ?: return
+            if (!code.isAKeyAlone()) return
+            val anchor = anchors[code.literal] ?: return
+            if (emitted.add(anchor)) attributes["id"] = anchor
+        }
+
+        /** The code span has no sibling, and its parent is a heading or the first cell of a table body row. */
+        private fun Code.isAKeyAlone(): Boolean {
+            if (previous != null || next != null) return false
+            val parent = parent
+            return parent is Heading || (parent is TableCell && !parent.isHeader && parent.previous == null)
         }
     }
 
