@@ -113,6 +113,19 @@ datapipelines/
 | `tests/integration-tests` | (this spec) | Cross-module integration tests (Testcontainers for real databases). | — |
 | `tests/browser-tests` | (this spec §5.12) | Mechanical browser E2E of the UI golden paths (Playwright for Java, chromium-only). Runs in `build`/`check` like every module's `test`; `./gradlew browserTest` invokes it ALONE. Only `siteShots` (a demo deployment needed) is outside `build`/`check`. | — |
 
+The P4 storage boundary lives in `modules/pages-store`. Under exclusive deployment control, P4 uses
+`BindingCustody.reserve` with the exact authoritative pin, independently verified physical tuple and
+protected target name. The serving repository calls `RegistryReader.verified` with its peer pin
+before looking up the full tuple. Detach retains the selection. Only custody reads the operator profile.
+
+For base capture, `BackupExclusion.withReady` owns the participant fence through establishment of
+recoverable points. Bind `ArchiveMembership` to the complete enrollment and witness head. P4 implements
+`ParticipantArchive` for physical capture, predecessor verification, extension and held recovery
+evidence. `HeldArchive.inspect` checks the workspace, installation, exact participant set, generation,
+pin and scope before a verification result can leave the operator process. P4 verifies the signed material.
+The evidence ID confers no release authority. The default runtime refuses unbound physical work.
+
+
 #### Persistence ownership rule (normative)
 
 1. **Repositories live in their owning domain module**, never in a shared `persistence` module and never in `web`. Each owning module takes `org.springframework:spring-jdbc` (via `spring-boot-starter-jdbc`) and uses `NamedParameterJdbcTemplate` per §8.1.
