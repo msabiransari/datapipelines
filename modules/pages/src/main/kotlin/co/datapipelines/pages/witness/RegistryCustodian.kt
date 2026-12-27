@@ -72,22 +72,9 @@ class RegistryCustodian(
         val decoded = RegistryCodec.decode(bytes)
         check(RegistryCodec.encode(decoded).contentEquals(bytes))
         val next = RegistryPin(replacement.generation, digestOf(bytes))
-        val mode = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
-        val pending = Files.createTempFile(file.parent, ".registry-", ".tmp", mode)
-        try {
-            FileChannel.open(pending, WRITE, NOFOLLOW_LINKS).use { channel ->
-                val buffer = ByteBuffer.wrap(bytes)
-                while (buffer.hasRemaining()) check(channel.write(buffer) > 0)
-                channel.force(true)
-            }
-            compare(expected)
-            Files.move(pending, file, ATOMIC_MOVE, REPLACE_EXISTING)
-            FileChannel.open(file.parent, READ, NOFOLLOW_LINKS).use { it.force(true) }
-            RegistryReader.verified(file, next)
-            return next
-        } finally {
-            Files.deleteIfExists(pending)
-        }
+        CustodyFile.publish(file, bytes) { compare(expected) }
+        RegistryReader.verified(file, next)
+        return next
     }
 
     private fun compare(expected: RegistryPin?) {
@@ -108,5 +95,32 @@ private fun readRegistry(file: Path): ByteArray {
     require(Files.isRegularFile(file, NOFOLLOW_LINKS))
     return Files.newInputStream(file, READ, NOFOLLOW_LINKS).use {
         it.readNBytes(REGISTRY_LIMIT + 1).also { raw -> require(raw.size in 1..REGISTRY_LIMIT) }
+    }
+}
+
+/** Publish operator records under the deployment lock, with a last predecessor check before rename. */
+object CustodyFile {
+    fun publish(
+        file: Path,
+        bytes: ByteArray,
+        verifyPrevious: () -> Unit,
+    ) {
+        require(file.isAbsolute && file.normalize() == file && file.parent.toRealPath() == file.parent)
+        require(bytes.size in 1..REGISTRY_LIMIT)
+        val mode = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
+        val pending = Files.createTempFile(file.parent, ".registry-", ".tmp", mode)
+        try {
+            FileChannel.open(pending, WRITE, NOFOLLOW_LINKS).use { channel ->
+                val buffer = ByteBuffer.wrap(bytes)
+                while (buffer.hasRemaining()) check(channel.write(buffer) > 0)
+                channel.force(true)
+            }
+            verifyPrevious()
+            Files.move(pending, file, ATOMIC_MOVE, REPLACE_EXISTING)
+            FileChannel.open(file.parent, READ, NOFOLLOW_LINKS).use { it.force(true) }
+            check(readRegistry(file).contentEquals(bytes))
+        } finally {
+            Files.deleteIfExists(pending)
+        }
     }
 }
