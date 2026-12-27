@@ -1,11 +1,13 @@
 package co.datapipelines.config
 
+import co.datapipelines.web.config.PagesProperties
 import org.springframework.core.env.Environment
 
-/** Enrollment pins are opaque before P3. Only their presence belongs in startup diagnostics. */
+/** Always diagnose a stock conflict or missing pin before decoding any operator value. */
 internal class PagesAdmissionRules(
     val mode: String? = null,
     private val present: Set<String> = emptySet(),
+    private val invalid: Boolean = false,
 ) {
     fun checkPagesAdmission(violations: MutableList<String>) {
         when (mode) {
@@ -19,6 +21,8 @@ internal class PagesAdmissionRules(
                 val missing = pins - present
                 if (missing.isNotEmpty()) {
                     violations += "$MODE requires missing enrollment settings: ${missing.joinToString()}"
+                } else if (invalid) {
+                    violations += "$MODE requires a canonical installation UUID, protected witness target and absolute enrollment path."
                 }
             }
 
@@ -34,7 +38,17 @@ internal class PagesAdmissionRules(
 
         fun read(environment: Environment): PagesAdmissionRules {
             val present = pins.filterTo(mutableSetOf()) { !environment.getProperty(it).isNullOrBlank() }
-            return PagesAdmissionRules(environment.getProperty(MODE), present)
+            val mode = environment.getProperty(MODE)
+            val invalid =
+                mode == "enrolled" && present.size == pins.size &&
+                    runCatching {
+                        PagesProperties(
+                            installationId = environment.getProperty(pins[0]),
+                            witnessTarget = environment.getProperty(pins[1]),
+                            enrollmentFile = environment.getProperty(pins[2]),
+                        ).enrollment()
+                    }.isFailure
+            return PagesAdmissionRules(mode, present, invalid)
         }
     }
 }

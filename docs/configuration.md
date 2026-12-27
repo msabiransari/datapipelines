@@ -877,6 +877,11 @@ neither is a LAKE datasource other than the managed one; leave room for them in 
 | `datapipelines.pages.max-projected-bytes` | `1048576` | Combined projected JSON bytes before formatting. Range 1 through 1048576 inclusive. Environment `DATAPIPELINES_PAGES_MAX_PROJECTED_BYTES`. |
 | `datapipelines.pages.max-response-bytes` | `1048576` | Escaped sample document bytes including CSS and images. Range 1 through 1048576 inclusive. Environment `DATAPIPELINES_PAGES_MAX_RESPONSE_BYTES`. |
 | `datapipelines.pages.deadline-ms` | `3000` | Milliseconds per private operation. Range 1 through 3000 inclusive. Environment `DATAPIPELINES_PAGES_DEADLINE_MS`. |
+| `datapipelines.pages.installation-id` | empty | Deployment UUID in canonical lowercase notation. Environment `DATAPIPELINES_PAGES_INSTALLATION_ID`. |
+| `datapipelines.pages.witness-target` | empty | Tagged JSON string with runtime credential reference only. Environment `DATAPIPELINES_PAGES_WITNESS_TARGET`. |
+| `datapipelines.pages.enrollment-file` | empty | Absolute read-only operator registry path. Environment `DATAPIPELINES_PAGES_ENROLLMENT_FILE`. |
+
+Stock treats blank settings as absent and refuses any configured enrollment pin. Enrolled admission requires all three pins, the protected fleet inventory and an independent digest. The registry must match both identity and location. Keep the operator write mount separate from serving replicas. Use a directory target such as `{"kind":"directory","path":"/srv/pages/witness"}` on a single host. For a PostgreSQL target use `kind`, `host`, integer TCP `port`, `database`, `schema` and the runtime `credential_ref` only.
 
 ## 4. Precedence
 
@@ -1322,6 +1327,9 @@ datapipelines:
     max-projected-bytes: ${DATAPIPELINES_PAGES_MAX_PROJECTED_BYTES:1048576}
     max-response-bytes: ${DATAPIPELINES_PAGES_MAX_RESPONSE_BYTES:1048576}
     deadline-ms: ${DATAPIPELINES_PAGES_DEADLINE_MS:3000}
+    installation-id: ${DATAPIPELINES_PAGES_INSTALLATION_ID:}
+    witness-target: ${DATAPIPELINES_PAGES_WITNESS_TARGET:}
+    enrollment-file: ${DATAPIPELINES_PAGES_ENROLLMENT_FILE:}
 
 db-scheduler:
   threads: ${datapipelines.scheduler.threads}

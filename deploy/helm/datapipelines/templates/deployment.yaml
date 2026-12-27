@@ -107,6 +107,18 @@ spec:
             - name: DATAPIPELINES_PAGES_DEADLINE_MS
               value: {{ . | quote }}
             {{- end }}
+            {{- if ne .Values.pages.installationId nil }}
+            - name: DATAPIPELINES_PAGES_INSTALLATION_ID
+              value: {{ .Values.pages.installationId | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.witnessTarget nil }}
+            - name: DATAPIPELINES_PAGES_WITNESS_TARGET
+              value: {{ .Values.pages.witnessTarget | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.enrollmentFile nil }}
+            - name: DATAPIPELINES_PAGES_ENROLLMENT_FILE
+              value: {{ .Values.pages.enrollmentFile | quote }}
+            {{- end }}
             {{- if ne .Values.pages.admissionMode nil }}
             - name: DP_PAGES_ADMISSION_MODE
               value: {{ .Values.pages.admissionMode | quote }}

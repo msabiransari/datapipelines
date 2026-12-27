@@ -49,6 +49,9 @@ pages: {}
   # maxProjectedBytes: 1048576  # Combined projected JSON bytes before formatting
   # maxResponseBytes: 1048576  # Escaped sample document bytes including CSS and images
   # deadlineMs: 3000  # Milliseconds per private operation
+  # installationId: ""  # Deployment UUID in canonical lowercase notation
+  # witnessTarget: ""  # Tagged JSON string with runtime credential reference only
+  # enrollmentFile: ""  # Absolute read-only operator registry path
   # Deployment-owned. Only independently verified virgin stock can rely on the stock default.
   # admissionMode: stock
   # Absolute read-only mount supplied by the operator. Set the digest independently.
