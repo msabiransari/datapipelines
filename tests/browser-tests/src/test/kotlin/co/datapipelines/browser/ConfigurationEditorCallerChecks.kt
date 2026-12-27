@@ -254,7 +254,9 @@ internal class ConfigurationEditorCallerChecks(
         page.onResponse { if (API in it.url()) loaded.putIfAbsent(it.url().substringAfterLast('/'), it.status()) }
         requireNotNull(page.navigate(base + PATH)).status() shouldBe 200
         URI(page.url()).path shouldBe PATH
-        assertThat(page.locator("#settings input").first()).isVisible()
+        assertThat(page.locator("#entries tr a").first()).isVisible()
+        page.locator("#entries tr[data-key='$ACTIVITY'] a").click()
+        assertThat(page.locator("#detail input[data-key='$ACTIVITY']")).isVisible()
         for (read in READS) withClue(read) { loaded[read] shouldBe 200 }
     }
 

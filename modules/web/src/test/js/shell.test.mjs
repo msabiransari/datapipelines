@@ -76,7 +76,14 @@ test("syncNavActive toggles .active and aria-current from data-nav-section, not 
   // REMOVED from the others, never merely repainted.
   assert.deepEqual(links.map((l) => l.attr("aria-current")), [undefined, "page", undefined]);
 
+  const config = mkLink(null);
+  doc.querySelector = selector => selector === '[data-nav-sub="configuration"]' ? config : null;
+  shell.syncNavActive(doc, "/admin/configuration");
+  assert.deepEqual(links.map(l => l.has("active")), [false, false, false]);
+  assert.equal(config.attr("aria-current"), "page");
   shell.syncNavActive(doc, "/admin/users");
+  assert.equal(config.has("active"), false);
+  assert.equal(config.attr("aria-current"), undefined);
   assert.deepEqual(links.map((l) => l.has("active")), [false, false, true]);
   assert.deepEqual(links.map((l) => l.attr("aria-current")), [undefined, undefined, "page"]);
 });
@@ -308,6 +315,8 @@ test("syncCrumbs re-derives the breadcrumb from the ACTIVE rail link", () => {
 
   // Off-rail (Settings): no active link, so the server-rendered crumb is left alone
   // rather than blanked — the client has nothing better to say.
+  assert.deepEqual(shell.syncCrumbs(doc, "/admin/configuration"), { group: "Admin", label: "Configuration" });
+  assert.deepEqual(shell.syncCrumbs(doc, "/dashboard"), { group: "", label: "Dashboard" });
   page.textContent = "Settings";
   assert.equal(shell.syncCrumbs(doc, "/settings"), null);
   assert.equal(page.textContent, "Settings");

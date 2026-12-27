@@ -180,6 +180,8 @@ class El {
   }
   get textContent() { return this.text + this.children.map(child => child.textContent).join(' '); }
   set textContent(value) { this.children = []; this.text = value; }
+  scrollIntoView() { this.scrolled = true; }
+  after(node) { this.adjacent = node; }
   get options() { return this.children; }
   setAttribute(name, value) { this.attributes[name] = value; }
   getAttribute(name) { return this.attributes[name]; }
@@ -202,7 +204,7 @@ async function editor(answer = () => undefined) {
   ids.actions.content = {cloneNode: () => new El('template')};
   const root = ids['configuration-editor'];
   root.querySelector = selector => root.children.length ? null : ids[selector.slice(1)];
-  ids.visibility.value = 'editable';
+  ids.visibility.value = 'all';
   const catalog = sample('catalog');
   const values = sample('values');
   const window_ = catalog.descriptors[0];
@@ -259,7 +261,10 @@ async function editor(answer = () => undefined) {
   }
   await setImmediate();
   const card = key => {
-    const article = ids.settings.find('article').find(node => node.dataset.key === key);
+    const link = ids.entries.find('tr').find(node => node.dataset.key === key).find('a')[0];
+    link.onclick({preventDefault() {}});
+    const article = ids.detail.find('article')[0];
+    assert.equal(article.dataset.key, key);
     const [reset, restore, preview, save] = article.actions ?? [];
     const control = [...article.find('input'), ...article.find('select')][0];
     return {article, control, reset, restore, preview, save,
@@ -275,8 +280,11 @@ async function editor(answer = () => undefined) {
     for (const callback of [...recorded]) callback();
     await turns();
   };
+  const days = card(window_.key);
+  const switchCard = card(flag.key);
+  card(window_.key);
   return {ids, data, card, off, sent, requested, left, root, document, listeners, pageEvents, timers, client, poll, stir,
-    days: card(window_.key), flag: card(flag.key)};
+    days, flag: switchCard};
 }
 
 test("a denial that loses the race still ends the editor", async () => {
@@ -508,12 +516,12 @@ test("deniedThenAnswered", async () => {
     over(page);
     const notice = page.ids.notice.textContent;
     const sent = page.requested.length;
-    const cards = page.ids.settings.find('article').length;
+    const cards = page.ids.entries.find('tr').length;
     slow.release(undefined);
     await turns();
     over(page);
     assert.equal(page.ids.notice.textContent, notice, name);
-    assert.equal(page.ids.settings.find('article').length, cards, name);
+    assert.equal(page.ids.entries.find('tr').length, cards, name);
     assert.equal(page.requested.length, sent, name);
   }
 
@@ -715,7 +723,7 @@ test("leftThePage", async () => {
 
 test("every approved control comes from its descriptor and prints it as text", async () => {
   const {ids, days, flag, card, data} = await editor();
-  const controls = ids.settings.find('article').filter(node => [...node.find('input'), ...node.find('select')].length);
+  const controls = data.catalog.descriptors.map(d => card(d.key).article).filter(node => [...node.find('input'), ...node.find('select')].length);
   assert.deepEqual(controls.map(node => node.dataset.key), data.catalog.descriptors.filter(d => d.ui_editable).map(d => d.key));
   assert.equal(flag.article.find('h3')[0].textContent, '<b>unfamiliar</b>');
   assert.equal(flag.article.find('b').length, 0);
@@ -858,4 +866,96 @@ test("an unavailable answer to a save is confirmed with the same request", async
   assert.equal(again.headers['If-Match'], first.headers['If-Match']);
   assert.equal(again.body, first.body);
   assert.equal(ids.retry.hidden, true);
+});
+
+test("independent drafts survive a hidden row, tab changes and a detached panel", async () => {
+  const {days, flag, ids, card} = await editor();
+  days.type('12');
+  ids.query.value = 'unfamiliar';
+  ids.query.oninput();
+  assert.equal(ids.entries.find('tr').find(row => row.dataset.key === 'test.window-days').hidden, true);
+  card('test.unfamiliar').type('true');
+  ids['history-tab'].onclick();
+  assert.equal(ids.inventory.hidden, true);
+  ids['settings-tab'].onclick();
+  ids.close.onclick();
+  assert.equal(ids.detail.find('article').length, 0);
+  ids.clear.onclick();
+  assert.equal(card('test.window-days').control.value, '12');
+  assert.equal(card('test.unfamiliar').control.value, 'true');
+  assert.equal(flag.control.value, 'true');
+  assert.equal(ids.detail.find('article').length, 1);
+});
+
+test("catalog prose preserves identifiers, escapes and code and drops balanced destinations", async () => {
+  const {data, client, days} = await editor();
+  data.catalog.descriptors[0].description = '[**Check** [id]](/ref(a)) `a_b_c` \\*literal\\* ID_A_B <img>';
+  await client.refresh();
+  assert.match(days.article.textContent, /Check \[id\] a_b_c \*literal\* ID_A_B <img>/);
+  assert.equal(days.article.find('img').length, 0);
+});
+
+test("definition-only revisions preserve typed false, zero, empty and explicit null", async () => {
+  const page = await editor();
+  const detail = page.data.detail;
+  const current = page.data.values.values;
+  detail.values = {'test.window-days': 7, removed: false, blank: '', explicit: null};
+  Object.assign(current, {added: 0, blank: false, explicit: ''});
+  const version = {key: 'test.window-days', before: {version: 1}, after: {version: 2}};
+  const item = page.data.history.items.find(i => i.revision === 3);
+  item.changes = [version, {...version, key: 'present', after: {version: 2, value: null}}];
+  page.ids.history.onclick();
+  await turns();
+  const text = page.ids.revisions.textContent;
+  assert.match(text, /1 definition change/);
+  assert.match(text, /test.window-days: version 1 → 2/);
+  assert.match(text, /present: Version 1 → Absent/);
+  await revision(page, 3).onclick();
+  const comparison = page.ids.comparison;
+  assert.match(comparison.textContent, /removed: false → Not present/);
+  assert.match(comparison.textContent, /added: Not present → 0/);
+  assert.match(comparison.textContent, /blank: Empty text → false/);
+  assert.match(comparison.textContent, /explicit: Absent → Empty text/);
+  assert.equal(El.focused, comparison.find('h3')[0]);
+  assert.equal(El.focused.scrolled, true);
+  detail.values = {...current};
+  await revision(page, 3).onclick();
+  assert.match(comparison.textContent, /No saved value differences/);
+  assert.equal(comparison.find('button').length, 0);
+});
+
+test("an older comparison cannot take focus or enable an undo after a newer selection", async () => {
+  const slow = hold();
+  const page = await editor(line => line === 'GET history/3' ? slow.reply : undefined);
+  revision(page, 3).onclick();
+  await turns();
+  page.data.detail.revision = 2;
+  page.data.detail.values = {};
+  await revision(page, 2).onclick();
+  const heading = El.focused;
+  assert.match(heading.textContent, /Revision 2 compared with revision 4/);
+  page.data.detail.revision = 3;
+  page.data.detail.values = {'test.window-days': 10};
+  slow.release(undefined);
+  await turns();
+  assert.equal(El.focused, heading);
+  assert.equal(page.days.restore.hidden, true);
+  assert.equal(page.ids.comparison.find('button').length, 0);
+});
+
+test("a changed definition or removed setting invalidates the old submit control", async () => {
+  const {data, days, client, sent, off} = await editor();
+  days.type('7');
+  await days.preview.onclick();
+  assert.equal(off(days.save), false);
+  data.catalog.descriptors[0].label = 'Renamed';
+  await client.refresh();
+  assert.equal(off(days.save), true);
+  assert.equal(days.control.value, '7');
+  await days.preview.onclick();
+  assert.equal(off(days.save), false);
+  data.catalog.descriptors.shift();
+  await client.refresh();
+  await days.save.onclick();
+  assert.equal(sent('PUT').length, 0);
 });

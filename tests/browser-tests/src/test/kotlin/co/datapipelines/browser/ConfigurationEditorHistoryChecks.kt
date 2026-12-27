@@ -82,6 +82,8 @@ internal class ConfigurationEditorHistoryChecks(
         page.evaluate(ARM_RESTORE)
         back().status() shouldBe 200
         page.waitForFunction("() => window.editorRestored")
+        assertThat(page.locator("[data-nav-sub=configuration]")).hasAttribute("aria-current", "page")
+        assertThat(page.locator("#app-crumbs .app-crumb-page")).hasAttribute("title", "Admin / Configuration")
         assertThat(editor.card("datapipelines.fixture.note")).containsText("Saved target \"$probe\"")
         keptNothing()
         editor.polled()
@@ -99,6 +101,9 @@ internal class ConfigurationEditorHistoryChecks(
         page.locator("nav a[href='/dashboard']").click()
         page.waitForURL(HOME)
         assertThat(root).hasCount(0)
+        assertThat(page.locator("[data-nav-sub=configuration]")).hasCount(1)
+        assertThat(page.locator("[data-nav-sub=configuration][aria-current]")).hasCount(0)
+        assertThat(page.locator("#app-crumbs .app-crumb-page")).hasText("Home")
     }
 
     /** Back, and the server's answer to the history request that it makes. */

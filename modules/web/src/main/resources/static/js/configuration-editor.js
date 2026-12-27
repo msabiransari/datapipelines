@@ -3,13 +3,13 @@
   const root = document.getElementById('configuration-editor');
   if (!root) return;
   const get = id => root.querySelector('#' + id);
-  const { add, words, actor, applyRules, drafted, facts, fieldFor, read, report, show } = window.ConfigurationFields;
+  const { prose, add, words, actor, applyRules, drafted, facts, fieldFor, read, report, show } = window.ConfigurationFields;
   const { sameHead } = window.ConfigurationClient;
   const cards = new Map();
-  const groups = new Map();
+  let active;
   const client = window.ConfigurationClient.create(
     render, error => unavailable(error, null, true), accessExpired, () => root.isConnected);
-  let state, cursor, pinned, selection, pending;
+  let lastOrder, state, cursor, pinned, selection, pending;
   let busy = false;
   let frozen = false;
   let historyOrder = 0;
@@ -20,20 +20,67 @@
   /** A locked button keeps the keyboard focus, which the disabled attribute would drop. */
   const lock = (button, off) => button.setAttribute('aria-disabled', String(Boolean(off)));
 
-  function group(name) {
-    if (!groups.has(name)) {
-      const el = add(get('settings'), 'section');
-      add(el, 'h2', name, 'ds-title');
-      groups.set(name, el);
+  // Keep the controls and their validation state by key, with just the selected article mounted.
+  function open(row) {
+    if (!state || cards.get(row.d.key) !== row) return;
+    active?.link.setAttribute('aria-expanded', 'false');
+    active = row;
+    row.link.setAttribute('aria-expanded', 'true');
+    get('detail').replaceChildren(row.el);
+    get('panel').hidden = false;
+    get('panel').scrollTop = 0;
+    row.title.focus();
+  }
+
+  function close() {
+    active?.link.setAttribute('aria-expanded', 'false');
+    get('panel').hidden = true;
+    get('detail').replaceChildren();
+    (active && !active.line.hidden && active.line.isConnected ? active.link : get('query')).focus();
+    active = null;
+  }
+
+  function tab(history) {
+    get('timeline').hidden = !history;
+    get('inventory').hidden = history;
+    for (const name of ['history', 'settings']) {
+      const selected = (name === 'history') === history;
+      const button = get(name + '-tab');
+      button.setAttribute('aria-selected', String(selected));
+      button.tabIndex = selected ? 0 : -1;
+      if (selected) button.focus();
     }
-    return groups.get(name);
   }
 
   function card(d) {
-    const el = add(group(d.category), 'article', null, 'ds-card u-mb-md');
+    const line = add(get('entries'), 'tr');
+    line.dataset.key = d.key;
+    const setting = add(line, 'td');
+    const label = add(setting, 'span');
+    add(setting, 'code', d.key);
+    const category = add(line, 'td');
+    const via = add(line, 'td');
+    const action = add(line, 'td');
+    const link = add(action, 'a', d.ui_editable ? 'Edit' : 'View');
+    link.href = '#panel';
+    link.onkeydown = event => {
+      if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 'nextElementSibling' : 'previousElementSibling';
+      let next = line[step];
+      while (next?.hidden) next = next[step];
+      next?.querySelector('a').focus();
+    };
+    link.setAttribute('aria-controls', 'panel');
+    const marker = add(action, 'span');
+    const el = document.createElement('article');
+    el.className = 'ds-card';
     el.dataset.key = d.key;
     const id = 'setting-' + ++sequence;
     const title = add(el, 'h3', null, 'ds-title');
+    title.tabIndex = -1;
+    el.setAttribute('aria-labelledby', id + '-title');
+    title.id = id + '-title';
     add(el, 'code', d.key);
     const help = add(el, 'div');
     help.id = id + '-help';
@@ -42,7 +89,11 @@
     const fleet = add(el, 'details');
     const summary = add(fleet, 'summary');
     const readings = add(fleet, 'div');
-    const row = { el, title, help, current, editor, fleet, summary, readings, d, edits: 0 };
+    const row = { line, settingLabel: label, category, via, link, marker, el, title, help, current, editor, fleet, summary, readings, d, edits: 0 };
+    link.onclick = event => {
+      event.preventDefault();
+      open(row);
+    };
     if (!d.ui_editable) return row;
     Object.assign(row, fieldFor(el, d, id));
     const message = add(row.box, 'p', null, 'ds-field-help');
@@ -54,40 +105,60 @@
     Object.assign(row, { message, reset, restore, preview, save });
     row.field.addEventListener('input', () => edit(row, 'set'));
     reset.onclick = () => locked() || edit(row, 'reset', state.values.origins[row.d.key]?.value);
-    restore.onclick = () => locked() || !selection || edit(row, 'restore', selection.values[row.d.key]);
+    restore.onclick = () => locked() || !selection || row.restore.hidden || edit(row, 'restore', selection.values[row.d.key]);
     preview.onclick = () => previewRow(row);
     save.onclick = () => submit(row);
     return row;
   }
 
   function describe(row, d) {
-    row.title.textContent = d.label;
+    row.title.textContent = row.settingLabel.textContent = d.label;
+    row.category.textContent = d.category;
+    row.via.textContent = words(d.change_via);
+    row.link.setAttribute('aria-label', row.link.textContent + ' ' + d.label + ' (' + d.key + ')');
+    row.text = [d.key, d.label, ...d.aliases, d.description, d.example_help, prose(d.description), prose(d.example_help)]
+      .join(' ').toLowerCase();
     row.help.replaceChildren();
-    add(row.help, 'p', d.description);
-    add(row.help, 'p', 'Example: ' + show(d.example) + '. ' + d.example_help);
+    add(row.help, 'p', prose(d.description));
+    add(row.help, 'p', 'Example: ' + show(d.example) + '. ' + prose(d.example_help));
     facts(row.help, d);
     const link = add(row.help, 'a', 'Configuration reference');
     link.href = '/docs/configuration#' + encodeURIComponent(d.help_anchor);
     if (row.field) applyRules(row, d);
   }
 
+  function mark(row) {
+    const text = row.dirty ? ' · Draft' : row.attention ? ' · Needs attention' : '';
+    if (row.marker.textContent !== text) row.marker.textContent = text;
+  }
+
   function filter() {
     const search = get('query').value.trim().toLowerCase();
     const category = get('category').value;
+    const via = get('via').value;
     const mode = get('visibility').value;
-    const filled = new Set();
     let count = 0;
-    for (const { d, el, attention } of cards.values()) {
-      const text = [d.key, d.label, ...d.aliases, d.description, d.example_help].join(' ').toLowerCase();
-      el.hidden = Boolean(mode === 'editable' && !d.ui_editable || mode === 'attention' && !attention ||
+    for (const { d, line, attention, text } of cards.values()) {
+      line.hidden = Boolean(mode === 'editable' && !d.ui_editable || mode === 'readonly' && d.ui_editable ||
+        mode === 'attention' && !attention || via && via !== d.change_via ||
         category && d.category !== category || !text.includes(search));
-      if (el.hidden) continue;
-      filled.add(d.category);
-      count++;
+      if (!line.hidden) count++;
     }
-    for (const [name, el] of groups) el.hidden = !filled.has(name);
-    const text = count + ' of ' + cards.size + ' settings';
-    if (get('count').textContent !== text) get('count').textContent = text;
+    get('empty').hidden = count !== 0;
+    const result = count + ' of ' + cards.size + ' settings';
+    if (get('count').textContent !== result) get('count').textContent = result;
+  }
+
+  function choices(id, names, format) {
+    const select = get(id);
+    const options = [...names].sort();
+    const signature = JSON.stringify(options);
+    if (select.dataset.names === signature) return;
+    select.dataset.names = signature;
+    const selected = select.value;
+    select.options.length = 1;
+    for (const name of options) add(select, 'option', format(name)).value = name;
+    select.value = names.has(selected) ? selected : '';
   }
 
   /** Keeps every candidate. Only an undo names a revision, and a new generation has none of the old ones. */
@@ -103,15 +174,22 @@
 
   function renderRow(d) {
     let row = cards.get(d.key);
-    if (!row || row.d.ui_editable !== d.ui_editable || row.d.type !== d.type || row.d.category !== d.category) {
-      row?.el.remove();
+    const obsolete = row && (row.d.ui_editable !== d.ui_editable || row.d.type !== d.type);
+    if (!row || obsolete) {
+      if (row === active) close();
+      row?.line.remove();
+      if (row?.dirty) notice('This setting changed. The obsolete draft cannot be submitted.');
       row = card(d);
       cards.set(d.key, row);
     }
     const definition = JSON.stringify(d);
     if (row.definition !== definition) {
       describe(row, d);
-      if (row.definition && row.dirty) invalidate(row, 'The definition changed. Review it and preview again.');
+      if (row.definition && row.field) {
+        row.edits++;
+        if (row.action === 'restore') Object.assign(row, { action: 'set', revision: undefined });
+        invalidate(row, 'The definition changed. Review it and preview again.');
+      }
       row.definition = definition;
       row.d = d;
     }
@@ -124,30 +202,47 @@
       (d.owner === 'database' ? 'Its value is not shown.' : 'Not stored here.') + ' Changed through ' + words(d.change_via) + '.';
     if (row.current.textContent !== text) row.current.textContent = text;
     report(row, d.key, state.status);
+    mark(row);
   }
 
   function render(next) {
     const changed = !state || !sameHead(state.values, next.values);
+    const retagged = state && !changed && state.tag !== next.tag;
     if (state && changed) headChanged(next);
+    if (retagged) {
+      for (const row of cards.values()) if (row.proposal) invalidate(row, 'The saved tag changed. Preview again.');
+    }
     state = next;
     const keys = new Set();
     const categories = new Set();
-    for (const d of state.catalog.descriptors) {
+    const paths = new Set();
+    const descriptors = state.catalog.descriptors;
+    const signature = JSON.stringify(descriptors.map(d => [d.key, d.ui_editable, d.label]));
+    const entries = get('entries');
+    const reorder = lastOrder !== signature;
+    for (const d of descriptors) {
       keys.add(d.key);
       categories.add(d.category);
+      paths.add(d.change_via);
       renderRow(d);
     }
     for (const [key, row] of cards) {
-      if (!keys.has(key)) { row.el.remove(); cards.delete(key); }
+      if (!keys.has(key)) {
+        if (row === active) close();
+        row.line.remove();
+        cards.delete(key);
+        notice('A setting disappeared. Its previous draft cannot be submitted.');
+      }
     }
-    const category = get('category');
-    if (category.dataset.names !== JSON.stringify([...categories])) {
-      const selected = category.value;
-      category.dataset.names = JSON.stringify([...categories]);
-      category.options.length = 1;
-      categories.forEach(name => { add(category, 'option', name).value = name; });
-      category.value = categories.has(selected) ? selected : '';
+    if (reorder) {
+      lastOrder = signature;
+      const ordered = [...cards.values()].sort((left, right) =>
+        Number(right.d.ui_editable) - Number(left.d.ui_editable) ||
+        left.d.label.localeCompare(right.d.label) || left.d.key.localeCompare(right.d.key));
+      entries.replaceChildren(...ordered.map(row => row.line));
     }
+    choices('category', categories, name => name);
+    choices('via', paths, words);
     fleet('Saved revision ' + state.values.revision + '. Only servers that report are listed.');
     filter();
     buttons();
@@ -169,6 +264,7 @@
   function edit(row, action, value) {
     row.edits++;
     row.dirty = true;
+    mark(row);
     row.action = action;
     row.revision = action === 'restore' ? selection.revision : undefined;
     if (action === 'set') return invalidate(row, '');
@@ -197,7 +293,7 @@
     invalidate(row, message);
     row.message.className = 'ds-field-error';
     row.field.setAttribute('aria-invalid', 'true');
-    row.field.focus();
+    if (active === row) row.field.focus();
   }
 
   function proposed(row) {
@@ -209,7 +305,7 @@
   }
 
   async function previewRow(row) {
-    if (locked()) return;
+    if (locked() || cards.get(row.d.key) !== row) return;
     const change = proposed(row);
     if (change.problem) return invalid(row, change.problem);
     const proposal = { tag: state.tag, body: JSON.stringify({ changes: [change] }), edits: row.edits };
@@ -220,10 +316,11 @@
       if (!state || proposal.tag !== state.tag || cards.get(row.d.key) !== row) return;
       if (proposal.edits !== row.edits) return invalidate(row, 'You edited the value during the preview. Preview again.');
       const diff = data.changes[0];
-      invalidate(row, 'Preview of ' + change.action + ': ' + show(diff.before?.value) + ' → ' + show(diff.after?.value) +
+      invalidate(row, 'Preview of ' + change.action + ': ' + side(diff.before) + ' → ' + side(diff.after) +
         '. Scope ' + words(data.scope) + ', takes effect at ' + words(data.effects[0].apply_mode) + '.');
       row.proposal = proposal;
       row.dirty = true;
+      mark(row);
     } catch (error) {
       unavailable(error, row);
     } finally {
@@ -236,7 +333,7 @@
   async function submit(row) {
     if (busy || frozen || (row ? client.canRetry() : !client.canRetry())) return;
     if (row) {
-      if (!row.proposal || row.proposal.tag !== state?.tag) return;
+      if (cards.get(row.d.key) !== row || !row.proposal || row.proposal.tag !== state?.tag) return;
       pending = { row, edits: row.proposal.edits };
     }
     busy = true;
@@ -248,6 +345,7 @@
       const saved = pending.row;
       if (saved.edits === pending.edits) {
         Object.assign(saved, { dirty: false, action: null, revision: undefined });
+        saved.marker.textContent = '';
         invalidate(saved, '');
       } else {
         invalidate(saved, 'Your later edit is not saved. Preview it.');
@@ -277,7 +375,8 @@
     state = null;
     pending = null;
     cards.clear();
-    groups.clear();
+    active = null;
+    lastOrder = undefined;
     root.replaceChildren();
     add(root, 'p', 'Access expired. Sign in again.').setAttribute('role', 'alert');
   }
@@ -296,7 +395,7 @@
     }
     if (error.code === 'configuration.revision_missing') Object.assign(row, { action: 'set', revision: undefined });
     invalidate(row, message + (error.code === 'configuration.read_only' ?
-      ' Changed through ' + words(row.d.change_via) + '. ' + (row.d.instructions || '') : ''));
+      ' Changed through ' + words(row.d.change_via) + '. ' + (prose(row.d.instructions) || '') : ''));
   }
 
   /** A failed [poll] waits for the next one. Asking again at once could loop on the same answer. */
@@ -305,7 +404,7 @@
     const message = recovery[error.code] || 'Unknown. Could not confirm the server response.';
     if (error.code === 'configuration.incompatible') frozen = true;
     if (!error.status || error.status >= 500) unknown();
-    if (row && !client.canRetry()) explain(row, error, message);
+    if (row && !client.canRetry() && cards.get(row.d.key) === row) explain(row, error, message);
     if (!poll && (error.status === 412 || error.status === 428)) {
       for (const entry of cards.values()) if (entry.dirty) invalidate(entry, message);
     }
@@ -319,6 +418,7 @@
     cursor = pinned = selection = null;
     get('comparison').replaceChildren();
     get('revisions').replaceChildren();
+    get('timeline').append(get('comparison'));
     get('more').hidden = true;
     for (const row of cards.values()) {
       row.editor.textContent = '';
@@ -326,16 +426,34 @@
     }
   }
 
+  function side(entry) {
+    if (entry == null) return 'Not present';
+    return Object.hasOwn(entry, 'value') ? show(entry.value) : 'Version ' + entry.version;
+  }
+
+  function onlyDefinition({ before, after }) {
+    return before && after && before.version !== after.version && Object.hasOwn(before, 'value') === Object.hasOwn(after, 'value') &&
+      JSON.stringify(before.value) === JSON.stringify(after.value);
+  }
+
   function revisionItem(item) {
     const li = add(get('revisions'), 'li');
     add(li, 'span', 'Revision ' + item.revision + ' · ' + item.saved_at + ' · ' + actor(item.actor) + ' · ' + words(item.action) + ' ');
     const button = add(li, 'button', 'Compare revision ' + item.revision, 'ds-button');
     button.type = 'button';
-    button.onclick = () => compare(item.revision);
+    button.onclick = () => compare(item.revision, button);
+    const definitions = item.changes.filter(onlyDefinition);
+    if (definitions.length) {
+      const list = add(li, 'details');
+      add(list, 'summary', definitions.length + (definitions.length === 1 ? ' definition change' : ' definition changes'));
+      for (const { key, before, after } of definitions) {
+        add(list, 'div', key + ': version ' + before.version + ' → ' + after.version);
+      }
+    }
     for (const change of item.changes) {
       const row = cards.get(change.key);
       if (row && !row.editor.textContent) row.editor.textContent = 'Last changed by ' + actor(item.actor) + ' at ' + item.saved_at;
-      add(li, 'div', change.key + ': ' + show(change.before?.value) + ' → ' + show(change.after?.value));
+      if (!onlyDefinition(change)) add(li, 'div', change.key + ': ' + side(change.before) + ' → ' + side(change.after));
     }
   }
 
@@ -359,42 +477,89 @@
     }
   }
 
-  async function compare(revision) {
+  async function compare(revision, button) {
+    if (!state || !pinned || !button.isConnected) return;
     const order = ++historyOrder;
+    selection = null;
+    get('comparison').replaceChildren();
+    for (const row of cards.values()) if (row.restore) row.restore.hidden = true;
     try {
       const { data } = await client.detail(revision);
-      if (order !== historyOrder || !state || !pinned || data.generation !== pinned.generation) return;
+      if (order !== historyOrder || !state || !pinned || data.generation !== pinned.generation || data.revision !== revision) return;
       selection = data;
       const comparison = get('comparison');
       comparison.replaceChildren();
-      add(comparison, 'h3', 'Revision ' + revision + ' compared with revision ' + state.values.revision);
-      for (const [key, row] of cards) {
+      button.after(comparison);
+      const title = add(comparison, 'h3', 'Revision ' + revision + ' compared with revision ' + state.values.revision);
+      title.tabIndex = -1;
+      let differences = 0;
+      const current = state.values.values;
+      for (const key of new Set([...Object.keys(data.values), ...Object.keys(current)])) {
         const present = Object.hasOwn(data.values, key);
-        if (row.restore) row.restore.hidden = !present;
-        if (present) add(comparison, 'p', key + ': ' + show(data.values[key]) + ' → ' + show(row.target));
+        const saved = Object.hasOwn(current, key);
+        const row = cards.get(key);
+        if (row?.restore) row.restore.hidden = !present || !saved;
+        if (present === saved && JSON.stringify(data.values[key]) === JSON.stringify(current[key])) continue;
+        differences++;
+        const line = add(comparison, 'p', key + ': ' + (present ? show(data.values[key]) : 'Not present') +
+          ' → ' + (saved ? show(current[key]) : 'Not present'));
+        if (row?.restore && !row.restore.hidden) {
+          const back = add(line, 'button', 'Review undo for ' + key, 'ds-button');
+          back.type = 'button';
+          back.onclick = () => {
+            if (selection !== data) return;
+            tab(false);
+            open(row);
+            row.restore.focus();
+          };
+        }
       }
+      if (!differences) add(comparison, 'p', 'No saved value differences.');
+      title.focus();
+      title.scrollIntoView({ block: 'center' });
     } catch (error) {
       if (order === historyOrder) unavailable(error);
     }
   }
 
+  get('close').onclick = close;
+  root.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && active && !get('inventory').hidden) {
+      event.preventDefault();
+      close();
+    }
+  });
+  for (const name of ['settings', 'history']) {
+    const button = get(name + '-tab');
+    button.onclick = () => tab(name === 'history');
+    button.onkeydown = event => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      tab(event.key === 'End' || event.key !== 'Home' && name === 'settings');
+    };
+  }
   get('retry').onclick = () => submit();
   get('history').onclick = () => state && history(false);
   get('more').onclick = () => history(true);
-  get('query').oninput = get('category').onchange = get('visibility').onchange = filter;
+  get('query').oninput = get('category').onchange = get('via').onchange = get('visibility').onchange = filter;
   get('clear').onclick = () => {
-    get('query').value = get('category').value = '';
+    get('query').value = get('category').value = get('via').value = '';
     get('visibility').value = 'all';
     filter();
+    get('query').focus();
   };
-  window.addEventListener('pagehide', client.stop, { once: true });
+  const leave = () => {
+    client.stop();
+    accessExpired();
+  };
+  window.addEventListener('pagehide', leave, { once: true });
   const reload = event => { if (event.persisted) window.location.reload(); };
   window.addEventListener('pageshow', reload);
   /* A boosted link or Back replaces this region inside the same document, without a pagehide. */
   root.addEventListener('htmx:beforeCleanupElement', event => {
     if (event.target !== root) return;
-    client.stop();
-    window.removeEventListener('pagehide', client.stop);
+    leave();
+    window.removeEventListener('pagehide', leave);
     window.removeEventListener('pageshow', reload);
   });
   client.start();

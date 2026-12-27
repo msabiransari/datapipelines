@@ -22,6 +22,23 @@ import org.springframework.boot.test.system.OutputCaptureExtension
 @ExtendWith(OutputCaptureExtension::class)
 class ConfigurationEditorBrowserTest {
     @Test
+    fun allSettingsTable() =
+        shipped { host, base ->
+            val page = host.signedIn(base)
+            page.navigate(base + ConfigurationEditorPage.PATH)
+            assertThat(page.locator("#fleet")).containsText("Saved revision")
+            val rows = page.locator("#settings tr[data-key]")
+            assertThat(page.locator("[data-nav-sub=configuration]")).hasAttribute("aria-current", "page")
+            assertThat(page.locator("[data-nav-section='/admin'][aria-current]")).hasCount(0)
+            assertThat(page.locator("#app-crumbs .app-crumb-page")).hasAttribute("title", "Admin / Configuration")
+            val api = ConfigurationEditorPage.API
+            val expected = page.evaluate("async () => (await (await fetch('$api/catalog')).json()).data.descriptors.map(d => d.key)")
+            assertThat(rows).hasCount((expected as List<*>).size)
+            rows.evaluateAll("rows => rows.map(row => row.dataset.key).sort()") shouldBe expected.map { it.toString() }.sorted()
+            ConfigurationEditorTableChecks(page).checkCatalog()
+        }
+
+    @Test
     fun pageAuthority() {
         for (business in listOf(false, true)) {
             withClue("Business enabled: $business") {
@@ -71,7 +88,10 @@ class ConfigurationEditorBrowserTest {
             val before = editor.overview()
             for (family in ConfigurationEditorPage.FAMILIES) withClue(family) { before[family]?.get(WINDOW_METRIC) shouldBe "2" }
             peer.overview() shouldBe before
+            val baseline = host.changes()
             editor.previews("7")
+            host.changes() shouldBe baseline
+            editor.revisions() shouldBe 1
             editor.overview() shouldBe before
             peer.overview() shouldBe before
             peer.shows("14")
@@ -114,8 +134,16 @@ class ConfigurationEditorBrowserTest {
             editor.previews()
             editor.saves(3)
             assertThat(editor.card).containsText("Saved target 21")
+            editor.page.click("#history-tab")
             editor.page.getByText("Compare revision 2").click()
-            assertThat(editor.page.locator("#comparison")).containsText("$ACTIVITY: 7 → 21")
+            val comparison = editor.page.locator("#comparison")
+            assertThat(comparison).containsText("$ACTIVITY: 7 → 21")
+            assertThat(comparison.locator("h3")).isInViewport()
+            assertThat(comparison.locator("h3")).isFocused()
+            editor.page
+                .locator("#comparison button")
+                .first()
+                .click()
             editor.action("restore").click()
             editor.shows("7")
             editor.previews()
@@ -149,8 +177,11 @@ class ConfigurationEditorBrowserTest {
             assertThat(note.locator("div > p").first()).hasText(HOSTILE)
             assertThat(note.locator("div > p").nth(1)).containsText(HOSTILE)
             assertThat(note.locator("label")).hasText(HOSTILE)
+            page.click("#history-tab")
             assertThat(page.locator("#revisions")).containsText("Host operator $HOSTILE")
+            editor.card(ACTIVITY)
             assertThat(editor.card.locator("tbody")).containsText(HOSTILE)
+            editor.card("datapipelines.fixture.note")
             note.locator("input").fill(CANDIDATE)
             note.locator("[data-verb=configuration-preview]").click()
             assertThat(note.locator("[role=status]")).containsText(CANDIDATE)
@@ -221,7 +252,7 @@ class ConfigurationEditorBrowserTest {
                 const note = (name, seen) => {
                     if (seen && !window.savedThenApplied.includes(name)) window.savedThenApplied.push(name);
                 };
-                const table = document.querySelector("#settings article[data-key='$ACTIVITY'] details");
+                const table = document.querySelector("#detail article[data-key='$ACTIVITY'] details");
                 new MutationObserver(() => {
                     note('saved', document.querySelector('#notice').textContent.startsWith('Saved revision 2.'));
                     note('applied', table.textContent.includes('Applied 2, attempted'));

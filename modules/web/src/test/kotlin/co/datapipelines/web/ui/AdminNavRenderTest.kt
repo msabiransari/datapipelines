@@ -92,7 +92,12 @@ class AdminNavRenderTest {
     @Test
     fun `Configuration is visible and current only for the admitted session`() {
         val page = "/admin/configuration"
-        render(users = true, members = false, currentPath = page, configuration = true) shouldContain "href=\"$page\""
+        val html = render(users = true, members = false, currentPath = page, configuration = true)
+        html shouldContain "href=\"$page\""
+        adminAnchors(html).single() shouldNotContain "aria-current"
+        val current = Regex("""<a[^>]*data-nav-sub="configuration"[^>]*>""").findAll(html).single().value
+        current shouldContain "aria-current=\"page\""
+        current shouldContain "app-nav-link active"
         render(users = true, members = false, currentPath = page, configuration = false) shouldNotContain "href=\"$page\""
         render(users = false, members = true, currentPath = page) shouldNotContain "href=\"$page\""
     }
