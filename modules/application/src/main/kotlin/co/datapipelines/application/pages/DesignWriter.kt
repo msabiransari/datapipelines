@@ -25,7 +25,21 @@ class DesignWriter(
     private val settlement =
         continuity?.let { WorkspaceSettlement(it, checkNotNull(compatibility?.authority), transaction, jdbc) }
 
+    /** The workspace whose enrolled receive step is running on this thread under one reservation, if any. */
+    private val stepping = ThreadLocal<UUID?>()
+
     fun <T : Any> locked(
+        address: DesignAddress,
+        block: (Connection) -> T,
+    ): T =
+        if (stepping.get() == address.workspaceId) {
+            // Inside an enrolled receive step: the step's reservation owns admission and its journal transaction is open.
+            guarded(address.workspaceId, address.kind, block)
+        } else {
+            pinned(address, block)
+        }
+
+    private fun <T : Any> pinned(
         address: DesignAddress,
         block: (Connection) -> T,
     ): T =
@@ -50,6 +64,31 @@ class DesignWriter(
                 settled(coordinator, address.workspaceId, address.kind, preview, effect) { null }
             }
         }
+
+    /**
+     * One page or shape promotion receive step on an enrolled installation (A2, I 215/223). The reservation is taken
+     * outside any metadata transaction; the whole step, which opens its transaction on the same manager, then runs
+     * inside the workspace journal's transaction, and the operation settles after commit. A refused step recovers its
+     * reservation. On a stock installation the step runs unchanged.
+     */
+    fun <T : Any> step(
+        workspaceId: UUID,
+        kind: DesignKind,
+        work: () -> T,
+    ): T {
+        val coordinator = settlement ?: return work()
+        check(stepping.get() == null) { "Receive steps do not nest" }
+        return writer.withinOneDeadline(fleet.budget) {
+            settled(coordinator, workspaceId, kind, {}, {
+                stepping.set(workspaceId)
+                try {
+                    work()
+                } finally {
+                    stepping.remove()
+                }
+            }) { null }
+        }
+    }
 
     /**
      * A site record exists only on an enrolled installation: before enrollment the command is refused with

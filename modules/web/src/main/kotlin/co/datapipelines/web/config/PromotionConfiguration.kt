@@ -142,6 +142,7 @@ class PromotionConfiguration {
         stagingValidation: PromotionStagingValidation,
         lakeScanner: co.datapipelines.application.lake.LakeReferenceScanService,
         requestLimits: RequestLimitsProperties,
+        designWriter: co.datapipelines.application.pages.DesignWriter,
     ): PromotionReceiveService =
         PromotionReceiveService(
             inventory = inventory,
@@ -161,6 +162,9 @@ class PromotionConfiguration {
             stagingValidation = stagingValidation,
             stagedLakeScan = OverlayStagedLakeScan(lakeScanner, stagingValidation),
             wireLimits = PromotionWireLimits(requestLimits.maxRequestBytes),
+            designFence =
+                co.datapipelines.application.promotion
+                    .DesignReceiveFence(designWriter),
         )
 
     /**

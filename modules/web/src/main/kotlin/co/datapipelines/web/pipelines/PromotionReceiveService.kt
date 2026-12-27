@@ -3,6 +3,7 @@ package co.datapipelines.web.pipelines
 import co.datapipelines.application.lake.LakePromotionCheck
 import co.datapipelines.application.lake.LakeTableReference
 import co.datapipelines.application.lake.PromotionRoutes
+import co.datapipelines.application.promotion.DesignReceiveFence
 import co.datapipelines.application.promotion.PipelineReleasedDef
 import co.datapipelines.application.promotion.PromotionPayloadJson
 import co.datapipelines.application.promotion.PromotionReceiveRecord
@@ -66,6 +67,7 @@ class PromotionReceiveService(
     private val stagingValidation: PromotionStagingValidation? = null,
     private val stagedLakeScan: PromotionStagedLakeScan? = null,
     private val wireLimits: PromotionWireLimits = PromotionWireLimits(),
+    private val designFence: DesignReceiveFence? = null,
 ) {
     private val log = LoggerFactory.getLogger(PromotionReceiveService::class.java)
 
@@ -121,12 +123,16 @@ class PromotionReceiveService(
                 decoded = preparedDecoded,
                 firstLook = firstLook,
             )
-        return checkNotNull(
-            transactionTemplate.execute {
-                guard.acquireWorkspace(workspace.id, PromotionFamilies.releaseCode(familyKey, ReleaseRefusal.BUSY, registry))
-                StepSave(run).save()
-            },
-        )
+        val save = {
+            checkNotNull(
+                transactionTemplate.execute {
+                    guard.acquireWorkspace(workspace.id, PromotionFamilies.releaseCode(familyKey, ReleaseRefusal.BUSY, registry))
+                    StepSave(run).save()
+                },
+            )
+        }
+        // A2: a page or shape step on an enrolled receiver runs whole inside one workspace reservation.
+        return designFence?.around(workspace.id, familyKey, save) ?: save()
     }
 
     /**
