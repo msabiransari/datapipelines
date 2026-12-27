@@ -42,10 +42,12 @@ internal class EnrollmentExchange(
         val formats = (active + retained).groupBy({ it.family }, { it.format })
         val floors = formats.mapValues { it.value.max() }
         require(fields["schema_floors"] == floors && fields["writer_floors"] == floors)
-        check(fleet.catalogIds.containsAll(catalog))
-        formats.forEach { (name, values) ->
-            check(values.all { it in fleet.schemas[name].orEmptyRange() && it in fleet.writers[name].orEmptyRange() })
-        }
+        val compatible =
+            fleet.catalogIds.containsAll(catalog) &&
+                formats.all { (name, values) ->
+                    values.all { it in fleet.schemas[name].orEmptyRange() && it in fleet.writers[name].orEmptyRange() }
+                }
+        if (!compatible) throw StoreRefusal(StoreFailure.INCOMPATIBLE)
         return body
     }
 

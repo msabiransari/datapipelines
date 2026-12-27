@@ -1,0 +1,132 @@
+package co.datapipelines.pages.store
+
+import co.datapipelines.pages.witness.CustodyFile
+import co.datapipelines.pages.witness.EnrollmentPhase
+import co.datapipelines.pages.witness.EnrollmentRecord
+import co.datapipelines.pages.witness.RegistryCodec
+import co.datapipelines.pages.witness.RegistryCustodian
+import co.datapipelines.pages.witness.RegistryPin
+import co.datapipelines.pages.witness.RegistryReader
+import co.datapipelines.pages.witness.WitnessCoordinates
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import java.time.Duration
+
+/** Host intent and independent evidence are required even when all participant databases are empty. */
+internal class StoreOperator(
+    private val profile: StoreProfile,
+    private val mounts: MountedCredentials,
+    private val environment: Map<String, String>,
+    private val proveEmpty: () -> Unit = { StockMetadata.requireEmpty(profile, mounts) },
+) {
+    private val authority = EnrollmentAuthority.verified(mounts.operator(profile.operator), profile)
+    private val backend = DeploymentWitness.connect(profile, authority.pins, mounts)
+    private val registry = profile.enrollment
+
+    fun perform(
+        action: StoreAction,
+        args: Array<String>,
+    ): String {
+        if (action is StoreAction.Enroll) require(action.installation == profile.installation)
+        val record = existing()
+        if (action is StoreAction.Enroll) {
+            return enroll(record)
+        }
+        if (record == null) {
+            checkVirgin()
+            throw StoreRefusal(StoreFailure.REQUIRED)
+        }
+        verifyActive(record)
+        if (action is StoreAction.Successor) {
+            val current = record.bindings.keys.filterTo(mutableSetOf()) { it.installationId == profile.installation }
+            SuccessorDispatch(mounts).dispatch(args, profile, current)
+        }
+        throw StoreRefusal(StoreFailure.UNAVAILABLE)
+    }
+
+    private fun requireHistory(verified: Boolean) {
+        if (!verified) throw StoreRefusal(StoreFailure.HOLD)
+    }
+
+    private fun verifyActive(record: EnrollmentRecord) {
+        val expected = authority.registry ?: throw StoreRefusal(StoreFailure.HOLD)
+        requireHistory(record.phase == EnrollmentPhase.ACTIVE && backend.read()?.head?.identity == backend.identity)
+        authority.peers.forEach { RegistryReader.verified(it, expected) }
+    }
+
+    private fun existing(): EnrollmentRecord? {
+        val expected = authority.registry
+        if (Files.notExists(registry, NOFOLLOW_LINKS)) {
+            requireHistory(expected == null)
+            return null
+        }
+        val record =
+            try {
+                if (expected == null) requireNotNull(RegistryCodec.decode(currentBytes())) else RegistryReader.verified(registry, expected)
+            } catch (_: IllegalArgumentException) {
+                throw StoreRefusal(StoreFailure.HOLD)
+            } catch (_: IllegalStateException) {
+                throw StoreRefusal(StoreFailure.HOLD)
+            }
+        requireHistory(record.installation == profile.installation && record.witness == profile.witness.location)
+        return record
+    }
+
+    private fun currentBytes(): ByteArray {
+        require(registry.toRealPath() == registry && Files.isRegularFile(registry, NOFOLLOW_LINKS))
+        return Files.newInputStream(registry, NOFOLLOW_LINKS).use { it.readNBytes(MAX_RECORD + 1) }
+    }
+
+    private fun enroll(record: EnrollmentRecord?): String {
+        if (authority.registry != null) {
+            verifyActive(requireNotNull(record))
+            throw StoreRefusal(StoreFailure.CONFLICT, profile.installation)
+        }
+        val initial =
+            EnrollmentRecord(1L, profile.installation, EnrollmentPhase.ENROLLING, false, profile.witness.location, emptyMap(), emptyList())
+        val pin =
+            if (record == null) {
+                checkVirgin()
+                RegistryCustodian(registry).first(initial)
+            } else {
+                RegistryReader.pin(record)
+            }
+        val activation = EnrollmentActivation(registry, initial, backend.identity, authority.epoch, authority.admission)
+        val fleet = EnrollmentFleet.read(environment)
+        val receipt =
+            activation.activate(
+                pin,
+                backend.seed,
+                fleet,
+                { request ->
+                    val channel = EnrollmentChannel(Path.of(environment.getValue("DP_PAGES_ENROLLMENT_SOCKET")))
+                    channel.receive(request, Duration.ofSeconds(DERIVATION_SECONDS))
+                },
+                ::publish,
+            )
+        return WitnessCoordinates.encode(mapOf("installation_id" to receipt.identity.installation.toString())).decodeToString()
+    }
+
+    private fun publish(pin: RegistryPin): List<Path> {
+        val bytes = currentBytes()
+        RegistryReader.verified(registry, pin)
+        authority.peers.forEach { peer ->
+            CustodyFile.publish(peer, bytes) { RegistryReader.verified(registry, pin) }
+        }
+        return authority.peers
+    }
+
+    private fun checkVirgin() {
+        requireHistory(authority.phase == EnrollmentAuthority.History.VIRGIN && backend.read() == null)
+        requireHistory(authority.peers.all { Files.notExists(it, NOFOLLOW_LINKS) })
+        val sidecar = registry.resolveSibling("${registry.fileName}.attempt.json")
+        requireHistory(Files.notExists(sidecar, NOFOLLOW_LINKS))
+        proveEmpty()
+    }
+
+    private companion object {
+        const val DERIVATION_SECONDS = 30L
+        const val MAX_RECORD = 1_048_576
+    }
+}

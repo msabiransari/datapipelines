@@ -48,6 +48,16 @@ internal class MountedCredentials(
         }
     }
 
+    /** The operator pin is deployment-owned. Neither registry bytes nor a fresh database selects its identity. */
+    fun operator(reference: String): Map<String, Any?> {
+        val bytes = read(CredentialPurpose.OPERATOR, reference)
+        try {
+            return WitnessCoordinates.document(bytes)
+        } finally {
+            bytes.fill(0)
+        }
+    }
+
     private fun read(
         purpose: CredentialPurpose,
         reference: String,

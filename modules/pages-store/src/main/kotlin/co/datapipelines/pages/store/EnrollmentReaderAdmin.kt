@@ -13,23 +13,13 @@ object EnrollmentReaderAdmin {
         try {
             require(args.isEmpty())
             val environment = System.getenv()
-            verifyCustody(environment)
+            HostCustody.verify(environment)
             run(environment, MountedCredentials())
         } catch (_: Exception) {
             System.err.println("""{"code":"page.unavailable"}""")
             exitProcess(1)
         }
     }
-
-    private fun verifyCustody(environment: Map<String, String>) {
-        require(environment["DP_PAGES_CUSTODY_INHERITED"] == "9")
-        val lock = Path.of(environment.getValue("DP_PAGES_CUSTODY_LOCK_FILE"))
-        require(lock.isAbsolute && lock.toRealPath() == lock && Files.isRegularFile(lock, NOFOLLOW_LINKS))
-        check(Files.isSameFile(lock, Path.of("/proc/self/fd/9")))
-        check(Files.readAllLines(Path.of("/proc/self/fdinfo/9")).any { it.startsWith("lock:") && EXCLUSIVE.containsMatchIn(it) })
-    }
-
-    private val EXCLUSIVE = Regex(" FLOCK +ADVISORY +WRITE ")
 
     internal fun run(
         environment: Map<String, String>,

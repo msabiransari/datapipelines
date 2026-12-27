@@ -71,7 +71,8 @@ class EnrollmentReplyTest {
             }
         }
         val incompatible = fields + ("required_ids" to listOf("filter@2"))
-        shouldThrow<IllegalStateException> { exchange.verify(frame(WitnessCoordinates.encode(incompatible)).inputStream(), fleet) }
+        val refusal = shouldThrow<StoreRefusal> { exchange.verify(frame(WitnessCoordinates.encode(incompatible)).inputStream(), fleet) }
+        refusal.envelope() shouldBe """{"code":"page.incompatible"}"""
     }
 
     @Test

@@ -31,7 +31,12 @@ internal class EnrollmentChannel(
         exchange: EnrollmentExchange,
         fleet: PagesCapabilities,
         remaining: Duration,
-    ): ByteArray {
+    ): ByteArray = receive(exchange.request(), remaining).use { exchange.verify(it, fleet) }
+
+    fun receive(
+        request: ByteArray,
+        remaining: Duration,
+    ): java.io.InputStream {
         val nanos = remaining.toNanos()
         require(nanos > 0)
         val deadline = System.nanoTime() + nanos
@@ -40,14 +45,19 @@ internal class EnrollmentChannel(
             try {
                 timer.schedule({ channel.close() }, deadline - System.nanoTime(), TimeUnit.NANOSECONDS)
                 channel.connect(UnixDomainSocketAddress.of(socket))
-                Channels.newOutputStream(channel).write(exchange.request())
+                Channels.newOutputStream(channel).write(request)
                 channel.shutdownOutput()
-                val result = exchange.verify(Channels.newInputStream(channel), fleet)
+                val result = Channels.newInputStream(channel).readNBytes(MAX_FRAME + 1)
+                require(result.size <= MAX_FRAME)
                 if (deadline - System.nanoTime() <= 0) throw TimeoutException()
-                return result
+                return result.inputStream()
             } finally {
                 timer.shutdownNow()
             }
         }
+    }
+
+    private companion object {
+        const val MAX_FRAME = 1_048_576 + 66
     }
 }

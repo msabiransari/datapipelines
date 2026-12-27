@@ -1,0 +1,138 @@
+package co.datapipelines.pages.store
+
+import co.datapipelines.pages.witness.DirectoryWitness
+import co.datapipelines.pages.witness.RegistryCodec
+import co.datapipelines.pages.witness.RegistryReader
+import co.datapipelines.pages.witness.WitnessCoordinates
+import co.datapipelines.pages.witness.WitnessIdentity
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.matchers.shouldBe
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.net.StandardProtocolFamily.UNIX
+import java.net.UnixDomainSocketAddress
+import java.nio.channels.Channels
+import java.nio.channels.ServerSocketChannel
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
+import java.security.MessageDigest
+import java.util.HexFormat
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+class StoreOperatorTest {
+    @TempDir
+    lateinit var root: Path
+    private val shadow get() = root.resolve("peer")
+    private val authority get() = root.resolve("operator/test_operator")
+    private val history get() = root.resolve("history")
+    private val registry get() = root.resolve("authority")
+    private val witness = UUID.randomUUID()
+
+    @Test
+    fun `first enrollment checks the dedicated channel and retries independently of optional mounts`() {
+        val profile = fixture()
+        val fleet = Files.writeString(root.resolve("fleet"), """{"catalogIds":[],"schemas":{},"writers":{}}""")
+        val socket = root.resolve("enroll.sock")
+        val environment =
+            mapOf(
+                "DP_PAGES_ENROLLMENT_SOCKET" to socket.toString(),
+                "DP_PAGES_FLEET_CAPABILITIES_FILE" to fleet.toString(),
+                "DP_PAGES_FLEET_CAPABILITIES_SHA256" to hash(Files.readAllBytes(fleet)),
+            )
+        val credentials = MountedCredentials(root)
+        val id = profile.installation
+        val request = arrayOf("enroll", "--installation", id.toString())
+        var scans = 0
+        val control = StoreOperator(profile, credentials, environment) { scans++ }
+        val action = StoreArguments.parse(request)
+        val output = exchange(socket) { control.perform(action, request) }
+        WitnessCoordinates.document(output.toByteArray())["installation_id"] shouldBe id.toString()
+        val head = DirectoryWitness(history, WitnessIdentity(id, witness)).read().head
+        head.sequence shouldBe 0L
+        scans shouldBe 1
+        val published = Files.readAllBytes(registry)
+        published.contentEquals(Files.readAllBytes(shadow)) shouldBe true
+        val pin = RegistryReader.pin(RegistryCodec.decode(published))
+        val evidence = WitnessCoordinates.document(Files.readAllBytes(authority))
+        Files.write(
+            authority,
+            WitnessCoordinates.encode(evidence + mapOf("history" to "enrolled", "generation" to 2L, "digest" to pin.digest)),
+        )
+        val retry = StoreOperator(profile, credentials, emptyMap()) { error("freshness probe on repeat") }
+        val refusal = shouldThrow<StoreRefusal> { retry.perform(action, request) }
+        refusal.envelope() shouldBe """{"code":"page.conflict","installation_id":"$id"}"""
+        Files.delete(registry)
+        shouldThrow<StoreRefusal> { retry.perform(action, request) }.envelope() shouldBe """{"code":"page.recovery_hold"}"""
+        Files.notExists(registry) shouldBe true
+        DirectoryWitness(history, WitnessIdentity(id, witness)).read().head shouldBe head
+    }
+
+    private fun fixture(): StoreProfile {
+        Files.setPosixFilePermissions(root, PosixFilePermissions.fromString("rwx------"))
+        Files.createFile(Files.createDirectory(history).resolve("writer.lock"))
+        val text = requireNotNull(javaClass.getResourceAsStream("/profiles/directory.json")).bufferedReader().use { it.readText() }
+        val input = text.replace("/srv/witness", history.toString()).replace("/srv/fixture/enrollment.json", registry.toString())
+        val profile = StoreProfile.decode(input.toByteArray())
+        val fields =
+            mapOf(
+                "format" to 1L,
+                "history" to "virgin",
+                "generation" to null,
+                "digest" to null,
+                "epoch" to 1L,
+                "admission" to 1L,
+                "fenced" to true,
+                "enrollment_file" to registry.toString(),
+                "peers" to listOf(shadow.toString()),
+                "witness_pin" to
+                    mapOf(
+                        "installation_id" to profile.installation.toString(),
+                        "witness_id" to witness.toString(),
+                        "witness_target" to WitnessCoordinates.fields(profile.witness.location),
+                    ),
+            )
+        Files.createDirectory(authority.parent)
+        Files.write(authority, WitnessCoordinates.encode(fields))
+        return profile
+    }
+
+    private fun exchange(
+        socket: Path,
+        invoke: () -> String,
+    ): String =
+        ServerSocketChannel.open(UNIX).use { listener ->
+            listener.bind(UnixDomainSocketAddress.of(socket))
+            val service = Executors.newSingleThreadExecutor()
+            try {
+                val peer =
+                    service.submit {
+                        listener.accept().use { channel ->
+                            val request = Channels.newInputStream(channel).readNBytes(1025)
+                            Channels.newOutputStream(channel).write(answer(request))
+                        }
+                    }
+                invoke().also { peer.get(5, TimeUnit.SECONDS) }
+            } finally {
+                service.shutdownNow()
+            }
+        }
+
+    private fun hash(bytes: ByteArray): String = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+
+    private fun answer(request: ByteArray): ByteArray {
+        val fields =
+            WitnessCoordinates.document(request) +
+                mapOf(
+                    "required_ids" to emptyList<String>(),
+                    "schema_floors" to emptyMap<String, Long>(),
+                    "writer_floors" to emptyMap<String, Long>(),
+                    "active_pins" to emptyList<String>(),
+                    "rollback_pins" to emptyList<String>(),
+                )
+        val payload = WitnessCoordinates.encode(fields)
+        return payload + "\n${hash(payload)}\n".toByteArray()
+    }
+}
