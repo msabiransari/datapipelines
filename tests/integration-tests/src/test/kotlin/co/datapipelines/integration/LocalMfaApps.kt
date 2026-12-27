@@ -85,8 +85,7 @@ internal class LocalMfaApps(
     }
 
     /** Gives [member] an active authenticator at epoch 1 and returns its seed. */
-    fun enroll(member: Member): String =
-        E2eMfa.seedActiveFactorForEmail(db.jdbcUrl, db.username, db.password, member.email, encryptionKey)
+    fun enroll(member: Member): String = E2eMfa.seedActiveFactorForEmail(db.jdbcUrl, db.username, db.password, member.email, encryptionKey)
 
     /** A session of an MFA sign-in, as every installation holds them when it is upgraded to this build. */
     fun mfaSession(
@@ -126,8 +125,11 @@ internal class LocalMfaApps(
     /** How many `auth.factor` events of [member] there are, by event name. */
     fun factorEvents(member: Member): Map<String, Int> =
         jdbc
-            .queryForList("SELECT event FROM public.audit_log WHERE event LIKE 'auth.factor.%' AND user_id = ?", String::class.java, member.id)
-            .map { checkNotNull(it) }
+            .queryForList(
+                "SELECT event FROM public.audit_log WHERE event LIKE 'auth.factor.%' AND user_id = ?",
+                String::class.java,
+                member.id,
+            ).map { checkNotNull(it) }
             .groupingBy { it }
             .eachCount()
 

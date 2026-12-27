@@ -28,7 +28,7 @@ import java.util.UUID
 @Suppress("TooManyFunctions", "LargeClass") // one focused SQL statement per persistence operation
 class MfaRepository(
     private val jdbc: NamedParameterJdbcTemplate,
-    /** What the session rule built on these rows demands ([LiveSessionAssurance], #1417); required unless configuration decided otherwise. */
+    /** What the session rule built on these rows demands ([LiveSessionAssurance], #1417); required by default. */
     val mode: ManagementMfaMode = ManagementMfaMode.REQUIRED,
 ) {
     /**

@@ -155,7 +155,8 @@ class LocalProviderSignInIntegrationTest {
         fx.loginSuccesses(member.id) shouldBe 0
     }
 
-    private fun sessionOf(answer: MockHttpServletResponse): String = answer.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldNotBeNull().value
+    private fun sessionOf(answer: MockHttpServletResponse): String =
+        answer.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldNotBeNull().value
 
     private fun verifiedDetails(member: User): List<String?> =
         fx.owner.queryForList(

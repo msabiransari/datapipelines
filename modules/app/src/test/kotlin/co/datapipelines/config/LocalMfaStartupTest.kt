@@ -30,7 +30,9 @@ internal class LocalMfaStartupTest : ProviderUpgradeStartupBed() {
     }
 
     @Test
-    fun `the derived default starts without MFA, says so once and survives a stored configuration older than the key`(output: CapturedOutput) {
+    fun `the derived default starts without MFA, says so once and survives a stored configuration older than the key`(
+        output: CapturedOutput,
+    ) {
         val url = SharedPostgres.scratchDatabase("local_mfa_derived")
         MetadataLogins.provision(url, postgres.username, postgres.password)
         val derived = arrayOf("$KEY=", "datapipelines.auth.base-url=http://localhost:8080/$PATH_CANARY?q=$QUERY_CANARY")

@@ -36,13 +36,19 @@ class LocalMfaSettingIntegrationTest {
         val target = outcome.shouldBeInstanceOf<ConfigurationOutcome.Applied>().snapshot.target
         target.values.keys shouldNotContain KEY
         target.origins.keys shouldNotContain KEY
-        checkNotNull(target.catalog.find(KEY)).definition.shape.default.shouldBeInstanceOf<SettingDefault.Derived>()
+        checkNotNull(target.catalog.find(KEY))
+            .definition.shape.default
+            .shouldBeInstanceOf<SettingDefault.Derived>()
     }
 
     @Test
     fun `an edit of the key is refused and writes nothing`() {
         val engine = engine()
-        val head = engine.initialize().shouldBeInstanceOf<ConfigurationOutcome.Applied>().snapshot.target.id
+        val head =
+            engine
+                .initialize()
+                .shouldBeInstanceOf<ConfigurationOutcome.Applied>()
+                .snapshot.target.id
 
         val refused = engine.save(head, listOf(ConfigurationEdit.Set(KEY, BooleanNode.FALSE)))
 

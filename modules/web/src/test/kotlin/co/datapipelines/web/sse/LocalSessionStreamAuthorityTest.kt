@@ -62,7 +62,8 @@ class LocalSessionStreamAuthorityTest {
 
     private val authorities: Map<String, (AuthenticatedPrincipal) -> StreamVerdict> =
         mapOf(
-            "execution" to { ExecutionStreamAuthority(executions, liveness, workspaces, users, mfa, directory.port).verdict(it, executionId) },
+            "execution" to
+                { ExecutionStreamAuthority(executions, liveness, workspaces, users, mfa, directory.port).verdict(it, executionId) },
             "parameter evaluation" to {
                 ParameterEvaluationStreamAuthority(liveness, workspaces, users, mfa, directory.port, System::currentTimeMillis).verdict(it)
             },

@@ -94,7 +94,12 @@ class LocalSessionJudgesIntegrationTest {
     private fun localSession(): Pair<User, String> {
         val p = fx.provider()
         val member = fx.member(p)
-        return member to fx.callbackFor(p, member).getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldNotBeNull().value
+        return member to
+            fx
+                .callbackFor(p, member)
+                .getCookie(OidcSuccessHandler.SESSION_COOKIE)
+                .shouldNotBeNull()
+                .value
     }
 
     private fun repository(mode: ManagementMfaMode) = MfaRepository(NamedParameterJdbcTemplate(fx.pool), mode)

@@ -157,6 +157,7 @@ class OidcSuccessHandler(
         return completePrimaryLogin(provisioned, registrationId, pin, request, response)
     }
 
+    @Suppress("ReturnCount") // each refusal answers the browser itself and ends the sign-in
     private fun signInWithSharedDirectory(
         claims: Map<String, Any>,
         registrationId: String,
@@ -182,7 +183,8 @@ class OidcSuccessHandler(
         val displayName = claims["name"] as String? ?: email
         val pictureUrl = claims["picture"] as String?
         val provisioned =
-            provisionOrRedirect(email, displayName, pictureUrl, registrationId, credential.subject, credential, request, response) ?: return null
+            provisionOrRedirect(email, displayName, pictureUrl, registrationId, credential.subject, credential, request, response)
+                ?: return null
         return completePrimaryLogin(provisioned, registrationId, pin, request, response)
     }
 
