@@ -16,9 +16,3 @@ services:
         read_only: true
         bind:
           create_host_path: false
-      - type: bind
-        source: ${DP_PAGES_RUNTIME_FLEET:?supply the fleet intersection}
-        target: ${DP_PAGES_FLEET_CAPABILITIES_FILE:?supply the read-only inventory path}
-        read_only: true
-        bind:
-          create_host_path: false

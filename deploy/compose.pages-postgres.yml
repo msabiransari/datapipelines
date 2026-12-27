@@ -1,0 +1,10 @@
+# Only the serving witness projection. Keep custody and participant database logins off this mount.
+services:
+  datapipelines:
+    volumes:
+      - type: bind
+        source: ${DP_PAGES_RUNTIME_WITNESS:?supply the witness serving login and trust anchor}
+        target: /run/secrets/dp-pages/witness
+        read_only: true
+        bind:
+          create_host_path: false

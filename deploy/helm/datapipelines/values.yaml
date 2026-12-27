@@ -60,6 +60,7 @@ pages: {}
   # witnessTarget: ""  # Tagged JSON string with runtime credential reference only
   # Operator-created immutable peer copy. Project enrollment.json and enrollment.json.admission together.
   # enrollmentConfigMap: pages-admission-generation-2
+  # servingWitnessSecret: pages-serving-witness  # Only runtime.json and root.crt on the independent primary
   # enrollmentFile: ""  # Absolute read-only operator registry path
   # Deployment-owned. Only independently verified virgin stock can rely on the stock default.
   # admissionMode: stock

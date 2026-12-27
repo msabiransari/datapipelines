@@ -229,6 +229,11 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
+            {{- if .Values.pages.servingWitnessSecret }}
+            - name: witness-login
+              mountPath: /run/secrets/dp-pages/witness
+              readOnly: true
+            {{- end }}
             {{- if .Values.pages.enrollmentConfigMap }}
             - name: pages-registry
               mountPath: {{ required "pages.enrollmentFile must name the registry copy" .Values.pages.enrollmentFile | quote }}
@@ -253,6 +258,22 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- if .Values.pages.servingWitnessSecret }}
+        {{- $witness := mustFromJson (required "the serving witness requires pages.witnessTarget" .Values.pages.witnessTarget) }}
+        {{- $key := required "the serving witness requires a runtime reference" $witness.credential_ref }}
+        {{- if not (and (eq .Values.pages.admissionMode "enrolled") (eq $witness.kind "postgres") (regexMatch "^[A-Za-z0-9_-]+$" $key)) }}
+        {{- fail "use a PostgreSQL runtime coordinate on an enrolled deployment" }}
+        {{- end }}
+        - name: witness-login
+          secret:
+            secretName: {{ .Values.pages.servingWitnessSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: runtime.json
+                path: {{ $key | quote }}
+              - key: root.crt
+                path: root.crt
+        {{- end }}
         {{- if .Values.pages.enrollmentConfigMap }}
         - name: pages-registry
           configMap:

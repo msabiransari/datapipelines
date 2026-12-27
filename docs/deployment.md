@@ -307,6 +307,25 @@ After reading back the durable active generation, publish the exact checked byte
 
 For the dedicated primary set `serving_role` in the protected operator authority, distinct from the witness operator login. The operator emits `role` (the serving login), `system_identifier` and the distinct `participant_primaries` array of protected decimal system identifiers. Determine these from the independent primaries before issuing the file. The runtime reference resolves only inside `/run/secrets/dp-pages/witness`. Mount the named JSON login and the serving process’s trusted TLS roots. The primary probe checks role, storage identity, privileges, durability, head, hash chain and the enrolled requirements. For the single-operator directory, expose the authorized serving view outside the deployment participant restore paths. Admission uses the shared locked read. Keep unmediated custody writes outside serving authority.
 
+For Compose set `DP_PAGES_ADMISSION_MODE=enrolled` independently and use
+`DP_PAGES_RUNTIME_REGISTRY` for the protected local peer copy. The launcher
+uses the registry and its adjacent receipt, the exact protected fleet and one
+serving-only projection. Use `DP_PAGES_RUNTIME_DIRECTORY` for the read-only
+journal with its host-owned ordinary socket, or `DP_PAGES_RUNTIME_WITNESS` for
+the PostgreSQL login directory. Grant no runtime access to the operator profile,
+the authoritative registry or the custody credentials. Keep this selection in
+the same deployment records for start, status and stop. Verify both the read-only
+mounts and actual serving image ID before restoring ingress.
+
+For Helm on the independent primary set `pages.servingWitnessSecret` to a
+deployment-owned immutable Secret containing only `runtime.json` and `root.crt`.
+The chart projects the former under the nonsecret `credential_ref` of the
+runtime target, which must identify the restricted ordinary role. Keep the
+certificate for this exact host separate from metadata restore inputs. Change
+enrollment generation or rotate either file only under exclusion. Replace the
+projections for all peers and recheck the peer copy and live primary before joins.
+
+
 #### Before placing a Pages recovery hold
 
 **A shared restore permanently closes ordinary private design access for each affected workspace without a site on this installation.** Inventory every affected workspace first. Include workspaces that never joined and those that joined by saving a private design but have never had a site. Tell their owners before starting. Both stay held across restart. Ordinary design reads and otherwise eligible saves return HTTP 409 `page.recovery_hold`. Reconciliation needs a recovered site in that same workspace. Evidence alone cannot release it, a site in a different workspace cannot release it and the hold prevents creating the first site. This installation has no supported release procedure for either site-less case.

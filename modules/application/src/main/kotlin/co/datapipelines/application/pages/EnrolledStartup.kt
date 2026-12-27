@@ -20,6 +20,7 @@ import java.net.URI
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.util.Properties
 import java.util.UUID
 
 /** The serving role has no custody updater or automatic fallback to deployment credentials. */
@@ -118,6 +119,8 @@ class EnrolledStartup(
         require(witnessMount.isAbsolute && witnessMount.toRealPath() == witnessMount)
         val path = witnessMount.resolve(reference).toRealPath()
         require(path.startsWith(witnessMount) && Files.isRegularFile(path, NOFOLLOW_LINKS))
+        val certificate = witnessMount.resolve("root.crt").toRealPath()
+        require(certificate.startsWith(witnessMount) && Files.isRegularFile(certificate, NOFOLLOW_LINKS))
         val bytes = Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readNBytes(LIMIT + 1) }
         try {
             require(bytes.size in 1..LIMIT)
@@ -125,7 +128,12 @@ class EnrolledStartup(
             require(credentials.keys == setOf("username", "password") && credentials["username"] == login)
             val secret = checkNotNull(credentials["password"] as? String).also { check(it.isNotEmpty()) }
             val endpoint = URI("postgresql", null, postgres.host, postgres.port, "/${postgres.database}", null, null)
-            return DriverManagerDataSource("jdbc:${endpoint.toASCIIString()}?$TLS", login, secret)
+            val url = "jdbc:${endpoint.toASCIIString()}?$TLS"
+            return DriverManagerDataSource(url, login, secret).apply {
+                val pins = Properties()
+                pins.setProperty("sslrootcert", certificate.toString())
+                setConnectionProperties(pins)
+            }
         } finally {
             bytes.fill(0)
         }
