@@ -18,6 +18,8 @@ val settlementInputs by configurations.creating {
 dependencies {
     implementation(project(":modules:pages"))
     runtimeOnly(libs.postgresql)
+    testImplementation(libs.postgresql)
+    testImplementation(libs.testcontainers.postgresql)
     settlementInputs(project(path = ":modules:application", configuration = "settlementResources"))
 }
 
