@@ -38,6 +38,7 @@ import co.datapipelines.pages.PagesPresentations
 import co.datapipelines.pages.PortableDesign
 import co.datapipelines.pages.PostgresDesignRepository
 import co.datapipelines.pages.RefusingProtectedSelectionPort
+import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pipeline.NavigationRequest
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineRepository
@@ -49,16 +50,23 @@ import io.kotest.matchers.shouldBe
 import io.mockk.mockk
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DriverManagerDataSource
 import org.springframework.transaction.support.TransactionTemplate
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.Path
 import java.time.Instant
 import java.util.UUID
 
 /** Commands and ingress share the shipped schema but use distinct workspace identities and writer transactions. */
 class DesignCommandsPostgresTest {
+    @TempDir
+    lateinit var protectedDirectory: Path
+
     private val source = SharedPostgres.dataSource()
     private val jdbc = JdbcTemplate(source)
     private val named = NamedParameterJdbcTemplate(jdbc)
@@ -180,6 +188,41 @@ class DesignCommandsPostgresTest {
         }
     }
 
+    private fun verifyFramedReply(
+        login: String,
+        password: String,
+    ) {
+        val database = URI(requireNotNull(source.url).removePrefix("jdbc:"))
+        val installation = UUID.randomUUID()
+        val pin =
+            mapOf(
+                "host" to database.host,
+                "port" to database.port.toLong(),
+                "database" to database.path.removePrefix("/"),
+                "schema" to "public",
+                "reader_credential_ref" to "dedicated",
+            )
+        val environment =
+            mapOf(
+                "DP_PAGES_INSTALLATION_ID" to installation.toString(),
+                "DP_PAGES_ENROLLMENT_READER_USER" to login,
+                "DP_PAGES_ENROLLMENT_COORDINATES" to WitnessCoordinates.encode(pin).decodeToString(),
+            )
+        val attempt = UUID.randomUUID()
+        val request = """{"format":1,"installation_id":"$installation","attempt_id":"$attempt","predecessor_digest":null}"""
+        val secret = WitnessCoordinates.encode(mapOf("username" to login, "password" to password))
+        Files.write(protectedDirectory.resolve("dedicated"), secret)
+        val frame = EnrollmentRequirementsMain.derive(environment, (request + "\n").byteInputStream(), protectedDirectory)
+        val fields = WitnessCoordinates.document(frame.takeWhile { it != '\n'.code.toByte() }.toByteArray())
+        fields["attempt_id"] shouldBe attempt.toString()
+        (fields["active_pins"] as List<*>).isNotEmpty() shouldBe true
+        (fields["rollback_pins"] as List<*>).isNotEmpty() shouldBe true
+        val peer = environment + ("DP_PAGES_ENROLLMENT_READER_USER" to "other")
+        shouldThrow<IllegalArgumentException> {
+            EnrollmentRequirementsMain.derive(peer, (request + "\n").byteInputStream(), protectedDirectory)
+        }
+    }
+
     private fun readEnrollment(): EnrollmentInventory {
         val user = "seed_" + UUID.randomUUID().toString().replace("-", "")
         val key = UUID.randomUUID().toString()
@@ -190,7 +233,9 @@ class DesignCommandsPostgresTest {
             val relations = "public.pages, public.shapes, public.page_versions, public.shape_versions, public.promotion_staged_version"
             admin.execute("GRANT SELECT ON $relations TO $user")
             val privateLogin = DriverManagerDataSource(requireNotNull(source.url), user, key)
-            return EnrollmentScanner.read(privateLogin, user)
+            val snapshot = EnrollmentScanner.read(privateLogin, user)
+            verifyFramedReply(user, key)
+            return snapshot
         } finally {
             admin.execute("DROP OWNED BY $user")
             admin.execute("DROP ROLE $user")
