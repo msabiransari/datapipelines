@@ -57,15 +57,12 @@ internal class LiveRegistryApp(
             "datapipelines.metadata.migrator.password" to database.password,
             "datapipelines.metadata.runtime.username" to MetadataLogins.RUNTIME,
             "datapipelines.metadata.runtime.password" to database.password,
-            "datapipelines.redis.host" to SharedE2e.redisHost,
-            "datapipelines.redis.port" to SharedE2e.redisPort.toString(),
-            "datapipelines.redis.password" to "",
             "datapipelines.jwt.secret" to SharedApp.jwtSecret,
             "datapipelines.db.encryption-key" to encryptionKey,
             "datapipelines.auth.local.enabled" to "true",
             "datapipelines.auth.base-url" to (shape.baseUrl ?: "http://localhost:$port"),
             "datapipelines.scheduler.enabled" to "false",
-        ) +
+        ) + redis() +
             providers
                 .flatMapIndexed { i, p ->
                     val key = "datapipelines.auth.oidc.providers[$i]"
@@ -78,7 +75,22 @@ internal class LiveRegistryApp(
                     )
                 }.toMap() + shape.settings
 
+    /** The shared Redis, which starts when it is first asked for: a suite that names one of its own never starts it. */
+    private fun redis(): Map<String, String> =
+        if (REDIS_HOST in shape.settings) {
+            emptyMap()
+        } else {
+            mapOf(
+                REDIS_HOST to SharedE2e.redisHost,
+                REDIS_PORT to SharedE2e.redisPort.toString(),
+                "datapipelines.redis.password" to "",
+            )
+        }
+
     companion object {
+        const val REDIS_HOST = "datapipelines.redis.host"
+        const val REDIS_PORT = "datapipelines.redis.port"
+
         /** Empties the provider registry so the next start-up imports its configuration once, as a first boot does. */
         fun uninitialize(harness: BusinessMetadataContractHarness) {
             harness.migrator.execute(

@@ -162,7 +162,10 @@ sealed interface SignInProofIssue {
  * start until the proof is spent.
  */
 interface SignInProofIssuer {
-    /** Starts the one provider transaction of the intent, for the session the caller verified in this request. */
+    /**
+     * Starts the one provider transaction of the intent, for the session the caller verified in this request. The caller has
+     * committed the intent and holds no transaction of its own: the provider may be asked for its description here.
+     */
     fun begin(
         session: VerifiedBusinessSession,
         start: LinkStart,
