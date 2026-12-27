@@ -73,6 +73,11 @@ class StoreOperatorTest {
         val retry = StoreOperator(profile, credentials, emptyMap()) { error("freshness probe on repeat") }
         val refusal = shouldThrow<StoreRefusal> { retry.perform(action, request) }
         refusal.envelope() shouldBe """{"code":"page.conflict","installation_id":"$id"}"""
+        val admission = shadow.resolveSibling("peer.admission")
+        val issued = Files.readAllBytes(admission)
+        Files.write(admission, WitnessCoordinates.encode(WitnessCoordinates.document(issued) + ("admission" to 2L)))
+        shouldThrow<StoreRefusal> { retry.perform(action, request) }.envelope() shouldBe """{"code":"page.recovery_hold"}"""
+        Files.write(admission, issued)
         val activeProof = Files.readAllBytes(authority)
         val wrongEpoch = WitnessCoordinates.document(activeProof) + ("epoch" to 2L)
         Files.write(authority, WitnessCoordinates.encode(wrongEpoch))
@@ -172,7 +177,7 @@ class StoreOperatorTest {
         "reason" to "history unavailable",
     )
 
-    private fun publishReceipt(
+    private fun verifyReceipt(
         profile: StoreProfile,
         pin: RegistryPin,
     ): ServingReceipt {
@@ -189,12 +194,12 @@ class StoreOperatorTest {
                 "generation" to pin.generation,
                 "digest" to pin.digest,
             )
-        val expected = Files.write(source, WitnessCoordinates.encode(document))
+        WitnessCoordinates.document(Files.readAllBytes(source)) shouldBe document
         shouldThrow<IllegalArgumentException> { ServingReceipt.read(shadow, UUID.randomUUID(), location) }
         shouldThrow<IllegalArgumentException> { ServingReceipt.read(shadow, profile.installation, WitnessLocation.Directory(root)) }
         Files.write(source, WitnessCoordinates.encode(document + ("unexpected" to true)))
         shouldThrow<IllegalArgumentException> { ServingReceipt.read(shadow, profile.installation, location) }
-        Files.write(expected, WitnessCoordinates.encode(document))
+        Files.write(source, WitnessCoordinates.encode(document))
         return ServingReceipt.read(shadow, profile.installation, location)
     }
 
@@ -208,7 +213,7 @@ class StoreOperatorTest {
             PagesCapabilities.verifyBuild(
                 requireNotNull(javaClass.getResourceAsStream(PagesCapabilities.RESOURCE)).use { it.readBytes() },
             )
-        val proof = publishReceipt(profile, expected)
+        val proof = verifyReceipt(profile, expected)
         proof.identity shouldBe identity
         val service = ServingAdmission(shadow, proof.pin, proof.identity, coordinates, proof.epoch, proof.admission, proof.directory())
         var probes = 0

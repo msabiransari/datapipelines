@@ -8,6 +8,7 @@ import co.datapipelines.pages.witness.RegistryCodec
 import co.datapipelines.pages.witness.RegistryCustodian
 import co.datapipelines.pages.witness.RegistryPin
 import co.datapipelines.pages.witness.RegistryReader
+import co.datapipelines.pages.witness.ServingReceipt
 import co.datapipelines.pages.witness.WitnessCoordinates
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -105,16 +106,25 @@ internal class StoreOperator(
     private fun verifyActive(record: EnrollmentRecord) {
         val expected = authority.registry ?: throw StoreRefusal(StoreFailure.HOLD)
         requireHistory(record.phase == EnrollmentPhase.ACTIVE)
+        requireHistory(verifyDistribution(expected))
+    }
+
+    private fun verifyDistribution(expected: RegistryPin): Boolean =
         try {
             backend.verifiedEnrollment(authority)
             authority.peers.forEach {
                 requireHistory(Files.isRegularFile(it, NOFOLLOW_LINKS) && !Files.isSameFile(registry, it))
                 RegistryReader.verified(it, expected)
+                verifyReceipt(it, expected)
             }
+            true
         } catch (_: IllegalStateException) {
-            throw StoreRefusal(StoreFailure.HOLD)
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        } catch (_: java.io.IOException) {
+            false
         }
-    }
 
     private fun existing(): EnrollmentRecord? {
         val expected = authority.registry
@@ -174,13 +184,30 @@ internal class StoreOperator(
         RegistryReader.verified(registry, pin)
         authority.peers.forEach { peer ->
             CustodyFile.publish(peer, bytes) { RegistryReader.verified(registry, pin) }
+            CustodyFile.publish(receiptFile(peer), authority.receipt(pin)) { RegistryReader.verified(peer, pin) }
+        }
+        authority.peers.forEach { peer ->
+            RegistryReader.verified(peer, pin)
+            verifyReceipt(peer, pin)
         }
         return authority.peers
     }
 
+    private fun receiptFile(peer: Path): Path = peer.resolveSibling("${peer.fileName}.admission")
+
+    private fun verifyReceipt(
+        peer: Path,
+        pin: RegistryPin,
+    ) {
+        val receipt = ServingReceipt.read(peer, profile.installation, profile.witness.location)
+        requireHistory(receipt.pin == pin && receipt.identity.witness.toString() == authority.pins["witness_id"])
+        val bytes = Files.newInputStream(receiptFile(peer), NOFOLLOW_LINKS).use { it.readNBytes(MAX_RECORD + 1) }
+        requireHistory(bytes.contentEquals(authority.receipt(pin)))
+    }
+
     private fun checkVirgin() {
         requireHistory(authority.phase == EnrollmentAuthority.History.VIRGIN && backend.read() == null)
-        requireHistory(authority.peers.all { Files.notExists(it, NOFOLLOW_LINKS) })
+        requireHistory(authority.peers.all { Files.notExists(it, NOFOLLOW_LINKS) && Files.notExists(receiptFile(it), NOFOLLOW_LINKS) })
         val sidecar = registry.resolveSibling("${registry.fileName}.attempt.json")
         requireHistory(Files.notExists(sidecar, NOFOLLOW_LINKS))
         proveEmpty()

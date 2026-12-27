@@ -1,6 +1,8 @@
 package co.datapipelines.pages.store
 
 import co.datapipelines.pages.witness.RegistryPin
+import co.datapipelines.pages.witness.WitnessCoordinates
+import co.datapipelines.pages.witness.WitnessLocation
 import java.nio.file.Path
 import java.util.UUID
 
@@ -13,15 +15,32 @@ internal class EnrollmentAuthority private constructor(
     val phase: History,
     val registry: RegistryPin?,
     val peers: List<Path>,
+    private val servingRole: String?,
 ) {
     enum class History { VIRGIN, ENROLLED }
+
+    fun receipt(pin: RegistryPin): ByteArray {
+        val runtime = if (servingRole == null) pins else pins + ("role" to servingRole)
+        return WitnessCoordinates.encode(
+            runtime +
+                mapOf(
+                    "format" to 1L,
+                    "epoch" to epoch,
+                    "admission" to admission,
+                    "generation" to pin.generation,
+                    "digest" to pin.digest,
+                ),
+        )
+    }
 
     companion object {
         fun verified(
             fields: Map<String, Any?>,
             profile: StoreProfile,
         ): EnrollmentAuthority {
-            require(fields.keys == KEYS && fields["format"] == 1L)
+            val database = profile.witness.location is WitnessLocation.Postgres
+            val expected = if (database) KEYS + "serving_role" else KEYS
+            require(fields.keys == expected && fields["format"] == 1L)
             val raw = requireNotNull(fields["witness_pin"] as? Map<*, *>)
             val pins = raw.entries.associate { requireNotNull(it.key as? String) to it.value }
             require(pins["installation_id"] == profile.installation.toString())
@@ -42,7 +61,18 @@ internal class EnrollmentAuthority private constructor(
                 }
             require(peers.isNotEmpty() && peers.distinct().size == peers.size)
             require(fields["fenced"] == true)
-            return EnrollmentAuthority(pins, profile.installation, fields.number("epoch"), fields.number("admission"), phase, pin, peers)
+            val role = fields["serving_role"] as? String
+            if (database) require(!role.isNullOrBlank() && role != pins["role"])
+            return EnrollmentAuthority(
+                pins,
+                profile.installation,
+                fields.number("epoch"),
+                fields.number("admission"),
+                phase,
+                pin,
+                peers,
+                role,
+            )
         }
 
         private fun Map<String, Any?>.number(key: String): Long = requireNotNull(this[key] as? Long).also { require(it > 0) }
