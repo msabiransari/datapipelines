@@ -258,6 +258,77 @@ Where the operator's own practice is to create roles another way, do that instea
 
 A datasource may not reach this database or use the first two logins ([Datasources §5.10](datasources.md#510-the-metadata-database-is-never-a-datasource)). If the database's host answers to more than one name, list the others in `DATAPIPELINES_DATASOURCES_METADATA_HOST_ALIASES`.
 
+#### Pages witness readback for a fenced restore
+
+Run this check as the deployment custodian on the protected operator host. Keep ingress,
+joins and writers fenced. Obtain the expected installation, witness and storage identities
+from custody outside both participant restore domains. A successful read tells you which
+head the configured witness currently selects. Only the independent custody comparison
+can establish whether that head predates a restore.
+
+Use the operator distribution built with `:modules:pages-store:installDist`. Mount the
+profile and pins read-only. The separate JVM entry below has no enrollment or repair
+operation. Its sole argument is an absolute path to the protected pin file. Substitute
+the independently recorded values in this directory example.
+
+```json
+{
+  "installation_id": "525896d1-be94-401e-bfd4-519bc88a010a",
+  "witness_id": "cb46736d-0014-401d-b941-1967d82c098f",
+  "witness_target": {"kind": "directory", "path": "/srv/witness"}
+}
+```
+
+On the original custodian host, keep the real path identical to the protected operator
+profile. Give the probe read access to the permanent `writer.lock`, `head`, and the
+digest-named records in that directory. It takes a shared lock, checks the selected
+record’s SHA-256 and both identities, and ignores orphan records. Keep all other
+principals out of that directory.
+
+For PostgreSQL, use a separate control database on a primary with independent durable
+storage. The schema owner installs the versioned bootstrap from the operator archive
+(`witness/v1/bootstrap.sql`) once after verifying role separation, target identity,
+schema ownership and server durability. It is outside platform Flyway. Use a
+dedicated custody login, the protected profile’s witness credential reference and a
+verified server certificate. Never pass a password on the command line. The probe
+uses `sslmode=verify-full` and the custodian's normal PostgreSQL JDBC trust store.
+Use the actual schema and primary control-system IDs. The participant list includes
+metadata and all content servers. The credential reference belongs only in the
+deployment profile. The probe opens a read-only transaction and joins the committed
+selector and its journal row in one query.
+
+```json
+{
+  "installation_id": "525896d1-be94-401e-bfd4-519bc88a010a",
+  "witness_id": "cb46736d-0014-401d-b941-1967d82c098f",
+  "witness_target": {
+    "kind": "postgres",
+    "host": "primary.example.invalid",
+    "port": 5432,
+    "database": "witness",
+    "schema": "authority"
+  },
+  "role": "pages_custodian",
+  "system_identifier": "135544000001",
+  "participant_primaries": ["135544000002", "135544000003"]
+}
+```
+
+Use the same protected process entry for either backend. Set the first path to the
+actual installation directory containing the operator's `lib/` directory.
+
+```bash
+export DP_PAGES_STORE_PROFILE=/etc/dp-pages/operator.json
+java -cp '/opt/dp-pages-store/lib/*' co.datapipelines.pages.store.WitnessReadback /etc/dp-pages/authority-pin.json
+```
+
+An exit of 0 reports one JSON record with `installation_id`, `witness_id`, `fence`,
+`sequence` and lowercase `digest`. Compare the entire record against the independently
+retained latest head before proceeding. Keep the deployment fenced if any value differs,
+the selector or its committed record is missing, the command fails or current history
+cannot be proven. An error returns exit 1 with `page.unavailable` on stderr and no
+head on stdout. The check has no power to release a hold or reopen ingress.
+
 ### 4.2 Redis (result store and coordination)
 
 - **Version**: 6+ recommended.

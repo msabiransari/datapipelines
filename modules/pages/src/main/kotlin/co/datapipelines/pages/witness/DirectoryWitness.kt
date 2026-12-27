@@ -126,10 +126,18 @@ internal class DirectoryWitness(
         }
     }
 
-    private fun <T> exclusive(operation: () -> T): T =
+    private fun <T> exclusive(operation: () -> T): T = serialized(readOnly = false, operation)
+
+    fun inspect(): WitnessHead = serialized(readOnly = true) { current().head }
+
+    private fun <T> serialized(
+        readOnly: Boolean,
+        operation: () -> T,
+    ): T =
         processLock.withLock {
-            FileChannel.open(mutex, WRITE, NOFOLLOW_LINKS).use { channel ->
-                channel.lock().use { operation() }
+            val mode = if (readOnly) READ else WRITE
+            FileChannel.open(mutex, mode, NOFOLLOW_LINKS).use { channel ->
+                channel.lock(0L, Long.MAX_VALUE, readOnly).use { operation() }
             }
         }
 
@@ -138,4 +146,12 @@ internal class DirectoryWitness(
         val processLock = ReentrantLock()
         const val DIGEST_LENGTH = 64
     }
+}
+
+/** Protected custody probe. The host supplies the pinned real path on a read-only mount with the shared lock inode. */
+object DirectoryReadback {
+    fun inspect(
+        location: WitnessLocation.Directory,
+        expected: WitnessIdentity,
+    ): WitnessHead = DirectoryWitness(location.path, expected).inspect()
 }
