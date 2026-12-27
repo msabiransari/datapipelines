@@ -341,6 +341,7 @@ GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.RegistryTablesEnvironme
 GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.SiteRouteRootsPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:web"]+=" co.datapipelines.web.datasources.DatasourceGrantsEnrolledHttpPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.PromotionContinuityPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:web"]+=" co.datapipelines.web.pages.PlatformWriterGuardPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:pages"]="co.datapipelines.pages.PagesBuildCapabilitiesParityTest"  # #1349: V83 and the independently packaged witness DDL
 GUARDS[":modules:pages-store"]="co.datapipelines.pages.store.OperatorPackageTest"  # #1349: reads modules/application/src/main/resources/write-settlement/v1
 GUARDS[":modules:pages-store"]+=" co.datapipelines.pages.store.BindingCustodyTest"  # #1349: reads protected registry fixtures shared with P4

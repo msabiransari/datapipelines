@@ -78,7 +78,7 @@ internal class EnrolledReceiverRig(
     private val pipelines = PipelineRepository(named)
     val writer = enrolled?.writer ?: DesignWriter(guard, TransactionTemplate(manager), jdbc, DesignFleetFence(jdbc, LOCK_SECONDS))
     private val rules = enrolled?.rules ?: DesignCompatibility(PagesCapabilities.verifyBuild(BUILD))
-    private val commands =
+    val commands =
         DesignCommands(
             writer,
             DesignCompilation(
