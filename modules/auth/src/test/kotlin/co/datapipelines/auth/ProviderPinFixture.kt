@@ -42,6 +42,7 @@ internal class ProviderPinFixture(
     poolSize: Int = 1,
     spyRepositories: Boolean = false,
     private val clock: () -> Instant = Instant::now,
+    mode: ManagementMfaMode = ManagementMfaMode.REQUIRED,
 ) : AutoCloseable {
     private val ref = SharedPostgres.scratchDatabase(name)
     val owner: JdbcTemplate
@@ -83,7 +84,7 @@ internal class ProviderPinFixture(
         val props = AuthProperties()
         val audit = AuditLogger(jdbc, ObjectMapper())
         providers = AuthProviderRepository(JdbcTemplate(pool), ObjectMapper()).let { if (spyRepositories) spyk(it) else it }
-        mfaRepository = MfaRepository(jdbc).let { if (spyRepositories) spyk(it) else it }
+        mfaRepository = MfaRepository(jdbc, mode).let { if (spyRepositories) spyk(it) else it }
         users = UserRepository(jdbc).let { if (spyRepositories) spyk(it) else it }
         jwt = JwtService(JwtProperties(Base64.getEncoder().encodeToString(ByteArray(32).also(SecureRandom()::nextBytes))), props)
         val gate = ProviderSignInGate(providers, txManager, clock = clock)

@@ -172,6 +172,7 @@ object E2eSession {
      * `member_authenticators` row exists for seeded human users when [seedAuthenticator] is true.
      * A provider session ([loginMethod] `oidc`) needs [providerPin], the provider's row id and revision (#1293), and
      * [bindingPin], the row id and revision of the sign-in credential it was made with (#1337).
+     * [revocationEpoch] with [includeMfaClaims] false is a session that verified no authenticator (#1417).
      */
     fun jwt(
         secret: String,
@@ -186,6 +187,7 @@ object E2eSession {
         loginMethod: String? = null,
         providerPin: Pair<String, Long>? = null,
         bindingPin: Pair<String, Long>? = null,
+        revocationEpoch: Int? = null,
         expiresAt: Instant = Instant.now().plusSeconds(TOKEN_TTL_SECONDS),
     ): String {
         val now = Instant.now()
@@ -203,7 +205,7 @@ object E2eSession {
             if (includeMfaClaims) {
                 ""","mfa_at":$effectiveMfaAt,"mfa_epoch":$mfaEpoch,"primary_at":$effectivePrimaryAt"""
             } else {
-                ""
+                revocationEpoch?.let { ""","revocation_epoch":$it,"primary_at":$effectivePrimaryAt""" }.orEmpty()
             }
         val payload =
             b64(

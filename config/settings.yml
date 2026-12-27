@@ -922,6 +922,27 @@ settings:
     apply_mode: restart
     instructions: "Set `DATAPIPELINES_AUTH_COOKIE_SECURE` in the deployment environment, then restart every instance."
 
+  - key: datapipelines.auth.mfa.required
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Auth
+    label: "Require an authenticator at sign-in"
+    description: "Whether management sign-in requires an authenticator app (auth.md §5B). **Empty = derived**: not required when `datapipelines.env` is `local`, the posture is `development` and the host of `datapipelines.auth.base-url` is `localhost`, an address in `127.0.0.0/8` or `::1`; required everywhere else. `true` requires it anywhere, for example to test MFA on a laptop. `false` is accepted only when those three conditions hold and refuses startup anywhere else, as does any other value (§7). One WARN line at startup says when it is not required"
+    example: true
+    example_help: "A local development app asks for an authenticator code too."
+    default: {kind: derived, rule: "False only when `datapipelines.env` is `local`, the posture is `development` and `datapipelines.auth.base-url` names a loopback host. True otherwise."}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_AUTH_MFA_REQUIRED]
+    type: boolean
+    constraints: {}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    dependencies: [datapipelines.env, datapipelines.posture, datapipelines.auth.base-url]
+    risk: "The decision trusts configuration, not the network. An app configured as local that other machines can reach serves them without MFA."
+    instructions: "Set `DATAPIPELINES_AUTH_MFA_REQUIRED` in the deployment environment, then restart every instance."
+
   - key: datapipelines.auth.allow-local-only
     version: 1
     policy: DEFINITION_ONLY
@@ -6377,6 +6398,7 @@ reference:
       - datapipelines.auth.local.lockout.max-failures
       - datapipelines.auth.local.lockout.duration-minutes
       - datapipelines.auth.cookie-secure
+      - datapipelines.auth.mfa.required
       - datapipelines.auth.allow-local-only
       - datapipelines.auth.oauth.enabled
       - datapipelines.auth.oauth.mfa-per-account
@@ -6398,6 +6420,7 @@ reference:
       - "datapipelines.auth.oidc.providers[].picture-hosts"
     cells:
       datapipelines.auth.cookie-secure: {default: "(empty)"}
+      datapipelines.auth.mfa.required: {default: "(empty)"}
 
   - id: results
     headers: ["YAML path", Default, Description]

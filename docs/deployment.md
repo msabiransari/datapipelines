@@ -1,9 +1,9 @@
 # Deployment & Packaging Specification
 
-**Status:** v1.109
+**Status:** v1.110
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-26
+**Last updated:** 2026-12-27
 
 ---
 
@@ -400,7 +400,13 @@ The app **fail-fasts** on startup if any of the following is missing. Full defin
 
    **The operator's first-admin story with local accounts** (no IdP): set `datapipelines.auth.bootstrap-admin-email` to the admin address, enable `datapipelines.auth.local.enabled`, and seed the one-time credential — preferably as a pre-computed hash from `./gradlew :modules:auth:hashPassword` into `datapipelines.auth.local.bootstrap-password-hash` (the plaintext form exists for demos). Hand the password to the admin out-of-band; the app forces a change at first login ([Auth §5A.2](auth.md#5a2-seeding-the-first-admin)), and a deployment still running the seeded credential announces itself with a startup WARN. Every account after the first is created by an admin on the user-administration screen — there is no self-registration and no self-service email reset: a forgotten password means an admin resets it there, which issues a new one-time credential under the same forced-change rule. **With outbound mail configured** (`DATAPIPELINES_MAIL_HOST` + `DATAPIPELINES_MAIL_FROM` — any SMTP server, Postmark's included; the nine variables are [Configuration §3.27](configuration.md#327-mail) and `deploy/secrets.env.example` names them) that credential is **emailed to the user** and sys-ops (`DATAPIPELINES_MAIL_OPS_TO`) hears about each new local account or a social member's first verified sign-in ([Auth §5A.8](auth.md#5a8-mail-the-welcome-mail-and-the-new-user-notice)); the admin screen then shows where the password went, not what it was. Mail is on exactly when those two are set — there is no flag — and it then also requires `DATAPIPELINES_AUTH_BASE_URL` (the login URL in the mail).
 
-   **Management MFA bootstrap and last-admin recovery (#1237):** every management sign-in (local password or OIDC) requires an enrolled TOTP authenticator app ([Auth §5B](auth.md#5b-management-authenticator-mfa-1237)). First-time enrollment and recovery require a single-use 15-minute enrollment authorization token:
+   **Sign-in without an authenticator is for local development only (#1417).** When `DATAPIPELINES_ENV` is `local`, the posture is `development` and `DATAPIPELINES_AUTH_BASE_URL` names a loopback host, sign-in does not ask for an authenticator and the app says so in one WARN line at startup ([Auth §5B](auth.md#5b-management-authenticator-mfa-1237)). Every other deployment requires one, and `DATAPIPELINES_AUTH_MFA_REQUIRED=false` there refuses startup.
+
+   **Accepted risk: the decision trusts configuration, not the network.** An app that is configured this way but can be reached from other machines serves them without MFA. The shipped `./app.sh --start` is such a case: a bare `APP_HOST_PORT` (the default `8080`) gives a `localhost` base URL while Compose publishes the port on every interface of the host. On a machine that others can reach, do one of these:
+   - bind the port to loopback: `APP_HOST_PORT=127.0.0.1:8080`;
+   - require the authenticator: `DATAPIPELINES_AUTH_MFA_REQUIRED=true` in `deploy/secrets.env`.
+
+   **Management MFA bootstrap and last-admin recovery (#1237):** outside that local case every management sign-in (local password or OIDC) requires an enrolled TOTP authenticator app ([Auth §5B](auth.md#5b-management-authenticator-mfa-1237)). First-time enrollment and recovery require a single-use 15-minute enrollment authorization token:
    - **First admin (local password):** after the seeded bootstrap admin starts and changes their temporary password at `/auth/mfa/password`, issue the token from the host using the existing app service and `/usr/local/bin/dp-admin`: `docker compose -f deploy/compose.yml exec -T datapipelines dp-admin mfa-bootstrap --bootstrap-admin` (stdout emits only the single-use token; diagnostics go to stderr). Issuing the token ends every open sign-in for that member. Sign in again and enter the token on the new `/auth/mfa/enroll` page within 15 minutes.
    - **First admin (OIDC-only):** sign in once through the configured IdP so the bootstrap admin row is materialized and lands on `/auth/mfa/enroll`, then run `dp-admin mfa-bootstrap --bootstrap-admin` (or `--member <uuid>` for any eligible active human member) on the host. `dp-admin` runs under the existing restricted runtime database login and never creates or elevates users. Issuing the token ends every open sign-in for that member. Sign in again and enter the token on the new `/auth/mfa/enroll` page within 15 minutes.
    - **Subsequent members & assisted recovery:** any enrolled super admin calls `POST /api/v1/auth/mfa/members/{id}/recovery` to reset a member's factor (immediately invalidating all active sessions across replicas) and obtain a 15-minute single-use enrollment token (`Cache-Control: no-store`). If the last super admin loses their authenticator, recover them on the host with `dp-admin mfa-bootstrap --bootstrap-admin` or `dp-admin mfa-bootstrap --member <uuid>`. Issuing the token ends every open sign-in for that member. Sign in again and enter the token on the new `/auth/mfa/enroll` page within 15 minutes.
@@ -2396,6 +2402,7 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-27 | v1.110 | local sign-in (#1417) | **§5.1:** which app signs in without an authenticator, the network exposure this accepts, and how to close it. |
 | 2026-12-26 | v1.109 | Google startup (#1410) | The Google example lists the additional origins used during discovery. |
 | 2026-12-23 | v1.108 | 1338 (#1338, browser entry approval) | **§5.1, Business bullets:** V79 and Business V4 in the start-up order, the zero-entry upgrade and the entry review it needs, and the rollback pointer. |
 | 2026-12-22 | v1.107 | 1337 (#1337, shared login directory) — renumbered at merge after #1329's v1.98 | **§5.1, Business bullets:** the start-up order gains V78, Business V3 and the final reconciliation; earlier versions must be stopped before the first V78 instance starts. |

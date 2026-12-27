@@ -31,7 +31,7 @@ class ConfigurationStoreIntegrationTest {
 
     @Test
     fun `round trips every shipped release`() {
-        roundTrip(SettingsCatalogLoader(CatalogFixture.packagedAdapters).loadPackaged(), CatalogFixture.packagedAdapters, 323)
+        roundTrip(SettingsCatalogLoader(CatalogFixture.packagedAdapters).loadPackaged(), CatalogFixture.packagedAdapters, 324)
     }
 
     @Test
