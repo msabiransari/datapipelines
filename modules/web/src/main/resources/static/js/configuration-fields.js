@@ -98,17 +98,27 @@
     const put = value => '\u0000' + (literal.push(value) - 1) + '\u0000';
     const source = text.replace(/\u0000|\\([!-\/:-@\[-`{-~])|`([^`]+)`/g,
       (match, escaped, code) => put(escaped ?? code ?? match));
+    let result = unwrapLinks(source);
+    let previous;
+    do {
+      previous = result;
+      result = result.replace(/(\*\*|(?<!\w)__|\*|(?<!\w)_)(?=\S)(.+?)(?<=\S)\1(?!\w)/g, '$2');
+    } while (result !== previous);
+    return result.replace(/\u0000(\d+)\u0000/g, (_, index) => literal[index]);
+  }
+
+  function unwrapLinks(source) {
     let result = '';
     for (let i = 0; i < source.length; i++) {
-      const close = source[i] === '[' && balanced(source, i, '[', ']');
+      const open = source[i] === '!' && source[i + 1] === '[' ? i + 1 : i;
+      const close = source[open] === '[' && balanced(source, open, '[', ']');
       const end = close && source[close + 1] === '(' && balanced(source, close + 1, '(', ')');
       if (end) {
-        result += source.slice(i + 1, close);
+        result += unwrapLinks(source.slice(open + 1, close));
         i = end;
       } else result += source[i];
     }
-    return result.replace(/(\*\*|(?<!\w)__|\*|(?<!\w)_)(?=\S)(.+?)(?<=\S)\1(?!\w)/g, '$2')
-      .replace(/\u0000(\d+)\u0000/g, (_, index) => literal[index]);
+    return result;
   }
 
   function balanced(text, start, left, right) {

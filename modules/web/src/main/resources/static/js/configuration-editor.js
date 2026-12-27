@@ -5,6 +5,7 @@
   const get = id => root.querySelector('#' + id);
   const { prose, add, words, actor, applyRules, drafted, facts, fieldFor, read, report, show } = window.ConfigurationFields;
   const { sameHead } = window.ConfigurationClient;
+  const COLLAPSE_AFTER = 5;
   const cards = new Map();
   let active;
   const client = window.ConfigurationClient.create(
@@ -172,13 +173,13 @@
     }
   }
 
-  function renderRow(d) {
+  function renderRow(d, notices) {
     let row = cards.get(d.key);
     const obsolete = row && (row.d.ui_editable !== d.ui_editable || row.d.type !== d.type);
     if (!row || obsolete) {
       if (row === active) close();
       row?.line.remove();
-      if (row?.dirty) notice('This setting changed. The obsolete draft cannot be submitted.');
+      if (row?.dirty) notices.push(d.key + ' changed. The obsolete draft cannot be submitted.');
       row = card(d);
       cards.set(d.key, row);
     }
@@ -213,6 +214,7 @@
       for (const row of cards.values()) if (row.proposal) invalidate(row, 'The saved tag changed. Preview again.');
     }
     state = next;
+    const notices = [];
     const keys = new Set();
     const categories = new Set();
     const paths = new Set();
@@ -224,16 +226,17 @@
       keys.add(d.key);
       categories.add(d.category);
       paths.add(d.change_via);
-      renderRow(d);
+      renderRow(d, notices);
     }
     for (const [key, row] of cards) {
       if (!keys.has(key)) {
         if (row === active) close();
         row.line.remove();
         cards.delete(key);
-        notice('A setting disappeared. Its previous draft cannot be submitted.');
+        notices.push(key + ' disappeared.' + (row.dirty ? ' Its previous draft cannot be submitted.' : ''));
       }
     }
+    if (notices.length) notice(notices.join(' '));
     if (reorder) {
       lastOrder = signature;
       const ordered = [...cards.values()].sort((left, right) =>
@@ -370,7 +373,10 @@
   };
 
   /** The client has already stopped for good. This drops everything it showed, whoever asked for the denied answer. */
+  let expired = false;
   function accessExpired() {
+    if (expired) return;
+    expired = true;
     clearHistory();
     state = null;
     pending = null;
@@ -416,10 +422,13 @@
   function clearHistory() {
     ++historyOrder;
     cursor = pinned = selection = null;
-    get('comparison').replaceChildren();
-    get('revisions').replaceChildren();
-    get('timeline').append(get('comparison'));
-    get('more').hidden = true;
+    const comparison = get('comparison');
+    const timeline = get('timeline');
+    const more = get('more');
+    comparison?.replaceChildren();
+    if (comparison && timeline) timeline.append(comparison);
+    get('revisions')?.replaceChildren();
+    if (more) more.hidden = true;
     for (const row of cards.values()) {
       row.editor.textContent = '';
       if (row.restore) row.restore.hidden = true;
@@ -434,6 +443,13 @@
   function onlyDefinition({ before, after }) {
     return before && after && before.version !== after.version && Object.hasOwn(before, 'value') === Object.hasOwn(after, 'value') &&
       JSON.stringify(before.value) === JSON.stringify(after.value);
+  }
+
+  function valueList(parent, count, label) {
+    if (count <= COLLAPSE_AFTER) return parent;
+    const list = add(parent, 'details');
+    add(list, 'summary', count + ' ' + label);
+    return list;
   }
 
   function revisionItem(item) {
@@ -453,7 +469,11 @@
     for (const change of item.changes) {
       const row = cards.get(change.key);
       if (row && !row.editor.textContent) row.editor.textContent = 'Last changed by ' + actor(item.actor) + ' at ' + item.saved_at;
-      if (!onlyDefinition(change)) add(li, 'div', change.key + ': ' + side(change.before) + ' → ' + side(change.after));
+    }
+    const values = item.changes.filter(change => !onlyDefinition(change));
+    const list = valueList(li, values.length, 'value changes');
+    for (const change of values) {
+      add(list, 'div', change.key + ': ' + side(change.before) + ' → ' + side(change.after));
     }
   }
 
@@ -492,7 +512,7 @@
       button.after(comparison);
       const title = add(comparison, 'h3', 'Revision ' + revision + ' compared with revision ' + state.values.revision);
       title.tabIndex = -1;
-      let differences = 0;
+      const differences = [];
       const current = state.values.values;
       for (const key of new Set([...Object.keys(data.values), ...Object.keys(current)])) {
         const present = Object.hasOwn(data.values, key);
@@ -500,8 +520,11 @@
         const row = cards.get(key);
         if (row?.restore) row.restore.hidden = !present || !saved;
         if (present === saved && JSON.stringify(data.values[key]) === JSON.stringify(current[key])) continue;
-        differences++;
-        const line = add(comparison, 'p', key + ': ' + (present ? show(data.values[key]) : 'Not present') +
+        differences.push({ key, present, saved, row });
+      }
+      const list = valueList(comparison, differences.length, 'value differences');
+      for (const { key, present, saved, row } of differences) {
+        const line = add(list, 'p', key + ': ' + (present ? show(data.values[key]) : 'Not present') +
           ' → ' + (saved ? show(current[key]) : 'Not present'));
         if (row?.restore && !row.restore.hidden) {
           const back = add(line, 'button', 'Review undo for ' + key, 'ds-button');
@@ -514,7 +537,7 @@
           };
         }
       }
-      if (!differences) add(comparison, 'p', 'No saved value differences.');
+      if (!differences.length) add(comparison, 'p', 'No saved value differences.');
       title.focus();
       title.scrollIntoView({ block: 'center' });
     } catch (error) {
@@ -548,7 +571,9 @@
     filter();
     get('query').focus();
   };
-  const leave = () => {
+  const leave = event => {
+    window.removeEventListener('pagehide', leave);
+    if (expired || !event?.persisted) window.removeEventListener('pageshow', reload);
     client.stop();
     accessExpired();
   };
@@ -559,8 +584,6 @@
   root.addEventListener('htmx:beforeCleanupElement', event => {
     if (event.target !== root) return;
     leave();
-    window.removeEventListener('pagehide', leave);
-    window.removeEventListener('pageshow', reload);
   });
   client.start();
 })();

@@ -134,12 +134,19 @@ class ConfigurationEditorBrowserTest {
             editor.previews()
             editor.saves(3)
             assertThat(editor.card).containsText("Saved target 21")
+            val errors = mutableListOf<String>()
+            editor.page.onPageError { errors.add(it) }
             editor.page.click("#history-tab")
             editor.page.getByText("Compare revision 2").click()
             val comparison = editor.page.locator("#comparison")
             assertThat(comparison).containsText("$ACTIVITY: 7 → 21")
             assertThat(comparison.locator("h3")).isInViewport()
             assertThat(comparison.locator("h3")).isFocused()
+            editor.page.click("#history")
+            assertThat(editor.page.locator("#timeline > #comparison")).hasCount(1)
+            assertThat(editor.page.locator("#timeline")).not().containsText("null")
+            editor.page.getByText("Compare revision 2").click()
+            assertThat(comparison).containsText("$ACTIVITY: 7 → 21")
             editor.page
                 .locator("#comparison button")
                 .first()
@@ -151,6 +158,7 @@ class ConfigurationEditorBrowserTest {
             assertThat(editor.fleet).containsText("revision 4.")
             assertThat(editor.card).containsText("Saved target 7")
             editor.revisions() shouldBe 4
+            errors.shouldBeEmpty()
             for ((family, counts) in editor.overview()) withClue(family) { counts[WINDOW_METRIC] shouldBe "1" }
         }
     }
