@@ -152,7 +152,7 @@ data class WorkspaceReadPin internal constructor(
 
 /** Both witness probes run outside the participant snapshots, including on a verified empty history. */
 class WorkspaceContinuity(
-    private val installation: UUID,
+    val installation: UUID,
     private val history: (ContinuityScope) -> WorkspacePrefix,
     private val metadata: (ContinuityScope) -> Map<UUID, MetadataMarker?>,
     private val content: (ContinuityScope, StoreParticipant) -> ContentMarker? = { _, _ -> null },
