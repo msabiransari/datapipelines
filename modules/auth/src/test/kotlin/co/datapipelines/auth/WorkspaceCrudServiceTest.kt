@@ -303,6 +303,11 @@ class WorkspaceCrudServiceTest {
     fun `a lifecycle change that committed before its Pages fence failed is still evicted and audited`() {
         val failing =
             object : WorkspaceLifecycleFence {
+                override fun <T : Any> creation(
+                    workspaceId: UUID,
+                    create: () -> T,
+                ): T = error("no creation here")
+
                 override fun <T : Any> around(
                     workspaceId: UUID,
                     lifecycle: () -> T,
@@ -313,6 +318,11 @@ class WorkspaceCrudServiceTest {
             }
         val refusing =
             object : WorkspaceLifecycleFence {
+                override fun <T : Any> creation(
+                    workspaceId: UUID,
+                    create: () -> T,
+                ): T = error("no creation here")
+
                 override fun <T : Any> around(
                     workspaceId: UUID,
                     lifecycle: () -> T,
@@ -339,6 +349,30 @@ class WorkspaceCrudServiceTest {
         val original = shouldThrow<IllegalStateException> { fencedService(failing).deactivate(superAdmin(), "acme") }
         original.message shouldBe "settlement failed after commit"
         original.suppressed.single().message shouldBe "re-read failed"
+        verify(exactly = 1) { auditLogger.log("workspace.deactivated", any(), null, null, null, any()) }
+    }
+
+    @Test
+    fun `a committed lifecycle change whose fence fails with a checked witness exception is still evicted and audited`() {
+        val failing =
+            object : WorkspaceLifecycleFence {
+                override fun <T : Any> creation(
+                    workspaceId: UUID,
+                    create: () -> T,
+                ): T = error("no creation here")
+
+                override fun <T : Any> around(
+                    workspaceId: UUID,
+                    lifecycle: () -> T,
+                ): T {
+                    lifecycle()
+                    throw java.io.IOException("unreadable journal after commit")
+                }
+            }
+        every { repository.findByName("acme") } returns ws
+        every { repository.deactivate(ws.id, any()) } returns true
+        every { repository.findById(ws.id) } returns ws.copy(deactivatedAt = Instant.now())
+        shouldThrow<java.io.IOException> { fencedService(failing).deactivate(superAdmin(), "acme") }
         verify(exactly = 1) { auditLogger.log("workspace.deactivated", any(), null, null, null, any()) }
     }
 

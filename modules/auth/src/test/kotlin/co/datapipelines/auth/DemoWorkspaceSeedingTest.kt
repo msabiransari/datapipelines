@@ -62,6 +62,11 @@ class DemoWorkspaceSeedingTest {
                     override fun <T : Any> around(
                         workspaceId: UUID,
                         lifecycle: () -> T,
+                    ): T = error("the demo has no row to lock yet")
+
+                    override fun <T : Any> creation(
+                        workspaceId: UUID,
+                        create: () -> T,
                     ): T = throw co.datapipelines.typesystem.DatapipelinesException(code, "refused")
                 }
             DemoWorkspaceSeeder(workspaces, auditLogger, userService, { id, actor -> seeded += id to actor }, refusing) { id, _ ->
@@ -95,9 +100,14 @@ class DemoWorkspaceSeedingTest {
                 override fun <T : Any> around(
                     workspaceId: UUID,
                     lifecycle: () -> T,
+                ): T = error("the demo has no row to lock yet")
+
+                override fun <T : Any> creation(
+                    workspaceId: UUID,
+                    create: () -> T,
                 ): T {
                     fenced += workspaceId
-                    return lifecycle()
+                    return create()
                 }
             }
         DemoWorkspaceSeeder(workspaces, auditLogger, userService, { id, actor -> seeded += id to actor }, passing) { id, _ ->

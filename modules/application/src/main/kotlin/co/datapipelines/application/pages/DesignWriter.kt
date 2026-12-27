@@ -7,10 +7,12 @@ import co.datapipelines.pages.OperationOutcome
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.ServingParticipants
 import co.datapipelines.pages.WorkspaceReadPin
+import co.datapipelines.pages.WorkspaceReceipt
 import co.datapipelines.pages.WorkspaceReservation
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.guard.MetadataWriterGuard
 import co.datapipelines.typesystem.guard.PrerequisiteKey
+import co.datapipelines.typesystem.guard.WriterBusy
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
 import org.springframework.transaction.support.TransactionOperations
@@ -69,6 +71,11 @@ class DesignWriter(
             }
         }
 
+    /** Refuses a held, pending or unverifiable workspace before any lookup; nothing is reserved. Stock admits. */
+    fun admit(workspaceId: UUID) {
+        continuity?.pin(workspaceId)
+    }
+
     /**
      * One page or shape promotion receive step on an enrolled installation (A2, I 215/223). The reservation is taken
      * outside any metadata transaction; the whole step, which opens its transaction on the same manager, then runs
@@ -115,14 +122,30 @@ class DesignWriter(
     /**
      * A workspace lifecycle change (deactivate, reactivate, delete) on an enrolled installation (A2 platform roots). A
      * confirmed hold refuses with 409 page.recovery_hold and pending or unverifiable continuity with 503
-     * page.unavailable before any change. A verified nonmember takes the existing path with zero reservations; a
-     * member is reserved before the lifecycle transaction, which joins the journal transaction, and settles after it.
-     * Only the fleet and workspace locks are taken: reactivation addresses an inactive workspace.
+     * page.unavailable before any change. A nonmember, proved again under the workspace lock ([platform]), changes with
+     * zero reservations; a member is reserved before the lifecycle transaction, which joins the journal transaction, and
+     * settles after it. Only the fleet and workspace locks are taken, with the caller's [busyCode]: reactivation addresses
+     * an inactive workspace.
      */
     fun <T : Any> lifecycle(
         workspaceId: UUID,
+        busyCode: String,
         work: () -> T,
-    ): T = platform(workspaceId, { lock(workspaceId, PagesErrorCodes.PAGE_RELEASE_BUSY) }, work)
+    ): T = platform(workspaceId, busyCode, { lock(workspaceId, busyCode) }, work)
+
+    /**
+     * The creation of a workspace whose row does not exist yet (the demo seed). A confirmed hold or unverifiable
+     * continuity of a retained identity refuses before [work]. No row lock is taken, because there is no row: a first use
+     * takes that same row's lock and its liveness check, so it cannot join before the row is committed. [work] keeps its
+     * own transactions and its own handling of a lost creation race.
+     */
+    fun <T : Any> creation(
+        workspaceId: UUID,
+        work: () -> T,
+    ): T {
+        continuity?.pin(workspaceId)
+        return work()
+    }
 
     /**
      * An explicit grant or revoke of [datasourceName] to [workspaceId] (A2 platform roots), with [lifecycle]'s refusals
@@ -136,7 +159,7 @@ class DesignWriter(
         busyCode: String,
         work: () -> T,
     ): T =
-        platform(workspaceId, {
+        platform(workspaceId, busyCode, {
             fleet.acquire(busyCode, System.nanoTime())
             writer.prerequisites(listOf(PrerequisiteKey.datasource(datasourceName)), busyCode)
             writer.workspaces(listOf(workspaceId), busyCode)
@@ -222,7 +245,6 @@ class DesignWriter(
         }
     }
 
-    @Suppress("TooGenericExceptionCaught") // Any failure after reservation resolves every reservation before it propagates.
     private fun <T : Any> many(
         coordinator: WorkspaceSettlement,
         proofs: List<WorkspaceReadPin>,
@@ -232,25 +254,41 @@ class DesignWriter(
         within(guard) {}
         val reserved = reserveAll(coordinator, proofs)
         var result: T? = null
+        return resolved(coordinator, reserved, { result }) { coordinator.writeAll(reserved, guard) { result = work() } }
+    }
+
+    /**
+     * Runs [write] over reservations already taken; no failure leaves this function before every one of them has been
+     * recovered. A rolled-back change is cancelled at once and its own failure is rethrown. A change that committed before
+     * the failure is answered as the success it is (its caller then audits it): the receipts share one transaction, so one
+     * COMMITTED readback proves the whole change, while a scope already settled cannot be recovered again and reads as
+     * unknown. A recovery that fails is attached to the original failure and its reservation is left to the sweep. The
+     * catch is not narrowed to unchecked types: the witness backends read files and JDBC directly, so an IOException or
+     * SQLException reaches this point unwrapped.
+     */
+    @Suppress("TooGenericExceptionCaught")
+    private fun <T : Any> resolved(
+        coordinator: WorkspaceSettlement,
+        reserved: List<WorkspaceReservation>,
+        result: () -> T?,
+        write: () -> List<WorkspaceReceipt>,
+    ): T {
         val receipts =
             try {
-                coordinator.writeAll(reserved, guard) { result = work() }
-            } catch (rejection: RuntimeException) {
-                // As in [settled]: one transaction, so every receipt is COMMITTED or none is. One COMMITTED readback proves
-                // the whole change committed (a scope already settled cannot be recovered again and reads as unknown), and a
-                // committed change whose settlement failed afterwards is answered as the success it is.
-                return answered(resolve(coordinator, reserved, rejection), result, rejection)
+                write()
+            } catch (rejection: Exception) {
+                return answered(resolve(coordinator, reserved, rejection), result(), rejection)
             }
         if (receipts.any { it.outcome != OperationOutcome.COMMITTED }) {
             throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Workspace reservation cancelled")
         }
-        return checkNotNull(result)
+        return checkNotNull(result())
     }
 
     private fun <T : Any> answered(
         outcomes: List<OperationOutcome?>,
         result: T?,
-        rejection: RuntimeException,
+        rejection: Exception,
     ): T {
         if (outcomes.none { it == OperationOutcome.COMMITTED } || result == null) throw rejection
         return result
@@ -265,7 +303,7 @@ class DesignWriter(
         val reserved = mutableListOf<WorkspaceReservation>()
         try {
             proofs.forEach { reserved += coordinator.reserve(it, UUID.randomUUID()) {} }
-        } catch (refusal: RuntimeException) {
+        } catch (refusal: Exception) {
             resolve(coordinator, reserved, refusal)
             throw refusal
         }
@@ -277,26 +315,52 @@ class DesignWriter(
     private fun resolve(
         coordinator: WorkspaceSettlement,
         reserved: List<WorkspaceReservation>,
-        failure: RuntimeException,
+        failure: Exception,
     ): List<OperationOutcome?> =
         reserved.map { reservation ->
             try {
                 coordinator.recover(reservation).outcome
-            } catch (unreadable: RuntimeException) {
+            } catch (unreadable: Exception) {
                 failure.addSuppressed(unreadable)
                 null
             }
         }
 
+    /**
+     * One platform change of one workspace. The zero-reservation path is taken only after the workspace is proved, under
+     * its own lock and before [work], to have no participant; one that joined since the pin rolls the attempt back with
+     * nothing done, and the change replans as a member inside the same deadline. After [ATTEMPTS] plans that did not hold
+     * it refuses with [busyCode], nothing written.
+     */
     private fun <T : Any> platform(
         workspaceId: UUID,
+        busyCode: String,
         guard: (Connection) -> Unit,
         work: () -> T,
     ): T {
         val coordinator = settlement ?: return work()
-        if (checkNotNull(continuity).pin(workspaceId).ready == null) return work()
+        val history = checkNotNull(continuity)
+        val nonmember: (Connection) -> Unit = { db ->
+            guard(db)
+            if (ServingParticipants.captured(db, history.installation, workspaceId).isNotEmpty()) throw PlanChanged()
+        }
         return writer.withinOneDeadline(fleet.budget) {
-            settled(coordinator, workspaceId, guard, {}, { work() }) { null }
+            var result: T? = null
+            var attempts = 0
+            while (result == null) {
+                if (attempts++ == ATTEMPTS) throw WriterBusy.refusal(busyCode, fleet.seconds)
+                result =
+                    try {
+                        if (history.pin(workspaceId).ready == null) {
+                            within(nonmember) { work() }
+                        } else {
+                            settled(coordinator, workspaceId, guard, {}, { work() }) { null }
+                        }
+                    } catch (_: PlanChanged) {
+                        null
+                    }
+            }
+            result
         }
     }
 
@@ -312,24 +376,15 @@ class DesignWriter(
         within(guard, preview)
         val pending = coordinator.reserve(proof, UUID.randomUUID(), guard)
         var result: T? = null
-        val receipt =
-            try {
+        return resolved(coordinator, listOf(pending), { result }) {
+            listOf(
                 coordinator.write(pending, guard) { db ->
                     val value = effect(db)
                     result = value
                     revision(value)
-                }
-            } catch (rejection: DatapipelinesException) {
-                // A failure after the journal commit is not a failed change: recovery reads this operation's own receipt,
-                // and a committed one is answered as the success it is (its caller then audits it), never as the error.
-                val recovered = coordinator.recover(pending)
-                if (recovered.outcome != OperationOutcome.COMMITTED) throw rejection
-                recovered
-            }
-        if (receipt.outcome != OperationOutcome.COMMITTED) {
-            throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Workspace reservation cancelled")
+                },
+            )
         }
-        return checkNotNull(result)
     }
 
     private fun <T : Any> guarded(
@@ -377,6 +432,10 @@ class DesignWriter(
         if (!DesignInventory.active(db, workspaceId)) {
             throw DatapipelinesException("workspace.not_found", "Workspace not found")
         }
+    }
+
+    private companion object {
+        const val ATTEMPTS = 3
     }
 }
 

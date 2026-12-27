@@ -101,7 +101,7 @@ class DemoWorkspaceSeeder(
             return null
         }
         return try {
-            lifecycleFence.around(DEMO_WORKSPACE_ID) { listOfNotNull(createRow()) }.firstOrNull()
+            lifecycleFence.creation(DEMO_WORKSPACE_ID) { listOfNotNull(createRow()) }.firstOrNull()
         } catch (refusal: co.datapipelines.typesystem.DatapipelinesException) {
             if (refusal.code !in PAGES_REFUSALS) throw refusal
             log.warn("event=auth.workspace.demo_deferred reason={} message=\"demo creation waits for a restart\"", refusal.code)

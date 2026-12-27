@@ -456,7 +456,8 @@ open class WorkspaceService(
      * Runs a lifecycle statement inside the Pages fence. When the fence fails after this call's own statement reported a
      * change (the Pages settlement or a concurrent hold failing after commit), the change may be in force: evict the
      * workspace first, then, if a fresh read confirms the change, evict its members and audit it before rethrowing the
-     * original failure. A secondary failure of that read is attached to the original, never substituted for it.
+     * original failure. A secondary failure of that read is attached to the original, never substituted for it. A witness
+     * failure can be a checked IOException or SQLException, so the catch is not narrowed to unchecked types.
      */
     @Suppress("TooGenericExceptionCaught") // Evicts, may audit a confirmed change, and always rethrows the original failure.
     private fun <T : Any> fenced(
@@ -470,7 +471,7 @@ open class WorkspaceService(
         var reported = false
         return try {
             lifecycleFence.around(workspace.id) { statement().also { reported = changed(it) } }
-        } catch (failure: RuntimeException) {
+        } catch (failure: Exception) {
             authCache.invalidateWorkspace(workspace)
             if (reported) settleUnconfirmed(principal, workspace, event, confirmed, failure)
             throw failure
@@ -483,7 +484,7 @@ open class WorkspaceService(
         workspace: Workspace,
         event: String,
         confirmed: (Workspace?) -> Boolean,
-        failure: RuntimeException,
+        failure: Exception,
     ) {
         try {
             if (confirmed(workspaceRepository.findById(workspace.id))) {

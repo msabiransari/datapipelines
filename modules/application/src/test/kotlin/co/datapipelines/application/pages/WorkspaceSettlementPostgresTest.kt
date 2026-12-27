@@ -2,6 +2,8 @@ package co.datapipelines.application.pages
 
 import co.datapipelines.application.SharedPostgres
 import co.datapipelines.pages.ContinuityScope
+import co.datapipelines.pages.DesignAddress
+import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.OperationOutcome
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.ServingParticipants
@@ -19,13 +21,21 @@ import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
+import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate
+import java.io.IOException
+import java.io.UncheckedIOException
+import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.sql.SQLException
+import java.time.Duration
 import java.util.UUID
 
 class WorkspaceSettlementPostgresTest {
@@ -159,4 +169,126 @@ class WorkspaceSettlementPostgresTest {
         checkNotNull(jdbc.execute(ConnectionCallback { db -> ServingParticipants.captured(db, identity.installation, workspace) }))
 
     private fun name(): String? = jdbc.queryForObject("SELECT display_name FROM workspaces WHERE id = ?", String::class.java, workspace)
+
+    /** Every writer entry that reserves; each runs one update of the workspace row and returns a value. */
+    enum class Entry { MUTATE, STEP, SITE, GRANT, DEFINITION }
+
+    private val rig by lazy { EnrolledWriterRig(Files.createDirectory(root.resolve("writer")), jdbc, transaction) }
+
+    private fun run(
+        entry: Entry,
+        then: () -> Unit,
+    ): Any {
+        val change = {
+            jdbc.update("UPDATE workspaces SET display_name = 'After' WHERE id = ?", workspace) shouldBe 1
+            then()
+        }
+        return when (entry) {
+            Entry.MUTATE -> {
+                rig.writer.mutate(DesignAddress(workspace, DesignKind.SHAPE, UUID.randomUUID()), {}) { change().let { "done" } }
+            }
+
+            Entry.STEP -> {
+                rig.writer.step(workspace, DesignKind.SHAPE) { change().let { "done" } }
+            }
+
+            Entry.SITE -> {
+                rig.writer.site(workspace, {}) { change().let { 7L } }
+            }
+
+            Entry.GRANT -> {
+                rig.writer.grant("ds", workspace, "datasource.write.busy") { change().let { "done" } }
+            }
+
+            Entry.DEFINITION -> {
+                rig.writer.definition("ds", setOf(workspace), "datasource.write.busy") { change().let { "done" } }
+            }
+        }
+    }
+
+    /** Cadence reproduction, finding 1349-r4.3: the first write of a workspace that never joined. */
+    @Test
+    fun `finding 3 - a first write that fails before commit leaves the workspace ready`() {
+        val address = DesignAddress(workspace, DesignKind.SHAPE, UUID.randomUUID())
+        shouldThrow<IllegalStateException> {
+            rig.writer.mutate(address, {}) {
+                throw IllegalStateException("simulated pre-commit database failure")
+            }
+        }
+        rig.state(workspace) shouldBe WorkspacePrefix.State.READY
+    }
+
+    @ParameterizedTest
+    @EnumSource(Entry::class)
+    fun `a failure before commit cancels its reservation at once and is rethrown as itself`(entry: Entry) {
+        rig.change(workspace)
+        val failures =
+            listOf(
+                IllegalStateException("injected"),
+                DataIntegrityViolationException("injected"),
+                DatapipelinesException("datasource.write.busy", "injected"),
+            )
+        failures.forEachIndexed { index, failure ->
+            val thrown = runCatching { run(entry) { throw failure } }.exceptionOrNull()
+            (thrown === failure) shouldBe true
+            name() shouldBe "Before"
+            rig.state(workspace) shouldBe WorkspacePrefix.State.READY
+            rig.outcomes(workspace).drop(1) shouldBe List(index + 1) { OperationOutcome.CANCELLED.name }
+        }
+        // Control: the same entry commits once the failure is gone.
+        run(entry) {}
+        name() shouldBe "After"
+        rig.outcomes(workspace).last() shouldBe OperationOutcome.COMMITTED.name
+        rig.probe.insideTransaction shouldBe 0
+    }
+
+    @ParameterizedTest
+    @EnumSource(Entry::class)
+    fun `a settlement failure after commit is recovered and answered as the committed result`(entry: Entry) {
+        rig.change(workspace)
+        val failures =
+            listOf(
+                IllegalStateException("injected"),
+                UncheckedIOException(IOException("injected")),
+                IOException("injected"),
+                SQLException("injected"),
+            )
+        failures.forEachIndexed { index, failure ->
+            jdbc.update("UPDATE workspaces SET display_name = 'Before' WHERE id = ?", workspace)
+            run(entry) { rig.transactions.failNext(failure) } shouldBe if (entry == Entry.SITE) 7L else "done"
+            name() shouldBe "After"
+            rig.state(workspace) shouldBe WorkspacePrefix.State.READY
+            rig.outcomes(workspace) shouldBe List(index + 2) { OperationOutcome.COMMITTED.name }
+        }
+        rig.probe.insideTransaction shouldBe 0
+    }
+
+    @ParameterizedTest
+    @EnumSource(Entry::class)
+    fun `the journal's own read failure arrives as a checked exception, keeps its suppressed recovery and is left to the sweep`(
+        entry: Entry,
+    ) {
+        rig.change(workspace)
+        val head = rig.journal.resolve("head")
+        val readable = Files.getPosixFilePermissions(head)
+        val thrown =
+            try {
+                runCatching { run(entry) { Files.setPosixFilePermissions(head, emptySet()) } }.exceptionOrNull()
+            } finally {
+                Files.setPosixFilePermissions(head, readable)
+            }
+        checkNotNull(thrown).javaClass shouldBe AccessDeniedException::class.java
+        thrown.suppressed.map { it.javaClass } shouldBe listOf(AccessDeniedException::class.java)
+        name() shouldBe "After"
+        rig.state(workspace) shouldBe WorkspacePrefix.State.PENDING
+        var now = 0L
+        val sweep = PagesRecoverySweep(rig.rules, transaction, jdbc, Duration.ZERO, clock = { now++ })
+        generateSequence { sweep.tick() }.take(SWEEP_PASSES).sumOf { it.recovered } shouldBe 1
+        rig.state(workspace) shouldBe WorkspacePrefix.State.READY
+        rig.outcomes(workspace) shouldBe List(2) { OperationOutcome.COMMITTED.name }
+    }
+
+    private companion object {
+        const val SWEEP_PASSES = 2
+    }
 }

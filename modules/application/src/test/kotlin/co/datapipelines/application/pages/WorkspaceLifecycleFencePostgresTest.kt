@@ -1,11 +1,13 @@
 package co.datapipelines.application.pages
 
 import co.datapipelines.application.SharedPostgres
+import co.datapipelines.auth.WorkspaceErrorCodes
 import co.datapipelines.auth.WorkspaceRepository
 import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.DesignAddress
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.DesignLimits
+import co.datapipelines.pages.OperationOutcome
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.PagesErrorCodes
@@ -30,6 +32,7 @@ import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate
 import java.nio.file.Files
 import java.nio.file.Path
@@ -139,6 +142,74 @@ class WorkspaceLifecycleFencePostgresTest {
         stock.around(member) { workspaces.deactivate(member, actor) } shouldBe true
         active(member) shouldBe false
         history.read().head shouldBe closed.deployment
+    }
+
+    @Test
+    fun `a verified nonmember changes inside one locked transaction and stays unjoined`() {
+        val rig = EnrolledWriterRig(root, jdbc, transaction)
+        val head = rig.head()
+        var open = false
+        PagesWorkspaceLifecycleFence(rig.writer).around(stranger) {
+            open = TransactionSynchronizationManager.isActualTransactionActive()
+            workspaces.deactivate(stranger, actor)
+        } shouldBe true
+        open shouldBe true
+        active(stranger) shouldBe false
+        rig.head() shouldBe head
+        rig.state(stranger) shouldBe WorkspacePrefix.State.UNUSED
+        rig.probe.insideTransaction shouldBe 0
+        (rig.probe.reads > 0) shouldBe true
+    }
+
+    @Test
+    fun `a first use that commits between the pin and the lock turns the change into one settled member change`() {
+        val rig = EnrolledWriterRig(root, jdbc, transaction)
+        var joined = false
+        rig.transactions.before = {
+            if (!joined) {
+                joined = true
+                rig.change(stranger).metadata.committedSequence shouldBe 1L
+            }
+        }
+        var effects = 0
+        PagesWorkspaceLifecycleFence(rig.writer).around(stranger) {
+            effects++
+            workspaces.deactivate(stranger, actor)
+        } shouldBe true
+        effects shouldBe 1
+        active(stranger) shouldBe false
+        rig.committed(stranger) shouldBe 2L
+        rig.outcomes(stranger) shouldBe List(2) { OperationOutcome.COMMITTED.name }
+        rig.probe.insideTransaction shouldBe 0
+    }
+
+    @Test
+    fun `a workspace whose membership keeps changing answers the busy code with nothing written`() {
+        val rig = EnrolledWriterRig(root, jdbc, transaction)
+        var plans = 0
+        rig.transactions.before = {
+            plans++
+            jdbc.update(
+                "INSERT INTO site_continuity(workspace_id, installation_id, committed_sequence, metadata_epoch) VALUES (?, ?, 0, 0)",
+                stranger,
+                rig.scope(stranger).installationId,
+            ) shouldBe 1
+        }
+        // Test-only: the marker disappears again before the next pin, so every plan is made for a nonmember.
+        rig.transactions.after = { SharedPostgres.ownerJdbc.update("DELETE FROM site_continuity WHERE workspace_id = ?", stranger) }
+        val refused =
+            shouldThrow<DatapipelinesException> {
+                PagesWorkspaceLifecycleFence(rig.writer).around(stranger) {
+                    error("the effect must not run")
+                    workspaces.deactivate(stranger, actor)
+                }
+            }
+        refused.code shouldBe WorkspaceErrorCodes.WRITE_BUSY
+        refused.details shouldBe mapOf("lock_wait_seconds" to 4)
+        plans shouldBe 3
+        active(stranger) shouldBe true
+        rig.state(stranger) shouldBe WorkspacePrefix.State.UNUSED
+        rig.probe.insideTransaction shouldBe 0
     }
 
     private fun scope(workspace: UUID) = ContinuityScope(identity.installation, workspace)

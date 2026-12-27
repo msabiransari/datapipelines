@@ -87,7 +87,7 @@ object WorkspaceErrorCodes {
     /** 409 — delete blocked: the workspace still owns non-deleted pipelines/templates/datasources (design §8). */
     const val IN_USE = "workspace.in_use"
 
-    /** The metadata writer could not lock the workspace in time for deletion. */
+    /** 409: a lifecycle change (create, deactivate, reactivate, delete) could not lock the workspace in time. */
     const val WRITE_BUSY = "workspace.write.busy"
 
     /** The full §13.12 set — the spec-drift test asserts this equals the doc. */
