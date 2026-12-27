@@ -325,6 +325,7 @@ GUARDS[":modules:web"]+=" co.datapipelines.web.ui.site.SiteEngineFactsGuardTest"
 GUARDS[":modules:web"]+=" co.datapipelines.web.ui.site.SiteFaqCitationTest"  # inventory 995: reads docs docs/[A-Za-z0-9._/-]+\.md
 GUARDS[":modules:web"]+=" co.datapipelines.web.config.ResultSharingOffGuardTest"  # #1288: scans every module's main sources for a sharing decision
 GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.RegistryTablesEnvironmentLocalTest"  # #1293 r5 U6: reads docs/metadata-db.md section 5A
+GUARDS[":modules:pages"]="co.datapipelines.pages.PagesBuildCapabilitiesParityTest"  # #1349: V83 and the independently packaged witness DDL
 GUARDS[":modules:pages-store"]="co.datapipelines.pages.store.OperatorPackageTest"  # #1349: reads modules/application/src/main/resources/write-settlement/v1
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.OrderedTestAnnotationGuardTest"  # inventory 995: reads modules modules/pipeline-contract
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.ScratchDatabaseOnceGuardTest"  # inventory 995: reads modules modules/pipeline-contract

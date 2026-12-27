@@ -62,7 +62,7 @@ class WitnessEntry internal constructor(
 
 /** The same framed bytes identify one immutable journal entry on either backend. */
 internal object WitnessFrames {
-    private const val FORMAT = 1
+    const val FORMAT = 1
     private const val HASH_LENGTH = 32
     private const val HEADER_LENGTH = 1 + 2 * 2 * Long.SIZE_BYTES + 2 * Long.SIZE_BYTES + HASH_LENGTH + 1 + Int.SIZE_BYTES
     const val MAX_FRAME = 1_048_576

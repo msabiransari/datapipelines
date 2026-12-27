@@ -105,7 +105,7 @@ class PostgresWitness(
     }
 
     private fun verify(rows: ResultSet): WitnessEntry {
-        check(rows.getInt("protocol") == 1 && rows.getString("primary_id") == pin.systemIdentifier)
+        check(rows.getInt("protocol") == WitnessFrames.FORMAT && rows.getString("primary_id") == pin.systemIdentifier)
         check(rows.getInt("length") in 1..WitnessFrames.MAX_FRAME)
         val observed = WitnessFrames.decode(rows.getBytes("frame"), pin.identity)
         check(observed.head.digest == HexFormat.of().formatHex(rows.getBytes("digest")))

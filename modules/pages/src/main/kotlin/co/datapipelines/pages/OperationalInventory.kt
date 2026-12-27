@@ -4,6 +4,8 @@ import java.sql.Connection
 
 /** Stock admission has no authority to initialize or repair any participant. */
 object OperationalInventory {
+    internal const val SCHEMA = 1
+
     /** Read all relations in one snapshot. A missing relation or denied read propagates to startup. */
     fun requireEmpty(db: Connection) {
         check(!requiresEnrollment(populated(db))) { "Pages operational rows require enrolled admission." }
@@ -19,7 +21,7 @@ object OperationalInventory {
             }
         }
 
-    private val tables =
+    internal val tables =
         listOf(
             "site_content_stores",
             "sites",

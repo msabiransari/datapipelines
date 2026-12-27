@@ -14,6 +14,10 @@ class ContinuityHold : IllegalStateException("page.unavailable")
 class WorkspaceJournal(
     private val db: Connection,
 ) {
+    internal companion object {
+        const val WRITER = 1
+    }
+
     /** Only enrollment or a proven new workspace can establish sequence zero. */
     fun initialize(scope: ContinuityScope) {
         check(!db.autoCommit)
@@ -92,6 +96,7 @@ class WorkspaceJournal(
         val sql =
             """
             SELECT reserved_sequence AS committed_sequence, status, resulting_site_revision,
+                   (receipt_json->>'writer')::integer AS writer,
                    (receipt_json->>'metadata_epoch')::bigint AS metadata_epoch,
                    (receipt_json->>'binding_id')::uuid AS binding_id,
                    (receipt_json->>'binding_generation')::bigint AS binding_generation
@@ -104,6 +109,7 @@ class WorkspaceJournal(
             }
             statement.executeQuery().use { rows ->
                 if (rows.next()) {
+                    check(rows.getInt("writer") == WRITER)
                     WorkspaceReceipt(
                         operation,
                         rows.readMarker(scope),
@@ -134,7 +140,8 @@ class WorkspaceJournal(
             """
             INSERT INTO site_operations
                 (workspace_id, operation_id, reserved_sequence, status, receipt_json, resulting_site_revision)
-            VALUES (?, ?, ?, ?, jsonb_build_object('installation_id', ?::uuid, 'metadata_epoch', ?::bigint,
+            VALUES (?, ?, ?, ?, jsonb_build_object('writer', ?::integer, 'installation_id', ?::uuid,
+                                                  'metadata_epoch', ?::bigint,
                                                   'binding_id', ?::uuid, 'binding_generation', ?::bigint), ?)
             """.trimIndent()
         val marker = receipt.metadata
@@ -144,6 +151,7 @@ class WorkspaceJournal(
             receipt.operationId,
             marker.committedSequence,
             receipt.outcome.name,
+            WRITER,
             marker.scope.installationId,
             marker.epoch,
             marker.store?.bindingId,

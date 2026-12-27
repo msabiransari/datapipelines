@@ -1,6 +1,7 @@
 package co.datapipelines.pages
 
 import co.datapipelines.pages.internal.StructuredDecoder
+import co.datapipelines.pages.witness.WitnessFrames
 
 /** The immutable supported intersection. Missing names grant no support. */
 class PagesCapabilities private constructor(
@@ -25,6 +26,14 @@ class PagesCapabilities private constructor(
 
     companion object {
         const val RESOURCE = "/co/datapipelines/pages/build-capabilities.json"
+        private val schemasInBuild =
+            DesignFormat.formats +
+                mapOf(
+                    "site-metadata" to OperationalInventory.SCHEMA..OperationalInventory.SCHEMA,
+                    "witness-journal" to WitnessFrames.FORMAT..WitnessFrames.FORMAT,
+                )
+        private val writersInBuild =
+            DesignFormat.formats + ("workspace-continuity" to WorkspaceJournal.WRITER..WorkspaceJournal.WRITER)
         private val fields = setOf("catalogIds", "schemas", "writers")
         private val identifier = Regex("[a-z][a-z0-9-]*@[1-9][0-9]*")
         private val protocol = Regex("[a-z][a-z0-9_.-]*")
@@ -33,8 +42,8 @@ class PagesCapabilities private constructor(
         fun verifyBuild(bytes: ByteArray): PagesCapabilities {
             val build = decode(bytes)
             require(build.catalogIds == DesignFormat.catalog.toSet()) { "Packaged Pages catalog mismatch" }
-            require(build.schemas == DesignFormat.formats) { "Packaged Pages schema mismatch" }
-            require(build.writers == DesignFormat.formats) { "Packaged Pages writer mismatch" }
+            require(build.schemas == schemasInBuild) { "Packaged Pages schema mismatch" }
+            require(build.writers == writersInBuild) { "Packaged Pages writer mismatch" }
             return build
         }
 
