@@ -18,6 +18,66 @@ class PostgresDesignRepositoryIntegrationTest {
     private val directory by lazy { compile(PagesFixtures.DIRECTORY) }
 
     @Test
+    fun `a committed revision replays and a recovery tombstone fences a delayed effect`() {
+        transaction { db, _ ->
+            val scope = ContinuityScope(UUID.randomUUID(), workspace)
+            val journal = WorkspaceJournal(db)
+            journal.observe(scope) shouldBe null
+            journal.initialize(scope)
+            val initial = MetadataMarker(scope, 0, 0, null)
+            journal.observe(scope) shouldBe initial
+            journal.observe(ContinuityScope(UUID.randomUUID(), workspace)) shouldBe null
+            val first = reservation(initial)
+            val saved = journal.write(first) { 7L }
+            saved.resultingSiteRevision shouldBe 7L
+            journal.recover(first) shouldBe saved
+            journal.write(first) { error("Duplicate effect") } shouldBe saved
+            val delayed = reservation(saved.metadata)
+            val cancellation = journal.recover(delayed)
+            cancellation.outcome shouldBe OperationOutcome.CANCELLED
+            journal.write(delayed) { error("Cancelled effect") } shouldBe cancellation
+            journal.observe(scope) shouldBe saved.metadata.copy(committedSequence = 2)
+            shouldThrow<ContinuityHold> { journal.write(first) { error("Stale effect") } }
+        }
+    }
+
+    @Test
+    fun `a peer cannot cancel across an uncommitted effect and a rollback leaves the slot for recovery`() {
+        val scope = ContinuityScope(UUID.randomUUID(), workspace)
+        val first = reservation(MetadataMarker(scope, 0, 0, null))
+        transaction { db, _ ->
+            val writer = WorkspaceJournal(db)
+            writer.initialize(scope)
+            db.commit()
+            writer.write(first) { 11L }
+            DriverManager.getConnection(postgres.jdbcUrl, MetadataLogins.RUNTIME, postgres.password).use { peer ->
+                peer.autoCommit = false
+                try {
+                    peer.createStatement().use { it.execute("SET LOCAL lock_timeout = '250ms'") }
+                    val recovery = WorkspaceJournal(peer)
+                    recovery.observe(scope) shouldBe first.predecessor.markers.metadata
+                    shouldThrow<java.sql.SQLException> { recovery.recover(first) }.sqlState shouldBe "55P03"
+                    peer.rollback()
+                    db.rollback()
+                    val cancelled = recovery.recover(first)
+                    cancelled.outcome shouldBe OperationOutcome.CANCELLED
+                    peer.commit()
+                    writer.write(first) { error("Delayed writer") } shouldBe cancelled
+                    writer.observe(scope) shouldBe cancelled.metadata
+                } finally {
+                    peer.rollback()
+                }
+            }
+        }
+    }
+
+    private fun reservation(marker: MetadataMarker): WorkspaceReservation {
+        val predecessor = ContinuityPin(UUID.randomUUID(), ParticipantMarkers(marker, null))
+        val next = marker.copy(committedSequence = marker.committedSequence + 1, epoch = marker.epoch + 1)
+        return WorkspaceReservation(UUID.randomUUID(), predecessor, UUID.randomUUID(), ParticipantMarkers(next, null))
+    }
+
+    @Test
     fun `a draft edit replaces its pins under the expected digest and stale commands leave the release intact`() {
         transaction { db, store ->
             val initial = store.saveDraft(page, directory, null, actor)
