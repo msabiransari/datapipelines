@@ -94,13 +94,14 @@ class OidcSuccessHandler(
                 request.getAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_ID) as? String,
                 request.getAttribute(CookieOAuth2AuthorizationRequestRepository.REQUEST_ATTR_PROVIDER_REVISION) as? String,
             )
-        val decision = gate.underPin(pin, registrationId) { signIn(claims, registrationId, pin, request, response) }
-        when (decision) {
-            is ProviderSignInGate.Decision.Refused -> rejectOidc(request, response, registrationId, reason = "provider_unavailable")
-
-            // After the gate's transaction: the completion resolves the workspace with no lock and no connection held (#1293).
-            is ProviderSignInGate.Decision.Held -> decision.value?.let { finish(it, registrationId, request, response) }
+        var completed: MfaService.PrimaryOnlyLogin? = null
+        val decision = gate.underPin(pin, registrationId) { completed = signIn(claims, registrationId, pin, request, response) }
+        if (decision is ProviderSignInGate.Decision.Refused) {
+            rejectOidc(request, response, registrationId, reason = "provider_unavailable")
+            return
         }
+        // After the gate's transaction: the completion resolves the workspace with no lock and no connection held (#1293).
+        completed?.let { finish(it, registrationId, request, response) }
     }
 
     /**
