@@ -4,6 +4,7 @@ import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.DesignSlice
 import co.datapipelines.pages.PrivateDesignIndex
 import co.datapipelines.pages.WorkspaceContinuity
+import co.datapipelines.pages.WorkspaceReadPin
 import co.datapipelines.pipeline.NavigationRequest
 import co.datapipelines.pipeline.NavigationRow
 import co.datapipelines.pipeline.ReadLens
@@ -18,6 +19,12 @@ class DesignBrowser(
     private val authoring: Boolean,
     private val continuity: WorkspaceContinuity? = null,
 ) {
+    fun pin(workspace: UUID): WorkspaceReadPin? = continuity?.pin(workspace)
+
+    fun revalidate(pin: WorkspaceReadPin) {
+        checkNotNull(continuity).revalidate(pin)
+    }
+
     fun count(workspace: UUID): Int = read(workspace) { PrivateDesignIndex.count(it, workspace, authoring) }
 
     fun admitted(

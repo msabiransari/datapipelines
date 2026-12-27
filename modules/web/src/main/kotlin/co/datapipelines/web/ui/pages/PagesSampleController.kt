@@ -19,7 +19,7 @@ import java.util.UUID
 
 @Controller
 class PagesSampleController(
-    private val saved: SavedPages,
+    private val saved: PrivateDisclosure,
     private val documents: SampleDocuments,
 ) {
     @GetMapping("/pages-admin/{workspaceId}/pages/{id}/sample")
@@ -35,7 +35,6 @@ class PagesSampleController(
         val address = DesignAddress(workspaceId, DesignKind.PAGE, id)
         val selection = SampleSelection.parse(request)
         val result = saved.sample(address, selection, started)
-        saved.verifyDisclosure(address, selection, started)
         when (result) {
             is SampleResult.Document -> {
                 documents.send(response, result)

@@ -5,6 +5,7 @@ import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
 import co.datapipelines.pipeline.NavigationFamily
 import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.api.ApiResponse
 import co.datapipelines.web.api.currentPrincipal
@@ -51,11 +52,8 @@ class PagesTreeController(
         cursor: String?,
     ): ResponseEntity<ApiResponse<TreePage>> {
         val principal = currentPrincipal()
-        val view = access.view(workspaceId) ?: throw DatapipelinesException("workspace.not_found", "Workspace not found")
-        val admitted = view.pages
-        if (!view.pagesAvailable) {
-            throw DatapipelinesException(PipelineErrorCodes.Navigation.VIEW_UNAVAILABLE, "Navigation view is unavailable; retry")
-        }
+        val admitted = visible(workspaceId)
+        val pin = designs.pin(workspaceId)
         val tree =
             projection.page(
                 NavigationFamily.PAGES,
@@ -68,6 +66,20 @@ class PagesTreeController(
                 cursor,
                 load = designs::navigation,
             )
+        if (pin != null) {
+            if (visible(workspaceId) != admitted) unavailable()
+            designs.revalidate(pin)
+        }
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.of(tree))
     }
+
+    private fun visible(workspaceId: UUID): ReadLens {
+        val view = access.view(workspaceId) ?: throw DatapipelinesException("workspace.not_found", "Workspace not found")
+        val admitted = view.pages
+        if (!view.pagesAvailable) unavailable()
+        return admitted
+    }
+
+    private fun unavailable(): Nothing =
+        throw DatapipelinesException(PipelineErrorCodes.Navigation.VIEW_UNAVAILABLE, "Navigation view is unavailable; retry")
 }
