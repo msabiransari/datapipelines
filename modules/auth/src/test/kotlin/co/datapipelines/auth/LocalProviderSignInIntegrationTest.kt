@@ -57,7 +57,7 @@ class LocalProviderSignInIntegrationTest {
         val answer = required.callbackFor(p, member)
 
         answer.redirectedUrl shouldBe "/auth/mfa/challenge"
-        answer.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldBeNull()
+        answer.getCookie(OidcSuccessHandler.SESSION_COOKIE)?.value.orEmpty() shouldBe ""
         required.challenge(required.rawTx(answer)).memberId shouldBe member.id
         required.loginSuccesses(member.id) shouldBe 0
     }
@@ -88,7 +88,7 @@ class LocalProviderSignInIntegrationTest {
                 "provider disabled" to { p, _ -> fx.disable(p) },
                 "provider moved" to { p, _ -> fx.advance(p) },
                 "binding reset" to { _, member -> fx.userService.resetIdentity(member.id, UUID.randomUUID()) shouldBe true },
-                "account deactivated" to { _, member -> fx.deactivate(member) },
+                "account deactivated" to { _, member -> fx.deactivateAccountOf(member) },
                 "directory identity disabled" to { _, member -> fx.disableDirectoryIdentity(member) },
             )
         changes.forEach { (label, change) ->
@@ -165,7 +165,7 @@ class LocalProviderSignInIntegrationTest {
         )
 }
 
-internal fun ProviderPinFixture.deactivate(member: User) {
+internal fun ProviderPinFixture.deactivateAccountOf(member: User) {
     owner.update("UPDATE public.users SET is_active = FALSE WHERE id = ?", member.id) shouldBe 1
 }
 

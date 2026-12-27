@@ -30,7 +30,7 @@ class LocalSessionJudgesIntegrationTest {
 
     private val ends =
         mapOf<String, Pair<(User) -> Unit, String>>(
-            "account deactivated" to ({ member: User -> fx.deactivate(member) } to "auth.principal_deactivated"),
+            "account deactivated" to ({ member: User -> fx.deactivateAccountOf(member) } to "auth.principal_deactivated"),
             "directory identity disabled" to ({ member: User -> fx.disableDirectoryIdentity(member) } to "auth.session.invalid"),
             "binding reset" to
                 ({ member: User -> check(fx.userService.resetIdentity(member.id, UUID.randomUUID())) } to "auth.session.invalid"),
