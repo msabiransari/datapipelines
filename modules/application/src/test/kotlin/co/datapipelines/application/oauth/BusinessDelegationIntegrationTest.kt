@@ -2,6 +2,7 @@ package co.datapipelines.application.oauth
 
 import co.datapipelines.application.registry.EntryWorld
 import co.datapipelines.application.registry.RegistryRig
+import co.datapipelines.application.transition.StoredOauthClosures
 import co.datapipelines.auth.oauth.BusinessConsentFamilyRepository
 import co.datapipelines.auth.oauth.OauthError
 import co.datapipelines.auth.oauth.RevokeOutcome
@@ -212,7 +213,9 @@ class BusinessDelegationIntegrationTest {
         world.withdraw { it.copy(authorizationId = unused.authorizationId) } shouldBe DelegationWithdrawalOutcome.Ended
         world.verify(delegated).shouldBeInstanceOf<BusinessGrantVerdict.Active>()
         world.pickup(generation = 1, named = unused) shouldBe DelegationSubjectOutcome.Denied("confirmation_over")
+        val consent = world.family().id
         repeat(2) { world.withdraw() shouldBe DelegationWithdrawalOutcome.Ended }
+        StoredOauthClosures.businessFamily(rig.bed.migrator, "consent", consent.toString())
         withClue("the family alone ends it, whatever the confirmation's registry still says") {
             world.verify(delegated).shouldBeInstanceOf<BusinessGrantVerdict.Denied>()
         }

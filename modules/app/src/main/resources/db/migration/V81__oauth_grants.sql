@@ -991,18 +991,33 @@ ALTER TABLE public.write_transitions
             OR (proof_kind = 'admin'
                 AND action IN ('grant.remove', 'authority.invalidate', 'access.reduce')
                 AND caller_kind = 'human')
-            -- The OAuth closure executor of one side, closing one OAuth family or one issuer signing key of that side.
+            -- The OAuth closure executor of one side, closing exactly one fact of that side: a family, a System originating
+            -- action or an issuer signing key. The target names the fact, and the authority is the one built from its id.
             OR (proof_kind = 'oauth_internal'
                 AND caller_kind = 'maintenance' AND actor_id IS NULL AND sid IS NULL
                 AND caller_id = subject_id AND client_id = caller_id
+                AND tenant_id IS NULL AND workspace_id IS NULL
+                AND authority_namespace IS NOT NULL AND authority_kind IS NOT NULL AND authority_id IS NOT NULL
+                AND authority_namespace = namespace
                 AND ((namespace = 'system' AND scope = 'system' AND caller_id = 'oauth-closure-system')
-                    OR (namespace NOT IN ('system', 'shared') AND scope = 'business'
-                        AND caller_id = 'oauth-closure-business'))
-                AND authority_namespace IS NOT NULL AND authority_namespace = namespace
-                AND target_ref LIKE 'oauth:%'
-                AND ((action = 'grant.remove' AND authority_kind = 'grant' AND authority_id LIKE 'oauth-%')
+                    OR (namespace = 'business' AND scope = 'business' AND caller_id = 'oauth-closure-business'))
+                AND ((action = 'grant.remove' AND authority_kind = 'grant'
+                        AND ((target_ref ~ '^oauth:code_child:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                            AND authority_id = 'oauth-family:' || right(target_ref, 36))
+                        OR (target_ref ~ '^oauth:consent:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                            AND authority_id = 'oauth-consent:' || right(target_ref, 36))
+                        OR (target_ref ~ '^oauth:service:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                            AND authority_id = 'oauth-service:' || right(target_ref, 36))
+                        OR (namespace = 'system'
+                            AND target_ref ~ '^oauth:origin_authority:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                            AND authority_id = 'oauth-action:' || right(target_ref, 36))))
                     OR (action = 'authority.invalidate' AND authority_kind = 'binding'
-                        AND authority_id LIKE '%issuer-signing-key|%')))
+                        AND ((namespace = 'system'
+                            AND target_ref ~ '^oauth:signing_key:system-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                            AND authority_id = '18:issuer-signing-key|13:dp-system+jwt|43:system-' || right(target_ref, 36))
+                        OR (namespace = 'business'
+                            AND target_ref ~ '^oauth:signing_key:business-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                            AND authority_id = '18:issuer-signing-key|15:dp-business+jwt|45:business-' || right(target_ref, 36))))))
         ),
     ADD CONSTRAINT chk_write_transitions_proof_expiry
         CHECK (

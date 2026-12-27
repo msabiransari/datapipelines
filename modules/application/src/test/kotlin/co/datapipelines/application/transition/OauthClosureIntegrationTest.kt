@@ -69,6 +69,10 @@ class OauthClosureIntegrationTest {
             closed.settled shouldBe true
             seed.receiptState(closed.receiptId) shouldBe "SETTLED"
             f.count("write_transitions", "transition_id = '${closed.transitionIds.single()}' AND state = 'completed'") shouldBe 1
+            StoredOauthClosures.systemFamily(SharedPostgres.ownerJdbc, "service", seed.familyId.toString())
+
+            closures(f).begin(seed.retireKey("idle-key")).shouldBeInstanceOf<OauthClosureOutcome.Closed>().settled shouldBe true
+            StoredOauthClosures.systemKey(SharedPostgres.ownerJdbc, seed.kid)
         }
     }
 

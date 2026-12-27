@@ -100,10 +100,7 @@ internal data class OauthClosureCommand(
     init {
         require(targets.isNotEmpty() && targets.size <= MAX_TARGETS) { "a closure names 1 to $MAX_TARGETS targets" }
         require(targets.distinctBy { it.kind to it.id }.size == targets.size) { "a closure names each target once" }
-        require((side == OauthSide.SYSTEM) == (namespace == TransitionAuthorityRules.SYSTEM_NAMESPACE)) {
-            "a closure stays in the namespace of its side"
-        }
-        require(namespace != TransitionAuthorityRules.SHARED_NAMESPACE) { "no OAuth fact is shared" }
+        require(namespace == side.namespace) { "a closure stays in the namespace of its side" }
     }
 
     /** The receipt's stable id: the same command always opens the same receipt. */
@@ -117,9 +114,32 @@ internal data class OauthClosureCommand(
     }
 }
 
+/** What a stored transition is to the private closure (#1239 §A.4). */
+internal enum class OauthClosureStanding {
+    /** One of the nine shapes the closure's own writers store. */
+    EXACT,
+
+    /** It names a reserved executor but is no row a writer stores. It is refused and reaches no other adapter. */
+    MALFORMED,
+
+    /** Another caller's transition; its own adapter decides. */
+    NOT_RESERVED,
+}
+
 /** Recognizes the private closure's own transitions; nothing a caller supplies can make a public one look like it. */
 internal object OauthClosureIdentity {
-    const val TARGET_PREFIX = "oauth:"
+    private const val TARGET_PREFIX = "oauth:"
+    private const val UUID_CHARS = 36
+    private val CANONICAL_UUID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+    /** Why a transition of a reserved executor is refused when it is not [OauthClosureStanding.EXACT]. */
+    const val REASON_MALFORMED = "oauth_closure_malformed"
+
+    /** The stored reference of one fact, the same for the writer and for recovery. */
+    fun targetRef(
+        kind: OauthTargetKind,
+        id: String,
+    ): String = "$TARGET_PREFIX${kind.wire}:$id"
 
     fun executor(side: OauthSide): String =
         when (side) {
@@ -133,10 +153,48 @@ internal object OauthClosureIdentity {
             OauthSide.BUSINESS -> WriteScopeKind.BUSINESS
         }
 
-    fun owns(transition: TransitionView): Boolean =
-        transition.callerKind == WriteCallerKind.MAINTENANCE &&
-            transition.targetRef.startsWith(TARGET_PREFIX) &&
-            OauthSide.entries.any { executor(it) == transition.callerId }
+    fun standingOf(transition: TransitionView): OauthClosureStanding {
+        val side = OauthSide.entries.firstOrNull { executor(it) == transition.callerId }
+        return when {
+            transition.callerKind != WriteCallerKind.MAINTENANCE || side == null -> OauthClosureStanding.NOT_RESERVED
+            isExact(transition, side) -> OauthClosureStanding.EXACT
+            else -> OauthClosureStanding.MALFORMED
+        }
+    }
+
+    /** The row equals the one [side]'s writer stores for the fact its target names, column by column. */
+    private fun isExact(
+        transition: TransitionView,
+        side: OauthSide,
+    ): Boolean {
+        val target = targetOf(transition.targetRef, side) ?: return false
+        val executor = executor(side)
+        return transition ==
+            transition.copy(
+                action = target.action,
+                namespace = side.namespace,
+                clientId = executor,
+                subjectId = executor,
+                actorId = null,
+                sid = null,
+                scope = scope(side),
+                tenantId = null,
+                workspaceId = null,
+                closedAuthority = target.authority(side.namespace, side).closed(),
+            )
+    }
+
+    /** The fact a stored reference names on [side], or null when that side closes no such fact. */
+    private fun targetOf(
+        targetRef: String,
+        side: OauthSide,
+    ): OauthClosureTarget? {
+        val uuid = targetRef.takeLast(UUID_CHARS).takeIf(CANONICAL_UUID::matches) ?: return null
+        return OauthTargetKind.entries
+            .filter { side == OauthSide.SYSTEM || it != OauthTargetKind.ORIGIN_AUTHORITY }
+            .map { OauthClosureTarget(it, if (it == OauthTargetKind.SIGNING_KEY) side.kidPrefix + uuid else uuid, revision = 1) }
+            .firstOrNull { targetRef(it.kind, it.id) == targetRef }
+    }
 }
 
 /** What the durable ledger says about a closure, asked before the fences are locked and again under their locks. */

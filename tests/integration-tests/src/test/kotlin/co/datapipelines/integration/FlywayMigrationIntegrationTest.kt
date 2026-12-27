@@ -2457,6 +2457,116 @@ class FlywayMigrationIntegrationTest {
     }
 
     @Test
+    fun `V81 stores a private closure only as one of its nine exact shapes`() {
+        dataSource.connection.use { conn ->
+            conn.autoCommit = false
+            val probe = conn.isolatedProofChecks()
+            OauthInternalRow.EXACT.size shouldBe 9
+            OauthInternalRow.EXACT
+                .filter { (_, row) -> conn.refusal(row.insert()) != null || conn.refusal(row.insert(probe)) != null }
+                .keys shouldBe emptySet()
+
+            // A CHECK passes on NULL, so a refusal by the constraint alone proves that its expression is false.
+            val varied = OauthInternalRow.EXACT.flatMap { (label, row) -> variationsOf(label, row) } + sideVariations()
+            varied
+                .filterNot { (_, constraint, row) -> conn.refusal(row.insert(probe)).orEmpty().contains("\"$constraint\"") }
+                .map { it.first } shouldBe emptyList()
+            varied.filter { (_, _, row) -> conn.refusal(row.insert()) == null }.map { it.first } shouldBe emptyList()
+        }
+    }
+
+    /** The three checks V81 rewrote, alone on a copy of the table: no older constraint can answer first. */
+    private fun Connection.isolatedProofChecks(): String {
+        createStatement().use { stmt ->
+            stmt.execute("CREATE TEMP TABLE proof_checks (LIKE public.write_transitions)")
+            val definitions =
+                stmt
+                    .executeQuery(
+                        "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint " +
+                            "WHERE conrelid = 'public.write_transitions'::regclass AND conname IN " +
+                            "('$PROOF_KIND', '$PROOF_DIGEST', '$PROOF_EXPIRY')",
+                    ).use { rs -> buildList { while (rs.next()) add(rs.getString(1) to rs.getString(2)) } }
+            definitions.size shouldBe 3
+            definitions.forEach { (name, check) -> stmt.execute("ALTER TABLE proof_checks ADD CONSTRAINT $name $check") }
+        }
+        commit()
+        return "proof_checks"
+    }
+
+    /** Why the database refuses [sql], or null when it takes it; nothing stays either way. */
+    private fun Connection.refusal(sql: String): String? =
+        try {
+            createStatement().use { it.executeUpdate(sql) shouldBe 1 }
+            null
+        } catch (e: SQLException) {
+            e.message.orEmpty()
+        } finally {
+            rollback()
+        }
+
+    /** What every shape refuses when exactly one thing of it changes. */
+    private fun variationsOf(
+        label: String,
+        row: OauthInternalRow,
+    ): List<Triple<String, String, OauthInternalRow>> {
+        val system = label.startsWith("system")
+        val other = if (system) "business" else "system"
+        val columns =
+            mapOf(
+                "other executor" to row.executedBy("oauth-closure-$other"),
+                "foreign executor" to row.executedBy("other-maintenance"),
+                "other scope" to row.withText("scope", other),
+                "other namespace" to row.withText("namespace", "$other:1").withText("authority_namespace", "$other:1"),
+                "unknown kind" to row.withText("target_ref", "oauth:synthetic"),
+                "unknown kind with an id" to row.withText("target_ref", "oauth:session:${OauthInternalRow.ID}"),
+                "text after the target" to row.with("target_ref", "'oauth:code_child:${OauthInternalRow.ID}' || chr(10)"),
+                "sid" to row.with("sid", "gen_random_uuid()"),
+                "actor" to row.withText("actor_id", "someone"),
+                "tenant" to row.withText("tenant_id", "t-1"),
+                "workspace" to row.withText("workspace_id", "ws-1"),
+                "human caller" to row.withText("caller_kind", "human"),
+                "client that is not the executor" to row.withText("client_id", "c"),
+                "null authority id" to row.with("authority_id", "NULL"),
+                "null authority kind" to row.with("authority_kind", "NULL"),
+                "null authority namespace" to row.with("authority_namespace", "NULL"),
+                "binding that only contains the key" to
+                    row.withText("authority_kind", "binding").withText("authority_id", "x|18:issuer-signing-key|y"),
+                "authority of another id" to
+                    row.with("authority_id", "replace(${row.authorityId()}, '${OauthInternalRow.ID}', '${OauthInternalRow.OTHER_ID}')"),
+            )
+        return columns.map { (name, varied) -> Triple("$label: $name", PROOF_KIND, varied) } +
+            Triple("$label: proof digest", PROOF_DIGEST, row.with("proof_digest", "sha256('proof')")) +
+            Triple("$label: proof expiry", PROOF_EXPIRY, row.with("proof_expires_at", "now() + INTERVAL '4 minutes'"))
+    }
+
+    /** What only one side or one kind can get wrong, and the row the first rehearsal stored. */
+    private fun sideVariations(): List<Triple<String, String, OauthInternalRow>> {
+        val id = OauthInternalRow.ID
+        val exact = OauthInternalRow.EXACT
+        val systemKey = exact.getValue("system signing key")
+        val businessKey = exact.getValue("business signing key")
+        return mapOf(
+            "business originating action" to OauthInternalRow.family("business", "origin_authority", "oauth-action"),
+            "synthetic target of a family" to
+                exact.getValue("system code child").withText("target_ref", "oauth:synthetic"),
+            "upper-case id" to
+                exact
+                    .getValue("system code child")
+                    .withText("target_ref", "oauth:code_child:${id.uppercase()}")
+                    .withText("authority_id", "oauth-family:${id.uppercase()}"),
+            "prefix of another kind" to exact.getValue("system service").withText("authority_id", "oauth-consent:$id"),
+            "system key with the business prefix" to systemKey.withText("target_ref", "oauth:signing_key:business-$id"),
+            "business key with the system prefix" to businessKey.withText("target_ref", "oauth:signing_key:system-$id"),
+            "system key with the business token type" to
+                systemKey.withText("authority_id", "18:issuer-signing-key|15:dp-business+jwt|43:system-$id"),
+            "business key with the system token type" to
+                businessKey.withText("authority_id", "18:issuer-signing-key|13:dp-system+jwt|45:business-$id"),
+            "key with a wrong length" to systemKey.withText("authority_id", "18:issuer-signing-key|13:dp-system+jwt|44:system-$id"),
+            "key removed as a grant" to systemKey.withText("action", "grant.remove").withText("authority_kind", "grant"),
+        ).map { (name, row) -> Triple(name, PROOF_KIND, row) }
+    }
+
+    @Test
     fun `V74 binds an execution to one stored content, refuses a foreign locator and leaves older rows unmarked`() {
         query(
             "SELECT is_nullable || '|' || column_default FROM information_schema.columns WHERE table_schema = 'public' " +
@@ -4499,6 +4609,10 @@ class FlywayMigrationIntegrationTest {
         }
 
     companion object {
+        private const val PROOF_KIND = "chk_write_transitions_proof_kind"
+        private const val PROOF_DIGEST = "chk_write_transitions_digest_len"
+        private const val PROOF_EXPIRY = "chk_write_transitions_proof_expiry"
+
         private val V75_TABLES =
             listOf(
                 "result_restore_state",

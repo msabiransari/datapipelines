@@ -1,6 +1,7 @@
 package co.datapipelines.application.oauth
 
 import co.datapipelines.application.registry.RegistryRig
+import co.datapipelines.application.transition.StoredOauthClosures
 import co.datapipelines.auth.oauth.OauthError
 import co.datapipelines.auth.oauth.RevokeOutcome
 import co.datapipelines.auth.oauth.RevokeRequest
@@ -14,6 +15,7 @@ import co.datapipelines.authorization.TenantAccessVerdict
 import com.nimbusds.jwt.SignedJWT
 import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.withClue
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.AfterAll
@@ -141,6 +143,8 @@ class BusinessServiceIntegrationTest {
         world.verify(bearer).shouldBeInstanceOf<BusinessGrantVerdict.Denied>()
         world.verify(sibling).shouldBeInstanceOf<BusinessGrantVerdict.Active>()
         world.count("oauth_revocations", "state = 'SETTLED'") shouldBe 1
+        val family = rig.text("SELECT id::text FROM business_auth.oauth_families WHERE state = 'CLOSED'").shouldNotBeNull()
+        StoredOauthClosures.businessFamily(rig.bed.migrator, "service", family)
         world.replicaA.backend.revoke(RevokeRequest(sibling, world.service, null), "test") shouldBe
             RevokeOutcome.Refused(OauthError.INVALID_CLIENT)
     }

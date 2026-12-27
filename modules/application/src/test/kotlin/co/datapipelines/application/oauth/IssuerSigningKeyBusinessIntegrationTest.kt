@@ -1,6 +1,7 @@
 package co.datapipelines.application.oauth
 
 import co.datapipelines.application.business.BusinessTestBed
+import co.datapipelines.application.transition.StoredOauthClosures
 import co.datapipelines.auth.oauth.OauthSide
 import com.nimbusds.jwt.SignedJWT
 import io.kotest.matchers.nulls.shouldBeNull
@@ -41,6 +42,7 @@ class IssuerSigningKeyBusinessIntegrationTest {
                 ).shouldBeInstanceOf<IssuerKeyOutcome.Pending>()
 
             lifecycle.applyPending() shouldBe IssuerKeyReport(applied = 1)
+            StoredOauthClosures.businessKey(migrator, kid)
 
             replica.keys.verificationKey(kid).shouldBeNull()
             SignedJWT.parse(replica.mint().shouldNotBeNull()).header.keyID shouldNotBe kid

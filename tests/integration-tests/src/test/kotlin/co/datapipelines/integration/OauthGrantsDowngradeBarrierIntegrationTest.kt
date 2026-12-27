@@ -59,10 +59,14 @@ class OauthGrantsDowngradeBarrierIntegrationTest {
     @Order(1)
     fun `a V80 binary is refused on V81 metadata`() {
         validate(previous) shouldBe null
+        execute(PUBLIC_ROWS)
+        val stored = transitions()
+        stored.size shouldBe 2
 
         invoke(flyway(shipped, business = false), "migrate")
         invoke(flyway(listOf(shippedBusiness), business = true), "migrate")
 
+        transitions() shouldBe stored
         history() shouldContain "81|oauth grants"
         history() shouldContain "R|oauth grants downgrade barrier"
         catalog() shouldNotBe before
@@ -111,9 +115,12 @@ class OauthGrantsDowngradeBarrierIntegrationTest {
     @Test
     @Order(5)
     fun `the blocks restore the V80 and Business V6 catalog, and the upgrade runs forward again`() {
+        val stored = transitions()
+        stored.size shouldBe 2
         execute(rollback("v81"))
 
         catalog() shouldBe before
+        transitions() shouldBe stored
         history() shouldNotContain "81|oauth grants"
         validate(previous) shouldBe null
 
@@ -131,6 +138,10 @@ class OauthGrantsDowngradeBarrierIntegrationTest {
         shouldThrow<SQLException> { execute(rollback(block)) }.message.orEmpty() shouldContain reason
         catalog() + history() + businessHistory() shouldBe state
     }
+
+    /** Every stored transition, whole. */
+    private fun transitions(): List<String?> =
+        query("SELECT to_jsonb(w)::text FROM public.write_transitions w ORDER BY w.command_id")
 
     /** Every column, constraint, index and runtime grant of both schemas, Flyway's own tables apart. */
     private fun catalog(): List<String?> = query(CATALOG_SQL)
@@ -244,6 +255,22 @@ class OauthGrantsDowngradeBarrierIntegrationTest {
             ) listed ORDER BY entry COLLATE "C"
             """
 
+        /** One administrator's and one browser's transition, as a V80 binary stored them. */
+        val PUBLIC_ROWS =
+            """
+            INSERT INTO public.write_transitions (transition_id, command_id, command_digest, original_proof_digest, proof_digest,
+                caller_kind, caller_id, client_id, subject_id, action, namespace, scope, target_ref, sid, target_pins_json, proof_kind,
+                proof_expires_at, expected_revision, pending_revision, active_revision, authority_namespace, authority_kind, authority_id)
+            VALUES
+                (gen_random_uuid(), sha256('admin-1'), sha256('admin-2'), sha256('admin-3'), sha256('admin-4'), 'human', 'u', 'c', 'u',
+                 'authority.invalidate', 'business:1', 'business', 'principal:p-1', NULL,
+                 '{"v":"1","action":"authority.invalidate"}', 'admin', clock_timestamp() + INTERVAL '4 minutes', 1, 2, 1,
+                 'business:1', 'principal', 'p-1'),
+                (gen_random_uuid(), sha256('browser-1'), sha256('browser-2'), sha256('browser-3'), sha256('browser-4'), 'human', 'u', 'c',
+                 'u', 'session.logout', 'business:1', 'business', 'session:s-1', gen_random_uuid(),
+                 '{"v":"1","action":"session.logout"}', 'browser', clock_timestamp() + INTERVAL '4 minutes', 1, 2, 1, NULL, NULL, NULL)
+            """.trimIndent()
+
         /** One pending closure of an OAuth code family, as the stored-only proof kind records it. */
         fun closure(
             namespace: String,
@@ -254,7 +281,8 @@ class OauthGrantsDowngradeBarrierIntegrationTest {
                 "proof_digest, proof_expires_at, expected_revision, pending_revision, active_revision, " +
                 "authority_namespace, authority_kind, authority_id) VALUES (gen_random_uuid(), " +
                 "sha256('$namespace-command'), sha256('$namespace-digest'), 'maintenance', 'oauth-closure-$scope', " +
-                "'oauth-closure-$scope', 'oauth-closure-$scope', 'grant.remove', '$namespace', '$scope', 'oauth:synthetic', " +
+                "'oauth-closure-$scope', 'oauth-closure-$scope', 'grant.remove', '$namespace', '$scope', " +
+                "'oauth:code_child:8f1c2d3e-0000-4000-8000-000000000001', " +
                 "'{\"v\":\"1\",\"action\":\"grant.remove\"}'::jsonb, sha256('$namespace-proof'), 'oauth_internal', NULL, NULL, " +
                 "1, 2, 1, '$namespace', 'grant', 'oauth-family:8f1c2d3e-0000-4000-8000-000000000001')"
     }

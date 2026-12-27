@@ -146,7 +146,7 @@ internal class OauthClosureCoordinator(
             scope = OauthClosureIdentity.scope(command.side),
             tenantId = null,
             workspaceId = null,
-            targetRef = "${OauthClosureIdentity.TARGET_PREFIX}${plan.target.kind.wire}:${plan.target.id}",
+            targetRef = OauthClosureIdentity.targetRef(plan.target.kind, plan.target.id),
             pins = plan.pins,
             expectedRevision = plan.target.revision,
             pendingRevision = plan.target.revision + 1,

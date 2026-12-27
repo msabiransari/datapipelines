@@ -3,6 +3,7 @@ package co.datapipelines.application.oauth
 import co.datapipelines.application.registry.EntryWorld
 import co.datapipelines.application.registry.ProviderBindingUpdateCmd
 import co.datapipelines.application.registry.RegistryRig
+import co.datapipelines.application.transition.StoredOauthClosures
 import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.BusinessOpenOutcome
 import co.datapipelines.auth.oauth.OauthError
@@ -13,6 +14,7 @@ import co.datapipelines.auth.oauth.UpstreamVerdict
 import co.datapipelines.authorization.BrowserSessionVerdict
 import co.datapipelines.authorization.BusinessAdminCommand
 import io.kotest.assertions.withClue
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.string.shouldStartWith
@@ -174,7 +176,8 @@ class BusinessSignInIntegrationTest {
         world.verify(opened).shouldBeInstanceOf<BrowserSessionVerdict.Active>()
         world.exchange(world.codeRequest(code), world.replicaB) shouldBe TokenOutcome.Refused(OauthError.INVALID_GRANT)
         world.verify(opened) shouldBe BrowserSessionVerdict.Denied("session_family_ended")
-        world.count("oauth_families", "close_cause = 'code_replayed'") shouldBe 1
+        val family = rig.text("SELECT id::text FROM business_auth.oauth_families WHERE close_cause = 'code_replayed'").shouldNotBeNull()
+        StoredOauthClosures.businessFamily(rig.bed.migrator, "code_child", family)
     }
 
     @Test

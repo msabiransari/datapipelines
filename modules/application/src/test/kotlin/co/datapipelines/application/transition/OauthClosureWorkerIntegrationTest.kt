@@ -45,6 +45,9 @@ class OauthClosureWorkerIntegrationTest {
             service.family()["state"] shouldBe "OPEN"
             service.grantState() shouldBe "ACTIVE"
             f.count("oauth_revocation_targets", "revocation_id = '$receipt' AND settled_at IS NOT NULL") shouldBe 3
+            mapOf("code_child" to child, "consent" to consent, "origin_authority" to authority).forEach { (kind, id) ->
+                StoredOauthClosures.systemFamily(SharedPostgres.ownerJdbc, kind, id.toString())
+            }
             maintenance(f, seed).runOnce() shouldBe OauthClosureReport()
         }
     }

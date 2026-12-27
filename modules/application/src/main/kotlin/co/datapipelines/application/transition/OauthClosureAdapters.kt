@@ -127,7 +127,8 @@ internal class JdbcOauthClosureLedger(
 
 /**
  * Routes the private closure past the domain eligibility of public transitions. A revocation is always eligible: nothing
- * may keep a closed OAuth fact waiting for an approval, and no reopen follows it.
+ * may keep a closed OAuth fact waiting for an approval, and no reopen follows it. A reserved executor's row that no writer
+ * stores is refused here and never reaches [delegate].
  */
 internal class OauthClosureEligibility(
     private val delegate: TransitionEligibility,
@@ -137,10 +138,18 @@ internal class OauthClosureEligibility(
         transition: TransitionView,
         deadline: Instant,
     ): EligibilityEvidence =
-        if (OauthClosureIdentity.owns(transition)) {
-            EligibilityEvidence.Observed(clock.instant(), eligible = true, reason = REASON_REVOCATION)
-        } else {
-            delegate.gather(transition, deadline)
+        when (OauthClosureIdentity.standingOf(transition)) {
+            OauthClosureStanding.EXACT -> {
+                EligibilityEvidence.Observed(clock.instant(), eligible = true, reason = REASON_REVOCATION)
+            }
+
+            OauthClosureStanding.MALFORMED -> {
+                EligibilityEvidence.Observed(clock.instant(), eligible = false, reason = OauthClosureIdentity.REASON_MALFORMED)
+            }
+
+            OauthClosureStanding.NOT_RESERVED -> {
+                delegate.gather(transition, deadline)
+            }
         }
 
     override fun recheck(
@@ -149,10 +158,10 @@ internal class OauthClosureEligibility(
         lockedEpochs: Map<Digest32, Long>,
         now: Instant,
     ): EligibilityVerdict =
-        if (OauthClosureIdentity.owns(transition)) {
-            EligibilityVerdict.Eligible
-        } else {
-            delegate.recheck(transition, evidence, lockedEpochs, now)
+        when (OauthClosureIdentity.standingOf(transition)) {
+            OauthClosureStanding.EXACT -> EligibilityVerdict.Eligible
+            OauthClosureStanding.MALFORMED -> EligibilityVerdict.Changed(OauthClosureIdentity.REASON_MALFORMED)
+            OauthClosureStanding.NOT_RESERVED -> delegate.recheck(transition, evidence, lockedEpochs, now)
         }
 
     private companion object {
@@ -168,5 +177,9 @@ internal class OauthClosureApplier(
         transition: TransitionView,
         lockedEpochs: Map<Digest32, Long>,
     ): TargetApplyOutcome =
-        if (OauthClosureIdentity.owns(transition)) TargetApplyOutcome.Applied() else delegate.apply(transition, lockedEpochs)
+        when (OauthClosureIdentity.standingOf(transition)) {
+            OauthClosureStanding.EXACT -> TargetApplyOutcome.Applied()
+            OauthClosureStanding.MALFORMED -> TargetApplyOutcome.Changed(OauthClosureIdentity.REASON_MALFORMED)
+            OauthClosureStanding.NOT_RESERVED -> delegate.apply(transition, lockedEpochs)
+        }
 }
