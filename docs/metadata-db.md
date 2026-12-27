@@ -3986,7 +3986,9 @@ A pre-V69 binary does not ignore bindings whose key belongs to another workspace
 
 ### 7.9 The privilege split (V70, #1236)
 
-Two logins use this database. Anything that could run SQL as the first used to be able to drop a table, disable a trigger or rewrite the migration history; now it can read and write rows and nothing else.
+The optional Pages enrollment reader has CONNECT, public schema USAGE and SELECT on exactly `pages`, `shapes`, `page_versions`, `shape_versions` and `promotion_staged_version`. The administrator verifies effective grants as the reader before rotating its password. Keep the PostgreSQL system identifier, target and role OID in the operator record across restore. Follow deployment §4.1.1 for initial provisioning and rotation.
+
+Two logins serve the application and its migrations. Anything that could run SQL as the first used to be able to drop a table, disable a trigger or rewrite the migration history; now it can read and write rows and nothing else.
 
 | Login | Key | Signs in | May |
 |---|---|---|---|
