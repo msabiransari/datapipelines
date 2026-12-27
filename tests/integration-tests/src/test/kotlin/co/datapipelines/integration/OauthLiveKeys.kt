@@ -33,10 +33,12 @@ internal class OauthLiveKeys(
         IssuerKeyCommand.Revoke(UUID.randomUUID(), pair.script.deployment, OauthSide.SYSTEM, kid, revision(kid), REASON)
 
     fun submit(command: IssuerKeyCommand): IssuerKeyOutcome =
-        pair.one.runtime.issuerKeys.submit(command, pair.script.evidence.fresh(), UUID.randomUUID().toString())
+        pair.one.runtime.issuerKeys
+            .submit(command, pair.script.evidence.fresh(), UUID.randomUUID().toString())
 
     fun status(command: IssuerKeyCommand): IssuerKeyOutcome =
-        pair.two.runtime.issuerKeys.status(command, pair.script.evidence.fresh())
+        pair.two.runtime.issuerKeys
+            .status(command, pair.script.evidence.fresh())
 
     private fun revision(kid: String): Long =
         requireNotNull(owner.queryForObject("SELECT revision FROM public.oauth_signing_keys WHERE kid = ?", Long::class.java, kid))

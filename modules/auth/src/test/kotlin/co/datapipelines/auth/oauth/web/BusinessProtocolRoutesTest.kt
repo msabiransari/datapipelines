@@ -175,7 +175,11 @@ class BusinessProtocolRoutesTest {
         answer.statusCode() shouldBe 302
         answer.header("Location") shouldBe "$RETURN?x=1&state=s%201&iss=https%3A%2F%2Fdp.example.com"
         answer.header("Cache-Control").orEmpty() shouldContain "no-store"
-        answer.headers().allValues("Set-Cookie").filter { it.startsWith("__Host-dp_business") }.shouldBeEmpty()
+        answer
+            .headers()
+            .allValues("Set-Cookie")
+            .filter { it.startsWith("__Host-dp_business") }
+            .shouldBeEmpty()
         backend.onCallback = { AuthorizeOutcome.LinkCompleted(RETURN, "s1") }
         get("/oauth2/business/callback/corp?state=st&code=c", "Cookie" to ATTEMPT).header("Location") shouldBe
             "$RETURN?state=s1&iss=https%3A%2F%2Fdp.example.com"

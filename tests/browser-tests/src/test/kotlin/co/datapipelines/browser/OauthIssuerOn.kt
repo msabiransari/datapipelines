@@ -132,7 +132,15 @@ internal class OauthIssuerOn(
             val transitions = BusinessTypes.call(ASSEMBLY, assembled, "getTransitions")
             BusinessTypes.make("application.authority.AssembledAuthority", transitions, store)
         }
-        val spec = BusinessTypes.make("application.authority.AuthorityTransitionSpec", providers, registries(context), jdbc, digests, assemble)
+        val spec =
+            BusinessTypes.make(
+                "application.authority.AuthorityTransitionSpec",
+                providers,
+                registries(context),
+                jdbc,
+                digests,
+                assemble,
+            )
         return Assembled(requireNotNull(BusinessTypes.companion(RUNTIME, "active", spec)), assembled)
     }
 

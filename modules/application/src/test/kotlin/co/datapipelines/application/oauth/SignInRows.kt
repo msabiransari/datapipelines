@@ -79,7 +79,8 @@ internal class SignInRows(
         seconds: Long,
     ) {
         owner.update(
-            "UPDATE business_auth.oauth_attempts SET created_at = clock_timestamp() + make_interval(secs => ?) - (expires_at - created_at), " +
+            "UPDATE business_auth.oauth_attempts SET created_at = clock_timestamp() + make_interval(secs => ?) " +
+                "- (expires_at - created_at), " +
                 "expires_at = clock_timestamp() + make_interval(secs => ?) WHERE id = ?",
             seconds,
             seconds,
@@ -106,7 +107,11 @@ internal class SignInRows(
         change: (VerifiedUpstreamIdentity) -> VerifiedUpstreamIdentity,
     ) {
         val sealed =
-            owner.queryForObject("SELECT evidence_sealed FROM business_auth.oauth_sign_in_proofs WHERE id = ?", ByteArray::class.java, proofId)
+            owner.queryForObject(
+                "SELECT evidence_sealed FROM business_auth.oauth_sign_in_proofs WHERE id = ?",
+                ByteArray::class.java,
+                proofId,
+            )
         val held = SealedIdentity.decode(sealer.open(requireNotNull(sealed), SealedIdentity.proofContext(proofId)))
         val changed = VerifiedCallback(change(held.identity), held.providerId, held.providerRevision)
         owner.update(

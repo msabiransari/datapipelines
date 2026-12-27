@@ -219,9 +219,17 @@ class OauthPublicContractE2eTest {
         val session = signIns.session(pair.one, app, opened)
 
         stores.unchanged {
-            BusinessLiveSignIns.issuer(business).resourceGrants.issue(session).shouldBeInstanceOf<ResourceGrantOutcome.Impaired>()
+            BusinessLiveSignIns
+                .issuer(business)
+                .resourceGrants
+                .issue(session)
+                .shouldBeInstanceOf<ResourceGrantOutcome.Impaired>()
         }
-        BusinessLiveSignIns.issuer(pair.one).resourceGrants.issue(session).shouldBeInstanceOf<ResourceGrantOutcome.Active>()
+        BusinessLiveSignIns
+            .issuer(pair.one)
+            .resourceGrants
+            .issue(session)
+            .shouldBeInstanceOf<ResourceGrantOutcome.Active>()
     }
 
     /** The session's own logout is #1294's: until then nobody handles its path. */

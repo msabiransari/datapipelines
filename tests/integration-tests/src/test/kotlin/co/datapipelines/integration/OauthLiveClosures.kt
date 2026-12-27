@@ -218,7 +218,10 @@ internal class OauthLiveClosures(
     /** The one closure of [cause]: a second receipt for its grant, or a second target of it, fails here. */
     private fun stored(cause: LiveCause): StoredClosure {
         val target =
-            owner.queryForMap("SELECT revocation_id, transition_id FROM $schema.oauth_revocation_targets WHERE target_id = ?", family(cause))
+            owner.queryForMap(
+                "SELECT revocation_id, transition_id FROM $schema.oauth_revocation_targets WHERE target_id = ?",
+                family(cause),
+            )
         val receipt = owner.queryForMap("SELECT * FROM $schema.oauth_revocations WHERE id = ?", target["revocation_id"])
         receipt["trigger_kind"] shouldBe cause.trigger
         val transition = target["transition_id"]
@@ -231,7 +234,8 @@ internal class OauthLiveClosures(
             ),
             owner
                 .queryForList(
-                    "SELECT encode(f.fence_key, 'hex') AS fence, f.epoch, f.closed, f.transition_id FROM public.write_transition_fences t " +
+                    "SELECT encode(f.fence_key, 'hex') AS fence, f.epoch, f.closed, f.transition_id " +
+                        "FROM public.write_transition_fences t " +
                         "JOIN public.write_fences f ON f.fence_key = t.fence_key WHERE t.transition_id = ? ORDER BY 1",
                     transition,
                 ),

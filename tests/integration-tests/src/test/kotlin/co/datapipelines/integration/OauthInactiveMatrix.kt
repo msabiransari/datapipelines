@@ -311,7 +311,11 @@ internal class InactiveBusinessRequests(
             InactiveRequest("a Business service asks for a token", InactiveAnswers::tokenUnavailable, InactiveAnswers::issued) { at ->
                 service.token(at.port, address, own)
             },
-            InactiveRequest("a Business backend exchanges a subject token", InactiveAnswers::tokenUnavailable, InactiveAnswers::issued) { at ->
+            InactiveRequest(
+                "a Business backend exchanges a subject token",
+                InactiveAnswers::tokenUnavailable,
+                InactiveAnswers::issued,
+            ) { at ->
                 delegation.backend.exchange(at.port, address, subject, backend)
             },
         )

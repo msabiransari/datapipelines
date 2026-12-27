@@ -93,7 +93,12 @@ class OauthStandaloneIssuanceE2eTest {
     fun `every Business route answers as where it was never installed`() {
         BUSINESS_ROUTES.forEach { (method, path) ->
             pair.both.forEach { peer ->
-                val answer = OauthLiveClient.from(peer.port, null).redirects().follow(false).request(method, path)
+                val answer =
+                    OauthLiveClient
+                        .from(peer.port, null)
+                        .redirects()
+                        .follow(false)
+                        .request(method, path)
                 withClue("$method $path at ${peer.name}") {
                     answer.statusCode shouldBeIn ABSENT
                     answer.header("Access-Control-Allow-Origin") shouldBe null

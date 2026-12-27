@@ -207,7 +207,11 @@ class OauthProtocolRoutesTest {
                 become()
                 val answer = get("/oauth2/authorize?" + ordinary(), "Cookie" to sessions.cookie)
                 sessions.verifyReads(1)
-                answer.headers().allValues("Set-Cookie").filter { it.startsWith("dp_session=;") }.size
+                answer
+                    .headers()
+                    .allValues("Set-Cookie")
+                    .filter { it.startsWith("dp_session=;") }
+                    .size
             }
         cleared shouldContainExactly listOf(0, 1, 0)
         (read[0] as ManagementSession.Present).signIn.pin.ceremonyId shouldBe sessions.signIn

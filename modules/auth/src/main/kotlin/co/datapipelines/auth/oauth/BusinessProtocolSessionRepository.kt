@@ -155,7 +155,8 @@ class BusinessProtocolSessionRepository(
         jdbc
             .query(
                 "SELECT transition_id FROM public.write_transitions WHERE sid = :sid AND namespace = 'business' AND state = 'pending' " +
-                    "AND caller_kind = 'human' AND caller_id = :initiator AND (CAST(:id AS uuid) IS NULL OR transition_id = CAST(:id AS uuid)) LIMIT 2",
+                    "AND caller_kind = 'human' AND caller_id = :initiator " +
+                    "AND (CAST(:id AS uuid) IS NULL OR transition_id = CAST(:id AS uuid)) LIMIT 2",
                 MapSqlParameterSource()
                     .addValue("sid", sid)
                     .addValue("initiator", initiator.toString())
@@ -165,7 +166,11 @@ class BusinessProtocolSessionRepository(
 
     /** The session a Business transition is about, over or not. */
     fun findByTransition(transitionId: UUID): StoredProtocolSession? =
-        query("sid = (SELECT t.sid FROM public.write_transitions t WHERE t.transition_id = :key AND t.namespace = 'business')", "", transitionId)
+        query(
+            "sid = (SELECT t.sid FROM public.write_transitions t WHERE t.transition_id = :key AND t.namespace = 'business')",
+            "",
+            transitionId,
+        )
 
     /** The open family every credential of [sid] belongs to; without one the session gives nothing. */
     fun openFamily(sid: UUID): UUID? =

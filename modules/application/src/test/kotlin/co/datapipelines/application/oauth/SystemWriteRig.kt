@@ -91,8 +91,7 @@ internal class SystemWriteRig(
         return store.admit(command)
     }
 
-    private fun provision(command: WriteAdmissionCommand) =
-        store.provisionFences(command.fenceTargets.map(factory.digests::fenceKey))
+    private fun provision(command: WriteAdmissionCommand) = store.provisionFences(command.fenceTargets.map(factory.digests::fenceKey))
 
     /** The write of [bearer]'s holder with [retryKey], sent through [writes] as a resource route sends it. */
     fun write(

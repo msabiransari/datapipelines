@@ -112,10 +112,14 @@ class BusinessSignInEvidenceIntegrationTest {
             val logged =
                 loggedDuring {
                     val newcomer = world.newcomer(Reached.SESSION, answer = { signsIn(world.issuer, "newcomer", email = told) })
-                    val spent = desk.committed { world.replicaA.issuer.proofVerifier.consumeEvidence(requireNotNull(newcomer.session)) }
+                    val spent =
+                        desk.committed {
+                            world.replicaA.issuer.proofVerifier
+                                .consumeEvidence(requireNotNull(newcomer.session))
+                        }
                     val signIn = desk.completed(session, code = world.upstream.signsIn(world.issuer, LinkSignInDesk.SECOND, email = told))
                     val linked = desk.committed { desk.complete(signIn) }
-                    listOf(spent, linked).map { it.shouldBeInstanceOf<SignInProofVerdict.Verified>().proof.identity } .let { identities ->
+                    listOf(spent, linked).map { it.shouldBeInstanceOf<SignInProofVerdict.Verified>().proof.identity }.let { identities ->
                         identities.map { it.verifiedEmail } shouldBe listOf(told, told)
                         identities.map { it.subject } shouldBe listOf("newcomer", LinkSignInDesk.SECOND)
                     }
@@ -132,7 +136,11 @@ class BusinessSignInEvidenceIntegrationTest {
         val world = BusinessPeopleWorld(rig, onboarding = true)
         val now = Instant.now().truncatedTo(ChronoUnit.SECONDS)
         val stale = world.begin()
-        val refused = reasonsDuring { world.callback(stale, world.newcomerAt(now.minusSeconds(301))) shouldBe atReturn(world, OauthError.ACCESS_DENIED, BusinessPeopleWorld.STATE) }
+        val refused =
+            reasonsDuring {
+                world.callback(stale, world.newcomerAt(now.minusSeconds(301))) shouldBe
+                    atReturn(world, OauthError.ACCESS_DENIED, BusinessPeopleWorld.STATE)
+            }
         refused shouldBe listOf("evidence_expired")
         listOf(world.count("oauth_sign_in_proofs"), world.count("oauth_codes")) shouldBe listOf(0, 0)
 
@@ -182,10 +190,10 @@ class BusinessSignInEvidenceIntegrationTest {
                 world.unspent(reached) shouldBe 2
                 end(other)
                 val evidence = rows.proof(other.proofId)
-                val before = opened(world)
+                val before = openedSignIns(world)
                 world.enter(other) shouldBe if (reached == Reached.SESSION) "proof_not_usable" else "evidence_not_usable"
                 rows.proof(other.proofId) shouldBe evidence
-                opened(world) shouldBe before
+                openedSignIns(world) shouldBe before
                 withClue("a refused open spends its grant, a refused exchange leaves its code") {
                     world.unspent(reached) shouldBe if (reached == Reached.OPENING) 1 else 2
                 }
@@ -228,7 +236,10 @@ class BusinessSignInEvidenceIntegrationTest {
         val browser = world.begin()
         val code = world.callback(browser, old).shouldBeInstanceOf<AuthorizeOutcome.Code>().code
         val opening = world.exchange(world.codeRequest(code)).shouldBeInstanceOf<TokenOutcome.Issued>().accessToken
-        world.verify(world.open(opening).shouldBeInstanceOf<BusinessOpenOutcome.Opened>()).shouldBeInstanceOf<BrowserSessionVerdict.Active>()
+        world
+            .verify(
+                world.open(opening).shouldBeInstanceOf<BusinessOpenOutcome.Opened>(),
+            ).shouldBeInstanceOf<BrowserSessionVerdict.Active>()
         withClue("its record stays on the attempt until something is proven with it") {
             rows.attempt(browser).holdsRecord shouldBe true
         }
@@ -382,7 +393,13 @@ class BusinessSignInEvidenceIntegrationTest {
         if (newcomer.reached == Reached.SESSION) {
             val session = requireNotNull(newcomer.session)
             val verdict = transactions.execute { replicaB.issuer.proofVerifier.consumeEvidence(session) }
-            return (verdict as? SignInProofVerdict.Denied)?.reason.also { if (it == null) verdict.shouldBeInstanceOf<SignInProofVerdict.Verified>() }
+            return (verdict as? SignInProofVerdict.Denied)?.reason.also {
+                if (it ==
+                    null
+                ) {
+                    verdict.shouldBeInstanceOf<SignInProofVerdict.Verified>()
+                }
+            }
         }
         var entered = false
         val reasons =

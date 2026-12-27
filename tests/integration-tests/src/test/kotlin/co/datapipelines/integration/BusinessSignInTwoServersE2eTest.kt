@@ -243,7 +243,9 @@ class BusinessSignInTwoServersE2eTest {
                 read.statusCode shouldBe OK
                 read.body.asString() shouldContain app.id.toString()
                 refusedByApplication(signIns.request(pair.one, app, opened).get(path)) shouldBe (CONFLICT to CONTEXT_CHANGED)
-                refusedByApplication(signIns.request(pair.one, app, opened).header(PAGE_CONTEXT, ordinary.jsonPath().getString("page_proof")).get(path)) shouldBe
+                refusedByApplication(
+                    signIns.request(pair.one, app, opened).header(PAGE_CONTEXT, ordinary.jsonPath().getString("page_proof")).get(path),
+                ) shouldBe
                     (CONFLICT to CONTEXT_CHANGED)
             }
         }
@@ -331,7 +333,16 @@ class BusinessSignInTwoServersE2eTest {
         val app = business.application()
 
         pair.both.forEach { peer ->
-            val management = OauthLiveClient.from(peer.port, null).redirects().follow(false).cookies(ended).accept("text/html").get("/dashboard")
+            val management =
+                OauthLiveClient
+                    .from(
+                        peer.port,
+                        null,
+                    ).redirects()
+                    .follow(false)
+                    .cookies(ended)
+                    .accept("text/html")
+                    .get("/dashboard")
             management.header("Location") shouldContain "/login"
             val answer = app.authorize(peer.port, cookies = ended)
             answer.statusCode shouldBe FOUND

@@ -158,8 +158,7 @@ internal class OauthLiveInstallation(
     fun browserClient(): UUID = unenteredBrowserClient().also(::enter)
 
     /** A browser client nobody approved an entry for yet; [enter] does. */
-    fun unenteredBrowserClient(): UUID =
-        client("serving_browser", "browser", OauthLiveClient.ORIGIN, "[\"${OauthLiveClient.REDIRECT}\"]")
+    fun unenteredBrowserClient(): UUID = client("serving_browser", "browser", OauthLiveClient.ORIGIN, "[\"${OauthLiveClient.REDIRECT}\"]")
 
     fun enter(client: UUID) = enter(client, "browser", approval)
 

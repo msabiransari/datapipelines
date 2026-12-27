@@ -47,14 +47,14 @@ class LinkBusinessSignInEvidenceIntegrationTest {
         val world = BusinessPeopleWorld(rig)
         val desk = LinkSignInDesk(world)
         val session = desk.session(world.member())
-        val before = opened(world)
+        val before = openedSignIns(world)
         val signIn = desk.begun(session)
         val authenticated = Instant.now().minusSeconds(40)
         val answer = world.upstream.signsIn(world.issuer, LinkSignInDesk.SECOND, at = authenticated)
         desk.callback(signIn, answer).shouldBeInstanceOf<AuthorizeOutcome.LinkCompleted>().run { redirectUri to state } shouldBe
             (world.app.redirect to LinkSignInDesk.STATE)
         withClue("a link sign-in opens nothing and has no challenge of its own") {
-            opened(world) shouldBe before
+            openedSignIns(world) shouldBe before
             rows.attempt(signIn.browser).let { listOf(it.state, it.challenge, it.holdsRecord) } shouldBe listOf("CONSUMED", null, true)
         }
         val proofs = world.replicaB.issuer.proofVerifier
@@ -199,7 +199,11 @@ class LinkBusinessSignInEvidenceIntegrationTest {
                 val ready = desk.completed(own)
                 val primary = JdbcTemplate(rig.bed.dataSource)
                 desk.rolledBack {
-                    val value = desk.issue(ready).shouldBeInstanceOf<SignInProofIssue.Issued>().proof.value
+                    val value =
+                        desk
+                            .issue(ready)
+                            .shouldBeInstanceOf<SignInProofIssue.Issued>()
+                            .proof.value
                     primary.update(update, own.sid) shouldBe 1
                     desk.consume(value, ready) shouldBe SignInProofVerdict.Denied(reason)
                 }
@@ -229,7 +233,8 @@ class LinkBusinessSignInEvidenceIntegrationTest {
         val session = desk.session(world.member())
         withClue("a reader that answers for another intent answers for none") {
             val asked = desk.intend(session)
-            world.intents.answer = { reading -> (reading as LinkIntentReading.Live).run { copy(intent.copy(intentId = UUID.randomUUID())) } }
+            world.intents.answer =
+                { reading -> (reading as LinkIntentReading.Live).run { copy(intent.copy(intentId = UUID.randomUUID())) } }
             desk.begin(session, asked.intentId) shouldBe LinkBegin.Denied("link_intent_denied")
             world.intents.answer = { it }
         }
@@ -320,7 +325,10 @@ class LinkBusinessSignInEvidenceIntegrationTest {
                     order.map { (name, replica) -> name to { desk.committed { desk.complete(signIn, replica) } } },
                 )
             race.seen.map { it.name } shouldBe order.map { it.first }
-            race.seen.map { it.pid }.toSet().size shouldBe 2
+            race.seen
+                .map { it.pid }
+                .toSet()
+                .size shouldBe 2
             race.results.count { it is SignInProofVerdict.Verified } shouldBe 1
             race.results.count { it is SignInProofVerdict.Denied } shouldBe 1
             rows.proof(rows.proofsOf(signIn.browser).single()).state shouldBe "CONSUMED"
@@ -333,7 +341,7 @@ class LinkBusinessSignInEvidenceIntegrationTest {
         val world = BusinessPeopleWorld(rig)
         val desk = LinkSignInDesk(world)
         val signIn = desk.completed(desk.session(world.member()))
-        val before = opened(world)
+        val before = openedSignIns(world)
         val opaque = "o".repeat(LOCATOR)
         val reasons =
             reasonsDuring {
@@ -341,7 +349,7 @@ class LinkBusinessSignInEvidenceIntegrationTest {
                 world.exchange(world.codeRequest("dpa_code_$opaque")) shouldBe TokenOutcome.Refused(OauthError.INVALID_GRANT)
             }
         reasons shouldBe listOf("opening_unknown", "code_unknown")
-        opened(world) shouldBe before
+        openedSignIns(world) shouldBe before
         rows.attempt(signIn.browser).holdsRecord shouldBe true
     }
 

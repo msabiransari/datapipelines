@@ -140,8 +140,7 @@ class OauthGrantsDowngradeBarrierIntegrationTest {
     }
 
     /** Every stored transition, whole. */
-    private fun transitions(): List<String?> =
-        query("SELECT to_jsonb(w)::text FROM public.write_transitions w ORDER BY w.command_id")
+    private fun transitions(): List<String?> = query("SELECT to_jsonb(w)::text FROM public.write_transitions w ORDER BY w.command_id")
 
     /** Every column, constraint, index and runtime grant of both schemas, Flyway's own tables apart. */
     private fun catalog(): List<String?> = query(CATALOG_SQL)

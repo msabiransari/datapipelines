@@ -13,7 +13,8 @@ internal class EvidenceDeadline(
     identity: VerifiedUpstreamIdentity,
     vararg others: Instant?,
 ) {
-    val end: Instant = earliestEnd(identity.authenticatedAt.plus(LIFE), identity.assertionExpiresAt, *others)
+    val end: Instant =
+        others.fold(earliestEnd(identity.authenticatedAt.plus(LIFE), identity.assertionExpiresAt)) { end, other -> earliestEnd(end, other) }
 
     fun usableAt(now: Instant): Boolean = now.isBefore(end)
 

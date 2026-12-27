@@ -165,7 +165,7 @@ internal class LinkSignInDesk(
 }
 
 /** Every row a sign-in opens something with. */
-internal fun opened(world: BusinessPeopleWorld): List<Long> =
+internal fun openedSignIns(world: BusinessPeopleWorld): List<Long> =
     listOf("oauth_codes", "opening_grants", "sessions", "oauth_families", "session_bearers", "page_proofs").map { world.count(it) }
 
 /** An answer at the application's registered return. */

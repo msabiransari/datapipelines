@@ -27,14 +27,14 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.types.shouldBeInstanceOf
-import java.time.Instant
-import java.time.temporal.ChronoUnit
-import java.util.UUID
-import java.util.concurrent.TimeUnit
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.transaction.support.TransactionTemplate
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 /** A browser that already holds a session never gets a second one beside it (#1239 §A.2, step 3). */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -138,7 +138,10 @@ class BusinessSessionReplacementIntegrationTest {
             rows.attempt(own.browser).holdsRecord shouldBe false
         }
         val transition = own.transition()
-        world.read(own, transition).shouldBeInstanceOf<SignInProofVerdict.Verified>().proof.identityLinkId shouldBe person.linkId
+        world
+            .read(own, transition)
+            .shouldBeInstanceOf<SignInProofVerdict.Verified>()
+            .proof.identityLinkId shouldBe person.linkId
         world.read(own, UUID.randomUUID()) shouldBe SignInProofVerdict.Denied("another_transition")
 
         fun withheldWithoutAnOffer(
@@ -215,7 +218,8 @@ class BusinessSessionReplacementIntegrationTest {
         val before = listOf(world.row(unbound), rows.proof(proofId))
         val refused = world.opening(person)
         world.duringEligibility { world.registration.origin = MOVED }
-        reasonsDuring { world.open(refused, held = unbound.held()) shouldBe BusinessOpenOutcome.Refused } shouldBe listOf("registration_moved")
+        reasonsDuring { world.open(refused, held = unbound.held()) shouldBe BusinessOpenOutcome.Refused } shouldBe
+            listOf("registration_moved")
         world.back()
         listOf(world.row(unbound), rows.proof(proofId)) shouldBe before
         rows.proof(proofId).let { listOf(it.state, it.holdsEvidence) } shouldBe listOf("ISSUED", true)
@@ -259,14 +263,19 @@ class BusinessSessionReplacementIntegrationTest {
             rows.proofsOf(withheld.browser) shouldBe emptyList()
             world.signInSessions("state = 'PENDING_TRANSITION'") shouldBe 1
             world.spent(withheld.opening)
-            world.replace(first, person.subject).offer().filterNotNull().size shouldBe 2
+            world
+                .replace(first, person.subject)
+                .offer()
+                .filterNotNull()
+                .size shouldBe 2
         }
         withClue("the logout finished at once") {
             val first = world.session(person)
             val sessions = world.signInSessions()
             val refused = world.opening(person)
             world.afterLogout = { world.registration.origin = MOVED }
-            reasonsDuring { world.open(refused, held = first.held()) shouldBe BusinessOpenOutcome.Refused } shouldBe listOf("registration_moved")
+            reasonsDuring { world.open(refused, held = first.held()) shouldBe BusinessOpenOutcome.Refused } shouldBe
+                listOf("registration_moved")
             world.back()
             world.signInSessions() shouldBe sessions
             world.transitionsOf(first) shouldBe 1
@@ -293,13 +302,23 @@ class BusinessSessionReplacementIntegrationTest {
         world.verify(first).shouldBeInstanceOf<BrowserSessionVerdict.Denied>()
         world.signInSessions("state = 'PENDING_TRANSITION'") shouldBe 1
         val transactions = statements.map { it.sql.replace(Regex("\\s+"), " ") }.splitAt(RecordingDataSource.TRANSACTION_END)
-        val recording = transactions.indexOfFirst { sql -> sql.any { "INSERT INTO write_transitions " in it || "INSERT INTO public.write_transitions " in it } }
+        val recording =
+            transactions.indexOfFirst { sql ->
+                sql.any {
+                    "INSERT INTO write_transitions " in it ||
+                        "INSERT INTO public.write_transitions " in it
+                }
+            }
         withClue("no lock on the installation outlives a transaction before the logout is asked for") {
             transactions.take(recording).flatten().filter { INSTALLATION_LOCK.containsMatchIn(it) } shouldBe emptyList()
         }
         val order =
-            listOf(Regex("pg_advisory_xact_lock"), Regex("write_fences .*FOR UPDATE"), Regex("write_admissions .*FOR SHARE"), INSTALLATION_LOCK)
-                .map { lock -> transactions[recording].indexOfFirst(lock::containsMatchIn) }
+            listOf(
+                Regex("pg_advisory_xact_lock"),
+                Regex("write_fences .*FOR UPDATE"),
+                Regex("write_admissions .*FOR SHARE"),
+                INSTALLATION_LOCK,
+            ).map { lock -> transactions[recording].indexOfFirst(lock::containsMatchIn) }
         withClue("command, fences, admissions, installation: $order") {
             order.none { it < 0 } shouldBe true
             order shouldBe order.sorted()
@@ -372,7 +391,8 @@ class BusinessSessionReplacementIntegrationTest {
                 rows.proofsOf(browser) shouldBe emptyList()
                 world.signInSessions() shouldBe sessions
                 if (pending) {
-                    opened.shouldBeInstanceOf<BusinessOpenOutcome.Conflict>().let { listOf(it.statusUrl, it.statusProof) } shouldBe listOf(null, null)
+                    opened.shouldBeInstanceOf<BusinessOpenOutcome.Conflict>().let { listOf(it.statusUrl, it.statusProof) } shouldBe
+                        listOf(null, null)
                     world.signInSessions("state = 'PENDING_TRANSITION'") shouldBe 1
                 } else {
                     opened shouldBe BusinessOpenOutcome.Refused
@@ -512,7 +532,9 @@ class BusinessSessionReplacementIntegrationTest {
     /** A session of [person] with one write in flight. */
     private fun BusinessPeopleWorld.withWrite(person: LinkedPerson): BusinessOpenOutcome.Opened =
         session(person).also {
-            admit(verify(it).shouldBeInstanceOf<BrowserSessionVerdict.Active>().session).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
+            admit(
+                verify(it).shouldBeInstanceOf<BrowserSessionVerdict.Active>().session,
+            ).shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
         }
 
     /** Signs [subject] in, authenticated [at] that time, over the browser's session [earlier]. */

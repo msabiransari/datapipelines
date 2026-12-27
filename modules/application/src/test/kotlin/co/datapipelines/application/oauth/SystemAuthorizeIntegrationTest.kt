@@ -220,7 +220,9 @@ class SystemAuthorizeIntegrationTest {
                 listOf(
                     world.authorizeRequest(clientId = UUID.randomUUID()) to AuthorizeOutcome.Local(OauthError.INVALID_REQUEST),
                     world.authorizeRequest(clientId = world.service) to AuthorizeOutcome.Local(OauthError.INVALID_REQUEST),
-                    world.authorizeRequest(redirect = "${SystemOauthWorld.REDIRECT}/") to AuthorizeOutcome.Local(OauthError.INVALID_REQUEST),
+                    world.authorizeRequest(
+                        redirect = "${SystemOauthWorld.REDIRECT}/",
+                    ) to AuthorizeOutcome.Local(OauthError.INVALID_REQUEST),
                     world.authorizeRequest(resource = BUSINESS) to AuthorizeOutcome.Local(OauthError.INVALID_TARGET),
                     world.authorizeRequest(scope = "system") to returned(OauthError.INVALID_SCOPE),
                     world.authorizeRequest(clientId = other, workspaceId = world.workspace) to returned(OauthError.INVALID_REQUEST),
@@ -289,7 +291,9 @@ class SystemAuthorizeIntegrationTest {
             val signIn = world.signIn()
             val unbound = world.waiting()
             val completed = world.waiting().also { world.completeLogin(it, signIn.pin) }
-            world.replicaB.backend.resume(completed, signIn).shouldBeInstanceOf<AuthorizeOutcome.Code>()
+            world.replicaB.backend
+                .resume(completed, signIn)
+                .shouldBeInstanceOf<AuthorizeOutcome.Code>()
             val pickup = world.waiting().also { world.completeLogin(it, signIn.pin) }
             delegation.pickupCode()
             world.owner.update(
@@ -317,7 +321,9 @@ class SystemAuthorizeIntegrationTest {
             world.replicaB.backend.resume(bound, absent) shouldBe AuthorizeOutcome.NothingToResume
             world.replicaB.backend.resume(bound, unavailable) shouldBe LATER
             world.replicaB.backend.resume(bound, stranger) shouldBe AuthorizeOutcome.NothingToResume
-            world.replicaB.backend.resume(bound, present).shouldBeInstanceOf<AuthorizeOutcome.Code>()
+            world.replicaB.backend
+                .resume(bound, present)
+                .shouldBeInstanceOf<AuthorizeOutcome.Code>()
             listOf(present, absent, unavailable, stranger).map { it.reads } shouldBe listOf(1, 1, 1, 1)
         }
     }

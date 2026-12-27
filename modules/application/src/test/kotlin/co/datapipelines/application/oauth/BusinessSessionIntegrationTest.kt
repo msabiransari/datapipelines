@@ -287,7 +287,14 @@ class BusinessSessionIntegrationTest {
         val person = world.linked(world.app, away)
         world.assign(person.principalId, BusinessScope.BUSINESS)
 
-        fun code() = world.callback(world.begin(away, there), world.signedIn(person), replica = there).shouldBeInstanceOf<AuthorizeOutcome.Code>().code
+        fun code() =
+            world
+                .callback(
+                    world.begin(away, there),
+                    world.signedIn(person),
+                    replica = there,
+                ).shouldBeInstanceOf<AuthorizeOutcome.Code>()
+                .code
 
         fun opening() = world.exchange(world.codeRequest(code(), away), there).shouldBeInstanceOf<TokenOutcome.Issued>().accessToken
         val attempt = world.begin(away, there)
@@ -295,7 +302,7 @@ class BusinessSessionIntegrationTest {
         val opening = opening()
         val opened = world.open(opening(), pair.origin, replica = there).shouldBeInstanceOf<BusinessOpenOutcome.Opened>()
         world.verify(opened, origin = pair.origin, replica = there).shouldBeInstanceOf<BrowserSessionVerdict.Active>()
-        val before = opened(world)
+        val before = openedSignIns(world)
         val contacted = world.upstream.exchanges.get()
         val here = world.replicaA
         val answers = mutableListOf<Any>()
@@ -319,7 +326,7 @@ class BusinessSessionIntegrationTest {
             reasons shouldBe List(answers.size) { OTHER_SITE }
             withClue("the provider was not contacted, and nothing was made or spent") {
                 world.upstream.exchanges.get() shouldBe contacted
-                opened(world) shouldBe before
+                openedSignIns(world) shouldBe before
                 world.count("oauth_codes", "client_id = '${away.clientId}' AND state = 'ISSUED'") shouldBe 1
                 world.count("opening_grants", "client_id = '${away.clientId}' AND consumed_at IS NULL") shouldBe 1
             }
@@ -348,12 +355,14 @@ class BusinessSessionIntegrationTest {
         val code = world.code(person)
         val opening = world.opening(person)
         withClue("the siblings of both are taken while the application is where it was") { world.session(person) }
-        world.replicaA.issuer.signIn.openingClient(opening) shouldBe ClientBudget.Registered(world.app.clientId, world.app.origin)
+        world.replicaA.issuer.signIn
+            .openingClient(opening) shouldBe ClientBudget.Registered(world.app.clientId, world.app.origin)
 
         val moved = world.moveApp("https://moved.example.test")
         rig.text("SELECT browser_origin FROM business_auth.clients WHERE id = ?", moved.clientId) shouldBe moved.origin
         world.count("client_entries", "client_id = '${moved.clientId}' AND status = 'ACTIVE'") shouldBe 1
-        world.replicaA.issuer.signIn.openingClient(opening) shouldBe ClientBudget.Unknown
+        world.replicaA.issuer.signIn
+            .openingClient(opening) shouldBe ClientBudget.Unknown
         val reasons =
             reasonsDuring {
                 world.exchange(world.codeRequest(code)) shouldBe TokenOutcome.Refused(OauthError.INVALID_REQUEST)
@@ -385,7 +394,8 @@ class BusinessSessionIntegrationTest {
             }
         reasons shouldBe listOf("registration_moved", "origin_mismatch", "registration_moved")
         world.upstream.exchanges.get() shouldBe contacted
-        world.replicaA.issuer.signIn.openingClient(opening) shouldBe ClientBudget.Unknown
+        world.replicaA.issuer.signIn
+            .openingClient(opening) shouldBe ClientBudget.Unknown
         world.registration.origin = null
         withClue("the same three with the registration where it was") {
             world.exchange(world.codeRequest(code)).shouldBeInstanceOf<TokenOutcome.Issued>()
@@ -396,7 +406,11 @@ class BusinessSessionIntegrationTest {
             val late = world.begin()
             val codes = world.count("oauth_codes")
             world.upstream.onVerify = { world.registration.origin = "https://moved.example.test" }
-            val refused = reasonsDuring { world.callback(late, world.signedIn(person)) shouldBe atReturn(world, OauthError.ACCESS_DENIED, BusinessPeopleWorld.STATE) }
+            val refused =
+                reasonsDuring {
+                    world.callback(late, world.signedIn(person)) shouldBe
+                        atReturn(world, OauthError.ACCESS_DENIED, BusinessPeopleWorld.STATE)
+                }
             refused shouldBe listOf("registration_moved")
             world.count("oauth_codes") shouldBe codes
         }
@@ -428,7 +442,8 @@ class BusinessSessionIntegrationTest {
     }
 
     /** Who pays for a token request of [app]. */
-    private fun BusinessIssuerReplica.payer(app: SignInApp): ClientBudget = issuer.oauth.clientBudget(app.clientId, null, ClientEndpoint.TOKEN)
+    private fun BusinessIssuerReplica.payer(app: SignInApp): ClientBudget =
+        issuer.oauth.clientBudget(app.clientId, null, ClientEndpoint.TOKEN)
 
     private companion object {
         const val OTHER_SITE = "origin_not_same_site"

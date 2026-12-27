@@ -93,7 +93,10 @@ internal object SealedIdentity {
                     assertionExpiresAt = Instant.parse(root.text("assertion_expires_at")),
                 ),
             providerId = root.uuid("provider_id"),
-            providerRevision = requireNotNull(root.get("provider_revision")?.takeIf { it.isIntegralNumber }) { "Pins lack a revision" }.asLong(),
+            providerRevision =
+                requireNotNull(
+                    root.get("provider_revision")?.takeIf { it.isIntegralNumber },
+                ) { "Pins lack a revision" }.asLong(),
         )
     }
 }

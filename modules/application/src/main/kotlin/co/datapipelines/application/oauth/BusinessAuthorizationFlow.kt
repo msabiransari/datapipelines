@@ -51,9 +51,20 @@ internal fun BusinessOauthParts.registrationRefusal(
     origin: String,
 ): String? =
     when (val read = signIn.clients.read(grant.clientId, grant.audience)) {
-        is InteractiveClientResolution.Resolved -> "registration_moved".takeIf { read.client.origin != grant.origin || grant.origin != origin }
-        is InteractiveClientResolution.Denied -> read.reason
-        is InteractiveClientResolution.Unavailable -> unavailable(read.reason)
+        is InteractiveClientResolution.Resolved -> {
+            "registration_moved".takeIf {
+                read.client.origin != grant.origin ||
+                    grant.origin != origin
+            }
+        }
+
+        is InteractiveClientResolution.Denied -> {
+            read.reason
+        }
+
+        is InteractiveClientResolution.Unavailable -> {
+            unavailable(read.reason)
+        }
     }
 
 internal fun BusinessOauthParts.requireRegistered(

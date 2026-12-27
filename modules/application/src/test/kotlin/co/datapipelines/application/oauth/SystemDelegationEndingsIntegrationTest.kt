@@ -10,9 +10,9 @@ import co.datapipelines.authorization.SystemGrantVerdict
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import org.junit.jupiter.api.Test
 import java.time.Instant
 import java.util.UUID
-import org.junit.jupiter.api.Test
 
 /**
  * Everything a member's confirmation rests on ends the backend's use of it at once, at all four places it is asked: pickup,
@@ -128,7 +128,8 @@ class SystemDelegationEndingsIntegrationTest {
     private fun SystemDelegationWorld.children(): Map<String, Long> =
         base.owner
             .query(
-                "SELECT state, COUNT(*) AS issued FROM public.oauth_grants WHERE family_id = ? AND grant_type = 'token_exchange' GROUP BY state",
+                "SELECT state, COUNT(*) AS issued FROM public.oauth_grants WHERE family_id = ? " +
+                    "AND grant_type = 'token_exchange' GROUP BY state",
                 { rs, _ -> rs.getString("state") to rs.getLong("issued") },
                 consent.familyId,
             ).toMap()

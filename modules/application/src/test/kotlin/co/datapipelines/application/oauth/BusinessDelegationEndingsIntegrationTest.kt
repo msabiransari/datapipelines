@@ -15,11 +15,11 @@ import co.datapipelines.authorization.ResourceGrantOutcome
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
-import java.time.Instant
-import java.time.temporal.ChronoUnit
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 
 /**
  * Everything a person's Business confirmation rests on ends the backend's use of it at once, at pickup, exchange and use
@@ -56,7 +56,10 @@ class BusinessDelegationEndingsIntegrationTest {
         listOf(true, false).forEach { exchangeFirst ->
             val world = BusinessDelegationWorld(rig)
             val subject = world.subject().subjectToken
-            val own = world.people.replicaA.issuer.resourceGrants.issue(world.session).shouldBeInstanceOf<ResourceGrantOutcome.Active>()
+            val own =
+                world.people.replicaA.issuer.resourceGrants
+                    .issue(world.session)
+                    .shouldBeInstanceOf<ResourceGrantOutcome.Active>()
             val exchange = "exchange" to { world.exchange(subject) as Any }
             val withdrawal = "withdrawal" to { world.withdraw() as Any }
             val requests = if (exchangeFirst) listOf(exchange, withdrawal) else listOf(withdrawal, exchange)

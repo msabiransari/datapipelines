@@ -55,7 +55,10 @@ class BusinessSignInBrowserTest : BrowserSuite() {
         }
 
         // The opening is spent, so this request is refused; that the browser attached the cookie to it is the point.
-        val later = page.waitForRequest({ it.url() == OPEN && it.method() == "POST" }) { open(page, opening)["status"] shouldBe UNAUTHORIZED }
+        val later =
+            page.waitForRequest(
+                { it.url() == OPEN && it.method() == "POST" },
+            ) { open(page, opening)["status"] shouldBe UNAUTHORIZED }
         names(later) shouldContain cookie.name
         sessions(app) shouldBe "1"
     }
@@ -242,7 +245,8 @@ class BusinessSignInBrowserTest : BrowserSuite() {
             origin,
         )
         host.execute(
-            "INSERT INTO business_auth.client_redirects (id, client_id, client_kind, exact_uri) VALUES (gen_random_uuid(), ?, 'browser', ?)",
+            "INSERT INTO business_auth.client_redirects (id, client_id, client_kind, exact_uri) " +
+                "VALUES (gen_random_uuid(), ?, 'browser', ?)",
             app.id,
             app.redirect,
         )
@@ -324,7 +328,11 @@ class BusinessSignInBrowserTest : BrowserSuite() {
         val fronts =
             lazy {
                 val page = pages.address.port
-                HttpsOrigins(listOf(ISSUER to host.port, APP to page, OTHER_SITE to page).associate { (url, port) -> URI(url).host to port })
+                HttpsOrigins(
+                    listOf(ISSUER to host.port, APP to page, OTHER_SITE to page).associate { (url, port) ->
+                        URI(url).host to port
+                    },
+                )
             }
         val origins: HttpsOrigins get() = fronts.value
 

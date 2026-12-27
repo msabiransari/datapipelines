@@ -69,8 +69,7 @@ internal class BusinessWriteRig(
         return assembly.store.admit(command)
     }
 
-    private fun provision(command: WriteAdmissionCommand) =
-        assembly.store.provisionFences(command.fenceTargets.map(digests::fenceKey))
+    private fun provision(command: WriteAdmissionCommand) = assembly.store.provisionFences(command.fenceTargets.map(digests::fenceKey))
 
     /** The write of [bearer]'s holder with [retryKey], sent through [writes] as a resource route sends it. */
     fun write(

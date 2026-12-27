@@ -98,7 +98,10 @@ internal class OauthLockWatch(
             while (true) {
                 val fresh = waiting(watch, peer).filterKeys { it !in before }
                 check(fresh.size <= 1) { "${fresh.size} new requests of $peer wait at once" }
-                fresh.entries.singleOrNull()?.let { (pid, blockers) -> placed(peer, pid, blockers) }?.let { return it }
+                fresh.entries
+                    .singleOrNull()
+                    ?.let { (pid, blockers) -> placed(peer, pid, blockers) }
+                    ?.let { return it }
                 check(!request.isDone) { "the request to $peer finished before it waited: ${ending(request)}" }
                 check(System.nanoTime() < deadline) { "the request to $peer was not seen waiting within $boundSeconds s" }
                 Thread.sleep(POLL_MILLIS)

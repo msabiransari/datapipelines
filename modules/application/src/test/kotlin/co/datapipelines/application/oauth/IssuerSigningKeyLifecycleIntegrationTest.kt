@@ -402,7 +402,12 @@ class IssuerSigningKeyLifecycleIntegrationTest {
             val stored = acceptance(command.commandId)
             stored.evidence shouldBe HexFormat.of().formatHex(ScriptedHostEvidence.evidenceDigest(first))
             TransitionFixture().use { restarted ->
-                val rebuilt = IssuerKeyReplica(restarted.jdbc, restarted.txManager, OauthSide.SYSTEM).lifecycle(restarted.assembly, evidence)
+                val rebuilt =
+                    IssuerKeyReplica(
+                        restarted.jdbc,
+                        restarted.txManager,
+                        OauthSide.SYSTEM,
+                    ).lifecycle(restarted.assembly, evidence)
                 val again = evidence.fresh()
                 ScriptedHostEvidence.evidenceDigest(again).toList() shouldNotBe ScriptedHostEvidence.evidenceDigest(first).toList()
                 rebuilt.submit(command, again, "corr-again").shouldBeInstanceOf<IssuerKeyOutcome.Pending>()

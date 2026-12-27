@@ -68,7 +68,13 @@ class BusinessOauthRetentionIntegrationTest {
         world.code(world.member(), browser = linked)
         val abandoned = desk.completed(desk.session(world.member())).browser
         val newcomer = world.begin()
-        val code = world.callback(newcomer, world.upstream.signsIn(world.issuer, "newcomer")).shouldBeInstanceOf<AuthorizeOutcome.Code>().code
+        val code =
+            world
+                .callback(
+                    newcomer,
+                    world.upstream.signsIn(world.issuer, "newcomer"),
+                ).shouldBeInstanceOf<AuthorizeOutcome.Code>()
+                .code
         world.open(world.exchange(world.codeRequest(code)).shouldBeInstanceOf<TokenOutcome.Issued>().accessToken)
         val proof = rows.proofsOf(newcomer).single()
         purge.purgeOnce() shouldBe NOTHING

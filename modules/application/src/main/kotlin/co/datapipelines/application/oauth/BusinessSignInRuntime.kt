@@ -69,7 +69,10 @@ internal class BusinessSignInRuntime(
     override fun openingClient(openingGrant: String): ClientBudget {
         val bound =
             parts.transactions.read {
-                val row = parts.signIn.openings.findByDigest(OpaqueSecrets.openingDigest(openingGrant))?.row
+                val row =
+                    parts.signIn.openings
+                        .findByDigest(OpaqueSecrets.openingDigest(openingGrant))
+                        ?.row
                 BoundClient(row?.takeIf { parts.registrationRefusal(it, it.origin) == null })
             }
         return when (bound) {

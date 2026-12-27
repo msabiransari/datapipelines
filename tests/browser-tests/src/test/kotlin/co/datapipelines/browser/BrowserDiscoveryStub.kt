@@ -128,7 +128,13 @@ internal class BrowserDiscoveryStub : AutoCloseable {
                 "kid" to KID,
                 "use" to "sig",
                 "alg" to "RS256",
-                "n" to encoded(public.modulus.toByteArray().dropWhile { it == 0.toByte() }.toByteArray()),
+                "n" to
+                    encoded(
+                        public.modulus
+                            .toByteArray()
+                            .dropWhile { it == 0.toByte() }
+                            .toByteArray(),
+                    ),
                 "e" to encoded(public.publicExponent.toByteArray()),
             )
         return Gson().toJson(mapOf("keys" to listOf(key)))

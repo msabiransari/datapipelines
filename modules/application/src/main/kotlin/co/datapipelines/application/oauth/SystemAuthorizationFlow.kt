@@ -74,9 +74,19 @@ internal class SystemAuthorizationFlow(
     ): AuthorizeOutcome {
         if (locator == null) return AuthorizeOutcome.NothingToResume
         return when (val found = parts.transactions.read { Found(parts.attempts.findByLocator(OpaqueSecrets.locatorDigest(locator))) }) {
-            is Step.Unavailable -> LATER
-            is Step.Refused -> AuthorizeOutcome.NothingToResume
-            is Step.Done -> found.value.attempt?.takeIf(::continues)?.let { resume(it, session) } ?: AuthorizeOutcome.NothingToResume
+            is Step.Unavailable -> {
+                LATER
+            }
+
+            is Step.Refused -> {
+                AuthorizeOutcome.NothingToResume
+            }
+
+            is Step.Done -> {
+                found.value.attempt
+                    ?.takeIf(::continues)
+                    ?.let { resume(it, session) } ?: AuthorizeOutcome.NothingToResume
+            }
         }
     }
 
