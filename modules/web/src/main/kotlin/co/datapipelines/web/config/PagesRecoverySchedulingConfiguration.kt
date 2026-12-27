@@ -1,7 +1,9 @@
 package co.datapipelines.web.config
 
 import co.datapipelines.application.pages.DesignCompatibility
+import co.datapipelines.application.pages.PagesRecoveryReport
 import co.datapipelines.application.pages.PagesRecoverySweep
+import co.datapipelines.executor.BoundedJdbc
 import co.datapipelines.persistence.FailureShape
 import co.datapipelines.pipeline.release.ReleaseBounds
 import org.slf4j.LoggerFactory
@@ -19,7 +21,9 @@ import java.time.Duration
  * One bean, [PagesRecoveryScheduler], ticks [PagesRecoverySweep] every 30 s after the previous tick ends, on the jobs'
  * one `dp-scheduled` thread. On a stock installation (no enrolled continuity) a tick reads nothing. Enrolled, it reads one
  * bounded batch of joined workspaces and recovers a reservation left pending for at least twice the writer lock budget
- * and at least one tick interval; a late writer of a recovered reservation loses.
+ * and at least one tick interval; a late writer of a recovered reservation loses. Every metadata statement sent by the
+ * sweep carries a dedicated [RECOVERY_TIMEOUT_SECONDS] statement bound and its socket read bound via [BoundedJdbc],
+ * leaving the caller's shared [NamedParameterJdbcTemplate] unbounded.
  *
  * No route, tool or request handler reaches this bean (ArchitectureGuardTest B5).
  */
@@ -31,35 +35,51 @@ class PagesRecoverySchedulingConfiguration {
         metadataTransactionManager: PlatformTransactionManager,
         jdbc: NamedParameterJdbcTemplate,
         bounds: ReleaseBounds,
-    ): PagesRecoveryScheduler =
-        PagesRecoveryScheduler(
-            PagesRecoverySweep(
-                compatibility,
-                TransactionTemplate(metadataTransactionManager),
-                jdbc.jdbcOperations,
-                minimumAge(bounds),
-            ),
-        )
+    ): PagesRecoveryScheduler = scheduler(compatibility, metadataTransactionManager, jdbc, bounds)
 
     companion object {
+        internal fun scheduler(
+            compatibility: DesignCompatibility,
+            metadataTransactionManager: PlatformTransactionManager,
+            jdbc: NamedParameterJdbcTemplate,
+            bounds: ReleaseBounds,
+            clock: () -> Long = System::nanoTime,
+            onReport: (PagesRecoveryReport) -> Unit = {},
+        ): PagesRecoveryScheduler =
+            PagesRecoveryScheduler(
+                PagesRecoverySweep(
+                    compatibility,
+                    TransactionTemplate(metadataTransactionManager),
+                    BoundedJdbc.bounded(jdbc, RECOVERY_TIMEOUT_SECONDS, "pages.recovery").jdbcOperations,
+                    minimumAge(bounds),
+                    clock = clock,
+                ),
+                onReport,
+            )
+
         /** Twice the writer's lock budget, never less than one tick interval. */
         fun minimumAge(bounds: ReleaseBounds): Duration =
             maxOf(Duration.ofSeconds(bounds.lockWaitSeconds.toLong()).multipliedBy(2), Duration.ofMillis(SWEEP_INTERVAL_MILLIS))
 
         /** PT30S, `fixedDelay`: a slow tick delays the next one instead of piling onto it. */
         const val SWEEP_INTERVAL_MILLIS = 30_000L
+
+        /** Per-statement JDBC timeout (seconds) for sweep scans and recovery transactions; socket timeout is +5 s. */
+        const val RECOVERY_TIMEOUT_SECONDS = 5
     }
 }
 
 /** The `@Scheduled` adapter over [PagesRecoverySweep] — see [PagesRecoverySchedulingConfiguration]. */
 class PagesRecoveryScheduler(
     private val sweep: PagesRecoverySweep,
+    private val onReport: (PagesRecoveryReport) -> Unit = {},
 ) {
     @Scheduled(fixedDelay = PagesRecoverySchedulingConfiguration.SWEEP_INTERVAL_MILLIS)
     @Suppress("TooGenericExceptionCaught") // A failed tick defers recovery; driver and library text never reach the log.
     fun sweep() {
         try {
             val report = sweep.tick()
+            onReport(report)
             if (report.recovered > 0 || report.deferred > 0) {
                 log.info(
                     "event=pages.recovery.tick scanned={} awaiting={} recovered={} deferred={}",

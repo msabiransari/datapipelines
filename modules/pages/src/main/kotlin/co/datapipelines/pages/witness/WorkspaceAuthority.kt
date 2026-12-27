@@ -8,8 +8,13 @@ import co.datapipelines.pages.WorkspaceReceipt
 import co.datapipelines.pages.WorkspaceReservation
 import java.util.UUID
 
-/** No participant connection crosses one of these independently committed witness calls. */
-class WorkspaceAuthority private constructor(
+/**
+ * No participant connection crosses one of these independently committed witness calls.
+ *
+ * Production code uses only the three typed constructors ([DirectoryWitness], [DirectoryRuntime], [PostgresWitness]);
+ * the primary `(replay, append)` constructor is public for test witness fault injection.
+ */
+class WorkspaceAuthority(
     private val replay: ((WitnessEntry) -> Unit) -> WitnessHead,
     private val append: (WitnessHead, Long, WitnessKind, ByteArray) -> WitnessHead,
 ) {
